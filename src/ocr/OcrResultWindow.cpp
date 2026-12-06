@@ -269,7 +269,7 @@ bool OcrResultWindow::createTextResources(float scale) {
     Microsoft::WRL::ComPtr<IDWriteTextFormat> buttonFormat;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> hintFormat;
     const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
-    const wchar_t* localeName = tools3000::core::trWCstr(L"zh-CN", L"en-US");
+    const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
     const auto createFormat = [&](float size, DWRITE_FONT_WEIGHT weight,
                                   IDWriteTextFormat** output) {
         return m_dwriteFactory->CreateTextFormat(
@@ -296,6 +296,7 @@ bool OcrResultWindow::createTextResources(float scale) {
     // 标题栏严格单行垂直居中，配合省略号裁剪防止窄窗口下复制反馈长文案折行腰斩
     titleFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     titleFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    tools3000::core::applyUiReadingDirection(titleFormat.Get());
     Microsoft::WRL::ComPtr<IDWriteInlineObject> titleEllipsisSign;
     if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(titleFormat.Get(), &titleEllipsisSign))) {
         DWRITE_TRIMMING titleTrimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
@@ -305,10 +306,12 @@ bool OcrResultWindow::createTextResources(float scale) {
     buttonFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     buttonFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     buttonFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(buttonFormat.Get());
 
     // 底部提示栏严格禁止多行折行，配合省略裁剪双保险确保 100% 单行显示
     hintFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     hintFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    tools3000::core::applyUiReadingDirection(hintFormat.Get());
     Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsisSign;
     if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(hintFormat.Get(), &ellipsisSign))) {
         DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};

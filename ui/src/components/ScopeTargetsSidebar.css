@@ -3,7 +3,7 @@
  * ───────────────────────────────────────────────────────────────────────────── */
 
 .scope-targets-sidebar {
-  width: 214px;
+  width: 244px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -71,6 +71,8 @@
   border: 1px solid transparent;
   position: relative;
   min-width: 0;
+  overflow: hidden;
+  text-align: start;
 }
 
 .scope-target-item:hover {
@@ -89,7 +91,7 @@
 .scope-target-item.active::before {
   content: '';
   position: absolute;
-  left: -1px;
+  inset-inline-start: -1px;
   top: 8px;
   bottom: 8px;
   width: 2.5px;
@@ -128,6 +130,8 @@
   flex-direction: column;
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  padding-inline-end: 2px;
 }
 
 .scope-target-item__title {
@@ -140,9 +144,11 @@
   line-height: 1.35;
 }
 
-.scope-target-item__subtitle {
-  display: inline-flex;
-  align-items: center;
+.scope-target-item__subtitle,
+.uikit-code-badge.scope-target-item__subtitle {
+  display: block;
+  box-sizing: border-box;
+  min-width: 0;
   font-size: var(--text-xs, 0.84rem);
   font-weight: 500;
   color: var(--text-secondary);
@@ -159,6 +165,23 @@
   margin-top: 3px;
   width: fit-content;
   max-width: 100%;
+}
+
+:lang(ar) .scope-target-item__subtitle,
+[dir='rtl'] .scope-target-item__subtitle {
+  font-family: var(--font-sans);
+  letter-spacing: 0;
+}
+
+:lang(ar) .scope-target-item__subtitle,
+[dir="rtl"] .scope-target-item__subtitle {
+  font-family: var(--font-sans);
+  letter-spacing: 0;
+}
+
+:lang(ar) .uikit-code-badge.scope-target-item__subtitle,
+[dir="rtl"] .uikit-code-badge.scope-target-item__subtitle {
+  font-family: var(--font-mono);
 }
 
 .scope-target-item__badge {
@@ -217,6 +240,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   padding: 12px 16px;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
@@ -279,6 +303,8 @@
 
 .target-strategy-segmented {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   background: var(--well-bg);
   padding: 3px;
   border-radius: 9px;

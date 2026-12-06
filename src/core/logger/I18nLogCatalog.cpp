@@ -3021,6 +3021,30 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] QuickLookPreviewHost: 原生预览初始化超时 ({}ms)，强杀子进程并回退内置视图",
             "[{}] QuickLookPreviewHost: Native preview initialization timed out ({}ms), terminating worker and falling back to built-in view"
         }},
+        {"自定义语言包已导出: id={}, uiCount={}, nativeCount={}", {
+            "[{}] 自定义语言包已导出: id={}, uiCount={}, nativeCount={}",
+            "[{}] Custom language pack exported: id={}, uiCount={}, nativeCount={}"
+        }},
+        {"自定义语言包已导入: id={}, officialOverride={}, activated={}", {
+            "[{}] 自定义语言包已导入: id={}, officialOverride={}, activated={}",
+            "[{}] Custom language pack imported: id={}, officialOverride={}, activated={}"
+        }},
+        {"自定义语言包已移除: id={}, fallbackLanguage={}", {
+            "[{}] 自定义语言包已移除: id={}, fallbackLanguage={}",
+            "[{}] Custom language pack removed: id={}, fallbackLanguage={}"
+        }},
+        {"自定义语言包热重载完成: count={}", {
+            "[{}] 自定义语言包热重载完成: count={}",
+            "[{}] Custom language packs reloaded: count={}"
+        }},
+        {"拒绝 WebView IPC 提供的未授权语言包导出路径", {
+            "[{}] 拒绝 WebView IPC 提供的未授权语言包导出路径",
+            "[{}] Rejected unauthorized language pack export path supplied by WebView IPC"
+        }},
+        {"拒绝 WebView IPC 提供的未授权语言包导入路径", {
+            "[{}] 拒绝 WebView IPC 提供的未授权语言包导入路径",
+            "[{}] Rejected unauthorized language pack import path supplied by WebView IPC"
+        }},
     };
     return catalog;
 }

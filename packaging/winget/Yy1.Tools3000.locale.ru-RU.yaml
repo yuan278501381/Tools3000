@@ -1,0 +1,33 @@
+# Created using Tools3000 update-package-manifests.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+
+PackageIdentifier: Yy1.Tools3000
+PackageVersion: 1.6.27
+PackageLocale: ru-RU
+Publisher: Yy1 (yuan278501381)
+PublisherUrl: https://github.com/yuan278501381
+PublisherSupportUrl: https://github.com/yuan278501381/Tools3000/issues
+Author: Yy1 (yuan278501381)
+PackageName: Tools3000
+PackageUrl: https://github.com/yuan278501381/Tools3000
+License: GPL-3.0-only
+LicenseUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors
+CopyrightUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+ShortDescription: Лёгкий нативный набор утилит для Windows на C++20/Rust — мгновенный поиск файлов и текста, буфер обмена, SnapZones, интерфейс на 16 языках, офлайн-OCR на 50 языках, запись экрана и жесты мышью.
+Description: |-
+  Tools3000 объединяет повседневные утилиты Windows в одном лёгком нативном приложении на C++20 и Rust (~2–6 МБ ОЗУ): мгновенный поиск NTFS по файлам, приложениям, закладкам и тексту документов (с CLI/MCP на Rust 350 КБ), предпросмотр QuickLook, постоянная история буфера обмена, менеджер окон SnapZones и рабочие пространства, расширитель текста, быстрые папки в диалогах, разблокировка файлов, длинный снимок с прокруткой, разметка скриншотов и закрепление на экране, интерфейс на 16 языках с офлайн-OCR на 50 языках и переводом на месте, запись экрана с автозумом, жесты мышью и автономный просмотрщик Picasa на Rust. Локальная работа, нулевой сбор ПДн, открытый код GPL-3.0.
+Tags:
+- поиск-файлов
+- буфер-обмена
+- скриншоты
+- ocr
+- запись-экрана
+- жесты-мышью
+- менеджер-окон
+- продуктивность
+- утилиты
+- open-source
+ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.27
+ManifestType: locale
+ManifestVersion: 1.10.0

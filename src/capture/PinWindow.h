@@ -13,6 +13,7 @@
 #ifndef TOOLS3000_CAPTURE_PINWINDOW_H
 #define TOOLS3000_CAPTURE_PINWINDOW_H
 
+#include "capture/PinContextMenuModel.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
 #include "capture/PinMemoryGovernor.h"
@@ -170,6 +171,8 @@ public:
     void setGroupId(int groupId);
     void toggleAssignGroup(int groupId);
     void showGroupPopupMenu(POINT screenPt);
+    void showOcrScriptPopupMenu(POINT screenPt);
+    void showTranslateTargetPopupMenu(POINT screenPt);
 
     /// 重新进入标注编辑模式
     void editMarkup();
@@ -365,6 +368,8 @@ public:
     bool lastToolbarIsDark() const noexcept { return m_lastToolbarIsDark; }
     bool lastRenderedPixelGrid() const noexcept { return m_lastRenderedPixelGrid; }
     bool lastRenderedOcrBadge() const noexcept { return m_lastRenderedOcrBadge; }
+    PinTranslateBarLayout translateBarLayoutForTest() const noexcept { return m_translateBarLayout; }
+    PinTranslateBarButton hoveredTranslateBarButtonForTest() const noexcept { return m_hoverTranslateBarBtn; }
     std::wstring activeHudBadgeText() const;
     std::wstring hudBadgeTextForTest() const {
         if (m_hudBadgeText.empty() || GetTickCount64() >= m_hudBadgeUntilTick) return {};
@@ -587,6 +592,8 @@ private:
     D2D1_RECT_F m_btnTranslateStatusRect = {};
     D2D1_RECT_F m_btnUndoFloatingRect = {};
     std::array<D2D1_RECT_F, 5> m_btnColorDotFloatingRects = {};
+    PinTranslateBarLayout m_translateBarLayout{};
+    PinTranslateBarButton m_hoverTranslateBarBtn = PinTranslateBarButton::None;
     bool m_hoverCopyFloating = false;
     bool m_hoverCopyTableFloating = false;
     bool m_hoverOpenPanelFloating = false;
@@ -649,6 +656,8 @@ private:
     void updateHoverAnimation();
     void drawHoverToolbar();
     void clearHoverToolbarRects() noexcept;
+    void clearTranslateBarState() noexcept;
+    void handleTranslateBarButtonClick(PinTranslateBarButton btn);
     int hitTestInteractiveButton(int x, int y) const noexcept;
     bool isInteractiveButtonHitWithSlop(int btnId, int x, int y, float slopPx) const noexcept;
     void executeInteractiveButton(int btnId, int clientX, int clientY, bool shiftHeld);
@@ -679,6 +688,8 @@ private:
     std::wstring m_ocrEngineShort;
     std::wstring m_ocrEngineDetail;
     std::string m_ocrScriptModeOverride; // 贴图级识字语种覆写（空表示跟随全局配置）
+    bool m_cachedOcrEngineIsV6 = false;
+    bool m_ocrEngineGenQueried = false;
     mutable std::mutex m_stageTextMutex;
     std::wstring m_ocrStageText;
     std::wstring m_translateStageText;
@@ -707,6 +718,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_uiCenterTextFormat;
     float m_cachedTextScale = 0.0f;
     bool m_cachedTextChinese = true;
+    int m_cachedTextLangId = -1;
 
     // 全局实例管理
     static std::vector<std::shared_ptr<PinWindow>> s_instances;

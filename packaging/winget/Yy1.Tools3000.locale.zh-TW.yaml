@@ -1,0 +1,33 @@
+# Created using Tools3000 update-package-manifests.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+
+PackageIdentifier: Yy1.Tools3000
+PackageVersion: 1.6.27
+PackageLocale: zh-TW
+Publisher: Yy1 (yuan278501381)
+PublisherUrl: https://github.com/yuan278501381
+PublisherSupportUrl: https://github.com/yuan278501381/Tools3000/issues
+Author: Yy1 (yuan278501381)
+PackageName: Tools3000
+PackageUrl: https://github.com/yuan278501381/Tools3000
+License: GPL-3.0-only
+LicenseUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors
+CopyrightUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+ShortDescription: 輕量原生的 Windows 多合一效率工具集，整合極速檔案與內文搜尋、剪貼簿歷程、SnapZones 磁吸分屏、16 語種介面、50 語種離線 OCR 翻譯、螢幕錄製與滑鼠手勢。
+Description: |-
+  Tools3000 以原生 C++20 與 Rust 打造（主程序常駐約 2-6 MB），整合毫秒級 NTFS 檔案/應用程式/書籤與文件內文搜尋（含 350 KB CLI/MCP）、QuickLook 空白鍵預覽、持久化剪貼簿歷程、SnapZones 與工作區快照視窗管理、文字擴展器、檔案對話方塊快跳、檔案佔用解鎖、捲動長截圖、精準標註與桌面貼圖分組、16 語種介面與 50 語種離線 OCR 及原位翻譯、自動運鏡螢幕錄製、全域滑鼠手勢，以及獨立 Rust Picasa 圖片檢視器。本機優先、零個資追蹤、GPL-3.0 開源免費。
+Tags:
+- 檔案搜尋
+- 剪貼簿
+- 螢幕截圖
+- 桌面貼圖
+- 文字辨識
+- 螢幕錄製
+- 滑鼠手勢
+- 視窗管理
+- 效率工具
+- 開源
+ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.27
+ManifestType: locale
+ManifestVersion: 1.10.0

@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Tools3000_Picasa_Viewer — 致敬经典 Google Picasa Photo Viewer 的极速现代原生看图器
-// 纯 Rust + Win32 DirectComposition / Direct2D + 原生 WIC + 8 语种自动跟随系统语言
+// 纯 Rust + Win32 DirectComposition / Direct2D + 原生 WIC + 16 语种自动跟随系统语言
 // 高分屏 (High-DPI 100%~250%+) 原生自适应 · 6 大物理动效 · 0% 静止 CPU 占用
 // ─────────────────────────────────────────────────────────────────────────────
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -34,18 +34,21 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
+    MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_RIGHT, MB_RTLREADING,
 };
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn show_message_box(title: &str, body: &str, is_error: bool) {
+fn show_message_box(title: &str, body: &str, is_error: bool, lang: ViewerLanguage) {
     unsafe {
         let wt = to_wide(title);
         let wb = to_wide(body);
-        let style = MB_OK | if is_error { MB_ICONERROR } else { MB_ICONINFORMATION };
+        let mut style = MB_OK | if is_error { MB_ICONERROR } else { MB_ICONINFORMATION };
+        if lang.is_rtl() {
+            style |= MB_RTLREADING | MB_RIGHT;
+        }
         let _ = MessageBoxW(
             HWND::default(),
             PCWSTR(wb.as_ptr()),
@@ -356,7 +359,7 @@ fn main() {
         if let AssocDialogOutcome::Failed(e) =
             assoc_dialog::show_file_association_dialog(HWND::default(), lang)
         {
-            show_message_box(s.reg_fail_title, &e, true);
+            show_message_box(s.reg_fail_title, &e, true, lang);
         }
         return;
     }
@@ -383,16 +386,16 @@ fn main() {
 
     if flag_reg {
         match integration::register_user_file_associations() {
-            Ok(()) => show_message_box("Tools3000 Picasa Viewer", s.reg_ok_body, false),
-            Err(e) => show_message_box(s.reg_fail_title, &e, true),
+            Ok(()) => show_message_box("Tools3000 Picasa Viewer", s.reg_ok_body, false, lang),
+            Err(e) => show_message_box(s.reg_fail_title, &e, true, lang),
         }
         return;
     }
 
     if flag_unreg {
         match integration::unregister_user_file_associations() {
-            Ok(()) => show_message_box("Tools3000 Picasa Viewer", s.unreg_ok_body, false),
-            Err(e) => show_message_box(s.unreg_fail_title, &e, true),
+            Ok(()) => show_message_box("Tools3000 Picasa Viewer", s.unreg_ok_body, false, lang),
+            Err(e) => show_message_box(s.unreg_fail_title, &e, true, lang),
         }
         return;
     }
@@ -477,7 +480,7 @@ fn main() {
     }
 
     if let Err(err) = app::ViewerApp::run(&abs_path, lang_override) {
-        show_message_box("Tools3000 Picasa Viewer", &err, true);
+        show_message_box("Tools3000 Picasa Viewer", &err, true, lang);
     }
 }
 

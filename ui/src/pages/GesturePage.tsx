@@ -61,6 +61,8 @@ import {
   type TriggerState,
 } from '../components/gestureModel';
 import { getLocalizedGestureName, getLocalizedGestureDesc } from '../utils/gestureI18n';
+import { localizeHotkeyConflictMessage } from '../utils/hotkeyConflictI18n';
+import { getLocalizedZoneLayoutNameById } from '../utils/zoneLayoutI18n';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import type { WindowManagerResponse } from '../types/windowManager';
 import { useTranslation } from 'react-i18next';
@@ -241,12 +243,46 @@ export const GesturePage: FC = () => {
     default: { name: 'default', mappings: [], triggerStates: {} }
   });
   const [rules, setRules] = useState<ScopeRule[]>([]);
-  const [selectedTarget, setSelectedTarget] = useState<ScopeTargetItem>({
-    id: 'global',
-    title: t('components.globalTitle', 'Global'),
-    subtitle: t('components.defaultGestureSubtitle', 'Default Gesture Config'),
-    kind: 'global',
-  });
+  const [selectedTargetId, setSelectedTargetId] = useState<string>('global');
+  const selectedTarget = useMemo<ScopeTargetItem>(() => {
+    if (selectedTargetId === 'special:desktop') {
+      return {
+        id: 'special:desktop',
+        title: t('components.desktopTitle', 'Desktop'),
+        subtitle: 'Progman / WorkerW',
+        kind: 'special',
+        specialType: 'desktop',
+      };
+    }
+    if (selectedTargetId === 'special:taskbar') {
+      return {
+        id: 'special:taskbar',
+        title: t('components.taskbarTitle', 'Taskbar'),
+        subtitle: 'Shell_TrayWnd',
+        kind: 'special',
+        specialType: 'taskbar',
+      };
+    }
+    if (selectedTargetId.startsWith('rule:')) {
+      const ruleId = selectedTargetId.slice('rule:'.length);
+      const matchedRule = rules.find((r) => r.id === ruleId);
+      if (matchedRule) {
+        return {
+          id: selectedTargetId,
+          title: matchedRule.name || matchedRule.processName || t('components.unnamedTarget', 'Unnamed Target'),
+          subtitle: matchedRule.processName || matchedRule.windowClass,
+          kind: matchedRule.effect === 1 ? 'disabled' : 'app',
+          rule: matchedRule,
+        };
+      }
+    }
+    return {
+      id: 'global',
+      title: t('components.globalTitle', 'Global'),
+      subtitle: t('components.defaultGestureSubtitle', 'Default Gesture Config'),
+      kind: 'global',
+    };
+  }, [rules, selectedTargetId, t]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
@@ -299,7 +335,7 @@ export const GesturePage: FC = () => {
         const base = key ? tr(key) : '';
         const param = (action.builtinParam ?? '').trim();
         if (param && cmd === 39) {
-          const layoutName = wmLayoutNames[param] ?? param;
+          const layoutName = getLocalizedZoneLayoutNameById(param, wmLayoutNames[param], t);
           return base ? `${base} · ${layoutName}` : layoutName;
         }
         if (param && cmd === 40) {
@@ -455,11 +491,14 @@ export const GesturePage: FC = () => {
     const targetName = pauseHotkeyEntry.name;
     const prev = pauseHotkey;
     try {
-      const result = await bridgeRequest<OperationResult>('hotkey.rebind', {
+      const result = await bridgeRequest<OperationResult & { conflictType?: string; conflictWith?: string }>('hotkey.rebind', {
         name: targetName,
         hotkey: value,
       });
-      if (!result.success) throw new Error(result.error || tr('hotkey.bindFailed'));
+      if (!result.success) {
+        const msg = localizeHotkeyConflictMessage(result.conflictWith || result.error, t, result.conflictType);
+        throw new Error(msg || tr('hotkey.bindFailed'));
+      }
       setPauseHotkey(result.shortcut ?? value);
       const refreshed = await bridgeRequest<HotkeyEntry[]>('hotkey.getAll');
       if (Array.isArray(refreshed)) setHotkeys(refreshed);
@@ -629,13 +668,7 @@ export const GesturePage: FC = () => {
     }
 
     setAppPickerOpen(false);
-    setSelectedTarget({
-      id: `rule:${newRule.id}`,
-      title: newRule.name || newRule.processName,
-      subtitle: newRule.processName || newRule.windowClass,
-      kind: res.effect === 1 ? 'disabled' : 'app',
-      rule: newRule,
-    });
+    setSelectedTargetId(`rule:${newRule.id}`);
     toast.success(t('gesture.toastTargetAdded', 'Added target: {{name}}', { name: res.name }));
   };
 
@@ -668,13 +701,6 @@ export const GesturePage: FC = () => {
       setProfiles((p) => ({ ...p, [profName]: { name: profName, mappings: initMaps, triggerStates: {} } }));
       void bridgeRequest('gesture.updateProfile', { name: profName, mappings: initMaps, triggerStates: {} });
     }
-
-    const updatedRule = nextRules.find((r) => r.id === ruleId);
-    setSelectedTarget((prev) => ({
-      ...prev,
-      kind: newEffect === 1 ? 'disabled' : 'app',
-      rule: updatedRule,
-    }));
   };
 
   // ── 手势映射 CRUD ───────────────────────────────────────────────────────────
@@ -754,12 +780,7 @@ export const GesturePage: FC = () => {
       const nextRules = rules.filter((x) => x.id !== current.ruleId);
       await persistRules(nextRules);
       if (selectedTarget.id === `rule:${current.ruleId}`) {
-        setSelectedTarget({
-          id: 'global',
-          title: t('components.globalTitle', 'Global'),
-          subtitle: t('components.defaultGestureSubtitle', 'Default Gesture Config'),
-          kind: 'global',
-        });
+        setSelectedTargetId('global');
       }
       toast.success(t('gesture.toastTargetRemoved', 'Target configuration removed'));
     } else {
@@ -1206,7 +1227,7 @@ export const GesturePage: FC = () => {
                     variant="ghost"
                     size="sm"
                     onClick={() => void handleResumePaused()}
-                    style={{ marginLeft: 'auto' }}
+                    style={{ marginInlineStart: 'auto' }}
                   >
                     {t('gesture.resumePaused', 'Resume')}
                   </Button>
@@ -1308,7 +1329,7 @@ export const GesturePage: FC = () => {
               <ScopeTargetsSidebar
                 selectedId={selectedTarget.id}
                 rules={rules}
-                onSelect={setSelectedTarget}
+                onSelect={(target) => setSelectedTargetId(target.id)}
                 onAddApp={() => { setAppPickerDefaultDisabled(false); setAppPickerOpen(true); }}
                 onAddDisabled={() => { setAppPickerDefaultDisabled(true); setAppPickerOpen(true); }}
                 onDeleteRule={handleDeleteTarget}
@@ -1567,8 +1588,13 @@ export const GesturePage: FC = () => {
 
                                 {/* 2. 动作名称与特性徽章 */}
                                 <span className="gesture-table__col gesture-table__col--action">
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                    <span className="gesture-action-name">{getLocalizedGestureName(m.action.name, t)}</span>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                                    <span
+                                      className="gesture-action-name"
+                                      title={getLocalizedGestureName(m.action.name, t)}
+                                    >
+                                      {getLocalizedGestureName(m.action.name, t)}
+                                    </span>
                                     {m.instantExecute && (
                                       <button
                                         type="button"
@@ -1601,27 +1627,39 @@ export const GesturePage: FC = () => {
                                     )}
                                   </div>
                                   {m.action.description && (
-                                    <span className="gesture-action-desc">{getLocalizedGestureDesc(m.action.description, t)}</span>
+                                    <span
+                                      className="gesture-action-desc"
+                                      title={getLocalizedGestureDesc(m.action.description, t)}
+                                    >
+                                      {getLocalizedGestureDesc(m.action.description, t)}
+                                    </span>
                                   )}
                                 </span>
 
                                 {/* 3. 动作类型 */}
                                 <span className="gesture-table__col gesture-table__col--type">
-                                  <button
-                                    type="button"
-                                    className="gesture-type-badge-btn"
-                                    title={t('gesture.actionParamTip', 'Click to configure action type and parameters')}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      openEditMapping(m, 'action_type');
-                                    }}
-                                    onDoubleClick={(e) => e.stopPropagation()}
-                                  >
-                                    <Badge
-                                      text={ACTION_TYPE_KEYS[m.action.type] ? tr(ACTION_TYPE_KEYS[m.action.type]) : tr('common.unknown')}
-                                      variant={m.action.type === 0 ? 'primary' : m.action.type === 2 ? 'success' : 'muted'}
-                                    />
-                                  </button>
+                                  {(() => {
+                                    const typeLabel = ACTION_TYPE_KEYS[m.action.type]
+                                      ? tr(ACTION_TYPE_KEYS[m.action.type])
+                                      : tr('common.unknown');
+                                    return (
+                                      <button
+                                        type="button"
+                                        className="gesture-type-badge-btn"
+                                        title={`${typeLabel} — ${t('gesture.actionParamTip', 'Click to configure action type and parameters')}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          openEditMapping(m, 'action_type');
+                                        }}
+                                        onDoubleClick={(e) => e.stopPropagation()}
+                                      >
+                                        <Badge
+                                          text={typeLabel}
+                                          variant={m.action.type === 0 ? 'primary' : m.action.type === 2 ? 'success' : 'muted'}
+                                        />
+                                      </button>
+                                    );
+                                  })()}
                                 </span>
 
                                 {/* 4. 详情按键 */}
@@ -1641,6 +1679,8 @@ export const GesturePage: FC = () => {
                                         : detailText;
                                     const len = detailText.length;
                                     const fontSize = len >= 10 ? '0.83rem' : len >= 7 ? '0.85rem' : len >= 5 ? '0.88rem' : '0.92rem';
+                                    const isShortcutDetail = m.action.type === 0;
+                                    const isNaturalLabelDetail = m.action.type !== 0 && m.action.type !== 3 && m.action.type !== 5;
                                     return (
                                       <button
                                         type="button"
@@ -1652,9 +1692,18 @@ export const GesturePage: FC = () => {
                                         }}
                                         onDoubleClick={(e) => e.stopPropagation()}
                                       >
-                                        <kbd className="gesture-kbd" style={{ fontSize }}>
-                                          {detailText}
-                                        </kbd>
+                                        {isShortcutDetail ? (
+                                          <kbd className="gesture-kbd" style={{ fontSize }}>
+                                            {detailText}
+                                          </kbd>
+                                        ) : (
+                                          <span
+                                            className={`gesture-kbd${isNaturalLabelDetail ? ' gesture-kbd--label' : ''}`}
+                                            style={{ fontSize }}
+                                          >
+                                            {detailText}
+                                          </span>
+                                        )}
                                       </button>
                                     );
                                   })()}

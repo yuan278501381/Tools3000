@@ -5,6 +5,8 @@ import { Card, SettingGroup, Button, CodeBadge, ColorPickerInput } from './UIKit
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import {
   DEFAULT_PIN_GROUP_PRESET_COLORS,
+  getLocalizedPinGroupColorName,
+  getLocalizedPinGroupFullLabel,
   normalizePinGroupState,
   type PinGroupControlPayload,
   type TrayPinGroupEntry,
@@ -259,6 +261,7 @@ export const PinGroupSettingsCard: FC = () => {
                 Boolean(entry.customName && entry.customName.trim().length > 0) ||
                 Boolean(entry.customColorHex && entry.customColorHex.trim().length > 0);
               const previewText = draft.trim() || entry.shortLabel;
+              const fullLabel = getLocalizedPinGroupFullLabel(entry, presets, t);
 
               return (
                 <div key={entry.id} className="pin-group-row">
@@ -266,7 +269,7 @@ export const PinGroupSettingsCard: FC = () => {
                     <span
                       className="pin-group-row__capsule"
                       style={{ borderColor: entry.colorHex }}
-                      title={entry.fullLabel}
+                      title={fullLabel}
                     >
                       <span
                         className="pin-group-row__dot"
@@ -340,14 +343,15 @@ export const PinGroupSettingsCard: FC = () => {
                     >
                       {presets.map((preset) => {
                         const active = preset.hex.toUpperCase() === entry.colorHex.toUpperCase();
+                        const colorName = getLocalizedPinGroupColorName(preset, t);
                         return (
                           <button
                             key={preset.slot}
                             type="button"
                             role="radio"
                             aria-checked={active}
-                            aria-label={`${preset.name} ${preset.hex}`}
-                            title={`${preset.name} (${preset.hex})`}
+                            aria-label={`${colorName} ${preset.hex}`}
+                            title={`${colorName} (${preset.hex})`}
                             className={`pin-group-swatch ${active ? 'pin-group-swatch--active' : ''}`}
                             style={{ backgroundColor: preset.hex }}
                             onClick={() => handleSelectColor(entry, preset.hex)}

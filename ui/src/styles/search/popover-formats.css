@@ -6,9 +6,9 @@
 .search-view-settings-popover {
     position: absolute;
     top: 62px;
-    right: 16px;
-    width: 364px;
-    max-width: calc(100vw - 32px);
+    inset-inline-end: 16px;
+    inset-inline-start: auto;
+    width: min(400px, calc(100vw - 32px));
     max-height: calc(100vh - 108px);
     display: flex;
     flex-direction: column;
@@ -22,6 +22,10 @@
     animation: popoverSlide 0.18s cubic-bezier(0.16, 1, 0.3, 1);
     overflow: hidden;
     transform-origin: top right;
+}
+
+[dir="rtl"] .search-view-settings-popover {
+    transform-origin: top left;
 }
 
 @keyframes popoverSlide {
@@ -172,6 +176,7 @@
 
 .popover-segment {
     flex: 1;
+    min-width: 0;
     padding: 6px 8px;
     border-radius: 7px;
     border: 1px solid transparent;
@@ -183,6 +188,8 @@
     transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
     text-align: center;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .popover-segment:hover:not(.popover-segment--active) {
@@ -207,7 +214,7 @@
 
 .popover-search-mode-card {
     width: 100%;
-    text-align: left;
+    text-align: start;
     padding: 10px 12px;
     border-radius: 10px;
     background: var(--well-bg);
@@ -321,11 +328,12 @@
 
 .popover-presets-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
 }
 
 .popover-preset-btn {
+    min-width: 0;
     padding: 7px 10px;
     background: var(--well-bg);
     border: 1px solid var(--well-border);
@@ -365,13 +373,14 @@
 
 .popover-cols-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
 }
 
 .popover-col-checkbox-label {
     display: flex;
     align-items: center;
+    min-width: 0;
     gap: 6px;
     font-size: 12px;
     color: var(--text-secondary);
@@ -609,7 +618,7 @@
     gap: 4px;
     height: 18px;
     padding: 0 6px;
-    margin-left: 4px;
+    margin-inline-start: 4px;
     border-radius: 999px;
     border: 1px solid transparent;
     background: transparent;

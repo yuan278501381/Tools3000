@@ -912,6 +912,61 @@
       .mobile-dock { display: flex; }
       footer { padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
     }
+    /* ── 16-Language On-Demand Selector & Arabic RTL Support ───────────────── */
+    .lang-menu-wrap { position: relative; display: inline-flex; align-items: center; }
+    .lang-popover {
+      display: none;
+      position: absolute;
+      top: calc(100% + 8px);
+      inset-inline-end: 0;
+      width: min(368px, calc(100vw - 24px));
+      max-height: min(440px, 72vh);
+      overflow-y: auto;
+      padding: 6px;
+      border-radius: 14px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      box-shadow: var(--shadow-card);
+      z-index: 120;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px;
+    }
+    .lang-popover.open { display: grid; }
+    .lang-option {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 7px 9px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 0.83rem;
+      font-weight: 600;
+      text-align: start;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: background 0.14s, color 0.14s, border-color 0.14s;
+    }
+    .lang-option:hover { background: var(--bg-card-hover); color: var(--text); }
+    .lang-option.active { background: var(--primary-soft); border-color: var(--border-strong); color: var(--text); }
+    .lang-option__badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 24px; height: 18px; padding: 0 4px; border-radius: 4px;
+      background: var(--bg-well); border: 1px solid var(--border);
+      font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; color: var(--text-muted);
+      flex-shrink: 0;
+    }
+    .lang-option.active .lang-option__badge { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .lang-option__name { overflow: hidden; text-overflow: ellipsis; }
+    html[dir="rtl"], html:lang(ar) { --font-sans: 'Segoe UI', 'Tahoma', 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, sans-serif; }
+    html[dir="rtl"] *, html:lang(ar) * { letter-spacing: 0 !important; }
+    html[dir="rtl"] code, html[dir="rtl"] pre, html[dir="rtl"] .kbd, html[dir="rtl"] .cli-code { direction: ltr; unicode-bidi: isolate; }
   </style>
 </head>
 <body>
@@ -931,7 +986,10 @@
         <a href="https://github.com/yuan278501381/Tools3000/releases" target="_blank" rel="noopener" data-i18n="navReleases">Releases</a>
       </nav>
       <div class="nav-actions">
-        <button type="button" class="pill-btn" id="langBtn" aria-label="Switch language">中文</button>
+        <div class="lang-menu-wrap" id="langMenuWrap">
+          <button type="button" class="pill-btn" id="langBtn" aria-label="Switch language" aria-haspopup="listbox" aria-expanded="false">English</button>
+          <div class="lang-popover" id="langPopover" role="listbox" aria-label="Languages"></div>
+        </div>
         <button type="button" class="pill-btn pill-btn--icon" id="themeBtn" aria-label="Toggle color theme" title="Toggle color theme">
           <svg id="themeIconSun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
           <svg id="themeIconMoon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none;"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
@@ -1022,8 +1080,8 @@
           <div class="stat-lbl" data-i18n="stat3">Zero-dependency Rust CLI &amp; MCP server</div>
         </div>
         <div class="stat-card">
-          <div class="stat-val num">8 Langs</div>
-          <div class="stat-lbl" data-i18n="stat4">UI + offline OCR &amp; in-place translation</div>
+          <div class="stat-val num" data-i18n="stat4Val">16 Langs</div>
+          <div class="stat-lbl" data-i18n="stat4">UI + 50-lang offline OCR &amp; in-place translation</div>
         </div>
       </div>
     </section>
@@ -1424,11 +1482,11 @@
         navDemos: 'Live Demos', navModules: 'Modular Tools', navSync: 'Sync & Privacy', navMcp: 'MCP & Kernel', navCompare: 'Compare', navReleases: 'Releases',
         heroBadge: 'v1.6.27 Released · Native C++20 & Rust · Zero Electron · GPL-3.0',
         heroTitle: '28 Granular Windows Power Tools.<br /><span class="grad">One ~7.6 MB Native Microkernel.</span>',
-        heroSub: 'Replace scattered utilities without all-in-one bloat — toggle every module independently (disabled tools unload completely with zero background usage). Pick only what you need: instant file, full-text, app, bookmark & command search (+ 350 KB MCP), Ctrl+G dialog jump, Spacebar QuickLook, 15 markups, scrolling capture, 32-group desktop pins, 8-lang offline OCR & in-place/quick translate, auto-zoom studio, Double-Ctrl live zoom, Lua mouse gestures, SnapZones, Workspaces, persistent clipboard & <2 MB standalone photo viewer.',
+        heroSub: 'Replace scattered utilities without all-in-one bloat — toggle every module independently (disabled tools unload completely with zero background usage). Pick only what you need: instant file, full-text, app, bookmark & command search (+ 350 KB MCP), Ctrl+G dialog jump, Spacebar QuickLook, 15 markups, scrolling capture, 32-group desktop pins, 16-lang UI & 50-lang offline OCR + in-place/quick translate, auto-zoom studio, Double-Ctrl live zoom, Lua mouse gestures, SnapZones, Workspaces, persistent clipboard & <2 MB standalone photo viewer.',
         dlInstaller: 'Download Installer (v1.6.27)', dlPortable: 'Portable ZIP (No Install)', viewSource: 'Star on GitHub', copyBtn: 'Copy',
         mobileTip: 'Browsing on a phone or tablet? Tools3000 runs natively on Windows 10/11 (x64 & ARM64). Copy the link to install on your PC later.',
         copyPcLink: 'Copy Link for PC', starForLater: 'Star on GitHub',
-        stat1: 'Idle RAM (0 MB optional search sleep)', stat2: 'Million-file NTFS MFT + USN query', stat3: 'Zero-dependency Rust CLI & MCP server', stat4: 'UI + offline OCR & in-place translation',
+        stat1: 'Idle RAM (0 MB optional search sleep)', stat2: 'Million-file NTFS MFT + USN query', stat3: 'Zero-dependency Rust CLI & MCP server', stat4Val: '16 Langs', stat4: 'UI + 50-lang offline OCR & in-place translation', replacesPrefix: 'Replaces: ',
         demoTitle: 'See It in Action', demoSub: 'Real native workflows on Windows 11 — swipe or tap to zoom on mobile.', tapZoom: 'Zoom',
         benchTitle: 'Real-World Benchmarks: 1 Native App vs 8 Separate Tools',
         benchSub: '40 isolated Windows 11 hardware runs on 3.08M real NTFS files — transparent Private WS, Private Commit & GPU VRAM disclosure.',
@@ -1468,11 +1526,11 @@
         navDemos: '实机演示', navModules: '模块化工具', navSync: '云同步与避让', navMcp: 'MCP 与微内核', navCompare: '同类对比', navStats: '公开统计', navReleases: '版本下载',
         heroBadge: 'v1.6.27 正式发布 · 原生 C++20 & Rust · 零 Electron · GPL-3.0 开源',
         heroTitle: '28 项高频 Windows 效率能力<br /><span class="grad">按需独立开关 · 仅 ~7.6 MB 原生内核</span>',
-        heroSub: '告别十几个后台软件抢热键、吃内存：一站覆盖文件/正文/应用/书签秒搜、Ctrl+G 对话框快跳、空格预览、截图/标注/长图/32 色贴图分组、8 语离线 OCR 与原位/划词翻译、自动运镜录屏、双击 Ctrl 鼠标演示放大、鼠标手势与免费 Lua 脚本、磁吸分屏、工作区快照、历史剪贴板、独立 <2MB 图片查看器与加密云同步。每项均可独立关闭，零后台占用。',
+        heroSub: '告别十几个后台软件抢热键、吃内存：一站覆盖文件/正文/应用/书签秒搜、Ctrl+G 对话框快跳、空格预览、截图/标注/长图/32 色贴图分组、16 语种界面与 50 语离线 OCR 及原位/划词翻译、自动运镜录屏、双击 Ctrl 鼠标演示放大、鼠标手势与免费 Lua 脚本、磁吸分屏、工作区快照、历史剪贴板、独立 <2MB 图片查看器与加密云同步。每项均可独立关闭，零后台占用。',
         dlInstaller: '下载标准安装包 (v1.6.27)', dlPortable: '下载绿色便携包 (免安装)', viewSource: '前往 GitHub 点 Star', copyBtn: '复制命令',
         mobileTip: '当前正在手机/平板上浏览：Tools3000 为 Windows 10/11 原生桌面软件（支持 x64 & ARM64），可先复制链接发到电脑，或在 GitHub 点 Star 收藏。',
         copyPcLink: '复制电脑访问链接', starForLater: 'GitHub 收藏',
-        stat1: '日常待机内存（搜索支持闲置 0 MB 休眠）', stat2: '百万级文件 NTFS MFT 秒搜响应', stat3: '零依赖纯 Rust 命令行与 MCP 服务', stat4: '界面多语言 + 离线识字与原位翻译',
+        stat1: '日常待机内存（搜索支持闲置 0 MB 休眠）', stat2: '百万级文件 NTFS MFT 秒搜响应', stat3: '零依赖纯 Rust 命令行与 MCP 服务', stat4Val: '16 语种', stat4: '界面 16 语种 + 50 语离线识字与原位翻译', replacesPrefix: '常见替代：',
         demoTitle: '全功能实机动态演示', demoSub: '100% 原生工作流动态演示 — 手机端支持左右滑动切换与点击放大查看细节。', tapZoom: '放大查看',
         benchTitle: '同类软件实机对比：1 款 vs 8 款全家桶',
         benchSub: '40 组单软件物理隔离实测（308.5 万真实文件 · Private WS 物理内存、Private Commit 虚拟总账与 GPU 显存零隐藏全披露）。',
@@ -1509,16 +1567,81 @@
       }
     };
 
+    const SITE_LANGUAGES = [
+      { code: 'en', htmlLang: 'en-US', dir: 'ltr', badge: 'EN', name: 'English', imgDir: 'en-US' },
+      { code: 'zh', htmlLang: 'zh-CN', dir: 'ltr', badge: 'ZH', name: '简体中文', imgDir: 'zh-CN' },
+      { code: 'zh-tw', htmlLang: 'zh-TW', dir: 'ltr', badge: 'TW', name: '繁體中文', imgDir: 'zh-TW' },
+      { code: 'ja', htmlLang: 'ja-JP', dir: 'ltr', badge: 'JA', name: '日本語', imgDir: 'ja-JP' },
+      { code: 'ko', htmlLang: 'ko-KR', dir: 'ltr', badge: 'KO', name: '한국어', imgDir: 'ko-KR' },
+      { code: 'ru', htmlLang: 'ru-RU', dir: 'ltr', badge: 'RU', name: 'Русский', imgDir: 'ru-RU' },
+      { code: 'pt-br', htmlLang: 'pt-BR', dir: 'ltr', badge: 'PT', name: 'Português (BR)', imgDir: 'pt-BR' },
+      { code: 'es', htmlLang: 'es-ES', dir: 'ltr', badge: 'ES', name: 'Español', imgDir: 'es-ES' },
+      { code: 'de', htmlLang: 'de-DE', dir: 'ltr', badge: 'DE', name: 'Deutsch', imgDir: 'en-US' },
+      { code: 'fr', htmlLang: 'fr-FR', dir: 'ltr', badge: 'FR', name: 'Français', imgDir: 'en-US' },
+      { code: 'pl', htmlLang: 'pl-PL', dir: 'ltr', badge: 'PL', name: 'Polski', imgDir: 'en-US' },
+      { code: 'tr', htmlLang: 'tr-TR', dir: 'ltr', badge: 'TR', name: 'Türkçe', imgDir: 'en-US' },
+      { code: 'vi', htmlLang: 'vi-VN', dir: 'ltr', badge: 'VI', name: 'Tiếng Việt', imgDir: 'en-US' },
+      { code: 'it', htmlLang: 'it-IT', dir: 'ltr', badge: 'IT', name: 'Italiano', imgDir: 'en-US' },
+      { code: 'id', htmlLang: 'id-ID', dir: 'ltr', badge: 'ID', name: 'Bahasa Indonesia', imgDir: 'en-US' },
+      { code: 'ar', htmlLang: 'ar-SA', dir: 'rtl', badge: 'AR', name: 'العربية', imgDir: 'en-US' }
+    ];
+    const lazyPackCache = new Map();
+
+    function normalizeSiteLang(raw) {
+      const s = String(raw || '').trim().toLowerCase().replace(/_/g, '-');
+      if (!s) return null;
+      if (s.startsWith('zh')) return (s.includes('tw') || s.includes('hk') || s.includes('mo') || s.includes('hant')) ? 'zh-tw' : 'zh';
+      if (s.startsWith('ja')) return 'ja';
+      if (s.startsWith('ko')) return 'ko';
+      if (s.startsWith('ru')) return 'ru';
+      if (s.startsWith('pt')) return 'pt-br';
+      if (s.startsWith('es')) return 'es';
+      if (s.startsWith('de')) return 'de';
+      if (s.startsWith('fr')) return 'fr';
+      if (s.startsWith('pl')) return 'pl';
+      if (s.startsWith('tr')) return 'tr';
+      if (s.startsWith('vi')) return 'vi';
+      if (s.startsWith('it')) return 'it';
+      if (s.startsWith('id') || s === 'in' || s.startsWith('in-')) return 'id';
+      if (s.startsWith('ar')) return 'ar';
+      if (s.startsWith('en')) return 'en';
+      return null;
+    }
+
+    function getSiteLangMeta(code) {
+      return SITE_LANGUAGES.find(x => x.code === code) || SITE_LANGUAGES[0];
+    }
+
     function detectInitialLang() {
       const params = new URLSearchParams(window.location.search);
-      const urlLang = (params.get('lang') || '').trim().toLowerCase();
-      if (urlLang.startsWith('zh')) return 'zh';
-      if (urlLang === 'en' || urlLang.startsWith('en-') || urlLang.startsWith('en_')) return 'en';
+      const fromUrl = normalizeSiteLang(params.get('lang'));
+      if (fromUrl) return fromUrl;
       try {
-        const stored = localStorage.getItem('tools3000_site_lang');
-        if (stored === 'zh' || stored === 'en') return stored;
+        const stored = normalizeSiteLang(localStorage.getItem('tools3000_site_lang'));
+        if (stored) return stored;
       } catch (e) {}
-      return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+      return normalizeSiteLang(navigator.language) || 'en';
+    }
+
+    async function ensureLazyLocalePack(targetLang) {
+      if (targetLang === 'en' || targetLang === 'zh') return null;
+      if (lazyPackCache.has(targetLang)) return lazyPackCache.get(targetLang);
+      try {
+        const resp = await fetch(`./locales/index/${targetLang}.json`, { headers: { Accept: 'application/json' } });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const pack = await resp.json();
+        lazyPackCache.set(targetLang, pack);
+        return pack;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function getActiveUiDict() {
+      if (lang === 'zh') return I18N.zh;
+      if (lang === 'en') return I18N.en;
+      const pack = lazyPackCache.get(lang);
+      return pack && pack.ui ? { ...I18N.en, ...pack.ui } : I18N.en;
     }
 
     function detectInitialTheme() {
@@ -1556,11 +1679,39 @@
       }
     }
 
-    function applyLanguage(persist = false) {
+    let langLoadSeq = 0;
+
+    async function applyLanguage(persist = false) {
+      const seq = ++langLoadSeq;
       if (persist) {
         try { localStorage.setItem('tools3000_site_lang', lang); } catch (e) {}
       }
       render();
+      if (lang !== 'en' && lang !== 'zh' && !lazyPackCache.has(lang)) {
+        await ensureLazyLocalePack(lang);
+        if (seq === langLoadSeq) render();
+      }
+    }
+
+    function renderLangPopover() {
+      const pop = document.getElementById('langPopover');
+      if (!pop) return;
+      pop.innerHTML = '';
+      SITE_LANGUAGES.forEach(item => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.role = 'option';
+        btn.className = 'lang-option' + (item.code === lang ? ' active' : '');
+        btn.setAttribute('aria-selected', String(item.code === lang));
+        btn.innerHTML = `<span class="lang-option__badge">${item.badge}</span><span class="lang-option__name">${item.name}</span>`;
+        btn.onclick = () => {
+          lang = item.code;
+          pop.classList.remove('open');
+          document.getElementById('langBtn').setAttribute('aria-expanded', 'false');
+          void applyLanguage(true);
+        };
+        pop.appendChild(btn);
+      });
     }
 
     function copyTextWithFeedback(text, btn) {
@@ -1589,13 +1740,14 @@
     function renderFilters() {
       const bar = document.getElementById('moduleFilters');
       bar.innerHTML = '';
+      const pack = lazyPackCache.get(lang);
       FILTER_CATS.forEach(c => {
         const b = document.createElement('button');
         b.type = 'button';
         b.role = 'tab';
         b.setAttribute('aria-selected', String(activeFilter === c.id));
         b.className = 'filter-pill' + (activeFilter === c.id ? ' active' : '');
-        b.textContent = lang === 'zh' ? c.zh : c.en;
+        b.textContent = (pack && pack.filterCats && pack.filterCats[c.id]) || (lang === 'zh' ? c.zh : c.en);
         b.onclick = () => {
           activeFilter = c.id;
           renderFilters();
@@ -1608,15 +1760,19 @@
     function renderBento() {
       const grid = document.getElementById('bentoGrid');
       grid.innerHTML = '';
-      MODULES.filter(m => activeFilter === 'all' || m.cat === activeFilter).forEach(m => {
-        const [title, desc] = lang === 'zh' ? m.zh : m.en;
-        const tags = (lang === 'zh' ? m.tagsZh : m.tagsEn) || [];
+      const pack = lazyPackCache.get(lang);
+      const dict = getActiveUiDict();
+      MODULES.forEach((m, idx) => {
+        if (activeFilter !== 'all' && m.cat !== activeFilter) return;
+        const locMod = pack && Array.isArray(pack.modules) ? pack.modules[idx] : null;
+        const [title, desc] = locMod ? [locMod.title, locMod.desc] : (lang === 'zh' ? m.zh : m.en);
+        const tags = (locMod && Array.isArray(locMod.tags) ? locMod.tags : (lang === 'zh' ? m.tagsZh : m.tagsEn)) || [];
         const rep = lang === 'zh' ? m.repZh : m.repEn;
         const tagsHtml = tags.length
           ? `<div class="bento-tags">${tags.map(tg => `<span class="bento-tag">${tg}</span>`).join('')}</div>`
           : '';
         const repHtml = rep
-          ? `<div class="bento-replaces">${lang === 'zh' ? '常见替代：' : 'Replaces: '}<strong>${rep}</strong></div>`
+          ? `<div class="bento-replaces">${dict.replacesPrefix || (lang === 'zh' ? '常见替代：' : 'Replaces: ')}<strong>${rep}</strong></div>`
           : '';
         const card = document.createElement('div');
         card.className = 'bento-card';
@@ -1638,11 +1794,13 @@
 
     function updateDemoStage() {
       const d = DEMOS[activeDemo];
-      const folder = lang === 'zh' ? 'zh-CN' : 'en-US';
-      const src = `./images/${folder}/${d.file}`;
-      const cap = lang === 'zh' ? d.capZh : d.capEn;
+      const meta = getSiteLangMeta(lang);
+      const pack = lazyPackCache.get(lang);
+      const locDemo = pack && pack.demos && pack.demos[d.id];
+      const src = `./images/${meta.imgDir}/${d.file}`;
+      const cap = (locDemo && locDemo.cap) || (lang === 'zh' ? d.capZh : d.capEn);
       document.getElementById('demoImg').src = src;
-      document.getElementById('demoImg').alt = lang === 'zh' ? d.zh : d.en;
+      document.getElementById('demoImg').alt = (locDemo && locDemo.title) || (lang === 'zh' ? d.zh : d.en);
       document.getElementById('demoCaption').textContent = cap;
       document.getElementById('demoCount').textContent = `${activeDemo + 1} / ${DEMOS.length}`;
     }
@@ -1654,8 +1812,8 @@
     }
 
     function updateBenchStage() {
-      const dict = I18N[lang];
-      const suffix = lang === 'zh' ? 'zh' : 'en';
+      const dict = getActiveUiDict();
+      const suffix = (lang === 'zh' || lang === 'zh-tw') ? 'zh' : 'en';
       const img = document.getElementById('benchImg');
       const map = {
         showdown:  { src: `./images/compare/memory-showdown-${suffix}.svg`, alt: dict.benchTab1, cap: dict.benchCapShowdown },
@@ -1682,9 +1840,13 @@
     }
 
     function render() {
-      const dict = I18N[lang];
-      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-      document.getElementById('langBtn').textContent = lang === 'zh' ? 'EN' : '中文';
+      const meta = getSiteLangMeta(lang);
+      const dict = getActiveUiDict();
+      const pack = lazyPackCache.get(lang);
+      document.documentElement.lang = meta.htmlLang;
+      document.documentElement.dir = meta.dir;
+      document.getElementById('langBtn').textContent = meta.name;
+      renderLangPopover();
       document.querySelectorAll('[data-i18n]').forEach(el => {
         const k = el.getAttribute('data-i18n');
         if (dict[k]) el.textContent = dict[k];
@@ -1697,12 +1859,13 @@
       const tabs = document.getElementById('demoTabs');
       tabs.innerHTML = '';
       DEMOS.forEach((d, idx) => {
+        const locDemo = pack && pack.demos && pack.demos[d.id];
         const b = document.createElement('button');
         b.type = 'button';
         b.role = 'tab';
         b.setAttribute('aria-selected', String(idx === activeDemo));
         b.className = 'demo-tab' + (idx === activeDemo ? ' active' : '');
-        b.textContent = lang === 'zh' ? d.zh : d.en;
+        b.textContent = (locDemo && locDemo.title) || (lang === 'zh' ? d.zh : d.en);
         b.onclick = () => { activeDemo = idx; updateDemoStage(); renderTabsActive(true); };
         tabs.appendChild(b);
       });
@@ -1720,10 +1883,19 @@
     }
 
     // Events
-    document.getElementById('langBtn').onclick = () => {
-      lang = lang === 'zh' ? 'en' : 'zh';
-      applyLanguage(true);
+    const langBtnEl = document.getElementById('langBtn');
+    const langPopoverEl = document.getElementById('langPopover');
+    langBtnEl.onclick = (e) => {
+      e.stopPropagation();
+      const open = langPopoverEl.classList.toggle('open');
+      langBtnEl.setAttribute('aria-expanded', String(open));
     };
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest || !e.target.closest('#langMenuWrap')) {
+        langPopoverEl.classList.remove('open');
+        langBtnEl.setAttribute('aria-expanded', 'false');
+      }
+    });
     document.getElementById('themeBtn').onclick = () => applyTheme(theme === 'dark' ? 'light' : 'dark', true);
 
     // Mobile drawer toggle
@@ -1811,6 +1983,8 @@
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closeLightbox();
+        langPopoverEl.classList.remove('open');
+        langBtnEl.setAttribute('aria-expanded', 'false');
         mobileDrawer.classList.remove('open');
         menuToggleBtn.setAttribute('aria-expanded', 'false');
       }

@@ -302,8 +302,9 @@ impl SnapZonesManager {
                 None
             };
             let layout = cfg.resolve_layout_for_monitor(&mon, desktop_id.as_deref());
+            let lang = cfg.resolved_language();
             drag.active_monitor_id = mon.id.clone();
-            drag.active_layout_name = layout.name.clone();
+            drag.active_layout_name = lang.layout_display_name(layout);
             drag.active_highlight_distance_px =
                 layout.effective_highlight_distance(cfg.snap_zones.edge_threshold_px);
             drag.active_layout_is_none = layout.layout_type == ZoneLayoutType::None;
@@ -708,6 +709,7 @@ impl SnapZonesManager {
         }
         let mut weights = vec![0.0f32; zones.len()];
         weights[0] = 1.0;
+        let layout_display = cfg.resolved_language().layout_display_name(layout);
         // 仅渲染 1 次 4K 分层表面（初始 SourceConstantAlpha=56），后续 110ms 淡入 100% 走零重绘 ULW_ALPHA
         let ok = self.ensure_and_render_overlay(
             g,
@@ -716,7 +718,7 @@ impl SnapZonesManager {
             &[0],
             &weights,
             0.22,
-            &layout.name,
+            &layout_display,
             true,
             cfg,
         );
@@ -937,8 +939,9 @@ impl SnapZonesManager {
         let source_alpha = (fade_alpha.clamp(0.10, 1.0) * 255.0).round() as u8;
         let master_a = 1.0f32;
 
-        let num_fmt = gfx.ui_text_format(24.0 * scale, true, true).ok();
-        let title_fmt = gfx.ui_text_format(13.0 * scale, true, true).ok();
+        let lang = cfg.resolved_language();
+        let num_fmt = gfx.ui_text_format_for_lang(lang, 24.0 * scale, true, true).ok();
+        let title_fmt = gfx.ui_text_format_for_lang(lang, 13.0 * scale, true, true).ok();
 
         let merged_preview = if hovered.len() >= 2 {
             merge_zone_rects(zones, hovered)
@@ -1076,10 +1079,13 @@ impl SnapZonesManager {
                             .join(" + ");
                         format!("{layout_name}  ·  {joined}")
                     } else {
-                        format!("{layout_name}  ·  {} Zones", zones.len())
+                        lang.snap_zones_banner(layout_name, zones.len())
                     };
-                    let bw = ((banner_text.chars().count() as f32 * 8.6 + 34.0) * scale)
-                        .clamp(180.0 * scale, w as f32 * 0.62);
+                    let measured_bw = gfx
+                        .measure_text_width(&banner_text, fmt)
+                        .unwrap_or_else(|| banner_text.chars().count() as f32 * 8.6 * scale);
+                    let bw = (measured_bw + 36.0 * scale)
+                        .clamp(180.0 * scale, (w as f32 - 32.0 * scale).max(180.0 * scale));
                     let bh = 30.0 * scale;
                     let bx = (w as f32 - bw) * 0.5;
                     let by = 14.0 * scale;

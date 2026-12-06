@@ -4,14 +4,13 @@
 Tools3000 包管理器清单单一事实源生成与官方门禁校验工具 (Scoop Bucket + Winget 1.10.0)
 
 .DESCRIPTION
-根据目标版本号与真实发布包 SHA-256，幂等生成并校验：
+根据目标版本号与真实发布包 SHA-256，从单一事实源 i18n/winget-locales.json 幂等生成并校验：
   1. bucket/tools3000.json                         (Scoop 自托管 Bucket + 兼容 scoop-extras 官方规范)
   2. packaging/winget/Yy1.Tools3000.yaml           (Winget Version Manifest v1.10.0)
   3. packaging/winget/Yy1.Tools3000.installer.yaml (Winget Installer Manifest v1.10.0)
-  4. packaging/winget/Yy1.Tools3000.locale.en-US.yaml
-  5. packaging/winget/Yy1.Tools3000.locale.zh-CN.yaml
+  4. packaging/winget/Yy1.Tools3000.locale.*.yaml  (Winget 16 语种 DefaultLocale + Locale 清单)
 
-内置 -Validate 门禁：同时校验 Scoop JSON 结构、autoupdate 模板、64 位 SHA-256，并调用系统
+内置 -Validate 门禁：同时校验 Scoop JSON 结构、autoupdate 模板、64 位 SHA-256、16 语种 SSOT 对齐，并调用系统
 winget validate --manifest packaging/winget 执行微软官方 Schema 与策略验证。
 #>
 param(
@@ -37,9 +36,35 @@ $LICENSE_ID            = "GPL-3.0-only"
 $PRODUCT_CODE          = "Tools3000_is1"
 $WINGET_SCHEMA_VERSION = "1.10.0"
 
-$RepoRoot  = Split-Path -Parent $PSScriptRoot
-$BucketDir = Join-Path $RepoRoot "bucket"
-$WingetDir = Join-Path $RepoRoot "packaging\winget"
+$RepoRoot            = Split-Path -Parent $PSScriptRoot
+$BucketDir           = Join-Path $RepoRoot "bucket"
+$WingetDir           = Join-Path $RepoRoot "packaging\winget"
+$WingetLocalesPath   = Join-Path $RepoRoot "i18n\winget-locales.json"
+$LangManifestPath    = Join-Path $RepoRoot "i18n\languages.manifest.json"
+$WINGET_MAX_SHORT_LEN = 256
+$WINGET_MAX_TAGS      = 16
+$WINGET_MAX_TAG_LEN   = 40
+
+function Format-YamlScalar {
+    param([string]$Value)
+    $needsQuotes = (
+        [string]::IsNullOrEmpty($Value) -or
+        $Value -match '^\s|\s$' -or
+        $Value -match ':\s|:\z|\s#' -or
+        $Value -match '^[\[\]\{\}&\*!\|>''"%@`\-\?]' -or
+        $Value -match '[\r\n]'
+    )
+    if ($needsQuotes) {
+        $escaped = $Value.Replace('\', '\\').Replace('"', '\"')
+        return '"' + $escaped + '"'
+    }
+    return $Value
+}
+
+function Normalize-Lf {
+    param([string]$Text)
+    return ($Text -replace "`r`n", "`n").TrimEnd("`r", "`n") + "`n"
+}
 
 function Assert-Sha256Hex {
     param([string]$Value, [string]$Label)
@@ -111,7 +136,7 @@ $ScoopShortcutEntries.Add([string[]]@("Tools3000.exe", "Tools3000"))
 
 $ScoopManifestObj = [ordered]@{
     version      = $Version
-    description  = "Lightweight native C++20/Rust all-in-one Windows productivity suite: instant NTFS file & content search (CLI/MCP), QuickLook, persistent clipboard, SnapZones & Workspaces, Text Expander, file dialog jump, File Locksmith, screenshots with 8-language offline OCR & translation, auto-zoom screen recorder, mouse gestures, and Rust Picasa photo viewer."
+    description  = "Lightweight native C++20/Rust all-in-one Windows productivity suite: instant NTFS file & content search (CLI/MCP), QuickLook, persistent clipboard, SnapZones & Workspaces, Text Expander, file dialog jump, File Locksmith, screenshots with 16-language UI & 50-language offline OCR & translation, auto-zoom screen recorder, mouse gestures, and Rust Picasa photo viewer."
     homepage     = "https://tools3000.org"
     license      = $LICENSE_ID
     notes        = @(
@@ -148,14 +173,55 @@ $ScoopJsonText = ($ScoopManifestObj | ConvertTo-Json -Depth 10) + "`n"
 Write-Utf8NoBom -Path $ScoopJsonPath -Content $ScoopJsonText
 Write-Host "[OK] 已更新 Scoop Bucket 清单: $ScoopJsonPath (v$Version)" -ForegroundColor Green
 
-# ── 2. 生成 Winget 多文件清单 (packaging/winget/Yy1.Tools3000*.yaml) ─────────────
+# ── 2. 从 SSOT 读取 16 语种元数据并生成 Winget 多文件清单 ──────────────────────────
+if (-not (Test-Path -LiteralPath $WingetLocalesPath)) {
+    throw "找不到 Winget 多语言单一事实源数据文件: $WingetLocalesPath"
+}
+$WingetLocalesData = Get-Content -LiteralPath $WingetLocalesPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$DefaultLocale = [string]$WingetLocalesData.defaultLocale
+if ([string]::IsNullOrWhiteSpace($DefaultLocale)) {
+    $DefaultLocale = "en-US"
+}
+$Moniker = [string]$WingetLocalesData.moniker
+if ([string]::IsNullOrWhiteSpace($Moniker)) {
+    $Moniker = "tools3000"
+}
+if (-not $WingetLocalesData.locales) {
+    throw "i18n/winget-locales.json 缺少 locales 映射对象。"
+}
+
+$LocaleEntries = @($WingetLocalesData.locales.PSObject.Properties)
+if ($LocaleEntries.Count -eq 0) {
+    throw "i18n/winget-locales.json 的 locales 为空。"
+}
+
+# 与 i18n/languages.manifest.json 交叉对齐，确保全语种 1:1 覆盖
+if (Test-Path -LiteralPath $LangManifestPath) {
+    $LangManifest = Get-Content -LiteralPath $LangManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $ExpectedWingetLocales = @($LangManifest.languages | ForEach-Object { [string]$_.wingetLocale })
+    $DefinedWingetLocales  = @($LocaleEntries | ForEach-Object { $_.Name })
+    foreach ($expLoc in $ExpectedWingetLocales) {
+        if ($DefinedWingetLocales -notcontains $expLoc) {
+            throw "i18n/winget-locales.json 缺少 languages.manifest.json 声明的语种: '$expLoc'"
+        }
+    }
+}
+
+$HasDefaultLocale = $false
+foreach ($entry in $LocaleEntries) {
+    if ($entry.Name -eq $DefaultLocale) { $HasDefaultLocale = $true }
+}
+if (-not $HasDefaultLocale) {
+    throw "i18n/winget-locales.json 未包含默认语种 '$DefaultLocale'"
+}
+
 $WingetVersionYaml = @"
 # Created using Tools3000 update-package-manifests.ps1
 # yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.$WINGET_SCHEMA_VERSION.schema.json
 
 PackageIdentifier: $PACKAGE_IDENTIFIER
 PackageVersion: $Version
-DefaultLocale: en-US
+DefaultLocale: $DefaultLocale
 ManifestType: version
 ManifestVersion: $WINGET_SCHEMA_VERSION
 "@
@@ -188,13 +254,52 @@ ManifestType: installer
 ManifestVersion: $WINGET_SCHEMA_VERSION
 "@
 
-$WingetLocaleEnYaml = @"
+Write-Utf8NoBom -Path (Join-Path $WingetDir "$PACKAGE_IDENTIFIER.yaml")           -Content (Normalize-Lf $WingetVersionYaml)
+Write-Utf8NoBom -Path (Join-Path $WingetDir "$PACKAGE_IDENTIFIER.installer.yaml") -Content (Normalize-Lf $WingetInstallerYaml)
+
+$GeneratedLocaleFiles = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+foreach ($entry in $LocaleEntries) {
+    $localeCode = [string]$entry.Name
+    $meta       = $entry.Value
+    $isDefault  = ($localeCode -eq $DefaultLocale)
+    $schemaKind = if ($isDefault) { "defaultLocale" } else { "locale" }
+
+    $shortDesc = ([string]$meta.shortDescription).Trim()
+    $longDesc  = ([string]$meta.description).Trim()
+    $tags      = @($meta.tags | ForEach-Object { ([string]$_).Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+
+    if ($shortDesc.Length -lt 3 -or $shortDesc.Length -gt $WINGET_MAX_SHORT_LEN) {
+        throw "[$localeCode] ShortDescription 长度不合法 ($($shortDesc.Length) 字符，允许 3..$WINGET_MAX_SHORT_LEN)"
+    }
+    if ([string]::IsNullOrWhiteSpace($longDesc)) {
+        throw "[$localeCode] Description 不能为空"
+    }
+    if ($tags.Count -eq 0 -or $tags.Count -gt $WINGET_MAX_TAGS) {
+        throw "[$localeCode] Tags 数量不合法 ($($tags.Count)，允许 1..$WINGET_MAX_TAGS)"
+    }
+    $seenTags = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($t in $tags) {
+        if ($t.Length -gt $WINGET_MAX_TAG_LEN) {
+            throw "[$localeCode] Tag '$t' 超出最大长度 $WINGET_MAX_TAG_LEN"
+        }
+        if (-not $seenTags.Add($t)) {
+            throw "[$localeCode] 存在重复 Tag: '$t'"
+        }
+    }
+
+    $descLines = ($longDesc -replace "`r`n", "`n").Split("`n") | ForEach-Object { "  $_" }
+    $descBlock = $descLines -join "`n"
+    $tagBlock  = ($tags | ForEach-Object { "- $(Format-YamlScalar $_)" }) -join "`n"
+    $monikerLine = if ($isDefault) { "Moniker: $(Format-YamlScalar $Moniker)`n" } else { "" }
+
+    $localeYaml = @"
 # Created using Tools3000 update-package-manifests.ps1
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.$WINGET_SCHEMA_VERSION.schema.json
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.$schemaKind.$WINGET_SCHEMA_VERSION.schema.json
 
 PackageIdentifier: $PACKAGE_IDENTIFIER
 PackageVersion: $Version
-PackageLocale: en-US
+PackageLocale: $localeCode
 Publisher: $PUBLISHER_NAME
 PublisherUrl: https://github.com/$REPO_OWNER
 PublisherSupportUrl: $REPO_URL/issues
@@ -205,68 +310,31 @@ License: $LICENSE_ID
 LicenseUrl: $REPO_URL/blob/main/LICENSE
 Copyright: Copyright (c) 2026 $PUBLISHER_NAME & Tools3000 contributors
 CopyrightUrl: $REPO_URL/blob/main/LICENSE
-ShortDescription: Lightweight native C++20/Rust all-in-one Windows productivity suite with instant file/content search, clipboard history, SnapZones, offline OCR, screen recorder, and mouse gestures.
+ShortDescription: $(Format-YamlScalar $shortDesc)
 Description: |-
-  Tools3000 unifies everyday Windows desktop utilities into one lightweight native C++20 and Rust application (~2-6 MB host RAM): millisecond NTFS file, app, bookmark & full-text document search (with 350 KB Rust CLI/MCP), QuickLook preview, persistent clipboard history, SnapZones & Workspaces window manager, Text Expander, File Dialog quick jump, File Locksmith, scrolling capture, precision screenshot markup, grouped desktop pins, 8-language offline OCR & in-place translation, auto-zoom screen recording Studio, global mouse gestures, and a standalone <2 MB Rust Picasa photo viewer. Local-first with zero PII or usage tracking, GPL-3.0 open source.
-Moniker: tools3000
-Tags:
-- file-search
-- quicklook
-- clipboard
-- screenshot
-- annotation
-- ocr
-- screen-recorder
-- mouse-gestures
-- window-manager
-- productivity
-- utility
-- offline
-- open-source
+$descBlock
+${monikerLine}Tags:
+$tagBlock
 ReleaseNotesUrl: $ReleaseUrl
-ManifestType: defaultLocale
+ManifestType: $schemaKind
 ManifestVersion: $WINGET_SCHEMA_VERSION
 "@
 
-$WingetLocaleZhYaml = @"
-# Created using Tools3000 update-package-manifests.ps1
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.locale.$WINGET_SCHEMA_VERSION.schema.json
+    $fileName = "$PACKAGE_IDENTIFIER.locale.$localeCode.yaml"
+    $outPath  = Join-Path $WingetDir $fileName
+    Write-Utf8NoBom -Path $outPath -Content (Normalize-Lf $localeYaml)
+    [void]$GeneratedLocaleFiles.Add($fileName)
+}
 
-PackageIdentifier: $PACKAGE_IDENTIFIER
-PackageVersion: $Version
-PackageLocale: zh-CN
-Publisher: $PUBLISHER_NAME
-PublisherUrl: https://github.com/$REPO_OWNER
-PublisherSupportUrl: $REPO_URL/issues
-Author: $PUBLISHER_NAME
-PackageName: $PACKAGE_NAME
-PackageUrl: $REPO_URL
-License: $LICENSE_ID
-LicenseUrl: $REPO_URL/blob/main/LICENSE
-Copyright: Copyright (c) 2026 $PUBLISHER_NAME & Tools3000 contributors
-CopyrightUrl: $REPO_URL/blob/main/LICENSE
-ShortDescription: 轻量原生的 Windows 多合一效率工具集，集极速文件与正文搜索、剪贴板历史、磁吸分屏、8 语种离线 OCR 翻译、自动运镜录屏与鼠标手势于一体。
-Description: |-
-  Tools3000 基于原生 C++20 与 Rust 构建（主进程常驻约 2-6 MB），将毫秒级 NTFS 文件/应用/书签与文档正文搜索（含 350 KB CLI/MCP）、空格快速预览、持久化剪贴板历史、磁吸分屏与工作区快照、文本扩展、文件对话框快跳、文件占用解锁、滚动长截图、精准标注与贴图分组、8 语种离线 OCR 与原位翻译、自动运镜录屏演播室、全局鼠标手势及独立 Rust Picasa 看图器整合为单一软件。核心功能本地运行、无任何个人隐私或行为追踪、GPL-3.0 开源免费。
-Tags:
-- 文件搜索
-- 截图
-- 贴图
-- 文字识别
-- 录屏
-- 鼠标手势
-- 效率工具
-- 开源
-ReleaseNotesUrl: $ReleaseUrl
-ManifestType: locale
-ManifestVersion: $WINGET_SCHEMA_VERSION
-"@
+# 幂等清理不在 SSOT 内的历史残留 locale 文件
+Get-ChildItem -LiteralPath $WingetDir -Filter "$PACKAGE_IDENTIFIER.locale.*.yaml" -File -ErrorAction SilentlyContinue | ForEach-Object {
+    if (-not $GeneratedLocaleFiles.Contains($_.Name)) {
+        Remove-Item -LiteralPath $_.FullName -Force
+        Write-Host "[CLEAN] 已移除过期的 Winget 语言清单: $($_.Name)" -ForegroundColor Yellow
+    }
+}
 
-Write-Utf8NoBom -Path (Join-Path $WingetDir "$PACKAGE_IDENTIFIER.yaml")              -Content ($WingetVersionYaml.TrimEnd() + "`n")
-Write-Utf8NoBom -Path (Join-Path $WingetDir "$PACKAGE_IDENTIFIER.installer.yaml")    -Content ($WingetInstallerYaml.TrimEnd() + "`n")
-Write-Utf8NoBom -Path (Join-Path $WingetDir "$PACKAGE_IDENTIFIER.locale.en-US.yaml") -Content ($WingetLocaleEnYaml.TrimEnd() + "`n")
-Write-Utf8NoBom -Path (Join-Path $WingetDir "$PACKAGE_IDENTIFIER.locale.zh-CN.yaml") -Content ($WingetLocaleZhYaml.TrimEnd() + "`n")
-Write-Host "[OK] 已更新 Winget 清单目录: $WingetDir (v$Version)" -ForegroundColor Green
+Write-Host "[OK] 已更新 Winget 清单目录: $WingetDir (v$Version · $($GeneratedLocaleFiles.Count) 个语种)" -ForegroundColor Green
 
 # ── 3. 自动化门禁校验 (-Validate) ───────────────────────────────────────────────
 if ($Validate) {

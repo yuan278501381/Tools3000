@@ -204,12 +204,15 @@
   color: var(--text-primary);
   word-break: break-all;
   user-select: text;
+  direction: ltr;
+  text-align: left;
+  unicode-bidi: isolate;
 }
 
 .privacy-preview__url-method {
   color: var(--success);
   font-weight: 650;
-  margin-right: 6px;
+  margin-inline-end: 6px;
 }
 
 .privacy-preview__muted-hint {

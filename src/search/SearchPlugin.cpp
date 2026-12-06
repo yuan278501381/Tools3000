@@ -2,6 +2,7 @@
 #include "core/Tools3000Version.h"
 #include "core/logger/Logger.h"
 #include "core/ipc/MessageBridge.h"
+#include "core/i18n/UiI18n.h"
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/ContextualShortcutPolicy.h"
 #include "core/hotkey/HotkeyManager.h"
@@ -947,9 +948,9 @@ SearchMemoryPolicyConfig readMemoryPolicyFromConfig() {
 }
 
 bool isPreferChineseLanguageFromConfig() {
-    const std::string lang = tools3000::core::ConfigManager::instance().get<std::string>("/general/language", "zh-CN");
-    return lang.empty() ||
-           (lang.size() >= 2 && (lang[0] == 'z' || lang[0] == 'Z') && (lang[1] == 'h' || lang[1] == 'H'));
+    const auto lang = tools3000::core::UiI18n::getEffectiveLanguage();
+    return lang == tools3000::core::UiLanguage::ZhCN ||
+           lang == tools3000::core::UiLanguage::ZhTW;
 }
 
 std::vector<std::string> readPortableAppDirsFromConfig() {

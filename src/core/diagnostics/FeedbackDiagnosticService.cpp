@@ -1,6 +1,7 @@
 #include "core/diagnostics/FeedbackDiagnosticService.h"
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/i18n/UiI18n.h"
 #include "core/plugin/PluginManager.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/WinUtils.h"
@@ -167,26 +168,28 @@ std::string queryWindowsBuildString() {
 }
 
 std::string resolveEffectiveSupportedLocale(const std::string& configuredLang) {
-    std::string raw = configuredLang;
-    if (raw.empty() || raw == "auto") {
-        wchar_t sysLoc[LOCALE_NAME_MAX_LENGTH]{};
-        if (GetUserDefaultLocaleName(sysLoc, LOCALE_NAME_MAX_LENGTH) > 0) {
-            raw = WinUtils::wstringToUtf8(sysLoc);
-        } else {
-            raw = "en";
-        }
+    const UiLanguage resolved = UiI18n::isFollowSystemSetting(configuredLang)
+        ? UiI18n::detectSystemLanguage()
+        : UiI18n::parseLanguageTag(configuredLang);
+    switch (resolved) {
+        case UiLanguage::ZhCN: return "zh-CN";
+        case UiLanguage::ZhTW: return "zh-TW";
+        case UiLanguage::JaJP: return "ja";
+        case UiLanguage::KoKR: return "ko";
+        case UiLanguage::RuRU: return "ru";
+        case UiLanguage::PtBR: return "pt-BR";
+        case UiLanguage::EsES: return "es";
+        case UiLanguage::DeDE: return "de";
+        case UiLanguage::FrFR: return "fr";
+        case UiLanguage::PlPL: return "pl";
+        case UiLanguage::TrTR: return "tr";
+        case UiLanguage::ViVN: return "vi";
+        case UiLanguage::ItIT: return "it";
+        case UiLanguage::IdID: return "id";
+        case UiLanguage::ArSA: return "ar";
+        case UiLanguage::EnUS:
+        default:               return "en";
     }
-    const std::string lower = WinUtils::toLower(raw);
-    if (lower.rfind("zh-tw", 0) == 0 || lower.rfind("zh-hk", 0) == 0 || lower.rfind("zh-mo", 0) == 0 || lower.find("hant") != std::string::npos) {
-        return "zh-TW";
-    }
-    if (lower.rfind("zh", 0) == 0) return "zh-CN";
-    if (lower.rfind("ja", 0) == 0) return "ja";
-    if (lower.rfind("ko", 0) == 0) return "ko";
-    if (lower.rfind("ru", 0) == 0) return "ru";
-    if (lower.rfind("pt", 0) == 0) return "pt-BR";
-    if (lower.rfind("es", 0) == 0) return "es";
-    return "en";
 }
 
 std::string buildLocalizedPasteGuideMarkdown(const std::string& effectiveLocale) {
@@ -210,6 +213,30 @@ std::string buildLocalizedPasteGuideMarkdown(const std::string& effectiveLocale)
     }
     if (effectiveLocale == "es") {
         return "> **[Consejo] El paquete de diagnóstico anonimizado .zip (con la captura incluida) está en el portapapeles** — haz clic abajo y pulsa **Ctrl+V** para adjuntarlo!";
+    }
+    if (effectiveLocale == "de") {
+        return "> **[Tipp] Das anonymisierte Diagnosepaket .zip (inkl. Screenshot) wurde in die Zwischenablage kopiert** — klicke unten und drücke **Ctrl+V**, um es sofort anzuhängen!";
+    }
+    if (effectiveLocale == "fr") {
+        return "> **[Astuce] Le pack de diagnostic anonymisé .zip (capture d'écran incluse) a été copié dans le presse-papiers** — cliquez ci-dessous et appuyez sur **Ctrl+V** pour le joindre immédiatement !";
+    }
+    if (effectiveLocale == "pl") {
+        return "> **[Wskazówka] Zanonimizowany pakiet diagnostyczny .zip (ze zrzutem ekranu) został skopiowany do schowka** — kliknij poniżej i naciśnij **Ctrl+V**, aby go od razu dołączyć!";
+    }
+    if (effectiveLocale == "tr") {
+        return "> **[İpucu] Anonimleştirilmiş tanılama paketi .zip (ekran görüntüsü dahil) panoya kopyalandı** — aşağıya tıklayıp **Ctrl+V** tuşlarına basarak anında ekleyin!";
+    }
+    if (effectiveLocale == "vi") {
+        return "> **[Mẹo] Gói chẩn đoán đã ẩn danh .zip (kèm ảnh chụp màn hình) đã được sao chép vào bảng nhớ tạm** — nhấp vào bên dưới và nhấn **Ctrl+V** để đính kèm ngay!";
+    }
+    if (effectiveLocale == "it") {
+        return "> **[Suggerimento] Il pacchetto diagnostico anonimizzato .zip (con screenshot incluso) è stato copiato negli appunti** — fai clic qui sotto e premi **Ctrl+V** per allegarlo subito!";
+    }
+    if (effectiveLocale == "id") {
+        return "> **[Tips] Paket diagnostik teranonimisasi .zip (termasuk tangkapan layar) telah disalin ke papan klip** — klik di bawah dan tekan **Ctrl+V** untuk langsung melampirkannya!";
+    }
+    if (effectiveLocale == "ar") {
+        return "> **[تلميح] تم نسخ حزمة التشخيص مجهولة الهوية .zip (مع لقطة الشاشة المرفقة) إلى الحافظة** — انقر أدناه واضغط **Ctrl+V** لإرفاقها فورا!";
     }
     return "> **[Tip] The redacted diagnostic .zip (with screenshot bundled inside) has been copied to your clipboard** — click below and press **Ctrl+V** to attach it instantly!";
 }

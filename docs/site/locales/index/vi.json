@@ -1,0 +1,306 @@
+{
+  "ui": {
+    "navDemos": "Demo thực tế",
+    "navModules": "Công cụ mô-đun",
+    "navSync": "Đồng bộ & Bảo mật",
+    "navMcp": "MCP & Vi nhân",
+    "navCompare": "So sánh",
+    "navReleases": "Phiên bản",
+    "heroBadge": "Đã phát hành v1.6.27 · C++20 & Rust gốc · Không Electron · GPL-3.0",
+    "heroTitle": "28 công cụ Windows chuyên sâu.<br /><span class=\"grad\">Một vi nhân gốc chỉ ~7.6 MB.</span>",
+    "heroSub": "Thay thế các tiện ích rời rạc mà không cồng kềnh — bật/tắt độc lập từng mô-đun (công cụ bị tắt sẽ giải phóng hoàn toàn với mức tiêu thụ nền bằng 0). Chỉ chọn thứ bạn cần: tìm kiếm tức thì tệp, toàn văn, ứng dụng, dấu trang & lệnh (+ 350 KB MCP), nhảy hộp thoại Ctrl+G, QuickLook bằng phím Space, 15 chú thích, chụp cuộn trang, ghim màn hình 32 nhóm màu, giao diện 16 ngôn ngữ, OCR ngoại tuyến 50 ngôn ngữ & dịch nhanh/dịch trực tiếp tại chỗ, studio tự động thu phóng, phóng to trực tiếp khi nhấn đúp Ctrl, cử chỉ chuột Lua, SnapZones, Không gian làm việc, Bảng nhớ tạm bền vững & trình xem ảnh độc lập <2 MB.",
+    "dlInstaller": "Tải bộ cài đặt (v1.6.27)",
+    "dlPortable": "Bản Portable ZIP (Không cần cài)",
+    "viewSource": "Tặng Star trên GitHub",
+    "copyBtn": "Sao chép",
+    "mobileTip": "Bạn đang duyệt trên điện thoại hoặc máy tính bảng? Tools3000 chạy gốc trên Windows 10/11 (x64 & ARM64). Sao chép liên kết để cài đặt trên PC sau.",
+    "copyPcLink": "Sao chép liên kết cho PC",
+    "starForLater": "Tặng Star trên GitHub",
+    "stat1": "RAM chờ (0 MB khi bật ngủ tìm kiếm)",
+    "stat2": "Truy vấn hàng triệu tệp NTFS MFT + USN",
+    "stat3": "Rust CLI & máy chủ MCP không phụ thuộc",
+    "stat4": "Giao diện + OCR ngoại tuyến & dịch trực tiếp tại chỗ",
+    "demoTitle": "Xem hoạt động thực tế",
+    "demoSub": "Quy trình làm việc gốc thực tế trên Windows 11 — vuốt hoặc chạm để phóng to trên di động.",
+    "tapZoom": "Phóng to",
+    "benchTitle": "Đo lường thực tế: 1 ứng dụng gốc vs 8 công cụ riêng lẻ",
+    "benchSub": "40 lượt chạy tách biệt trên phần cứng Windows 11 với 3.08M tệp NTFS thực tế — công bố minh bạch Private WS, Private Commit & GPU VRAM.",
+    "benchTab1": "Tổng mức dùng & Dòng thời gian trực tiếp",
+    "benchTab2": "8 tác vụ thực tế: T0 -> Đỉnh -> +30s",
+    "benchTab3": "Bản đồ đối chiếu 28 công cụ chuyên sâu",
+    "benchPill1": "14.5 MB vs 1,181 MB (81.7x)",
+    "benchPill2": "0.0 MB VRAM",
+    "benchPill3": "96.9 MB vs 1,195 MB Ổ đĩa",
+    "benchCapShowdown": "Cùng 8 tác vụ tuần tự từ lúc khởi chạy đến khi thao tác và +30s nghỉ — mốc tham chiếu Qt chụp/OCR gốc (PixPin) tăng vọt lên 255 MB trong khi Tools3000 hạ thẳng xuống còn 5–20 MB.",
+    "benchCapWorkload": "8 hạng mục tác vụ thực tế từ mức nền trước tác vụ (T0) -> đỉnh xử lý (T1) -> thu hồi sau +30s (T3), công bố minh bạch cả điểm thắng lẫn lợi thế đỉnh đơn lẻ của từng công cụ riêng.",
+    "benchCapLandscape": "Toàn bộ 28 công cụ Windows chuyên sâu được đối chiếu với các tiện ích độc lập phổ biến (ShareX, Everything, Listary, FocuSee, ZoomIt, Ditto, PowerToys, IrfanView) kèm ranh giới chuyên sâu minh bạch.",
+    "modTitle": "28 công cụ chuyên sâu · 16 mô-đun bật/tắt độc lập",
+    "modSub": "Xem chi tiết từng tính năng cụ thể và các công cụ độc lập mà nó thay thế — mô-đun bị tắt sẽ giải phóng hoàn toàn với 0 tiến trình, 0 hook & 0 RAM.",
+    "archTitle": "Thiết kế cho quy trình nhiều PC, quyền riêng tư & phần mềm chuyên nghiệp",
+    "archSub": "Mặc định ưu tiên cục bộ với 0 PII hay theo dõi, cổng cập nhật chọn tắt có thể kiểm toán, đồng bộ đám mây mã hóa đầu cuối tùy chọn và tự động tránh xung đột trong phần mềm chuyên dụng.",
+    "syncTitle": "Đồng bộ cấu hình đa PC mã hóa đầu cuối",
+    "syncDesc": "Sao lưu và khôi phục cài đặt, phím tắt, quy tắc phạm vi & tập lệnh Lua tùy chỉnh giữa nhiều PC mà không cần tạo tài khoản.",
+    "syncBullet1": "Thư mục đồng bộ OneDrive / Google Drive, WebDAV & lưu trữ tương thích S3 (R2 / OSS / MinIO)",
+    "syncBullet2": "Tùy chọn mã hóa mật khẩu cục bộ AES-256-GCM & lưu thông tin xác thực qua Windows DPAPI",
+    "syncBullet3": "Tự động sao lưu âm thầm khi thoát với lịch sử bản chụp cuốn chiếu & khôi phục đám mây 1 cú nhấp",
+    "bypassTitle": "Tự động nhường quyền không xung đột cho phần mềm chuyên nghiệp",
+    "bypassDesc": "Được thiết kế để hoàn toàn vô hình bất cứ khi nào công cụ chuyên nghiệp cần kéo chuột phải gốc hoặc phím tắt chuyên dụng.",
+    "bypassBullet1": "Bỏ qua cử chỉ chuột phải với độ trễ bằng 0 trong hơn 30 ứng dụng CAD, UG/NX, SolidWorks, EDA & 3D",
+    "bypassBullet2": "Tự động nhường từng phím tắt theo ứng dụng tiền cảnh (ví dụ: Alt+X nhường mượt cho Execute SQL trong SSMS & Emacs)",
+    "bypassBullet3": "Chế độ không làm phiền toàn màn hình thông minh (tự tạm dừng trong game, giữ nguyên Keycast/Spotlight/Chụp ảnh khi trình chiếu PowerPoint)",
+    "mcpTitle": "Máy chủ MCP cục bộ 350 KB sẵn sàng cho AI",
+    "mcpDesc": "Cấp cho Claude Desktop, Cursor hoặc Windsurf khả năng tìm kiếm NTFS & toàn văn tài liệu chỉ đọc tức thì mà không cần Node.js hay Python. Mặc định phải chủ động bật và chặn cứng .ssh, .env cùng các khóa riêng tư.",
+    "copyMcp": "Sao chép cấu hình MCP",
+    "kernelTitle": "Vi nhân gốc & Quyền riêng tư 0-PII có thể kiểm chứng",
+    "kernelDesc": "Thiết kế cho hàng thập kỷ sử dụng êm ái hằng ngày: không Electron, thu hồi RAM vật lý ở nhánh nguội, dịch vụ tìm kiếm chỉ chạy theo yêu cầu và hạ tầng cập nhật mã nguồn mở có thể kiểm toán.",
+    "kernelBullet1": "Mức chiếm dụng mặc định khi nghỉ ~7.6 MB WS; dịch vụ tìm kiếm luôn giữ trạng thái Dừng (DEMAND_START) cho đến khi bạn gọi",
+    "kernelBullet2": "Không PII, không nhật ký IP, không ID thiết bị — 3 khe đếm chọn tắt tách biệt vật lý (api.tools3000.org) kèm xem trước URL trực tiếp trong ứng dụng và trang thống kê công khai mở",
+    "kernelBullet3": "Mỗi bản phát hành đều đi kèm SHA256SUMS.txt, SPDX SBOM & mã nguồn GPL-3.0 — bản dựng gốc cho x64 & ARM64",
+    "publicStatsBtn": "Thống kê công khai trực tiếp",
+    "privacyAuditBtn": "Chính sách riêng tư & Kiểm toán",
+    "navStats": "Thống kê công khai",
+    "kernelCompareBtn": "Xem đầy đủ so sánh 40 lượt chạy ->",
+    "openCompareBtn": "Đối chiếu 28 tính năng & Bộ tính RAM ->",
+    "stat4Val": "16 ngôn ngữ",
+    "replacesPrefix": "Thay thế: "
+  },
+  "filterCats": {
+    "all": "Tất cả 16 mô-đun (28 công cụ)",
+    "search": "Tìm kiếm & Nhập liệu",
+    "media": "Chụp ảnh, Ghim, OCR & Studio",
+    "system": "Cửa sổ, Xem ảnh & Hệ thống"
+  },
+  "demos": {
+    "search": {
+      "title": "Tìm kiếm toàn năng & QuickLook",
+      "cap": "Alt + Space: hơn 3M+ tệp NTFS, ứng dụng đã cài, 37 lệnh hệ thống & dấu trang trình duyệt ngoại tuyến kèm Favicon thật + QuickLook bằng phím Space."
+    },
+    "content": {
+      "title": "Tìm kiếm toàn văn tài liệu",
+      "cap": "content: quét Rust SIMD xuyên qua nội dung PDF, Office & mã nguồn kèm dòng ngữ cảnh tô sáng và không tải về tệp đám mây giữ chỗ."
+    },
+    "capture": {
+      "title": "Ảnh chụp màn hình & 15 chú thích",
+      "cap": "F1 bắt dính UI thông minh, 15 chú thích vector, kính lúp nét đứt, tẩy xóa OpenCV, khung nền Canvas/macOS miễn phí & mẫu vùng ghim sẵn."
+    },
+    "scroll": {
+      "title": "Chụp cuộn trang thông minh",
+      "cap": "Chụp cuộn trang kết hợp tự động + thủ công, tự loại bỏ thanh tiêu đề cố định, bản đồ thu nhỏ trực tiếp & cắt đầu/cuối không mất chất lượng."
+    },
+    "pins": {
+      "title": "Ghim màn hình & 32 nhóm màu",
+      "cap": "F3 thu phóng con lăn 120Hz + đổi kích thước 8 hướng, 32 nhóm ghim màu bật/tắt nhóm tức thì, tự động xếp lớp & nén RAM lạnh 4K không mất dữ liệu giảm 94%."
+    },
+    "ocr": {
+      "title": "OCR ngoại tuyến 50 ngôn ngữ",
+      "cap": "Tích hợp PP-OCRv6 hỗ trợ 50 ngôn ngữ ngoại tuyến kèm xóa dấu mộc, tái tạo bảng, chọn văn bản trực tiếp & sửa chữ ngay tại chỗ."
+    },
+    "translate": {
+      "title": "Dịch trực tiếp tại chỗ 1:1",
+      "cap": "Lớp phủ ảnh chụp màn hình 1:1 sạch sẽ bảo toàn mã lệnh, kênh kép không cần key + BYOK/Ollama, cùng dịch nhanh Alt+X không dùng WebView."
+    },
+    "record": {
+      "title": "Studio Quay màn hình tự động thu phóng",
+      "cap": "Thu phóng theo cú nhấp chuột kiểu lò xo giảm chấn tới hạn, nghiêng 3D, 49 phông nền & cắt sóng âm — xuất MP4 không hình mờ, GIF & WebP cho Discord/Slack."
+    },
+    "presenter": {
+      "title": "Phóng to trực tiếp & Keycast",
+      "cap": "Nhấn đúp Ctrl để phóng to tương tác mượt mà 2.2x mà vẫn nhấp chuột & gõ phím bình thường, kèm đèn rọi tâm điểm & Keycast Direct2D gốc (an toàn với PPT)."
+    },
+    "window_manager": {
+      "title": "SnapZones & Không gian làm việc",
+      "cap": "Động cơ Rust + Slint Fluent chọn bật (0 VRAM, 0 RAM khi tắt): chia ô từ tính SnapZones, trung tâm Không gian làm việc nhận diện thư mục/IDE & Fluent Alt+Tab (nhảy 1–9)."
+    },
+    "gesture": {
+      "title": "Cử chỉ chuột & Tập lệnh Lua",
+      "cap": "Cử chỉ đa nút, dừng nhẹ để hủy, tập lệnh tự động hóa Lua miễn phí, lăn chuột cạnh màn hình chỉnh âm lượng & bỏ qua chuột phải 0ms trong 33 ứng dụng CAD/3D."
+    },
+    "clipboard": {
+      "title": "Lịch sử Bảng nhớ tạm",
+      "cap": "Alt + V / tiếp quản gọn gàng Win + V: lưu trữ nguyên tử bằng Rust, dán đổi tên tệp không mất tiêu điểm, kéo để dán, gộp nhiều mục theo thứ tự & OCR ảnh."
+    },
+    "dialog": {
+      "title": "Nhảy hộp thoại Ctrl+G",
+      "cap": "Nhấn Ctrl + G trong hộp thoại Mở/Lưu để nhảy thẳng tới thư mục đang mở, hoặc Ctrl + Shift + G để tìm thư mục nội tuyến mà không ghi đè tên tệp."
+    },
+    "viewer": {
+      "title": "Trình xem ảnh <2 MB",
+      "cap": "Bản tái hiện Picasa bằng Rust + Direct2D <2 MB không phụ thuộc, chạy độc lập — thu phóng giảm chấn mượt mà, sắc nét 4K & hỗ trợ 41 định dạng (RAW/PSD/AVIF/SVG)."
+    },
+    "expander": {
+      "title": "Mở rộng văn bản",
+      "cap": "Giao diện trực quan (không cần YAML): gõ ;mail hoặc ;date ở bất kỳ đâu để bung đoạn mẫu & 15 macro động, tự động loại trừ trình quản lý mật khẩu."
+    },
+    "caps_layer": {
+      "title": "Ánh xạ bàn phím",
+      "cap": "Ánh xạ bàn phím chọn bật kèm lớp CapsLock công thái học (0 hook khi tắt): phím mũi tên hàng chính Caps+IJKL, phím chỉnh sửa & hồ sơ phím tắt tự động theo từng ứng dụng."
+    },
+    "locksmith": {
+      "title": "Mở khóa tệp đang bị chiếm 0-RAM",
+      "cap": "Không có tiến trình chờ cho đến khi gọi từ menu chuột phải hoặc Tìm kiếm — kiểm tra tiến trình đang khóa và mở khóa tệp cứng đầu gọn gàng."
+    }
+  },
+  "modules": [
+    {
+      "idx": 0,
+      "title": "Tìm kiếm toàn năng tệp, ứng dụng & dấu trang",
+      "desc": "Tìm kiếm NTFS MFT tính bằng mili-giây trên 3M+ tệp, ứng dụng đã cài, 37 lệnh hệ thống & dấu trang ngoại tuyến với Favicon thật, kèm QuickLook phím Space chọn bật & MCP 350 KB.",
+      "tags": [
+        "3M+ NTFS",
+        "Ứng dụng & Dấu trang",
+        "Space QuickLook",
+        "350 KB MCP"
+      ]
+    },
+    {
+      "idx": 1,
+      "title": "Tìm kiếm toàn văn tài liệu",
+      "desc": "Quét toàn văn Rust SIMD xuyên qua PDF, Office, Markdown & mã nguồn với xếp hạng độ liên quan 4 tầng và không tải về tệp giữ chỗ đám mây.",
+      "tags": [
+        "PDF/Office/Code",
+        "Xếp hạng 4 tầng",
+        "Không tải giữ chỗ"
+      ]
+    },
+    {
+      "idx": 2,
+      "title": "Nhảy nhanh & tìm kiếm hộp thoại tệp Ctrl+G",
+      "desc": "Nhấn Ctrl+G trong hộp thoại Mở/Lưu để nhảy tới thư mục đang hoạt động hoặc Ctrl+Shift+G để tìm thư mục nội tuyến mà không ghi đè tên tệp khi Lưu thành.",
+      "tags": [
+        "Nhảy Ctrl+G",
+        "Tìm thư mục nội tuyến",
+        "An toàn Save-As"
+      ]
+    },
+    {
+      "idx": 3,
+      "title": "Lịch sử Bảng nhớ tạm bền vững",
+      "desc": "Lưu trữ Rust chống mất dữ liệu qua các lần khởi động lại, tiếp quản gọn Win+V, dán đổi tên tệp không mất tiêu điểm, kéo-thả để dán, gộp nhiều mục theo thứ tự & OCR ảnh.",
+      "tags": [
+        "Tiếp quản Win+V",
+        "Đổi tên không mất tiêu điểm",
+        "Kéo để dán"
+      ]
+    },
+    {
+      "idx": 4,
+      "title": "Mở rộng văn bản trực quan (Chọn bật)",
+      "desc": "Giao diện hiện đại không cần YAML: 15 macro động (lệch ngày, UUID, con trỏ), hộp cát thử nghiệm trực tiếp & tự động loại trừ trình quản lý mật khẩu. 0 hook khi tắt.",
+      "tags": [
+        "Giao diện trực quan",
+        "15 Macro",
+        "0 Hook khi tắt"
+      ]
+    },
+    {
+      "idx": 5,
+      "title": "Ánh xạ bàn phím (kèm lớp CapsLock)",
+      "desc": "Biến CapsLock thành phím mũi tên IJKL ngay hàng chính, phím chỉnh sửa & hồ sơ phím tắt tự động theo từng ứng dụng một cách trực quan — mặc định tắt với 0 hook.",
+      "tags": [
+        "Caps+IJKL",
+        "Hồ sơ theo ứng dụng",
+        "0 Hook khi tắt"
+      ]
+    },
+    {
+      "idx": 6,
+      "title": "Ảnh chụp màn hình chính xác, 15 chú thích & khung làm đẹp",
+      "desc": "Bắt dính UI thông minh, 15 chú thích vector, tẩy xóa OpenCV, sửa chữ trực tiếp tại chỗ, mẫu vùng ghim sẵn & khung Canvas/macOS kiểu CleanShot miễn phí.",
+      "tags": [
+        "15 chú thích",
+        "Tẩy xóa OpenCV",
+        "Khung làm đẹp miễn phí"
+      ]
+    },
+    {
+      "idx": 7,
+      "title": "Chụp cuộn trang dài",
+      "desc": "Chụp cuộn trang kết hợp tự động + thủ công, tự loại bỏ thanh tiêu đề cố định, bảo vệ chống tràn RAM bằng ghi đệm đĩa, bản đồ thu nhỏ trực tiếp & cắt đầu/cuối không mất chất lượng.",
+      "tags": [
+        "Tự động + Thủ công",
+        "Loại bỏ thanh cố định",
+        "Cắt không mất chất lượng"
+      ]
+    },
+    {
+      "idx": 8,
+      "title": "Ghim màn hình 120Hz & 32 nhóm màu",
+      "desc": "Thu phóng GPU 120Hz + đổi kích thước 8 hướng từ cạnh, 32 nhóm ghim màu bật/tắt nhóm tức thì & tự động xếp lớp, chế độ xuyên chuột và nén RAM lạnh 4K giảm 94%.",
+      "tags": [
+        "32 nhóm ghim",
+        "Đổi cỡ 8 hướng",
+        "Giảm 94% RAM lạnh 4K"
+      ]
+    },
+    {
+      "idx": 9,
+      "title": "OCR ngoại tuyến 50 ngôn ngữ, Dịch trực tiếp tại chỗ 1:1 & Dịch nhanh",
+      "desc": "Tích hợp PP-OCRv6 50 ngôn ngữ ngoại tuyến kèm tái tạo bảng, dịch trực tiếp tại chỗ 1:1 trên ảnh chụp miễn phí (không cần key + BYOK/Ollama) & dịch Alt+X không dùng WebView.",
+      "tags": [
+        "OCR ngoại tuyến 50 ngữ",
+        "Lớp phủ 1:1 tại chỗ",
+        "Dịch Alt+X"
+      ]
+    },
+    {
+      "idx": 10,
+      "title": "Quay màn hình & Studio tự động thu phóng",
+      "desc": "Tự động thu phóng kiểu lò xo giảm chấn tới hạn, nghiêng 3D, 49 phông nền, cắt sóng âm & phụ đề SRT ngoại tuyến — xuất MP4 không hình mờ, GIF & WebP cho Discord/Slack không rò rỉ 0 MB VRAM.",
+      "tags": [
+        "Tự động thu phóng 3D",
+        "Cắt sóng âm",
+        "Thoát 0 MB VRAM"
+      ]
+    },
+    {
+      "idx": 11,
+      "title": "Phóng to thuyết trình trực tiếp, Spotlight & D2D Keycast",
+      "desc": "Nhấn đúp Ctrl phóng to tương tác 2.2x mượt mà vẫn nhấp & gõ phím bình thường, vòng sáng Spotlight tập trung & Keycast Direct2D gốc siêu nhẹ (an toàn với PPT).",
+      "tags": [
+        "Phóng to trực tiếp (Nhấp/Gõ)",
+        "Spotlight",
+        "D2D Keycast (PPT)"
+      ]
+    },
+    {
+      "idx": 12,
+      "title": "Bộ quản lý cửa sổ gốc: SnapZones, Không gian làm việc & Alt+Tab",
+      "desc": "Động cơ Rust + Slint Fluent chọn bật (0 VRAM, 0 RAM khi tắt): chia ô hai lớp SnapZones, trung tâm Không gian làm việc nhận diện dự án & Fluent Alt+Tab (nhảy 1–9) + Alt+`.",
+      "tags": [
+        "SnapZones",
+        "Không gian làm việc",
+        "Fluent Alt+Tab"
+      ]
+    },
+    {
+      "idx": 13,
+      "title": "Cử chỉ chuột toàn cục, Tập lệnh Lua & Bỏ qua 33 ứng dụng CAD",
+      "desc": "Cử chỉ đa nút, dừng để hủy, động cơ tập lệnh Lua miễn phí, lăn chuột cạnh màn hình chỉnh âm lượng/độ sáng & tích hợp bỏ qua chuột phải 0ms trong 33 ứng dụng CAD/3D.",
+      "tags": [
+        "Tập lệnh Lua miễn phí",
+        "Con lăn cạnh màn hình",
+        "Bỏ qua 33 CAD/3D"
+      ]
+    },
+    {
+      "idx": 14,
+      "title": "Trình xem ảnh độc lập <2 MB (Tái hiện Picasa bằng Rust)",
+      "desc": "Trình xem Rust + Direct2D không phụ thuộc chạy độc lập với hiệu ứng thu phóng/kéo mượt mà chuẩn Picasa kinh điển, sắc nét 4K & 41 định dạng hiện đại (RAW/PSD/WebP/AVIF/HEIC/SVG).",
+      "tags": [
+        "Độc lập <2 MB",
+        "41 định dạng (RAW/PSD)",
+        "Không quảng cáo"
+      ]
+    },
+    {
+      "idx": 15,
+      "title": "Mở khóa tệp đang bị chiếm 0-RAM, Đồng bộ đám mây E2E & Chống kẹt phím từ xa",
+      "desc": "Mở khóa tệp đang bị chiếm ngay trong menu chuột phải (0 tiến trình chờ), đồng bộ đám mây cấu hình/Lua AES-256-GCM không cần tài khoản (OneDrive/WebDAV/S3) & nhả kẹt phím bổ trợ điều khiển từ xa chỉ với 1 phím.",
+      "tags": [
+        "Mở khóa 0-RAM",
+        "Đồng bộ AES-256",
+        "Chống kẹt phím từ xa"
+      ]
+    }
+  ]
+}

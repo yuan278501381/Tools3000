@@ -38,9 +38,13 @@ jobs:
         working-directory: ui
         run: npm ci
 
-      - name: Run ESLint & 7 repository-wide static gates (i18n / logger / CSS / typography / path encoding)
+      - name: Run ESLint & 8 repository-wide static gates (16-lang i18n / logger / CSS / typography / path encoding)
         working-directory: ui
         run: npm run lint
+
+      - name: Run Update Worker telemetry contract unit tests
+        working-directory: infra/update-worker
+        run: node --test
 
       - name: Run TypeScript strict typecheck
         working-directory: ui
@@ -132,4 +136,5 @@ jobs:
           cargo build --release --manifest-path src/cli/Cargo.toml --target aarch64-pc-windows-msvc
           cargo check --manifest-path src/viewer/Cargo.toml --target aarch64-pc-windows-msvc
           cargo check --manifest-path src/window_kit/Cargo.toml --target aarch64-pc-windows-msvc
-          Write-Host "[OK] Windows ARM64 build & check succeeded (cli, viewer, window_kit)."
+          cargo check --manifest-path src/service/rust_content/Cargo.toml --target aarch64-pc-windows-msvc
+          Write-Host "[OK] Windows ARM64 build & check succeeded (cli, viewer, window_kit, rust_content)."

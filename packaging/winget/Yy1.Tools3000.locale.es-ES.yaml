@@ -1,0 +1,34 @@
+# Created using Tools3000 update-package-manifests.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+
+PackageIdentifier: Yy1.Tools3000
+PackageVersion: 1.6.27
+PackageLocale: es-ES
+Publisher: Yy1 (yuan278501381)
+PublisherUrl: https://github.com/yuan278501381
+PublisherSupportUrl: https://github.com/yuan278501381/Tools3000/issues
+Author: Yy1 (yuan278501381)
+PackageName: Tools3000
+PackageUrl: https://github.com/yuan278501381/Tools3000
+License: GPL-3.0-only
+LicenseUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors
+CopyrightUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+ShortDescription: Suite nativa ligera en C++20/Rust para Windows con búsqueda instantánea de archivos y contenido, portapapeles, SnapZones, interfaz en 16 idiomas, OCR sin conexión de 50 idiomas, grabación de pantalla y gestos del ratón.
+Description: |-
+  Tools3000 integra utilidades diarias de Windows en una única aplicación nativa ligera en C++20 y Rust (~2–6 MB de RAM): búsqueda NTFS instantánea de archivos, aplicaciones, marcadores y texto en documentos (con CLI/MCP en Rust de 350 KB), vista previa QuickLook, historial persistente del portapapeles, gestor de ventanas SnapZones y espacios de trabajo, expansor de texto, salto rápido en cuadros de archivo, desbloqueador de archivos, captura con desplazamiento, anotaciones precisas, pines agrupados, interfaz en 16 idiomas con OCR sin conexión en 50 idiomas y traducción en sitio, grabación de pantalla con zoom automático, gestos del ratón globales y visor Picasa independiente en Rust (<2 MB). Prioridad local, cero rastreo de datos personales y código abierto GPL-3.0.
+Tags:
+- busqueda-archivos
+- portapapeles
+- captura-pantalla
+- ocr
+- grabacion-pantalla
+- gestos-raton
+- gestor-ventanas
+- productividad
+- utilidades
+- sin-conexion
+- codigo-abierto
+ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.27
+ManifestType: locale
+ManifestVersion: 1.10.0

@@ -2875,11 +2875,10 @@
 
     function detectInitialLang() {
       const q = (params.get('lang') || '').trim().toLowerCase();
-      if (q.startsWith('zh')) return 'zh';
-      if (q === 'en' || q.startsWith('en-') || q.startsWith('en_')) return 'en';
+      if (q) return q.startsWith('zh') ? 'zh' : 'en';
       try {
-        const stored = localStorage.getItem('tools3000_site_lang');
-        if (stored === 'zh' || stored === 'en') return stored;
+        const stored = (localStorage.getItem('tools3000_site_lang') || '').trim().toLowerCase();
+        if (stored) return stored.startsWith('zh') ? 'zh' : 'en';
       } catch (e) {}
       return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
     }

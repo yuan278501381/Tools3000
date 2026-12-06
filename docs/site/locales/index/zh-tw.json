@@ -1,0 +1,306 @@
+{
+  "ui": {
+    "navDemos": "實機演示",
+    "navModules": "模組化工具",
+    "navSync": "同步與隱私",
+    "navMcp": "MCP 與微核心",
+    "navCompare": "同類比較",
+    "navReleases": "版本下載",
+    "heroBadge": "v1.6.27 正式發布 · 原生 C++20 & Rust · 零 Electron · GPL-3.0",
+    "heroTitle": "28 項精細 Windows 效率工具。<br /><span class=\"grad\">單一 ~7.6 MB 原生微核心。</span>",
+    "heroSub": "取代零散工具卻不臃腫——每個模組皆可獨立開關（停用的工具會完全卸載，零背景資源佔用）。只選你真正需要的功能：即時檔案、全文、應用程式、書籤與命令搜尋（+ 350 KB MCP）、Ctrl+G 對話方塊快跳、空白鍵 QuickLook、15 種標註、捲動長截圖、32 色桌面貼圖分組、16 語系介面、50 語系離線 OCR 與原位／劃詞翻譯、自動運鏡錄影工作坊、雙擊 Ctrl 即時放大、Lua 滑鼠手勢、SnapZones、工作區快照、持久化剪貼簿與 <2 MB 獨立看圖軟體。",
+    "dlInstaller": "下載安裝程式 (v1.6.27)",
+    "dlPortable": "綠色免安裝 ZIP（免安裝）",
+    "viewSource": "前往 GitHub 點 Star",
+    "copyBtn": "複製",
+    "mobileTip": "正在手機或平板上瀏覽嗎？Tools3000 原生支援 Windows 10/11（x64 & ARM64）。先複製連結，稍後在電腦上安裝。",
+    "copyPcLink": "複製電腦版連結",
+    "starForLater": "前往 GitHub 點 Star",
+    "stat1": "閒置記憶體（支援搜尋 0 MB 選用休眠）",
+    "stat2": "百萬級檔案 NTFS MFT + USN 秒級查詢",
+    "stat3": "零相依純 Rust CLI 與 MCP 伺服器",
+    "stat4": "介面語言 + 離線 OCR 與原位翻譯",
+    "demoTitle": "實際操作演示",
+    "demoSub": "Windows 11 真實原生工作流程 — 手機端支援滑動切換或點擊放大檢視。",
+    "tapZoom": "放大",
+    "benchTitle": "實機基準測試：1 款原生應用 vs 8 款獨立工具",
+    "benchSub": "於 308 萬個真實 NTFS 檔案上執行 40 次隔離 Windows 11 硬體實測 — 透明揭露 Private WS、Private Commit 與 GPU VRAM 數據。",
+    "benchTab1": "總量對比與即時時間軸",
+    "benchTab2": "8 項高負載任務：T0 -> 峰值 -> +30s",
+    "benchTab3": "28 項精細工具對標全景",
+    "benchPill1": "14.5 MB vs 1,181 MB (81.7x)",
+    "benchPill2": "0.0 MB VRAM",
+    "benchPill3": "磁碟佔用 96.9 MB vs 1,195 MB",
+    "benchCapShowdown": "執行相同的 8 步連續任務（啟動 -> 活躍操作 -> 閒置 +30s）— 原生 Qt 截圖／OCR 基準工具（PixPin）常駐佔用一路攀升至 255 MB，而 Tools3000 則直接回落至 5–20 MB。",
+    "benchCapWorkload": "8 條真實工作負載軌跡（任務前基準 T0 -> 活躍峰值 T1 -> +30s 回收 T3），同時公開勝出項目與個別單一工具的峰值優勢。",
+    "benchCapLandscape": "將全部 28 項精細 Windows 效率工具逐一對應常見獨立軟體（ShareX、Everything、Listary、FocuSee、ZoomIt、Ditto、PowerToys、IrfanView），並透明標註各自專精邊界。",
+    "modTitle": "28 項精細工具 · 16 個可獨立切換模組",
+    "modSub": "清楚檢視每項具體能力與其所取代的獨立工具——停用的模組將完全卸載，做到 0 處理程序、0 掛鉤與 0 記憶體佔用。",
+    "archTitle": "專為多台電腦工作流、隱私安全與專業軟體打造",
+    "archSub": "預設本機優先、零個人識別資訊（PII）或追蹤，具備可稽核的選擇性退出更新閘道、選用端對端加密雲端同步，並在專業軟體中自動避讓衝突。",
+    "syncTitle": "端對端加密多機設定雲端同步",
+    "syncDesc": "無須註冊帳號，即可在多台電腦之間備份與還原你的設定、快速鍵、作用域規則與自訂 Lua 指令碼。",
+    "syncBullet1": "支援 OneDrive / Google Drive 同步資料夾、WebDAV 與相容 S3 的儲存空間（R2 / OSS / MinIO）",
+    "syncBullet2": "選用本機 AES-256-GCM 密碼短語加密與 Windows DPAPI 憑證本機保護",
+    "syncBullet3": "支援結束時靜默自動備份、滾動式歷史快照保留與一鍵雲端還原",
+    "bypassTitle": "零衝突專業軟體自動避讓",
+    "bypassDesc": "當專業軟體需要原生右鍵拖曳或專屬快速鍵時，從底層自動隱身讓位、絕不干擾。",
+    "bypassBullet1": "內建 30+ 款 CAD、UG/NX、SolidWorks、EDA 與 3D 軟體右鍵手勢零延遲自動直通",
+    "bypassBullet2": "支援依前景視窗為單一快速鍵自動讓位（例如 Alt+X 在 SSMS Execute SQL 與 Emacs 中自動放行）",
+    "bypassBullet3": "智慧全螢幕勿擾（遊戲全螢幕自動暫停；PowerPoint 簡報放映時則保留 Keycast、聚光燈與螢幕截圖）",
+    "mcpTitle": "AI 就緒的 350 KB 本機 MCP 伺服器",
+    "mcpDesc": "無須安裝 Node.js 或 Python，即可讓 Claude Desktop、Cursor 或 Windsurf 即時執行唯讀 NTFS 與文件全文檢索。預設需手動啟用，並內建寫死封鎖 .ssh、.env 與私鑰目錄。",
+    "copyMcp": "複製 MCP 設定",
+    "kernelTitle": "原生微核心與可驗證的零 PII 隱私架構",
+    "kernelDesc": "為數十年安靜穩定的日常使用而設計：零 Electron、冷路徑實體記憶體修剪、嚴格按需啟停的搜尋服務，以及可稽核的開源更新基礎設施。",
+    "kernelBullet1": "預設常駐佔用僅約 ~7.6 MB WS；搜尋服務嚴格保持停止（DEMAND_START），直到你主動喚出為止",
+    "kernelBullet2": "零 PII、零 IP 紀錄、零裝置 ID — 透過 3 個實體解耦的選擇性退出統計槽位（api.tools3000.org）執行純數字統計，支援應用程式內即時預覽網址與公開統計頁面",
+    "kernelBullet3": "每個發行版本均隨附 SHA256SUMS.txt、SPDX SBOM 與 GPL-3.0 原始碼 — 提供原生 x64 與 ARM64 建置版本",
+    "publicStatsBtn": "即時公開統計",
+    "privacyAuditBtn": "隱私權政策與稽核",
+    "navStats": "公開統計",
+    "kernelCompareBtn": "完整 40 次實測比較 ->",
+    "openCompareBtn": "28 項功能對照與記憶體試算器 ->",
+    "stat4Val": "16 語系",
+    "replacesPrefix": "可取代："
+  },
+  "filterCats": {
+    "all": "全部 16 個模組（28 項工具）",
+    "search": "搜尋與輸入",
+    "media": "截圖、貼圖、OCR 與錄影",
+    "system": "視窗、看圖與系統"
+  },
+  "demos": {
+    "search": {
+      "title": "全方位搜尋與 QuickLook",
+      "cap": "Alt + Space：秒搜 300 萬+ NTFS 檔案、已安裝應用程式、37 項系統命令與離線瀏覽器書籤（含真實網站圖示）+ 空白鍵 QuickLook 預覽。"
+    },
+    "content": {
+      "title": "文件全文搜尋",
+      "cap": "content: 以 Rust SIMD 穿透掃描 PDF、Office 與程式碼內容，反白顯示前後文行數且零雲端檔案水合。"
+    },
+    "capture": {
+      "title": "精準螢幕截圖與 15 種標註",
+      "cap": "F1 智慧 UI 吸附、15 種向量標註、虛線放大鏡、OpenCV 智慧消除、免費畫布／macOS 美化邊框與釘選區域預設。"
+    },
+    "scroll": {
+      "title": "捲動長截圖",
+      "cap": "自動＋手動混合捲動長截圖，支援固定頂欄自動剝離、即時縮圖導覽與首尾無損裁切。"
+    },
+    "pins": {
+      "title": "桌面貼圖與 32 色分組",
+      "cap": "F3 120Hz 滾輪縮放＋8 向邊緣調整大小、32 色貼圖分組一鍵切換顯示／隱藏、自動平鋪與 4K 無損記憶體壓縮節省 94%。"
+    },
+    "ocr": {
+      "title": "50 語系離線 OCR",
+      "cap": "內建 PP-OCRv6 支援 50 種語言離線辨識，具備去紅章、表格重建、即時文字選取與原位文字編輯。"
+    },
+    "translate": {
+      "title": "1:1 原位翻譯",
+      "cap": "純淨 1:1 螢幕截圖疊層翻譯，保留程式碼識別字、免金鑰雙通道＋BYOK／Ollama，並附帶零 WebView 的 Alt+X 快速翻譯。"
+    },
+    "record": {
+      "title": "自動運鏡錄影工作坊",
+      "cap": "臨界阻尼彈簧跟隨點擊縮放、3D 傾斜運鏡、49 款背景與音訊波形剪輯 — 免費匯出無浮水印 MP4、Discord/Slack GIF 與 WebP。"
+    },
+    "presenter": {
+      "title": "即時放大與按鍵回顯",
+      "cap": "雙擊 Ctrl 啟動滑順 2.2x 互動式放大（放大時仍可正常點擊與輸入），搭配聚光燈與原生 Direct2D Keycast（PPT 簡報安全可用）。"
+    },
+    "window_manager": {
+      "title": "SnapZones 與工作區快照",
+      "cap": "選擇性啟用的 Rust + Slint Fluent 引擎（0 VRAM、關閉時 0 RAM）：SnapZones 磁吸分屏、資料夾／IDE 工作區快照中樞與 Fluent Alt+Tab（1–9 快跳）。"
+    },
+    "gesture": {
+      "title": "滑鼠手勢與 Lua 指令碼",
+      "cap": "多鍵滑鼠手勢、停頓取消防誤觸、免費 Lua 自動化指令碼、螢幕邊緣滾輪調音調亮，並於 33 款 CAD/3D 軟體中提供 0ms 右鍵避讓。"
+    },
+    "clipboard": {
+      "title": "剪貼簿歷史紀錄",
+      "cap": "Alt + V／純淨接管 Win + V：Rust 原子級持久化、重新命名零失焦貼上、拖曳貼上、多選有序合併與圖片 OCR。"
+    },
+    "dialog": {
+      "title": "Ctrl+G 對話方塊快跳",
+      "cap": "在開啟／儲存檔案對話方塊內按 Ctrl + G 立即跳至活躍資料夾，或按 Ctrl + Shift + G 進行內嵌目錄搜尋且絕不覆蓋檔名。"
+    },
+    "viewer": {
+      "title": "<2 MB 圖片檢視器",
+      "cap": "零相依 <2 MB 純 Rust + Direct2D 經典 Picasa 重製版，可完全獨立執行 — 絲滑阻尼縮放、4K 銳利呈現與 41 種格式（RAW/PSD/AVIF/SVG）。"
+    },
+    "expander": {
+      "title": "文字擴展器",
+      "cap": "視覺化圖形介面（無須手寫 YAML）：在任何地方輸入 ;mail 或 ;date 即可展開片段與 15 種動態巨集，並自動排除密碼管理員。"
+    },
+    "caps_layer": {
+      "title": "鍵盤對應",
+      "cap": "按需啟用的鍵盤對應與人體工學 CapsLock 導覽層（關閉時 0 掛鉤）：Caps+IJKL 主鍵區方向鍵、編輯鍵與自動依應用程式切換快速鍵設定檔。"
+    },
+    "locksmith": {
+      "title": "0 記憶體檔案佔用解鎖",
+      "cap": "平常零背景處理程序，僅於右鍵選單或搜尋觸發時啟動 — 檢視鎖定檔案的處理程序並乾淨安全地解除佔用。"
+    }
+  },
+  "modules": [
+    {
+      "idx": 0,
+      "title": "全方位檔案、應用程式與書籤搜尋",
+      "desc": "毫秒級 NTFS MFT 搜尋橫跨 300 萬+ 檔案、已安裝應用程式、37 項系統命令與離線書籤（含真實網站圖示），外加選用空白鍵 QuickLook 與 350 KB MCP。",
+      "tags": [
+        "3M+ NTFS",
+        "應用與書籤",
+        "空白鍵 QuickLook",
+        "350 KB MCP"
+      ]
+    },
+    {
+      "idx": 1,
+      "title": "文件全文搜尋",
+      "desc": "Rust SIMD 全文掃描橫跨 PDF、Office、Markdown 與原始碼，具備 4 級相關度排序且零雲端佔位符水合。",
+      "tags": [
+        "PDF/Office/程式碼",
+        "4 級排序",
+        "零水合"
+      ]
+    },
+    {
+      "idx": 2,
+      "title": "檔案對話方塊 Ctrl+G 快跳與搜尋",
+      "desc": "在開啟／儲存對話方塊內按 Ctrl+G 跳至活躍資料夾，或按 Ctrl+Shift+G 內嵌搜尋目錄且絕不覆蓋另存新檔檔名。",
+      "tags": [
+        "Ctrl+G 快跳",
+        "內嵌目錄搜尋",
+        "另存檔名保護"
+      ]
+    },
+    {
+      "idx": 3,
+      "title": "持久化剪貼簿歷史紀錄",
+      "desc": "可跨重開機保存的防當機 Rust 儲存、純淨接管 Win+V、零失焦檔案重新命名貼上、全域拖曳貼上、多選有序合併與圖片 OCR。",
+      "tags": [
+        "接管 Win+V",
+        "零失焦重新命名",
+        "拖曳貼上"
+      ]
+    },
+    {
+      "idx": 4,
+      "title": "視覺化文字擴展器（選用）",
+      "desc": "無須 YAML 的現代化圖形介面：15 種動態巨集（日期偏移、UUID、游標定位）、即時沙盒測試與自動排除密碼管理員。關閉時 0 掛鉤。",
+      "tags": [
+        "視覺化 GUI",
+        "15 種巨集",
+        "關閉 0 掛鉤"
+      ]
+    },
+    {
+      "idx": 5,
+      "title": "鍵盤對應（含 CapsLock 導覽層）",
+      "desc": "透過圖形化介面將 CapsLock 變為主鍵區 IJKL 方向鍵、編輯鍵與自動依應用程式切換的快速鍵設定檔 — 預設停用且 0 掛鉤。",
+      "tags": [
+        "Caps+IJKL",
+        "分應用設定檔",
+        "關閉 0 掛鉤"
+      ]
+    },
+    {
+      "idx": 6,
+      "title": "精準螢幕截圖、15 種標註與美化邊框",
+      "desc": "智慧 UI 吸附、15 種向量標註、OpenCV 智慧消除、原位文字編輯、釘選區域預設與免費 CleanShot 風格畫布／macOS 邊框。",
+      "tags": [
+        "15 種標註",
+        "OpenCV 消除",
+        "免費美化邊框"
+      ]
+    },
+    {
+      "idx": 7,
+      "title": "捲動長截圖",
+      "desc": "自動＋手動混合捲動長截圖，支援固定頂欄剝離、磁碟溢位防 OOM 保護、即時縮圖導覽與首尾無損裁切。",
+      "tags": [
+        "自動＋手動",
+        "剝離固定頂欄",
+        "無損裁切"
+      ]
+    },
+    {
+      "idx": 8,
+      "title": "120Hz 桌面貼圖與 32 色貼圖分組",
+      "desc": "GPU 120Hz 縮放＋8 向邊緣調整大小、32 色貼圖分組即時切換顯隱與自動平鋪、滑鼠穿透幽靈模式及 4K 冷記憶體壓縮節省 94%。",
+      "tags": [
+        "32 色貼圖分組",
+        "8 向調整大小",
+        "-94% 4K 冷記憶體"
+      ]
+    },
+    {
+      "idx": 9,
+      "title": "50 語系離線 OCR、1:1 原位與快速翻譯",
+      "desc": "內建 PP-OCRv6 支援 50 種語言離線辨識與表格重建、免費 1:1 螢幕截圖原位翻譯（免金鑰＋BYOK／Ollama）與零 WebView Alt+X 快速翻譯。",
+      "tags": [
+        "50 語系離線 OCR",
+        "1:1 原位疊層",
+        "Alt+X 翻譯"
+      ]
+    },
+    {
+      "idx": 10,
+      "title": "螢幕錄製與自動運鏡工作坊",
+      "desc": "臨界阻尼彈簧自動縮放、3D 傾斜運鏡、49 款背景、音訊波形剪輯與離線 SRT — 無浮水印匯出 MP4、Discord/Slack GIF 與 WebP，退出時 0 MB VRAM 殘留。",
+      "tags": [
+        "自動運鏡 3D",
+        "波形剪輯",
+        "退出 0 MB VRAM"
+      ]
+    },
+    {
+      "idx": 11,
+      "title": "即時簡報放大、聚光燈與 D2D 按鍵回顯",
+      "desc": "雙擊 Ctrl 啟動滑順 2.2x 互動式放大（放大時仍可正常點擊與輸入）、聚光燈聚焦光環與超輕量原生 Direct2D 按鍵回顯（PPT 簡報安全可用）。",
+      "tags": [
+        "即時放大（可點可打）",
+        "聚光燈",
+        "D2D 按鍵回顯 (PPT)"
+      ]
+    },
+    {
+      "idx": 12,
+      "title": "原生視窗套件：SnapZones、工作區快照與 Alt+Tab",
+      "desc": "選用 Rust + Slint Fluent 引擎（0 VRAM、關閉 0 RAM）：雙層 SnapZones 磁吸分屏、感知專案目錄／IDE 的工作區快照中樞與 Fluent Alt+Tab（1–9 快跳）+ Alt+`。",
+      "tags": [
+        "SnapZones",
+        "工作區快照中樞",
+        "Fluent Alt+Tab"
+      ]
+    },
+    {
+      "idx": 13,
+      "title": "全域滑鼠手勢、Lua 指令碼與 33 款 CAD 避讓",
+      "desc": "多鍵滑鼠手勢、停頓取消、免費 Lua 指令碼引擎、螢幕邊緣滾輪調節音量／亮度，以及內建 33 款 CAD/3D 軟體 0ms 右鍵避讓。",
+      "tags": [
+        "免費 Lua 指令碼",
+        "邊緣滾輪",
+        "33 款 CAD/3D 避讓"
+      ]
+    },
+    {
+      "idx": 14,
+      "title": "獨立 <2 MB 圖片檢視器（Rust 重製 Picasa）",
+      "desc": "零相依 Rust + Direct2D 看圖器可獨立執行，重現經典 Picasa 絲滑縮放與拖曳平移、4K 銳利畫質並支援 41 種現代格式（RAW/PSD/WebP/AVIF/HEIC/SVG）。",
+      "tags": [
+        "<2 MB 獨立執行",
+        "41 種格式 (RAW/PSD)",
+        "零廣告"
+      ]
+    },
+    {
+      "idx": 15,
+      "title": "0 記憶體檔案佔用解鎖、端對端雲端同步與遠端防卡鍵",
+      "desc": "右鍵選單觸發檔案佔用解鎖（0 閒置處理程序）、免帳號 AES-256-GCM 雲端設定／Lua 同步（OneDrive/WebDAV/S3）與一鍵釋放遠端連線卡住的修飾鍵。",
+      "tags": [
+        "0 記憶體佔用解鎖",
+        "AES-256 同步",
+        "遠端按鍵防護"
+      ]
+    }
+  ]
+}

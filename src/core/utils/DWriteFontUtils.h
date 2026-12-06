@@ -15,13 +15,18 @@
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 
+#include <windows.h>
 #include <dwrite.h>
 #include <wrl/client.h>
 #include <string>
 
+#ifndef TPM_LAYOUTRTL
+#define TPM_LAYOUTRTL 0x8000L
+#endif
+
 namespace tools3000::core {
 
-/// 探测系统真实已安装的无衬线 UI 字体家族（按当前 8 语种智能优选原生字体，0 安装包膨胀）
+/// 探测系统真实已安装的无衬线 UI 字体家族（按当前 16 语种智能优选原生字体，0 安装包膨胀）
 inline const wchar_t* resolveInstalledUiFontFamily(IDWriteFactory* dwriteFactory) noexcept {
     const UiLanguage lang = UiI18n::getEffectiveLanguage();
     auto findFirstInstalled = [&](const wchar_t* const* candidates, std::size_t count, const wchar_t* fallback) noexcept {
@@ -59,10 +64,23 @@ inline const wchar_t* resolveInstalledUiFontFamily(IDWriteFactory* dwriteFactory
             };
             return findFirstInstalled(kKo, std::size(kKo), L"Malgun Gothic");
         }
+        case UiLanguage::ArSA: {
+            static constexpr const wchar_t* kAr[] = {
+                L"Segoe UI", L"Tahoma", L"Segoe UI Variable Text", L"Arial"
+            };
+            return findFirstInstalled(kAr, std::size(kAr), L"Segoe UI");
+        }
         case UiLanguage::EnUS:
         case UiLanguage::RuRU:
         case UiLanguage::PtBR:
-        case UiLanguage::EsES: {
+        case UiLanguage::EsES:
+        case UiLanguage::DeDE:
+        case UiLanguage::FrFR:
+        case UiLanguage::PlPL:
+        case UiLanguage::TrTR:
+        case UiLanguage::ViVN:
+        case UiLanguage::ItIT:
+        case UiLanguage::IdID: {
             static constexpr const wchar_t* kLatinCyr[] = {
                 L"Segoe UI Variable Text", L"Segoe UI", L"Noto Sans SC", L"Microsoft YaHei UI"
             };
@@ -78,9 +96,32 @@ inline const wchar_t* resolveInstalledUiFontFamily(IDWriteFactory* dwriteFactory
     }
 }
 
-/// 返回供 DirectWrite CreateTextFormat 使用的当前有效 BCP-47 区域名（保障简繁/日韩本地字形整形）
+/// 返回供 DirectWrite CreateTextFormat 使用的当前有效 BCP-47 区域名（保障 16 语种本地字形整形）
 inline const wchar_t* resolveInstalledUiLocaleNameW() noexcept {
     return UiI18n::toLocaleNameW(UiI18n::getEffectiveLanguage());
+}
+
+/// 判断当前有效 UI 语种是否为 RTL（如 ar-SA）
+inline bool isUiRtl() noexcept {
+    return UiI18n::isEffectiveLanguageRtl();
+}
+
+/// 按当前有效 UI 语种为 DirectWrite 文本格式施加阅读方向（RTL 下切换为 RIGHT_TO_LEFT）
+inline void applyUiReadingDirection(IDWriteTextFormat* fmt) noexcept {
+    if (!fmt) return;
+    fmt->SetReadingDirection(
+        isUiRtl() ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+                  : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
+}
+
+/// 为 Win32 原生弹出菜单 (TrackPopupMenu/TrackPopupMenuEx) 解析 RTL 自适应水平对齐与布局标志
+inline UINT resolvePopupMenuAlignFlags(UINT baseLtrFlags = TPM_LEFTALIGN) noexcept {
+    return isUiRtl() ? (TPM_RIGHTALIGN | TPM_LAYOUTRTL) : baseLtrFlags;
+}
+
+/// 为 Win32 MessageBoxW 解析 RTL 阅读与右对齐标志
+inline UINT resolveMessageBoxRtlFlags() noexcept {
+    return isUiRtl() ? (MB_RTLREADING | MB_RIGHT) : 0u;
 }
 
 /// 探测系统真实已安装的现代等宽字体家族（仅用于纯英文/数字码值展示；含中文文案请使用 resolveInstalledUiFontFamily）

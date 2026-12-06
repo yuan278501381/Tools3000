@@ -937,6 +937,10 @@ cv::Vec3b ensureReadableTextBgr(const cv::Vec3b& textBgr, const cv::Vec3b& bgBgr
     return cv::Vec3b(lerpU8(textBgr[0], target[0]), lerpU8(textBgr[1], target[1]), lerpU8(textBgr[2], target[2]));
 }
 
+bool isRtlTargetLanguage(std::string_view targetLangCode) noexcept {
+    return targetLangCode == "ar" || targetLangCode == "ar-SA";
+}
+
 const wchar_t* resolveTranslateFontFamily(
     IDWriteFactory* factory,
     TextReplaceFontClass fontClass,
@@ -944,15 +948,23 @@ const wchar_t* resolveTranslateFontFamily(
     if (fontClass == TextReplaceFontClass::Monospace) {
         return L"Cascadia Mono";
     }
+    if (isRtlTargetLanguage(targetLangCode)) {
+        // 阿拉伯语连笔 Naskh 字形整形优先 Segoe UI / Tahoma，避免强制 Georgia/SimSun 断连
+        return L"Segoe UI";
+    }
     if (fontClass == TextReplaceFontClass::Serif) {
         if (targetLangCode == "zh-CN" || targetLangCode == "zh-TW") {
             return L"SimSun";
         }
         return L"Georgia";
     }
+    if (targetLangCode == "zh-TW") return L"Microsoft JhengHei UI";
     if (targetLangCode == "ja") return L"Yu Gothic UI";
     if (targetLangCode == "ko") return L"Malgun Gothic";
-    return tools3000::core::resolveInstalledUiFontFamily(factory);
+    if (targetLangCode == "zh-CN") {
+        return tools3000::core::resolveInstalledUiFontFamily(factory);
+    }
+    return L"Segoe UI";
 }
 
 const wchar_t* resolveDWriteLocale(std::string_view targetLangCode) noexcept {
@@ -963,6 +975,14 @@ const wchar_t* resolveDWriteLocale(std::string_view targetLangCode) noexcept {
     if (targetLangCode == "ru") return L"ru-RU";
     if (targetLangCode == "pt-BR") return L"pt-BR";
     if (targetLangCode == "es") return L"es-ES";
+    if (targetLangCode == "de") return L"de-DE";
+    if (targetLangCode == "fr") return L"fr-FR";
+    if (targetLangCode == "pl") return L"pl-PL";
+    if (targetLangCode == "tr") return L"tr-TR";
+    if (targetLangCode == "vi") return L"vi-VN";
+    if (targetLangCode == "it") return L"it-IT";
+    if (targetLangCode == "id") return L"id-ID";
+    if (targetLangCode == "ar" || targetLangCode == "ar-SA") return L"ar-SA";
     return L"zh-CN";
 }
 
@@ -1797,6 +1817,11 @@ FittedLayoutResult fitParagraphTextLayout(
             return r;
         }
         fmt->SetWordWrapping(allowWrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+        const bool isRtlLocale = (localeName && std::wcscmp(localeName, L"ar-SA") == 0);
+        if (isRtlLocale) {
+            // RTL 语种设置 RIGHT_TO_LEFT 阅读流；DirectWrite 下 LEADING 在 RTL 模式自动贴合右侧起笔边
+            fmt->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+        }
         fmt->SetTextAlignment(centerHorizontally ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING);
         fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         if (allowWrap) {
@@ -2019,9 +2044,12 @@ cv::Rect renderParagraphOntoBgr(
                 0.76f),
             bgBrush.GetAddressOf());
         if (bgBrush) {
+            const bool rtlTarget = isRtlTargetLanguage(targetLangCode);
             const float textLeft = layoutBox.centerHoriz
                 ? (std::max)(0.0f, (static_cast<float>(paintRoi.width) - fitted.textWidth) * 0.5f)
-                : 0.0f;
+                : (rtlTarget
+                    ? (std::max)(0.0f, static_cast<float>(paintRoi.width) - fitted.textWidth)
+                    : 0.0f);
             const float bgL = (std::max)(0.5f, textLeft - 5.0f);
             const float bgR = (std::min)(static_cast<float>(paintRoi.width) - 0.5f, textLeft + fitted.textWidth + 5.0f);
             const float bgT = effectiveSingleLine
@@ -2319,9 +2347,22 @@ bool containsTargetLangGlyphs(std::string_view utf8, std::string_view targetLang
         }
         return false;
     }
+    if (isRtlTargetLanguage(targetLangCode)) {
+        for (wchar_t ch : w) {
+            const uint32_t cp = static_cast<uint32_t>(ch);
+            if ((cp >= 0x0600 && cp <= 0x06FF) ||
+                (cp >= 0x0750 && cp <= 0x077F) ||
+                (cp >= 0x08A0 && cp <= 0x08FF)) {
+                return true;
+            }
+        }
+        return false;
+    }
     for (wchar_t ch : w) {
         const uint32_t cp = static_cast<uint32_t>(ch);
-        if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0x0400 && cp <= 0x04FF)) {
+        if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+            (cp >= 0x00C0 && cp <= 0x024F) || (cp >= 0x1E00 && cp <= 0x1EFF) ||
+            (cp >= 0x0400 && cp <= 0x04FF)) {
             return true;
         }
     }

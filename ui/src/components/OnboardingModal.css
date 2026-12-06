@@ -214,7 +214,7 @@
 /* ── 核心快捷键双列网格 (2x6 共 12 格) ───────────────────────────────────── */
 .onboarding__shortcuts {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px 10px;
   width: 100%;
   max-width: 720px;
@@ -224,6 +224,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  min-width: 0;
   gap: 8px;
   padding: 8px 12px;
   border-radius: 10px;
@@ -243,6 +244,10 @@
   color: var(--text-primary);
   display: flex;
   align-items: center;
+  flex: 1;
+  min-width: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
 }
 
 .onboarding__shortcut-kbd {
@@ -325,16 +330,17 @@
 /* ── 手势与高频场景双翼展厅 ──────────────────────────────────────────────── */
 .onboarding__showcase-grid {
   display: grid;
-  grid-template-columns: 0.92fr 1.18fr;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.18fr);
   gap: 14px;
   width: 100%;
   max-width: 770px;
-  text-align: left;
+  text-align: start;
 }
 
 .onboarding__showcase-col {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 10px;
   background: var(--bg-elevated);
   border: 1px solid var(--card-border);
@@ -358,7 +364,7 @@
   align-items: center;
   gap: 4px;
   width: 100%;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 
 .onboarding__showcase-tab {
@@ -391,13 +397,14 @@
 
 .onboarding__gestures {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
 .onboarding__gesture-card {
   display: flex;
   align-items: center;
+  min-width: 0;
   gap: 8px;
   padding: 6px 8px;
   border-radius: 8px;
@@ -428,6 +435,8 @@
   font-size: var(--text-xs, 0.84rem);
   font-weight: 550;
   color: var(--text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .onboarding__edge-wheel-tip {
@@ -521,7 +530,7 @@
   font-weight: 500;
   line-height: 1.45;
   color: var(--text-secondary);
-  text-align: left;
+  text-align: start;
 }
 
 .onboarding__complete-tip-icon {
@@ -575,7 +584,7 @@
 .onboarding__skip {
   position: absolute;
   top: 16px;
-  right: 20px;
+  inset-inline-end: 20px;
   z-index: 2;
   background: none;
   border: none;

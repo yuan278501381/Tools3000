@@ -7,11 +7,29 @@
  *   3. 实时透传当前浅色/深色主题（优先显式偏好 -> DOM data-theme -> 系统 prefers-color-scheme）
  * ───────────────────────────────────────────────────────────────────────────── */
 
+import { findLanguageMeta } from '../i18n/languages';
+
 export const PUBLIC_SITE_ORIGIN = 'https://tools3000.org';
 export const PUBLIC_STATS_BASE_URL = `${PUBLIC_SITE_ORIGIN}/stats.html`;
 export const COMPARE_HUB_BASE_URL = `${PUBLIC_SITE_ORIGIN}/compare.html`;
 
-export type PublicSiteLang = 'zh' | 'en';
+export type PublicSiteLang =
+  | 'zh'
+  | 'zh-tw'
+  | 'en'
+  | 'ja'
+  | 'ko'
+  | 'ru'
+  | 'pt-br'
+  | 'es'
+  | 'de'
+  | 'fr'
+  | 'pl'
+  | 'tr'
+  | 'vi'
+  | 'it'
+  | 'id'
+  | 'ar';
 export type PublicSiteTheme = 'light' | 'dark';
 export type PublicSitePage = 'stats.html' | 'compare.html' | 'index.html';
 
@@ -34,7 +52,7 @@ function normalizeConcreteLang(raw?: string | null): string | null {
 }
 
 /**
- * 解析官网外链目标语言（仅支持 'zh' | 'en'）。
+ * 解析官网外链目标语言（全面支持 16 语种，严格对齐 docs/site/ SITE_LANGUAGES）。
  *
  * 优先级:
  *   1. 非 auto/system 的显式配置偏好 (configuredPref)
@@ -54,7 +72,7 @@ export function resolvePublicSiteLang(
   ];
 
   const effective = candidates.find((item): item is string => item !== null) ?? 'en';
-  return effective.startsWith('zh') ? 'zh' : 'en';
+  return findLanguageMeta(effective).bundle.toLowerCase() as PublicSiteLang;
 }
 
 /**

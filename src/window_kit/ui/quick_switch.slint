@@ -38,9 +38,9 @@ export component QuickSwitchWindow inherits Window {
     in-out property <bool> compact-list: false;
     in-out property <bool> same-app-mode: false;
     in-out property <string> scope-title: "";
-    in-out property <string> search-placeholder: "搜索窗口 / 拼音首字母 · 1-9 直达";
-    in-out property <string> empty-label: "没有匹配的窗口";
-    in-out property <string> preview-unavailable-hint: "窗口已最小化或收纳至托盘，按 Enter 立即恢复";
+    in-out property <string> search-placeholder: "Search windows · Space/Enter switch · 1-9 jump";
+    in-out property <string> empty-label: "No matching windows";
+    in-out property <string> preview-unavailable-hint: "Window is minimized or in tray. Press Space / Enter or double-click to restore.";
     in-out property <bool> preview-has-live-thumb: true;
     in-out property <string> selected-title: "";
     in-out property <string> selected-app-name: "";
@@ -299,6 +299,7 @@ export component QuickSwitchWindow inherits Window {
                                     color: ThemeTokens.text-primary;
                                     font-size: root.compact-list ? 13.5px : 15px;
                                     font-weight: idx == root.selected-index ? 600 : 500;
+                                    horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                     overflow: elide;
                                     vertical-alignment: center;
                                 }
@@ -308,6 +309,7 @@ export component QuickSwitchWindow inherits Window {
                                     color: ThemeTokens.text-secondary;
                                     font-size: 12px;
                                     font-weight: 500;
+                                    horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                     overflow: elide;
                                 }
                             }
@@ -416,6 +418,7 @@ export component QuickSwitchWindow inherits Window {
                                 color: ThemeTokens.text-muted;
                                 font-size: 13px;
                                 font-weight: 500;
+                                horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
@@ -428,6 +431,7 @@ export component QuickSwitchWindow inherits Window {
                                 color: ThemeTokens.text-primary;
                                 font-size: 13.5px;
                                 font-weight: 500;
+                                horizontal-alignment: ThemeTokens.is-rtl ? right : left;
                                 vertical-alignment: center;
                                 single-line: true;
 

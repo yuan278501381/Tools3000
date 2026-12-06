@@ -1,0 +1,276 @@
+{
+  "schemaVersion": 1,
+  "defaultLocale": "en-US",
+  "moniker": "tools3000",
+  "locales": {
+    "en-US": {
+      "shortDescription": "Lightweight native C++20/Rust Windows productivity suite with instant file/content search, clipboard history, SnapZones, 16-language UI, 50-language offline OCR, screen recorder, and mouse gestures.",
+      "description": "Tools3000 unifies everyday Windows desktop utilities into one lightweight native C++20 and Rust application (~2-6 MB host RAM): millisecond NTFS file, app, bookmark & full-text document search (with 350 KB Rust CLI/MCP), QuickLook preview, persistent clipboard history, SnapZones & Workspaces window manager, Text Expander, File Dialog quick jump, File Locksmith, scrolling capture, precision screenshot markup, grouped desktop pins, 16-language UI with 50-language offline OCR & in-place translation, auto-zoom screen recording Studio, global mouse gestures, and a standalone <2 MB Rust Picasa photo viewer. Local-first with zero PII or usage tracking, GPL-3.0 open source.",
+      "tags": [
+        "file-search",
+        "quicklook",
+        "clipboard",
+        "screenshot",
+        "annotation",
+        "ocr",
+        "screen-recorder",
+        "mouse-gestures",
+        "window-manager",
+        "productivity",
+        "utility",
+        "offline",
+        "open-source"
+      ]
+    },
+    "zh-CN": {
+      "shortDescription": "轻量原生的 Windows 多合一效率工具集，集极速文件与正文搜索、剪贴板历史、磁吸分屏、16 语种界面、50 语种离线 OCR 翻译、自动运镜录屏与鼠标手势于一体。",
+      "description": "Tools3000 基于原生 C++20 与 Rust 构建（主进程常驻约 2-6 MB），将毫秒级 NTFS 文件/应用/书签与文档正文搜索（含 350 KB CLI/MCP）、空格快速预览、持久化剪贴板历史、SnapZones 磁吸分屏与工作区快照、文本扩展器、文件对话框快跳、文件占用解锁、滚动长截图、精准标注与贴图分组、16 语种界面与 50 语种离线 OCR 及原位翻译、自动运镜录屏演播室、全局鼠标手势及独立 Rust Picasa 图片查看器整合为单一软件。核心功能本地运行、无任何个人隐私或行为追踪、GPL-3.0 开源免费。",
+      "tags": [
+        "文件搜索",
+        "剪贴板",
+        "截图",
+        "贴图",
+        "文字识别",
+        "录屏",
+        "鼠标手势",
+        "窗口管理",
+        "效率工具",
+        "开源"
+      ]
+    },
+    "zh-TW": {
+      "shortDescription": "輕量原生的 Windows 多合一效率工具集，整合極速檔案與內文搜尋、剪貼簿歷程、SnapZones 磁吸分屏、16 語種介面、50 語種離線 OCR 翻譯、螢幕錄製與滑鼠手勢。",
+      "description": "Tools3000 以原生 C++20 與 Rust 打造（主程序常駐約 2-6 MB），整合毫秒級 NTFS 檔案/應用程式/書籤與文件內文搜尋（含 350 KB CLI/MCP）、QuickLook 空白鍵預覽、持久化剪貼簿歷程、SnapZones 與工作區快照視窗管理、文字擴展器、檔案對話方塊快跳、檔案佔用解鎖、捲動長截圖、精準標註與桌面貼圖分組、16 語種介面與 50 語種離線 OCR 及原位翻譯、自動運鏡螢幕錄製、全域滑鼠手勢，以及獨立 Rust Picasa 圖片檢視器。本機優先、零個資追蹤、GPL-3.0 開源免費。",
+      "tags": [
+        "檔案搜尋",
+        "剪貼簿",
+        "螢幕截圖",
+        "桌面貼圖",
+        "文字辨識",
+        "螢幕錄製",
+        "滑鼠手勢",
+        "視窗管理",
+        "效率工具",
+        "開源"
+      ]
+    },
+    "ja-JP": {
+      "shortDescription": "軽量ネイティブ C++20/Rust 製の Windows 万能生産性スイート。瞬時ファイル検索、クリップボード履歴、SnapZones、16言語UI・50言語オフラインOCR、画面録画、マウスジェスチャーを統合。",
+      "description": "Tools3000 は軽量ネイティブ C++20 と Rust で構築された Windows デスクトップ生産性スイートです（常駐約 2〜6 MB）。ミリ秒 NTFS ファイル・アプリ・ブックマーク・全文検索（350 KB Rust CLI/MCP 搭載）、QuickLook プレビュー、永続クリップボード履歴、SnapZones・ワークスペースのウィンドウ管理、テキスト展開、ファイルダイアログ高速移動、ファイルロック解除、スクロールキャプチャ、精密注釈・ピン留め、16言語UIと50言語オフラインOCR・インプレース翻訳、自動ズーム画面録画、マウスジェスチャー、軽量 Rust Picasa ビューアーを一つに統合。ローカル優先・PII 収集ゼロ・GPL-3.0 オープンソース。",
+      "tags": [
+        "ファイル検索",
+        "クリップボード",
+        "スクリーンショット",
+        "ocr",
+        "画面録画",
+        "マウスジェスチャー",
+        "ウィンドウ管理",
+        "生産性",
+        "ユーティリティ",
+        "オープンソース"
+      ]
+    },
+    "ko-KR": {
+      "shortDescription": "경량 네이티브 C++20/Rust Windows 올인원 생산성 도구 모음. 즉시 파일·본문 검색, 클립보드 기록, SnapZones, 16개 언어 UI 및 50개 언어 오프라인 OCR, 화면 녹화, 마우스 제스처를 통합합니다.",
+      "description": "Tools3000은 네이티브 C++20과 Rust로 제작된 경량 Windows 데스크톱 유틸리티 모음입니다(상주 메모리 약 2~6 MB). 밀리초 단위 NTFS 파일·앱·북마크·문서 본문 검색(350 KB Rust CLI/MCP 포함), QuickLook 미리보기, 영구 클립보드 기록, SnapZones 및 작업 공간 창 관리자, 텍스트 확장기, 파일 대화 상자 빠른 이동, 파일 잠금 해제, 스크롤 캡처, 정밀 주석 및 화면 고정, 16개 언어 UI와 50개 언어 오프라인 OCR 및 제자리 번역, 자동 줌 화면 녹화, 전역 마우스 제스처, 경량 Rust Picasa 이미지 뷰어를 하나로 통합했습니다. 로컬 우선, 개인정보 추적 제로, GPL-3.0 오픈 소스.",
+      "tags": [
+        "파일-검색",
+        "클립보드",
+        "스크린샷",
+        "ocr",
+        "화면-녹화",
+        "마우스-제스처",
+        "창-관리자",
+        "생산성",
+        "유틸리티",
+        "오픈소스"
+      ]
+    },
+    "ru-RU": {
+      "shortDescription": "Лёгкий нативный набор утилит для Windows на C++20/Rust — мгновенный поиск файлов и текста, буфер обмена, SnapZones, интерфейс на 16 языках, офлайн-OCR на 50 языках, запись экрана и жесты мышью.",
+      "description": "Tools3000 объединяет повседневные утилиты Windows в одном лёгком нативном приложении на C++20 и Rust (~2–6 МБ ОЗУ): мгновенный поиск NTFS по файлам, приложениям, закладкам и тексту документов (с CLI/MCP на Rust 350 КБ), предпросмотр QuickLook, постоянная история буфера обмена, менеджер окон SnapZones и рабочие пространства, расширитель текста, быстрые папки в диалогах, разблокировка файлов, длинный снимок с прокруткой, разметка скриншотов и закрепление на экране, интерфейс на 16 языках с офлайн-OCR на 50 языках и переводом на месте, запись экрана с автозумом, жесты мышью и автономный просмотрщик Picasa на Rust. Локальная работа, нулевой сбор ПДн, открытый код GPL-3.0.",
+      "tags": [
+        "поиск-файлов",
+        "буфер-обмена",
+        "скриншоты",
+        "ocr",
+        "запись-экрана",
+        "жесты-мышью",
+        "менеджер-окон",
+        "продуктивность",
+        "утилиты",
+        "open-source"
+      ]
+    },
+    "pt-BR": {
+      "shortDescription": "Suíte nativa leve em C++20/Rust para produtividade no Windows com busca instantânea de arquivos e conteúdo, área de transferência, SnapZones, UI em 16 idiomas, OCR offline de 50 idiomas, gravação de tela e gestos do mouse.",
+      "description": "O Tools3000 reúne utilitários essenciais do Windows em um único aplicativo nativo leve em C++20 e Rust (~2–6 MB de RAM): busca instantânea NTFS de arquivos, apps, favoritos e texto em documentos (com CLI/MCP em Rust de 350 KB), pré-visualização QuickLook, histórico persistente da área de transferência, gerenciador de janelas SnapZones e espaços de trabalho, expansor de texto, atalho em diálogos de arquivo, desbloqueador de arquivos, captura com rolagem, anotações precisas, pins agrupados, interface em 16 idiomas com OCR offline em 50 idiomas e tradução no local, estúdio de gravação de tela com zoom automático, gestos do mouse globais e visualizador Picasa em Rust (<2 MB). Foco local, zero coleta de dados pessoais e código aberto GPL-3.0.",
+      "tags": [
+        "busca-de-arquivos",
+        "area-de-transferencia",
+        "captura-de-tela",
+        "ocr",
+        "gravacao-de-tela",
+        "gestos-do-mouse",
+        "gerenciador-de-janelas",
+        "produtividade",
+        "utilitarios",
+        "offline",
+        "codigo-aberto"
+      ]
+    },
+    "es-ES": {
+      "shortDescription": "Suite nativa ligera en C++20/Rust para Windows con búsqueda instantánea de archivos y contenido, portapapeles, SnapZones, interfaz en 16 idiomas, OCR sin conexión de 50 idiomas, grabación de pantalla y gestos del ratón.",
+      "description": "Tools3000 integra utilidades diarias de Windows en una única aplicación nativa ligera en C++20 y Rust (~2–6 MB de RAM): búsqueda NTFS instantánea de archivos, aplicaciones, marcadores y texto en documentos (con CLI/MCP en Rust de 350 KB), vista previa QuickLook, historial persistente del portapapeles, gestor de ventanas SnapZones y espacios de trabajo, expansor de texto, salto rápido en cuadros de archivo, desbloqueador de archivos, captura con desplazamiento, anotaciones precisas, pines agrupados, interfaz en 16 idiomas con OCR sin conexión en 50 idiomas y traducción en sitio, grabación de pantalla con zoom automático, gestos del ratón globales y visor Picasa independiente en Rust (<2 MB). Prioridad local, cero rastreo de datos personales y código abierto GPL-3.0.",
+      "tags": [
+        "busqueda-archivos",
+        "portapapeles",
+        "captura-pantalla",
+        "ocr",
+        "grabacion-pantalla",
+        "gestos-raton",
+        "gestor-ventanas",
+        "productividad",
+        "utilidades",
+        "sin-conexion",
+        "codigo-abierto"
+      ]
+    },
+    "de-DE": {
+      "shortDescription": "Leichtgewichtige native C++20/Rust-Produktivitätssuite für Windows mit Sofort-Datei- und Inhaltssuche, Zwischenablage, SnapZones, 16-Sprachen-UI, Offline-OCR für 50 Sprachen, Bildschirmaufnahme und Mausgesten.",
+      "description": "Tools3000 vereint tägliche Windows-Werkzeuge in einer schlanken nativen C++20- und Rust-Anwendung (~2–6 MB Host-RAM): blitzschnelle NTFS-Datei-, App-, Lesezeichen- und Volltextsuche (mit 350 KB Rust-CLI/MCP), QuickLook-Vorschau, dauerhafte Zwischenablage, SnapZones- & Arbeitsbereiche-Fensterverwaltung, Texterweiterung, Dateidialog-Schnellsprung, Dateientsperrer, Scroll-Screenshot, präzise Markierungen, angeheftete Screenshots, 16-Sprachen-Benutzeroberfläche mit Offline-OCR für 50 Sprachen und Direktübersetzung, Bildschirmaufnahme-Studio mit Auto-Zoom, globale Mausgesten sowie ein eigenständiger <2-MB-Rust-Picasa-Fotobetrachter. Lokal orientiert, null PII-Tracking, GPL-3.0 Open Source.",
+      "tags": [
+        "dateisuche",
+        "zwischenablage",
+        "screenshot",
+        "ocr",
+        "bildschirmaufnahme",
+        "mausgesten",
+        "fensterverwaltung",
+        "produktivitaet",
+        "werkzeuge",
+        "offline",
+        "open-source"
+      ]
+    },
+    "fr-FR": {
+      "shortDescription": "Suite de productivité Windows native légère en C++20/Rust avec recherche instantanée de fichiers et de texte, presse-papiers, SnapZones, interface en 16 langues, OCR hors ligne 50 langues, enregistrement d'écran et gestes de souris.",
+      "description": "Tools3000 réunit les utilitaires Windows du quotidien dans une application native légère en C++20 et Rust (~2 à 6 Mo de RAM) : recherche NTFS instantanée de fichiers, d'applications, de favoris et plein texte (avec CLI/MCP Rust de 350 Ko), aperçu QuickLook, historique persistant du presse-papiers, gestionnaire de fenêtres SnapZones et espaces de travail, expanseur de texte, saut rapide dans les boîtes de dialogue, déverrouilleur de fichiers, capture défilante, annotations précises, épingles groupées, interface en 16 langues avec OCR hors ligne en 50 langues et traduction sur place, studio d'enregistrement d'écran à zoom automatique, gestes de souris globaux et visionneuse Picasa Rust autonome (<2 Mo). Local d'abord, zéro collecte de données personnelles, open source GPL-3.0.",
+      "tags": [
+        "recherche-fichiers",
+        "presse-papiers",
+        "capture-ecran",
+        "ocr",
+        "enregistrement-ecran",
+        "gestes-souris",
+        "gestionnaire-fenetres",
+        "productivite",
+        "utilitaires",
+        "hors-ligne",
+        "open-source"
+      ]
+    },
+    "pl-PL": {
+      "shortDescription": "Lekki natywny pakiet narzędzi C++20/Rust dla Windows z błyskawicznym wyszukiwaniem plików i treści, schowkiem, SnapZones, interfejsem w 16 językach, OCR offline dla 50 języków, nagrywaniem ekranu i gestami myszy.",
+      "description": "Tools3000 łączy codzienne narzędzia Windows w jednej lekkiej natywnej aplikacji w C++20 i Rust (~2–6 MB RAM): natychmiastowe wyszukiwanie NTFS plików, aplikacji, zakładek i pełnego tekstu dokumentów (z CLI/MCP w Rust 350 KB), podgląd QuickLook, trwała historia schowka, menedżer okien SnapZones i obszary robocze, rozwijanie tekstu, szybkie foldery w oknach plików, odblokowywanie plików, zrzut z przewijaniem, precyzyjne adnotacje i przypinanie na pulpicie, interfejs w 16 językach z OCR offline dla 50 języków i tłumaczeniem w miejscu, studio nagrywania ekranu z auto-zoomem, globalne gesty myszy oraz lekka przeglądarka Picasa w Rust (<2 MB). Działa lokalnie, zero zbierania danych osobowych, open source GPL-3.0.",
+      "tags": [
+        "wyszukiwanie-plikow",
+        "schowek",
+        "zrzut-ekranu",
+        "ocr",
+        "nagrywanie-ekranu",
+        "gesty-myszy",
+        "menedzer-okien",
+        "produktywnosc",
+        "narzedzia",
+        "offline",
+        "open-source"
+      ]
+    },
+    "tr-TR": {
+      "shortDescription": "Hafif yerel C++20/Rust Windows verimlilik paketi; anında dosya ve içerik arama, pano geçmişi, SnapZones, 16 dilde arayüz, 50 dilde çevrimdışı OCR, ekran kaydı ve fare hareketlerini bir araya getirir.",
+      "description": "Tools3000, günlük Windows masaüstü araçlarını tek bir hafif yerel C++20 ve Rust uygulamasında birleştirir (~2-6 MB RAM): milisaniye düzeyinde NTFS dosya, uygulama, yer imi ve tam metin belge araması (350 KB Rust CLI/MCP ile), QuickLook önizleme, kalıcı pano geçmişi, SnapZones ve Çalışma Alanları pencere yöneticisi, Metin Genişletici, dosya iletişim kutusunda hızlı atlama, Dosya Kilidi Açıcı, kaydırmalı yakalama, hassas ekran görüntüsü işaretleme, gruplu masaüstü sabitlemeleri, 16 dilde arayüz ile 50 dilde çevrimdışı OCR ve yerinde çeviri, otomatik yakınlaştırmalı ekran kaydı stüdyosu, genel fare hareketleri ve bağımsız <2 MB Rust Picasa fotoğraf görüntüleyici. Yerel öncelikli, sıfır kişisel veri takibi, GPL-3.0 açık kaynak.",
+      "tags": [
+        "dosya-arama",
+        "pano",
+        "ekran-goruntusu",
+        "ocr",
+        "ekran-kaydi",
+        "fare-hareketleri",
+        "pencere-yoneticisi",
+        "verimlilik",
+        "araclar",
+        "cevrimdisi",
+        "acik-kaynak"
+      ]
+    },
+    "vi-VN": {
+      "shortDescription": "Bộ công cụ năng suất Windows siêu nhẹ viết bằng C++20/Rust gốc với tìm kiếm tệp & nội dung tức thì, bảng nhớ tạm, SnapZones, giao diện 16 ngôn ngữ, OCR ngoại tuyến 50 ngôn ngữ, quay màn hình và cử chỉ chuột.",
+      "description": "Tools3000 hợp nhất các tiện ích Windows hằng ngày vào một ứng dụng C++20 và Rust gốc siêu nhẹ (~2-6 MB RAM): tìm kiếm NTFS mili-giây theo tệp, ứng dụng, dấu trang và toàn văn tài liệu (kèm CLI/MCP Rust 350 KB), xem trước QuickLook, lịch sử bảng nhớ tạm bền vững, quản lý cửa sổ SnapZones & Không gian làm việc, Mở rộng văn bản, nhảy nhanh hộp thoại tệp, Mở khóa tệp đang bị chiếm, chụp cuộn trang, chú thích ảnh chụp màn hình chính xác, ghim màn hình theo nhóm, giao diện 16 ngôn ngữ cùng OCR ngoại tuyến 50 ngôn ngữ & dịch trực tiếp tại chỗ, studio quay màn hình tự động thu phóng, cử chỉ chuột toàn cục và trình xem ảnh Picasa độc lập bằng Rust (<2 MB). Ưu tiên cục bộ, không thu thập PII hay theo dõi hành vi, mã nguồn mở GPL-3.0.",
+      "tags": [
+        "tim-kiem-tep",
+        "bang-nho-tam",
+        "chup-man-hinh",
+        "ocr",
+        "quay-man-hinh",
+        "cu-chi-chuot",
+        "quan-ly-cua-so",
+        "nang-suat",
+        "tien-ich",
+        "ngoai-tuyen",
+        "ma-nguon-mo"
+      ]
+    },
+    "it-IT": {
+      "shortDescription": "Suite nativa leggera in C++20/Rust per la produttività su Windows con ricerca istantanea di file e contenuti, cronologia appunti, SnapZones, interfaccia in 16 lingue, OCR offline in 50 lingue, registrazione schermo e gesti del mouse.",
+      "description": "Tools3000 riunisce le utilità quotidiane di Windows in un'unica applicazione nativa leggera in C++20 e Rust (~2-6 MB di RAM): ricerca NTFS istantanea di file, app, segnalibri e testo completo nei documenti (con CLI/MCP Rust da 350 KB), anteprima QuickLook, cronologia persistente degli appunti, gestore finestre SnapZones e Aree di lavoro, Espansore di testo, salto rapido nelle finestre di dialogo file, Sblocco file, cattura a scorrimento, annotazioni precise, pin raggruppati sul desktop, interfaccia in 16 lingue con OCR offline in 50 lingue e traduzione sul posto, studio di registrazione schermo con zoom automatico, gesti del mouse globali e visualizzatore foto Picasa autonomo in Rust (<2 MB). Locale prima di tutto, zero tracciamento PII, open source GPL-3.0.",
+      "tags": [
+        "ricerca-file",
+        "appunti",
+        "screenshot",
+        "ocr",
+        "registrazione-schermo",
+        "gesti-mouse",
+        "gestore-finestre",
+        "produttivita",
+        "utilita",
+        "offline",
+        "open-source"
+      ]
+    },
+    "id-ID": {
+      "shortDescription": "Paket produktivitas Windows natif ringan berbasis C++20/Rust dengan pencarian berkas & isi instan, riwayat papan klip, SnapZones, antarmuka 16 bahasa, OCR offline 50 bahasa, perekaman layar, dan gestur tetikus.",
+      "description": "Tools3000 menyatukan utilitas harian Windows ke dalam satu aplikasi natif ringan C++20 dan Rust (~2-6 MB RAM): pencarian NTFS milidetik untuk berkas, aplikasi, markah, dan teks penuh dokumen (dilengkapi CLI/MCP Rust 350 KB), pratinjau QuickLook, riwayat papan klip persisten, Pengelola Jendela SnapZones & Ruang Kerja, Ekspander Teks, lompat cepat dialog berkas, Pembuka Kunci Berkas, tangkapan gulir, anotasi tangkapan layar presisi, pin desktop berkelompok, antarmuka 16 bahasa dengan OCR offline 50 bahasa & terjemahan di tempat, studio perekaman layar zoom otomatis, gestur tetikus global, serta penampil foto Picasa mandiri berbasis Rust (<2 MB). Utamakan lokal, nol pengumpulan PII atau pelacakan, sumber terbuka GPL-3.0.",
+      "tags": [
+        "pencarian-berkas",
+        "papan-klip",
+        "tangkapan-layar",
+        "ocr",
+        "perekaman-layar",
+        "gestur-tetikus",
+        "pengelola-jendela",
+        "produktivitas",
+        "utilitas",
+        "offline",
+        "sumber-terbuka"
+      ]
+    },
+    "ar-SA": {
+      "shortDescription": "حزمة إنتاجية أصلية وخفيفة لنظام Windows بلغة C++20 وRust تضم البحث الفوري في الملفات والمحتوى وسجل الحافظة وSnapZones وواجهة بـ 16 لغة وOCR دون اتصال لـ 50 لغة وتسجيل الشاشة وإيماءات الماوس.",
+      "description": "يجمع Tools3000 أدوات سطح المكتب اليومية لنظام Windows في تطبيق أصلي خفيف مبني بلغتي C++20 وRust (نحو 2 إلى 6 ميجابايت من الذاكرة): بحث NTFS فوري في الملفات والتطبيقات والإشارات المرجعية والنص الكامل للمستندات (مع أداة CLI/MCP بلغة Rust بحجم 350 كيلوبايت)، ومعاينة QuickLook، وسجل الحافظة الدائم، ومدير النوافذ SnapZones ومساحات العمل، وموسّع النصوص، والانتقال السريع في مربعات حوار الملفات، وفك قفل الملفات، والالتقاط بالتمرير، وتعليقات لقطات الشاشة الدقيقة والتثبيت المجمع، وواجهة بـ 16 لغة مع OCR دون اتصال لـ 50 لغة والترجمة الفورية في الموضع، واستوديو تسجيل الشاشة بالتكبير التلقائي، وإيماءات الماوس الشاملة، وعارض صور Picasa مستقل بلغة Rust (<2 ميجابايت). يعمل محلياً دون أي جمع للبيانات الشخصية أو تتبع، ومفتوح المصدر برخصة GPL-3.0.",
+      "tags": [
+        "بحث-الملفات",
+        "الحافظة",
+        "لقطة-شاشة",
+        "ocr",
+        "تسجيل-الشاشة",
+        "إيماءات-الماوس",
+        "مدير-النوافذ",
+        "إنتاجية",
+        "أدوات",
+        "دون-اتصال",
+        "مفتوح-المصدر"
+      ]
+    }
+  }
+}

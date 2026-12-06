@@ -210,7 +210,112 @@ std::vector<PinMenuItem> buildGroupSubmenuItems(const PinContextMenuSnapshot& sn
     return sub;
 }
 
+std::vector<PinMenuItem> buildOcrScriptSubmenuItems(const PinContextMenuSnapshot& snap) {
+    const bool zh = snap.isChinese;
+    const std::string curScript = snap.activeOcrScriptMode.empty() ? std::string("auto") : snap.activeOcrScriptMode;
+    std::vector<PinMenuItem> sub;
+    sub.reserve(10);
+
+    auto makeScriptItem = [&](int param, const char* modeKey,
+                              const wchar_t* zhLabel, const wchar_t* enLabel,
+                              bool installed) {
+        PinMenuItem item;
+        item.icon = CaptureIconId::ActionExtractText;
+        item.isChecked = (curScript == modeKey);
+        item.label = tools3000::core::trWCstrFor(zh, zhLabel, enLabel);
+        if (!installed) {
+            item.statusBadge = tools3000::core::trWCstrFor(zh, L"未安装", L"Not installed");
+        }
+        item.command = {PinMenuAction::SetOcrScriptMode, param};
+        sub.push_back(std::move(item));
+    };
+
+    makeScriptItem(PinOcrScriptParam::kAuto, "auto", L"自动识别 (推荐)", L"Auto Detect (Recommended)", true);
+    sub.push_back(makeSeparator());
+    if (snap.engineIsV6) {
+        makeScriptItem(PinOcrScriptParam::kCjk, "cjk", L"中 / 英 / 日 / 欧文 (50 语种)", L"CJK / EN / JA / European (50+)", true);
+        makeScriptItem(PinOcrScriptParam::kKorean, "korean", L"韩语", L"Korean", snap.scriptPackKoreanInstalled);
+        makeScriptItem(PinOcrScriptParam::kCyrillic, "cyrillic", L"俄语 (西里尔)", L"Russian (Cyrillic)", snap.scriptPackCyrillicInstalled);
+        makeScriptItem(PinOcrScriptParam::kArabic, "arabic", L"阿拉伯语 / 波斯语", L"Arabic / Persian", snap.scriptPackArabicInstalled);
+        makeScriptItem(PinOcrScriptParam::kThai, "thai", L"泰语", L"Thai", snap.scriptPackThaiInstalled);
+    } else {
+        makeScriptItem(PinOcrScriptParam::kCjk, "cjk", L"中文与英文", L"Chinese & English", true);
+        makeScriptItem(PinOcrScriptParam::kJapan, "japan", L"日语", L"Japanese", snap.scriptPackJapanInstalled);
+        makeScriptItem(PinOcrScriptParam::kKorean, "korean", L"韩语", L"Korean", snap.scriptPackKoreanInstalled);
+        makeScriptItem(PinOcrScriptParam::kCyrillic, "cyrillic", L"俄语 (西里尔)", L"Russian (Cyrillic)", snap.scriptPackCyrillicInstalled);
+        makeScriptItem(PinOcrScriptParam::kLatin, "latin", L"西 / 葡 / 欧文 (拉丁)", L"Spanish / Portuguese (Latin)", snap.scriptPackLatinInstalled);
+    }
+    return sub;
+}
+
+std::vector<PinMenuItem> buildTranslateTargetSubmenuItems(const PinContextMenuSnapshot& snap) {
+    const bool zh = snap.isChinese;
+    const std::string curTarget = snap.activeTranslateTargetLang.empty()
+        ? std::string("auto")
+        : snap.activeTranslateTargetLang;
+    std::vector<PinMenuItem> sub;
+    sub.reserve(PinTranslateTargetParam::kExplicitLanguages.size() + 4);
+
+    PinMenuItem autoItem;
+    autoItem.icon = CaptureIconId::ActionTranslate;
+    autoItem.isChecked = (curTarget == "auto");
+    autoItem.label = tools3000::core::trWCstrFor(
+        zh, L"智能自动（双向互译）", L"Smart Auto (Bidirectional)");
+    autoItem.command = {PinMenuAction::SetTranslateTargetLang, PinTranslateTargetParam::kAuto};
+    sub.push_back(std::move(autoItem));
+
+    sub.push_back(makeSeparator());
+
+    for (const auto& opt : PinTranslateTargetParam::kExplicitLanguages) {
+        PinMenuItem langItem;
+        langItem.icon = CaptureIconId::ActionTranslate;
+        langItem.isChecked = (curTarget == opt.code);
+        langItem.label = tools3000::core::trWCstrFor(zh, opt.zhMenu, opt.enMenu);
+        langItem.command = {PinMenuAction::SetTranslateTargetLang, opt.param};
+        sub.push_back(std::move(langItem));
+    }
+
+    sub.push_back(makeSeparator());
+
+    PinMenuItem openSettingsItem;
+    openSettingsItem.icon = CaptureIconId::ActionTranslate;
+    openSettingsItem.label = tools3000::core::trWCstrFor(
+        zh, L"打开翻译引擎设置...", L"Open Translation Settings...");
+    openSettingsItem.command = {PinMenuAction::OpenTranslateSettings, 0};
+    sub.push_back(std::move(openSettingsItem));
+
+    return sub;
+}
+
 } // namespace
+
+std::wstring PinContextMenuBuilder::resolveOcrScriptShortLabel(const PinContextMenuSnapshot& snap) {
+    const bool zh = snap.isChinese;
+    const std::string curScript = snap.activeOcrScriptMode.empty() ? std::string("auto") : snap.activeOcrScriptMode;
+    if (curScript == "cjk") {
+        return snap.engineIsV6
+            ? tools3000::core::trWCstrFor(zh, L"通用", L"50+")
+            : tools3000::core::trWCstrFor(zh, L"中英", L"CJK");
+    }
+    if (curScript == "japan")    return tools3000::core::trWCstrFor(zh, L"日语", L"JA");
+    if (curScript == "korean")   return tools3000::core::trWCstrFor(zh, L"韩语", L"KO");
+    if (curScript == "cyrillic") return tools3000::core::trWCstrFor(zh, L"俄语", L"RU");
+    if (curScript == "latin")    return tools3000::core::trWCstrFor(zh, L"西/葡", L"LA");
+    if (curScript == "arabic")   return tools3000::core::trWCstrFor(zh, L"阿语", L"AR");
+    if (curScript == "thai")     return tools3000::core::trWCstrFor(zh, L"泰语", L"TH");
+    return tools3000::core::trWCstrFor(zh, L"自动", L"Auto");
+}
+
+std::wstring PinContextMenuBuilder::resolveTranslateTargetShortLabel(const PinContextMenuSnapshot& snap) {
+    const bool zh = snap.isChinese;
+    const std::string curTarget = snap.activeTranslateTargetLang.empty()
+        ? std::string("auto")
+        : snap.activeTranslateTargetLang;
+    if (const auto* activeOpt = PinTranslateTargetParam::findByCode(curTarget)) {
+        return tools3000::core::trWCstrFor(zh, activeOpt->zhShort, activeOpt->enShort);
+    }
+    return tools3000::core::trWCstrFor(zh, L"自动", L"Auto");
+}
 
 PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnapshot& snap) {
     const bool zh = snap.isChinese;
@@ -302,8 +407,16 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
 
     data.items.push_back(makeSeparator());
 
-    // 4. 二级聚合：文字划选与复制（消除 4 个 OCR 动作在根菜单并列打架）
+    // 4. 二级聚合：文字划选与翻译（4 段心智结构：核心动作 / 0 间距紧邻语言对 / 译文结果控制 / 划选与复制）
     {
+        const std::string curScript = snap.activeOcrScriptMode.empty()
+            ? std::string("auto")
+            : snap.activeOcrScriptMode;
+        const std::string curTarget = snap.activeTranslateTargetLang.empty()
+            ? std::string("auto")
+            : snap.activeTranslateTargetLang;
+        const bool hasCustomLangPair = (curScript != "auto") || (curTarget != "auto");
+
         PinMenuItem ocrParent;
         ocrParent.icon = CaptureIconId::ActionExtractText;
         ocrParent.label = tools3000::core::trWCstrFor(zh, L"文字划选与翻译", L"Text, OCR & Translate");
@@ -313,17 +426,18 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
             ocrParent.statusBadge = tools3000::core::trWCstrFor(zh, L"译文中", L"Translated");
         } else if (snap.isTextSelectionMode) {
             ocrParent.statusBadge = tools3000::core::trWCstrFor(zh, L"划选中", L"Active");
+        } else if (hasCustomLangPair) {
+            const std::wstring srcShort = resolveOcrScriptShortLabel(snap);
+            const std::wstring dstShort = resolveTranslateTargetShortLabel(snap);
+            const bool isRtl = tools3000::core::UiI18n::isEffectiveLanguageRtl();
+            ocrParent.statusBadge = isRtl
+                ? (srcShort + L"\u2190" + dstShort)
+                : (srcShort + L"\u2192" + dstShort);
         } else if (!snap.ocrEngineBadge.empty()) {
             ocrParent.statusBadge = snap.ocrEngineBadge;
         }
 
-        PinMenuItem openOcr;
-        openOcr.icon = CaptureIconId::ActionExtractText;
-        openOcr.label = tools3000::core::trWCstrFor(zh, L"提取全文并复制 (OCR)", L"Extract & Copy Text (OCR)");
-        openOcr.shortcutText = L"Ctrl+T";
-        openOcr.command = {PinMenuAction::ExtractTextDialog, 0};
-        ocrParent.submenu.push_back(std::move(openOcr));
-
+        // [第 1 段 · 核心动作]
         PinMenuItem translateItem;
         translateItem.icon = CaptureIconId::ActionTranslate;
         translateItem.label = snap.isTranslationInFlight
@@ -335,52 +449,37 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         translateItem.command = {PinMenuAction::TranslateInPlace, 0};
         ocrParent.submenu.push_back(std::move(translateItem));
 
-        // 翻译目标语种级联子菜单（持久化保存，选中即记并自动直译/重译）
+        PinMenuItem openOcr;
+        openOcr.icon = CaptureIconId::ActionExtractText;
+        openOcr.label = tools3000::core::trWCstrFor(zh, L"提取全文并复制 (OCR)", L"Extract & Copy Text (OCR)");
+        openOcr.shortcutText = L"Ctrl+T";
+        openOcr.command = {PinMenuAction::ExtractTextDialog, 0};
+        ocrParent.submenu.push_back(std::move(openOcr));
+
+        ocrParent.submenu.push_back(makeSeparator());
+
+        // [第 2 段 · 语言对（物理 0 间距上下紧邻成对！）]
         {
-            const std::string curTarget = snap.activeTranslateTargetLang.empty()
-                ? std::string("auto")
-                : snap.activeTranslateTargetLang;
+            PinMenuItem scriptParent;
+            scriptParent.icon = CaptureIconId::ActionExtractText;
+            scriptParent.label = tools3000::core::trWCstrFor(zh, L"识别语言 (OCR)", L"OCR Language");
+            scriptParent.statusBadge = resolveOcrScriptShortLabel(snap);
+            scriptParent.submenu = buildOcrScriptSubmenuItems(snap);
+            ocrParent.submenu.push_back(std::move(scriptParent));
+        }
+        {
             PinMenuItem targetParent;
             targetParent.icon = CaptureIconId::ActionTranslate;
-            targetParent.label = tools3000::core::trWCstrFor(zh, L"翻译目标语种", L"Target Language");
-            if (const auto* activeOpt = PinTranslateTargetParam::findByCode(curTarget)) {
-                targetParent.statusBadge = zh ? activeOpt->zhShort : activeOpt->enShort;
-            } else {
-                targetParent.statusBadge = tools3000::core::trWCstrFor(zh, L"自动", L"Auto");
-            }
-
-            PinMenuItem autoItem;
-            autoItem.icon = CaptureIconId::ActionTranslate;
-            autoItem.isChecked = (curTarget == "auto");
-            autoItem.label = tools3000::core::trWCstrFor(
-                zh, L"智能自动（双向互译）", L"Smart Auto (Bidirectional)");
-            autoItem.command = {PinMenuAction::SetTranslateTargetLang, PinTranslateTargetParam::kAuto};
-            targetParent.submenu.push_back(std::move(autoItem));
-
-            targetParent.submenu.push_back(makeSeparator());
-
-            for (const auto& opt : PinTranslateTargetParam::kExplicitLanguages) {
-                PinMenuItem langItem;
-                langItem.icon = CaptureIconId::ActionTranslate;
-                langItem.isChecked = (curTarget == opt.code);
-                langItem.label = zh ? opt.zhMenu : opt.enMenu;
-                langItem.command = {PinMenuAction::SetTranslateTargetLang, opt.param};
-                targetParent.submenu.push_back(std::move(langItem));
-            }
-
-            targetParent.submenu.push_back(makeSeparator());
-
-            PinMenuItem openSettingsItem;
-            openSettingsItem.icon = CaptureIconId::ActionTranslate;
-            openSettingsItem.label = tools3000::core::trWCstrFor(
-                zh, L"打开翻译引擎设置...", L"Open Translation Settings...");
-            openSettingsItem.command = {PinMenuAction::OpenTranslateSettings, 0};
-            targetParent.submenu.push_back(std::move(openSettingsItem));
-
+            targetParent.label = tools3000::core::trWCstrFor(zh, L"翻译目标语言", L"Target Language");
+            targetParent.statusBadge = resolveTranslateTargetShortLabel(snap);
+            targetParent.submenu = buildTranslateTargetSubmenuItems(snap);
             ocrParent.submenu.push_back(std::move(targetParent));
         }
 
+        // [第 3 段 · 译文结果控制（仅已存在译图时动态显现）]
         if (snap.hasTranslation) {
+            ocrParent.submenu.push_back(makeSeparator());
+
             PinMenuItem toggleTr;
             toggleTr.icon = CaptureIconId::ActionTranslate;
             toggleTr.isChecked = snap.isShowingTranslation;
@@ -404,23 +503,9 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
             ocrParent.submenu.push_back(std::move(reTr));
         }
 
-        PinMenuItem copyAllTxt;
-        copyAllTxt.icon = CaptureIconId::ActionCopy;
-        copyAllTxt.label = tools3000::core::trWCstrFor(zh, L"快速复制已识文字", L"Quick Copy Recognized Text");
-        copyAllTxt.shortcutText = L"Ctrl+Shift+C";
-        copyAllTxt.command = {PinMenuAction::CopyAllText, 0};
-        ocrParent.submenu.push_back(std::move(copyAllTxt));
-
-        if (snap.hasPinnedSourceText) {
-            PinMenuItem copyImg;
-            copyImg.icon = CaptureIconId::ActionSnapshot;
-            copyImg.label = tools3000::core::trWCstrFor(zh, L"复制卡片为图片", L"Copy Card as Image");
-            copyImg.command = {PinMenuAction::CopyImage, 0};
-            ocrParent.submenu.push_back(std::move(copyImg));
-        }
-
         ocrParent.submenu.push_back(makeSeparator());
 
+        // [第 4 段 · 划选与复制]
         PinMenuItem selMode;
         selMode.icon = CaptureIconId::ToolText;
         selMode.isChecked = snap.isTextSelectionMode;
@@ -436,63 +521,19 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         selAll.command = {PinMenuAction::SelectAllText, 0};
         ocrParent.submenu.push_back(std::move(selAll));
 
-        ocrParent.submenu.push_back(makeSeparator());
+        PinMenuItem copyAllTxt;
+        copyAllTxt.icon = CaptureIconId::ActionCopy;
+        copyAllTxt.label = tools3000::core::trWCstrFor(zh, L"快速复制已识文字", L"Quick Copy Recognized Text");
+        copyAllTxt.shortcutText = L"Ctrl+Shift+C";
+        copyAllTxt.command = {PinMenuAction::CopyAllText, 0};
+        ocrParent.submenu.push_back(std::move(copyAllTxt));
 
-        // 极客直切入口：贴图级「识字语种」覆写（默认遵循自动嗅探，1% 极端短词/生僻字场景可零切换重识并自动重译）
-        {
-            const std::string curScript = snap.activeOcrScriptMode.empty() ? "auto" : snap.activeOcrScriptMode;
-            PinMenuItem scriptParent;
-            scriptParent.icon = CaptureIconId::ActionTranslate;
-            scriptParent.label = tools3000::core::trWCstrFor(zh, L"识字语种", L"OCR Script");
-            if (curScript == "cjk") {
-                scriptParent.statusBadge = snap.engineIsV6
-                    ? tools3000::core::trWCstrFor(zh, L"通用", L"50+")
-                    : tools3000::core::trWCstrFor(zh, L"中英", L"CJK");
-            } else if (curScript == "japan") {
-                scriptParent.statusBadge = tools3000::core::trWCstrFor(zh, L"日语", L"JA");
-            } else if (curScript == "korean") {
-                scriptParent.statusBadge = tools3000::core::trWCstrFor(zh, L"韩语", L"KO");
-            } else if (curScript == "cyrillic") {
-                scriptParent.statusBadge = tools3000::core::trWCstrFor(zh, L"俄语", L"RU");
-            } else if (curScript == "latin") {
-                scriptParent.statusBadge = tools3000::core::trWCstrFor(zh, L"西/葡", L"LA");
-            } else if (curScript == "arabic") {
-                scriptParent.statusBadge = tools3000::core::trWCstrFor(zh, L"阿语", L"AR");
-            } else if (curScript == "thai") {
-                scriptParent.statusBadge = tools3000::core::trWCstrFor(zh, L"泰语", L"TH");
-            }
-
-            auto makeScriptItem = [&](int param, const char* modeKey,
-                                      const wchar_t* zhLabel, const wchar_t* enLabel,
-                                      bool installed) {
-                PinMenuItem item;
-                item.icon = CaptureIconId::ActionTranslate;
-                item.isChecked = (curScript == modeKey);
-                item.label = tools3000::core::trWCstrFor(zh, zhLabel, enLabel);
-                if (!installed) {
-                    item.statusBadge = tools3000::core::trWCstrFor(zh, L"未安装", L"Not installed");
-                }
-                item.command = {PinMenuAction::SetOcrScriptMode, param};
-                scriptParent.submenu.push_back(std::move(item));
-            };
-
-            makeScriptItem(PinOcrScriptParam::kAuto, "auto", L"自动识别 (推荐)", L"Auto Detect (Recommended)", true);
-            scriptParent.submenu.push_back(makeSeparator());
-            if (snap.engineIsV6) {
-                makeScriptItem(PinOcrScriptParam::kCjk, "cjk", L"中 / 英 / 日 / 欧文 (50 语种)", L"CJK / EN / JA / European (50+)", true);
-                makeScriptItem(PinOcrScriptParam::kKorean, "korean", L"韩语", L"Korean", snap.scriptPackKoreanInstalled);
-                makeScriptItem(PinOcrScriptParam::kCyrillic, "cyrillic", L"俄语 (西里尔)", L"Russian (Cyrillic)", snap.scriptPackCyrillicInstalled);
-                makeScriptItem(PinOcrScriptParam::kArabic, "arabic", L"阿拉伯语 / 波斯语", L"Arabic / Persian", snap.scriptPackArabicInstalled);
-                makeScriptItem(PinOcrScriptParam::kThai, "thai", L"泰语", L"Thai", snap.scriptPackThaiInstalled);
-            } else {
-                makeScriptItem(PinOcrScriptParam::kCjk, "cjk", L"中文与英文", L"Chinese & English", true);
-                makeScriptItem(PinOcrScriptParam::kJapan, "japan", L"日语", L"Japanese", snap.scriptPackJapanInstalled);
-                makeScriptItem(PinOcrScriptParam::kKorean, "korean", L"韩语", L"Korean", snap.scriptPackKoreanInstalled);
-                makeScriptItem(PinOcrScriptParam::kCyrillic, "cyrillic", L"俄语 (西里尔)", L"Russian (Cyrillic)", snap.scriptPackCyrillicInstalled);
-                makeScriptItem(PinOcrScriptParam::kLatin, "latin", L"西 / 葡 / 欧文 (拉丁)", L"Spanish / Portuguese (Latin)", snap.scriptPackLatinInstalled);
-            }
-
-            ocrParent.submenu.push_back(std::move(scriptParent));
+        if (snap.hasPinnedSourceText) {
+            PinMenuItem copyImg;
+            copyImg.icon = CaptureIconId::ActionSnapshot;
+            copyImg.label = tools3000::core::trWCstrFor(zh, L"复制卡片为图片", L"Copy Card as Image");
+            copyImg.command = {PinMenuAction::CopyImage, 0};
+            ocrParent.submenu.push_back(std::move(copyImg));
         }
 
         data.items.push_back(std::move(ocrParent));
@@ -664,6 +705,24 @@ PinContextMenuData PinContextMenuBuilder::buildGroupOnlyMenu(const PinContextMen
     data.hasOpacitySlider = false;
     data.initialOpacity = snap.opacity;
     data.items = buildGroupSubmenuItems(snap);
+    return data;
+}
+
+PinContextMenuData PinContextMenuBuilder::buildOcrScriptMenu(const PinContextMenuSnapshot& snap) {
+    PinContextMenuData data;
+    data.hasHeaderBar = false;
+    data.hasOpacitySlider = false;
+    data.initialOpacity = snap.opacity;
+    data.items = buildOcrScriptSubmenuItems(snap);
+    return data;
+}
+
+PinContextMenuData PinContextMenuBuilder::buildTranslateTargetMenu(const PinContextMenuSnapshot& snap) {
+    PinContextMenuData data;
+    data.hasHeaderBar = false;
+    data.hasOpacitySlider = false;
+    data.initialOpacity = snap.opacity;
+    data.items = buildTranslateTargetSubmenuItems(snap);
     return data;
 }
 
@@ -976,6 +1035,184 @@ int PinContextMenuLayoutEngine::findNextSelectableIndex(const std::vector<PinMen
         }
     }
     return -1;
+}
+
+PinTranslateBarLayout PinContextMenuLayoutEngine::computeTranslateBarLayout(
+    const PinTranslateBarLayoutInput& input,
+    const PinMenuTextMeasureFn& measureText) noexcept {
+
+    PinTranslateBarLayout layout{};
+    layout.isRtl = input.isRtl;
+
+    const float s = std::clamp(input.dpiScale > 0.0f ? input.dpiScale : 1.0f, 1.0f, 4.0f);
+    if (input.windowWidth < PinContextMenuMetrics::kTranslateBarMinWindowWidthDip * s ||
+        input.windowHeight < PinContextMenuMetrics::kTranslateBarMinWindowHeightDip * s) {
+        return layout;
+    }
+
+    const float barH = std::round(PinContextMenuMetrics::kTranslateBarHeightDip * s);
+    const float bottomMargin = std::round(PinContextMenuMetrics::kTranslateBarBottomMarginDip * s);
+    const float sideMargin = std::round(PinContextMenuMetrics::kTranslateBarSideMarginDip * s);
+    const float barBottom = input.windowHeight - bottomMargin;
+    const float barTop = barBottom - barH;
+    if (barTop < 4.0f * s) {
+        return layout;
+    }
+
+    // 极矮贴图防碰撞：若顶部 9 按钮工具栏下沿逼近底部微晶条，自动退让杜绝重叠
+    const bool hasTopToolbar =
+        (input.topToolbarRect.right > input.topToolbarRect.left &&
+         input.topToolbarRect.bottom > input.topToolbarRect.top);
+    if (hasTopToolbar &&
+        barTop < input.topToolbarRect.bottom + PinContextMenuMetrics::kTranslateBarToolbarClearanceDip * s) {
+        return layout;
+    }
+
+    const float maxBarW = input.windowWidth - sideMargin * 2.0f;
+    if (maxBarW < 40.0f * s) {
+        return layout;
+    }
+
+    const float fontPx = (std::max)(
+        PinContextMenuMetrics::kMinUiFontPx,
+        PinContextMenuMetrics::kTranslateBarFontDip * s);
+    const auto measure = [&](const std::wstring& txt) noexcept -> float {
+        if (txt.empty()) return 0.0f;
+        if (measureText) {
+            try {
+                return (std::max)(0.0f, measureText(txt, fontPx));
+            } catch (...) {
+            }
+        }
+        return fallbackMeasureText(txt, fontPx);
+    };
+
+    const float innerPadX = std::round(PinContextMenuMetrics::kTranslateBarInnerPadXDip * s);
+    const float innerPadY = std::round(PinContextMenuMetrics::kTranslateBarInnerPadYDip * s);
+    const float btnPadX = std::round(PinContextMenuMetrics::kTranslateBarBtnPadXDip * s);
+    const float gap = std::round(PinContextMenuMetrics::kTranslateBarBtnGapDip * s);
+    const float arrowW = std::round(PinContextMenuMetrics::kTranslateBarArrowWidthDip * s);
+    const float divW = std::round(PinContextMenuMetrics::kTranslateBarDividerSlotDip * s);
+    const float minBtnW = std::round(36.0f * s);
+
+    auto measureBtnW = [&](const std::wstring& txt) noexcept -> float {
+        if (txt.empty()) return 0.0f;
+        return (std::max)(minBtnW, std::ceil(measure(txt) + btnPadX * 2.0f));
+    };
+
+    const float wSrc = measureBtnW(input.sourceLangLabel);
+    const float wDst = measureBtnW(input.targetLangLabel);
+    const float wToggle = (std::max)(minBtnW, measureBtnW(input.toggleLabel));
+    const float wCopy = measureBtnW(input.copyLabel);
+    const float wRetry = measureBtnW(input.retranslateLabel);
+
+    const bool hasLangPairLabels = (wSrc > 0.0f && wDst > 0.0f);
+    const float w3 = hasLangPairLabels
+        ? (innerPadX * 2.0f + wSrc + arrowW + wDst + divW + wToggle)
+        : (maxBarW + 1.0f);
+    const float w4 = (hasLangPairLabels && wCopy > 0.0f)
+        ? (w3 + gap + wCopy)
+        : (maxBarW + 1.0f);
+    const float w5 = (hasLangPairLabels && wCopy > 0.0f && wRetry > 0.0f)
+        ? (w4 + gap + wRetry)
+        : (maxBarW + 1.0f);
+
+    bool showLangPair = false;
+    bool showCopy = false;
+    bool showRetry = false;
+    float chosenBarW = 0.0f;
+
+    if (input.windowWidth < PinContextMenuMetrics::kTranslateBarCompactOnlyWidthDip * s ||
+        !hasLangPairLabels || w3 > maxBarW) {
+        layout.compactToggleOnly = true;
+        chosenBarW = (std::min)(maxBarW, innerPadX * 2.0f + wToggle);
+    } else if (w5 <= maxBarW) {
+        showLangPair = true;
+        showCopy = true;
+        showRetry = true;
+        chosenBarW = w5;
+    } else if (w4 <= maxBarW) {
+        showLangPair = true;
+        showCopy = true;
+        chosenBarW = w4;
+    } else {
+        showLangPair = true;
+        chosenBarW = w3;
+    }
+
+    const float barW = std::ceil(std::clamp(chosenBarW, 36.0f * s, maxBarW));
+    const float maxBarLeft = (std::max)(sideMargin, input.windowWidth - sideMargin - barW);
+    const float barLeft = std::clamp(std::round((input.windowWidth - barW) * 0.5f), sideMargin, maxBarLeft);
+    const float barRight = barLeft + barW;
+
+    layout.visible = true;
+    layout.barRect = D2D1::RectF(barLeft, barTop, barRight, barBottom);
+
+    const float btnTop = barTop + innerPadY;
+    const float btnBot = barBottom - innerPadY;
+
+    if (layout.compactToggleOnly) {
+        layout.toggleBtnRect = D2D1::RectF(barLeft + innerPadX, btnTop, barRight - innerPadX, btnBot);
+        return layout;
+    }
+
+    float cursorX = input.isRtl ? (barRight - innerPadX) : (barLeft + innerPadX);
+    auto placeSlot = [&](float w) noexcept -> D2D1_RECT_F {
+        if (input.isRtl) {
+            const float right = cursorX;
+            const float left = right - w;
+            cursorX = left;
+            return D2D1::RectF(left, btnTop, right, btnBot);
+        }
+        const float left = cursorX;
+        const float right = left + w;
+        cursorX = right;
+        return D2D1::RectF(left, btnTop, right, btnBot);
+    };
+    auto advanceGap = [&](float g) noexcept {
+        cursorX += input.isRtl ? (-g) : g;
+    };
+
+    if (showLangPair) {
+        layout.sourceBtnRect = placeSlot(wSrc);
+        layout.arrowRect = placeSlot(arrowW);
+        layout.targetBtnRect = placeSlot(wDst);
+        layout.dividerX = input.isRtl ? (cursorX - divW * 0.5f) : (cursorX + divW * 0.5f);
+        advanceGap(divW);
+    }
+
+    layout.toggleBtnRect = placeSlot(wToggle);
+    if (showCopy) {
+        advanceGap(gap);
+        layout.copyBtnRect = placeSlot(wCopy);
+    }
+    if (showRetry) {
+        advanceGap(gap);
+        layout.retranslateBtnRect = placeSlot(wRetry);
+    }
+
+    return layout;
+}
+
+PinTranslateBarButton PinContextMenuLayoutEngine::hitTestTranslateBar(
+    const PinTranslateBarLayout& layout,
+    float clientX,
+    float clientY) noexcept {
+
+    if (!layout.visible) {
+        return PinTranslateBarButton::None;
+    }
+    auto hit = [&](const D2D1_RECT_F& r) noexcept -> bool {
+        return r.right > r.left && r.bottom > r.top &&
+               clientX >= r.left && clientX <= r.right &&
+               clientY >= r.top && clientY <= r.bottom;
+    };
+    if (hit(layout.sourceBtnRect))      return PinTranslateBarButton::SourceLang;
+    if (hit(layout.targetBtnRect))      return PinTranslateBarButton::TargetLang;
+    if (hit(layout.toggleBtnRect))      return PinTranslateBarButton::ToggleOriginal;
+    if (hit(layout.copyBtnRect))        return PinTranslateBarButton::CopyTranslated;
+    if (hit(layout.retranslateBtnRect)) return PinTranslateBarButton::Retranslate;
+    return PinTranslateBarButton::None;
 }
 
 } // namespace tools3000::capture

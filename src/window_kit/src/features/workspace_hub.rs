@@ -16,6 +16,7 @@ use crate::core::constants::{
     HOST_WORKSPACE_DIALOG_JUMP_MSG_NAME,
 };
 use crate::core::geometry::RectI;
+use crate::core::i18n::{UiKey, WindowKitLanguage};
 use crate::core::json::JsonValue;
 use crate::core::pinyin::score_window_match;
 use crate::core::project_resolver::{
@@ -124,7 +125,7 @@ pub const fn should_dismiss_on_focus_loss(
 
 pub struct WorkspaceHubManager {
     open: bool,
-    zh_ui: bool,
+    lang: WindowKitLanguage,
     prev_hwnd: isize,
     is_file_dialog: bool,
     target_process_name: String,
@@ -148,7 +149,7 @@ impl WorkspaceHubManager {
     pub fn new() -> Self {
         Self {
             open: false,
-            zh_ui: true,
+            lang: WindowKitLanguage::EnUS,
             prev_hwnd: 0,
             is_file_dialog: false,
             target_process_name: String::new(),
@@ -205,12 +206,7 @@ impl WorkspaceHubManager {
         self.prev_hwnd = prev_hwnd;
         self.is_file_dialog = req.is_file_dialog && prev_hwnd != 0;
         self.target_process_name = req.target_process_name;
-        let lang_src = if !req.ui_lang.trim().is_empty() {
-            req.ui_lang.as_str()
-        } else {
-            cfg.ui_lang.as_str()
-        };
-        self.zh_ui = !lang_src.to_ascii_lowercase().starts_with("en");
+        self.lang = WindowKitLanguage::resolve_with_fallback(&req.ui_lang, &cfg.ui_lang);
         self.filter_text.clear();
         self.selected_tab_id.clear();
         self.selected_row = 0;
@@ -275,6 +271,19 @@ impl WorkspaceHubManager {
         self.push_view_state(cfg, false, true);
     }
 
+    pub fn refresh_theme_if_open(&mut self, cfg: &WindowKitConfig) {
+        if !self.open {
+            return;
+        }
+        self.lang = cfg.resolved_language();
+        if let Some(first_tab) = self.tabs.first_mut() {
+            if first_tab.id.is_empty() {
+                first_tab.label = self.lang.text(UiKey::WsHubTabAll).to_string();
+            }
+        }
+        self.push_view_state(cfg, true, false);
+    }
+
     pub fn handle_slint_event(
         &mut self,
         event: &SlintUiEvent,
@@ -311,15 +320,9 @@ impl WorkspaceHubManager {
             SlintUiEvent::WsHubTogglePin => {
                 self.pinned = !self.pinned;
                 self.status_toast = if self.pinned {
-                    if self.zh_ui {
-                        "已置顶 · 失焦不关闭".to_string()
-                    } else {
-                        "Pinned · Stays open on blur".to_string()
-                    }
-                } else if self.zh_ui {
-                    "已取消置顶".to_string()
+                    self.lang.text(UiKey::WsHubToastPinned).to_string()
                 } else {
-                    "Unpinned".to_string()
+                    self.lang.text(UiKey::WsHubToastUnpinned).to_string()
                 };
                 self.push_view_state(cfg, false, false);
                 WorkspaceHubOutcome::None
@@ -387,11 +390,7 @@ impl WorkspaceHubManager {
                 if self.pinned {
                     self.launch_hold_until = Some(Instant::now() + LAUNCH_HOLD_GRACE);
                     self.reclaimed_for_current_launch = false;
-                    self.status_toast = if self.zh_ui {
-                        "正在启动整个工作区...".to_string()
-                    } else {
-                        "Launching workspace...".to_string()
-                    };
+                    self.status_toast = self.lang.text(UiKey::WsHubToastLaunching).to_string();
                     self.push_view_state(cfg, false, false);
                 } else {
                     self.close_and_release(false, trace_id);
@@ -458,11 +457,8 @@ impl WorkspaceHubManager {
                         if self.pinned {
                             self.launch_hold_until = Some(Instant::now() + LAUNCH_HOLD_GRACE);
                             self.reclaimed_for_current_launch = false;
-                            self.status_toast = if self.zh_ui {
-                                "正在启动整个工作区...".to_string()
-                            } else {
-                                "Launching workspace...".to_string()
-                            };
+                            self.status_toast =
+                                self.lang.text(UiKey::WsHubToastLaunching).to_string();
                             self.push_view_state(cfg, false, false);
                         } else {
                             self.close_and_release(false, trace_id);
@@ -579,27 +575,9 @@ impl WorkspaceHubManager {
             self.reclaimed_for_current_launch = false;
         }
         self.status_toast = match mode {
-            SingleLaunchMode::CopyPath => {
-                if self.zh_ui {
-                    format!("已复制路径: {}", item.title)
-                } else {
-                    format!("Copied path: {}", item.title)
-                }
-            }
-            SingleLaunchMode::Terminal => {
-                if self.zh_ui {
-                    format!("已在终端打开: {}", item.title)
-                } else {
-                    format!("Opened terminal: {}", item.title)
-                }
-            }
-            SingleLaunchMode::Default => {
-                if self.zh_ui {
-                    format!("已启动: {}", item.title)
-                } else {
-                    format!("Launched: {}", item.title)
-                }
-            }
+            SingleLaunchMode::CopyPath => self.lang.wshub_toast_copied(&item.title),
+            SingleLaunchMode::Terminal => self.lang.wshub_toast_terminal(&item.title),
+            SingleLaunchMode::Default => self.lang.wshub_toast_launched(&item.title),
         };
         self.push_view_state(cfg, mark_running_changed, false);
 
@@ -743,11 +721,7 @@ impl WorkspaceHubManager {
         if !cfg.workspaces.items.is_empty() {
             self.tabs.push(TabSlot {
                 id: String::new(),
-                label: if self.zh_ui {
-                    "全部".to_string()
-                } else {
-                    "All".to_string()
-                },
+                label: self.lang.text(UiKey::WsHubTabAll).to_string(),
                 count: total_entries,
             });
             for ws in &cfg.workspaces.items {
@@ -824,32 +798,24 @@ impl WorkspaceHubManager {
                     let c = self.catalog.get(cat_idx)?;
                     let kind_badge = if show_all_tabs {
                         if c.is_folder {
-                            if self.zh_ui {
-                                format!("{} · 文件夹", c.workspace_name)
-                            } else {
-                                format!("{} · Folder", c.workspace_name)
-                            }
+                            format!(
+                                "{} · {}",
+                                c.workspace_name,
+                                self.lang.text(UiKey::WsHubKindFolder)
+                            )
                         } else if c.directory_for_jump.is_some() {
-                            if self.zh_ui {
-                                format!("{} · 项目", c.workspace_name)
-                            } else {
-                                format!("{} · Project", c.workspace_name)
-                            }
+                            format!(
+                                "{} · {}",
+                                c.workspace_name,
+                                self.lang.text(UiKey::WsHubKindProject)
+                            )
                         } else {
                             c.workspace_name.clone()
                         }
                     } else if c.is_folder {
-                        if self.zh_ui {
-                            "文件夹".to_string()
-                        } else {
-                            "Folder".to_string()
-                        }
+                        self.lang.text(UiKey::WsHubKindFolder).to_string()
                     } else if c.directory_for_jump.is_some() {
-                        if self.zh_ui {
-                            "项目".to_string()
-                        } else {
-                            "Project".to_string()
-                        }
+                        self.lang.text(UiKey::WsHubKindProject).to_string()
                     } else {
                         String::new()
                     };
@@ -888,11 +854,7 @@ impl WorkspaceHubManager {
 
         let dialog_banner_text = if self.is_file_dialog {
             let proc_disp = if self.target_process_name.trim().is_empty() {
-                if self.zh_ui {
-                    "当前应用".to_string()
-                } else {
-                    "Current App".to_string()
-                }
+                self.lang.text(UiKey::WsHubCurrentApp).to_string()
             } else {
                 Path::new(&self.target_process_name)
                     .file_stem()
@@ -900,15 +862,7 @@ impl WorkspaceHubManager {
                     .unwrap_or(&self.target_process_name)
                     .to_string()
             };
-            if self.zh_ui {
-                format!(
-                    "跳转当前文件对话框 ({proc_disp}) · 点选任意文件夹或项目目录即可原地切换"
-                )
-            } else {
-                format!(
-                    "Jump Active File Dialog ({proc_disp}) · Select any folder or project directory"
-                )
-            }
+            self.lang.wshub_dialog_banner(&proc_disp)
         } else {
             String::new()
         };
@@ -917,9 +871,9 @@ impl WorkspaceHubManager {
             theme: SlintThemeSpec {
                 dark: cfg.is_dark_theme(),
                 accent_hex: cfg.accent_color.clone(),
+                lang: self.lang,
             },
             window_rect: self.window_rect,
-            zh_ui: self.zh_ui,
             has_any_workspaces: !cfg.workspaces.items.is_empty(),
             tabs,
             items,

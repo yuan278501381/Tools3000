@@ -103,7 +103,7 @@ Microsoft::WRL::ComPtr<IDWriteTextFormat> createKeycastFormat(
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt;
     if (!factory || fontSize <= 0.0f) return fmt;
     const wchar_t* fontFamily = tools3000::core::resolveInstalledUiFontFamily(factory);
-    const wchar_t* localeName = tools3000::core::trWCstr(L"zh-CN", L"en-US");
+    const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
     factory->CreateTextFormat(
         fontFamily,
         nullptr,

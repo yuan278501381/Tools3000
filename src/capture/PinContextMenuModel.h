@@ -77,6 +77,24 @@ namespace PinContextMenuMetrics {
 
     inline constexpr UINT kSubmenuHoverTimerId = 101;
     inline constexpr UINT kSubmenuHoverDelayMs = 140;
+
+    // 已翻译贴图底部悬停微晶对照与快速切语条几何常量 (SSOT)
+    inline constexpr float kTranslateBarHeightDip = 30.0f;
+    inline constexpr float kTranslateBarBottomMarginDip = 8.0f;
+    inline constexpr float kTranslateBarSideMarginDip = 8.0f;
+    inline constexpr float kTranslateBarInnerPadXDip = 5.0f;
+    inline constexpr float kTranslateBarInnerPadYDip = 3.0f;
+    inline constexpr float kTranslateBarBtnPadXDip = 8.0f;
+    inline constexpr float kTranslateBarBtnGapDip = 3.0f;
+    inline constexpr float kTranslateBarArrowWidthDip = 16.0f;
+    inline constexpr float kTranslateBarDividerSlotDip = 9.0f;
+    inline constexpr float kTranslateBarCornerRadiusDip = 10.0f;
+    inline constexpr float kTranslateBarBtnRadiusDip = 7.0f;
+    inline constexpr float kTranslateBarFontDip = 12.0f;
+    inline constexpr float kTranslateBarMinWindowWidthDip = 96.0f;
+    inline constexpr float kTranslateBarMinWindowHeightDip = 48.0f;
+    inline constexpr float kTranslateBarCompactOnlyWidthDip = 190.0f;
+    inline constexpr float kTranslateBarToolbarClearanceDip = 4.0f;
 } // namespace PinContextMenuMetrics
 
 /// 贴图右键菜单强类型动作枚举
@@ -92,7 +110,7 @@ enum class PinMenuAction {
     RetranslateInPlace,
     ToggleTranslationOverlay,
     CopyTranslatedText,
-    SetTranslateTargetLang, // param = PinTranslateTargetParam (0=auto, 1..10=explicit target language)
+    SetTranslateTargetLang, // param = PinTranslateTargetParam (0=auto, 1..16=explicit target language)
     OpenTranslateSettings,
     ToggleTextSelectionMode,
     SelectAllText,
@@ -154,7 +172,7 @@ namespace PinOcrScriptParam {
     }
 } // namespace PinOcrScriptParam
 
-/// 贴图右键「翻译目标语种」强类型命令参数常量（与全平台 10 语种单一事实源对齐）
+/// 贴图右键「翻译目标语种」强类型命令参数常量（与全平台 16 语种单一事实源对齐）
 namespace PinTranslateTargetParam {
     inline constexpr int kAuto = 0;
     inline constexpr int kZhCn = 1;
@@ -167,6 +185,12 @@ namespace PinTranslateTargetParam {
     inline constexpr int kEs   = 8;
     inline constexpr int kRu   = 9;
     inline constexpr int kPtBr = 10;
+    inline constexpr int kPl   = 11;
+    inline constexpr int kTr   = 12;
+    inline constexpr int kVi   = 13;
+    inline constexpr int kIt   = 14;
+    inline constexpr int kId   = 15;
+    inline constexpr int kAr   = 16;
 
     struct LangOption {
         int param;
@@ -177,17 +201,23 @@ namespace PinTranslateTargetParam {
         const wchar_t* enMenu;
     };
 
-    inline constexpr std::array<LangOption, 10> kExplicitLanguages = {{
-        {kZhCn, "zh-CN", L"简中", L"简体中文",           L"ZH-CN", L"Chinese (Simplified)"},
-        {kZhTw, "zh-TW", L"繁中", L"繁體中文",           L"ZH-TW", L"Chinese (Traditional)"},
-        {kEn,   "en",    L"英语", L"英语 (English)",     L"EN",    L"English"},
-        {kJa,   "ja",    L"日语", L"日语 (日本語)",       L"JA",    L"Japanese"},
-        {kKo,   "ko",    L"韩语", L"韩语 (한국어)",       L"KO",    L"Korean"},
-        {kFr,   "fr",    L"法语", L"法语 (Français)",    L"FR",    L"French (Français)"},
-        {kDe,   "de",    L"德语", L"德语 (Deutsch)",     L"DE",    L"German (Deutsch)"},
-        {kEs,   "es",    L"西语", L"西班牙语 (Español)",  L"ES",    L"Spanish (Español)"},
-        {kRu,   "ru",    L"俄语", L"俄语 (Русский)",     L"RU",    L"Russian (Русский)"},
-        {kPtBr, "pt-BR", L"葡语", L"葡萄牙语 (Português)", L"PT",   L"Portuguese (Brazil)"},
+    inline constexpr std::array<LangOption, 16> kExplicitLanguages = {{
+        {kZhCn, "zh-CN", L"简中", L"简体中文",                 L"ZH-CN", L"Chinese (Simplified)"},
+        {kZhTw, "zh-TW", L"繁中", L"繁體中文",                 L"ZH-TW", L"Chinese (Traditional)"},
+        {kEn,   "en",    L"英语", L"英语 (English)",           L"EN",    L"English"},
+        {kJa,   "ja",    L"日语", L"日语 (日本語)",             L"JA",    L"Japanese"},
+        {kKo,   "ko",    L"韩语", L"韩语 (한국어)",             L"KO",    L"Korean"},
+        {kRu,   "ru",    L"俄语", L"俄语 (Русский)",           L"RU",    L"Russian (Русский)"},
+        {kPtBr, "pt-BR", L"葡语", L"葡萄牙语 (Português)",     L"PT",    L"Portuguese (Brazil)"},
+        {kEs,   "es",    L"西语", L"西班牙语 (Español)",        L"ES",    L"Spanish (Español)"},
+        {kDe,   "de",    L"德语", L"德语 (Deutsch)",           L"DE",    L"German (Deutsch)"},
+        {kFr,   "fr",    L"法语", L"法语 (Français)",          L"FR",    L"French (Français)"},
+        {kPl,   "pl",    L"波语", L"波兰语 (Polski)",          L"PL",    L"Polish (Polski)"},
+        {kTr,   "tr",    L"土语", L"土耳其语 (Türkçe)",         L"TR",    L"Turkish (Türkçe)"},
+        {kVi,   "vi",    L"越语", L"越南语 (Tiếng Việt)",      L"VI",    L"Vietnamese (Tiếng Việt)"},
+        {kIt,   "it",    L"意语", L"意大利语 (Italiano)",       L"IT",    L"Italian (Italiano)"},
+        {kId,   "id",    L"印尼", L"印尼语 (Bahasa Indonesia)", L"ID",    L"Indonesian (Bahasa Indonesia)"},
+        {kAr,   "ar",    L"阿语", L"阿拉伯语 (العربية)",         L"AR",    L"Arabic (العربية)"},
     }};
 
     inline const char* toLangCode(int param) noexcept {
@@ -206,7 +236,7 @@ namespace PinTranslateTargetParam {
 
     inline constexpr const char* kConfigKey = "/translate/pinTargetLang";
 
-    /// 将任意输入语言码规范化为贴图翻译支持的合法目标语种码（"auto" 或 10 语种之一）
+    /// 将任意输入语言码规范化为贴图翻译支持的合法目标语种码（"auto" 或 16 语种之一）
     std::string normalizeCode(const std::string& raw);
 
     /// 从 ConfigManager 读取并规范化持久化的贴图翻译目标语种偏好
@@ -338,6 +368,53 @@ struct PinMenuPanelLayout {
 /// 文本测量回调签名（输入文本与字号 px，返回向上取整像素宽度）
 using PinMenuTextMeasureFn = std::function<float(const std::wstring& text, float fontPx)>;
 
+/// 已翻译贴图底部悬停微晶对照与快速切语条交互分段按钮枚举
+enum class PinTranslateBarButton {
+    None = 0,
+    SourceLang,     // 分段 1：识别语言 (OCR) 快速切换下拉
+    TargetLang,     // 分段 2：翻译目标语言快速切换下拉
+    ToggleOriginal, // 分段 3：原图 / 译图 0ms 瞬切对照
+    CopyTranslated, // 分段 4：复制全部译文（宽模式显示）
+    Retranslate,    // 分段 5：重新翻译（宽模式显示）
+};
+
+/// 底部悬停翻译微晶条纯布局输入参数（支持 16 语种真实测宽与 RTL 镜像）
+struct PinTranslateBarLayoutInput {
+    float windowWidth = 0.0f;
+    float windowHeight = 0.0f;
+    float dpiScale = 1.0f;
+    bool isRtl = false;
+    bool isShowingTranslation = true;
+    std::wstring sourceLangLabel;   // 例如 "自动 ▾" / "日语 ▾" / "Auto ▾"
+    std::wstring targetLangLabel;   // 例如 "简中 ▾" / "EN ▾"
+    std::wstring toggleLabel;       // 译图态 "原图"/"Original"，原图对照态 "译图"/"Translated"
+    std::wstring copyLabel;         // "复制" / "Copy"
+    std::wstring retranslateLabel;  // "重译" / "Retry"
+    D2D1_RECT_F topToolbarRect{};   // 顶部 9 按钮工具栏矩形（用于极矮贴图防碰撞自动退让）
+};
+
+/// 底部悬停翻译微晶条纯几何计算结果（窗口局部物理像素坐标系）
+struct PinTranslateBarLayout {
+    bool visible = false;
+    bool isRtl = false;
+    bool compactToggleOnly = false;
+
+    D2D1_RECT_F barRect{};
+    D2D1_RECT_F sourceBtnRect{};
+    D2D1_RECT_F arrowRect{};
+    D2D1_RECT_F targetBtnRect{};
+    float dividerX = 0.0f;
+    D2D1_RECT_F toggleBtnRect{};
+    D2D1_RECT_F copyBtnRect{};
+    D2D1_RECT_F retranslateBtnRect{};
+
+    bool hasSourceBtn() const noexcept { return sourceBtnRect.right > sourceBtnRect.left && sourceBtnRect.bottom > sourceBtnRect.top; }
+    bool hasTargetBtn() const noexcept { return targetBtnRect.right > targetBtnRect.left && targetBtnRect.bottom > targetBtnRect.top; }
+    bool hasToggleBtn() const noexcept { return toggleBtnRect.right > toggleBtnRect.left && toggleBtnRect.bottom > toggleBtnRect.top; }
+    bool hasCopyBtn() const noexcept { return copyBtnRect.right > copyBtnRect.left && copyBtnRect.bottom > copyBtnRect.top; }
+    bool hasRetranslateBtn() const noexcept { return retranslateBtnRect.right > retranslateBtnRect.left && retranslateBtnRect.bottom > retranslateBtnRect.top; }
+};
+
 class PinContextMenuBuilder {
 public:
     /// 构建完整右键复合菜单（顶栏 6 枚快捷图标 + 实时不透明度滑块 + 精简列表 + 级联子菜单）
@@ -345,6 +422,18 @@ public:
 
     /// 构建纯分组弹出菜单（供贴图左上角分组胶囊左键单击复用同一微晶渲染基座）
     static PinContextMenuData buildGroupOnlyMenu(const PinContextMenuSnapshot& snap);
+
+    /// 构建纯「识别语言 (OCR)」弹出菜单（与右键级联子菜单 100% 同源，供底部翻译微晶条直弹复用）
+    static PinContextMenuData buildOcrScriptMenu(const PinContextMenuSnapshot& snap);
+
+    /// 构建纯「翻译目标语言」弹出菜单（与右键级联子菜单 100% 同源，供底部翻译微晶条直弹复用）
+    static PinContextMenuData buildTranslateTargetMenu(const PinContextMenuSnapshot& snap);
+
+    /// 解析当前「识别语言 (OCR)」短微标（供右键微标与底部翻译微晶条 100% 同源复用）
+    static std::wstring resolveOcrScriptShortLabel(const PinContextMenuSnapshot& snap);
+
+    /// 解析当前「翻译目标语言」短微标（供右键微标与底部翻译微晶条 100% 同源复用）
+    static std::wstring resolveTranslateTargetShortLabel(const PinContextMenuSnapshot& snap);
 
     /// 解析菜单展开期间的直接键盘快捷键（如 E / M / T / I / G / R / L / H / V / 0 / Ctrl+C / Ctrl+S / Ctrl+T）
     static PinMenuCommand resolveDirectKeyShortcut(WPARAM vk,
@@ -390,6 +479,17 @@ public:
     static int findNextSelectableIndex(const std::vector<PinMenuItem>& items,
                                        int currentIndex,
                                        int stepDirection) noexcept;
+
+    /// 计算已翻译贴图底部悬停微晶对照与快速切语条的精确响应式几何布局（支持 16 语种与 RTL 镜像）
+    static PinTranslateBarLayout computeTranslateBarLayout(
+        const PinTranslateBarLayoutInput& input,
+        const PinMenuTextMeasureFn& measureText) noexcept;
+
+    /// 命中检测底部悬停翻译微晶条上的交互分段按钮
+    static PinTranslateBarButton hitTestTranslateBar(
+        const PinTranslateBarLayout& layout,
+        float clientX,
+        float clientY) noexcept;
 };
 
 } // namespace tools3000::capture

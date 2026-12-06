@@ -74,7 +74,7 @@
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
-    text-align: left;
+    text-align: start;
     width: 100%;
     box-sizing: border-box;
     transition: all 0.12s ease;
@@ -463,7 +463,7 @@
     border-radius: var(--radius-md, 8px);
     font-size: 0.84rem;
     color: var(--search-text-sub);
-    text-align: left;
+    text-align: start;
     max-width: 520px;
 }
 
@@ -597,7 +597,7 @@
 }
 
 .search-col-manager-actions {
-    width: 124px;
+    width: clamp(136px, 24%, 172px);
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
@@ -609,6 +609,8 @@
     align-items: center;
     justify-content: flex-start;
     gap: 7px;
+    min-width: 0;
+    text-align: start;
     padding: 7px 10px;
     border-radius: 7px;
     border: 1px solid var(--search-border);
@@ -666,7 +668,7 @@
     width: 196px;
     flex-shrink: 0;
     padding: 10px 8px;
-    border-right: 1px solid var(--search-border);
+    border-inline-end: 1px solid var(--search-border);
     background: var(--search-subbar-bg);
     overflow-y: auto;
     display: flex;
@@ -689,7 +691,7 @@
     font-size: 12.5px;
     font-weight: 550;
     cursor: pointer;
-    text-align: left;
+    text-align: start;
     transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
 }
 

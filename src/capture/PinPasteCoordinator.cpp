@@ -54,6 +54,12 @@ bool isCyrillicChar(wchar_t ch) noexcept {
     return ch >= 0x0400 && ch <= 0x052F;
 }
 
+bool isArabicChar(wchar_t ch) noexcept {
+    return (ch >= 0x0600 && ch <= 0x06FF) ||
+           (ch >= 0x0750 && ch <= 0x077F) ||
+           (ch >= 0x08A0 && ch <= 0x08FF);
+}
+
 bool isAsciiTokenChar(wchar_t ch) noexcept {
     if (ch <= 0x20 || ch >= 0x7F) return false;
     return true;
@@ -96,16 +102,19 @@ struct ScriptFontProfile {
     const wchar_t* locale = L"en-US";
     bool hasThaiOrComplex = false;
     bool hasNonLatinScript = false;
+    bool isRtl = false;
 };
 
 ScriptFontProfile resolveContentScriptProfile(IDWriteFactory* dwFactory, const std::wstring& text) noexcept {
     size_t thaiCnt = 0;
+    size_t arabicCnt = 0;
     size_t hangulCnt = 0;
     size_t kanaCnt = 0;
     size_t cjkCnt = 0;
     size_t cyrCnt = 0;
     for (wchar_t ch : text) {
         if (isThaiChar(ch)) ++thaiCnt;
+        else if (isArabicChar(ch)) ++arabicCnt;
         else if (isHangulChar(ch)) ++hangulCnt;
         else if (isJapaneseKanaChar(ch)) ++kanaCnt;
         else if (isCjkIdeographChar(ch)) ++cjkCnt;
@@ -113,9 +122,16 @@ ScriptFontProfile resolveContentScriptProfile(IDWriteFactory* dwFactory, const s
     }
 
     ScriptFontProfile prof{};
-    prof.hasThaiOrComplex = (thaiCnt > 0);
-    prof.hasNonLatinScript = (thaiCnt > 0 || hangulCnt > 0 || kanaCnt > 0 || cjkCnt > 0 || cyrCnt > 0);
+    prof.hasThaiOrComplex = (thaiCnt > 0 || arabicCnt > 0);
+    prof.hasNonLatinScript = (thaiCnt > 0 || arabicCnt > 0 || hangulCnt > 0 || kanaCnt > 0 || cjkCnt > 0 || cyrCnt > 0);
 
+    if (arabicCnt > 0 && arabicCnt >= thaiCnt && arabicCnt >= hangulCnt && arabicCnt >= cjkCnt && arabicCnt >= kanaCnt) {
+        static constexpr const wchar_t* kArabic[] = {L"Segoe UI", L"Tahoma", L"Segoe UI Variable Text", L"Arial"};
+        prof.uiFont = findFirstInstalledFont(dwFactory, kArabic, std::size(kArabic), L"Segoe UI");
+        prof.locale = L"ar-SA";
+        prof.isRtl = true;
+        return prof;
+    }
     if (thaiCnt > 0 && thaiCnt >= hangulCnt && thaiCnt >= cjkCnt && thaiCnt >= kanaCnt) {
         static constexpr const wchar_t* kThai[] = {L"Leelawadee UI", L"Tahoma", L"Segoe UI"};
         prof.uiFont = findFirstInstalledFont(dwFactory, kThai, std::size(kThai), L"Leelawadee UI");
@@ -523,6 +539,9 @@ cv::Mat PinPasteCoordinator::renderTextCard(const std::wstring& text,
     textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     textFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     textFormat->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    if (scriptProf.isRtl) {
+        textFormat->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+    }
     // 废除旧版硬锁死 UNIFORM 23px 行高（会裁切泰语多层声调与拉丁重音），使用自适应自然行高
     textFormat->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_DEFAULT, 0.0f, 0.0f);
 
@@ -552,15 +571,26 @@ cv::Mat PinPasteCoordinator::renderTextCard(const std::wstring& text,
         // (b) 混排中的密码/验证码/版本号/订单号等 ASCII 混合 Token（如「Windows 登录密码\nmyl2O1-17-$」）
         //     独立施加高辨识斜杠零等宽字体，确保任何语种上下文中 0/O 与 1/l/I 均泾渭分明！
         static constexpr const wchar_t* kThai[] = {L"Leelawadee UI", L"Tahoma"};
+        static constexpr const wchar_t* kArabic[] = {L"Segoe UI", L"Tahoma", L"Arial"};
         static constexpr const wchar_t* kKo[] = {L"Malgun Gothic"};
         static constexpr const wchar_t* kJa[] = {L"Yu Gothic UI", L"Meiryo UI"};
         const wchar_t* thaiFont = nullptr;
+        const wchar_t* arabicFont = nullptr;
         const wchar_t* koFont = nullptr;
         const wchar_t* jaFont = nullptr;
 
         const size_t n = displayText.size();
         size_t i = 0;
         while (i < n) {
+            if (isArabicChar(displayText[i])) {
+                const size_t start = i;
+                while (i < n && isArabicChar(displayText[i])) ++i;
+                if (!arabicFont) arabicFont = findFirstInstalledFont(dwFactory.Get(), kArabic, std::size(kArabic), L"Segoe UI");
+                const DWRITE_TEXT_RANGE rng{static_cast<UINT32>(start), static_cast<UINT32>(i - start)};
+                textLayout->SetFontFamilyName(arabicFont, rng);
+                textLayout->SetLocaleName(L"ar-SA", rng);
+                continue;
+            }
             if (isThaiChar(displayText[i])) {
                 const size_t start = i;
                 while (i < n && isThaiChar(displayText[i])) ++i;

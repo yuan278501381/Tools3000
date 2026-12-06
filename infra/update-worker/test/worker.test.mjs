@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import worker, {
+  ALLOWED_LANG,
+  ALLOWED_OS_LANG,
   getUtcCalendarBuckets,
   extractStatMutations,
   extractStatIncrements,
@@ -763,4 +765,129 @@ test('Slot 3 目录修订升级当月增量补报 (cu=1) 仅增新目录分母�
   assert.ok(recorded.some((k) => k.endsWith(':2') && k.startsWith('mod_cat:')));
   assert.ok(recorded.some((k) => k.endsWith(':wm_sz')));
   assert.ok(recorded.some((k) => k.endsWith(':wm_ws')));
+});
+
+test('16-language ALLOWED_LANG and 26-bucket optional ALLOWED_OS_LANG (ol) stay aligned, backward-compatible, and zero-PII', () => {
+  const now = new Date('2026-12-06T08:00:00Z');
+
+  // 1. Single Source of Truth alignment with i18n/languages.manifest.json
+  const manifestPath = path.resolve(__dirname, '..', '..', '..', 'i18n', 'languages.manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const expectedLangs = manifest.languages.map((item) => item.telemetry);
+  const expectedOsLangs = manifest.telemetryOsPrimaryBuckets;
+  assert.equal(expectedLangs.length, 16);
+  assert.deepEqual([...ALLOWED_LANG], expectedLangs);
+  assert.deepEqual([...ALLOWED_OS_LANG], expectedOsLangs);
+
+  // 2. Every single one of the 16 UI languages is accepted cleanly
+  for (const lang of expectedLangs) {
+    const mut = extractStatMutations(
+      new URLSearchParams(`v=1.6.28&a=x64&o=w11&l=${lang}&p=setup&d=0&w=0&m=1`),
+      now
+    );
+    assert.ok(mut.increments.includes(`lang:2026-12:${lang}`), `Expected lang bucket for ${lang}`);
+    assert.equal(mut.increments.some((k) => k.startsWith('os_lang:')), false);
+    assert.deepEqual(mut.decrements, []);
+  }
+
+  // 3. Every single one of the 26 OS primary language buckets (including 'other') writes an independent os_lang counter when m=1
+  for (const osLang of expectedOsLangs) {
+    const mut = extractStatMutations(
+      new URLSearchParams(`v=1.6.28&a=arm64&o=w11&l=en&ol=${osLang}&p=winget&d=0&w=0&m=1`),
+      now
+    );
+    assert.ok(mut.increments.includes('lang:2026-12:en'));
+    assert.ok(mut.increments.includes(`os_lang:2026-12:${osLang}`), `Expected os_lang bucket for ${osLang}`);
+    // Strictly single-dimension counters: zero cross-key correlation between l and ol
+    for (const key of mut.increments) {
+      assert.equal(key.split(':').length <= 3, true, `Unexpected multi-dimension bucket key: ${key}`);
+      assert.equal(key.includes('en:'), false);
+    }
+  }
+
+  // 4. Invalid/unknown ol values are silently ignored without breaking valid update check counters
+  for (const badOl of ['klingon', 'pt-br', 'zh-cn', 'en-us', '123', '']) {
+    const mut = extractStatMutations(
+      new URLSearchParams(`v=1.6.28&a=x64&o=w11&l=de&ol=${encodeURIComponent(badOl)}&p=portable&d=1&w=1&m=1`),
+      now
+    );
+    assert.ok(mut.increments.includes('mau:2026-12'));
+    assert.ok(mut.increments.includes('lang:2026-12:de'));
+    assert.equal(mut.increments.some((k) => k.startsWith('os_lang:')), false, `Invalid ol '${badOl}' must not be written`);
+  }
+
+  // 5. When m=0 (daily ping or same-day upgrade vu=1), ol MUST NOT be written
+  const dailyWithOl = extractStatMutations(
+    new URLSearchParams('v=1.6.28&a=x64&o=w11&l=fr&ol=fr&p=setup&d=1&w=0&m=0'),
+    now
+  );
+  assert.deepEqual(dailyWithOl, {
+    increments: ['dau:2026-12-06', 'ver_day:2026-12-06:1.6.28'],
+    decrements: [],
+  });
+  const upgradeWithOl = extractStatMutations(
+    new URLSearchParams('v=1.6.28&pv=1.6.27&a=x64&o=w11&l=ar&ol=ar&p=setup&d=0&w=0&m=0&vu=1'),
+    now
+  );
+  assert.deepEqual(upgradeWithOl, {
+    increments: ['ver_day:2026-12-06:1.6.28'],
+    decrements: ['ver_day:2026-12-06:1.6.27'],
+  });
+});
+
+test('aggregateStatsRows and renderDashboardHtml expose 16 UI languages, breakdowns.osLang, osLangSampleTotal, and zero emojis', () => {
+  const now = new Date('2026-12-06T09:00:00Z');
+  const rows = [
+    { bucket_key: 'mau:2026-12', count: 500 },
+    { bucket_key: 'lang:2026-12:zh', count: 120 },
+    { bucket_key: 'lang:2026-12:en', count: 100 },
+    { bucket_key: 'lang:2026-12:de', count: 45 },
+    { bucket_key: 'lang:2026-12:fr', count: 35 },
+    { bucket_key: 'lang:2026-12:pl', count: 25 },
+    { bucket_key: 'lang:2026-12:tr', count: 20 },
+    { bucket_key: 'lang:2026-12:vi', count: 18 },
+    { bucket_key: 'lang:2026-12:it', count: 16 },
+    { bucket_key: 'lang:2026-12:id', count: 14 },
+    { bucket_key: 'lang:2026-12:ar', count: 12 },
+    { bucket_key: 'os_lang:2026-12:en', count: 80 },
+    { bucket_key: 'os_lang:2026-12:de', count: 40 },
+    { bucket_key: 'os_lang:2026-12:uk', count: 25 },
+    { bucket_key: 'os_lang:2026-12:other', count: 15 },
+  ];
+
+  const stats = aggregateStatsRows(rows, now);
+  assert.deepEqual(stats.breakdowns.osLang, [
+    { label: 'en', count: 80 },
+    { label: 'de', count: 40 },
+    { label: 'uk', count: 25 },
+    { label: 'other', count: 15 },
+  ]);
+  assert.equal(stats.breakdowns.osLangSampleTotal, 160);
+
+  const html = renderDashboardHtml(stats);
+  assert.ok(html.includes('德语 (de)'));
+  assert.ok(html.includes('法语 (fr)'));
+  assert.ok(html.includes('波兰语 (pl)'));
+  assert.ok(html.includes('土耳其语 (tr)'));
+  assert.ok(html.includes('越南语 (vi)'));
+  assert.ok(html.includes('意大利语 (it)'));
+  assert.ok(html.includes('印度尼西亚语 (id)'));
+  assert.ok(html.includes('阿拉伯语 (ar)'));
+  assert.ok(html.includes('乌克兰语 (uk)'));
+  assert.ok(html.includes('其他系统语系 (other)'));
+  assert.ok(html.includes('可选采样 160/500 台'));
+  // Percentages for osLang computed independently against osLangSampleTotal=160: 80/160=50.0%, 40/160=25.0%
+  assert.ok(html.includes('80 (50.0%)'));
+  assert.ok(html.includes('40 (25.0%)'));
+  // Zero Unicode Emoji assertion
+  assert.equal(/\p{Extended_Pictographic}/u.test(html), false);
+
+  // Empty osLang gracefully yields osLangSampleTotal=0 and renders empty state without NaN/errors
+  const emptyStats = aggregateStatsRows([{ bucket_key: 'mau:2026-12', count: 10 }], now);
+  assert.deepEqual(emptyStats.breakdowns.osLang, []);
+  assert.equal(emptyStats.breakdowns.osLangSampleTotal, 0);
+  const emptyHtml = renderDashboardHtml(emptyStats);
+  assert.ok(emptyHtml.includes('可选采样 0/10 台'));
+  assert.equal(emptyHtml.includes('NaN'), false);
+  assert.equal(/\p{Extended_Pictographic}/u.test(emptyHtml), false);
 });

@@ -19,7 +19,7 @@
   width: 100%;
   min-height: 0;
   overflow: hidden;
-  padding-right: 0;
+  padding-inline-end: 0;
 }
 
 /* ── 主内容区 (Linear / Cursor 级内嵌温润工作画布 + 极轻顶部微光漫射) ────── */
@@ -33,14 +33,18 @@
   background-image: var(--surface-sheen);
   background-repeat: no-repeat;
   border-top: 1px solid var(--card-border);
-  border-left: 1px solid var(--card-border);
-  border-top-left-radius: 12px;
+  border-inline-start: 1px solid var(--card-border);
+  border-start-start-radius: 12px;
   overflow: hidden;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
 }
 
 [data-theme="light"] .app__main {
   box-shadow: -1px 0 14px -8px rgba(24, 24, 27, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+[data-theme="light"][dir="rtl"] .app__main {
+  box-shadow: 1px 0 14px -8px rgba(24, 24, 27, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 /* ── 顶部更新微晶玻璃通知条 (App Update Strip) ─────────────────────────────── */

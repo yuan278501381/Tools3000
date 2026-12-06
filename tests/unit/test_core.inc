@@ -930,7 +930,7 @@ TEST(UpdateCheckerTest, ZeroPiiGatewayPingAndDomainExpiryResilience) {
     EXPECT_EQ(b2027Jan.week, "2026-W53");
     EXPECT_EQ(b2027Jan.month, "2027-01");
 
-    // 2. 分发形态检测与 8 语种规范化
+    // 2. 分发形态检测与 16 语种规范化 + 零隐私 OS 主语种粗桶 (26 桶)
     EXPECT_EQ(UpdateChecker::detectDistributionChannel(L"C:\\Users\\a\\scoop\\apps\\tools3000\\current", true), "scoop");
     EXPECT_EQ(UpdateChecker::detectDistributionChannel(L"C:\\Users\\a\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Yy1.Tools3000", false), "winget");
     EXPECT_EQ(UpdateChecker::detectDistributionChannel(L"D:\\Portable\\Tools3000", true), "portable");
@@ -940,7 +940,42 @@ TEST(UpdateCheckerTest, ZeroPiiGatewayPingAndDomainExpiryResilience) {
     EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("zh-TW"), "zh-tw");
     EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("pt-BR"), "pt-br");
     EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("ja-JP"), "ja");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("ko-KR"), "ko");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("ru-RU"), "ru");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("es-ES"), "es");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("de-DE"), "de");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("fr-FR"), "fr");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("pl-PL"), "pl");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("tr-TR"), "tr");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("vi-VN"), "vi");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("it-IT"), "it");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("id-ID"), "id");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("in-ID"), "id");
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("ar-SA"), "ar");
     EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("unknown"), "en");
+
+    // 2b. 零隐私 OS 主语种粗桶 (ol) 26 桶白名单归一化
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("zh-CN"), "zh");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("zh-HK"), "zh-tw");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("de-AT"), "de");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("fr-CA"), "fr");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("pl-PL"), "pl");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("tr-TR"), "tr");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("vi-VN"), "vi");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("it-CH"), "it");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("in-ID"), "id");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("ar-EG"), "ar");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("uk-UA"), "uk");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("nl-NL"), "nl");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("cs-CZ"), "cs");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("th-TH"), "th");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("hi-IN"), "hi");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("sv-SE"), "sv");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("hu-HU"), "hu");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("iw-IL"), "he");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("fa-IR"), "fa");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket("fi-FI"), "other");
+    EXPECT_EQ(UiI18n::normalizeOsPrimaryLangBucket(""), "other");
 
     // 3. 零隐私请求构造：关闭开关零参数；首次全 1；同日复查全 0；跨日同周仅 d=1
     const UtcCalendarBuckets today{"2026-11-29", "2026-W48", "2026-11"};
@@ -978,6 +1013,11 @@ TEST(UpdateCheckerTest, ZeroPiiGatewayPingAndDomainExpiryResilience) {
         "1.6.14", "x64", "w11", "zh-CN", "setup", true, today,
         "2026-11-29", "2026-W48", "2026-11", "1.6.12");
     EXPECT_EQ(sameDayUpgrade.queryPath, "/v1/latest?v=1.6.14&a=x64&o=w11&l=zh&p=setup&d=0&w=0&m=0&vu=1&pv=1.6.12");
+
+    // 3c. 16 语种 & 零隐私 OS 主语种粗桶 ol 参数附加断言
+    const auto withOsPrimaryLang = UpdateChecker::buildGatewayLatestRequest(
+        "1.6.14", "x64", "w11", "ar-SA", "setup", true, today, "", "", "", "", "uk-UA");
+    EXPECT_EQ(withOsPrimaryLang.queryPath, "/v1/latest?v=1.6.14&a=x64&o=w11&l=ar&p=setup&d=1&w=1&m=1&ol=uk");
     EXPECT_FALSE(sameDayUpgrade.countDay);
     EXPECT_TRUE(sameDayUpgrade.countVersionUpgrade);
     EXPECT_EQ(sameDayUpgrade.previousDayVersion, "1.6.12");
@@ -5886,28 +5926,36 @@ TEST(SessionIsolationTest, MultiSessionMutexWebViewSlotLeasesAndConcurrentAtomic
     std::filesystem::remove_all(tempRoot, ec);
 }
 
-TEST(UiI18nTest, EightLanguageResolutionCatalogLoadingAndInstallerContract) {
+#include "core/utils/DWriteFontUtils.h"
+
+TEST(UiI18nTest, SixteenLanguageResolutionCatalogLoadingAndInstallerContract) {
     using namespace tools3000::core;
 
     struct ScopedUiI18nGuard {
         ~ScopedUiI18nGuard() {
             UiI18n::setLanguageOverrideForTest("");
             UiI18n::setCatalogDirectoryForTest({});
+            UiI18n::resetCatalogCacheForTest();
         }
     } guard;
 
-    // 1. 跟随系统标识与受支持语言设置校验
+    // 1. 跟随系统标识与 16 语种受支持语言设置校验
     EXPECT_TRUE(UiI18n::isFollowSystemSetting(""));
     EXPECT_TRUE(UiI18n::isFollowSystemSetting("auto"));
     EXPECT_TRUE(UiI18n::isFollowSystemSetting("system"));
     EXPECT_FALSE(UiI18n::isFollowSystemSetting("ja-JP"));
+    EXPECT_FALSE(UiI18n::isFollowSystemSetting("de-DE"));
 
-    for (const char* valid : {"auto", "system", "zh-CN", "zh-TW", "zh-HK", "en-US", "ja-JP", "ko-KR", "ru-RU", "pt-BR", "es-ES"}) {
+    for (const char* valid : {
+             "auto", "system",
+             "zh-CN", "zh-TW", "zh-HK", "en-US", "ja-JP", "ko-KR", "ru-RU", "pt-BR", "es-ES",
+             "de-DE", "de-AT", "fr-FR", "fr-CA", "pl-PL", "tr-TR", "vi-VN", "it-IT", "id-ID", "in-ID", "ar-SA", "ar-EG"}) {
         EXPECT_TRUE(UiI18n::isSupportedLanguageSetting(valid)) << valid;
     }
     EXPECT_FALSE(UiI18n::isSupportedLanguageSetting("invalid-lang"));
+    EXPECT_FALSE(UiI18n::isSupportedLanguageSetting("uk-UA"));
 
-    // 2. 区域标签精确归一化与未知语种英文兜底
+    // 2. 16 语种区域标签精确归一化、规范标签、DirectWrite Locale、RTL 判定与未知语种英文兜底
     EXPECT_EQ(UiI18n::parseLanguageTag("zh-CN"), UiLanguage::ZhCN);
     EXPECT_EQ(UiI18n::parseLanguageTag("zh-SG"), UiLanguage::ZhCN);
     EXPECT_EQ(UiI18n::parseLanguageTag("zh-Hans"), UiLanguage::ZhCN);
@@ -5923,10 +5971,40 @@ TEST(UiI18nTest, EightLanguageResolutionCatalogLoadingAndInstallerContract) {
     EXPECT_EQ(UiI18n::parseLanguageTag("pt-PT"), UiLanguage::PtBR);
     EXPECT_EQ(UiI18n::parseLanguageTag("es-ES"), UiLanguage::EsES);
     EXPECT_EQ(UiI18n::parseLanguageTag("es-MX"), UiLanguage::EsES);
-    EXPECT_EQ(UiI18n::parseLanguageTag("de-DE"), UiLanguage::EnUS);
-    EXPECT_EQ(UiI18n::parseLanguageTag("fr-FR"), UiLanguage::EnUS);
+    EXPECT_EQ(UiI18n::parseLanguageTag("de-DE"), UiLanguage::DeDE);
+    EXPECT_EQ(UiI18n::parseLanguageTag("de-CH"), UiLanguage::DeDE);
+    EXPECT_EQ(UiI18n::parseLanguageTag("fr-FR"), UiLanguage::FrFR);
+    EXPECT_EQ(UiI18n::parseLanguageTag("fr-CA"), UiLanguage::FrFR);
+    EXPECT_EQ(UiI18n::parseLanguageTag("pl-PL"), UiLanguage::PlPL);
+    EXPECT_EQ(UiI18n::parseLanguageTag("tr-TR"), UiLanguage::TrTR);
+    EXPECT_EQ(UiI18n::parseLanguageTag("vi-VN"), UiLanguage::ViVN);
+    EXPECT_EQ(UiI18n::parseLanguageTag("it-IT"), UiLanguage::ItIT);
+    EXPECT_EQ(UiI18n::parseLanguageTag("id-ID"), UiLanguage::IdID);
+    EXPECT_EQ(UiI18n::parseLanguageTag("in-ID"), UiLanguage::IdID);
+    EXPECT_EQ(UiI18n::parseLanguageTag("ar-SA"), UiLanguage::ArSA);
+    EXPECT_EQ(UiI18n::parseLanguageTag("ar-EG"), UiLanguage::ArSA);
+    EXPECT_EQ(UiI18n::parseLanguageTag("sv-SE"), UiLanguage::EnUS);
+    EXPECT_EQ(UiI18n::parseLanguageTag("uk-UA"), UiLanguage::EnUS);
 
-    // 3. 定位仓库根并断言 6 套原生词典完整载入、有效翻译且占位符安全替换
+    // RTL 严格仅对 ar-SA 为 true，其余 15 语种均为 false
+    for (std::size_t i = 0; i < UiI18n::kSupportedLanguageCount; ++i) {
+        const auto lang = static_cast<UiLanguage>(i);
+        EXPECT_EQ(UiI18n::isRtlLanguage(lang), lang == UiLanguage::ArSA);
+    }
+    UiI18n::setLanguageOverrideForTest("ar-SA");
+    EXPECT_TRUE(UiI18n::isEffectiveLanguageRtl());
+    EXPECT_TRUE(isUiRtl());
+    EXPECT_STREQ(resolveInstalledUiLocaleNameW(), L"ar-SA");
+    EXPECT_EQ(resolvePopupMenuAlignFlags(TPM_LEFTALIGN), static_cast<UINT>(TPM_RIGHTALIGN | TPM_LAYOUTRTL));
+    EXPECT_EQ(resolveMessageBoxRtlFlags(), static_cast<UINT>(MB_RTLREADING | MB_RIGHT));
+    UiI18n::setLanguageOverrideForTest("de-DE");
+    EXPECT_FALSE(UiI18n::isEffectiveLanguageRtl());
+    EXPECT_FALSE(isUiRtl());
+    EXPECT_STREQ(resolveInstalledUiLocaleNameW(), L"de-DE");
+    EXPECT_EQ(resolvePopupMenuAlignFlags(TPM_LEFTALIGN), static_cast<UINT>(TPM_LEFTALIGN));
+    EXPECT_EQ(resolveMessageBoxRtlFlags(), 0u);
+
+    // 3. 定位仓库根并断言已有 6 套原生词典完整载入、有效翻译且占位符安全替换
     std::error_code ec;
     const auto relIss = std::filesystem::path(L"packaging") / L"installer" / L"installer.iss";
     std::filesystem::path probe = std::filesystem::current_path(ec);
@@ -5939,9 +6017,10 @@ TEST(UiI18nTest, EightLanguageResolutionCatalogLoadingAndInstallerContract) {
         probe = probe.parent_path();
     }
     ASSERT_FALSE(repoRoot.empty());
-    UiI18n::setCatalogDirectoryForTest(repoRoot / L"resources" / L"locales" / L"native");
+    const auto nativeCatalogDir = repoRoot / L"resources" / L"locales" / L"native";
+    UiI18n::setCatalogDirectoryForTest(nativeCatalogDir);
 
-    const std::array<std::pair<const char*, UiLanguage>, 6> kCatalogLangs = {{
+    const std::array<std::pair<const char*, UiLanguage>, 6> kExistingCatalogLangs = {{
         {"zh-TW", UiLanguage::ZhTW},
         {"ja-JP", UiLanguage::JaJP},
         {"ko-KR", UiLanguage::KoKR},
@@ -5949,10 +6028,15 @@ TEST(UiI18nTest, EightLanguageResolutionCatalogLoadingAndInstallerContract) {
         {"pt-BR", UiLanguage::PtBR},
         {"es-ES", UiLanguage::EsES},
     }};
-    for (const auto& [tag, langEnum] : kCatalogLangs) {
+    for (const auto& [tag, langEnum] : kExistingCatalogLangs) {
         UiI18n::setLanguageOverrideForTest(tag);
         EXPECT_EQ(UiI18n::getEffectiveLanguage(), langEnum) << tag;
         EXPECT_GT(UiI18n::getLoadedEntryCount(langEnum), 500u) << tag;
+        // 严格单语种驻留断言：切换并加载当前语种后，其他语种词典必须全部已释放
+        for (std::size_t other = 0; other < UiI18n::kSupportedLanguageCount; ++other) {
+            const auto otherLang = static_cast<UiLanguage>(other);
+            EXPECT_EQ(UiI18n::isCatalogLoadedForTest(otherLang), otherLang == langEnum) << tag;
+        }
         const std::wstring translated = trW(L"自动运镜", L"Auto Zoom");
         EXPECT_FALSE(translated.empty()) << tag;
         EXPECT_NE(translated, L"Auto Zoom") << "Expected localized translation for " << tag;
@@ -5960,25 +6044,544 @@ TEST(UiI18nTest, EightLanguageResolutionCatalogLoadingAndInstallerContract) {
         EXPECT_NE(formatted.find(L"24"), std::wstring::npos) << tag;
     }
 
-    // 4. 简体中文与英文零回退直通 + trWCstrFor 单测兼容性校验
+    // 若 8 新语种原生词典 JSON 已生成存在，亦前向校验其可正常按需加载
+    const std::array<std::pair<const char*, UiLanguage>, 8> kNewCatalogLangs = {{
+        {"de-DE", UiLanguage::DeDE},
+        {"fr-FR", UiLanguage::FrFR},
+        {"pl-PL", UiLanguage::PlPL},
+        {"tr-TR", UiLanguage::TrTR},
+        {"vi-VN", UiLanguage::ViVN},
+        {"it-IT", UiLanguage::ItIT},
+        {"id-ID", UiLanguage::IdID},
+        {"ar-SA", UiLanguage::ArSA},
+    }};
+    for (const auto& [tag, langEnum] : kNewCatalogLangs) {
+        const auto jsonPath = nativeCatalogDir / (std::string(tag) + ".json");
+        if (std::filesystem::is_regular_file(jsonPath, ec)) {
+            UiI18n::setLanguageOverrideForTest(tag);
+            EXPECT_GT(UiI18n::getLoadedEntryCount(langEnum), 500u) << tag;
+        }
+    }
+
+    // 4. 简体中文与英文零回退直通（零磁盘 I/O）+ trWCstrFor 单测兼容性校验
     UiI18n::setLanguageOverrideForTest("zh-CN");
     EXPECT_EQ(trW(L"自动运镜", L"Auto Zoom"), L"自动运镜");
     EXPECT_STREQ(trWCstrFor(false, L"自动运镜", L"Auto Zoom"), L"Auto Zoom");
+    EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(UiLanguage::ZhCN));
     UiI18n::setLanguageOverrideForTest("en-US");
     EXPECT_EQ(trW(L"自动运镜", L"Auto Zoom"), L"Auto Zoom");
     EXPECT_STREQ(trWCstrFor(true, L"自动运镜", L"Auto Zoom"), L"自动运镜");
+    EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(UiLanguage::EnUS));
 
-    // 5. Inno Setup 8 语种安装器契约校验
+    // 5. Inno Setup 16 语种安装器契约校验
     std::ifstream issIfs(repoRoot / relIss, std::ios::binary);
     ASSERT_TRUE(issIfs.is_open());
     const std::string issSrc((std::istreambuf_iterator<char>(issIfs)), std::istreambuf_iterator<char>());
     for (const char* issLang : {
              "Name: \"english\"", "Name: \"chinesesimplified\"", "Name: \"chinesetraditional\"",
              "Name: \"japanese\"", "Name: \"korean\"", "Name: \"russian\"",
-             "Name: \"brazilianportuguese\"", "Name: \"spanish\""}) {
+             "Name: \"brazilianportuguese\"", "Name: \"spanish\"",
+             "Name: \"german\"", "Name: \"french\"", "Name: \"polish\"", "Name: \"turkish\"",
+             "Name: \"vietnamese\"", "Name: \"italian\"", "Name: \"indonesian\"", "Name: \"arabic\""}) {
         EXPECT_NE(issSrc.find(issLang), std::string::npos) << issLang;
     }
     EXPECT_TRUE(std::filesystem::exists(repoRoot / L"resources" / L"installer" / L"ChineseTraditional.isl", ec));
+    EXPECT_TRUE(std::filesystem::exists(repoRoot / L"resources" / L"installer" / L"Vietnamese.isl", ec));
+    EXPECT_TRUE(std::filesystem::exists(repoRoot / L"resources" / L"installer" / L"Indonesian.isl", ec));
+}
+
+TEST(UiI18nTest, StrictLazySingleCatalogLoadingFallbackMigrationAndLoggerBilingualOnly) {
+    using namespace tools3000::core;
+
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000_UiI18n16LangTest_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+         std::to_wstring(GetTickCount64()));
+    const auto tempCatalogDir = tempRoot / L"native";
+    const auto tempCfgDir = tempRoot / L"cfg";
+    std::error_code ec;
+    std::filesystem::create_directories(tempCatalogDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    // 构造模拟外部单语种词典 JSON，端到端验证严格按需懒加载与切换释表
+    {
+        std::ofstream deOfs(tempCatalogDir / L"de-DE.json", std::ios::binary);
+        deOfs << R"({"设置||Settings": "Einstellungen", "快捷键已被占用||Shortcut is already in use": "Tastenkombination wird bereits verwendet"})";
+    }
+    {
+        std::ofstream arOfs(tempCatalogDir / L"ar-SA.json", std::ios::binary);
+        arOfs << R"({"设置||Settings": "الإعدادات"})";
+    }
+
+    const LogLanguage savedLogLang = Logger::getLanguage();
+    const std::string savedConfigLang = ConfigManager::instance().get<std::string>("/general/language", "auto");
+    const bool savedConfigLangExplicit = ConfigManager::instance().get<bool>("/general/languageExplicit", false);
+    const auto savedConfigDir = ConfigManager::instance().configFilePath().parent_path();
+    struct ScopedCleanup {
+        std::filesystem::path root;
+        std::filesystem::path origCfgDir;
+        std::string origCfgLang;
+        bool origCfgLangExplicit;
+        LogLanguage origLogLang;
+        ~ScopedCleanup() {
+            auto& cfgInst = ConfigManager::instance();
+            cfgInst.set<std::string>("/general/language", origCfgLang);
+            cfgInst.set<bool>("/general/languageExplicit", origCfgLangExplicit);
+            cfgInst.shutdown();
+            if (!origCfgDir.empty()) {
+                std::error_code dirEc;
+                if (std::filesystem::exists(origCfgDir, dirEc)) {
+                    (void)cfgInst.initialize(origCfgDir);
+                }
+            }
+            UiI18n::setConfiguredLanguage(origCfgLang);
+            UiI18n::setLanguageOverrideForTest("");
+            UiI18n::setCatalogDirectoryForTest({});
+            UiI18n::resetCatalogCacheForTest();
+            Logger::setLanguage(origLogLang == LogLanguage::ZhCN ? "zh-CN" : (origLogLang == LogLanguage::ZhTW ? "zh-TW" : "en-US"));
+            std::error_code remEc;
+            std::filesystem::remove_all(root, remEc);
+        }
+    } cleanup{tempRoot, savedConfigDir, savedConfigLang, savedConfigLangExplicit, savedLogLang};
+
+    // 1. 严格按需单语种懒加载：setConfiguredLanguage 不急切读盘，仅首次翻译加载单表，切换即释放旧表
+    UiI18n::setCatalogDirectoryForTest(tempCatalogDir);
+    UiI18n::resetCatalogCacheForTest();
+    for (std::size_t i = 0; i < UiI18n::kSupportedLanguageCount; ++i) {
+        EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(static_cast<UiLanguage>(i)));
+    }
+
+    UiI18n::setConfiguredLanguage("de-DE");
+    EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(UiLanguage::DeDE)); // 严格不预加载
+
+    UiI18n::setLanguageOverrideForTest("de-DE");
+    EXPECT_EQ(UiI18n::trUtf8("设置", "Settings"), "Einstellungen");
+    EXPECT_TRUE(UiI18n::isCatalogLoadedForTest(UiLanguage::DeDE));
+    EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(UiLanguage::ArSA));
+
+    // 切换至 ar-SA -> 旧 de-DE 词典立即释放，仅按需载入 ar-SA 单表
+    UiI18n::setLanguageOverrideForTest("ar-SA");
+    EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(UiLanguage::DeDE));
+    EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(UiLanguage::ArSA));
+    EXPECT_EQ(UiI18n::trUtf8("设置", "Settings"), "الإعدادات");
+    EXPECT_TRUE(UiI18n::isCatalogLoadedForTest(UiLanguage::ArSA));
+    EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(UiLanguage::DeDE));
+
+    // 切换至 zh-CN / en-US -> 释放全部外部词典且零磁盘 I/O
+    UiI18n::setConfiguredLanguage("en-US");
+    EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(UiLanguage::ArSA));
+    UiI18n::setLanguageOverrideForTest("en-US");
+    EXPECT_EQ(UiI18n::trUtf8("设置", "Settings"), "Settings");
+    EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(UiLanguage::EnUS));
+    UiI18n::setLanguageOverrideForTest("zh-CN");
+    EXPECT_EQ(UiI18n::trUtf8("设置", "Settings"), "设置");
+    EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(UiLanguage::ZhCN));
+
+    // 2. 历史英文兜底用户升级自动切回系统母语迁移验证（含 languageExplicit 手动锁定保护）
+    UiI18n::setLanguageOverrideForTest("");
+    auto& cfg = ConfigManager::instance();
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir.wstring()));
+
+    // 场景 A：旧版老用户在德语 Windows 下自动回退持久化为 "en"，且无 languageExplicit -> 自动迁回 "auto"
+    cfg.set("/general/language", std::string("en"));
+    EXPECT_TRUE(UiI18n::migrateFallbackEnglishPreferenceForSystemLang(UiLanguage::DeDE));
+    EXPECT_EQ(cfg.get<std::string>("/general/language", ""), "auto");
+    EXPECT_EQ(cfg.get<std::string>("/general/languageFallbackAutoMigratedTo", ""), "de-DE");
+    // 幂等护栏：即使再被改回 "en" 也不重复针对同一系统语种迁移
+    cfg.set("/general/language", std::string("en"));
+    EXPECT_FALSE(UiI18n::migrateFallbackEnglishPreferenceForSystemLang(UiLanguage::DeDE));
+
+    // 场景 B：用户在土耳其语 Windows 下曾手动锁定 "en-US" (languageExplicit = true) -> 绝对尊重，严禁改写
+    cfg.set("/general/language", std::string("en-US"));
+    cfg.set("/general/languageExplicit", true);
+    EXPECT_FALSE(UiI18n::migrateFallbackEnglishPreferenceForSystemLang(UiLanguage::TrTR));
+    EXPECT_EQ(cfg.get<std::string>("/general/language", ""), "en-US");
+
+    // 场景 C：未显式锁定且配置为 "en-US"，系统为阿拉伯语 -> 自动迁回 "auto"
+    cfg.set("/general/languageExplicit", false);
+    EXPECT_TRUE(UiI18n::migrateFallbackEnglishPreferenceForSystemLang(UiLanguage::ArSA));
+    EXPECT_EQ(cfg.get<std::string>("/general/language", ""), "auto");
+
+    // 场景 D：系统为 EnUS 或 ZhCN 时不触发迁移
+    cfg.set("/general/language", std::string("en"));
+    EXPECT_FALSE(UiI18n::migrateFallbackEnglishPreferenceForSystemLang(UiLanguage::EnUS));
+    EXPECT_FALSE(UiI18n::migrateFallbackEnglishPreferenceForSystemLang(UiLanguage::ZhCN));
+
+    // 3. 日志永远只做中文（简/繁）和英文（其余 14 语种统一兜底 EnUS）
+    Logger::setLanguage("zh-CN");
+    EXPECT_EQ(Logger::getLanguage(), LogLanguage::ZhCN);
+    Logger::setLanguage("zh-TW");
+    EXPECT_EQ(Logger::getLanguage(), LogLanguage::ZhTW);
+    for (const char* enFallbackTag : {
+             "en-US", "ja-JP", "ko-KR", "ru-RU", "pt-BR", "es-ES",
+             "de-DE", "fr-FR", "pl-PL", "tr-TR", "vi-VN", "it-IT", "id-ID", "ar-SA"}) {
+        Logger::setLanguage(enFallbackTag);
+        EXPECT_EQ(Logger::getLanguage(), LogLanguage::EnUS) << enFallbackTag;
+    }
+}
+
+TEST(UiI18nTest, CustomLanguagePackValidationOverrideExtensionAndHotReload) {
+    using namespace tools3000::core;
+
+    const auto tempRoot = std::filesystem::temp_directory_path() /
+        (L"Tools3000_UiI18nCustomPackTest_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+         std::to_wstring(GetTickCount64()));
+    const auto tempCfgDir = tempRoot / L"config";
+    const auto tempCustomDir = tempRoot / L"locales" / L"custom";
+    const auto tempExportDir = tempRoot / L"exports";
+    std::error_code ec;
+    std::filesystem::create_directories(tempCfgDir, ec);
+    std::filesystem::create_directories(tempExportDir, ec);
+
+    // 定位仓库根以便验证全量 1,346 原生词条导出与真实官方德语底座透传
+    const auto relNativeDir = std::filesystem::path(L"resources") / L"locales" / L"native";
+    std::filesystem::path probe = std::filesystem::current_path(ec);
+    std::filesystem::path repoRoot;
+    for (int depth = 0; depth < 6 && !probe.empty(); ++depth) {
+        if (std::filesystem::exists(probe / relNativeDir / L"zh-TW.json", ec)) {
+            repoRoot = probe;
+            break;
+        }
+        probe = probe.parent_path();
+    }
+    ASSERT_FALSE(repoRoot.empty());
+    const auto nativeCatalogDir = repoRoot / relNativeDir;
+
+    const LogLanguage savedLogLang = Logger::getLanguage();
+    const std::string savedConfigLang = ConfigManager::instance().get<std::string>("/general/language", "auto");
+    const bool savedConfigLangExplicit = ConfigManager::instance().get<bool>("/general/languageExplicit", false);
+    const auto savedConfigDir = ConfigManager::instance().configFilePath().parent_path();
+    struct ScopedCustomPackGuard {
+        std::filesystem::path root;
+        std::filesystem::path origCfgDir;
+        std::string origCfgLang;
+        bool origCfgLangExplicit;
+        LogLanguage origLogLang;
+        ~ScopedCustomPackGuard() {
+            auto& cfgInst = ConfigManager::instance();
+            cfgInst.set<std::string>("/general/language", origCfgLang);
+            cfgInst.set<bool>("/general/languageExplicit", origCfgLangExplicit);
+            cfgInst.shutdown();
+            if (!origCfgDir.empty()) {
+                std::error_code dirEc;
+                if (std::filesystem::exists(origCfgDir, dirEc)) {
+                    (void)cfgInst.initialize(origCfgDir);
+                }
+            }
+            UiI18n::setLanguageOverrideForTest("");
+            UiI18n::setCatalogDirectoryForTest({});
+            UiI18n::setCustomLanguagePackDirectoryForTest({});
+            UiI18n::resetCatalogCacheForTest();
+            Logger::setLanguage(origLogLang == LogLanguage::ZhCN ? "zh-CN" : (origLogLang == LogLanguage::ZhTW ? "zh-TW" : "en-US"));
+            std::error_code remEc;
+            std::filesystem::remove_all(root, remEc);
+        }
+    } guard{tempRoot, savedConfigDir, savedConfigLang, savedConfigLangExplicit, savedLogLang};
+
+    auto& cfg = ConfigManager::instance();
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+    UiI18n::setCatalogDirectoryForTest(nativeCatalogDir);
+    UiI18n::setCustomLanguagePackDirectoryForTest({});
+    UiI18n::resetCatalogCacheForTest();
+
+    // 0. 默认自定义语言包目录应由 ConfigManager::configFilePath 自动解析至 <appData>/locales/custom
+    EXPECT_EQ(UiI18n::getCustomLanguagePackDirectory().lexically_normal(),
+              tempCustomDir.lexically_normal());
+
+    // 1. 安全 ID 与路径穿越拦截
+    for (const char* validId : {"de-DE", "uk-UA", "he-IL", "zh-CN", "my_pack_01", "ab", "A1234567890123456789012345678901"}) {
+        EXPECT_TRUE(UiI18n::isValidCustomPackId(validId)) << validId;
+    }
+    for (const char* badId : {
+             "", "a", "A12345678901234567890123456789012",
+             "../evil", "..\\evil", "de/DE", "de\\DE", ".hidden",
+             "-leadDash", "_leadUnder", "bad id", "bad\nid", "zh:cn", "a..b"}) {
+        EXPECT_FALSE(UiI18n::isValidCustomPackId(badId)) << badId;
+        EXPECT_TRUE(UiI18n::resolveCustomPackFilePath(badId).empty()) << badId;
+    }
+    EXPECT_FALSE(UiI18n::isCustomLanguageSetting("de-DE"));
+    EXPECT_FALSE(UiI18n::isCustomLanguageSetting("custom:../evil"));
+    EXPECT_FALSE(UiI18n::isSupportedLanguageSetting("custom:../evil"));
+    EXPECT_FALSE(UiI18n::isSupportedLanguageSetting("custom:uk-UA")); // 磁盘尚无该文件
+    EXPECT_TRUE(UiI18n::isCustomLanguageSetting("custom:uk-UA"));
+    EXPECT_EQ(UiI18n::extractCustomPackId("custom:uk-UA"), "uk-UA");
+
+    // 2. 强健导入体检：非法 JSON / 非法 UTF-8 / schemaVersion / 路径穿越 ID / 未闭合 {{var}} / 原生占位符错位 / Emoji 告警
+    {
+        const auto badJson = UiI18n::validateCustomLanguagePackJson("{not valid json");
+        EXPECT_FALSE(badJson.valid);
+        EXPECT_FALSE(badJson.errors.empty());
+
+        const std::string badUtf8 = std::string("{\"schemaVersion\":1,\"meta\":{\"id\":\"uk-UA\"},\"ui\":{\"a\":\"") +
+                                    "\xFF\xFE" + "\"}}";
+        EXPECT_FALSE(UiI18n::validateCustomLanguagePackJson(badUtf8).valid);
+
+        const auto badSchema = UiI18n::validateCustomLanguagePackJson(
+            R"({"schemaVersion":2,"meta":{"id":"uk-UA","dir":"ltr","baseLocale":"en-US"}})");
+        EXPECT_FALSE(badSchema.valid);
+
+        const auto badTraversal = UiI18n::validateCustomLanguagePackJson(
+            R"({"schemaVersion":1,"meta":{"id":"../pwn","dir":"ltr","baseLocale":"en-US"}})");
+        EXPECT_FALSE(badTraversal.valid);
+
+        const auto badDir = UiI18n::validateCustomLanguagePackJson(
+            R"({"schemaVersion":1,"meta":{"id":"uk-UA","dir":"ttb","baseLocale":"en-US"}})");
+        EXPECT_FALSE(badDir.valid);
+
+        const auto badUiBrace = UiI18n::validateCustomLanguagePackJson(
+            R"({"schemaVersion":1,"meta":{"id":"uk-UA","dir":"ltr","baseLocale":"en-US"},"ui":{"common":{"greet":"Hello {{name"}}})");
+        EXPECT_FALSE(badUiBrace.valid);
+        EXPECT_FALSE(badUiBrace.errors.empty());
+
+        const auto badPositional = UiI18n::validateCustomLanguagePackJson(
+            R"({"schemaVersion":1,"meta":{"id":"uk-UA","dir":"ltr","baseLocale":"en-US"},"native":{"边框粗细: {0} px||Border Width: {0} px":"Товщина {1} px"}})");
+        EXPECT_FALSE(badPositional.valid);
+        ASSERT_FALSE(badPositional.errors.empty());
+        EXPECT_NE(badPositional.errors[0].find("Border Width: {0} px"), std::string::npos);
+
+        const auto badPrintf = UiI18n::validateCustomLanguagePackJson(
+            R"({"schemaVersion":1,"meta":{"id":"uk-UA","dir":"ltr","baseLocale":"en-US"},"native":{"%dm %02ds":"%s %d"}})");
+        EXPECT_FALSE(badPrintf.valid);
+        ASSERT_FALSE(badPrintf.errors.empty());
+        EXPECT_NE(badPrintf.errors[0].find("%dm %02ds"), std::string::npos);
+
+        const auto badDanglingPct = UiI18n::validateCustomLanguagePackJson(
+            R"({"schemaVersion":1,"meta":{"id":"uk-UA","dir":"ltr","baseLocale":"en-US"},"native":{"Exporting %d%%...":"Export %d%..."}})");
+        EXPECT_FALSE(badDanglingPct.valid);
+
+        // 合法语序重排 + 合法 %% + 嵌套 ui 统计 + 原生 Unicode Emoji 触发 warnings 但不阻断导入
+        const std::string validWithReorderAndEmoji =
+            "{"
+            "\"schemaVersion\":1,"
+            "\"meta\":{\"id\":\"de-de\",\"name\":\"Deutsch (Refined)\",\"nativeName\":\"Deutsch (Refined)\",\"dir\":\"ltr\",\"baseLocale\":\"de-DE\"},"
+            "\"ui\":{\"common\":{\"save\":\"Speichern\",\"hello\":\"Hallo {{user}}\"},\"flat.key\":\"Wert \xF0\x9F\x9A\x80\"},"
+            "\"native\":{\"Clipboard pin {0}/{1}\":\"{1} von {0} angeheftet\",\"Exporting %d%%...\":\"Exportiere %d%%...\"}"
+            "}";
+        const auto okVal = UiI18n::validateCustomLanguagePackJson(validWithReorderAndEmoji);
+        EXPECT_TRUE(okVal.valid);
+        EXPECT_TRUE(okVal.isOfficialOverride);
+        EXPECT_EQ(okVal.officialTag, "de-DE");
+        EXPECT_EQ(okVal.meta.id, "de-DE"); // 自动规范化官方标签
+        EXPECT_EQ(okVal.uiEntryCount, 3u);
+        EXPECT_EQ(okVal.nativeEntryCount, 2u);
+        EXPECT_FALSE(okVal.warnings.empty()); // Emoji 提醒
+    }
+
+    // 3. 无覆盖包时 zh-CN / en-US 保持严格零磁盘 I/O 与空活跃自定义包
+    UiI18n::setCustomLanguagePackDirectoryForTest(tempCustomDir);
+    UiI18n::setLanguageOverrideForTest("zh-CN");
+    EXPECT_TRUE(UiI18n::getActiveCustomPackId().empty());
+    EXPECT_FALSE(UiI18n::getActiveCustomPackMeta().has_value());
+    EXPECT_FALSE(UiI18n::isCustomNativeOverlayLoadedForTest());
+    EXPECT_EQ(UiI18n::trW(L"自动运镜", L"Auto Zoom"), L"自动运镜");
+    EXPECT_FALSE(UiI18n::isCustomNativeOverlayLoadedForTest());
+    EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(UiLanguage::ZhCN));
+
+    // 4. 模式 A：官方语种精校覆盖（zh-CN & de-DE，仅改 1~2 条，其余 100% 透传官方）
+    std::filesystem::create_directories(tempCustomDir, ec);
+    {
+        std::ofstream zhOfs(tempCustomDir / L"zh-CN.t3klang.json", std::ios::binary);
+        zhOfs << R"({
+            "schemaVersion": 1,
+            "meta": {"id": "zh-CN", "name": "简体中文（精校）", "nativeName": "简体中文（精校）", "dir": "ltr", "baseLocale": "zh-CN"},
+            "ui": {"common.save": "立即保存"},
+            "native": {"自动运镜||Auto Zoom": "智能电影运镜"}
+        })";
+    }
+    {
+        std::ofstream deOfs(tempCustomDir / L"de-DE.t3klang.json", std::ios::binary);
+        deOfs << R"json({
+            "schemaVersion": 1,
+            "meta": {"id": "de-DE", "name": "Deutsch (Feinschliff)", "nativeName": "Deutsch (Feinschliff)", "dir": "ltr", "baseLocale": "de-DE"},
+            "ui": {"common.save": "Sofort speichern"},
+            "native": {"Close Pin": "Pin-Fenster sofort schliessen"}
+        })json";
+    }
+    UiI18n::reloadCustomPacks();
+
+    // 验证 zh-CN 覆盖层严格懒加载 + 仅覆盖修改键 + 未改键直返原 zh
+    UiI18n::setLanguageOverrideForTest("zh-CN");
+    EXPECT_EQ(UiI18n::getActiveCustomPackId(), "zh-CN");
+    EXPECT_FALSE(UiI18n::isCustomNativeOverlayLoadedForTest()); // 读取 meta 不预加载 native 大表
+    EXPECT_EQ(UiI18n::trW(L"自动运镜", L"Auto Zoom"), L"智能电影运镜");
+    EXPECT_TRUE(UiI18n::isCustomNativeOverlayLoadedForTest());
+    EXPECT_EQ(UiI18n::trW(L"关闭贴图", L"Close Pin"), L"关闭贴图"); // 未改键 100% 透传官方原字面量
+
+    // 验证 de-DE 覆盖层：改过的键走覆盖层，未改过的键透传官方 de-DE.json
+    UiI18n::setLanguageOverrideForTest("de-DE");
+    EXPECT_EQ(UiI18n::getActiveCustomPackId(), "de-DE");
+    EXPECT_FALSE(UiI18n::isCustomNativeOverlayLoadedForTest()); // 切换语种已释放旧 zh-CN 覆盖层
+    EXPECT_EQ(UiI18n::trUtf8("关闭贴图", "Close Pin"), "Pin-Fenster sofort schliessen");
+    const std::string deOfficialZoom = UiI18n::trUtf8("自动运镜", "Auto Zoom");
+    EXPECT_FALSE(deOfficialZoom.empty());
+    EXPECT_NE(deOfficialZoom, "Auto Zoom"); // 未覆盖键透传官方德语词典
+
+    // 5. 模式 B：全新 RTL 扩展语种 (custom:he-IL, baseLocale="de-DE", dir="rtl")
+    {
+        std::ofstream heOfs(tempCustomDir / L"he-IL.t3klang.json", std::ios::binary);
+        heOfs << R"({
+            "schemaVersion": 1,
+            "meta": {"id": "he-IL", "name": "Hebrew", "nativeName": "עברית", "dir": "rtl", "baseLocale": "de-DE", "author": "Community"},
+            "ui": {"common.save": "שמור"},
+            "native": {"Close Pin": "סגור הצמדה"}
+        })";
+    }
+    UiI18n::reloadCustomPacks();
+    EXPECT_TRUE(UiI18n::isSupportedLanguageSetting("custom:he-IL"));
+    UiI18n::setLanguageOverrideForTest("custom:he-IL");
+    EXPECT_EQ(UiI18n::getEffectiveLanguage(), UiLanguage::DeDE);
+    EXPECT_EQ(UiI18n::getEffectiveLanguageTag(), "de-DE");
+    EXPECT_EQ(UiI18n::getActiveCustomPackId(), "he-IL");
+    EXPECT_TRUE(UiI18n::isEffectiveLanguageRtl());
+    EXPECT_TRUE(UiI18n::isRtlLanguage());
+    ASSERT_TRUE(UiI18n::getActiveCustomPackMeta().has_value());
+    EXPECT_EQ(UiI18n::getActiveCustomPackMeta()->nativeName, "עברית");
+    // 命中自定义包 native -> 希伯来语；未命中 -> 透传 baseLocale (de-DE) 官方原生词典；两者均未命中 -> 回退英文
+    EXPECT_EQ(UiI18n::trUtf8("关闭贴图", "Close Pin"), "סגור הצמדה");
+    EXPECT_EQ(UiI18n::trUtf8("自动运镜", "Auto Zoom"), deOfficialZoom);
+    EXPECT_EQ(UiI18n::trUtf8("不存在测试键", "Nonexistent Fallback Key"), "Nonexistent Fallback Key");
+
+    // 遥测零 PII 白名单与日志双语铁律断言
+    EXPECT_EQ(UpdateChecker::normalizeGatewayLangCode("custom:he-IL"), "de");
+    const auto pingSpec = UpdateChecker::buildGatewayLatestRequest(
+        "1.6.28", "x64", "w11", "custom:he-IL", "setup", true,
+        UtcCalendarBuckets{"2026-12-06", "2026-W49", "2026-12"},
+        "", "", "", "", "he-IL");
+    EXPECT_NE(pingSpec.queryPath.find("&l=de&"), std::string::npos);
+    EXPECT_EQ(pingSpec.queryPath.find("custom"), std::string::npos);
+    EXPECT_EQ(pingSpec.queryPath.find("he-IL"), std::string::npos);
+    Logger::setLanguage("custom:he-IL");
+    EXPECT_EQ(Logger::getLanguage(), LogLanguage::EnUS);
+
+    // 切换离开扩展语种 -> 立即释放旧自定义覆盖层与旧官方词典（严格单语种驻留）
+    UiI18n::setLanguageOverrideForTest("en-US");
+    EXPECT_FALSE(UiI18n::isCustomNativeOverlayLoadedForTest());
+    EXPECT_FALSE(UiI18n::isCatalogLoadedForTest(UiLanguage::DeDE));
+
+    // 6. 完整导出支持 (loadNativeEntriesForExport)：de-DE / en-US / zh-CN 均完整覆盖 1,346 标准原生键
+    const auto deExport = UiI18n::loadNativeEntriesForExport(UiLanguage::DeDE);
+    const auto enExport = UiI18n::loadNativeEntriesForExport(UiLanguage::EnUS);
+    const auto zhExport = UiI18n::loadNativeEntriesForExport(UiLanguage::ZhCN);
+    EXPECT_GE(deExport.size(), 1300u);
+    EXPECT_EQ(enExport.size(), deExport.size());
+    EXPECT_EQ(zhExport.size(), deExport.size());
+    ASSERT_TRUE(enExport.contains("自动运镜||Auto Zoom"));
+    EXPECT_EQ(enExport.at("自动运镜||Auto Zoom"), "Auto Zoom");
+    ASSERT_TRUE(enExport.contains("Close Pin"));
+    EXPECT_EQ(enExport.at("Close Pin"), "Close Pin");
+    ASSERT_TRUE(zhExport.contains("自动运镜||Auto Zoom"));
+    EXPECT_EQ(zhExport.at("自动运镜||Auto Zoom"), "自动运镜");
+
+    // 7. 7 个 IPC 路由端到端验证（导出 -> 越界拦截 -> 损坏包阻断 -> 导入激活 -> 列表/Payload -> 热重载 -> 移除回退）
+    UiI18n::setLanguageOverrideForTest("");
+    auto& bridge = MessageBridge::instance();
+    bridge.registerBuiltinHandlers();
+
+    auto callIpc = [&bridge](const std::string& method, const nlohmann::json& params = nlohmann::json::object()) {
+        const nlohmann::json req = {{"id", 9001}, {"method", method}, {"params", params}};
+        return nlohmann::json::parse(bridge.handleMessage(req.dump()));
+    };
+
+    // 7.1 i18n.exportLanguagePack：拒绝越界路径，允许安全路径导出全量双层单文件语言包
+    const auto badExport = callIpc("i18n.exportLanguagePack", {
+        {"baseLang", "en-US"},
+        {"mode", "template"},
+        {"targetPath", "C:\\Windows\\System32\\evil.t3klang.json"}
+    });
+    EXPECT_FALSE(badExport["result"].value("success", true));
+
+    const auto exportedPath = tempExportDir / L"tools3000-lang-uk-UA.t3klang.json";
+    const auto okExport = callIpc("i18n.exportLanguagePack", {
+        {"baseLang", "en-US"},
+        {"mode", "template"},
+        {"uiEntries", {{"common", {{"save", "Save"}}}}},
+        {"customMeta", {{"id", "uk-UA"}, {"name", "Ukrainian"}, {"nativeName", "Українська"}, {"dir", "ltr"}, {"baseLocale", "ru-RU"}}},
+        {"targetPath", WinUtils::pathToUtf8(exportedPath)}
+    });
+    ASSERT_TRUE(okExport["result"].value("success", false));
+    EXPECT_EQ(okExport["result"].value("uiCount", 0u), 1u);
+    EXPECT_EQ(okExport["result"].value("nativeCount", 0u), enExport.size());
+    EXPECT_TRUE(std::filesystem::is_regular_file(exportedPath, ec));
+
+    // 7.2 i18n.importLanguagePack：损坏占位符包被阻断；合法导出的单文件包通过体检并成功激活
+    const auto badImport = callIpc("i18n.importLanguagePack", {
+        {"rawJson", R"({"schemaVersion":1,"meta":{"id":"uk-UA","dir":"ltr","baseLocale":"ru-RU"},"native":{"Step %d":"Крок %s"}})"},
+        {"activate", true}
+    });
+    EXPECT_FALSE(badImport["result"].value("success", true));
+    EXPECT_FALSE(badImport["result"]["errors"].empty());
+
+    const auto okImport = callIpc("i18n.importLanguagePack", {
+        {"filePath", WinUtils::pathToUtf8(exportedPath)},
+        {"activate", true}
+    });
+    ASSERT_TRUE(okImport["result"].value("success", false));
+    EXPECT_EQ(okImport["result"].value("id", ""), "uk-UA");
+    EXPECT_EQ(okImport["result"].value("languageSetting", ""), "custom:uk-UA");
+    ASSERT_TRUE(okImport["result"].contains("pack") && okImport["result"]["pack"].is_object());
+    EXPECT_EQ(okImport["result"]["pack"].value("id", ""), "uk-UA");
+    EXPECT_EQ(okImport["result"]["pack"].value("fileName", ""), "uk-UA.t3klang.json");
+    EXPECT_EQ(okImport["result"]["pack"].value("uiCount", 0u), 1u);
+    EXPECT_EQ(okImport["result"]["pack"].value("nativeCount", 0u), enExport.size());
+    EXPECT_EQ(cfg.get<std::string>("/general/language", ""), "custom:uk-UA");
+    EXPECT_TRUE(cfg.get<bool>("/general/languageExplicit", false));
+    EXPECT_EQ(UiI18n::getEffectiveLanguage(), UiLanguage::RuRU);
+    EXPECT_EQ(UiI18n::getActiveCustomPackId(), "uk-UA");
+
+    // 7.3 general.getSettings & i18n.listCustomPacks & i18n.getCustomPackPayload
+    const auto genSettings = callIpc("general.getSettings");
+    EXPECT_EQ(genSettings["result"].value("language", ""), "custom:uk-UA");
+    EXPECT_EQ(genSettings["result"].value("resolvedLanguage", ""), "ru-RU");
+    EXPECT_EQ(genSettings["result"].value("activeCustomPackId", ""), "uk-UA");
+
+    const auto listRes = callIpc("i18n.listCustomPacks");
+    ASSERT_TRUE(listRes["result"].value("success", false));
+    EXPECT_EQ(listRes["result"].value("activeCustomPackId", ""), "uk-UA");
+    EXPECT_GE(listRes["result"]["packs"].size(), 4u); // de-DE, zh-CN, he-IL, uk-UA
+    EXPECT_FALSE(listRes["result"]["packs"][0].value("fileName", "").empty());
+    EXPECT_TRUE(listRes["result"]["packs"][0].contains("uiCount"));
+    EXPECT_TRUE(listRes["result"]["packs"][0].contains("nativeCount"));
+
+    const auto payloadRes = callIpc("i18n.getCustomPackPayload", nlohmann::json::object());
+    ASSERT_TRUE(payloadRes["result"].value("success", false));
+    EXPECT_TRUE(payloadRes["result"].value("found", false));
+    EXPECT_EQ(payloadRes["result"]["meta"].value("id", ""), "uk-UA");
+    EXPECT_EQ(payloadRes["result"]["meta"].value("fileName", ""), "uk-UA.t3klang.json");
+    EXPECT_EQ(payloadRes["result"]["meta"].value("uiCount", 0u), 1u);
+    EXPECT_EQ(payloadRes["result"]["ui"]["common"].value("save", ""), "Save");
+
+    const auto badPayload = callIpc("i18n.getCustomPackPayload", {{"id", "../evil"}});
+    EXPECT_FALSE(badPayload["result"].value("success", true));
+
+    // 7.4 i18n.reloadCustomPacks：修改磁盘语言包后热重载立刻生效
+    {
+        std::ofstream ukEdit(tempCustomDir / L"uk-UA.t3klang.json", std::ios::binary);
+        ukEdit << R"({
+            "schemaVersion": 1,
+            "meta": {"id": "uk-UA", "name": "Ukrainian", "nativeName": "Українська", "dir": "ltr", "baseLocale": "ru-RU"},
+            "ui": {"common": {"save": "Зберегти"}},
+            "native": {"Close Pin": "Закрити закріплення"}
+        })";
+    }
+    const auto reloadRes = callIpc("i18n.reloadCustomPacks");
+    ASSERT_TRUE(reloadRes["result"].value("success", false));
+    EXPECT_EQ(UiI18n::trUtf8("关闭贴图", "Close Pin"), "Закрити закріплення");
+
+    // 7.5 i18n.openCustomPacksFolder (dryRun)
+    const auto openDirRes = callIpc("i18n.openCustomPacksFolder", {{"dryRun", true}});
+    EXPECT_TRUE(openDirRes["result"].value("success", false));
+    EXPECT_FALSE(openDirRes["result"].value("path", "").empty());
+
+    // 7.6 i18n.removeCustomPack：移除当前活跃扩展语种后自动安全回切其 baseLocale ("ru-RU")
+    const auto removeRes = callIpc("i18n.removeCustomPack", {{"id", "uk-UA"}});
+    ASSERT_TRUE(removeRes["result"].value("success", false));
+    EXPECT_TRUE(removeRes["result"].value("removed", false));
+    EXPECT_EQ(removeRes["result"].value("fallbackLanguage", ""), "ru-RU");
+    EXPECT_EQ(cfg.get<std::string>("/general/language", ""), "ru-RU");
+    EXPECT_EQ(UiI18n::getEffectiveLanguage(), UiLanguage::RuRU);
+    EXPECT_TRUE(UiI18n::getActiveCustomPackId().empty());
+    EXPECT_FALSE(std::filesystem::exists(tempCustomDir / L"uk-UA.t3klang.json", ec));
 }
 
 #include "core/translate/TranslationService.h"
@@ -6003,6 +6606,26 @@ TEST(TranslationServiceTest, ProtocolParsersLanguageRoutingAndDpapiRoundTrip) {
     EXPECT_EQ(TranslationService::resolveEffectiveTargetLanguage({"Hello"}, "ja", "zh-Hans", "zh-CN"), "ja");
     EXPECT_EQ(TranslationService::resolveEffectiveTargetLanguage({"你好世界"}, "auto", "en", "zh-CN"), "en");
     EXPECT_EQ(TranslationService::resolveEffectiveTargetLanguage({"Hello world"}, "auto", "en", "zh-CN"), "zh-CN");
+
+    // 1b. 16 语种全量翻译目标语代码规范化与引擎映射校验（覆盖新增 8 语种）
+    EXPECT_EQ(TranslationService::canonicalizeLanguageCode("de-AT"), "de");
+    EXPECT_EQ(TranslationService::canonicalizeLanguageCode("fr-CA"), "fr");
+    EXPECT_EQ(TranslationService::canonicalizeLanguageCode("pl-PL"), "pl");
+    EXPECT_EQ(TranslationService::canonicalizeLanguageCode("tr-TR"), "tr");
+    EXPECT_EQ(TranslationService::canonicalizeLanguageCode("vi-VN"), "vi");
+    EXPECT_EQ(TranslationService::canonicalizeLanguageCode("it-CH"), "it");
+    EXPECT_EQ(TranslationService::canonicalizeLanguageCode("in-ID"), "id");
+    EXPECT_EQ(TranslationService::canonicalizeLanguageCode("ar-SA"), "ar");
+    EXPECT_EQ(TranslationService::toDeepLLangCode("pl-PL"), "PL");
+    EXPECT_EQ(TranslationService::toDeepLLangCode("tr-TR"), "TR");
+    EXPECT_EQ(TranslationService::toDeepLLangCode("vi-VN"), "VI");
+    EXPECT_EQ(TranslationService::toDeepLLangCode("it-IT"), "IT");
+    EXPECT_EQ(TranslationService::toDeepLLangCode("id-ID"), "ID");
+    EXPECT_EQ(TranslationService::toDeepLLangCode("ar-SA"), "AR");
+    EXPECT_EQ(TranslationService::toHumanLanguageName("ar-SA"), "Arabic");
+    EXPECT_EQ(TranslationService::toHumanLanguageName("vi-VN"), "Vietnamese");
+    EXPECT_EQ(TranslationService::resolveEffectiveTargetLanguage({"مرحبا بالعالم"}, "ar", "en", "ar-SA"), "en");
+    EXPECT_EQ(TranslationService::resolveEffectiveTargetLanguage({"Hello world"}, "ar", "en", "ar-SA"), "ar");
 
     // 2. OpenAI / DeepL 端点规范化与 Loopback 本地离线判定
     std::string fullUrl;

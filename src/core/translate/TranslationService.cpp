@@ -215,29 +215,31 @@ bool textAlreadyInTargetLanguage(
     bool batchHasHan) noexcept {
     if (text.empty()) return true;
     const std::wstring ws = WinUtils::utf8ToWstring(std::string(text));
-    size_t han = 0, kana = 0, hangul = 0, cyrillic = 0, latin = 0, nonAsciiLatin = 0;
+    size_t han = 0, kana = 0, hangul = 0, cyrillic = 0, arabic = 0, latin = 0, nonAsciiLatin = 0;
     for (wchar_t ch : ws) {
         const uint32_t cp = static_cast<uint32_t>(ch);
         if ((cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF)) ++han;
         else if ((cp >= 0x3040 && cp <= 0x30FF) || (cp >= 0x31F0 && cp <= 0x31FF)) ++kana;
         else if ((cp >= 0xAC00 && cp <= 0xD7AF) || (cp >= 0x1100 && cp <= 0x11FF)) ++hangul;
         else if (cp >= 0x0400 && cp <= 0x04FF) ++cyrillic;
+        else if ((cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x077F) ||
+                 (cp >= 0x08A0 && cp <= 0x08FF)) ++arabic;
         else if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z')) ++latin;
-        else if (cp >= 0x00C0 && cp <= 0x024F) ++nonAsciiLatin;
+        else if ((cp >= 0x00C0 && cp <= 0x024F) || (cp >= 0x1E00 && cp <= 0x1EFF)) ++nonAsciiLatin;
     }
-    const size_t total = han + kana + hangul + cyrillic + latin + nonAsciiLatin;
+    const size_t total = han + kana + hangul + cyrillic + arabic + latin + nonAsciiLatin;
     if (total == 0) return true;
     if (targetLang == "zh-CN") {
-        // 已包含简体/汉字且无日/韩/俄文：短技术标签（<=32字且含>=2汉字，如 "$batch-UDTs批量新增表"）或汉字比例足够直接保留；
+        // 已包含简体/汉字且无日/韩/俄/阿文：短技术标签（<=32字且含>=2汉字，如 "$batch-UDTs批量新增表"）或汉字比例足够直接保留；
         // 注意：绝不对 targetLang == "zh-TW" 触发汉字免译，保障简繁互译正常发送至翻译引擎。
-        if (han >= 2 && kana == 0 && hangul == 0 && cyrillic == 0 &&
+        if (han >= 2 && kana == 0 && hangul == 0 && cyrillic == 0 && arabic == 0 &&
             (ws.size() <= 32 || han * 3 >= latin)) {
             return true;
         }
     } else if (targetLang == "en") {
-        // 仅当整批属于中文译英场景时，跳过其中纯 ASCII 英文标签（防止误伤法/德/西/葡手动翻英文）
+        // 仅当整批属于中文译英场景时，跳过其中纯 ASCII 英文标签（防止误伤法/德/西/葡/波/土/越/意/印尼手动翻英文）
         if (batchHasHan && latin > 0 && nonAsciiLatin == 0 &&
-            han == 0 && kana == 0 && hangul == 0 && cyrillic == 0) {
+            han == 0 && kana == 0 && hangul == 0 && cyrillic == 0 && arabic == 0) {
             return true;
         }
     }
@@ -534,6 +536,7 @@ struct ScriptStats {
     size_t kanaCount = 0;
     size_t hangulCount = 0;
     size_t cyrillicCount = 0;
+    size_t arabicCount = 0;
     size_t latinCount = 0;
     size_t totalLetters = 0;
 };
@@ -556,8 +559,12 @@ ScriptStats analyzeScriptStats(const std::vector<std::string>& texts) {
             } else if (cp >= 0x0400 && cp <= 0x04FF) {
                 ++stats.cyrillicCount;
                 ++stats.totalLetters;
+            } else if ((cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x077F) ||
+                       (cp >= 0x08A0 && cp <= 0x08FF)) {
+                ++stats.arabicCount;
+                ++stats.totalLetters;
             } else if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
-                       (cp >= 0x00C0 && cp <= 0x024F)) {
+                       (cp >= 0x00C0 && cp <= 0x024F) || (cp >= 0x1E00 && cp <= 0x1EFF)) {
                 ++stats.latinCount;
                 ++stats.totalLetters;
             }
@@ -2234,18 +2241,25 @@ TranslationProviderKind TranslationService::parseProviderKind(std::string_view p
 }
 
 std::string TranslationService::canonicalizeLanguageCode(std::string_view raw) {
-    const std::string low = toLowerAscii(trimAscii(raw));
+    std::string low = toLowerAscii(trimAscii(raw));
+    std::replace(low.begin(), low.end(), '_', '-');
     if (low.empty() || low == "auto") return "auto";
-    if (low == "zh" || low == "zh-cn" || low == "zh-hans" || low == "zh_cn") return "zh-CN";
-    if (low == "zh-tw" || low == "zh-hant" || low == "zh_tw" || low == "zh-hk") return "zh-TW";
+    if (low == "zh" || low == "zh-cn" || low == "zh-hans" || low == "zh-sg") return "zh-CN";
+    if (low == "zh-tw" || low == "zh-hant" || low == "zh-hk" || low == "zh-mo") return "zh-TW";
     if (low == "en" || low == "en-us" || low == "en-gb") return "en";
     if (low == "ja" || low == "ja-jp" || low == "jp") return "ja";
     if (low == "ko" || low == "ko-kr") return "ko";
     if (low == "ru" || low == "ru-ru") return "ru";
-    if (low == "pt" || low == "pt-br" || low == "pt_br") return "pt-BR";
-    if (low == "es" || low == "es-es") return "es";
-    if (low == "fr" || low == "fr-fr") return "fr";
-    if (low == "de" || low == "de-de") return "de";
+    if (low == "pt" || low == "pt-br" || low == "pt-pt") return "pt-BR";
+    if (low == "es" || low == "es-es" || low == "es-419" || low == "es-mx") return "es";
+    if (low == "fr" || low == "fr-fr" || low == "fr-ca") return "fr";
+    if (low == "de" || low == "de-de" || low == "de-at" || low == "de-ch") return "de";
+    if (low == "pl" || low == "pl-pl") return "pl";
+    if (low == "tr" || low == "tr-tr") return "tr";
+    if (low == "vi" || low == "vi-vn") return "vi";
+    if (low == "it" || low == "it-it" || low == "it-ch") return "it";
+    if (low == "id" || low == "id-id" || low == "in" || low == "in-id") return "id";
+    if (low == "ar" || low == "ar-sa" || low == "ar-eg" || low == "ar-ae") return "ar";
     return trimAscii(raw);
 }
 
@@ -2281,6 +2295,7 @@ std::string TranslationService::resolveEffectiveTargetLanguage(
     const float kanaRatio = static_cast<float>(stats.kanaCount) / static_cast<float>(stats.totalLetters);
     const float hangulRatio = static_cast<float>(stats.hangulCount) / static_cast<float>(stats.totalLetters);
     const float cyrillicRatio = static_cast<float>(stats.cyrillicCount) / static_cast<float>(stats.totalLetters);
+    const float arabicRatio = static_cast<float>(stats.arabicCount) / static_cast<float>(stats.totalLetters);
     const float latinRatio = static_cast<float>(stats.latinCount) / static_cast<float>(stats.totalLetters);
 
     if (primary == "zh-CN" || primary == "zh-TW") {
@@ -2300,8 +2315,12 @@ std::string TranslationService::resolveEffectiveTargetLanguage(
     if (primary == "ru") {
         return (cyrillicRatio >= 0.25f) ? secondary : primary;
     }
+    if (primary == "ar") {
+        return (arabicRatio >= 0.25f) ? secondary : primary;
+    }
     if (primary == "en") {
-        return (latinRatio >= 0.70f && hanRatio < 0.05f && kanaRatio < 0.05f && hangulRatio < 0.05f)
+        return (latinRatio >= 0.70f && hanRatio < 0.05f && kanaRatio < 0.05f &&
+                hangulRatio < 0.05f && arabicRatio < 0.05f)
             ? secondary
             : primary;
     }
@@ -2468,6 +2487,12 @@ std::string TranslationService::toDeepLLangCode(std::string_view canonicalLang) 
     if (c == "es") return "ES";
     if (c == "fr") return "FR";
     if (c == "de") return "DE";
+    if (c == "pl") return "PL";
+    if (c == "tr") return "TR";
+    if (c == "vi") return "VI";
+    if (c == "it") return "IT";
+    if (c == "id") return "ID";
+    if (c == "ar") return "AR";
     return "ZH-HANS";
 }
 
@@ -2482,6 +2507,12 @@ std::string TranslationService::toDeepLSourceLangCode(std::string_view canonical
     if (c == "es") return "ES";
     if (c == "fr") return "FR";
     if (c == "de") return "DE";
+    if (c == "pl") return "PL";
+    if (c == "tr") return "TR";
+    if (c == "vi") return "VI";
+    if (c == "it") return "IT";
+    if (c == "id") return "ID";
+    if (c == "ar") return "AR";
     return {};
 }
 
@@ -2493,11 +2524,13 @@ std::string TranslationService::detectDominantSourceLang(const std::vector<std::
     const float kanaRatio = static_cast<float>(stats.kanaCount) / total;
     const float hangulRatio = static_cast<float>(stats.hangulCount) / total;
     const float cyrillicRatio = static_cast<float>(stats.cyrillicCount) / total;
+    const float arabicRatio = static_cast<float>(stats.arabicCount) / total;
     const float latinRatio = static_cast<float>(stats.latinCount) / total;
 
     if (kanaRatio >= 0.08f) return "ja";
     if (hangulRatio >= 0.20f) return "ko";
     if (cyrillicRatio >= 0.25f) return "ru";
+    if (arabicRatio >= 0.25f) return "ar";
     if (hanRatio >= TranslationConstants::kAutoCjkThresholdRatio) return "zh-CN";
     if (latinRatio >= 0.60f) return "en";
     return {};
@@ -2515,6 +2548,12 @@ std::string TranslationService::toHumanLanguageName(std::string_view canonicalLa
     if (c == "es") return "Spanish";
     if (c == "fr") return "French";
     if (c == "de") return "German";
+    if (c == "pl") return "Polish";
+    if (c == "tr") return "Turkish";
+    if (c == "vi") return "Vietnamese";
+    if (c == "it") return "Italian";
+    if (c == "id") return "Indonesian";
+    if (c == "ar") return "Arabic";
     return c;
 }
 

@@ -1,9 +1,10 @@
 /**
- * check-native-i18n.js — C++ 原生界面 8 语种词典完整度与占位符防线门禁
+ * check-native-i18n.js — C++ 原生界面全语种词典完整度、纯净度与占位符防线门禁
  *
+ * 从 i18n/languages.manifest.json 动态读取全部原生词典清单与 forbidHanScript 规则，
  * 扫描全库 src/ 中所有 trW / trWCstr / trWCstrFor / trUtf8 / trUtf8Cstr / trUtf8CstrFor / trFmtW / trFmtUtf8
- * 调用与静态双语数组表，强制校验 resources/locales/native/{zh-TW,ja-JP,ko-KR,ru-RU,pt-BR,es-ES}.json
- * 100% 键位覆盖、占位符对齐、零孤儿键与零 Emoji。
+ * 调用与静态双语数组表，强制校验全部非中英原生词典 100% 键位覆盖、占位符对齐、零汉字污染与零 Emoji。
+ * 支持传入 --existing-only 在新增语种翻译未生成前仅校验磁盘已有词典。
  */
 
 import fs from 'fs';
@@ -15,9 +16,33 @@ const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, '../..');
 const srcDir = path.join(repoRoot, 'src');
 const nativeDir = path.join(repoRoot, 'resources', 'locales', 'native');
+const manifestPath = path.join(repoRoot, 'i18n', 'languages.manifest.json');
+const existingOnly = process.argv.includes('--existing-only');
 
-const TARGET_CATALOGS = ['zh-TW.json', 'ja-JP.json', 'ko-KR.json', 'ru-RU.json', 'pt-BR.json', 'es-ES.json'];
+if (!fs.existsSync(manifestPath)) {
+  console.error(`[ERROR] 缺失语种单一事实源清单: ${manifestPath}`);
+  process.exit(1);
+}
+
+let manifest;
+try {
+  manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+} catch (err) {
+  console.error(`[ERROR] 语种清单解析失败: ${manifestPath}`, err);
+  process.exit(1);
+}
+
+const manifestLanguages = Array.isArray(manifest.languages) ? manifest.languages : [];
+const TARGET_CATALOGS = manifestLanguages
+  .filter((lang) => typeof lang.nativeCatalog === 'string' && lang.nativeCatalog.trim().length > 0)
+  .map((lang) => ({
+    file: lang.nativeCatalog.trim(),
+    code: lang.code,
+    forbidHanScript: Boolean(lang.forbidHanScript),
+  }));
+
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u;
+const HAN_RE = /[\u4e00-\u9fa5]/;
 
 function walk(dir, out = []) {
   for (const name of fs.readdirSync(dir)) {
@@ -129,16 +154,26 @@ function collectRequiredPairs() {
 }
 
 const required = collectRequiredPairs();
-console.log(`[INFO] [Native i18n Gate] 扫描到 ${required.size} 个 C++ 原生 UI 词条，正在校验 6 套海外/繁体原生词典...`);
+console.log(
+  `[INFO] [Native i18n Gate] 扫描到 ${required.size} 个 C++ 原生 UI 词条，正在校验 ${TARGET_CATALOGS.length} 套海外/繁体原生词典 (总计 ${manifestLanguages.length} 语种)${existingOnly ? ' [--existing-only]' : ''}...`,
+);
 
 let hasError = false;
-for (const file of TARGET_CATALOGS) {
+let checkedCount = 0;
+const skippedCatalogs = [];
+
+for (const { file, forbidHanScript } of TARGET_CATALOGS) {
   const fullPath = path.join(nativeDir, file);
   if (!fs.existsSync(fullPath)) {
+    if (existingOnly) {
+      skippedCatalogs.push(file);
+      continue;
+    }
     console.error(`[ERROR] 缺失原生词典文件: ${fullPath}`);
     hasError = true;
     continue;
   }
+  checkedCount++;
   let data;
   try {
     data = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
@@ -151,6 +186,7 @@ for (const file of TARGET_CATALOGS) {
   let missing = 0;
   let placeholderMismatch = 0;
   let emojiCount = 0;
+  let hanCount = 0;
 
   for (const [key, { en }] of required.entries()) {
     const val = data[key];
@@ -165,6 +201,11 @@ for (const file of TARGET_CATALOGS) {
       emojiCount++;
       hasError = true;
     }
+    if (forbidHanScript && HAN_RE.test(val)) {
+      if (hanCount < 10) console.error(`[ERROR] ${file} 含非法汉字字符: [${key}] -> ${val}`);
+      hanCount++;
+      hasError = true;
+    }
     const enPh = (en.match(/\{\d+\}/g) || []).sort().join(',');
     const valPh = (val.match(/\{\d+\}/g) || []).sort().join(',');
     if (enPh !== valPh) {
@@ -174,14 +215,29 @@ for (const file of TARGET_CATALOGS) {
     }
   }
 
-  if (missing === 0 && placeholderMismatch === 0 && emojiCount === 0) {
+  if (missing === 0 && placeholderMismatch === 0 && emojiCount === 0 && hanCount === 0) {
     console.log(`[OK] ${file}: ${Object.keys(data).length} 条全量通过校验`);
   } else {
-    console.error(`[ERROR] ${file}: missing=${missing}, placeholderMismatch=${placeholderMismatch}, emoji=${emojiCount}`);
+    console.error(
+      `[ERROR] ${file}: missing=${missing}, placeholderMismatch=${placeholderMismatch}, emoji=${emojiCount}, han=${hanCount}`,
+    );
   }
+}
+
+if (skippedCatalogs.length > 0) {
+  console.warn(
+    `[WARN] [Existing-Only Mode] 跳过尚未生成的原生词典 (${skippedCatalogs.length} 个): [${skippedCatalogs.join(', ')}]`,
+  );
+}
+
+if (checkedCount === 0) {
+  console.error('[ERROR] 未找到任何可校验的原生词典文件！');
+  hasError = true;
 }
 
 if (hasError) {
   process.exit(1);
 }
-console.log('[OK] C++ 原生界面 8 语种词典门禁全部通过！');
+console.log(
+  `[OK] C++ 原生界面 ${manifestLanguages.length} 语种词典门禁全部通过（已校验 ${checkedCount}/${TARGET_CATALOGS.length} 套海外/繁体词典${existingOnly ? '，--existing-only 模式' : ''}）！`,
+);

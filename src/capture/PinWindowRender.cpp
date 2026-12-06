@@ -20,6 +20,7 @@
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
+#include "ocr/DeepOcrEngine.h"
 
 #include <opencv2/imgproc.hpp>
 #include <d2d1_1.h>
@@ -50,14 +51,16 @@ bool PinWindow::ensureTextResources(float dpiScale) {
         }
     }
 
+    const int currentLangId = static_cast<int>(tools3000::core::UiI18n::getEffectiveLanguage());
     if (m_uiLeadTextFormat && m_uiCenterTextFormat &&
         std::abs(m_cachedTextScale - safeScale) <= 0.005f &&
-        m_cachedTextChinese == isZh) {
+        m_cachedTextChinese == isZh &&
+        m_cachedTextLangId == currentLangId) {
         return true;
     }
 
     const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
-    const wchar_t* localeName = tools3000::core::trWCstrFor(isZh, L"zh-CN", L"en-US");
+    const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
     const float fontPx = (std::max)(12.0f, 12.0f * safeScale);
 
     ComPtr<IDWriteTextFormat> leadFmt;
@@ -76,10 +79,12 @@ bool PinWindow::ensureTextResources(float dpiScale) {
     leadFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     leadFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     leadFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(leadFmt.Get());
 
     centerFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     centerFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     centerFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(centerFmt.Get());
 
     ComPtr<IDWriteInlineObject> leadEllipsis;
     if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(leadFmt.Get(), &leadEllipsis))) {
@@ -96,6 +101,7 @@ bool PinWindow::ensureTextResources(float dpiScale) {
     m_uiCenterTextFormat = std::move(centerFmt);
     m_cachedTextScale = safeScale;
     m_cachedTextChinese = isZh;
+    m_cachedTextLangId = currentLangId;
     return true;
 }
 
@@ -676,6 +682,7 @@ void PinWindow::render() {
         m_btnTextReplaceFloatingRect = D2D1::RectF(0, 0, 0, 0);
         m_btnTranslateFloatingRect = D2D1::RectF(0, 0, 0, 0);
         m_btnTranslateStatusRect = D2D1::RectF(0, 0, 0, 0);
+        m_translateBarLayout = {};
         m_btnUndoFloatingRect = D2D1::RectF(0, 0, 0, 0);
         m_btnColorDotFloatingRects.fill(D2D1::RectF(0, 0, 0, 0));
         clearTextReplaceToolbarRects();
@@ -1886,7 +1893,7 @@ void PinWindow::render() {
                 borderBrush.Get(), 1.0f);
         }
 
-        // 后台首次显式异步 OCR / 原位翻译等待期微胶囊与译图对照交互胶囊
+        // 后台首次显式异步 OCR / 原位翻译等待期微胶囊、底部悬停微晶对照条与静置瞬态确认胶囊
         m_lastRenderedOcrBadge = false;
         const bool translateWaiting = m_translationInFlight.load(std::memory_order_acquire);
         const bool ocrWaiting = ((!m_silentOcrPreload.load(std::memory_order_acquire) &&
@@ -1895,14 +1902,18 @@ void PinWindow::render() {
                                  m_extractTextInFlight.load(std::memory_order_acquire));
         const uint64_t nowHudTick = GetTickCount64();
         const bool showPctBadge = (!m_hudBadgeText.empty() && nowHudTick < m_hudBadgeUntilTick);
-        // Issue #64：静态阅读态保持 0 遮挡纯净画布；仅在鼠标悬停或刚翻译完成 2s 瞬态确认期内，
-        // 经译文包围盒避让计算确有零遮挡空位时才显现状态胶囊（满文小图自动退让，不压住任何译文文字）
-        const bool translatePillActiveWindow = (m_hoverAlpha > 0.05f || nowHudTick < m_translatePillUntilTick);
-        const bool showTranslatedPill = (isShowingTranslation() && !translateWaiting &&
-                                         !m_isSelectingText && m_editingTextReplaceIdx < 0 &&
-                                         !showPctBadge && translatePillActiveWindow &&
-                                         size.width >= 110.0f * curDpiScale && size.height >= 64.0f * curDpiScale);
-        if ((ocrWaiting || translateWaiting || showPctBadge || showTranslatedPill) &&
+        // 方案 B：鼠标悬停在已翻译贴图（译图态与原图对照态均可见）时显示底部微晶对照与快速切语条；
+        // Issue #64：静置无悬停时仅在刚译完 2s 瞬态确认期内经译文包围盒避让显示单行微标，2s 后 0 遮挡纯净画布
+        const bool showHoverTranslateBar = (hasTranslationResult() && !translateWaiting &&
+                                            !m_isSelectingText && m_editingTextReplaceIdx < 0 &&
+                                            !showPctBadge && m_hoverAlpha > 0.05f);
+        const bool showTransientTranslatedPill =
+            (!showHoverTranslateBar &&
+             isShowingTranslation() && !translateWaiting &&
+             !m_isSelectingText && m_editingTextReplaceIdx < 0 &&
+             !showPctBadge && m_hoverAlpha <= 0.05f && nowHudTick < m_translatePillUntilTick &&
+             size.width >= 110.0f * curDpiScale && size.height >= 64.0f * curDpiScale);
+        if ((ocrWaiting || translateWaiting || showPctBadge || showHoverTranslateBar || showTransientTranslatedPill) &&
             size.width >= 44.0f && size.height >= 24.0f) {
             const float hudScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : (m_dpiScale > 0.0f ? m_dpiScale : 1.0f);
             if (ensureTextResources(hudScale) && m_uiCenterTextFormat) {
@@ -2003,7 +2014,117 @@ void PinWindow::render() {
                 if (showPctBadge) {
                     const float bottomAnchor = size.height - 20.0f * hudScale;
                     drawCapsulePill(m_hudBadgeText, bottomAnchor);
-                } else if (showTranslatedPill) {
+                } else if (showHoverTranslateBar) {
+                    const bool isZh = tools3000::core::isUiLanguageChinese();
+                    const bool isRtl = tools3000::core::UiI18n::isEffectiveLanguageRtl();
+                    const bool showingTrans = isShowingTranslation();
+                    if (!m_ocrEngineGenQueried) {
+                        m_cachedOcrEngineIsV6 =
+                            (tools3000::ocr::DeepOcrEngine::instance().installedEngineGeneration() == "v6");
+                        m_ocrEngineGenQueried = true;
+                    }
+
+                    PinContextMenuSnapshot langSnap{};
+                    langSnap.isChinese = isZh;
+                    langSnap.engineIsV6 = m_cachedOcrEngineIsV6;
+                    langSnap.activeOcrScriptMode = effectiveOcrScriptMode();
+                    langSnap.activeTranslateTargetLang = configuredTranslateTargetLang();
+
+                    PinTranslateBarLayoutInput barIn{};
+                    barIn.windowWidth = size.width;
+                    barIn.windowHeight = size.height;
+                    barIn.dpiScale = hudScale;
+                    barIn.isRtl = isRtl;
+                    barIn.isShowingTranslation = showingTrans;
+                    barIn.sourceLangLabel = PinContextMenuBuilder::resolveOcrScriptShortLabel(langSnap) + L" \u25BE";
+                    barIn.targetLangLabel = PinContextMenuBuilder::resolveTranslateTargetShortLabel(langSnap) + L" \u25BE";
+                    barIn.toggleLabel = showingTrans
+                        ? tools3000::core::trWCstrFor(isZh, L"原图", L"Original")
+                        : tools3000::core::trWCstrFor(isZh, L"译图", L"Translated");
+                    barIn.copyLabel = tools3000::core::trWCstrFor(isZh, L"复制", L"Copy");
+                    barIn.retranslateLabel = tools3000::core::trWCstrFor(isZh, L"重译", L"Retry");
+                    barIn.topToolbarRect = m_toolbarRect;
+
+                    const PinTranslateBarLayout barLay = PinContextMenuLayoutEngine::computeTranslateBarLayout(
+                        barIn,
+                        [this, hudScale](const std::wstring& txt, float /*fontPx*/) {
+                            return measureUiTextWidth(txt, hudScale);
+                        });
+                    m_translateBarLayout = barLay;
+
+                    if (barLay.visible) {
+                        const float barAlpha = std::clamp(m_hoverAlpha, 0.0f, 1.0f);
+                        const float panelR = PinContextMenuMetrics::kTranslateBarCornerRadiusDip * hudScale;
+                        const float btnR = PinContextMenuMetrics::kTranslateBarBtnRadiusDip * hudScale;
+                        FloatingGlassBar::drawGlassPanel(
+                            m_renderTarget.Get(), barLay.barRect, panelR, pal.isDark);
+
+                        ComPtr<ID2D1SolidColorBrush> barTextBr, barMutedBr, barAccentTxtBr;
+                        D2D1_COLOR_F priCol = pal.textPrimary;
+                        priCol.a *= barAlpha;
+                        D2D1_COLOR_F mutCol = pal.textMuted;
+                        mutCol.a *= barAlpha;
+                        D2D1_COLOR_F accCol = pal.accentText;
+                        accCol.a *= barAlpha;
+                        m_renderTarget->CreateSolidColorBrush(priCol, barTextBr.GetAddressOf());
+                        m_renderTarget->CreateSolidColorBrush(mutCol, barMutedBr.GetAddressOf());
+                        m_renderTarget->CreateSolidColorBrush(accCol, barAccentTxtBr.GetAddressOf());
+
+                        auto drawSegBtn = [&](const D2D1_RECT_F& rc,
+                                              const std::wstring& lbl,
+                                              PinTranslateBarButton btnKind,
+                                              bool activeAccent) {
+                            if (rc.right <= rc.left || rc.bottom <= rc.top || lbl.empty()) return;
+                            const bool hovered = (m_hoverTranslateBarBtn == btnKind);
+                            if (hovered || activeAccent) {
+                                FloatingGlassBar::drawButtonPill(
+                                    m_renderTarget.Get(), rc, btnR,
+                                    hovered, activeAccent, false, false, barAlpha, pal.isDark);
+                            }
+                            ID2D1Brush* txtBr = (activeAccent && barAccentTxtBr)
+                                ? static_cast<ID2D1Brush*>(barAccentTxtBr.Get())
+                                : static_cast<ID2D1Brush*>(barTextBr.Get());
+                            if (txtBr) {
+                                m_renderTarget->DrawTextW(
+                                    lbl.c_str(), static_cast<UINT32>(lbl.size()),
+                                    m_uiCenterTextFormat.Get(), rc, txtBr, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                            }
+                        };
+
+                        if (barLay.hasSourceBtn()) {
+                            drawSegBtn(barLay.sourceBtnRect, barIn.sourceLangLabel, PinTranslateBarButton::SourceLang, false);
+                        }
+                        if (barLay.arrowRect.right > barLay.arrowRect.left && barMutedBr) {
+                            const wchar_t* arrowGlyph = isRtl ? L"\u2190" : L"\u2192";
+                            m_renderTarget->DrawTextW(
+                                arrowGlyph, 1u,
+                                m_uiCenterTextFormat.Get(), barLay.arrowRect, barMutedBr.Get(),
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        }
+                        if (barLay.hasTargetBtn()) {
+                            drawSegBtn(barLay.targetBtnRect, barIn.targetLangLabel, PinTranslateBarButton::TargetLang, false);
+                        }
+                        if (barLay.dividerX > 0.5f) {
+                            FloatingGlassBar::drawSeparator(
+                                m_renderTarget.Get(), barLay.dividerX,
+                                barLay.barRect.top + 6.0f * hudScale,
+                                barLay.barRect.bottom - 6.0f * hudScale,
+                                barAlpha, pal.isDark);
+                        }
+                        if (barLay.hasToggleBtn()) {
+                            drawSegBtn(barLay.toggleBtnRect, barIn.toggleLabel, PinTranslateBarButton::ToggleOriginal, !showingTrans);
+                        }
+                        if (barLay.hasCopyBtn()) {
+                            drawSegBtn(barLay.copyBtnRect, barIn.copyLabel, PinTranslateBarButton::CopyTranslated, false);
+                        }
+                        if (barLay.hasRetranslateBtn()) {
+                            drawSegBtn(barLay.retranslateBtnRect, barIn.retranslateLabel, PinTranslateBarButton::Retranslate, false);
+                        }
+                    } else {
+                        m_hoverTranslateBarBtn = PinTranslateBarButton::None;
+                    }
+                    m_hoverTranslateStatus = false;
+                } else if (showTransientTranslatedPill) {
                     const bool isZh = tools3000::core::isUiLanguageChinese();
                     std::wstring statusText;
                     if (m_hoverTranslateStatus) {
@@ -2022,7 +2143,7 @@ void PinWindow::render() {
                     const D2D1_RECT_F activeToolbar = (m_hoverAlpha > 0.05f) ? m_toolbarRect : D2D1::RectF(0, 0, 0, 0);
                     const auto placement = PinInputController::computeTranslateStatusPillPlacement(
                         size.width, size.height, pillSz.width, pillSz.height, hudScale,
-                        translatePillActiveWindow, translatedTextRects, activeToolbar, m_btnGroupBadgeRect);
+                        /*isHoveringOrTransient=*/true, translatedTextRects, activeToolbar, m_btnGroupBadgeRect);
 
                     if (placement.slot != PinTranslatePillSlot::Hidden) {
                         m_btnTranslateStatusRect = drawCapsuleAtRect(statusText, placement.rect, m_hoverTranslateStatus, false);

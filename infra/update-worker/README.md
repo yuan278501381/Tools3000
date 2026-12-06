@@ -27,7 +27,8 @@ GET https://api.tools3000.org/v1/latest?v=1.6.4&a=x64&o=w11&l=zh&p=setup&d=1&w=0
 | `v` | 当前软件版本号 | 严格 `X.Y.Z` |
 | `a` | CPU 架构 | `x64`, `arm64` |
 | `o` | Windows 系统大类 | `w10`..`w29`（原生向前兼容未来 Windows 新代际）, `ws` |
-| `l` | 界面语言 | `zh`, `zh-tw`, `en`, `ja`, `ko`, `ru`, `pt-br`, `es` |
+| `l` | 界面语言（16 语种） | `zh`, `zh-tw`, `en`, `ja`, `ko`, `ru`, `pt-br`, `es`, `de`, `fr`, `pl`, `tr`, `vi`, `it`, `id`, `ar` |
+| `ol` | Windows 系统主语系（可选，零交叉关联） | `zh`, `zh-tw`, `en`, `ja`, `ko`, `ru`, `pt`, `es`, `de`, `fr`, `pl`, `tr`, `vi`, `it`, `id`, `ar`, `uk`, `nl`, `cs`, `th`, `hi`, `sv`, `hu`, `he`, `fa`, `other` |
 | `p` | 分发形态 | `setup`, `portable`, `scoop`, `winget` |
 | `d` / `w` / `m` | 本地日 / 周 / 月首次去重标记 | `0` 或 `1`（关闭匿名统计时全省略，零写库） |
 

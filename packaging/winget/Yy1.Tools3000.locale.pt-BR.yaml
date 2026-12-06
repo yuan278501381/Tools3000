@@ -1,0 +1,34 @@
+# Created using Tools3000 update-package-manifests.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+
+PackageIdentifier: Yy1.Tools3000
+PackageVersion: 1.6.27
+PackageLocale: pt-BR
+Publisher: Yy1 (yuan278501381)
+PublisherUrl: https://github.com/yuan278501381
+PublisherSupportUrl: https://github.com/yuan278501381/Tools3000/issues
+Author: Yy1 (yuan278501381)
+PackageName: Tools3000
+PackageUrl: https://github.com/yuan278501381/Tools3000
+License: GPL-3.0-only
+LicenseUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors
+CopyrightUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+ShortDescription: Suíte nativa leve em C++20/Rust para produtividade no Windows com busca instantânea de arquivos e conteúdo, área de transferência, SnapZones, UI em 16 idiomas, OCR offline de 50 idiomas, gravação de tela e gestos do mouse.
+Description: |-
+  O Tools3000 reúne utilitários essenciais do Windows em um único aplicativo nativo leve em C++20 e Rust (~2–6 MB de RAM): busca instantânea NTFS de arquivos, apps, favoritos e texto em documentos (com CLI/MCP em Rust de 350 KB), pré-visualização QuickLook, histórico persistente da área de transferência, gerenciador de janelas SnapZones e espaços de trabalho, expansor de texto, atalho em diálogos de arquivo, desbloqueador de arquivos, captura com rolagem, anotações precisas, pins agrupados, interface em 16 idiomas com OCR offline em 50 idiomas e tradução no local, estúdio de gravação de tela com zoom automático, gestos do mouse globais e visualizador Picasa em Rust (<2 MB). Foco local, zero coleta de dados pessoais e código aberto GPL-3.0.
+Tags:
+- busca-de-arquivos
+- area-de-transferencia
+- captura-de-tela
+- ocr
+- gravacao-de-tela
+- gestos-do-mouse
+- gerenciador-de-janelas
+- produtividade
+- utilitarios
+- offline
+- codigo-aberto
+ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.27
+ManifestType: locale
+ManifestVersion: 1.10.0

@@ -1,0 +1,306 @@
+{
+  "ui": {
+    "navDemos": "Demo dal vivo",
+    "navModules": "Strumenti modulari",
+    "navSync": "Sincronizzazione e privacy",
+    "navMcp": "MCP e kernel",
+    "navCompare": "Confronta",
+    "navReleases": "Rilasci",
+    "heroBadge": "v1.6.27 rilasciata · C++20 e Rust nativi · Zero Electron · GPL-3.0",
+    "heroTitle": "28 strumenti avanzati per Windows.<br /><span class=\"grad\">Un solo microkernel nativo da ~7.6 MB.</span>",
+    "heroSub": "Sostituisci decine di utility sparse senza appesantire il sistema: attiva o disattiva ogni modulo in modo indipendente (gli strumenti disattivati si scaricano del tutto con zero consumo in background). Scegli solo ciò che ti serve: ricerca istantanea di file, testo integrale, app, segnalibri e comandi (+ MCP da 350 KB), salto rapido Ctrl+G nelle finestre di dialogo, QuickLook con barra spaziatrice, 15 annotazioni, cattura a scorrimento, pin desktop in 32 gruppi, interfaccia in 16 lingue, OCR offline in 50 lingue e traduzione sul posto/rapida, studio di registrazione con zoom automatico, zoom dal vivo con doppio Ctrl, gesti del mouse in Lua, SnapZones, Aree di lavoro, cronologia Appunti persistente e visualizzatore foto autonomo <2 MB.",
+    "dlInstaller": "Scarica installer (v1.6.27)",
+    "dlPortable": "ZIP portatile (senza installazione)",
+    "viewSource": "Metti una stella su GitHub",
+    "copyBtn": "Copia",
+    "mobileTip": "Stai navigando da telefono o tablet? Tools3000 funziona nativamente su Windows 10/11 (x64 e ARM64). Copia il link per installarlo sul tuo PC in seguito.",
+    "copyPcLink": "Copia link per PC",
+    "starForLater": "Metti una stella su GitHub",
+    "stat1": "RAM a riposo (0 MB in sospensione ricerca opzionale)",
+    "stat2": "Interrogazione NTFS MFT + USN su milioni di file",
+    "stat3": "CLI Rust e server MCP senza dipendenze",
+    "stat4": "Interfaccia + OCR offline e traduzione sul posto",
+    "demoTitle": "Guardalo in azione",
+    "demoSub": "Flussi di lavoro nativi reali su Windows 11: scorri o tocca per ingrandire su mobile.",
+    "tapZoom": "Ingrandisci",
+    "benchTitle": "Benchmark reali: 1 app nativa contro 8 strumenti separati",
+    "benchSub": "40 esecuzioni hardware isolate su Windows 11 con 3.08M di file NTFS reali: dati trasparenti su Private WS, Private Commit e GPU VRAM.",
+    "benchTab1": "Totali stack e timeline dal vivo",
+    "benchTab2": "8 carichi attivi: T0 -> Picco -> +30s",
+    "benchTab3": "Mappa di parità dei 28 strumenti",
+    "benchPill1": "14.5 MB vs 1,181 MB (81.7x)",
+    "benchPill2": "0.0 MB VRAM",
+    "benchPill3": "96.9 MB vs 1,195 MB su disco",
+    "benchCapShowdown": "Le stesse 8 attività sequenziali dall'avvio all'uso attivo fino a +30s di inattività: il riferimento nativo Qt per cattura/OCR (PixPin) sale progressivamente a 255 MB, mentre Tools3000 scende subito a 5–20 MB.",
+    "benchCapWorkload": "8 tracce di carico reale dalla baseline pre-attività (T0) -> picco attivo (T1) -> recupero a +30s (T3), mostrando con trasparenza sia i vantaggi sia i casi in cui un singolo strumento dedicato ha un picco inferiore.",
+    "benchCapLandscape": "Tutti i 28 strumenti avanzati per Windows mappati alle utility standalone più diffuse (ShareX, Everything, Listary, FocuSee, ZoomIt, Ditto, PowerToys, IrfanView) con chiari confini di specializzazione.",
+    "modTitle": "28 strumenti granulari · 16 moduli attivabili singolarmente",
+    "modSub": "Esplora ogni funzionalità specifica e gli strumenti standalone che sostituisce: i moduli disattivati si scaricano completamente con 0 processi, 0 hook e 0 RAM.",
+    "archTitle": "Progettato per flussi multi-PC, privacy e software professionali",
+    "archSub": "Locale per impostazione predefinita, con zero dati personali o tracciamento, gateway di aggiornamento verificabile con opt-out, sincronizzazione cloud crittografata E2E opzionale ed esclusione automatica dei conflitti nelle app professionali.",
+    "syncTitle": "Sincronizzazione configurazione multi-PC crittografata E2E",
+    "syncDesc": "Esegui il backup e ripristina impostazioni, scorciatoie, regole di ambito e script Lua personalizzati su più PC senza creare alcun account.",
+    "syncBullet1": "Cartelle sincronizzate OneDrive / Google Drive, WebDAV e archiviazione compatibile S3 (R2 / OSS / MinIO)",
+    "syncBullet2": "Crittografia locale opzionale con passphrase AES-256-GCM e salvataggio credenziali tramite Windows DPAPI",
+    "syncBullet3": "Backup automatico silenzioso all'uscita con cronologia a rotazione degli snapshot e ripristino cloud con 1 clic",
+    "bypassTitle": "Bypass automatico zero-conflitti per app professionali",
+    "bypassDesc": "Progettato per restare invisibile ogni volta che gli strumenti professionali richiedono trascinamenti nativi con il tasto destro o scorciatoie dedicate.",
+    "bypassBullet1": "Bypass a latenza zero dei gesti del mouse con tasto destro in oltre 30 app CAD, UG/NX, SolidWorks, EDA e 3D",
+    "bypassBullet2": "Cessione automatica per singola scorciatoia in base all'app in primo piano (es. Alt+X cede il controllo a SSMS Execute SQL ed Emacs)",
+    "bypassBullet3": "Non disturbare intelligente a schermo intero (si mette in pausa nei giochi, mantiene Keycast/Spotlight/Cattura nelle presentazioni PowerPoint)",
+    "mcpTitle": "Server MCP locale da 350 KB pronto per l'IA",
+    "mcpDesc": "Offri a Claude Desktop, Cursor o Windsurf ricerca istantanea in sola lettura su NTFS e testo integrale dei documenti senza Node.js né Python. Attivazione esplicita predefinita con blocco integrato di .ssh, .env e chiavi private.",
+    "copyMcp": "Copia configurazione MCP",
+    "kernelTitle": "Microkernel nativo e privacy verificabile a zero dati personali",
+    "kernelDesc": "Progettato per decenni di uso quotidiano silenzioso: zero Electron, riduzione della RAM fisica sui percorsi freddi, servizio di ricerca strettamente su richiesta e infrastruttura di aggiornamento open source verificabile.",
+    "kernelBullet1": "Impronta residente predefinita ~7.6 MB WS; il servizio di ricerca resta rigorosamente fermo (DEMAND_START) finché non lo richiami",
+    "kernelBullet2": "Zero dati personali, zero log IP, zero ID dispositivo: 3 slot opt-out fisicamente disaccoppiati (api.tools3000.org) con anteprima URL in tempo reale nell'app e pagina pubblica aperta delle statistiche",
+    "kernelBullet3": "Ogni rilascio include SHA256SUMS.txt, SPDX SBOM e sorgenti GPL-3.0, con build native x64 e ARM64",
+    "publicStatsBtn": "Statistiche pubbliche dal vivo",
+    "privacyAuditBtn": "Informativa privacy e audit",
+    "navStats": "Statistiche pubbliche",
+    "kernelCompareBtn": "Confronto completo su 40 esecuzioni ->",
+    "openCompareBtn": "Parità 28 funzioni e calcolatore RAM ->",
+    "stat4Val": "16 lingue",
+    "replacesPrefix": "Sostituisce: "
+  },
+  "filterCats": {
+    "all": "Tutti i 16 moduli (28 strumenti)",
+    "search": "Ricerca e input",
+    "media": "Cattura, pin, OCR e studio",
+    "system": "Finestre, visualizzatore e sistema"
+  },
+  "demos": {
+    "search": {
+      "title": "Ricerca universale e QuickLook",
+      "cap": "Alt + Space: oltre 3M di file NTFS, app installate, 37 comandi di sistema e segnalibri offline del browser con Favicon reali + QuickLook con barra spaziatrice."
+    },
+    "content": {
+      "title": "Ricerca testo integrale nei documenti",
+      "cap": "content: scansione Rust SIMD su contenuti PDF, Office e codice con righe di contesto evidenziate e zero idratazione dei file cloud."
+    },
+    "capture": {
+      "title": "Cattura e 15 annotazioni",
+      "cap": "F1 con aggancio intelligente dell'interfaccia, 15 annotazioni vettoriali, lente tratteggiata, cancellazione OpenCV, cornici estetiche Canvas/macOS gratuite e preset di aree fissate."
+    },
+    "scroll": {
+      "title": "Screenshot a scorrimento",
+      "cap": "Cattura a scorrimento ibrida automatica + manuale con rimozione delle intestazioni fisse, minimappa dal vivo e ritaglio superiore/inferiore senza perdita."
+    },
+    "pins": {
+      "title": "Pin e 32 gruppi colore",
+      "cap": "F3 zoom con rotella a 120Hz + ridimensionamento a 8 direzioni dai bordi, 32 gruppi di pin a colori con attivazione istantanea del gruppo, affiancamento automatico e limite RAM 4K senza perdita del -94%."
+    },
+    "ocr": {
+      "title": "OCR offline in 50 lingue",
+      "cap": "PP-OCRv6 integrato offline in 50 lingue con rimozione timbri, ricostruzione tabelle, selezione Live Text e modifica del testo sul posto."
+    },
+    "translate": {
+      "title": "Traduzione sul posto 1:1",
+      "cap": "Sovrapposizione pulita 1:1 sullo screenshot con protezione dei token di codice, doppio canale senza chiave + BYOK/Ollama e traduzione rapida Alt+X senza WebView."
+    },
+    "record": {
+      "title": "Studio di registrazione Auto-Zoom",
+      "cap": "Zoom a molla con smorzamento critico che segue i clic, inclinazione 3D, 49 sfondi e taglio su forma d'onda audio: MP4 senza filigrana, GIF per Discord/Slack e WebP."
+    },
+    "presenter": {
+      "title": "Zoom dal vivo e Keycast",
+      "cap": "Doppia pressione di Ctrl per uno zoom interattivo fluido 2.2x in cui clic e digitazione continuano a funzionare, più faretto e Keycast nativo Direct2D (compatibile con PPT)."
+    },
+    "window_manager": {
+      "title": "SnapZones e Aree di lavoro",
+      "cap": "Motore Fluent opzionale in Rust + Slint (0 VRAM, 0 RAM da spento): affiancamento magnetico SnapZones, hub Aree di lavoro per cartelle/IDE e Alt+Tab Fluent (salto 1–9)."
+    },
+    "gesture": {
+      "title": "Gesti del mouse e script Lua",
+      "cap": "Gesti multi-pulsante, pausa per annullare, script di automazione Lua gratuiti, volume con rotella sul bordo dello schermo e bypass a 0ms del tasto destro in 33 app CAD/3D."
+    },
+    "clipboard": {
+      "title": "Cronologia Appunti",
+      "cap": "Alt + V / sostituzione pulita di Win + V: persistenza atomica in Rust, incolla in rinomina senza perdita di focus, trascina per incollare, unione ordinata multi-selezione e OCR su immagini."
+    },
+    "dialog": {
+      "title": "Salto finestre di dialogo Ctrl+G",
+      "cap": "Premi Ctrl + G nelle finestre Apri/Salva per saltare subito alle cartelle attive, oppure Ctrl + Shift + G per cercare cartelle in linea senza sovrascrivere i nomi file."
+    },
+    "viewer": {
+      "title": "Visualizzatore foto <2 MB",
+      "cap": "Remake di Picasa <2 MB in Rust + Direct2D senza dipendenze eseguibile in autonomia: zoom fluido smorzato, nitidezza 4K e 41 formati (RAW/PSD/AVIF/SVG)."
+    },
+    "expander": {
+      "title": "Espansore di testo",
+      "cap": "Interfaccia grafica visiva (senza YAML): digita ;mail o ;date ovunque per espandere frammenti e 15 macro dinamiche con esclusione automatica dei gestori di password."
+    },
+    "caps_layer": {
+      "title": "Rimappatura tastiera",
+      "cap": "Rimappatura tastiera opzionale con livello ergonomico CapsLock (0 hook quando disattivata): frecce sulla riga base con Caps+IJKL, tasti di modifica e profili di scorciatoia automatici per app."
+    },
+    "locksmith": {
+      "title": "Sblocco file a 0 RAM",
+      "cap": "Zero processi a riposo finché non viene richiamato dal menu contestuale o dalla ricerca: ispeziona i processi bloccanti e sblocca in sicurezza i file ostinati."
+    }
+  },
+  "modules": [
+    {
+      "idx": 0,
+      "title": "Ricerca universale di file, app e segnalibri",
+      "desc": "Ricerca NTFS MFT in millisecondi su oltre 3M di file, app installate, 37 comandi di sistema e segnalibri offline con Favicon reali, oltre a QuickLook opzionale con barra spaziatrice e MCP da 350 KB.",
+      "tags": [
+        "3M+ NTFS",
+        "App e segnalibri",
+        "QuickLook con Space",
+        "MCP 350 KB"
+      ]
+    },
+    {
+      "idx": 1,
+      "title": "Ricerca testo integrale nei documenti",
+      "desc": "Scansione full-text Rust SIMD su PDF, Office, Markdown e codice sorgente con classificazione di rilevanza a 4 livelli e zero idratazione dei segnaposto cloud.",
+      "tags": [
+        "PDF/Office/Codice",
+        "Classifica 4 livelli",
+        "Zero idratazione"
+      ]
+    },
+    {
+      "idx": 2,
+      "title": "Salto rapido Ctrl+G e ricerca nelle finestre file",
+      "desc": "Premi Ctrl+G nelle finestre Apri/Salva per passare alle cartelle attive o Ctrl+Shift+G per la ricerca cartelle in linea senza sovrascrivere i nomi file in Salva con nome.",
+      "tags": [
+        "Salto Ctrl+G",
+        "Ricerca cartelle in linea",
+        "Salva con nome sicuro"
+      ]
+    },
+    {
+      "idx": 3,
+      "title": "Cronologia Appunti persistente",
+      "desc": "Archiviazione Rust resistente ai crash che sopravvive ai riavvii, sostituzione pulita di Win+V, incolla in rinomina senza perdita di focus, trascina-e-incolla universale, unione ordinata e OCR su immagini.",
+      "tags": [
+        "Sostituzione Win+V",
+        "Rinomina senza focus",
+        "Trascina e incolla"
+      ]
+    },
+    {
+      "idx": 4,
+      "title": "Espansore di testo visivo (opzionale)",
+      "desc": "Interfaccia moderna senza YAML: 15 macro dinamiche (scostamenti data, UUID, cursore), sandbox dal vivo ed esclusione automatica dei gestori di password. 0 hook da spento.",
+      "tags": [
+        "GUI visiva",
+        "15 macro",
+        "0 hook spento"
+      ]
+    },
+    {
+      "idx": 5,
+      "title": "Rimappatura tastiera (con livello CapsLock)",
+      "desc": "Trasforma CapsLock in frecce IJKL sulla riga base, tasti di modifica e profili di scorciatoia automatici per app in modo visivo: disattivata per impostazione predefinita con 0 hook.",
+      "tags": [
+        "Caps+IJKL",
+        "Profili per app",
+        "0 hook spento"
+      ]
+    },
+    {
+      "idx": 6,
+      "title": "Cattura di precisione, 15 annotazioni e cornici estetiche",
+      "desc": "Aggancio intelligente dell'interfaccia, 15 annotazioni vettoriali, cancellazione OpenCV, modifica testo sul posto, preset di aree fissate e cornici gratuite Canvas/macOS in stile CleanShot.",
+      "tags": [
+        "15 annotazioni",
+        "Cancellazione OpenCV",
+        "Cornici gratuite"
+      ]
+    },
+    {
+      "idx": 7,
+      "title": "Screenshot lungo a scorrimento",
+      "desc": "Cattura a scorrimento ibrida automatica + manuale con rimozione dell'intestazione fissa, protezione OOM su disco, minimappa dal vivo e ritaglio superiore/inferiore senza perdita.",
+      "tags": [
+        "Auto + Manuale",
+        "Rimozione barre fisse",
+        "Ritaglio senza perdita"
+      ]
+    },
+    {
+      "idx": 8,
+      "title": "Pin desktop 120Hz e 32 gruppi colore",
+      "desc": "Zoom GPU a 120Hz + ridimensionamento a 8 direzioni dai bordi, 32 gruppi di pin a colori con attivazione istantanea e affiancamento automatico, modalità fantasma pass-through e compressione RAM a freddo 4K del -94%.",
+      "tags": [
+        "32 gruppi pin",
+        "Ridim. a 8 direzioni",
+        "-94% RAM a freddo 4K"
+      ]
+    },
+    {
+      "idx": 9,
+      "title": "OCR offline 50 lingue, Traduzione sul posto 1:1 e rapida",
+      "desc": "PP-OCRv6 integrato offline in 50 lingue con ricostruzione tabelle, traduzione gratuita 1:1 sullo screenshot sul posto (senza chiave + BYOK/Ollama) e traduzione Alt+X senza WebView.",
+      "tags": [
+        "OCR offline 50 lingue",
+        "Overlay 1:1 sul posto",
+        "Traduzione Alt+X"
+      ]
+    },
+    {
+      "idx": 10,
+      "title": "Registrazione schermo e studio Auto-Zoom",
+      "desc": "Auto-zoom a molla con smorzamento critico, inclinazione 3D, 49 sfondi, taglio su forma d'onda audio e SRT offline: MP4 senza filigrana, GIF Discord/Slack e WebP con 0 MB di perdita VRAM.",
+      "tags": [
+        "Auto-Zoom 3D",
+        "Taglio forma d'onda",
+        "0 MB VRAM all'uscita"
+      ]
+    },
+    {
+      "idx": 11,
+      "title": "Zoom presentazione dal vivo, Spotlight e Keycast D2D",
+      "desc": "Zoom interattivo fluido 2.2x con doppio Ctrl in cui clic e digitazione continuano a funzionare, anello di messa a fuoco spotlight e Keycast nativo Direct2D ultraleggero (compatibile con PPT).",
+      "tags": [
+        "Zoom dal vivo (clic/digita)",
+        "Spotlight",
+        "Keycast D2D (PPT)"
+      ]
+    },
+    {
+      "idx": 12,
+      "title": "Suite finestre nativa: SnapZones, Aree di lavoro e Alt+Tab",
+      "desc": "Motore Fluent opzionale in Rust + Slint (0 VRAM, 0 RAM da spento): affiancamento SnapZones a doppio livello, hub Aree di lavoro consapevole dei progetti e Alt+Tab Fluent (salto 1–9) + Alt+`.",
+      "tags": [
+        "SnapZones",
+        "Hub Aree di lavoro",
+        "Alt+Tab Fluent"
+      ]
+    },
+    {
+      "idx": 13,
+      "title": "Gesti del mouse globali, script Lua e bypass 33 app CAD",
+      "desc": "Gesti multi-pulsante, pausa per annullare, motore di scripting Lua gratuito, volume/luminosità con rotella sul bordo schermo e bypass integrato a 0ms del tasto destro in 33 app CAD/3D.",
+      "tags": [
+        "Script Lua gratuiti",
+        "Rotella su bordo",
+        "Bypass 33 CAD/3D"
+      ]
+    },
+    {
+      "idx": 14,
+      "title": "Visualizzatore foto autonomo <2 MB (remake Picasa in Rust)",
+      "desc": "Visualizzatore Rust + Direct2D senza dipendenze eseguibile autonomamente con zoom e panoramica fluidi in stile classico Picasa, nitidezza 4K e 41 formati moderni (RAW/PSD/WebP/AVIF/HEIC/SVG).",
+      "tags": [
+        "Autonomo <2 MB",
+        "41 formati (RAW/PSD)",
+        "Zero pubblicità"
+      ]
+    },
+    {
+      "idx": 15,
+      "title": "Sblocco file a 0 RAM, sync cloud E2E e protezione tasti remoti",
+      "desc": "Sblocco file da menu contestuale (0 processi a riposo), sync cloud AES-256-GCM di configurazioni/Lua senza account (OneDrive/WebDAV/S3) e rilascio con 1 tasto dei modificatori bloccati in desktop remoto.",
+      "tags": [
+        "Sblocco 0 RAM",
+        "Sync AES-256",
+        "Protezione tasti remoti"
+      ]
+    }
+  ]
+}

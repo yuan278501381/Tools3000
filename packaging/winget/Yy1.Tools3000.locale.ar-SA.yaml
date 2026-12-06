@@ -1,0 +1,34 @@
+# Created using Tools3000 update-package-manifests.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+
+PackageIdentifier: Yy1.Tools3000
+PackageVersion: 1.6.27
+PackageLocale: ar-SA
+Publisher: Yy1 (yuan278501381)
+PublisherUrl: https://github.com/yuan278501381
+PublisherSupportUrl: https://github.com/yuan278501381/Tools3000/issues
+Author: Yy1 (yuan278501381)
+PackageName: Tools3000
+PackageUrl: https://github.com/yuan278501381/Tools3000
+License: GPL-3.0-only
+LicenseUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors
+CopyrightUrl: https://github.com/yuan278501381/Tools3000/blob/main/LICENSE
+ShortDescription: حزمة إنتاجية أصلية وخفيفة لنظام Windows بلغة C++20 وRust تضم البحث الفوري في الملفات والمحتوى وسجل الحافظة وSnapZones وواجهة بـ 16 لغة وOCR دون اتصال لـ 50 لغة وتسجيل الشاشة وإيماءات الماوس.
+Description: |-
+  يجمع Tools3000 أدوات سطح المكتب اليومية لنظام Windows في تطبيق أصلي خفيف مبني بلغتي C++20 وRust (نحو 2 إلى 6 ميجابايت من الذاكرة): بحث NTFS فوري في الملفات والتطبيقات والإشارات المرجعية والنص الكامل للمستندات (مع أداة CLI/MCP بلغة Rust بحجم 350 كيلوبايت)، ومعاينة QuickLook، وسجل الحافظة الدائم، ومدير النوافذ SnapZones ومساحات العمل، وموسّع النصوص، والانتقال السريع في مربعات حوار الملفات، وفك قفل الملفات، والالتقاط بالتمرير، وتعليقات لقطات الشاشة الدقيقة والتثبيت المجمع، وواجهة بـ 16 لغة مع OCR دون اتصال لـ 50 لغة والترجمة الفورية في الموضع، واستوديو تسجيل الشاشة بالتكبير التلقائي، وإيماءات الماوس الشاملة، وعارض صور Picasa مستقل بلغة Rust (<2 ميجابايت). يعمل محلياً دون أي جمع للبيانات الشخصية أو تتبع، ومفتوح المصدر برخصة GPL-3.0.
+Tags:
+- بحث-الملفات
+- الحافظة
+- لقطة-شاشة
+- ocr
+- تسجيل-الشاشة
+- إيماءات-الماوس
+- مدير-النوافذ
+- إنتاجية
+- أدوات
+- دون-اتصال
+- مفتوح-المصدر
+ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.27
+ManifestType: locale
+ManifestVersion: 1.10.0
