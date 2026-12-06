@@ -137,10 +137,23 @@ static HOOK_LAST_SHIFT_DOWN_TIME: AtomicU32 = AtomicU32::new(0);
 /// 钩子侧即刻感知的 Alt+Tab / Alt+` 会话激活态：
 /// 在首记 Alt+Tab 命中的 0.005ms 即置 true，彻底消除主线程开窗(提取图标 ~20ms)期间极速松开 Alt 漏发 ALT_RELEASED 导致面板卡开！
 static HOOK_QS_ALT_SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// 本轮物理 Alt 按住期间已通过低级钩子同步注入过 0xE8 菜单/KeyTips 抑制掩码（防重复发送，松开物理 Alt 清零）
+static HOOK_ALT_MENU_MASK_ARMED: AtomicBool = AtomicBool::new(false);
+/// 低级鼠标钩子消费了 Alt+Drag 或 Alt+滚轮，待物理 Alt UP 放行前零延迟补发 0xE8 掩码（防松手弹出 WinUI 3 KeyTips）
+static HOOK_ALT_MENU_MASK_MOUSE_PENDING: AtomicBool = AtomicBool::new(false);
+/// 我方合成左 Alt 前台破锁脉冲 (SYNTHETIC_FG_UNLOCK_EXTRA_TAG) 的 LAlt UP 通过低级钩子计数，
+/// 供 win_utils::send_masked_alt_foreground_unlock 排空屏障等待本轮 LAlt UP 退场后再切前台，杜绝跨窗劈裂。
+static HOOK_SYNTHETIC_UNLOCK_UP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// 判定是否在首次吞噬 Tab 进入 Alt+Tab 速切时注入 `VK_NONAME(0xFC)` 菜单抑制掩码：
+/// 纯函数：识别我方自身合成的前台破锁/菜单抑制脉冲，供低级键盘钩子首行零重入直通放行。
+#[inline]
+pub(crate) fn is_own_synthetic_unlock_event(is_injected: bool, extra_info: usize) -> bool {
+    is_injected && extra_info == SYNTHETIC_FG_UNLOCK_EXTRA_TAG
+}
+
+/// 判定是否在首次吞噬 Alt 组合键进入速切时注入 `0xE8` 菜单/WinUI 3 KeyTips 抑制掩码：
 /// - 仅当首次开启速切会话、物理 Alt 仍按下、且当前前台是真实应用窗口（非 Windows 11 Shell 过渡窗口）时注入，
-///   既根治 Issue #86 旧前台窗口把“被吞掉 Tab 的单点 Alt+Tab”误判为孤立单敲 Alt 激活 SC_KEYMENU，
+///   既根治 Issue #86 旧前台窗口（尤其是 Win11 新版 WinUI 3 记事本）把被吞噬组合键的 Alt 误判为孤立单敲 Alt 弹出 KeyTips / SC_KEYMENU，
 ///   又绝不向 ForegroundStaging / MultitaskingViewFrame 等壳层过渡态输入流额外塞键。
 #[inline]
 pub(crate) fn should_send_alt_menu_suppress_mask(
@@ -151,6 +164,31 @@ pub(crate) fn should_send_alt_menu_suppress_mask(
     !was_active
         && phys_alt_held
         && !crate::features::quick_switch::is_transient_shell_staging_class(fg_class)
+}
+
+/// 纯函数：判定在放行物理 Alt UP 之前是否需要同步补发 0xE8 抑制掩码：
+/// - 若本轮物理 Alt 按住期间尚未发过掩码（!already_masked），且曾被鼠标钩子消费过 Alt+Drag/滚轮或正提交 Alt+Tab 速切，则必须补发；
+/// - 若已发过掩码则绝不重复发；若只是用户正常单敲 Alt 打开菜单（三者均 false）则绝不误拦截。
+#[inline]
+pub(crate) fn should_send_alt_up_fallback_mask(
+    already_masked: bool,
+    mouse_alt_combo_pending: bool,
+    trigger_alt_release: bool,
+) -> bool {
+    !already_masked && (mouse_alt_combo_pending || trigger_alt_release)
+}
+
+#[inline]
+fn try_send_alt_menu_suppress_mask_for_current_fg() {
+    let fg = unsafe { GetForegroundWindow() };
+    let fg_class = if !fg.0.is_null() {
+        crate::core::win_utils::get_window_class_name(fg)
+    } else {
+        String::new()
+    };
+    if should_send_alt_menu_suppress_mask(false, true, &fg_class) {
+        let _ = send_alt_menu_suppress_mask();
+    }
 }
 
 /// 32 槽零锁零分配低级键盘钩子诊断环形缓冲（仅记录 Tab/`/Alt/Ctrl/Win 关键事件，热路径耗时 < 4ns）：
@@ -267,6 +305,12 @@ pub(crate) fn is_kbd_hook_installed() -> bool {
     HOOK_KBD_INSTALLED.load(Ordering::Acquire)
 }
 
+/// 供 win_utils::send_masked_alt_foreground_unlock 排空屏障无锁读取我方合成 LAlt UP 通过钩子的序列号
+#[inline]
+pub(crate) fn synthetic_fg_unlock_up_seq() -> u64 {
+    HOOK_SYNTHETIC_UNLOCK_UP_SEQ.load(Ordering::Acquire)
+}
+
 /// 供 QuickSwitch Alt 释放防卡死看门狗在确认物理 Alt 已抬起时无锁清零陈旧 Alt 位
 #[inline]
 pub(crate) fn clear_stale_phys_alt_bits() {
@@ -274,6 +318,8 @@ pub(crate) fn clear_stale_phys_alt_bits() {
         !(PHYS_MOD_LALT | PHYS_MOD_RALT | PHYS_MOD_ALTGR_LCTRL),
         Ordering::AcqRel,
     );
+    HOOK_ALT_MENU_MASK_ARMED.store(false, Ordering::Release);
+    HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(false, Ordering::Release);
 }
 
 /// 供主线程在 QuickSwitch 异常诊断日志中读取最近 N 条无锁键盘钩子轨迹
@@ -695,6 +741,8 @@ fn clear_hook_phys_mods() {
     HOOK_LAST_WIN_DOWN_TIME.store(0, Ordering::Release);
     HOOK_LAST_SHIFT_DOWN_TIME.store(0, Ordering::Release);
     HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+    HOOK_ALT_MENU_MASK_ARMED.store(false, Ordering::Release);
+    HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(false, Ordering::Release);
     HOOK_SWALLOW_TAB_UP.store(false, Ordering::Release);
     HOOK_SWALLOW_GRAVE_UP.store(false, Ordering::Release);
     HOOK_SWALLOW_QS_UP_VK.store(0, Ordering::Release);
@@ -736,9 +784,39 @@ unsafe extern "system" fn low_level_keyboard_proc(
             let is_up = msg == WM_SYSKEYUP || msg == WM_KEYUP;
             let is_injected = (kb.flags.0 & LLKHF_INJECTED.0) != 0;
 
+            // 我方自身合成的前台破锁 / 菜单抑制脉冲（带 SYNTHETIC_FG_UNLOCK_EXTRA_TAG）：
+            // 入口首行零重入直通，绝不污染物理修饰键位图，并在 LAlt UP 通过时推进排空屏障序列号。
+            if is_own_synthetic_unlock_event(is_injected, kb.dwExtraInfo) {
+                if is_up && vk == VK_LMENU.0 {
+                    HOOK_SYNTHETIC_UNLOCK_UP_SEQ.fetch_add(1, Ordering::Release);
+                }
+                if is_hook_diag_watched_vk(vk) {
+                    record_hook_diag(
+                        vk,
+                        msg,
+                        kb.flags.0,
+                        HOOK_PHYS_MODS.load(Ordering::Acquire),
+                        async_key_down(VK_LMENU.0),
+                        async_key_down(VK_RMENU.0),
+                        async_key_down(VK_LCONTROL.0),
+                        async_key_down(VK_RCONTROL.0),
+                        async_key_down(VK_SHIFT.0),
+                        async_key_down(VK_LWIN.0) || async_key_down(VK_RWIN.0),
+                        HOOK_MUTED.load(Ordering::Acquire),
+                        QUICK_SWITCH_IS_OPEN.load(Ordering::Acquire),
+                        HOOK_QS_ALT_SESSION_ACTIVE.load(Ordering::Acquire),
+                        HOOK_QUICK_SWITCH_ENABLED.load(Ordering::Acquire),
+                        0,
+                        kb.time,
+                    );
+                }
+                return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
+            }
+
             // 入口第一时间无锁维护物理修饰键位图（忽略注入键，杜绝外部 SendInput 污染真实物理按键状态）
+            let prev_phys_mods = HOOK_PHYS_MODS.load(Ordering::Acquire);
             let (mut phys_mods, next_lctrl_time, next_lctrl_scan) = update_phys_mods_state(
-                HOOK_PHYS_MODS.load(Ordering::Acquire),
+                prev_phys_mods,
                 HOOK_LAST_LCTRL_DOWN_TIME.load(Ordering::Acquire),
                 HOOK_LAST_LCTRL_SCAN.load(Ordering::Acquire),
                 vk,
@@ -749,6 +827,13 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 is_up,
             );
             if !is_injected && is_down {
+                if (prev_phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) == 0
+                    && (vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0)
+                {
+                    // 新一轮物理 Alt 按下边沿自愈清零陈旧掩码武装位，免疫 UAC/安全桌面偶发丢 Alt UP
+                    HOOK_ALT_MENU_MASK_ARMED.store(false, Ordering::Release);
+                    HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(false, Ordering::Release);
+                }
                 if vk == VK_LMENU.0 {
                     HOOK_LAST_LALT_DOWN_TIME.store(kb.time, Ordering::Release);
                 } else if vk == VK_RMENU.0 {
@@ -867,6 +952,11 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         // 0 延迟原子通知宿主：本次 Alt 已参与组合键，立即熔断 Double+Alt 并保护 QuickSwitch 活跃期
                         crate::core::input_coherence::notify_alt_combo_consumed();
                         crate::core::input_coherence::set_quick_switch_flags(true, false);
+                        // Issue #86: 首次吞噬 Tab/` 时由钩子线程同步零延迟发射 0xE8 菜单/WinUI 3 KeyTips 抑制掩码，
+                        // 同时覆盖物理键盘与第三方鼠标侧键/宏/改键器发起的 Alt+Tab，从物理时序上保证 0xE8 严格早于任何 Alt UP！
+                        if mods.alt && !HOOK_ALT_MENU_MASK_ARMED.swap(true, Ordering::AcqRel) {
+                            try_send_alt_menu_suppress_mask_for_current_fg();
+                        }
                         if same_app {
                             HOOK_SWALLOW_GRAVE_UP.store(true, Ordering::Release);
                         } else {
@@ -891,6 +981,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     } => {
                         if (mod_mask & 1) != 0 {
                             crate::core::input_coherence::notify_alt_combo_consumed();
+                            if !HOOK_ALT_MENU_MASK_ARMED.swap(true, Ordering::AcqRel) {
+                                try_send_alt_menu_suppress_mask_for_current_fg();
+                            }
                         }
                         if target_vk == VK_TAB.0 {
                             HOOK_SWALLOW_TAB_UP.store(true, Ordering::Release);
@@ -933,6 +1026,23 @@ unsafe extern "system" fn low_level_keyboard_proc(
             if next_phys_mods != phys_mods {
                 phys_mods = next_phys_mods;
                 HOOK_PHYS_MODS.store(phys_mods, Ordering::Release);
+            }
+            // 物理 Alt 全部抬起或合法第三方改键/外设宏 Alt+Tab 提交释放时清零掩码武装态；
+            // 若存在鼠标钩子消费的 Alt+Drag/滚轮或尚未补掩码的速切提交，在 CallNextHookEx 放行 Alt UP 前零延迟补发 0xE8！
+            let is_alt_up_vk =
+                is_up && (vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0);
+            let phys_all_alt_released =
+                !is_injected && is_alt_up_vk && (phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) == 0;
+            if phys_all_alt_released || (is_alt_up_vk && trigger_alt_release) {
+                let already_masked = HOOK_ALT_MENU_MASK_ARMED.swap(false, Ordering::AcqRel);
+                let mouse_pending = HOOK_ALT_MENU_MASK_MOUSE_PENDING.swap(false, Ordering::AcqRel);
+                if should_send_alt_up_fallback_mask(
+                    already_masked,
+                    mouse_pending,
+                    trigger_alt_release,
+                ) {
+                    try_send_alt_menu_suppress_mask_for_current_fg();
+                }
             }
             if trigger_alt_release {
                 HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
@@ -1033,6 +1143,7 @@ unsafe extern "system" fn low_level_mouse_proc(
             if !qs_open_mouse && drag_mod_ok && HOOK_ALT_DRAG_ENABLED.load(Ordering::Acquire) {
                 if msg == WM_LBUTTONDOWN {
                     crate::core::input_coherence::notify_alt_combo_consumed();
+                    HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(true, Ordering::Release);
                     ALT_DRAG_LATEST_PT.store(pack_point_i64(ms.pt.x, ms.pt.y), Ordering::Release);
                     HOOK_ALT_DRAG_ACTIVE.store(1, Ordering::Release);
                     let _ = PostMessageW(
@@ -1045,6 +1156,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                 }
                 if msg == WM_RBUTTONDOWN {
                     crate::core::input_coherence::notify_alt_combo_consumed();
+                    HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(true, Ordering::Release);
                     ALT_DRAG_LATEST_PT.store(pack_point_i64(ms.pt.x, ms.pt.y), Ordering::Release);
                     HOOK_ALT_DRAG_ACTIVE.store(2, Ordering::Release);
                     let _ = PostMessageW(
@@ -1061,6 +1173,7 @@ unsafe extern "system" fn low_level_mouse_proc(
             if alt_down && msg == WM_MOUSEWHEEL && HOOK_OPACITY_WHEEL_ENABLED.load(Ordering::Acquire)
             {
                 crate::core::input_coherence::notify_alt_combo_consumed();
+                HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(true, Ordering::Release);
                 let delta = ((ms.mouseData >> 16) & 0xFFFF) as i16 as isize;
                 let _ = PostMessageW(
                     ctrl_hwnd,
@@ -2877,20 +2990,6 @@ unsafe extern "system" fn control_wnd_proc(
                 let trace = next_trace_id("qs");
                 let reverse = wparam.0 != 0;
                 let same_app = lparam.0 != 0;
-                let was_active = rt.quick_switch.is_open() || rt.quick_switch.is_pending_reveal();
-                if !was_active && is_phys_alt_held() {
-                    let fg = GetForegroundWindow();
-                    let fg_class = if !fg.0.is_null() {
-                        crate::core::win_utils::get_window_class_name(fg)
-                    } else {
-                        String::new()
-                    };
-                    if should_send_alt_menu_suppress_mask(was_active, true, &fg_class) {
-                        // Issue #86: 首次吞噬 Tab 进入速切时，在旧前台窗口看到的 Alt DOWN/UP 之间注入无害 0xFC 掩码，
-                        // 阻断旧窗口把“被吞掉 Tab 的单点 Alt+Tab”误判为孤立单敲 Alt 而激活菜单栏或扰动输入法。
-                        send_alt_menu_suppress_mask();
-                    }
-                }
                 rt.cancel_slint_idle_purge();
                 if same_app {
                     rt.quick_switch
@@ -4571,5 +4670,25 @@ mod tests {
         assert!(!should_send_alt_menu_suppress_mask(false, true, "ForegroundStaging"));
         assert!(!should_send_alt_menu_suppress_mask(false, true, "MultitaskingViewFrame"));
         assert!(!should_send_alt_menu_suppress_mask(false, true, "XamlExplorerHostIslandWindow"));
+    }
+
+    #[test]
+    fn issue86_own_synthetic_unlock_fastpath_and_alt_up_fallback_mask_matrix() {
+        // 1. 仅识别带 LLKHF_INJECTED + SYNTHETIC_FG_UNLOCK_EXTRA_TAG 的我方合成脉冲，绝不误伤物理键与第三方合法改键器
+        assert!(is_own_synthetic_unlock_event(true, SYNTHETIC_FG_UNLOCK_EXTRA_TAG));
+        assert!(!is_own_synthetic_unlock_event(false, SYNTHETIC_FG_UNLOCK_EXTRA_TAG));
+        assert!(!is_own_synthetic_unlock_event(true, 0));
+        assert!(!is_own_synthetic_unlock_event(true, 0x1234_5678));
+
+        // 2. 物理 Alt UP 放行前兜底掩码裁决矩阵：
+        //    - 吞噬 Tab 时已发过掩码 -> 绝不重复发
+        assert!(!should_send_alt_up_fallback_mask(true, false, true));
+        assert!(!should_send_alt_up_fallback_mask(true, true, false));
+        //    - 鼠标钩子消费了 Alt+Drag / Alt+滚轮且未发过掩码 -> 必补发（防 Win11 记事本松手弹 KeyTips）
+        assert!(should_send_alt_up_fallback_mask(false, true, false));
+        //    - 极端场景触发了 Alt+Tab 提交但尚未发过掩码 -> 必补发
+        assert!(should_send_alt_up_fallback_mask(false, false, true));
+        //    - 用户正常单敲 Alt 唤出应用菜单（三者均 false）-> 绝不拦截，保留原生菜单能力
+        assert!(!should_send_alt_up_fallback_mask(false, false, false));
     }
 }

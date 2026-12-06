@@ -83,6 +83,15 @@ pub const MUTED_FLAG_REMOTE: usize = 1 << 1;
 /// 我方前台破锁掩码脉冲（SendInput）专属 dwExtraInfo 标识（"T3FG"），
 /// 供低级键盘钩子精确甄别自身注入键与第三方改键工具/外设宏发出的合法注入按键。
 pub const SYNTHETIC_FG_UNLOCK_EXTRA_TAG: usize = 0x5433_4647;
+/// Alt 菜单栏 / WinUI 3 AccessKey(KeyTips) 无害抑制掩码虚键码（Microsoft winuser.h Unassigned 0xE8）：
+/// 兼容传统 Win32 SC_KEYMENU 与 Windows 11 新版记事本 WinUI 3 AccessKeyManager，且不带修饰语义（绝不误触双击 Ctrl/切输入法）。
+pub const VK_ALT_MENU_SUPPRESS_MASK: u16 = 0xE8;
+/// 左 Alt 硬件扫描码（用于 SendInput 合成规范左 Alt 前台破锁脉冲）
+pub const SCAN_CODE_LMENU: u16 = 0x38;
+/// 合成左 Alt 前台破锁脉冲排空屏障最大等待时长（毫秒），等待低级钩子确认本轮 LAlt UP 退场后再切前台，杜绝跨窗劈裂
+pub const SYNTHETIC_ALT_UNLOCK_DRAIN_MAX_MS: u64 = 25;
+/// SetForegroundWindow 返回 TRUE 后等待 WinUI 3 / 跨进程前景异步落稳的最大确认时长（毫秒），杜绝误判失败后多余降级 AttachThreadInput
+pub const FOREGROUND_ACTIVATION_SETTLE_MAX_MS: u64 = 15;
 
 /// 定时器标识（控制窗口统一调度）
 pub const TIMER_PARENT_WATCH: usize = 1001;
