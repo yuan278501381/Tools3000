@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Tab 連続入力の待機間隔 (ms)",
     "queueTabDelayDesc": "Tab 連続入力時に各貼り付け後 Tab を送るまでの待機時間（25 - 500 ms）。重い Web フォームでは少し長めにしてください。",
     "queueAutoFillHotkeyTitle": "Tab 自動連続フォーム入力ショートカット",
-    "queueAutoFillHotkeyDesc": "任意設定（初期状態は未割り当て）。キュー有効時に押すと、フォーカスを奪わずに「貼り付け＋Tab移動」の連続入力を開始・停止します。"
+    "queueAutoFillHotkeyDesc": "任意設定（初期状態は未割り当て）。キュー有効時に押すと、フォーカスを奪わずに「貼り付け＋Tab移動」の連続入力を開始・停止します。",
+    "listDensityTitle": "履歴リストの表示密度",
+    "listDensityDesc": "各行の高さと1画面に表示される件数を調整します。パネルのフィルターバー右端の密度ボタンから即座に切り替えることもできます。",
+    "densityComfortable": "ゆったり",
+    "densityComfortableDesc": "従来の3行カード表示。元のアプリバッジ、複数行プレビュー、大きめのサムネイルを表示します。",
+    "densityStandard": "標準",
+    "densityStandardDesc": "バランスの良い2行カード表示。1行要約と元アプリアイコン・メタ情報を両立します。",
+    "densityCompact": "コンパクト",
+    "densityCompactDesc": "1画面に20件以上を一覧できる高密度1行表示で、素早く目的の履歴を探せます。"
   },
   "feedback": {
     "attachLogs": "ローカル匿名化済みの環境情報と直近 1000 行の診断ログを添付",

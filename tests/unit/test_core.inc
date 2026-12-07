@@ -2968,6 +2968,108 @@ TEST(CoreMouseHookTest, RecordsStatsIndependentOfPauseAndSuspension) {
     EXPECT_NEAR(stats.getTodayStats().mouseDistance - beforeTeleport.mouseDistance, 5.0, 0.01);
 }
 
+// #117 防回退：MouseActivityEvent（无焦点剪贴板窗外点击隐藏等）必须脱离手势暂停与全屏让位连坐，
+// 且仅在真实物理按键按下时发布，严禁在 1000Hz WM_MOUSEMOVE 热路径或自身注入脉冲中触发。
+TEST(CoreMouseHookTest, PublishesMouseActivityEventEvenWhenPausedOrFullscreenSuspended) {
+    using tools3000::core::EventBus;
+    using tools3000::core::MouseActivityEvent;
+    using tools3000::core::MouseHook;
+
+    auto& mouseHook = MouseHook::instance();
+    const bool prevPaused = mouseHook.isPaused();
+    const bool prevFullscreen = mouseHook.isFullscreenSuspended();
+
+    std::vector<MouseActivityEvent> events;
+    std::mutex eventsMutex;
+    const auto subId = EventBus::instance().subscribe<MouseActivityEvent>(
+        [&](const MouseActivityEvent& ev) {
+            std::lock_guard lock(eventsMutex);
+            events.push_back(ev);
+        });
+
+    std::atomic<int> legacyCallbackCount{0};
+    mouseHook.setMouseActivityCallback([&](int, long, long) {
+        legacyCallbackCount.fetch_add(1, std::memory_order_relaxed);
+    });
+
+    struct ScopedMouseHookCleanup {
+        MouseHook& hook;
+        tools3000::core::SubscriptionId sub;
+        bool restorePaused;
+        bool restoreFullscreen;
+        ~ScopedMouseHookCleanup() {
+            hook.setMouseActivityCallback(nullptr);
+            hook.setPaused(restorePaused);
+            hook.setFullscreenSuspended(restoreFullscreen);
+            EventBus::instance().unsubscribeAndWait(sub);
+        }
+    } cleanup{mouseHook, subId, prevPaused, prevFullscreen};
+
+    auto inject = [&mouseHook](WPARAM msg, LONG x, LONG y, DWORD flags = 0, ULONG_PTR extraInfo = 0) {
+        MSLLHOOKSTRUCT data{};
+        data.pt.x = x;
+        data.pt.y = y;
+        data.flags = flags;
+        data.dwExtraInfo = extraInfo;
+        mouseHook.injectRawEventForTesting(HC_ACTION, msg, data);
+    };
+
+    auto eventCount = [&]() {
+        std::lock_guard lock(eventsMutex);
+        return events.size();
+    };
+
+    mouseHook.setPaused(false);
+    mouseHook.setFullscreenSuspended(false);
+
+    // 1. 常规态：移动不触发 MouseActivityEvent，左键按下正常触发并同步触发 legacy callback
+    inject(WM_MOUSEMOVE, 100, 100);
+    EXPECT_EQ(eventCount(), 0u);
+    inject(WM_LBUTTONDOWN, 120, 240);
+    ASSERT_EQ(eventCount(), 1u);
+    EXPECT_EQ(events.back().button, 0);
+    EXPECT_EQ(events.back().x, 120);
+    EXPECT_EQ(events.back().y, 240);
+    EXPECT_EQ(legacyCallbackCount.load(), 1);
+
+    // 2. 手势暂停态：左/右/中键按下仍必须广播 MouseActivityEvent，移动不触发，legacy callback 保持静默
+    mouseHook.setPaused(true);
+    inject(WM_MOUSEMOVE, 150, 160);
+    EXPECT_EQ(eventCount(), 1u);
+    inject(WM_LBUTTONDOWN, 210, 310);
+    inject(WM_RBUTTONDOWN, 220, 320);
+    inject(WM_MBUTTONDOWN, 230, 330);
+    ASSERT_EQ(eventCount(), 4u);
+    EXPECT_EQ(events[1].button, 0);
+    EXPECT_EQ(events[1].x, 210);
+    EXPECT_EQ(events[1].y, 310);
+    EXPECT_EQ(events[2].button, 1);
+    EXPECT_EQ(events[2].x, 220);
+    EXPECT_EQ(events[2].y, 320);
+    EXPECT_EQ(events[3].button, 2);
+    EXPECT_EQ(events[3].x, 230);
+    EXPECT_EQ(events[3].y, 330);
+    EXPECT_EQ(legacyCallbackCount.load(), 1);
+    mouseHook.setPaused(false);
+
+    // 3. 全屏让位态：左键按下仍必须广播 MouseActivityEvent，移动不触发，legacy callback 保持静默
+    mouseHook.setFullscreenSuspended(true);
+    inject(WM_MOUSEMOVE, 400, 410);
+    EXPECT_EQ(eventCount(), 4u);
+    inject(WM_LBUTTONDOWN, 500, 600);
+    ASSERT_EQ(eventCount(), 5u);
+    EXPECT_EQ(events.back().button, 0);
+    EXPECT_EQ(events.back().x, 500);
+    EXPECT_EQ(events.back().y, 600);
+    EXPECT_EQ(legacyCallbackCount.load(), 1);
+    mouseHook.setFullscreenSuspended(false);
+
+    // 4. 软件自身补发注入脉冲（LLMHF_INJECTED + T3KR 标记）必须被过滤，杜绝事件回路
+    constexpr ULONG_PTR kSelfReinjectExtraInfo = 0x54334B52;
+    inject(WM_LBUTTONDOWN, 700, 800, LLMHF_INJECTED, kSelfReinjectExtraInfo);
+    EXPECT_EQ(eventCount(), 5u);
+}
+
 // -----------------------------------------------------------------------------
 // 40. 纯矢量图标系统全覆盖测试套件
 // -----------------------------------------------------------------------------
@@ -12001,4 +12103,316 @@ TEST(QuickLookSelectionProviderTest, TotalCommanderAndCoodeskerPolicyAndResoluti
     EXPECT_FALSE(reg.getAdapterSettings().totalCommander);
     EXPECT_TRUE(reg.getAdapterSettings().coodesker);
     reg.setAdapterSettings(prev);
+}
+
+// #112 防回退：桌面/资源管理器重命名输入中文按空格时，必须拦截 Caret / 菜单态 / IME 候选组字窗 / 异源前台输入线程 / 可见内联 Edit
+TEST(QuickLookSelectionProviderTest, FocusReadinessBlocksCaretMenuImeAndForeignInputThread) {
+    using tools3000::core::QuickLookSelectionRegistry;
+    using tools3000::core::WinUtils;
+
+    // 1. 统一文本输入与中文 IME 组字/候选窗类名黑名单（SSOT 同构验证）
+    const wchar_t* kBlockedClasses[] = {
+        L"Edit",
+        L"RichEditD2DPT",
+        L"RichEdit20W",
+        L"ComboBox",
+        L"ComboBoxEx32",
+        L"Windows.UI.Input.InputSite.WindowClass",
+        L"Microsoft.UI.Content.DesktopChildSiteBridge",
+        L"SearchBox",
+        L"TextBox",
+        L"TInplaceEdit",
+        L"IME",
+        L"Default IME",
+        L"MSCTFIME UI",
+        L"CiceroUIWndFrame",
+        L"SoPY_Comp",
+        L"Sogou_Candidate_Window",
+        L"WeTypeCandidateWindow",
+        L"BaiduIME_Comp",
+        L"QQPY_Candidate",
+        L"WeaselPanel",
+        L"CandidateWindow",
+        L"CompositionWnd",
+    };
+    for (const wchar_t* cls : kBlockedClasses) {
+        const std::string clsUtf8 = WinUtils::wstringToUtf8(cls);
+        EXPECT_TRUE(WinUtils::isQuickLookTextInputOrImeClass(cls)) << clsUtf8;
+        EXPECT_TRUE(QuickLookSelectionRegistry::isTextInputControlClass(cls)) << clsUtf8;
+    }
+
+    // 正常文件列表类与包含 "ime" 字根的无关业务类名绝不得误杀
+    const wchar_t* kAllowedClasses[] = {
+        L"SysListView32",
+        L"DirectUIHWND",
+        L"SHELLDLL_DefView",
+        L"ShellTabWindowClass",
+        L"CabinetWClass",
+        L"Progman",
+        L"WorkerW",
+        L"TMyListBox",
+        L"TimelineView",
+        L"AnimeList",
+    };
+    for (const wchar_t* cls : kAllowedClasses) {
+        const std::string clsUtf8 = WinUtils::wstringToUtf8(cls);
+        EXPECT_FALSE(WinUtils::isQuickLookTextInputOrImeClass(cls)) << clsUtf8;
+        EXPECT_FALSE(QuickLookSelectionRegistry::isTextInputControlClass(cls)) << clsUtf8;
+    }
+
+    // 2. 正常桌面选中态 & 正常资源管理器文件视图选中态 -> 放行触发 QuickLook
+    WinUtils::QuickLookFocusSnapshot desktopReady{};
+    desktopReady.isDesktop = true;
+    desktopReady.hasGlobalInfo = true;
+    desktopReady.globalFocusClass = L"SysListView32";
+    desktopReady.hasThreadInfo = true;
+    desktopReady.threadFocusClass = L"SysListView32";
+    EXPECT_TRUE(WinUtils::evaluateExplorerQuickLookReadiness(desktopReady));
+
+    WinUtils::QuickLookFocusSnapshot explorerReady{};
+    explorerReady.isExplorer = true;
+    explorerReady.hasGlobalInfo = true;
+    explorerReady.globalFocusClass = L"DirectUIHWND";
+    explorerReady.globalFocusInsideShellView = true;
+    explorerReady.hasThreadInfo = true;
+    explorerReady.threadFocusClass = L"DirectUIHWND";
+    explorerReady.threadFocusInsideShellView = true;
+    EXPECT_TRUE(WinUtils::evaluateExplorerQuickLookReadiness(explorerReady));
+
+    // 3. 非 Explorer/桌面直接拒绝
+    WinUtils::QuickLookFocusSnapshot nonShell{};
+    EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(nonShell));
+
+    // 4. Win11 Build 26300 经典逃逸场景：桌面线程 hwndFocus 为空，但全局输入线程存在 Caret 或 IME 候选窗
+    {
+        auto snap = desktopReady;
+        snap.threadFocusClass = L"";
+        snap.globalFocusClass = L"";
+        snap.globalHasCaret = true;
+        EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(snap));
+    }
+    {
+        auto snap = desktopReady;
+        snap.threadHasCaret = true;
+        EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(snap));
+    }
+    {
+        auto snap = desktopReady;
+        snap.globalInMenuMode = true;
+        EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(snap));
+    }
+    {
+        auto snap = desktopReady;
+        snap.threadInMenuMode = true;
+        EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(snap));
+    }
+    {
+        auto snap = desktopReady;
+        snap.globalFocusClass = L"SoPY_Comp";
+        EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(snap));
+    }
+    {
+        auto snap = desktopReady;
+        snap.globalFocusClass = L"WeTypeComposeWnd";
+        EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(snap));
+    }
+    {
+        auto snap = desktopReady;
+        snap.globalFocusClass = L"MSCTFIME UI";
+        EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(snap));
+    }
+
+    // 5. 全局输入线程 active/focus 脱离前台窗口树（如独立第三方输入法或弹出窗）
+    {
+        auto snap = desktopReady;
+        snap.globalActiveInForegroundTree = false;
+        EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(snap));
+    }
+    {
+        auto snap = explorerReady;
+        snap.globalFocusInForegroundTree = false;
+        EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(snap));
+    }
+
+    // 6. 资源管理器焦点脱离 SHELLDLL_DefView（如导航树 / 地址栏 / 搜索区）
+    {
+        auto snap = explorerReady;
+        snap.globalFocusInsideShellView = false;
+        EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(snap));
+    }
+    {
+        auto snap = explorerReady;
+        snap.threadFocusInsideShellView = false;
+        EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(snap));
+    }
+
+    // 7. 即使双 GUITHREADINFO 均未报告 Caret/焦点类，只要检测到可见行内重命名 Edit 仍 100% 阻断
+    {
+        auto snap = desktopReady;
+        snap.threadFocusClass = L"";
+        snap.globalFocusClass = L"";
+        snap.hasVisibleInlineEdit = true;
+        EXPECT_FALSE(WinUtils::evaluateExplorerQuickLookReadiness(snap));
+    }
+}
+
+// #112 防回退（真实 Win32 控件层级验证）：构造 SysListView32 + 可见/隐藏 Edit 与 SHELLDLL_DefView 内外 Edit
+TEST(QuickLookSelectionProviderTest, DetectsVisibleInlineEditInDesktopAndExplorerWindowTrees) {
+    using tools3000::core::WinUtils;
+
+    EXPECT_FALSE(WinUtils::hasVisibleShellViewInlineEdit(nullptr, true));
+    EXPECT_FALSE(WinUtils::isExplorerWindowReadyForQuickLook(nullptr));
+
+    const HINSTANCE hInst = GetModuleHandleW(nullptr);
+    struct ScopedTestClass {
+        const wchar_t* name = nullptr;
+        HINSTANCE inst = nullptr;
+        bool registeredByUs = false;
+        ScopedTestClass(const wchar_t* clsName, HINSTANCE h) : name(clsName), inst(h) {
+            WNDCLASSEXW existing{};
+            existing.cbSize = sizeof(existing);
+            if (GetClassInfoExW(h, clsName, &existing) || GetClassInfoExW(nullptr, clsName, &existing)) {
+                return;
+            }
+            WNDCLASSEXW wc{};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = DefWindowProcW;
+            wc.hInstance = h;
+            wc.lpszClassName = clsName;
+            registeredByUs = (RegisterClassExW(&wc) != 0);
+        }
+        ~ScopedTestClass() {
+            if (registeredByUs && name) {
+                UnregisterClassW(name, inst);
+            }
+        }
+    };
+
+    // 优先激活系统 ComCtl32 的真实 SysListView32；不可用时退化为本地测试类，保证跨环境零失败
+    if (HMODULE comctl = LoadLibraryW(L"comctl32.dll")) {
+        using InitFn = BOOL(WINAPI*)(const void*);
+        struct LocalInitCommonControlsEx {
+            DWORD dwSize;
+            DWORD dwICC;
+        };
+        if (auto initFn = reinterpret_cast<InitFn>(GetProcAddress(comctl, "InitCommonControlsEx"))) {
+            LocalInitCommonControlsEx icc{sizeof(LocalInitCommonControlsEx), 0x00000001u /* ICC_LISTVIEW_CLASSES */};
+            initFn(&icc);
+        }
+    }
+
+    ScopedTestClass hostCls(L"T3K_TestShellHost_QL112", hInst);
+    ScopedTestClass addrCls(L"T3K_TestAddressBar_QL112", hInst);
+    ScopedTestClass defViewCls(L"SHELLDLL_DefView", hInst);
+    ScopedTestClass listViewCls(L"SysListView32", hInst);
+
+    struct ScopedHwnd {
+        HWND hwnd = nullptr;
+        ~ScopedHwnd() {
+            if (hwnd && IsWindow(hwnd)) {
+                DestroyWindow(hwnd);
+            }
+        }
+    };
+
+    // A. 桌面重命名层级：Host(屏外无焦点可见) -> SysListView32 -> Edit（先隐藏后显示再隐藏）
+    ScopedHwnd desktopHost{CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        L"T3K_TestShellHost_QL112",
+        L"",
+        WS_POPUP | WS_VISIBLE,
+        -32000, -32000, 200, 100,
+        nullptr, nullptr, hInst, nullptr)};
+    ASSERT_NE(desktopHost.hwnd, nullptr);
+    EXPECT_FALSE(WinUtils::isExplorerWindowReadyForQuickLook(desktopHost.hwnd));
+
+    ScopedHwnd desktopListView{CreateWindowExW(
+        0,
+        L"SysListView32",
+        L"",
+        WS_CHILD | WS_VISIBLE,
+        0, 0, 180, 80,
+        desktopHost.hwnd, nullptr, hInst, nullptr)};
+    ASSERT_NE(desktopListView.hwnd, nullptr);
+
+    ScopedHwnd desktopRenameEdit{CreateWindowExW(
+        0,
+        L"Edit",
+        L"新建文件夹",
+        WS_CHILD, // 初始隐藏
+        4, 4, 120, 24,
+        desktopListView.hwnd, nullptr, hInst, nullptr)};
+    ASSERT_NE(desktopRenameEdit.hwnd, nullptr);
+
+    EXPECT_FALSE(WinUtils::hasVisibleShellViewInlineEdit(desktopHost.hwnd, /*requireShellDefViewAncestor=*/false));
+    ShowWindow(desktopRenameEdit.hwnd, SW_SHOWNOACTIVATE);
+    EXPECT_TRUE(WinUtils::hasVisibleShellViewInlineEdit(desktopHost.hwnd, /*requireShellDefViewAncestor=*/false));
+    ShowWindow(desktopRenameEdit.hwnd, SW_HIDE);
+    EXPECT_FALSE(WinUtils::hasVisibleShellViewInlineEdit(desktopHost.hwnd, /*requireShellDefViewAncestor=*/false));
+
+    // B. 资源管理器层级：仅 SHELLDLL_DefView 内的可见 Edit 阻断预览，外部地址栏可见 Edit 绝不误杀
+    ScopedHwnd explorerTab{CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        L"T3K_TestShellHost_QL112",
+        L"",
+        WS_POPUP | WS_VISIBLE,
+        -32000, -32000, 300, 200,
+        nullptr, nullptr, hInst, nullptr)};
+    ASSERT_NE(explorerTab.hwnd, nullptr);
+
+    ScopedHwnd addressBar{CreateWindowExW(
+        0,
+        L"T3K_TestAddressBar_QL112",
+        L"",
+        WS_CHILD | WS_VISIBLE,
+        0, 0, 280, 28,
+        explorerTab.hwnd, nullptr, hInst, nullptr)};
+    ASSERT_NE(addressBar.hwnd, nullptr);
+
+    ScopedHwnd addressEdit{CreateWindowExW(
+        0,
+        L"Edit",
+        L"C:\\Users",
+        WS_CHILD | WS_VISIBLE, // 地址栏外置可见 Edit（不在 SHELLDLL_DefView 内）
+        2, 2, 240, 22,
+        addressBar.hwnd, nullptr, hInst, nullptr)};
+    ASSERT_NE(addressEdit.hwnd, nullptr);
+
+    ScopedHwnd shellDefView{CreateWindowExW(
+        0,
+        L"SHELLDLL_DefView",
+        L"",
+        WS_CHILD | WS_VISIBLE,
+        0, 32, 280, 160,
+        explorerTab.hwnd, nullptr, hInst, nullptr)};
+    ASSERT_NE(shellDefView.hwnd, nullptr);
+
+    ScopedHwnd explorerListView{CreateWindowExW(
+        0,
+        L"SysListView32",
+        L"",
+        WS_CHILD | WS_VISIBLE,
+        0, 0, 260, 140,
+        shellDefView.hwnd, nullptr, hInst, nullptr)};
+    ASSERT_NE(explorerListView.hwnd, nullptr);
+
+    ScopedHwnd explorerRenameEdit{CreateWindowExW(
+        0,
+        L"Edit",
+        L"重命名中",
+        WS_CHILD, // 初始隐藏
+        4, 4, 140, 22,
+        explorerListView.hwnd, nullptr, hInst, nullptr)};
+    ASSERT_NE(explorerRenameEdit.hwnd, nullptr);
+
+    // 地址栏可见 Edit 不在 SHELLDLL_DefView 内 -> 不应误报为文件重命名态
+    EXPECT_FALSE(WinUtils::hasVisibleShellViewInlineEdit(explorerTab.hwnd, /*requireShellDefViewAncestor=*/true));
+
+    // 显示 SHELLDLL_DefView 内的重命名 Edit -> 必须精准命中
+    ShowWindow(explorerRenameEdit.hwnd, SW_SHOWNOACTIVATE);
+    EXPECT_TRUE(WinUtils::hasVisibleShellViewInlineEdit(explorerTab.hwnd, /*requireShellDefViewAncestor=*/true));
+
+    // 隐藏后恢复放行
+    ShowWindow(explorerRenameEdit.hwnd, SW_HIDE);
+    EXPECT_FALSE(WinUtils::hasVisibleShellViewInlineEdit(explorerTab.hwnd, /*requireShellDefViewAncestor=*/true));
 }

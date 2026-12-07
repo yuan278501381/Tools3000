@@ -119,6 +119,7 @@ private:
     void installForegroundTracker();
     void uninstallForegroundTracker();
     void enterFocusPreservingMode();
+    void clearKeyboardNavInterceptor();
     void leaveFocusPreservingMode();
     void scheduleIdleTimers();
     void cancelIdleTimers();

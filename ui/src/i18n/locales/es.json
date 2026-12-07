@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Intervalo de autorrelleno con Tab (ms)",
     "queueTabDelayDesc": "Tiempo de espera tras cada pegado antes de pulsar Tab en el rellenado automático (25 - 500 ms).",
     "queueAutoFillHotkeyTitle": "Atajo de autorrelleno de formularios con Tab",
-    "queueAutoFillHotkeyDesc": "Opcional (sin asignar por defecto). Inicia o detiene el pegado secuencial con Tab entre campos sin robar el foco."
+    "queueAutoFillHotkeyDesc": "Opcional (sin asignar por defecto). Inicia o detiene el pegado secuencial con Tab entre campos sin robar el foco.",
+    "listDensityTitle": "Densidad de la lista del historial",
+    "listDensityDesc": "Ajusta la altura de cada elemento y cuántos caben por página. También puedes alternar al instante desde el botón de densidad en la barra del panel.",
+    "densityComfortable": "Cómoda",
+    "densityComfortableDesc": "Tarjetas clásicas de tres líneas con insignia de la app origen, vista previa multilínea y miniaturas grandes.",
+    "densityStandard": "Estándar",
+    "densityStandardDesc": "Tarjetas equilibradas de dos líneas con resumen de una línea, icono de origen y metadatos.",
+    "densityCompact": "Compacta",
+    "densityCompactDesc": "Vista ultracompacta de una sola línea que muestra más de 20 elementos por página para explorar más rápido."
   },
   "feedback": {
     "attachLogs": "Adjuntar información del entorno y las últimas 1000 líneas de registro redactadas",

@@ -200,6 +200,93 @@ TEST(ClipboardWindowAutoHideContractTest, RespectsHideOnBlurSettingAndPasteKeepO
         6250, 1000, 0, false, /*hideOnBlurEnabled=*/true, /*lastPasteKeepOpenTick=*/5000));
 }
 
+TEST(ClipboardWindowAutoHideContractTest, OutsideClickAndWindowActivatedGuardFixIssue117) {
+    using tools3000::ui::ClipboardPopupPolicy;
+
+    // 1. 窗外点击守护双保险：
+    //    - 无焦点打开态点窗外 -> 立即触发隐藏判定
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldTriggerOutsideClickHideCheck(
+        /*visible=*/true, /*isMouseButtonDown=*/true, /*pointInsideWindow=*/false,
+        /*focusActivated=*/false, /*foregroundMatchesSelf=*/false));
+    //    - 已激活态但 Win32 前台已失步（不再是自身）点窗外 -> 兜底触发隐藏判定
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldTriggerOutsideClickHideCheck(
+        true, true, false, /*focusActivated=*/true, /*foregroundMatchesSelf=*/false));
+    //    - 已激活态且真实在前台点窗外 -> 不在钩子回调抢跑，交由正常 WM_ACTIVATE(WA_INACTIVE) 处理
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldTriggerOutsideClickHideCheck(
+        true, true, false, /*focusActivated=*/true, /*foregroundMatchesSelf=*/true));
+    //    - 点窗内、仅移动鼠标或窗口隐藏态 -> 均不触发
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldTriggerOutsideClickHideCheck(
+        true, true, /*pointInsideWindow=*/true, false, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldTriggerOutsideClickHideCheck(
+        true, /*isMouseButtonDown=*/false, false, false, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldTriggerOutsideClickHideCheck(
+        /*visible=*/false, true, false, false, false));
+
+    // 2. windowActivated 核验：仅当窗口可见、真实位于前台且已摘除 WS_EX_NOACTIVATE 时才允许切为交互激活态
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldAcceptWindowActivated(
+        /*visible=*/true, /*foregroundMatchesSelf=*/true, /*hasNoActivateExStyle=*/false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAcceptWindowActivated(
+        true, true, /*hasNoActivateExStyle=*/true));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAcceptWindowActivated(
+        true, /*foregroundMatchesSelf=*/false, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAcceptWindowActivated(
+        /*visible=*/false, true, false));
+}
+
+TEST(ClipboardManagerListDensityTest, NormalizesAndPersistsListDensityAcrossSettingsUpdates) {
+    using tools3000::clipboard::ClipboardManager;
+
+    EXPECT_EQ(ClipboardManager::normalizeListDensity("comfortable"), "comfortable");
+    EXPECT_EQ(ClipboardManager::normalizeListDensity("standard"), "standard");
+    EXPECT_EQ(ClipboardManager::normalizeListDensity("compact"), "compact");
+    EXPECT_EQ(ClipboardManager::normalizeListDensity("  STANDARD "), "standard");
+    EXPECT_EQ(ClipboardManager::normalizeListDensity("Compact"), "compact");
+    EXPECT_EQ(ClipboardManager::normalizeListDensity(""), "comfortable");
+    EXPECT_EQ(ClipboardManager::normalizeListDensity("dense"), "comfortable");
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto prevCfgPath = cfg.configFilePath();
+    const auto tempDir = std::filesystem::temp_directory_path() /
+                         (L"tools3000_clip_density_test_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    ASSERT_TRUE(cfg.initialize(tempDir));
+
+    auto& mgr = ClipboardManager::instance();
+    const auto originalSettings = mgr.getSettings();
+
+    struct CleanupGuard {
+        tools3000::clipboard::ClipboardSettings orig;
+        std::filesystem::path prevPath;
+        std::filesystem::path tmpDir;
+        ~CleanupGuard() {
+            (void)ClipboardManager::instance().updateSettings(orig);
+            if (!prevPath.empty()) {
+                (void)tools3000::core::ConfigManager::instance().initialize(prevPath.parent_path());
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(tmpDir, rmEc);
+        }
+    } guard{originalSettings, prevCfgPath, tempDir};
+
+    auto next = originalSettings;
+    next.listDensity = "compact";
+    EXPECT_TRUE(mgr.updateSettings(next));
+    EXPECT_EQ(mgr.getSettings().listDensity, "compact");
+    EXPECT_EQ(cfg.get<std::string>("/clipboard/listDensity", ""), "compact");
+
+    next.listDensity = "invalid_density";
+    EXPECT_TRUE(mgr.updateSettings(next));
+    EXPECT_EQ(mgr.getSettings().listDensity, "comfortable");
+    EXPECT_EQ(cfg.get<std::string>("/clipboard/listDensity", ""), "comfortable");
+
+    next.listDensity = "standard";
+    EXPECT_TRUE(mgr.updateSettings(next));
+    EXPECT_EQ(mgr.getSettings().listDensity, "standard");
+    EXPECT_EQ(cfg.get<std::string>("/clipboard/listDensity", ""), "standard");
+}
+
 TEST(ClipboardWindowPlacementTest, FollowMouseCentersWithLogicalDipAcrossMixedDpiMonitors) {
     using tools3000::ui::ClipboardPopupPolicy;
 

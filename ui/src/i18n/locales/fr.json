@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Intervalle de remplissage automatique par Tab (ms)",
     "queueTabDelayDesc": "Délai après chaque collage avant d'appuyer sur Tab lors du remplissage automatique en un clic (25 - 500 ms). Augmentez légèrement pour les formulaires web lourds.",
     "queueAutoFillHotkeyTitle": "Raccourci de remplissage automatique par Tab en un clic",
-    "queueAutoFillHotkeyDesc": "Optionnel (non assigné par défaut). Démarre ou arrête le collage séquentiel + Tab sur les champs d'un formulaire sans voler le focus."
+    "queueAutoFillHotkeyDesc": "Optionnel (non assigné par défaut). Démarre ou arrête le collage séquentiel + Tab sur les champs d'un formulaire sans voler le focus.",
+    "listDensityTitle": "Densité d’affichage de la liste",
+    "listDensityDesc": "Ajustez la hauteur des entrées et le nombre d’éléments visibles par page, ou basculez directement depuis le bouton de densité dans la barre du panneau.",
+    "densityComfortable": "Confortable",
+    "densityComfortableDesc": "Cartes classiques sur trois lignes avec badge d’application source, aperçu multiligne et miniatures détaillées.",
+    "densityStandard": "Standard",
+    "densityStandardDesc": "Cartes équilibrées sur deux lignes associant un résumé sur une ligne, l’icône source et les métadonnées.",
+    "densityCompact": "Compacte",
+    "densityCompactDesc": "Vue ultra-dense sur une seule ligne affichant plus de 20 éléments par page pour un parcours rapide."
   },
   "feedback": {
     "attachLogs": "Joindre les infos d'environnement anonymisées localement et les 1000 dernières lignes de journal",
