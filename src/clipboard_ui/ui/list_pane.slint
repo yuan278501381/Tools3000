@@ -124,41 +124,45 @@ export component ClipListCard inherits Rectangle {
             && !root.item.dragging
             && (root.item.selected || self.card-hovered);
 
-        // 右侧预留 14px 独立滚动条槽位（RTL 自动镜像至左侧），彻底杜绝滚动条压住卡片选中蓝框产生叠线
+        property <length> outer-radius: root.is-compact ? 6px : (root.is-standard ? 8px : 10px);
+        property <length> lead-inset: root.item.selected
+            ? (root.is-compact ? 3px : (root.is-standard ? 3.5px : 4px))
+            : root.item.checked
+                ? (root.is-compact ? 2.5px : (root.is-standard ? 3px : 3.5px))
+                : 1px;
+        property <length> trail-inset: 1px;
+
+        // 右侧预留 14px 独立滚动条槽位（RTL 自动镜像至左侧），彻底杜绝滚动条压住卡片包边产生叠线
         x: ThemeTokens.is-rtl ? 14px : 0px;
         y: root.is-compact ? 2px : (root.is-standard ? 3px : 4px);
         width: max(160px, parent.width - 14px);
         height: root.is-compact
             ? parent.height - 4px
             : (root.is-standard ? parent.height - 6px : parent.height - 8px);
-        border-radius: root.is-compact ? 6px : (root.is-standard ? 8px : 10px);
+        border-radius: self.outer-radius;
         clip: true;
         opacity: root.item.dragging ? 0.72 : 1.0;
-        // 五态层次微晶表面：清晰区分 Default / Hover / Active(预览焦点) / Checked(多选集合) / Active+Checked
-        background: (root.item.selected && root.item.checked)
-            ? ThemeTokens.card-active-checked-bg
+        // 外层同心包边壳：选中/勾选态呈现顺滑弯曲包裹的圆角包边色，未选中时呈现 1px 中性细边
+        background: root.item.selected
+            ? ThemeTokens.card-active-rim
             : root.item.checked
-                ? ThemeTokens.card-checked-bg
-                : root.item.selected
-                    ? ThemeTokens.card-active-bg
-                    : (self.card-hovered ? ThemeTokens.card-hover : ThemeTokens.card-bg);
-        border-width: 1px;
-        border-color: (root.item.selected && root.item.checked)
-            ? ThemeTokens.card-active-checked-border
-            : root.item.checked
-                ? ThemeTokens.card-checked-border
-                : root.item.selected
-                    ? ThemeTokens.card-active-border
-                    : (self.card-hovered ? ThemeTokens.border-strong : ThemeTokens.border-subtle);
+                ? ThemeTokens.card-checked-rim
+                : (self.card-hovered ? ThemeTokens.border-strong : ThemeTokens.border-subtle);
 
-        // WinUI 3 Fluent 内缩悬浮全圆角微胶囊（仅跟随 Active 预览焦点，绝不贴边撞击圆角；RTL 自动镜像）
-        if root.item.selected : Rectangle {
-            x: ThemeTokens.is-rtl ? parent.width - 6.5px : 3.5px;
-            width: 3px;
-            height: root.is-compact ? 16px : (root.is-standard ? 24px : 32px);
-            y: (parent.height - self.height) / 2;
-            border-radius: 1.5px;
-            background: ThemeTokens.card-active-indicator;
+        // 内层同心圆角洁净白卡：与外层 R / R-1 同心嵌套，左侧让出 3~4px 形成零尖角、顺滑弯曲的圆角包边（RTL 自动镜像）
+        card-surface := Rectangle {
+            x: ThemeTokens.is-rtl ? card-box.trail-inset : card-box.lead-inset;
+            y: 1px;
+            width: max(100px, parent.width - card-box.lead-inset - card-box.trail-inset);
+            height: max(16px, parent.height - 2px);
+            border-radius: card-box.outer-radius - 1px;
+            background: (root.item.selected && root.item.checked)
+                ? ThemeTokens.card-active-checked-bg
+                : root.item.checked
+                    ? ThemeTokens.card-checked-bg
+                    : root.item.selected
+                        ? ThemeTokens.card-active-bg
+                        : (card-box.card-hovered ? ThemeTokens.card-hover : ThemeTokens.card-bg);
         }
 
         // 卡片主交互热区（支持单击/双击/Ctrl+Shift 多选/6px 欧氏距离原生拖拽/右键菜单）
@@ -217,8 +221,8 @@ export component ClipListCard inherits Rectangle {
         // 档位 1：舒适卡片视图 (116px，100% 保持原精美三行卡片质感)
         // ═════════════════════════════════════════════════════════════════════
         if root.is-comfortable : VerticalLayout {
-            padding-left: ThemeTokens.is-rtl ? 11px : 13px;
-            padding-right: ThemeTokens.is-rtl ? 13px : 11px;
+            padding-left: ThemeTokens.is-rtl ? 11px : 12px;
+            padding-right: ThemeTokens.is-rtl ? 12px : 11px;
             padding-top: 7px;
             padding-bottom: 7px;
             spacing: 5px;
@@ -548,8 +552,8 @@ export component ClipListCard inherits Rectangle {
         // 档位 2：标准双行卡片视图 (68px，内盒 62px：Row1 32px + 4px + Row2 18px)
         // ═════════════════════════════════════════════════════════════════════
         if root.is-standard : VerticalLayout {
-            padding-left: ThemeTokens.is-rtl ? 10px : 12px;
-            padding-right: ThemeTokens.is-rtl ? 12px : 10px;
+            padding-left: ThemeTokens.is-rtl ? 10px : 11px;
+            padding-right: ThemeTokens.is-rtl ? 11px : 10px;
             padding-top: 4px;
             padding-bottom: 4px;
             spacing: 4px;
@@ -852,8 +856,8 @@ export component ClipListCard inherits Rectangle {
         // 档位 3：紧凑单行高密度视图 (34px，内盒 30px，700px 视口轻松呈现 20-21 条)
         // ═════════════════════════════════════════════════════════════════════
         if root.is-compact : HorizontalLayout {
-            padding-left: ThemeTokens.is-rtl ? 9px : 11px;
-            padding-right: ThemeTokens.is-rtl ? 11px : 9px;
+            padding-left: ThemeTokens.is-rtl ? 8px : 10px;
+            padding-right: ThemeTokens.is-rtl ? 10px : 8px;
             spacing: 6px;
             alignment: stretch;
 

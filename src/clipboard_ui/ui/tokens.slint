@@ -48,29 +48,26 @@ export global ThemeTokens {
     out property <color> bg-elevated: root.dark ? #1c1e26 : #ffffff;
     out property <color> card-bg: root.dark ? #17191f : #ffffff;
     out property <color> card-hover: root.dark ? #1e212a : #f8f9fb;
-    // 卡片多态微晶表面与克制柔边令牌（告别纯白底 + 1.5px 刺眼纯蓝硬框；100% 跟随 6 套动态主题色与深浅模式）
+    // 卡片五态洁净表面与双层同心圆角包边令牌（洁净白卡底 + 顺滑圆弧同心包边，100% 跟随 6 套动态主题色与深浅模式）
     // 注：Slint color.mix(other, factor) = self * factor + other * (1 - factor)
     out property <color> card-active-bg: root.dark
-        ? #1c1e26.mix(root.accent, 0.88)
-        : #ffffff.mix(root.accent, 0.945);
+        ? #1c1e26.mix(root.accent, 0.92)
+        : #ffffff.mix(root.accent, 0.975);
     out property <color> card-checked-bg: root.dark
-        ? #1c1e26.mix(root.accent, 0.84)
-        : #ffffff.mix(root.accent, 0.915);
+        ? #1c1e26.mix(root.accent, 0.89)
+        : #ffffff.mix(root.accent, 0.96);
     out property <color> card-active-checked-bg: root.dark
-        ? #1c1e26.mix(root.accent, 0.80)
-        : #ffffff.mix(root.accent, 0.89);
-    out property <color> card-active-border: root.dark
-        ? root.accent.with-alpha(0.38)
-        : root.accent.with-alpha(0.30);
-    out property <color> card-checked-border: root.dark
-        ? root.accent.with-alpha(0.48)
-        : root.accent.with-alpha(0.38);
-    out property <color> card-active-checked-border: root.dark
-        ? root.accent.with-alpha(0.58)
-        : root.accent.with-alpha(0.46);
-    out property <color> card-active-indicator: root.dark
-        ? root.accent.brighter(0.08)
+        ? #1c1e26.mix(root.accent, 0.86)
+        : #ffffff.mix(root.accent, 0.955);
+    out property <color> card-active-rim: root.dark
+        ? root.accent.brighter(0.06)
         : root.accent;
+    out property <color> card-checked-rim: root.dark
+        ? #1c1e26.mix(root.accent, 0.34)
+        : #ffffff.mix(root.accent, 0.36);
+    out property <color> card-active-border: root.dark
+        ? root.accent.with-alpha(0.42)
+        : root.accent.with-alpha(0.34);
     out property <color> checkbox-ring-border: root.dark ? #ffffff3d : #18181b33;
     out property <color> checkbox-ring-hover-border: root.dark
         ? root.accent.with-alpha(0.75)
