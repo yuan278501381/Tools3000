@@ -150,6 +150,7 @@ impl Default for LocaleBundle {
 #[cfg(test)]
 const EXTRA_CLIPBOARD_KEYS: &[&str] = &[
     "clearHistoryBtn",
+    "clearHistoryShort",
     "confirmClearHistoryBtn",
     "historyClearedToast",
     "copiedToast",
@@ -163,6 +164,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
     match lang {
         ClipboardLanguage::ZhCN => match key {
             "clearHistoryBtn" => "清空历史（保留置顶）",
+            "clearHistoryShort" => "清空",
             "confirmClearHistoryBtn" => "确认清空",
             "historyClearedToast" => "已清空非置顶历史",
             "copiedToast" => "已复制到剪贴板",
@@ -174,6 +176,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::ZhTW => match key {
             "clearHistoryBtn" => "清空歷史（保留釘選）",
+            "clearHistoryShort" => "清空",
             "confirmClearHistoryBtn" => "確認清空",
             "historyClearedToast" => "已清空未釘選歷史",
             "copiedToast" => "已複製到剪貼簿",
@@ -185,6 +188,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::EnUS => match key {
             "clearHistoryBtn" => "Clear history (keep pinned)",
+            "clearHistoryShort" => "Clear",
             "confirmClearHistoryBtn" => "Confirm Clear",
             "historyClearedToast" => "Cleared unpinned history",
             "copiedToast" => "Copied to clipboard",
@@ -196,6 +200,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::JaJP => match key {
             "clearHistoryBtn" => "履歴をクリア（ピン留めを保持）",
+            "clearHistoryShort" => "クリア",
             "confirmClearHistoryBtn" => "クリア確認",
             "historyClearedToast" => "ピン留め以外の履歴をクリアしました",
             "copiedToast" => "クリップボードにコピーしました",
@@ -207,6 +212,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::KoKR => match key {
             "clearHistoryBtn" => "기록 지우기 (고정 항목 유지)",
+            "clearHistoryShort" => "비우기",
             "confirmClearHistoryBtn" => "지우기 확인",
             "historyClearedToast" => "고정되지 않은 기록을 지웠습니다",
             "copiedToast" => "클립보드에 복사되었습니다",
@@ -218,6 +224,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::RuRU => match key {
             "clearHistoryBtn" => "Очистить историю (сохранить закреплённые)",
+            "clearHistoryShort" => "Очистить",
             "confirmClearHistoryBtn" => "Подтвердить",
             "historyClearedToast" => "Незакреплённая история очищена",
             "copiedToast" => "Скопировано в буфер обмена",
@@ -229,6 +236,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::PtBR => match key {
             "clearHistoryBtn" => "Limpar histórico (manter fixados)",
+            "clearHistoryShort" => "Limpar",
             "confirmClearHistoryBtn" => "Confirmar",
             "historyClearedToast" => "Histórico não fixado limpo",
             "copiedToast" => "Copiado para a área de transferência",
@@ -240,6 +248,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::EsES => match key {
             "clearHistoryBtn" => "Limpiar historial (mantener fijados)",
+            "clearHistoryShort" => "Limpiar",
             "confirmClearHistoryBtn" => "Confirmar",
             "historyClearedToast" => "Historial no fijado limpiado",
             "copiedToast" => "Copiado al portapapeles",
@@ -251,6 +260,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::DeDE => match key {
             "clearHistoryBtn" => "Verlauf leeren (Angeheftete behalten)",
+            "clearHistoryShort" => "Leeren",
             "confirmClearHistoryBtn" => "Bestätigen",
             "historyClearedToast" => "Nicht angehefteter Verlauf geleert",
             "copiedToast" => "In die Zwischenablage kopiert",
@@ -262,6 +272,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::FrFR => match key {
             "clearHistoryBtn" => "Effacer l'historique (garder les épinglés)",
+            "clearHistoryShort" => "Effacer",
             "confirmClearHistoryBtn" => "Confirmer",
             "historyClearedToast" => "Historique non épinglé effacé",
             "copiedToast" => "Copié dans le presse-papiers",
@@ -273,6 +284,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::PlPL => match key {
             "clearHistoryBtn" => "Wyczyść historię (zachowaj przypięte)",
+            "clearHistoryShort" => "Wyczyść",
             "confirmClearHistoryBtn" => "Potwierdź",
             "historyClearedToast" => "Wyczyszczono nieprzypiętą historię",
             "copiedToast" => "Skopiowano do schowka",
@@ -284,6 +296,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::TrTR => match key {
             "clearHistoryBtn" => "Geçmişi temizle (sabitlenenleri koru)",
+            "clearHistoryShort" => "Temizle",
             "confirmClearHistoryBtn" => "Onayla",
             "historyClearedToast" => "Sabitlenmeyen geçmiş temizlendi",
             "copiedToast" => "Panoya kopyalandı",
@@ -295,6 +308,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::ViVN => match key {
             "clearHistoryBtn" => "Xóa lịch sử (giữ mục đã ghim)",
+            "clearHistoryShort" => "Xóa",
             "confirmClearHistoryBtn" => "Xác nhận xóa",
             "historyClearedToast" => "Đã xóa lịch sử chưa ghim",
             "copiedToast" => "Đã sao chép vào bảng tạm",
@@ -306,6 +320,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::ItIT => match key {
             "clearHistoryBtn" => "Cancella cronologia (mantieni fissati)",
+            "clearHistoryShort" => "Pulisci",
             "confirmClearHistoryBtn" => "Conferma",
             "historyClearedToast" => "Cronologia non fissata cancellata",
             "copiedToast" => "Copiato negli appunti",
@@ -317,6 +332,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::IdID => match key {
             "clearHistoryBtn" => "Hapus riwayat (pertahankan yang disematkan)",
+            "clearHistoryShort" => "Hapus",
             "confirmClearHistoryBtn" => "Konfirmasi",
             "historyClearedToast" => "Riwayat tidak disematkan dihapus",
             "copiedToast" => "Disalin ke papan klip",
@@ -328,6 +344,7 @@ fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
         },
         ClipboardLanguage::ArSA => match key {
             "clearHistoryBtn" => "مسح السجل (الاحتفاظ بالمثبتة)",
+            "clearHistoryShort" => "مسح",
             "confirmClearHistoryBtn" => "تأكيد المسح",
             "historyClearedToast" => "تم مسح السجل غير المثبت",
             "copiedToast" => "تم النسخ إلى الحافظة",
