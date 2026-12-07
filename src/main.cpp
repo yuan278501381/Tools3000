@@ -3079,6 +3079,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 {"hideOnPaste", s.hideOnPaste},
                 {"keepOpenAfterDrag", s.keepOpenAfterDrag},
                 {"singleClickPaste", s.singleClickPaste},
+                {"listDensity", s.listDensity},
                 {"windowPositionMode", s.windowPositionMode},
                 {"windowWidthDip", s.windowWidthDip},
                 {"windowHeightDip", s.windowHeightDip},
@@ -3124,6 +3125,10 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             }
             if (params.contains("singleClickPaste") && params["singleClickPaste"].is_boolean()) {
                 s.singleClickPaste = params["singleClickPaste"].get<bool>();
+            }
+            if (params.contains("listDensity") && params["listDensity"].is_string()) {
+                s.listDensity = tools3000::clipboard::ClipboardManager::normalizeListDensity(
+                    params["listDensity"].get<std::string>());
             }
             bool placementChanged = false;
             if (params.contains("windowPositionMode") && params["windowPositionMode"].is_string()) {

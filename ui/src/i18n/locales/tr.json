@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Otomatik Tab Sıralı Doldurma Aralığı (ms)",
     "queueTabDelayDesc": "Tek tıkla form otomatik doldurma sırasında her yapıştırmadan sonra Tab tuşuna basılmadan önceki bekleme süresi (25 - 500 ms). Ağır web formları için biraz artırın.",
     "queueAutoFillHotkeyTitle": "Tek Tıkla Tab Otomatik Form Doldurma Kısayolu",
-    "queueAutoFillHotkeyDesc": "İsteğe bağlı (varsayılan olarak atanmamış). Ardışık form alanlarında odak çalmadan sıralı Yapıştır + Tab otomatik doldurmayı başlatır veya durdurur."
+    "queueAutoFillHotkeyDesc": "İsteğe bağlı (varsayılan olarak atanmamış). Ardışık form alanlarında odak çalmadan sıralı Yapıştır + Tab otomatik doldurmayı başlatır veya durdurur.",
+    "listDensityTitle": "Geçmiş Listesi Görünüm Yoğunluğu",
+    "listDensityDesc": "Satır yüksekliğini ve sayfada görünen öğe sayısını ayarlayın. Panel araç çubuğundaki yoğunluk düğmesiyle de anında geçiş yapabilirsiniz.",
+    "densityComfortable": "Rahat",
+    "densityComfortableDesc": "Kaynak uygulama rozeti, çok satırlı önizleme ve büyük küçük resimlerle klasik üç satırlı kartlar.",
+    "densityStandard": "Standart",
+    "densityStandardDesc": "Tek satırlık özet, kaynak uygulama simgesi ve meta bilgileri dengeleyen iki satırlı kartlar.",
+    "densityCompact": "Sıkı",
+    "densityCompactDesc": "Hızlı tarama için sayfa başına 20’den fazla öğe gösteren yüksek yoğunluklu tek satır görünümü."
   },
   "feedback": {
     "attachLogs": "Yerel olarak anonimleştirilmiş ortam bilgilerini ve son 1000 günlük satırını ekle",

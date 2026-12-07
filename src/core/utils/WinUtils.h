@@ -372,6 +372,41 @@ public:
     /// 目标完整性更高时，Medium IL 的 WH_MOUSE_LL 收不到事件，PostMessage / SendInput 会被 UIPI 丢掉。
     static bool isWindowHigherIntegrity(HWND hwnd);
 
+    /// Explorer / 桌面空格快速预览焦点就绪快照（纯数据结构，便于离线单测与热路径无阻塞判定解耦）
+    struct QuickLookFocusSnapshot {
+        bool isExplorer = false;
+        bool isDesktop = false;
+
+        bool hasGlobalInfo = false;
+        bool globalHasCaret = false;
+        bool globalInMenuMode = false;
+        bool globalActiveInForegroundTree = true;
+        bool globalFocusInForegroundTree = true;
+        bool globalFocusInsideShellView = true;
+        std::wstring_view globalFocusClass;
+
+        bool hasThreadInfo = false;
+        bool threadHasCaret = false;
+        bool threadInMenuMode = false;
+        bool threadFocusInsideShellView = true;
+        std::wstring_view threadFocusClass;
+
+        bool hasVisibleInlineEdit = false;
+    };
+
+    /// 统一判定窗口类名是否属于文本输入控件或 IME/TSF 组字候选窗（大小写不敏感，纯内存零系统调用）
+    static bool isQuickLookTextInputOrImeClass(std::wstring_view className) noexcept;
+
+    /// 纯策略判定：根据双 GUITHREADINFO 快照与可见行内编辑框状态决定是否允许触发 QuickLook 空格预览
+    static bool evaluateExplorerQuickLookReadiness(const QuickLookFocusSnapshot& snapshot) noexcept;
+
+    /// 无阻塞快速扫描指定容器下是否存在可见的行内重命名 Edit/RichEdit 子窗（有界节点上限，0 SendMessage）
+    /// requireShellDefViewAncestor 为 true 时仅匹配位于 SHELLDLL_DefView 子树内的编辑框（排除地址栏/搜索框）
+    static bool hasVisibleShellViewInlineEdit(HWND containerRoot, bool requireShellDefViewAncestor = true) noexcept;
+
+    /// 快速检测指定顶层窗口是否为处于文件视图（非重命名/编辑/IME 组字/菜单态）的 Explorer 或桌面（纯 Win32 无锁无 COM）
+    static bool isExplorerWindowReadyForQuickLook(HWND foregroundWnd) noexcept;
+
     /// 快速检测前台窗口是否为处于文件视图（非重命名/地址栏编辑框）的 Explorer 或桌面（纯 Win32 无锁无 COM，可用于底层钩子热路径）
     static bool isForegroundExplorerReadyForQuickLook();
 

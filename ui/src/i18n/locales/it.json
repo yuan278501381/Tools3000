@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Intervallo compilazione sequenziale con Tab (ms)",
     "queueTabDelayDesc": "Attesa dopo ogni operazione di incolla prima di premere Tab durante la compilazione automatica con un clic (25 - 500 ms). Aumenta leggermente per moduli web complessi.",
     "queueAutoFillHotkeyTitle": "Scorciatoia compilazione automatica moduli con Tab",
-    "queueAutoFillHotkeyDesc": "Facoltativa (non assegnata per impostazione predefinita). Avvia o arresta la sequenza automatica Incolla + Tab tra campi consecutivi senza togliere il focus."
+    "queueAutoFillHotkeyDesc": "Facoltativa (non assegnata per impostazione predefinita). Avvia o arresta la sequenza automatica Incolla + Tab tra campi consecutivi senza togliere il focus.",
+    "listDensityTitle": "Densità della lista cronologia",
+    "listDensityDesc": "Regola l’altezza delle righe e il numero di elementi visibili per pagina, oppure alterna rapidamente dal pulsante densità nella barra del pannello.",
+    "densityComfortable": "Comoda",
+    "densityComfortableDesc": "Schede classiche su tre righe con badge dell’app sorgente, anteprima multiriga e miniature più grandi.",
+    "densityStandard": "Standard",
+    "densityStandardDesc": "Schede bilanciate su due righe con riepilogo su una riga, icona dell’app e metadati.",
+    "densityCompact": "Compatta",
+    "densityCompactDesc": "Vista ultradensa su singola riga con oltre 20 elementi per pagina per una consultazione immediata."
   },
   "feedback": {
     "attachLogs": "Allega informazioni sull'ambiente anonimizzate localmente e le ultime 1000 righe di log",

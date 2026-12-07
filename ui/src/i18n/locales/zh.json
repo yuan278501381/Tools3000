@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Tab 连续自动填表间隔 (ms)",
     "queueTabDelayDesc": "点击「Tab 连填」时，每贴完一格后等待再按 Tab 跳往下一格的间隔（25 - 500 ms），复杂网页表单可适当调大。",
     "queueAutoFillHotkeyTitle": "一键 Tab 自动连填表单快捷键",
-    "queueAutoFillHotkeyDesc": "可选（默认留空不占键位）。队列激活时按此快捷键即可开始或急停「自动粘贴 + Tab 跳转下一格」连续填表，全程不抢输入框焦点。"
+    "queueAutoFillHotkeyDesc": "可选（默认留空不占键位）。队列激活时按此快捷键即可开始或急停「自动粘贴 + Tab 跳转下一格」连续填表，全程不抢输入框焦点。",
+    "listDensityTitle": "历史列表显示密度",
+    "listDensityDesc": "调节剪贴板历史列表单条高度与单页可见数量，也可在面板筛选栏右侧点击密度按钮即时循环切换。",
+    "densityComfortable": "舒适卡片",
+    "densityComfortableDesc": "经典三行大卡片，完整展示来源应用、多行摘要与大图缩略图。",
+    "densityStandard": "标准双行",
+    "densityStandardDesc": "精炼双行卡片，兼顾单行摘要、来源应用图标与更高浏览效率。",
+    "densityCompact": "紧凑单行",
+    "densityCompactDesc": "极速单行高密度视图，单页轻松预览二十余条剪贴板历史。"
   },
   "feedback": {
     "attachLogs": "附带本地脱敏的运行环境信息与最近 1000 行诊断日志",
