@@ -864,7 +864,17 @@
     "pinBorderStyleVividGlow": "Brillo de Acento Suave Permanente",
     "pinBorderStyleShadowOnly": "Solo Sombra Flotante",
     "actionShortcutQrCode": "Escanear código QR",
-    "actionShortcutQrCodeDesc": "Reconoce códigos QR sin conexión en la selección activa y muestra un panel de resultados"
+    "actionShortcutQrCodeDesc": "Reconoce códigos QR sin conexión en la selección activa y muestra un panel de resultados",
+    "feedbackSoundEnabled": "Efectos de sonido de captura",
+    "feedbackSoundEnabledDesc": "Reproduce un sonido al anclar, copiar, guardar o guardar rápido una captura",
+    "feedbackSoundPaste": "Sonido de anclaje",
+    "feedbackSoundPasteDesc": "Reproduce un sonido de obturador al anclar la captura en la pantalla",
+    "feedbackSoundCopy": "Sonido de copia",
+    "feedbackSoundCopyDesc": "Reproduce un sonido al copiar la captura al portapapeles",
+    "feedbackSoundSave": "Sonido de guardado",
+    "feedbackSoundSaveDesc": "Reproduce un sonido de confirmación al guardar la captura",
+    "feedbackSoundQuickSave": "Sonido de guardado rápido",
+    "feedbackSoundQuickSaveDesc": "Sonido exclusivo para guardado rápido (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Historial de capturas",

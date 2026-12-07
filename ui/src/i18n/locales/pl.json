@@ -864,7 +864,17 @@
     "pinBorderStyleVividGlow": "Stała delikatna poświata akcentu",
     "pinBorderStyleShadowOnly": "Tylko unoszący cień",
     "actionShortcutQrCode": "Skanuj kod QR",
-    "actionShortcutQrCodeDesc": "Rozpoznaje kody QR offline w aktywnym zaznaczeniu zrzutu i otwiera panel wyników"
+    "actionShortcutQrCodeDesc": "Rozpoznaje kody QR offline w aktywnym zaznaczeniu zrzutu i otwiera panel wyników",
+    "feedbackSoundEnabled": "Dźwięki zrzutów ekranu",
+    "feedbackSoundEnabledDesc": "Odtwarza krótki dźwięk przy przypięciu, kopiowaniu, zapisie lub szybkim zapisie",
+    "feedbackSoundPaste": "Dźwięk przypięcia",
+    "feedbackSoundPasteDesc": "Odtwarza dźwięk migawki przy przypięciu zrzutu ekranu do ekranu",
+    "feedbackSoundCopy": "Dźwięk kopiowania",
+    "feedbackSoundCopyDesc": "Odtwarza dźwięk przy kopiowaniu zrzutu ekranu do schowka",
+    "feedbackSoundSave": "Dźwięk zapisu",
+    "feedbackSoundSaveDesc": "Odtwarza dźwięk potwierdzający po udanym zapisie",
+    "feedbackSoundQuickSave": "Dźwięk szybkiego zapisu",
+    "feedbackSoundQuickSaveDesc": "Odrębny dźwięk dla szybkiego zapisu (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Historia zrzutów",

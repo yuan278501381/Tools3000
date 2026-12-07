@@ -864,7 +864,17 @@
     "pinBorderStyleVividGlow": "Bagliore Morbido Sempre Attivo",
     "pinBorderStyleShadowOnly": "Solo Ombra Fluttuante",
     "actionShortcutQrCode": "Scansiona codice QR",
-    "actionShortcutQrCodeDesc": "Riconosce i codici QR offline nella selezione attiva e apre il pannello dei risultati"
+    "actionShortcutQrCodeDesc": "Riconosce i codici QR offline nella selezione attiva e apre il pannello dei risultati",
+    "feedbackSoundEnabled": "Effetti sonori delle schermate",
+    "feedbackSoundEnabledDesc": "Riproduce un breve suono durante il fissaggio, la copia, il salvataggio o il salvataggio rapido",
+    "feedbackSoundPaste": "Suono di fissaggio",
+    "feedbackSoundPasteDesc": "Riproduce un suono di otturatore quando la schermata viene fissata sullo schermo",
+    "feedbackSoundCopy": "Suono di copia",
+    "feedbackSoundCopyDesc": "Riproduce un suono quando la schermata viene copiata negli appunti",
+    "feedbackSoundSave": "Suono di salvataggio",
+    "feedbackSoundSaveDesc": "Riproduce un suono di conferma al salvataggio riuscito",
+    "feedbackSoundQuickSave": "Suono di salvataggio rapido",
+    "feedbackSoundQuickSaveDesc": "Suono dedicato al salvataggio rapido (Ctrl+Maiusc+S)"
   },
   "history": {
     "title": "Cronologia catture",
