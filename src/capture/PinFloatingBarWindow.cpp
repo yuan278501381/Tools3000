@@ -24,6 +24,17 @@ using Microsoft::WRL::ComPtr;
 namespace {
 constexpr const wchar_t* kFloatingBarWndClass = L"Tools3000_PinFloatingBarWindow";
 
+HINSTANCE currentModuleInstance() noexcept {
+    HMODULE hMod = nullptr;
+    if (GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&currentModuleInstance),
+            &hMod) && hMod) {
+        return static_cast<HINSTANCE>(hMod);
+    }
+    return GetModuleHandleW(nullptr);
+}
+
 inline bool ptInRectF(const D2D1_RECT_F& r, float x, float y) noexcept {
     return r.right > r.left && r.bottom > r.top &&
            x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
@@ -65,6 +76,10 @@ void PinFloatingBarWindow::shutdown() noexcept {
         DestroyWindow(m_hwnd);
     }
     m_hwnd = nullptr;
+    if (s_classRegistered) {
+        UnregisterClassW(kFloatingBarWndClass, currentModuleInstance());
+        s_classRegistered = false;
+    }
     m_labelFmt.Reset();
     m_centerFmt.Reset();
     m_dcTarget.Reset();
@@ -186,7 +201,7 @@ bool PinFloatingBarWindow::ensureWindow() {
     if (m_hwnd && IsWindow(m_hwnd)) {
         return true;
     }
-    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    HINSTANCE hInst = currentModuleInstance();
     if (!s_classRegistered) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
@@ -195,9 +210,11 @@ bool PinFloatingBarWindow::ensureWindow() {
         wc.hInstance = hInst;
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
         wc.lpszClassName = kFloatingBarWndClass;
-        if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
-            s_classRegistered = true;
+        if (!RegisterClassExW(&wc) && GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+            UnregisterClassW(kFloatingBarWndClass, hInst);
+            RegisterClassExW(&wc);
         }
+        s_classRegistered = true;
     }
 
     m_hwnd = CreateWindowExW(
