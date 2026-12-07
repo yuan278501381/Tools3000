@@ -1,13 +1,127 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 74,
+  "totalKnownReleases": 75,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.31",
+      "tag": "v1.6.31",
+      "kind": "patch",
+      "publishedAt": "2026-12-07T17:43:04+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.31**（以已正式发布的 **v1.6.30** 为对比基线）。本版本集中响应社区反馈，彻底根治了原生剪贴板键盘钩子冲突与窗体交互、录屏演播室标注、窗口化全屏截图、空格预览与设置页侧边栏等一批高频问题，并带来贴图效率套件、快速搜索扩展、Picasa 看图器秒开与键盘映射透传等全面体验升级：",
+        "counts": {
+          "feature": 1,
+          "improvement": 3,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "原生剪贴板稳定性根治与高效操作升级",
+            "category": "improvement",
+            "items": [
+              "**彻底修复开启剪贴板模块后的全局按键链路干扰**（感谢 `@g-o-d-v` 在 `#108`、`#97` 的精准定位）：解决开启原生剪贴板模块后可能导致的按键统计停止、按键回显（Keycast）消失、`PrintScreen` 单键无法录制，以及无焦点弹出剪贴板后无法拖拽移动、无法按 `Esc` 关闭的问题；同时消除低内存时的重复清理并加入全局键盘钩子自动自愈机制；",
+              "**剪贴板面板 3 项顺手增强**（感谢 `@Clicktoentertext` 在 `#102` 提出的建议）：顶栏新增舒适专属拖窗热区与**一键清空非置顶记录**（3 秒二次确认防误删）；列表卡片悬停或选中时直接展示行内快捷操作图标条（复制、图片一键贴图、置顶、删除）；",
+              "**无边框最大化桌面应用兼容修复**（感谢 `@Clicktoentertext` 在 `#102` 的反馈）：修正 PhotoCraft 等无边框最大化桌面软件被误判为全屏游戏导致无法呼出剪贴板与全局热键的问题。"
+            ]
+          },
+          {
+            "title": "截图、贴图效率套件与录屏演播室修复",
+            "category": "improvement",
+            "items": [
+              "**Win11 窗口化全屏截图不再唤起任务栏**（感谢 `@beipuo` 在 `#109` 的反馈）：在无边框窗口化全屏应用或游戏上方触发截图时，不再抢断系统全屏会话导致任务栏弹起，截图结束后平稳归还前台焦点；",
+              "**贴图全套交互升级**（感谢 `@fiveiiii` 在 `#103`、`@Clicktoentertext` 在 `#102`、`@guoiaoang` 在 `#101` 的反馈）：",
+              "**一键隐藏 / 显示全部贴图**：支持反复按同一快捷键（或在任意单张贴图右键菜单操作）在「全部隐藏」与「全部恢复」间无缝切换并弹出状态提示；",
+              "**贴图拖拽优先 / 划词优先模式 & 悬浮工具栏自定义**：在 `设置 -> 截图与录屏` 中新增贴图交互模式切换（解决文字密集贴图难以拖动的问题）以及悬浮栏扩展按钮（标注 / OCR / 翻译）独立显示开关；",
+              "**小尺寸贴图外置悬浮工具栏**：小贴图上的悬停工具栏与选字浮岛自动切换至独立无焦点外置浮窗呈现，彻底告别菜单被贴图边界裁切；",
+              "**贴图描边框开关、中键快捷操作与系统右键贴图**：新增贴图描边框开关、贴图中键快速关闭、截图动作绑定鼠标中键（如中键直接贴图）、跳过取景框直接开始/停止保存的**一键全屏录屏**全局热键、资源管理器图片右键**「将图片贴图」**菜单，并进一步提速截图窗口高亮检测跟手度；",
+              "**贴图实锤 Bug 修复**：修复贴图后划选 OCR 文本误触发边缘缩放导致贴图缩小，以及贴图二次编辑完成后点击「复制到剪贴板」无响应的问题；",
+              "**录屏演播室标注 2 项问题修复**（感谢 `@MagicCD` 在 `#107` 的反馈）：修复添加标注后在画布拖动瞬间消失的问题；重写演播室标注文字、水印与导出文件名输入框，现已支持鼠标点击精准定位光标、拖选文本与方向键/`Home`/`End` 全套编辑。"
+            ]
+          },
+          {
+            "title": "快速搜索、空格预览与 Picasa 看图器全面提速升级",
+            "category": "feature",
+            "items": [
+              "**离线直搜 88 项 Windows 10/11 系统设置**（感谢 `@Dreamboat-Q` 在 `#105` 提出的建议）：在快速搜索中直接输入中文、英文或拼音关键词（如「显示」「声音」「网络」「电源」），或使用 `set:` / `settings:` 前缀即可 0 延迟定位并一键打开对应 Windows 系统设置，全程零磁盘唤醒、不打扰搜索索引服务；",
+              "**搜索首页固定常用搜索**（感谢 `@Dreamboat-Q` 在 `#105` 提出的建议）：可将常用关键词、筛选语法或指定目录固定在搜索首页，支持自定义名称、自由拖拽或按钮调整排序，重启后长期持久保留；",
+              "**`Alt+Space` 顺滑关闭搜索窗去冲突**（感谢 `@Dreamboat-Q` 在 `#105` 的反馈）：搜索窗打开状态下再按 `Alt+Space` 现已直接关闭搜索窗，不再误触发快速预览（搜索窗内快捷键预览调整为 `Alt+P`，选中结果单按空格预览保持不变）；",
+              "**空格快速预览（QuickLook）4 项体验重构**（感谢 `@guoiaoang` 在 `#101` 的反馈）：去除图片预览周围超大黑边让画面舒展贴合弹窗；修复顶栏按钮抢焦吞掉空格与方向键并支持左右键切图；打开即后台异步预热同目录图片消除切换等待；上下/左右切换预览图时与 Windows 文件资源管理器选中高亮实时双向同步；",
+              "**Picasa 看图器秒开与双模式升级**（感谢 `@Clicktoentertext` 在 `#102` 提出的建议）：先建窗秒开当前图片、同目录扫描迁至后台异步加载；新增默认启动模式切换（**无边框浮层** / **独立窗口**，独立窗口自动记忆位置与尺寸），浮层顶部新增微晶抓手可直接拖出为独立窗口，右键菜单新增**「贴图到屏幕 (`P`)」**与**「打开看图设置」**。"
+            ]
+          },
+          {
+            "title": "窗口置顶反馈、键盘映射透传与设置界面打磨",
+            "category": "improvement",
+            "items": [
+              "**窗口置顶视觉反馈闭环**（感谢 `@guoiaoang` 在 `#101` 的反馈）：通过 WindowKit 或内置命令切换窗口置顶时，现已统一提供清晰的边框高亮与状态提示反馈；",
+              "**键盘映射避让外部软件快捷键**（感谢 `@guoiaoang` 在 `#101` 的反馈）：单键映射新增**「仅无修饰键时生效」**开关，同时新增全局**透传快捷键白名单**，确保 SnowShot 等其他效率工具的组合快捷键原样放行不被拦截；",
+              "**设置页侧边栏与全站弹窗交互修复**（感谢 `@MagicCD` 在 `#106`、`@guoiaoang` 在 `#101` 的反馈）：修复缩小设置窗口高度时左侧导航项被纵向压缩变窄的布局问题；修复在手势编辑等弹窗内拖选文本到遮罩外松手时误关闭弹窗的问题。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.31** (compared against **v1.6.30**). This release resolves a series of high-impact community bug reports across Clipboard History, global hotkeys, Screen Recording Studio, Fullscreen Screenshot, QuickLook, and Settings, while delivering major workflow upgrades for Pin Windows, Quick Search, Picasa Viewer, and Keyboard Remapping:",
+        "counts": {
+          "feature": 1,
+          "improvement": 3,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "Native Clipboard Reliability & Panel Polish",
+            "category": "improvement",
+            "items": [
+              "**Fixed Global Keyboard Hook Interference & Stuck Clipboard Window**: Resolved the root cause where enabling the native Clipboard History module could disrupt keyboard statistics, keystroke overlay (Keycast), standalone `PrintScreen` hotkey recording, and `Esc` dismissal, as well as an issue where opening Clipboard History without focus prevented dragging or closing via `Esc`. Also eliminated redundant low-memory cleanup cycles and added automatic self-healing for the global keyboard hook (thanks to `@g-o-d-v` in `#108` & `#97`).",
+              "**Faster Clipboard Management**: Added a dedicated top drag zone for comfortable window movement, a one-click **\"Clear Unpinned\"** button in the header with 3-second two-step confirmation, and inline hover/selected quick action buttons (Copy, Pin image, Pin to top, Delete) right on each history card (thanks to `@Clicktoentertext` in `#102`).",
+              "**Borderless Maximized App Compatibility**: Fixed an issue where borderless maximized desktop apps (such as PhotoCraft) were misclassified as fullscreen games, blocking Clipboard History and global hotkeys (thanks to `@Clicktoentertext` in `#102`)."
+            ]
+          },
+          {
+            "title": "Screenshot, Pin Window & Recording Studio Upgrades",
+            "category": "improvement",
+            "items": [
+              "**No More Taskbar Pop-Up in Borderless Fullscreen**: Taking screenshots over borderless windowed fullscreen apps/games on Windows 11 no longer triggers the Windows taskbar to pop up (thanks to `@beipuo` in `#109`).",
+              "**Pin Window Interaction & Productivity Suite**:",
+              "**Toggle Hide / Show All Pins**: Press the **Hide / Show All Pins** shortcut (or use the right-click menu on any pin) to hide all pinned windows at once and press again to restore them all cleanly, with status toast feedback (thanks to `@fiveiiii` in `#103`).",
+              "**Drag-First vs. Select-Text-First Mode**: Switch between **Drag-First** (drag anywhere to move without accidentally triggering text selection) and **Text-Selection-First** in `Settings -> Screenshot & Recording`, plus customize which extended buttons (Annotate / OCR / Translate) appear on the pin hover toolbar (thanks to `@fiveiiii` in `#103`).",
+              "**External Floating Toolbar for Small Pins**: When a pinned image is small, its hover toolbar and OCR text action bar now float outside the pin window cleanly without clipping (thanks to `@guoiaoang` in `#101`).",
+              "**More Pin & Capture Controls**: Added a toggle to hide/show the pin window border, middle-click to close a pin, mouse middle button binding for screenshot actions (such as Pin), a global **Quick Fullscreen Record** hotkey to start/stop fullscreen recording without the selection frame, an Explorer right-click **\"Pin Image to Screen\"** context menu option, and snappier window-highlight tracking while capturing (thanks to `@Clicktoentertext` in `#102` and `@guoiaoang` in `#101`).",
+              "**Pin Bug Fixes**: Fixed selecting OCR text on a pinned image accidentally resizing/shrinking the pin, and fixed clicking **Copy to Clipboard** after re-editing a pinned image having no effect (thanks to `@Clicktoentertext` in `#102`).",
+              "**Recording Studio Annotation Fixes**: Fixed newly added annotations disappearing when dragged on the preview canvas, and upgraded annotation, watermark, and export filename text inputs to support true click-to-position cursors, drag text selection, and arrow/Home/End editing (thanks to `@MagicCD` in `#107`)."
+            ]
+          },
+          {
+            "title": "Quick Search, QuickLook & Picasa Viewer Upgrades",
+            "category": "feature",
+            "items": [
+              "**Windows 10/11 Settings Search**: Quick Search now includes **88 offline Windows Settings items** (Display, Sound, Network, Power, Bluetooth, Apps, etc.)—type keywords directly or use the `set:` / `settings:` prefix for instant zero-latency access without waking the file index service (thanks to `@Dreamboat-Q` in `#105`).",
+              "**Pinned Frequent Searches on Home**: Pin your most-used search keywords, filters, or directories right onto the Quick Search home view with custom names, drag/button reordering, and automatic persistence across restarts (thanks to `@Dreamboat-Q` in `#105`).",
+              "**Clean `Alt+Space` Toggle in Quick Search**: Pressing `Alt+Space` while Quick Search is open now cleanly closes the search window instead of triggering QuickLook preview (the dedicated QuickLook shortcut inside search is now `Alt+P`, while single `Space` on a selected result remains unchanged) (thanks to `@Dreamboat-Q` in `#105`).",
+              "**QuickLook Image Preview Overhaul**: Removed oversized empty margins around previewed images, fixed toolbar buttons stealing focus from `Space` and arrow keys, added left/right image navigation with instant background preloading of sibling images, and synchronized image switching directly with Windows Explorer's active file selection (thanks to `@guoiaoang` in `#101`).",
+              "**Picasa Viewer Instant Launch & Window Modes**: Opens the target image immediately while scanning sibling images in the background; adds selectable default startup mode (**Borderless Overlay** vs. **Standalone Window**) with position/size persistence, a top drag handle to pull an overlay straight into a standalone window, and right-click shortcuts for **Pin to Screen (`P`)** and **Open Viewer Settings** (thanks to `@Clicktoentertext` in `#102`)."
+            ]
+          },
+          {
+            "title": "Window Management, Keyboard Remapper & Settings UI Fixes",
+            "category": "improvement",
+            "items": [
+              "**Always-on-Top Visual Feedback**: Toggling window Always-on-Top (via both WindowKit and built-in commands) now verifies the state and displays clear border/toast feedback (thanks to `@guoiaoang` in `#101`).",
+              "**External Shortcut Protection in Keyboard Remapper**: Added an **\"Only when no modifiers are pressed\"** option for single-key remaps and a global **Passthrough Shortcut Whitelist** so external tool shortcuts (such as SnowShot) pass through untouched (thanks to `@guoiaoang` in `#101`).",
+              "**Settings Sidebar & Modal Interaction Polish**: Fixed Settings sidebar items collapsing vertically when shrinking window height (thanks to `@MagicCD` in `#106`), and fixed dragging to select text inside dialogs (such as Gesture Edit) accidentally dismissing the modal when releasing the mouse outside the backdrop (thanks to `@guoiaoang` in `#101`)."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.30",
       "tag": "v1.6.30",
       "kind": "patch",
-      "publishedAt": "2026-12-07T00:56:00+08:00",
+      "publishedAt": "2026-12-07T01:07:07+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.30**（以已正式发布的 **v1.6.29** 为对比基线）。本版本将剪贴板历史悬浮面板（`Alt+V`）全面重构为全新原生桌面引擎并彻底移出旧版浏览器壳实现，带来面向机械硬盘（HDD）与 Windows 10/11 的全链路分级流畅体验，同时集中落地了 5 项来自社区反馈的高频效率升级：",
         "counts": {
@@ -5067,140 +5181,6 @@
             "items": [
               "Hardened `Tools3000_Service.exe` (local NTFS filename indexing service) to explicitly skip metadata handles (`OpenFileById` / `GetFileAttributesExW`) and full-text content scanning for browser credential/session files (`Login Data`, `Web Data`, `Cookies`, `Local State`, `logins.json`, `key4.db`, `cookies.sqlite`, etc.) and browser profile / Windows credential directories across Chrome, Edge, Brave, Opera, Vivaldi, Firefox, and derivatives.",
               "Completely eliminates antivirus \"browser password shield\" false-positive alerts while keeping normal file search unaffected."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.4.8",
-      "tag": "v1.4.8",
-      "kind": "patch",
-      "publishedAt": "2026-11-25T11:37:33+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.4.8**。本版本以已正式发布的 **v1.4.7** 为对比基线，带来离线文字识别引擎跨代升级至 PP-OCRv6、截图文字标注自动换行、文件搜索多路径排除、Win10 LTSC 与机械硬盘深度适配，以及更克制的剪贴板策略与图片文件快捷贴图：",
-        "counts": {
-          "feature": 3,
-          "improvement": 1,
-          "fix": 1,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "离线文字识别跨代升级至 `PP-OCRv6` 与 65+ 语种生态",
-            "category": "feature",
-            "attribution": {
-              "issueNumber": 26,
-              "label": "#26 · @NotAsea"
-            },
-            "items": [
-              "**默认核心引擎升级为 `PP-OCRv6 Small`（约 30.3 MB）**：内置词表原生覆盖简/繁中文、英文、日文、法/德/西/葡等 50 种语言，复杂表格、多栏文档与高密截图识别准确度显著跃升，同时识别速度反而更快；已安装旧版 `PP-OCRv4` 的用户可在 `设置 -> 文本识别与翻译 -> 离线引擎与模型包` 一键无痛升级，升级完成后自动清理历史冗余模型文件；",
-              "**可选高精度精修包同步升级为 `PP-OCRv6 Rec Medium`（73.1 MB）**：体积较旧版 v4 精修包更小，配合全新通用信噪比与几何保真双重护栏，常规清晰截图零额外耗时，仅对疑难低置信度行按需触发二阶精修；当触发精修或自动切换语种时，会在结果窗标题栏与提示条展示轻量进度反馈，快速识别全程静默零打扰；",
-              "**按需扩展语种包与原位翻译全语种解锁**：更新纯 Apache-2.0 的 **韩语 / 俄语（西里尔）/ 阿拉伯语 / 泰语** 四大扩展包（修复全装 4 包时泰语偶发被跳过的问题，并补齐阿拉伯语 RTL 从右至左逻辑阅读序还原）；Windows 系统 OCR 同步新增法、德、越、阿、泰等语种选项；**原位翻译**同步解锁阿拉伯语、泰语及越南语变音文本识别，跨语种界面翻译开箱即用。"
-            ]
-          },
-          {
-            "title": "截图文字标注遇边界自动换行",
-            "category": "feature",
-            "attribution": {
-              "label": "感谢 Linux.do @zcx233"
-            },
-            "items": [
-              "在截图内输入或粘贴长段文字时，触达选区右边界自动按词软换行（英文与数字单词不断腰、超长网址自动折断、中文避头标点保护），且**绝不在原文中注入假换行符**；",
-              "拖动文本框或拉宽/收窄选区时文字自动流式重排，靠近右/下边缘点击或放大字号触底时自动温和礼让上抬，中文输入法候选框、方向键换行与鼠标划词高亮全面对齐。"
-            ]
-          },
-          {
-            "title": "文件搜索（`Alt + Space`）：自定义多路径排除文件夹",
-            "category": "feature",
-            "attribution": {
-              "label": "感谢 Linux.do @sandxyz"
-            },
-            "items": [
-              "支持在 `设置 -> 文件搜索` 与搜索框右上角「视图设置」中自由管理多个排除目录，提供原生系统文件夹选择器与多行/分号批量粘贴；",
-              "在搜索结果列表右键新增一键 **「排除此文件夹 / 排除所在文件夹」**，立即隐藏并支持 Toast 一键撤销；严格按目录边界精准屏蔽（例如排除 `D:\\视频` 绝不误伤 `D:\\视频素材`），同时覆盖文件名搜索、全文内容搜索与 CLI / MCP 接口。"
-            ]
-          },
-          {
-            "title": "修复 Windows 10 LTSC 搜索黑屏与机械硬盘 100% 占用卡顿",
-            "category": "fix",
-            "attribution": {
-              "label": "感谢 Linux.do @zg2qxy"
-            },
-            "items": [
-              "**机械硬盘物理拓扑感知与温和低优扫描**：自动识别物理磁盘与机械盘（HDD），同一块物理机械盘上的多个分区改为低优先级后台串行扫描（杜绝多分区并发寻道撕裂磁头），跳过机械盘全盘随机寻道预热并优化快照写入，彻底根治机械盘搜索卡死与磁盘占满问题；",
-              "**消除冷启动搜索黑屏**：为搜索窗口补齐原生加载/状态界面与异常自动重载自愈能力，并将冷启动阶段的后台索引服务预热错峰延后至界面渲染就绪后执行，弹出更跟手、不再出现空白黑屏。"
-            ]
-          },
-          {
-            "title": "更克制的截图剪贴板策略与「复制图片文件按 `F3` 直接贴图」",
-            "category": "improvement",
-            "items": [
-              "**双关零污染剪贴板**：关闭「自动复制到剪贴板」后，无论「自动保存到文件」是否开启，点选完成、保存、贴图或原位翻译均 **绝不擅自覆写用户原有剪贴板**（仅主动按 `Ctrl + C` 或点击复制按钮时写入），看完翻译即走不再破坏原有剪贴板工作流；",
-              "**图片文件 `Ctrl + C` -> `F3` 直接贴图**：在 Windows 资源管理器、桌面、Tools3000 搜索框、Everything、微信/QQ 或任意第三方文件管理器中 `Ctrl + C` 复制图片文件（支持 PNG / JPG / WebP / BMP / TIFF / GIF 首帧 / ICO / HEIC / AVIF，保留透明通道与照片正确方向），随时按下 `F3` 即可直接贴图到桌面；一次多选多张图片文件后，连续按 `F3` 可依次逐张贴出。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.4.8** (compared against **v1.4.7**). This release delivers a major offline OCR upgrade to **PP-OCRv6** with expanded multilingual support, smart auto-wrapping for screenshot text annotations, multi-path custom folder exclusions for File Search, a complete fix for Windows 10 LTSC black-screen and HDD indexing stalls, a non-intrusive clipboard delivery policy, and direct `Ctrl + C` -> `F3` image file pinning:",
-        "counts": {
-          "feature": 0,
-          "improvement": 5,
-          "fix": 0,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "**Next-Gen Offline OCR (`PP-OCRv6`) & 65+ Language Ecosystem**",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 26,
-              "label": "#26 · @NotAsea"
-            },
-            "items": [
-              "**Faster & More Accurate Default Engine (`PP-OCRv6 Small`, ~30.3 MB)**: Covers 50 languages out of the box (Simplified/Traditional Chinese, English, Japanese, French, German, Spanish, Portuguese, and more) with noticeably higher accuracy and faster speed than the previous v4 pack. Existing users can upgrade in one click under `Settings -> OCR & Translate -> Offline Engine & Model Packs` with automatic cleanup of legacy model files.",
-              "**Optional High-Precision Refinement Pack (`PP-OCRv6 Rec Medium`, 73.1 MB)**: Smaller than the previous v4 refinement pack while delivering stronger recognition on complex/dense tables and code. Dual quality guardrails ensure everyday crisp screenshots stay instant with zero extra overhead; when slow-path refinement or auto language switching kicks in, a subtle live status indicator appears without interrupting your workflow.",
-              "**Refreshed On-Demand Language Packs & Expanded In-Place Translation**: Updated Apache-2.0 language packs for **Korean, Cyrillic (Russian), Arabic (with logical RTL order restoration), and Thai** (fixing multi-pack probe timeouts), plus expanded Windows OCR options (`fr-FR`, `de-DE`, `vi-VN`, `ar-SA`, `th-TH`). In-place screenshot translation now also recognizes Arabic, Thai, and Vietnamese scripts seamlessly."
-            ]
-          },
-          {
-            "title": "**Smart Auto-Wrap for Screenshot Text Annotations**",
-            "category": "improvement",
-            "attribution": {
-              "label": "Thanks to Linux.do @zcx233"
-            },
-            "items": [
-              "Typing or pasting text inside a screenshot now wraps cleanly at the selection boundary without inserting fake line breaks into your text—keeping English words intact, gracefully breaking long URLs, protecting CJK leading punctuation, and reflowing smoothly when you drag the text box or resize the selection. Smart edge nudging and bottom-edge lift prevent clipped text while keeping IME candidate windows and cursor selection aligned."
-            ]
-          },
-          {
-            "title": "**File Search (`Alt + Space`): Multi-Path Custom Folder Exclusions**",
-            "category": "improvement",
-            "attribution": {
-              "label": "Thanks to Linux.do @sandxyz"
-            },
-            "items": [
-              "Exclude one or many folders via the native folder picker, batch paste, or right-clicking any search result (`Exclude this folder` / `Exclude parent folder` with instant undo). Strict path-boundary matching (excluding `D:\\Movies` never hides `D:\\Movies2`) applies consistently across filename search, full-text content search, and the CLI / MCP interfaces."
-            ]
-          },
-          {
-            "title": "**Windows 10 LTSC Search Black-Screen & Mechanical HDD High-I/O Fix**",
-            "category": "improvement",
-            "attribution": {
-              "label": "Thanks to Linux.do @zg2qxy"
-            },
-            "items": [
-              "Automatically detects physical disk topology and rotational HDDs: partitions sharing the same mechanical drive are scanned sequentially at very-low background I/O priority, full-disk random-seek metadata pre-hydration is skipped on HDDs, and snapshot writes avoid per-chunk blocking flushes—eliminating 100% disk freezes.",
-              "Added a native state backdrop and automatic recovery for the Search window so cold startup or WebView2 issues never leave a blank black screen, while staggering service warmup until the UI finishes rendering."
-            ]
-          },
-          {
-            "title": "Non-Intrusive Clipboard Policy & `Ctrl + C` -> `F3` Image File Pinning",
-            "category": "improvement",
-            "items": [
-              "**Zero Unwanted Clipboard Overwrites**: When **Auto-copy to clipboard** is turned off (even if **Auto-save to file** is also off), completing, saving, pinning, or translating a screenshot will never silently overwrite your existing clipboard—only explicit `Ctrl + C` / Copy writes to the clipboard.",
-              "**Copy Any Image File -> Press `F3` to Pin**: Press `Ctrl + C` on one or more image files in Windows File Explorer, Desktop, Tools3000 Search, Everything, or any file manager (supports PNG, JPG, WebP, BMP, TIFF, GIF first frame, ICO, HEIC, AVIF with transparency and EXIF orientation preserved), then press `F3` anywhere to pin them directly to your screen. Press `F3` repeatedly to step through multi-selected image files."
             ]
           }
         ]
