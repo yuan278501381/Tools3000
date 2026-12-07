@@ -13,6 +13,7 @@
 #include "capture/FloatingGlassBar.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
+#include "capture/PinFloatingBarWindow.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
 #include "core/logger/Logger.h"
@@ -171,9 +172,10 @@ void PinWindow::drawHoverToolbar() {
     const float dpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
     m_dpiScale = dpiScale;
 
-    // 悬浮工具栏：折叠、旋转、反色、编辑、文字识别/复制、原位翻译、复制图片、保存、关闭 9 个高精度矢量按钮
-    // 自适应多行网格与紧凑缩放，保障窄贴图（如 400x20 旋转为 20x400 后）全部按钮仍在可视区内
-    const auto layout = PinInputController::computeHoverToolbarLayout(size.width, size.height, dpiScale);
+    // 悬浮工具栏：折叠、旋转、反色、[编辑]、[文字识别/复制]、[原位翻译]、复制图片、保存、关闭 高精度矢量按钮
+    // 自适应多行网格与紧凑缩放，且尊重用户在设置中勾选的扩展按钮可见性
+    const PinHoverToolbarOptions tbOpts = configuredHoverToolbarOptions();
+    const auto layout = PinInputController::computeHoverToolbarLayout(size.width, size.height, dpiScale, tbOpts);
     m_toolbarRect      = layout.toolbarRect;
     m_btnFoldRect      = layout.buttons[0];
     m_btnRotateRect    = layout.buttons[1];
@@ -196,12 +198,21 @@ void PinWindow::drawHoverToolbar() {
     m_renderTarget->CreateSolidColorBrush(iconColor, textBrush.GetAddressOf());
     
     const bool translateActive = isShowingTranslation() || isTranslationInFlight();
+    auto isVisRect = [](const D2D1_RECT_F& rc) noexcept {
+        return rc.right > rc.left && rc.bottom > rc.top;
+    };
     FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), m_btnFoldRect, 4.0f * dpiScale, m_hoverFold, false, false, false, m_hoverAlpha, pal.isDark);
     FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), m_btnRotateRect, 4.0f * dpiScale, m_hoverRotate, false, false, false, m_hoverAlpha, pal.isDark);
     FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), m_btnInvertRect, 4.0f * dpiScale, m_hoverInvert, false, false, false, m_hoverAlpha, pal.isDark);
-    FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), m_btnEditRect, 4.0f * dpiScale, m_hoverEdit, false, false, false, m_hoverAlpha, pal.isDark);
-    FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), m_btnTextRect, 4.0f * dpiScale, m_hoverText, m_textSelectionMode, false, false, m_hoverAlpha, pal.isDark);
-    FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), m_btnTranslateRect, 4.0f * dpiScale, m_hoverTranslate, translateActive, false, false, m_hoverAlpha, pal.isDark);
+    if (isVisRect(m_btnEditRect)) {
+        FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), m_btnEditRect, 4.0f * dpiScale, m_hoverEdit, false, false, false, m_hoverAlpha, pal.isDark);
+    }
+    if (isVisRect(m_btnTextRect)) {
+        FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), m_btnTextRect, 4.0f * dpiScale, m_hoverText, m_textSelectionMode, false, false, m_hoverAlpha, pal.isDark);
+    }
+    if (isVisRect(m_btnTranslateRect)) {
+        FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), m_btnTranslateRect, 4.0f * dpiScale, m_hoverTranslate, translateActive, false, false, m_hoverAlpha, pal.isDark);
+    }
     FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), m_btnCopyRect, 4.0f * dpiScale, m_hoverCopy, false, false, false, m_hoverAlpha, pal.isDark);
     FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), m_btnSaveRect, 4.0f * dpiScale, m_hoverSave, false, false, false, m_hoverAlpha, pal.isDark);
     FloatingGlassBar::drawButtonPill(m_renderTarget.Get(), m_btnCloseRect, 4.0f * dpiScale, m_hoverClose, false, true, false, m_hoverAlpha, pal.isDark);
@@ -219,17 +230,23 @@ void PinWindow::drawHoverToolbar() {
         CaptureIconId::ActionInvert, m_btnInvertRect, textBrush.Get(), dpiScale);
 
     // 4. Edit 图标 (Lucide: Pen)
-    CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
-        CaptureIconId::ToolPen, m_btnEditRect, textBrush.Get(), dpiScale);
+    if (isVisRect(m_btnEditRect)) {
+        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
+            CaptureIconId::ToolPen, m_btnEditRect, textBrush.Get(), dpiScale);
+    }
 
     // 5. Text/OCR 图标：普通图片贴图采用与主工具栏同源的 OCR 取景扫描图标，纯文本字签采用文本图标
-    CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
-        m_pinnedSourceText.empty() ? CaptureIconId::ActionExtractText : CaptureIconId::ToolText,
-        m_btnTextRect, textBrush.Get(), dpiScale);
+    if (isVisRect(m_btnTextRect)) {
+        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
+            m_pinnedSourceText.empty() ? CaptureIconId::ActionExtractText : CaptureIconId::ToolText,
+            m_btnTextRect, textBrush.Get(), dpiScale);
+    }
 
     // 6. Translate 原位翻译图标 (双语互译「文 / A」)
-    CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
-        CaptureIconId::ActionTranslate, m_btnTranslateRect, textBrush.Get(), dpiScale);
+    if (isVisRect(m_btnTranslateRect)) {
+        CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
+            CaptureIconId::ActionTranslate, m_btnTranslateRect, textBrush.Get(), dpiScale);
+    }
 
     // 7. Copy 图标 (Lucide: Copy)
     CaptureVectorIcons::renderIcon(m_renderTarget.Get(), m_d2dFactory.Get(),
@@ -527,6 +544,7 @@ void PinWindow::render() {
         if (!m_renderTarget || (!m_bitmap && m_bitmapTiles.empty())) return;
     }
 
+    PinFloatingBarShowRequest externalBarReq{};
     m_renderTarget->BeginDraw();
     m_renderTarget->Clear(D2D1::ColorF(0, 0, 0, 0));
 
@@ -874,15 +892,16 @@ void PinWindow::render() {
                 const float outerPad = 4.0f * dpiScale;
                 const float rowH = 30.5f * dpiScale;
                 const float availBarW = (std::max)(36.0f * dpiScale, size.width - 12.0f * dpiScale);
-                const bool canAnnotateImage = m_pinnedSourceText.empty() && !m_cleanBaseImage.empty() &&
+                const bool imageSupportsAnnotate = m_pinnedSourceText.empty() && !m_cleanBaseImage.empty();
+                const bool canAnnotateImage = imageSupportsAnnotate &&
                                               size.width >= 180.0f * dpiScale && size.height >= 44.0f * dpiScale;
-                const bool showUndoBtn = canAnnotateImage && !m_pinUndoStack.empty();
+                const bool showUndoBtn = imageSupportsAnnotate && !m_pinUndoStack.empty();
 
                 // 检查当前选区已挂载的文字批注激活态
                 bool activeHl = false;
                 bool activeWavy = false;
                 bool activeStraight = false;
-                if (canAnnotateImage && !m_markupElements.empty()) {
+                if (imageSupportsAnnotate && !m_markupElements.empty()) {
                     const auto curSpans = collectCoalescedSelectedTextRectsLocked();
                     if (!curSpans.empty()) {
                         for (const auto& el : m_markupElements) {
@@ -991,7 +1010,7 @@ void PinWindow::render() {
                     PinInputController::shouldShowHoverToolbar(
                         size.width, size.height, dpiScale, !m_pinnedSourceText.empty())) {
                     const auto tbLayout = PinInputController::computeHoverToolbarLayout(
-                        size.width, size.height, dpiScale);
+                        size.width, size.height, dpiScale, configuredHoverToolbarOptions());
                     const D2D1_RECT_F tb = tbLayout.toolbarRect;
                     const bool overlapsTb =
                         (barX < tb.right && barX + totalBarW > tb.left &&
@@ -1003,6 +1022,87 @@ void PinWindow::render() {
                 const float maxBarY = (std::max)(6.0f * dpiScale, size.height - totalBarH - 6.0f * dpiScale);
                 barY = std::clamp(barY, 6.0f * dpiScale, maxBarY);
 
+                // 小尺寸/扁平贴图或工坊会遮盖选中文字时，将完整工坊迁出至贴图外沿的独立无焦点浮窗（零裁切、零遮字）
+                const bool overlapsSelectedText =
+                    (selRectCount > 0 && barY < maxSelY + 2.0f && (barY + totalBarH) > minSelY - 2.0f);
+                const bool needExternalSelWorkshop =
+                    (size.height < 96.0f * dpiScale) ||
+                    overlapsSelectedText ||
+                    (imageSupportsAnnotate && !showMarkupTools) ||
+                    (availBarW < 230.0f * dpiScale);
+
+                if (needExternalSelWorkshop) {
+                    m_btnCopyFloatingRect = {};
+                    m_btnCopyTableFloatingRect = {};
+                    m_btnOpenPanelFloatingRect = {};
+                    m_btnTranslateFloatingRect = {};
+                    m_btnHighlightFloatingRect = {};
+                    m_btnWavyFloatingRect = {};
+                    m_btnUnderlineFloatingRect = {};
+                    m_btnTextReplaceFloatingRect = {};
+                    m_btnUndoFloatingRect = {};
+                    for (auto& rc : m_btnColorDotFloatingRects) rc = {};
+
+                    externalBarReq.kind = PinFloatingBarKind::SelectedTextWorkshop;
+                    externalBarReq.sticky = true;
+                    externalBarReq.preferAbove = true;
+                    externalBarReq.items.clear();
+
+                    auto pushAction = [&](int cmdId, CaptureIconId iconId, const wchar_t* label,
+                                          bool active = false, bool hasCustomAcc = false,
+                                          D2D1_COLOR_F customAcc = D2D1::ColorF(0, 0, 0, 0)) {
+                        PinFloatingBarItem it{};
+                        it.commandId = cmdId;
+                        it.icon = iconId;
+                        it.label = label ? label : L"";
+                        it.hasIcon = (iconId != CaptureIconId::None);
+                        it.isActive = active;
+                        it.hasCustomAccent = hasCustomAcc;
+                        it.customAccent = customAcc;
+                        externalBarReq.items.push_back(std::move(it));
+                    };
+                    auto pushDivider = [&]() {
+                        PinFloatingBarItem div{};
+                        div.isDivider = true;
+                        div.hasIcon = false;
+                        externalBarReq.items.push_back(std::move(div));
+                    };
+
+                    pushAction(kPinBtnCopyFloating, CaptureIconId::ActionCopy, lblCopy);
+                    if (m_hasTableStructure) {
+                        pushAction(kPinBtnCopyTableFloating, CaptureIconId::ActionArrangeGrid, lblTable);
+                    }
+                    pushAction(kPinBtnOpenPanelFloating, CaptureIconId::ActionExtractText, lblPanel);
+                    pushAction(kPinBtnTranslateFloating, CaptureIconId::ActionTranslate, lblTranslate);
+
+                    if (imageSupportsAnnotate) {
+                        pushDivider();
+                        const MarkupColor activeColor = currentTextMarkupColor();
+                        const D2D1_COLOR_F activeAcc = D2D1::ColorF(
+                            activeColor.r / 255.0f, activeColor.g / 255.0f, activeColor.b / 255.0f, 1.0f);
+                        const D2D1_COLOR_F replaceAcc = D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, 0.96f);
+                        pushAction(kPinBtnHighlightFloating, CaptureIconId::TextMarkupHighlight, L"", activeHl, true, activeAcc);
+                        pushAction(kPinBtnWavyFloating, CaptureIconId::TextMarkupWavy, L"", activeWavy, true, activeAcc);
+                        pushAction(kPinBtnUnderlineFloating, CaptureIconId::TextMarkupUnderline, L"", activeStraight, true, activeAcc);
+                        pushAction(kPinBtnTextReplaceFloating, CaptureIconId::TextReplaceEdit, lblReplace, false, true, replaceAcc);
+                        pushDivider();
+                        const size_t curColorIdx = static_cast<size_t>(std::clamp(
+                            m_textMarkupColorIndex, 0, static_cast<int>(TextAnnotationConstants::kPresetColorCount) - 1));
+                        for (size_t ci = 0; ci < TextAnnotationConstants::kPresetColorCount; ++ci) {
+                            const auto& pc = TextAnnotationConstants::kPresetColors[ci];
+                            PinFloatingBarItem dot{};
+                            dot.commandId = kPinBtnColorDotBase + static_cast<int>(ci);
+                            dot.hasIcon = false;
+                            dot.isColorDot = true;
+                            dot.isActive = (ci == curColorIdx);
+                            dot.dotColor = D2D1::ColorF(pc.r / 255.0f, pc.g / 255.0f, pc.b / 255.0f, 1.0f);
+                            externalBarReq.items.push_back(std::move(dot));
+                        }
+                        if (showUndoBtn) {
+                            pushAction(kPinBtnUndoFloating, CaptureIconId::ActionUndo, L"");
+                        }
+                    }
+                } else {
                 const D2D1_RECT_F barRect = D2D1::RectF(barX, barY, barX + totalBarW, barY + totalBarH);
                 FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), barRect, 9.5f * dpiScale, pal.isDark);
 
@@ -1253,6 +1353,7 @@ void PinWindow::render() {
                 } else {
                     m_btnCopyFloatingRect = barRect;
                     drawCapsuleAction(m_btnCopyFloatingRect, CaptureIconId::ActionCopy, lblCopy, m_hoverCopyFloating);
+                }
                 }
             }
 
@@ -1518,6 +1619,44 @@ void PinWindow::render() {
                 }
                 by = std::clamp(by, 6.0f * dpiScale, (std::max)(6.0f * dpiScale, size.height - barH - 6.0f * dpiScale));
 
+                const bool trBarOverlapsEditBox =
+                    (m_trEditBoxClientRect.bottom > m_trEditBoxClientRect.top &&
+                     by < m_trEditBoxClientRect.bottom + 2.0f &&
+                     (by + barH) > m_trEditBoxClientRect.top - 2.0f);
+                const bool needExternalTrBar =
+                    (totalW + 12.0f * dpiScale > size.width) ||
+                    (size.height < 96.0f * dpiScale) ||
+                    trBarOverlapsEditBox;
+
+                if (needExternalTrBar) {
+                    clearTextReplaceToolbarRects();
+                    externalBarReq.kind = PinFloatingBarKind::TextReplaceControls;
+                    externalBarReq.sticky = true;
+                    externalBarReq.preferAbove = true;
+                    externalBarReq.items.clear();
+                    auto pushTr = [&](int cmdId, const std::wstring& lbl, float wDip,
+                                      bool primary = false, bool active = false, bool staticLbl = false) {
+                        PinFloatingBarItem it{};
+                        it.commandId = cmdId;
+                        it.hasIcon = false;
+                        it.label = lbl;
+                        it.fixedWidthDip = wDip;
+                        it.isPrimary = primary;
+                        it.isActive = active;
+                        it.isStaticLabel = staticLbl;
+                        externalBarReq.items.push_back(std::move(it));
+                    };
+                    pushTr(kPinBtnTrFontDec, L"A-", 26.0f);
+                    pushTr(-1, sizeStr, 36.0f, false, false, true);
+                    pushTr(kPinBtnTrFontInc, L"A+", 26.0f);
+                    pushTr(kPinBtnTrWeight, weightLbl, 44.0f);
+                    pushTr(kPinBtnTrFamily, famLbl, 52.0f);
+                    pushTr(kPinBtnTrBgMode, bgLbl, 54.0f);
+                    if (showReflowBtn) {
+                        pushTr(kPinBtnTrReflow, reflowLbl, 46.0f, false, ed.replaceReflowRight);
+                    }
+                    pushTr(kPinBtnTrDone, doneLbl, 48.0f, true);
+                } else {
                 const D2D1_RECT_F trBarRc = D2D1::RectF(bx, by, bx + totalW, by + barH);
                 FloatingGlassBar::drawGlassPanel(m_renderTarget.Get(), trBarRc, 9.5f * dpiScale, pal.isDark);
 
@@ -1576,6 +1715,7 @@ void PinWindow::render() {
                     m_btnTrReflowRect = {};
                 }
                 drawTrBtn(m_btnTrDoneRect, wDone, doneLbl, kPinBtnTrDone, true);
+                }
             }
 
             // 5. 图中二维码热区四角取景框与清透一键复制角标
@@ -1652,13 +1792,50 @@ void PinWindow::render() {
             drawHoverToolbar();
         } else {
             clearHoverToolbarRects();
+            // 小贴图悬停工具栏外置弹出：当客户区不足以舒适容纳顶栏时，贴靠贴图外沿展示完整无焦点微晶工具栏（零裁切、零遮字）
+            if (externalBarReq.kind == PinFloatingBarKind::Hidden &&
+                m_hoverAlpha > 0.05f && !m_isSelectingText && !m_isDragging && !m_resizeDrag.active() &&
+                m_selectedBlockIndices.empty() && m_editingTextReplaceIdx < 0) {
+                const PinHoverToolbarOptions tbOpts = configuredHoverToolbarOptions();
+                const bool translateActive = isShowingTranslation() || isTranslationInFlight();
+                externalBarReq.kind = PinFloatingBarKind::HoverToolbar;
+                externalBarReq.sticky = false;
+                externalBarReq.preferAbove = true;
+                externalBarReq.items.clear();
+                auto pushTb = [&](int cmdId, CaptureIconId iconId, bool active = false, bool danger = false) {
+                    PinFloatingBarItem it{};
+                    it.commandId = cmdId;
+                    it.icon = iconId;
+                    it.hasIcon = true;
+                    it.isActive = active;
+                    it.isDanger = danger;
+                    externalBarReq.items.push_back(std::move(it));
+                };
+                pushTb(kPinBtnFold, CaptureIconId::ActionFold);
+                pushTb(kPinBtnRotate, CaptureIconId::ActionRotate);
+                pushTb(kPinBtnInvert, CaptureIconId::ActionInvert);
+                if (tbOpts.showAnnotate) {
+                    pushTb(kPinBtnEdit, CaptureIconId::ToolPen);
+                }
+                if (tbOpts.showOcr) {
+                    pushTb(kPinBtnText,
+                           m_pinnedSourceText.empty() ? CaptureIconId::ActionExtractText : CaptureIconId::ToolText,
+                           m_textSelectionMode);
+                }
+                if (tbOpts.showTranslate) {
+                    pushTb(kPinBtnTranslate, CaptureIconId::ActionTranslate, translateActive);
+                }
+                pushTb(kPinBtnCopy, CaptureIconId::ActionCopy);
+                pushTb(kPinBtnSave, CaptureIconId::ActionSave);
+                pushTb(kPinBtnClose, CaptureIconId::ActionCancel, false, true);
+            }
         }
 
-        // 方案 A 紧凑 F3 文本/色卡贴图专属极简悬停微操作胶囊（仅 2 枚微晶小按钮：[复制原文] + [选字模式]）
-        // 常态移开 100% 隐身零遮挡，悬停立现不挡正文，与整卡随手即拖零冲突
+        // 紧凑 F3 字签内置 2 键微胶囊仅在不启用外置浮条时作为兜底（避免内外双浮条重复）
         m_btnCardQuickCopyRect = {};
         m_btnCardSelectTextRect = {};
-        if (!m_pinnedSourceText.empty() && !showHoverToolbar &&
+        if (externalBarReq.kind == PinFloatingBarKind::Hidden &&
+            !m_pinnedSourceText.empty() && !showHoverToolbar &&
             m_hoverAlpha > 0.05f && !m_isSelectingText &&
             m_selectedBlockIndices.empty() && m_editingTextReplaceIdx < 0 &&
             size.width >= 88.0f * curDpiScale && size.height >= 30.0f * curDpiScale) {
@@ -1828,13 +2005,23 @@ void PinWindow::render() {
             }
         }
 
-        // 边框：全部按半线宽内缩，防止 HwndRenderTarget 边界裁掉外半边线宽；微晶字签/色卡签同步采用同心真圆角描边
+        // 边框：全部按半线宽内缩，防止 HwndRenderTarget 边界裁掉外半边线宽；支持 /capture/pinShowBorder 一键关闭边框回归纯图（鼠标穿透青色警示边保留）
+        const bool showPinBorder = isPinBorderEnabled();
         const float scaledCardR = (m_cardCornerRadius > 0.5f)
             ? std::clamp(m_cardCornerRadius * m_scale, 3.0f, (std::max)(3.0f, (std::min)(size.width, size.height) * 0.5f))
             : 0.0f;
         const bool isSourceTextCard = !m_pinnedSourceText.empty();
         ComPtr<ID2D1SolidColorBrush> borderBrush;
-        if (m_focused) {
+        if (m_clickThrough && (!showPinBorder || !m_focused)) {
+            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.85f, 1.0f, 0.65f), borderBrush.GetAddressOf());
+            const D2D1_RECT_F rc = D2D1::RectF(0.75f, 0.75f, (std::max)(0.75f, size.width - 0.75f), (std::max)(0.75f, size.height - 0.75f));
+            if (scaledCardR > 0.5f) {
+                const float r = (std::max)(2.0f, scaledCardR - 0.75f);
+                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, r, r), borderBrush.Get(), 1.5f);
+            } else {
+                m_renderTarget->DrawRectangle(rc, borderBrush.Get(), 1.5f);
+            }
+        } else if (showPinBorder && m_focused) {
             const tools3000::core::AccentColorRGB themeRgb = FloatingGlassBar::effectiveAccentRGB();
             if (isSourceTextCard && m_groupId < PinGroupConstants::kMinGroupId && !m_textSelectionMode) {
                 // 去表单化设计：F3 白底文本卡片获焦时不再绘制刺眼的「网页输入框蓝圈」，
@@ -1863,22 +2050,13 @@ void PinWindow::render() {
                     m_renderTarget->DrawRectangle(rc, borderBrush.Get(), focusW);
                 }
             }
-        } else if (m_clickThrough) {
-            m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.85f, 1.0f, 0.65f), borderBrush.GetAddressOf());
-            const D2D1_RECT_F rc = D2D1::RectF(0.75f, 0.75f, (std::max)(0.75f, size.width - 0.75f), (std::max)(0.75f, size.height - 0.75f));
-            if (scaledCardR > 0.5f) {
-                const float r = (std::max)(2.0f, scaledCardR - 0.75f);
-                m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, r, r), borderBrush.Get(), 1.5f);
-            } else {
-                m_renderTarget->DrawRectangle(rc, borderBrush.Get(), 1.5f);
-            }
-        } else if (scaledCardR > 0.5f) {
+        } else if (showPinBorder && scaledCardR > 0.5f) {
             // 纯白微晶字签/色卡签未获焦态：温润深浅双层抗融边轮廓，贴在纯白网页与深色 IDE 上均边界分明
             m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.28f, 0.34f, 0.42f, 0.34f), borderBrush.GetAddressOf());
             const D2D1_RECT_F rc = D2D1::RectF(0.5f, 0.5f, (std::max)(0.5f, size.width - 0.5f), (std::max)(0.5f, size.height - 0.5f));
             const float r = (std::max)(2.0f, scaledCardR - 0.5f);
             m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(rc, r, r), borderBrush.Get(), 1.0f);
-        } else {
+        } else if (showPinBorder) {
             // 双层抗融边高反差微晶轮廓：外环深影防纯白网页融边，内环微高光防纯黑终端/IDE 融边
             ComPtr<ID2D1SolidColorBrush> innerRimBrush;
             m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.36f), innerRimBrush.GetAddressOf());
@@ -2185,6 +2363,34 @@ void PinWindow::render() {
         if (m_hwnd && IsWindow(m_hwnd)) {
             InvalidateRect(m_hwnd, nullptr, FALSE);
         }
+    }
+
+    if (externalBarReq.kind != PinFloatingBarKind::Hidden &&
+        m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd)) {
+        RECT winRc{};
+        if (GetWindowRect(m_hwnd, &winRc)) {
+            externalBarReq.ownerHwnd = m_hwnd;
+            externalBarReq.pinScreenRect = winRc;
+            externalBarReq.dpiScale = tools3000::core::dpi::scaleForWindow(m_hwnd);
+            std::weak_ptr<PinWindow> weakSelf;
+            try {
+                weakSelf = weak_from_this();
+            } catch (const std::bad_weak_ptr&) {
+            }
+            externalBarReq.onCommand = [weakSelf](int cmdId, bool shiftHeld) {
+                if (auto p = weakSelf.lock(); p && p->isAlive()) {
+                    p->executeInteractiveButton(cmdId, 0, 0, shiftHeld);
+                }
+            };
+            externalBarReq.onHoverLeave = [weakSelf]() {
+                if (auto p = weakSelf.lock(); p && p->isAlive()) {
+                    p->onExternalFloatingBarHoverLeave();
+                }
+            };
+            PinFloatingBarWindow::instance().showOrUpdate(externalBarReq);
+        }
+    } else if (m_hwnd) {
+        PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
     }
 }
 

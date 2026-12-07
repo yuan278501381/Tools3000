@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "Cronologia appunti",
     "trayFeatureSearch": "Ricerca rapida",
     "trayFeatureTranslate": "Traduzione rapida",
-    "trayFeaturePauseGesture": "Metti in pausa / Riprendi gesti"
+    "trayFeaturePauseGesture": "Metti in pausa / Riprendi gesti",
+    "shortcutQuickFullscreenRecord": "Registrazione rapida schermo intero"
   },
   "plugins": {
     "capabilities": "Funzionalità del modulo",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "Sovrapposto a un tasto integrato della cattura (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
     "actionShortcutBadgeConflict": "Conflitto di contesto",
     "actionShortcutBadgeOverlap": "Sovrascrive integrato",
-    "actionShortcutUnboundPlaceholder": "Non associato (fai clic per impostare)"
+    "actionShortcutUnboundPlaceholder": "Non associato (fai clic per impostare)",
+    "pinHideAllShortcutDesc": "Nascondi tutte le note fissate sullo schermo in una volta e premi di nuovo per ripristinarle (es. Ctrl+Q)",
+    "pinToggleShortcutDesc": "Attiva o disattiva il click-through sulla nota fissata sotto il cursore per cliccare sulle finestre sottostanti",
+    "pinArrangeShortcutDesc": "Disponi ordinatamente tutte le note fissate attive sullo schermo",
+    "pinInteractionModeTitle": "Modalità interazione testo e trascinamento pin",
+    "pinInteractionModeDesc": "Scegli il comportamento predefinito del trascinamento sinistro quando un pin contiene testo riconosciuto",
+    "pinInteractionTextFirst": "Selezione testo prioritaria (Predefinita): trascina per selezionare, tieni premuto Space per spostare",
+    "pinInteractionDragFirst": "Trascinamento prioritario: trascina ovunque per spostare, tieni premuto Alt o tasto destro per selezionare il testo",
+    "pinShowBorderTitle": "Mostra bordo pin",
+    "pinShowBorderDesc": "Disegna un bordo discreto intorno alle immagini fissate (se disattivato, solo i pin click-through mantengono il bordo ciano)",
+    "pinToolbarButtonsTitle": "Barra al passaggio del mouse e integrazione Esplora file",
+    "pinToolbarButtonsDesc": "Scegli quali pulsanti rapidi mostrare nella barra mobile del pin",
+    "pinToolbarShowAnnotateTitle": "Mostra pulsante «Modifica / Annota»",
+    "pinToolbarShowOcrTitle": "Mostra pulsante «Estrai testo (OCR)»",
+    "pinToolbarShowTranslateTitle": "Mostra pulsante «Traduci sul posto»",
+    "contextMenuPinImageTitle": "Menu contestuale Esplora file «Fissa immagine sullo schermo»",
+    "contextMenuPinImageDesc": "Aggiunge l'azione «Fissa immagine sullo schermo» ai file immagine in Esplora file di Windows (HKCU utente corrente, effetto immediato)"
   },
   "history": {
     "title": "Cronologia catture",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "Ciclo continuo",
     "gifLoopOnce": "Riproduci una volta",
     "gifShowProgressBar": "Mostra barra avanzamento su GIF",
-    "gifShowProgressBarDesc": "Disegna una barra di avanzamento nitida in basso sulle GIF esportate per mostrare inizio e fine della riproduzione"
+    "gifShowProgressBarDesc": "Disegna una barra di avanzamento nitida in basso sulle GIF esportate per mostrare inizio e fine della riproduzione",
+    "quickFullscreenShortcutDesc": "Salta l'overlay di selezione e avvia o interrompi subito la registrazione a schermo intero sul monitor del cursore (non assegnato per impostazione predefinita)"
   },
   "ocr": {
     "title": "Impostazioni OCR testo",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "La scorciatoia è occupata da un'altra app o dal sistema",
     "errWinLReserved": "Win+L è riservato da Windows per il blocco dello schermo",
     "errCheckUnavailable": "Impossibile verificare il conflitto della scorciatoia sul thread della finestra",
-    "errConflictWith": "In conflitto con {{target}}"
+    "errConflictWith": "In conflitto con {{target}}",
+    "mouseMiddle": "Clic centrale",
+    "pressKeysOrMiddleClick": "Premi un tasto, una combinazione o il clic centrale..."
   },
   "search": {
     "title": "Ricerca rapida file",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "Cancella ambito cartella e cerca ovunque (Backspace)",
     "placeholderFolderScoped": "Cerca in {{folder}}... [Backspace per cercare ovunque]",
     "previewFileTitle": "Anteprima QuickLook del file selezionato ({{shortcut}})",
-    "previewShortcut": "Anteprima"
+    "previewShortcut": "Anteprima",
+    "badgeSetting": "Impostazioni",
+    "syntaxExSettings": "Apri offline oltre 85 impostazioni di sistema Windows 10/11 con set:/settings: (es. display, sound, bluetooth, wifi, proxy, startup)",
+    "pinnedSearchesTitle": "Ricerche fissate",
+    "pinnedLimitReached": "Sono supportate fino a {{max}} ricerche fissate",
+    "pinnedAddNewTip": "Fissa una ricerca, cartella o filtro frequente per avvio con un clic",
+    "pinnedAddNew": "Fissa ricerca",
+    "pinnedEmptyHint": "Fissa qui query frequenti, filtri di sintassi o cartelle per avviarle dalla home con un clic.",
+    "pinnedDragHint": "Trascina per riordinare",
+    "pinnedModeContent": "Testo completo",
+    "pinnedModeName": "Nome file",
+    "pinnedMoveUp": "Sposta su",
+    "pinnedMoveDown": "Sposta giù",
+    "pinnedEdit": "Modifica ricerca fissata",
+    "pinnedUnpin": "Rimuovi fissaggio",
+    "pinnedModalEditTitle": "Modifica ricerca fissata",
+    "pinnedModalCreateTitle": "Fissa ricerca frequente",
+    "pinnedNameLabel": "Nome visualizzato",
+    "pinnedNamePlaceholder": "es. Report mensili, Documenti progetto...",
+    "pinnedQueryLabel": "Parole chiave o sintassi di ricerca",
+    "pinnedQueryPlaceholder": "es. ext:pdf report, dm:thisweek, set:wifi",
+    "pinnedFolderLabel": "Ambito cartella (Opzionale)",
+    "pinnedFolderPlaceholder": "es. D:\\Work\\Projects (vuoto per tutti i dischi)",
+    "pinnedBrowseFolder": "Sfoglia",
+    "pinnedCategoryLabel": "Filtro categoria",
+    "pinnedModeLabel": "Modalità di ricerca",
+    "pinnedSaveChanges": "Salva modifiche",
+    "pinnedSaveConfirm": "Fissa nella home",
+    "pinnedCurrentEditTip": "Già fissata nella home (clicca per modificare)",
+    "pinnedCurrentTip": "Fissa la ricerca corrente nella home",
+    "pinnedUpdatedToast": "Ricerca fissata \"{{name}}\" aggiornata",
+    "pinnedAddedToast": "\"{{name}}\" fissata nella home di ricerca",
+    "pinnedRemovedToast": "\"{{name}}\" rimossa dalle ricerche fissate"
   },
   "searchPage": {
     "tabSettings": "Impostazioni e scorciatoie",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "Impossibile salvare l'impostazione di zoom predefinita",
     "zoomOption100": "100% (Pixel originali)",
     "zoomOptionAutoDpi": "Adatta al fattore DPI di sistema (Consigliato per 4K)",
-    "zoomOptionFit": "Adatta all'area di visualizzazione"
+    "zoomOptionFit": "Adatta all'area di visualizzazione",
+    "defaultWindowModeTitle": "Modalità di avvio predefinita",
+    "defaultWindowModeDesc": "Scegli come aprire le immagini per impostazione predefinita: l'overlay fluttuante resta sopra il desktop e si stacca in una finestra trascinandolo, mentre la finestra spostabile si apre con barra del titolo nativa ricordando dimensioni e posizione. Modificabile in qualsiasi momento anche dal menu contestuale del visualizzatore.",
+    "windowModeOptionOverlay": "Overlay fluttuante (Consigliato)",
+    "windowModeOptionWindowed": "Finestra spostabile (Ricorda dimensioni e posizione)",
+    "defaultWindowModeSaveFailed": "Impossibile salvare la modalità di avvio predefinita",
+    "shortcutPin": "Fissa immagine corrente sullo schermo"
   },
   "translate": {
     "groupTitle": "Canale di traduzione",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "Sposta dopo nella coda",
     "dragToGroupTip": "Rilascia qui per spostare in questo gruppo",
     "splitResizeTip": "Trascina per ridimensionare elenco e anteprima",
-    "contextMoveToGroup": "Sposta nel gruppo"
+    "contextMoveToGroup": "Sposta nel gruppo",
+    "clearHistoryBtn": "Cancella cronologia (mantieni fissati)",
+    "confirmClearHistoryBtn": "Conferma",
+    "historyClearedToast": "Cronologia non fissata cancellata",
+    "copiedToast": "Copiato negli appunti"
   },
   "clipboardPage": {
     "overviewGroup": "Cronologia Appunti persistente",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "Parola precedente",
     "ruleLabelRenameSymbol": "Rinomina simbolo",
     "ruleLabelSelectNextOccurrence": "Seleziona occorrenza successiva",
-    "ruleLabelSearchWorkspace": "Cerca nell'area di lavoro"
+    "ruleLabelSearchWorkspace": "Cerca nell'area di lavoro",
+    "badgeSoloOnly": "Solo tasto singolo",
+    "onlyWithoutModifiersLabel": "Attiva solo senza modificatori (lascia passare le combinazioni)",
+    "onlyWithoutModifiersDesc": "Quando attivato, combinazioni come Ctrl/Alt/Shift/Win + questo tasto passano invariate evitando conflitti con scorciatoie globali esterne.",
+    "passthroughShortcutsTitle": "Scorciatoie globali in passthrough",
+    "passthroughShortcutsLabel": "Escludi scorciatoie specifiche dalla rimappatura",
+    "passthroughShortcutsDesc": "I tasti fisici o le combinazioni elencati qui passano sempre inalterati indipendentemente dall'app in primo piano: ideale per scorciatoie globali di strumenti in background (es. SnowShot).",
+    "passthroughPlaceholder": "Clicca e premi un tasto o scorciatoia (es. F1, Ctrl+Alt+A)",
+    "noPassthroughShortcuts": "Nessuna scorciatoia in passthrough configurata",
+    "removePassthroughAria": "Rimuovi {{shortcut}}"
   },
   "builtinCommandPicker": {
     "placeholder": "Seleziona un comando integrato",

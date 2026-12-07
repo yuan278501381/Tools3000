@@ -66,6 +66,8 @@ export component ClipboardPopupWindow inherits Window {
     in-out property <bool> multi-select-mode: false;
     in-out property <bool> single-click-paste: false;
     in-out property <bool> is-loading: false;
+    in-out property <bool> has-clearable-items: false;
+    in-out property <bool> clear-history-confirm: false;
 
     // ── 分组状态 ──
     in-out property <[ClipGroupChipView]> groups: [];
@@ -140,6 +142,7 @@ export component ClipboardPopupWindow inherits Window {
     callback toggle-window-pin();
     callback toggle-maximize();
     callback close-window();
+    callback clear-history-clicked();
     callback split-ratio-changed(float);
 
     callback search-changed(string);
@@ -177,6 +180,7 @@ export component ClipboardPopupWindow inherits Window {
     callback card-checkbox-clicked(int);
     callback card-drag-start(int) -> bool;
     callback card-open-context-menu(int, float, float);
+    callback card-inline-action(int, string);
     callback ctx-action(string); // "paste"|"pastePlain"|"copy"|"queue"|"pin"|"group"|"delete"
 
     callback detail-paste(bool);
@@ -226,14 +230,8 @@ export component ClipboardPopupWindow inherits Window {
                 if (root.ime-composing) {
                     return reject;
                 }
-                if (root.ctx-menu-open) {
-                    root.ctx-menu-open = false;
-                    return accept;
-                }
-                if (root.group-picker-mode != 0) {
-                    root.group-picker-mode = 0;
-                    return accept;
-                }
+                // 统一路由至 Rust handle_keyboard_command("Escape")，同步置位 Slint 已处理标记，
+                // 避免 Win32 WM_KEYDOWN 兜底重复关闭浮层或主窗。
                 root.key-command("Escape", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
                 return accept;
             }
@@ -342,10 +340,10 @@ export component ClipboardPopupWindow inherits Window {
                 spacing: 0px;
 
                 // ═════════════════════════════════════════════════════════════════════
-                // 1. 顶栏（标题 + 实时搜索框 + 4 窗口控制按钮，空白处 4px 防抖拖动 & 双击最大化）
+                // 1. 顶栏（专属顶部舒适拖窗带 + 标题 + 实时搜索框 + 右侧弹性拖窗区 + 清空与 4 窗口控制按钮）
                 // ═════════════════════════════════════════════════════════════════════
                 Rectangle {
-                    height: 54px;
+                    height: 62px;
                     background: ThemeTokens.bg-elevated;
 
                     header-drag := WindowDragStrip {
@@ -358,7 +356,41 @@ export component ClipboardPopupWindow inherits Window {
                         grab-hover-changed(h, p) => { root.grab-hover-changed(h, p); }
                     }
 
+                    // 顶部专属舒适拖窗热区带（14px 高，中央极简拖动手柄胶囊，随手一拽即移窗）
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: 100%;
+                        height: 14px;
+                        background: transparent;
+
+                        top-drag-strip := WindowDragStrip {
+                            width: 100%;
+                            height: 100%;
+                            drag-enabled: !root.bounds-locked;
+                            is-maximized: root.is-maximized;
+                            drag-move-requested => { root.drag-move-requested(); }
+                            toggle-maximize => { root.toggle-maximize(); }
+                            grab-hover-changed(h, p) => { root.grab-hover-changed(h, p); }
+                        }
+
+                        if !root.bounds-locked && !root.is-maximized : Rectangle {
+                            x: (parent.width - self.width) / 2;
+                            y: 6px;
+                            width: top-drag-strip.has-hover || top-drag-strip.pressed ? 44px : 34px;
+                            height: 3.5px;
+                            border-radius: 2px;
+                            background: top-drag-strip.pressed
+                                ? ThemeTokens.accent
+                                : (top-drag-strip.has-hover ? ThemeTokens.text-muted : ThemeTokens.border-strong);
+                            animate width { duration: 120ms; easing: ease-out; }
+                            animate background { duration: 120ms; easing: ease-out; }
+                        }
+                    }
+
                     HorizontalLayout {
+                        y: 12px;
+                        height: parent.height - 13px;
                         padding-left: 14px;
                         padding-right: 12px;
                         spacing: 8px;
@@ -384,10 +416,11 @@ export component ClipboardPopupWindow inherits Window {
                             }
                         }
 
-                        // 搜索框胶囊（双层同心焦点环 + 柔和辉光 + 聚焦底色提亮，外环 4px 零位移占位）
+                        // 搜索框胶囊（双层同心焦点环 + 合理最大宽度，留出右侧直观顺手拖窗留白）
                         FocusRingFrame {
                             horizontal-stretch: 1;
-                            height: 44px;
+                            max-width: 440px;
+                            height: 42px;
                             y: (parent.height - self.height) / 2;
                             focused: search-input.has-focus;
                             inner-radius: 10px;
@@ -485,11 +518,63 @@ export component ClipboardPopupWindow inherits Window {
                             }
                         }
 
-                        // 窗口控制 4 按钮：固定位置 / 置顶 / 最大化 / 关闭（带 16 语种悬浮微晶提示）
+                        // 搜索框右侧透明弹性拖窗缓冲带（无 TouchArea，事件直通底层 header-drag）
+                        Rectangle {
+                            horizontal-stretch: 0.35;
+                            min-width: 12px;
+                            background: transparent;
+                        }
+
+                        // 窗口控制工具组：清空非置顶历史（两段确认防误删） / 固定位置 / 置顶 / 最大化 / 关闭
                         HorizontalLayout {
                             horizontal-stretch: 0;
                             spacing: 4px;
                             alignment: center;
+
+                            if !root.clear-history-confirm : WinIconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon-source: LucideIcons.trash;
+                                danger: true;
+                                disabled: !root.has-clearable-items;
+                                tooltip-text: I18nStrings.tip-clear-history;
+                                hover-tooltip(t, tx, ty) => { root.tooltip-text = t; root.tooltip-x = tx; root.tooltip-y = ty; }
+                                clicked => { root.clear-history-clicked(); }
+                            }
+                            if root.clear-history-confirm : Rectangle {
+                                height: 28px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 8px;
+                                background: clr-hist-ok-ta.has-hover ? ThemeTokens.danger.darker(0.08) : ThemeTokens.danger;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 9px;
+                                    spacing: 4px;
+                                    alignment: center;
+
+                                    VectorIcon {
+                                        y: (parent.height - self.height) / 2;
+                                        icon-source: LucideIcons.trash;
+                                        icon-size: 13px;
+                                        icon-color: ThemeTokens.text-on-accent;
+                                    }
+                                    Text {
+                                        text: I18nStrings.confirm-clear-history-btn;
+                                        font-size: 12px;
+                                        font-weight: 650;
+                                        color: ThemeTokens.text-on-accent;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                clr-hist-ok-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.tooltip-text = "";
+                                        root.clear-history-clicked();
+                                    }
+                                }
+                            }
 
                             WinIconButton {
                                 y: (parent.height - self.height) / 2;
@@ -1371,6 +1456,12 @@ export component ClipboardPopupWindow inherits Window {
                         card-drag-start(i) => { root.card-drag-start(i); }
                         card-context-menu(i, gx, gy) => {
                             root.card-open-context-menu(i, gx / 1px, gy / 1px);
+                        }
+                        card-inline-action(i, act) => { root.card-inline-action(i, act); }
+                        hover-tooltip(t, tx, ty) => {
+                            root.tooltip-text = t;
+                            root.tooltip-x = tx;
+                            root.tooltip-y = ty;
                         }
                     }
 

@@ -185,4 +185,43 @@ describe('PicasaViewerPage', () => {
       { silent: true },
     );
   });
+
+  it('persists default startup window mode (overlay vs windowed) via picasaViewer.updateSettings', async () => {
+    const initialStatus = {
+      enabled: true,
+      installed: true,
+      exePath: 'C:\\Program Files\\Tools3000\\Tools3000_Picasa_Viewer.exe',
+      registeredExtensions: ['jpg', 'png'],
+      registeredCount: 2,
+      supportedExtensions: ['jpg', 'png'],
+      supportedCount: 41,
+      allAssociated: false,
+      defaultZoomMode: 'auto_dpi',
+      defaultWindowMode: 'overlay',
+    };
+    const requestSpy = vi.spyOn(bridge, 'bridgeRequest').mockImplementation(async (method: string, params?: unknown) => {
+      if (method === 'picasaViewer.getStatus') return initialStatus;
+      if (method === 'picasaViewer.updateSettings') {
+        const mode = (params as { defaultWindowMode?: string })?.defaultWindowMode ?? 'overlay';
+        return { success: true, status: { ...initialStatus, defaultWindowMode: mode } };
+      }
+      return { success: true };
+    });
+
+    render(<PicasaViewerPage />);
+    const modeTrigger = await screen.findByRole('button', { name: 'picasaViewer.defaultWindowModeTitle' });
+    await act(async () => {
+      fireEvent.click(modeTrigger);
+    });
+    const windowedOption = await screen.findByRole('option', { name: 'picasaViewer.windowModeOptionWindowed' });
+    await act(async () => {
+      fireEvent.click(windowedOption);
+    });
+
+    expect(requestSpy).toHaveBeenCalledWith(
+      'picasaViewer.updateSettings',
+      { defaultWindowMode: 'windowed' },
+      { silent: true },
+    );
+  });
 });

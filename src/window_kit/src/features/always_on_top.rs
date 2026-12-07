@@ -5,7 +5,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::core::config::{resolve_color_or_accent, WindowKitConfig};
-use crate::core::constants::{ANIM_AOT_PULSE_MS, PIN_BORDER_WINDOW_CLASS};
+use crate::core::constants::{
+    ANIM_AOT_PULSE_MS, AOT_RESULT_FAILED_PERMISSION, AOT_RESULT_PINNED, AOT_RESULT_UNPINNED,
+    HOST_ALWAYS_ON_TOP_RESULT_MSG_NAME, HOST_MESSAGE_WINDOW_CLASS, PIN_BORDER_WINDOW_CLASS,
+};
 use crate::core::geometry::RectI;
 use crate::core::win_utils::{
     get_window_dpi, get_window_visual_rect, is_foreground_fullscreen, is_hung_window,
@@ -18,7 +21,7 @@ use crate::features::focus_border::{
 use crate::render::d2d::{
     ease_out_cubic, rect_f, render_layered_window_d2d, rgb_a, rounded_rect, SharedGraphics,
 };
-use crate::wk_info;
+use crate::{wk_info, wk_warn};
 use std::collections::HashMap;
 use std::sync::Once;
 use std::time::Instant;
@@ -26,12 +29,96 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowLongPtrW,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, LoadCursorW, RegisterClassExW, SetWindowPos,
-    ShowWindow, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, GetForegroundWindow,
+    GetWindowLongPtrW, IsIconic, IsWindow, IsWindowVisible, IsZoomed, LoadCursorW, PostMessageW,
+    RegisterClassExW, RegisterWindowMessageW, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
+    GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_HIDE, SW_SHOWNOACTIVATE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
+
+/// 窗口置顶切换精确结果（用于驱动原生 D2D 边框与宿主轻量 Toast 双重闭环）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlwaysOnTopToggleOutcome {
+    Pinned,
+    Unpinned,
+    FailedPermission,
+    Ignored,
+}
+
+impl AlwaysOnTopToggleOutcome {
+    /// 转换为回告 Tools3000 宿主的 WPARAM 状态码（Ignored 不触发 Toast）
+    pub fn to_host_code(self) -> Option<usize> {
+        match self {
+            Self::Pinned => Some(AOT_RESULT_PINNED),
+            Self::Unpinned => Some(AOT_RESULT_UNPINNED),
+            Self::FailedPermission => Some(AOT_RESULT_FAILED_PERMISSION),
+            Self::Ignored => None,
+        }
+    }
+}
+
+/// 根据切换前后的真实 WS_EX_TOPMOST 位与 SetWindowPos 返回值，精确归类置顶结果。
+/// 针对管理员提权目标窗口（UIPI 拦截），SetWindowPos 可能返回 Err 或返回 Ok 但未真正改变样式位，
+/// 统一判定为 FailedPermission 以给出明确提示而非盲切假边框。
+pub fn classify_topmost_toggle_outcome(
+    was_topmost: bool,
+    set_pos_ok: bool,
+    is_now_topmost: bool,
+) -> AlwaysOnTopToggleOutcome {
+    if was_topmost {
+        if set_pos_ok && !is_now_topmost {
+            AlwaysOnTopToggleOutcome::Unpinned
+        } else {
+            AlwaysOnTopToggleOutcome::FailedPermission
+        }
+    } else if set_pos_ok && is_now_topmost {
+        AlwaysOnTopToggleOutcome::Pinned
+    } else {
+        AlwaysOnTopToggleOutcome::FailedPermission
+    }
+}
+
+/// 通过宿主隐藏消息窗口异步回告置顶切换结果（零磁盘 I/O、零阻塞、不抢焦点）
+pub fn notify_host_always_on_top_result(
+    target_hwnd: HWND,
+    outcome: AlwaysOnTopToggleOutcome,
+    trace_id: &str,
+) -> bool {
+    let Some(code) = outcome.to_host_code() else {
+        return false;
+    };
+    let host_cls = to_wide(HOST_MESSAGE_WINDOW_CLASS);
+    let msg_wide = to_wide(HOST_ALWAYS_ON_TOP_RESULT_MSG_NAME);
+    let ok = unsafe {
+        match FindWindowW(PCWSTR(host_cls.as_ptr()), PCWSTR::null()) {
+            Ok(host_hwnd) if !host_hwnd.0.is_null() && IsWindow(host_hwnd).as_bool() => {
+                let msg_id = RegisterWindowMessageW(PCWSTR(msg_wide.as_ptr()));
+                if msg_id == 0 {
+                    false
+                } else {
+                    PostMessageW(
+                        host_hwnd,
+                        msg_id,
+                        WPARAM(code),
+                        LPARAM(target_hwnd.0 as isize),
+                    )
+                    .is_ok()
+                }
+            }
+            _ => false,
+        }
+    };
+    wk_info!(
+        trace_id,
+        "alwaysOnTop",
+        "notified host outcome={:?} hwnd=0x{:x} ok={}",
+        outcome,
+        target_hwnd.0 as isize,
+        ok
+    );
+    ok
+}
 
 struct PinnedEntry {
     target: HWND,
@@ -103,8 +190,8 @@ impl AlwaysOnTopManager {
             return false;
         }
         let key = hwnd.0 as isize;
-        unsafe {
-            let _ = SetWindowPos(
+        let set_ok = unsafe {
+            SetWindowPos(
                 hwnd,
                 HWND_TOPMOST,
                 0,
@@ -112,7 +199,21 @@ impl AlwaysOnTopManager {
                 0,
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+            .is_ok()
+        };
+        let is_now_topmost =
+            (unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 } & WS_EX_TOPMOST.0) != 0;
+        if !set_ok || !is_now_topmost {
+            wk_warn!(
+                trace_id,
+                "alwaysOnTop",
+                "workspace-pin denied (possibly elevated target) hwnd=0x{:x} set_ok={} topmost={}",
+                key,
+                set_ok,
+                is_now_topmost
             );
+            return false;
         }
         if !self.pinned.contains_key(&key) {
             let border_hwnd = if cfg.always_on_top.show_border {
@@ -139,72 +240,134 @@ impl AlwaysOnTopManager {
         true
     }
 
-    /// 切换当前前台合法用户窗口的置顶状态
-    pub fn toggle_foreground(
+    /// 切换指定目标窗口的置顶状态，真实校验 SetWindowPos 与最终 WS_EX_TOPMOST 位。
+    /// 支持由宿主 WindowKitController 定向透传 HWND 或由 QuickSwitch / 全局热键直接调用。
+    pub fn toggle_window(
         &mut self,
+        target_hwnd: HWND,
         cfg: &WindowKitConfig,
         gfx: &mut Option<SharedGraphics>,
         trace_id: &str,
-    ) -> bool {
-        let fg = resolve_foreground_or_target_hwnd();
-        if fg.0.is_null() || !is_manageable_window(fg, false, &cfg.excluded_apps) {
-            return false;
+    ) -> AlwaysOnTopToggleOutcome {
+        if target_hwnd.0.is_null()
+            || !unsafe { IsWindow(target_hwnd).as_bool() }
+            || !is_manageable_window(target_hwnd, false, &cfg.excluded_apps)
+        {
+            return AlwaysOnTopToggleOutcome::Ignored;
         }
-        let key = fg.0 as isize;
-        let ex_style = unsafe { GetWindowLongPtrW(fg, GWL_EXSTYLE) as u32 };
+        let key = target_hwnd.0 as isize;
+        let ex_style = unsafe { GetWindowLongPtrW(target_hwnd, GWL_EXSTYLE) as u32 };
         let is_currently_topmost = (ex_style & WS_EX_TOPMOST.0) != 0;
 
         if is_currently_topmost || self.pinned.contains_key(&key) {
-            unsafe {
-                let _ = SetWindowPos(
-                    fg,
+            // 若外部工具已提前取消置顶，则直接清理本地边框并返回 Unpinned
+            if !is_currently_topmost {
+                if let Some(entry) = self.pinned.remove(&key) {
+                    destroy_border_hwnd(entry.border_hwnd);
+                }
+                wk_info!(
+                    trace_id,
+                    "alwaysOnTop",
+                    "unpinned (already non-topmost) hwnd=0x{:x}",
+                    key
+                );
+                return AlwaysOnTopToggleOutcome::Unpinned;
+            }
+
+            let set_ok = unsafe {
+                SetWindowPos(
+                    target_hwnd,
                     HWND_NOTOPMOST,
                     0,
                     0,
                     0,
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+                .is_ok()
+            };
+            let is_now_topmost = (unsafe { GetWindowLongPtrW(target_hwnd, GWL_EXSTYLE) as u32 }
+                & WS_EX_TOPMOST.0)
+                != 0;
+            let outcome = classify_topmost_toggle_outcome(true, set_ok, is_now_topmost);
+            if outcome == AlwaysOnTopToggleOutcome::Unpinned {
+                if let Some(entry) = self.pinned.remove(&key) {
+                    destroy_border_hwnd(entry.border_hwnd);
+                }
+                wk_info!(trace_id, "alwaysOnTop", "unpinned hwnd=0x{:x}", key);
+            } else {
+                wk_warn!(
+                    trace_id,
+                    "alwaysOnTop",
+                    "unpin failed (possibly elevated target) hwnd=0x{:x} set_ok={} topmost={}",
+                    key,
+                    set_ok,
+                    is_now_topmost
                 );
             }
-            if let Some(entry) = self.pinned.remove(&key) {
-                destroy_border_hwnd(entry.border_hwnd);
-            }
-            wk_info!(trace_id, "alwaysOnTop", "unpinned hwnd=0x{:x}", key);
-            true
+            outcome
         } else {
-            unsafe {
-                let _ = SetWindowPos(
-                    fg,
+            let set_ok = unsafe {
+                SetWindowPos(
+                    target_hwnd,
                     HWND_TOPMOST,
                     0,
                     0,
                     0,
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+                .is_ok()
+            };
+            let is_now_topmost = (unsafe { GetWindowLongPtrW(target_hwnd, GWL_EXSTYLE) as u32 }
+                & WS_EX_TOPMOST.0)
+                != 0;
+            let outcome = classify_topmost_toggle_outcome(false, set_ok, is_now_topmost);
+            if outcome == AlwaysOnTopToggleOutcome::Pinned {
+                let border_hwnd = if cfg.always_on_top.show_border {
+                    create_border_window()
+                } else {
+                    None
+                };
+                self.pinned.insert(
+                    key,
+                    PinnedEntry {
+                        target: target_hwnd,
+                        border_hwnd,
+                        last_rect: RectI::default(),
+                        last_zoomed: false,
+                        last_visible: false,
+                        last_rendered_size: (0, 0),
+                        pulse_started: Some(Instant::now()),
+                        drag_hidden: None,
+                    },
+                );
+                wk_info!(trace_id, "alwaysOnTop", "pinned hwnd=0x{:x}", key);
+                self.sync_borders(cfg, gfx, false);
+            } else {
+                wk_warn!(
+                    trace_id,
+                    "alwaysOnTop",
+                    "pin failed (possibly elevated target) hwnd=0x{:x} set_ok={} topmost={}",
+                    key,
+                    set_ok,
+                    is_now_topmost
                 );
             }
-            let border_hwnd = if cfg.always_on_top.show_border {
-                create_border_window()
-            } else {
-                None
-            };
-            self.pinned.insert(
-                key,
-                PinnedEntry {
-                    target: fg,
-                    border_hwnd,
-                    last_rect: RectI::default(),
-                    last_zoomed: false,
-                    last_visible: false,
-                    last_rendered_size: (0, 0),
-                    pulse_started: Some(Instant::now()),
-                    drag_hidden: None,
-                },
-            );
-            wk_info!(trace_id, "alwaysOnTop", "pinned hwnd=0x{:x}", key);
-            self.sync_borders(cfg, gfx, false);
-            true
+            outcome
         }
+    }
+
+    /// 切换当前前台合法用户窗口的置顶状态（返回解析到的目标窗口句柄与精确切换结果）
+    pub fn toggle_foreground(
+        &mut self,
+        cfg: &WindowKitConfig,
+        gfx: &mut Option<SharedGraphics>,
+        trace_id: &str,
+    ) -> (HWND, AlwaysOnTopToggleOutcome) {
+        let fg = resolve_foreground_or_target_hwnd();
+        let outcome = self.toggle_window(fg, cfg, gfx, trace_id);
+        (fg, outcome)
     }
 
     /// 动画帧驱动：仅在刚置顶后的 230ms 内执行光晕收束，收敛后自动结束返回 false
@@ -503,4 +666,76 @@ unsafe extern "system" fn pin_border_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_pin_succeeds_only_when_api_ok_and_topmost_bit_set() {
+        assert_eq!(
+            classify_topmost_toggle_outcome(false, true, true),
+            AlwaysOnTopToggleOutcome::Pinned
+        );
+        assert_eq!(
+            classify_topmost_toggle_outcome(false, false, false),
+            AlwaysOnTopToggleOutcome::FailedPermission
+        );
+        assert_eq!(
+            classify_topmost_toggle_outcome(false, true, false),
+            AlwaysOnTopToggleOutcome::FailedPermission
+        );
+        assert_eq!(
+            classify_topmost_toggle_outcome(false, false, true),
+            AlwaysOnTopToggleOutcome::FailedPermission
+        );
+    }
+
+    #[test]
+    fn classify_unpin_succeeds_only_when_api_ok_and_topmost_bit_cleared() {
+        assert_eq!(
+            classify_topmost_toggle_outcome(true, true, false),
+            AlwaysOnTopToggleOutcome::Unpinned
+        );
+        assert_eq!(
+            classify_topmost_toggle_outcome(true, false, true),
+            AlwaysOnTopToggleOutcome::FailedPermission
+        );
+        assert_eq!(
+            classify_topmost_toggle_outcome(true, true, true),
+            AlwaysOnTopToggleOutcome::FailedPermission
+        );
+        assert_eq!(
+            classify_topmost_toggle_outcome(true, false, false),
+            AlwaysOnTopToggleOutcome::FailedPermission
+        );
+    }
+
+    #[test]
+    fn host_outcome_codes_match_ipc_contract() {
+        assert_eq!(
+            AlwaysOnTopToggleOutcome::Pinned.to_host_code(),
+            Some(AOT_RESULT_PINNED)
+        );
+        assert_eq!(
+            AlwaysOnTopToggleOutcome::Unpinned.to_host_code(),
+            Some(AOT_RESULT_UNPINNED)
+        );
+        assert_eq!(
+            AlwaysOnTopToggleOutcome::FailedPermission.to_host_code(),
+            Some(AOT_RESULT_FAILED_PERMISSION)
+        );
+        assert_eq!(AlwaysOnTopToggleOutcome::Ignored.to_host_code(), None);
+    }
+
+    #[test]
+    fn toggle_window_ignores_null_hwnd_without_mutating_state() {
+        let mut mgr = AlwaysOnTopManager::new();
+        let cfg = WindowKitConfig::default();
+        let mut gfx = None;
+        let outcome = mgr.toggle_window(HWND::default(), &cfg, &mut gfx, "test");
+        assert_eq!(outcome, AlwaysOnTopToggleOutcome::Ignored);
+        assert_eq!(mgr.pinned_count(), 0);
+    }
 }

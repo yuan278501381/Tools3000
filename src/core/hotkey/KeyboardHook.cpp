@@ -27,6 +27,9 @@ constexpr uint8_t kPhysBitLWin   = 0x40;
 constexpr uint8_t kPhysBitRWin   = 0x80;
 constexpr uint64_t kSoftReleaseWindowMs = 30000;
 constexpr uint64_t kNativeCaptureConsumedKeyUpTtlMs = 2000;
+constexpr uint64_t kHookSlowCallbackWarnMs = 50;
+constexpr uint64_t kHookSlowCallbackLogThrottleMs = 2000;
+constexpr uint64_t kAutoReinstallCooldownMs = 5000;
 
 uint8_t physicalBitForVk(DWORD vk) noexcept {
     switch (vk) {
@@ -85,6 +88,68 @@ KeyboardHook& KeyboardHook::instance() {
 
 bool KeyboardHook::isInstalled() const {
     return m_hookHandle.load(std::memory_order_acquire) != nullptr;
+}
+
+uint64_t KeyboardHook::lastHookEventTickMs() const noexcept {
+    return m_lastHookEventTickMs.load(std::memory_order_acquire);
+}
+
+uint64_t KeyboardHook::slowCallbackCount() const noexcept {
+    return m_slowCallbackCount.load(std::memory_order_acquire);
+}
+
+bool KeyboardHook::reinstall() {
+    // 严禁在键盘输入线程自身内部重装（避免自我 join 死锁）
+    if (GetCurrentThreadId() == m_threadId.load(std::memory_order_acquire)) {
+        LOG_WARN("KeyboardHook: reinstall refused on input thread itself");
+        return false;
+    }
+    if (m_reinstalling.exchange(true, std::memory_order_acq_rel)) {
+        return isInstalled();
+    }
+    struct ReinstallGuard {
+        std::atomic<bool>& flag;
+        ~ReinstallGuard() noexcept { flag.store(false, std::memory_order_release); }
+    } guard{m_reinstalling};
+
+    // uninstall() 仅释放 HHOOK 与输入线程，完整保留 m_hookHotkeys 与所有已注册回调/拦截器
+    uninstall();
+    const bool ok = install();
+    if (ok) {
+        LOG_INFO("KeyboardHook: WH_KEYBOARD_LL reinstalled cleanly with all callbacks and hook hotkeys preserved");
+    } else {
+        LOG_ERROR("KeyboardHook: WH_KEYBOARD_LL reinstall failed");
+    }
+    return ok;
+}
+
+bool KeyboardHook::ensureHealthyOnExternalTrigger(uint64_t staleThresholdMs) {
+    if (!isInstalled()) {
+        return false;
+    }
+    const uint64_t nowMs = GetTickCount64();
+    const uint64_t lastEventMs = m_lastHookEventTickMs.load(std::memory_order_acquire);
+    const uint64_t lastInstallMs = m_lastInstallTickMs.load(std::memory_order_acquire);
+    const uint64_t anchorMs = (lastEventMs >= lastInstallMs) ? lastEventMs : lastInstallMs;
+    if (anchorMs == 0 || nowMs < anchorMs || (nowMs - anchorMs) < staleThresholdMs) {
+        return true;
+    }
+
+    // 5 秒防抖冷却，杜绝高频触发 WM_HOTKEY 时重复重装风暴
+    uint64_t prevAttemptMs = m_lastAutoReinstallTickMs.load(std::memory_order_acquire);
+    if (prevAttemptMs != 0 && nowMs >= prevAttemptMs && (nowMs - prevAttemptMs) < kAutoReinstallCooldownMs) {
+        return false;
+    }
+    if (!m_lastAutoReinstallTickMs.compare_exchange_strong(prevAttemptMs, nowMs, std::memory_order_acq_rel)) {
+        return false;
+    }
+
+    const uint64_t idleMs = nowMs - anchorMs;
+    LOG_WARN(
+        "KeyboardHook: stale WH_KEYBOARD_LL detected on external trigger (idleMs={}, thresholdMs={}), auto-reinstalling",
+        idleMs,
+        staleThresholdMs);
+    return reinstall();
 }
 
 void KeyboardHook::reclaimRetiredCallbacksLocked() noexcept {
@@ -233,6 +298,9 @@ void KeyboardHook::inputThreadWorker(HANDLE readyEvent) {
     );
 
     if (hook) {
+        const uint64_t nowMs = GetTickCount64();
+        m_lastInstallTickMs.store(nowMs, std::memory_order_release);
+        m_lastHookEventTickMs.store(nowMs, std::memory_order_release);
         m_hookHandle.store(hook, std::memory_order_release);
     } else {
         LOG_ERROR("SetWindowsHookExW(WH_KEYBOARD_LL) failed, error={}", GetLastError());
@@ -779,6 +847,41 @@ void KeyboardHook::setDirectTypeInterceptor(std::function<bool(const KBDLLHOOKST
 
 LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     auto& self = KeyboardHook::instance();
+    const uint64_t entryTickMs = GetTickCount64();
+    // 纯原子无锁刷新最后回调时间戳（~1ns），供 WM_HOTKEY 等外部触发检测 WH_KEYBOARD_LL 是否被内核静默摘除
+    self.m_lastHookEventTickMs.store(entryTickMs, std::memory_order_release);
+
+    struct HookLatencyGuard {
+        KeyboardHook& owner;
+        uint64_t startMs;
+        WPARAM wp;
+        LPARAM lp;
+        int code;
+        ~HookLatencyGuard() noexcept {
+            const uint64_t endMs = GetTickCount64();
+            if (endMs <= startMs) return;
+            const uint64_t elapsedMs = endMs - startMs;
+            if (elapsedMs >= kHookSlowCallbackWarnMs) {
+                const uint64_t totalSlow = owner.m_slowCallbackCount.fetch_add(1, std::memory_order_relaxed) + 1;
+                uint64_t prevLogMs = owner.m_lastSlowLogTickMs.load(std::memory_order_relaxed);
+                if (prevLogMs == 0 || endMs < prevLogMs || (endMs - prevLogMs) >= kHookSlowCallbackLogThrottleMs) {
+                    if (owner.m_lastSlowLogTickMs.compare_exchange_strong(prevLogMs, endMs, std::memory_order_acq_rel)) {
+                        DWORD vk = 0;
+                        if (code >= 0 && lp != 0) {
+                            vk = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp)->vkCode;
+                        }
+                        LOG_WARN(
+                            "KeyboardHook: WH_KEYBOARD_LL callback latency={}ms >= {}ms (vk=0x{:X}, wParam=0x{:X}, slowCount={})",
+                            elapsedMs,
+                            kHookSlowCallbackWarnMs,
+                            vk,
+                            static_cast<uintptr_t>(wp),
+                            totalSlow);
+                    }
+                }
+            }
+        }
+    } latencyGuard{self, entryTickMs, wParam, lParam, nCode};
 
     // ── 残余配对 KeyUp 零漏拦截（单次原子读快路径；即使录制态已在 KeyDown 后立即结束，仍拦截松手 KeyUp 防止唤醒 Win11 截图工具）──
     if (nCode >= 0 &&

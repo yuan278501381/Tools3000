@@ -475,8 +475,10 @@ describe('parseQueryKeywords & Content Search Syntax Helpers', () => {
       '"C:\\" doc: alpha | "C:\\" beta',
     );
 
-    // 离线前缀 (app:/b:/cmd:) 不应被文件系统路径污染
+    // 离线前缀 (app:/b:/cmd:/set:/setting:/settings:) 不应被文件系统路径污染
     expect(composeBackendSearchQuery('cmd:taskmgr', 'all', null, 'D:\\My Projects')).toBe('cmd:taskmgr');
+    expect(composeBackendSearchQuery('set:wifi', 'all', null, 'D:\\My Projects')).toBe('set:wifi');
+    expect(composeBackendSearchQuery('settings:display', 'all', null, 'D:\\My Projects')).toBe('settings:display');
     expect(composeBackendSearchQuery('calc', 'app', null, 'D:\\My Projects')).toBe('app:calc');
   });
 });

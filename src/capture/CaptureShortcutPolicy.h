@@ -51,6 +51,7 @@ struct CaptureActionShortcut {
     std::string canonical;
 
     bool isBound() const noexcept { return vk != 0; }
+    bool isMouseButton() const noexcept { return vk == VK_MBUTTON; }
 
     bool matches(WPARAM keyVk, bool isCtrl, bool isShift, bool isAlt, bool isWin = false) const noexcept {
         return vk != 0 &&
@@ -173,6 +174,11 @@ inline bool parseCaptureMainKeyToken(const std::string& upper, WPARAM& outVk, st
     if (upper == "PRINTSCREEN" || upper == "PRTSC")   { outVk = VK_SNAPSHOT; outName = "PrintScreen"; return true; }
     if (upper == "PAUSE")                             { outVk = VK_PAUSE;    outName = "Pause";       return true; }
     if (upper == "SCROLLLOCK")                        { outVk = VK_SCROLL;   outName = "ScrollLock";  return true; }
+    if (upper == "MOUSEMIDDLE" || upper == "MIDDLECLICK" || upper == "MBUTTON" || upper == "MIDCLICK") {
+        outVk = VK_MBUTTON;
+        outName = "MouseMiddle";
+        return true;
+    }
     return false;
 }
 

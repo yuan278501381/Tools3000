@@ -4472,3 +4472,44 @@
    - 解除截图界面内贴图 (`Pin`, 默认 `Ctrl+T`)、提取文字 (`OCR`, 默认 `Ctrl+O`)、原位翻译 (`Translate`, 默认 `Ctrl+Shift+T`) 与长截图 (`ScrollCapture`, 首次新增默认 `Ctrl+L`) 的写死限制，支持自由绑定组合键或单键、清空即解绑（重启不回弹）与一键恢复默认；
    - 全链路单一事实源动态回显：工具栏悬浮 Tooltip、UIA 无障碍快捷键、左下角快捷键提示 HUD 及长截图瞬态热键/悬浮控制栏键帽 100% 实时跟随配置（解绑自动隐藏键帽与提示行）；
    - 「快捷键一览」(`HotkeysPage`) 优雅分层为「全局快捷键」与「功能内快捷键 · 截图界面（仅截图时生效，不占用系统全局热键、不与其他软件冲突、仅在截图域内互检冲突）」，与「截图设置页」通过 `capture:shortcutsChanged` 实时双向联动，全量补齐 8 套前端与 6 套原生词典。
+
+
+
+---
+
+## 2026-12-07 社区 Issues 集中攻坚（`#108`/`#97`/`#106`/`#107`/`#109`/`#101`/`#102`/`#103`/`#105`）全栈根治与体验重构（`feat/v1.6.31-community-fixes-and-enhancements`）
+1. **原生 Slint 剪贴板诱发 `WH_KEYBOARD_LL` 失效、无法拖窗/退窗与低内存 Purge 风暴根治 (`#108`/`#97`, `SlintClipboardWindow.cpp`, `src/clipboard_ui/src/{media,win32_host,ui_runtime}.rs`, `KeyboardHook.{h,cpp}`)**:
+   - **实机日志铁证与四重根因**：
+     1. 后台预热线程在 `THREAD_MODE_BACKGROUND_BEGIN` 下调用 `LoadLibraryW` 与 COM `CoCreateInstance(CLSID_WICImagingFactory)`，易持有全局 `LdrpLoaderLock`/COM 锁触发优先级反转拖慢主消息泵；
+     2. `winit-0.30.13` 同进程无条件注册全局 `RegisterRawInputDevices`，干扰宿主低级键盘钩子链路；
+     3. `cleanupIdleWindowResources(PurgeWindow/LowMemory)` 在 `m_hwnd == nullptr` 时未短路，低内存压力下反复触发锁堆与工作集修剪，且 `purge_window()` 漏掉 `set_active_hwnd(0)` 遗留僵尸 HWND、`RUNTIME_SHUTTING_DOWN` 析构后永不复位；
+     4. 无焦点态 `begin_window_drag_move(hwnd)` 漏掉 `set_no_activate_mode(false)` + `SetForegroundWindow` 便直接投递 `SC_MOVE (0xF012)` 被系统拒绝；无焦点态 `Esc` 仅依赖低级钩子缺少双通道兜底。
+   - **架构铁律**：
+     - `ScopedBackgroundIoPriority` 严禁跨越 `LoadLibraryW`、DLL 初始化或 COM `CoCreateInstance`，仅包裹纯文件预读；WIC 工厂在普通优先级初始化后再降权，退出前先恢复优先级再释放 COM；
+     - Slint 宿主窗口创建后立即执行 `unregister_winit_raw_input_devices()`（`RIDEV_REMOVE`）剥离 `winit` 同进程 Raw Input 监听；
+     - `KeyboardHook` 新增无锁 `m_lastHookEventTickMs`、`>= 50ms` 慢回调告警与 `ensureHealthyOnExternalTrigger()`（外部 `WM_HOTKEY` 唤醒时按 5s 防抖自动无损 `reinstall()` 自愈）；
+     - 同步落地剪贴板面板顶栏一键清空非置顶（3s 两段防误删）、列表卡片悬停/选中快捷操作图标条与顶栏专属舒适拖窗热区。
+2. **无边框最大化误判全屏游戏 & Win11 窗口化全屏截图唤起任务栏 (`#102`/`#109`, `WinUtils.cpp`, `CaptureOverlay.{h,cpp}`)**:
+   - `WinUtils::isWindowFullscreen` 对无 `WS_CAPTION` 的 `IsZoomed` 最大化桌面软件与工作区窗口放行，`classifyFullscreenScene` 严禁将未知无边框应用兜底误判为 `FullscreenScene::Game`；
+   - `CaptureOverlay` 唤起前记录前台全屏态，动态切换 `NonRudeHWND` 属性避免抢断 DWM 全屏会话引发任务栏弹起，退场后平稳归还前台全屏焦点。
+3. **录屏演播室标注拖动消失 & 文本光标直编 (`#107`, `StudioPreviewWindow*.{h,cpp}`, `StudioVideoCompositorAnnotations.cpp`, `StudioSingleLineEditor.h`)**:
+   - 统一渲染与交互命中时间源为 `eval.ptsMs = llround(srcSec * 1000.0)`，补齐演示首帧 48ms 下限与 `onPlaybackTick` 顺序，消除拖动瞬间超时间窗消失；
+   - 抽象纯 DWrite 单行编辑器 `StudioSingleLineEditor` 接管标注文字/水印/导出文件名框，支持真实光标命中、鼠标拖选、方向键/`Home`/`End`/剪贴板全套编辑。
+4. **贴图交互体系全面升级 (`#101`/`#102`/`#103`, `PinWindow*.{h,cpp}`, `PinInputController.{h,cpp}`, `PinFloatingBarWindow.{h,cpp}`, `PinImageContextMenu.{h,cpp}`, `PinContextMenuModel.{h,cpp}`, `CaptureOverlay.cpp`, `CaptureShortcutPolicy.h`)**:
+   - OCR 文本块命中保护优先于边缘缩放（同时收紧缩放边缘热区 `<= 5.0 DIP` 且 `<= extent / 5`）；贴图二次编辑补齐 `CaptureCompletionAction::Copy` 落剪贴板与 Toast；
+   - 小尺寸贴图挂载独立无焦点外置浮窗 `PinFloatingBarWindow` 彻底解决悬停工具栏/选字浮岛被物理窗口裁切；
+   - `toggleHideAll()` 升级为有可见则全隐藏、全隐藏则全恢复的反复切换闭环（含分组兜底、状态 Toast、单张贴图右键可见与设置页入口）；新增交互模式（拖拽优先/划词优先）、悬浮栏扩展按钮、描边框开关、截图动作中键绑定、贴图中键关闭、一键全屏录屏热键及 HKCU 图片右键「贴图到屏幕」（`--pin-image` 单实例转发）。
+5. **窗口置顶视觉反馈、QuickLook 无黑边+双向联动与 Picasa 看图器秒开 (`#101`/`#102`, `src/window_kit/*`, `BuiltinCommandBus.cpp`, `QuickLookWindow.{h,cpp}`, `QuickLookExplorerSync.h`, `src/viewer/src/*`)**:
+   - WindowKit 置顶命令与内置 `ToggleTopmost` 双轨打通，实测 `WS_EX_TOPMOST` 并经 `Tools3000_WindowKit_AlwaysOnTopResult` 弹出状态 Toast；
+   - QuickLook 移除 `max-height: 70vh` 黑边并校准 `chromeW=18, chromeH=114`，解决顶栏按钮抢焦吞 `Space`/方向键并支持左右切图，打开即后台异步预热同目录，通过 `IFolderView::SelectItem` 按真实视图顺序双向同步 Explorer 选中高亮；
+   - Rust Picasa 看图器将目录枚举迁至后台线程（`WM_VIEWER_SIBLINGS_READY`）实现首图秒开，新增浮层/独立窗口默认启动模式与几何记忆、顶部微晶抓手拖出独立窗，右键直达「贴图到屏幕」与「打开看图设置」（`--open-settings picasa_viewer`）。
+6. **搜索去冲突/88 项离线设置/首页固定、侧边栏防挤压与全站 Modal 防误关 (`#105`/`#106`/`#101`, `ContextualShortcutPolicy.h`, `SystemCommandCatalog.{h,cpp}`, `SearchPinnedBar.tsx`, `Sidebar.css`, `UIKit.tsx`, `KeyboardRemapperPage.tsx`)**:
+   - 默认搜索预览快捷键由 `Alt+Space` 迁移至 `Alt+P`（列表单按 `Space` 保留，历史未定制值自动无感迁移），让搜索窗开启时再按 `Alt+Space` 回归纯 Toggle 关闭；
+   - 离线内置 88 项 Windows 10/11 `ms-settings:` 检索（`set:`/`setting:`/`settings:` 前缀，严守 `DEMAND_START`）与首页固定常用搜索卡片（`localStorage` + `/search/uiPreferences.pinnedSearches` 双通道持久化）；
+   - `Sidebar.css` 补齐 `flex-shrink: 0` 根治矮窗挤压；`UIKit` / `SearchRenameModal` / `OnboardingModal` 统一三态 `mouseDownOnBackdropRef` 防拖选误关；键盘映射支持单键「仅无修饰键生效」及全局透传快捷键白名单 `passthroughShortcuts`。
+7. **验证基线与 CAT-TIA 注意事项**：
+   - 本轮全部 16 语种前端词典对齐 4,707 键、14 语种原生词典对齐 1,367 键；VS Release C++ 全量编译 0 错误，CAT-TIA 22/22 全绿（C++ 7 域 1,136 用例、Rust 4 Crate 200 用例 + ARM64 交叉检查 0 警告、前端 ESLint/tsc/Vitest、8 重静态门禁全通过）；
+   - `scripts/test.ps1` 仅跑已编二进制且禁缓存参数为 `-NoCache` / `-Mode full-nocache`，修改 C++ 后须先通过 VS `cmake.exe` 重编再执行门禁。
+8. **插件 DLL 自绘窗口类隔离与热重载防 CFG 闪退铁律 (`PinFloatingBarWindow.cpp`, `PinContextMenu.cpp`, `PinGroupBarOverlay.cpp`)**:
+   - **血泪根因**：在动态可卸载 DLL（如 `Plugin_Capture.dll`）中若用 `GetModuleHandleW(nullptr)` 注册 `WNDCLASS` 且不在 `shutdown()` 中执行 `UnregisterClassW`，当插件停用卸载并再次加载（ASLR 基址变化）后，`CreateWindowExW` 命中残留类表跳转到旧基址 `lpfnWndProc`，直接触发 Windows CFG `FAST_FAIL_GUARD_ICALL_CHECK_FAILURE`（`0xC0000409`）。
+   - **终局铁律**：所有插件内 Win32 自绘窗口类注册必须通过 `GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, ...)` 获取当前模块真实 `HINSTANCE`，遇 `ERROR_CLASS_ALREADY_EXISTS` 先 `UnregisterClassW` 再重注册，并在 `shutdown()` 销毁窗口后严格 `UnregisterClassW` 并复位静态注册标记。

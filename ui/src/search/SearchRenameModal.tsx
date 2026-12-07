@@ -27,8 +27,10 @@ export const SearchRenameModal: React.FC<SearchRenameModalProps> = ({
   const { t } = useTranslation();
   const fallbackInputRef = useRef<HTMLInputElement | null>(null);
   const resolvedInputRef = inputRef ?? fallbackInputRef;
+  const mouseDownOnBackdropRef = useRef<boolean | null>(null);
 
   useEffect(() => {
+    mouseDownOnBackdropRef.current = null;
     if (renameTarget.visible) {
       const targetResult = renameTarget.result;
       const timer = window.setTimeout(() => {
@@ -72,7 +74,20 @@ export const SearchRenameModal: React.FC<SearchRenameModalProps> = ({
   const res = renameTarget.result;
 
   return (
-    <div className="search-modal-overlay" onClick={onClose}>
+    <div
+      className="search-modal-overlay"
+      onMouseDown={(e) => {
+        mouseDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const shouldClose =
+          e.target === e.currentTarget && mouseDownOnBackdropRef.current !== false;
+        mouseDownOnBackdropRef.current = null;
+        if (shouldClose) {
+          onClose();
+        }
+      }}
+    >
       <div
         className="search-rename-card"
         role="dialog"

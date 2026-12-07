@@ -403,6 +403,16 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
         if (id == Hit_ModalNameInput) {
             m_editingExportName = true;
             m_openDropdown = ExportDropdownKind::None;
+            const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+            StudioSingleLineEditor::beginMouseDown(
+                m_dwriteFactory.Get(),
+                m_inputEditFmt ? m_inputEditFmt.Get() : m_bodyFmt.Get(),
+                m_exportFileNameStem,
+                m_exportNameEditState,
+                lx, ly, shiftDown, isDoubleClick);
+            if (m_exportNameEditState.mouseSelecting) {
+                SetCapture(m_hwnd);
+            }
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
         }
@@ -683,6 +693,22 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
             m_playing = false;
             m_editingWatermarkText = true;
             m_config.watermark.enabled = true;
+            // 统一将真实换行转为 "\\n"，保障渲染与游标索引 1:1 对齐
+            std::string& tpl = m_config.watermark.textTemplate;
+            for (size_t pos = 0; (pos = tpl.find('\n', pos)) != std::string::npos; pos += 2) {
+                tpl.replace(pos, 1, "\\n");
+            }
+            const std::wstring wtxt = tools3000::core::WinUtils::utf8ToWstring(tpl);
+            const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+            StudioSingleLineEditor::beginMouseDown(
+                m_dwriteFactory.Get(),
+                m_inputEditFmt ? m_inputEditFmt.Get() : m_bodyFmt.Get(),
+                wtxt,
+                m_wmTextEditState,
+                lx, ly, shiftDown, isDoubleClick);
+            if (m_wmTextEditState.mouseSelecting) {
+                SetCapture(m_hwnd);
+            }
             WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
@@ -694,6 +720,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
                 tpl += "\\n";
             }
             m_config.watermark.enabled = true;
+            m_wmTextEditState.resetToEnd(tools3000::core::WinUtils::utf8ToWstring(tpl));
             WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
             requestImmediatePreviewRefresh(true);
             return;
@@ -701,6 +728,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
         if (id == Hit_WatermarkPresetDualLine) {
             m_config.watermark.textTemplate = "{user}\\n{date} {time}";
             m_config.watermark.enabled = true;
+            m_wmTextEditState.resetToEnd(tools3000::core::WinUtils::utf8ToWstring(m_config.watermark.textTemplate));
             WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
             requestImmediatePreviewRefresh(true);
             return;
@@ -759,6 +787,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
                     }
                 }
                 m_config.watermark.enabled = true;
+                m_wmTextEditState.resetToEnd(tools3000::core::WinUtils::utf8ToWstring(m_config.watermark.textTemplate));
                 WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
                 requestImmediatePreviewRefresh(true);
             }
@@ -804,6 +833,20 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
         if (id == Hit_AnnTextInputBox) {
             m_playing = false;
             m_editingAnnotationText = true;
+            if (m_selectedAnnIdx >= 0 && m_selectedAnnIdx < static_cast<int>(m_timeline.annotations.size())) {
+                const std::wstring wtxt = tools3000::core::WinUtils::utf8ToWstring(
+                    m_timeline.annotations[static_cast<size_t>(m_selectedAnnIdx)].text);
+                const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                StudioSingleLineEditor::beginMouseDown(
+                    m_dwriteFactory.Get(),
+                    m_inputEditFmt ? m_inputEditFmt.Get() : m_bodyFmt.Get(),
+                    wtxt,
+                    m_annTextEditState,
+                    lx, ly, shiftDown, isDoubleClick);
+                if (m_annTextEditState.mouseSelecting) {
+                    SetCapture(m_hwnd);
+                }
+            }
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
         }
@@ -835,6 +878,11 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
                     m_activeTab = LeftRailTab::Watermark;
                     if (isDoubleClick && m_config.watermark.mode == WatermarkMode::CornerText) {
                         m_editingWatermarkText = true;
+                        std::string& tpl = m_config.watermark.textTemplate;
+                        for (size_t pos = 0; (pos = tpl.find('\n', pos)) != std::string::npos; pos += 2) {
+                            tpl.replace(pos, 1, "\\n");
+                        }
+                        m_wmTextEditState.resetToEnd(tools3000::core::WinUtils::utf8ToWstring(tpl));
                         InvalidateRect(m_hwnd, nullptr, FALSE);
                         return;
                     }
@@ -872,6 +920,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
                 m_activeTab = LeftRailTab::Annotations;
                 if (hitPart == StageAnnDragKind::MoveBody && isDoubleClick && isTextLikeAnnotation(ann.kind)) {
                     m_editingAnnotationText = true;
+                    m_annTextEditState.resetToEnd(tools3000::core::WinUtils::utf8ToWstring(ann.text));
                 } else {
                     pushUndoSnapshot();
                     m_stageAnnDrag = hitPart;
@@ -1021,6 +1070,7 @@ void StudioPreviewWindow::handleMouseDown(float lx, float ly, bool isDoubleClick
                 auto& ann = m_timeline.annotations[static_cast<size_t>(idx)];
                 if (isDoubleClick && isTextLikeAnnotation(ann.kind)) {
                     m_editingAnnotationText = true;
+                    m_annTextEditState.resetToEnd(tools3000::core::WinUtils::utf8ToWstring(ann.text));
                 } else {
                     pushUndoSnapshot();
                     const float edgeTol = (std::min)(7.0f, (it->rect.right - it->rect.left) * 0.28f);
@@ -1470,6 +1520,38 @@ void StudioPreviewWindow::handleMouseMove(float lx, float ly, bool leftButtonDow
         return;
     }
 
+    if (m_exportNameEditState.mouseSelecting && leftButtonDown && m_exportModalOpen && m_editingExportName) {
+        if (StudioSingleLineEditor::updateMouseDrag(
+                m_dwriteFactory.Get(),
+                m_inputEditFmt ? m_inputEditFmt.Get() : m_bodyFmt.Get(),
+                m_exportFileNameStem, m_exportNameEditState, lx, ly)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        return;
+    }
+    if (m_wmTextEditState.mouseSelecting && leftButtonDown && !m_exportModalOpen && m_editingWatermarkText) {
+        const std::wstring wtxt = tools3000::core::WinUtils::utf8ToWstring(m_config.watermark.textTemplate);
+        if (StudioSingleLineEditor::updateMouseDrag(
+                m_dwriteFactory.Get(),
+                m_inputEditFmt ? m_inputEditFmt.Get() : m_bodyFmt.Get(),
+                wtxt, m_wmTextEditState, lx, ly)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        return;
+    }
+    if (m_annTextEditState.mouseSelecting && leftButtonDown && !m_exportModalOpen && m_editingAnnotationText &&
+        m_selectedAnnIdx >= 0 && m_selectedAnnIdx < static_cast<int>(m_timeline.annotations.size())) {
+        const std::wstring wtxt = tools3000::core::WinUtils::utf8ToWstring(
+            m_timeline.annotations[static_cast<size_t>(m_selectedAnnIdx)].text);
+        if (StudioSingleLineEditor::updateMouseDrag(
+                m_dwriteFactory.Get(),
+                m_inputEditFmt ? m_inputEditFmt.Get() : m_bodyFmt.Get(),
+                wtxt, m_annTextEditState, lx, ly)) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
+        return;
+    }
+
     if (m_watermarkStageDragMode != 0 && leftButtonDown) {
         if (m_watermarkStageDragMode == 1) {
             const float bmpDrawW = (std::max)(1.0f, m_lastBitmapDrawRect.right - m_lastBitmapDrawRect.left);
@@ -1772,6 +1854,18 @@ void StudioPreviewWindow::handleMouseUp() {
         return;
     }
 
+    const bool hadTextSelect = m_annTextEditState.mouseSelecting ||
+                               m_wmTextEditState.mouseSelecting ||
+                               m_exportNameEditState.mouseSelecting;
+    m_annTextEditState.mouseSelecting = false;
+    m_wmTextEditState.mouseSelecting = false;
+    m_exportNameEditState.mouseSelecting = false;
+    if (hadTextSelect) {
+        ReleaseCapture();
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
+    }
+
     const bool hadWmDrag = (m_watermarkStageDragMode != 0);
     const bool hadZoomFocusDrag = m_draggingZoomFocus;
     const SliderDragKind endedSlider = m_activeSlider;
@@ -1826,21 +1920,7 @@ void StudioPreviewWindow::handleCharInput(wchar_t ch) {
     if (m_preparingSession || m_exporting.load(std::memory_order_acquire)) return;
 
     if (m_exportModalOpen && m_editingExportName) {
-        if (ch == L'\b') {
-            if (!m_exportFileNameStem.empty()) {
-                m_exportFileNameStem.pop_back();
-                m_userEditedExportStem = true;
-                InvalidateRect(m_hwnd, nullptr, FALSE);
-            }
-            return;
-        }
-        if (ch == L'\r' || ch == L'\n') {
-            m_editingExportName = false;
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-        if (isValidFileNameChar(ch) && m_exportFileNameStem.size() < 96) {
-            m_exportFileNameStem.push_back(ch);
+        if (StudioSingleLineEditor::handleCharInput(ch, m_exportFileNameStem, m_exportNameEditState, 96, true)) {
             m_userEditedExportStem = true;
             InvalidateRect(m_hwnd, nullptr, FALSE);
         }
@@ -1849,22 +1929,7 @@ void StudioPreviewWindow::handleCharInput(wchar_t ch) {
 
     if (!m_exportModalOpen && m_editingWatermarkText) {
         std::wstring wtxt = tools3000::core::WinUtils::utf8ToWstring(m_config.watermark.textTemplate);
-        if (ch == L'\b') {
-            if (!wtxt.empty()) {
-                wtxt.pop_back();
-                m_config.watermark.textTemplate = tools3000::core::WinUtils::wstringToUtf8(wtxt);
-                WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
-                requestImmediatePreviewRefresh(true);
-            }
-            return;
-        }
-        if (ch == L'\r' || ch == L'\n') {
-            m_editingWatermarkText = false;
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-        if (ch >= 32 && wtxt.size() < 110) {
-            wtxt.push_back(ch);
+        if (StudioSingleLineEditor::handleCharInput(ch, wtxt, m_wmTextEditState, 110, false)) {
             m_config.watermark.textTemplate = tools3000::core::WinUtils::wstringToUtf8(wtxt);
             m_config.watermark.enabled = true;
             WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
@@ -1877,28 +1942,10 @@ void StudioPreviewWindow::handleCharInput(wchar_t ch) {
         m_selectedAnnIdx >= 0 && m_selectedAnnIdx < static_cast<int>(m_timeline.annotations.size())) {
         auto& ann = m_timeline.annotations[static_cast<size_t>(m_selectedAnnIdx)];
         std::wstring wtxt = tools3000::core::WinUtils::utf8ToWstring(ann.text);
-        if (ch == L'\b') {
-            if (!wtxt.empty()) {
-                wtxt.pop_back();
-                ann.text = tools3000::core::WinUtils::wstringToUtf8(wtxt);
-                if (ann.kind == StudioAnnotationKind::StepBadge) {
-                    ann.customStepText = !ann.text.empty();
-                    if (!ann.customStepText) resequenceAutoStepBadges();
-                }
-                requestImmediatePreviewRefresh(true);
-            }
-            return;
-        }
-        if (ch == L'\r' || ch == L'\n') {
-            m_editingAnnotationText = false;
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-        if (ch >= 32 && wtxt.size() < 64) {
-            wtxt.push_back(ch);
+        if (StudioSingleLineEditor::handleCharInput(ch, wtxt, m_annTextEditState, 64, false)) {
             ann.text = tools3000::core::WinUtils::wstringToUtf8(wtxt);
             if (ann.kind == StudioAnnotationKind::StepBadge) {
-                ann.customStepText = true;
+                ann.customStepText = !ann.text.empty();
             }
             requestImmediatePreviewRefresh(true);
         }
@@ -1909,6 +1956,7 @@ void StudioPreviewWindow::handleKeyDown(WPARAM vk) {
     if (m_preparingSession || m_exporting.load(std::memory_order_acquire)) return;
 
     const bool ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 
     if (m_closeConfirmModalOpen) {
         if (vk == VK_ESCAPE) {
@@ -1937,96 +1985,81 @@ void StudioPreviewWindow::handleKeyDown(WPARAM vk) {
             return;
         }
 
+        if (m_editingExportName) {
+            if (vk == VK_ESCAPE && m_openDropdown != ExportDropdownKind::None) {
+                m_openDropdown = ExportDropdownKind::None;
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+                return;
+            }
+            const auto kr = StudioSingleLineEditor::handleKeyDown(
+                m_hwnd, vk, ctrlDown, shiftDown, m_exportFileNameStem, m_exportNameEditState, 96, true);
+            if (kr.finishEditing) {
+                m_editingExportName = false;
+            }
+            if (kr.textChanged) {
+                m_userEditedExportStem = true;
+            }
+            if (kr.handled) {
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+            return;
+        }
+
         if (vk == VK_ESCAPE) {
             if (m_openDropdown != ExportDropdownKind::None) {
                 m_openDropdown = ExportDropdownKind::None;
-            } else if (m_editingExportName) {
-                m_editingExportName = false;
             } else {
                 m_exportModalOpen = false;
             }
             InvalidateRect(m_hwnd, nullptr, FALSE);
             return;
         }
-        if (m_editingExportName && ctrlDown && vk == 'V') {
-            if (OpenClipboard(m_hwnd)) {
-                if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
-                    if (const auto* wptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
-                        for (size_t i = 0; wptr[i] != L'\0' && m_exportFileNameStem.size() < 96; ++i) {
-                            if (isValidFileNameChar(wptr[i])) {
-                                m_exportFileNameStem.push_back(wptr[i]);
-                                m_userEditedExportStem = true;
-                            }
-                        }
-                        GlobalUnlock(hData);
-                    }
-                }
-                CloseClipboard();
-                InvalidateRect(m_hwnd, nullptr, FALSE);
-            }
-            return;
-        }
-        if (!m_editingExportName && vk == VK_RETURN) {
+        if (vk == VK_RETURN) {
             startAsyncExport();
         }
         return;
     }
 
     if (m_editingWatermarkText) {
-        if (vk == VK_ESCAPE) {
+        std::wstring wtxt = tools3000::core::WinUtils::utf8ToWstring(m_config.watermark.textTemplate);
+        const auto kr = StudioSingleLineEditor::handleKeyDown(
+            m_hwnd, vk, ctrlDown, shiftDown, wtxt, m_wmTextEditState, 110, false);
+        if (kr.finishEditing) {
             m_editingWatermarkText = false;
-            InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
         }
-        if (ctrlDown && vk == 'V') {
-            if (OpenClipboard(m_hwnd)) {
-                if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
-                    if (const auto* wptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
-                        std::wstring cur = tools3000::core::WinUtils::utf8ToWstring(m_config.watermark.textTemplate);
-                        for (size_t i = 0; wptr[i] != L'\0' && cur.size() < 110; ++i) {
-                            if (wptr[i] >= 32) cur.push_back(wptr[i]);
-                        }
-                        m_config.watermark.textTemplate = tools3000::core::WinUtils::wstringToUtf8(cur);
-                        m_config.watermark.enabled = true;
-                        WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
-                        GlobalUnlock(hData);
-                    }
-                }
-                CloseClipboard();
-                requestImmediatePreviewRefresh(true);
-            }
-            return;
+        if (kr.textChanged) {
+            m_config.watermark.textTemplate = tools3000::core::WinUtils::wstringToUtf8(wtxt);
+            m_config.watermark.enabled = true;
+            WatermarkRenderer::saveStudioWatermarkConfig(m_config.watermark);
+            requestImmediatePreviewRefresh(true);
+        } else if (kr.handled) {
+            InvalidateRect(m_hwnd, nullptr, FALSE);
         }
         return;
     }
 
     if (m_editingAnnotationText) {
-        if (vk == VK_ESCAPE) {
+        if (m_selectedAnnIdx >= 0 && m_selectedAnnIdx < static_cast<int>(m_timeline.annotations.size())) {
+            auto& ann = m_timeline.annotations[static_cast<size_t>(m_selectedAnnIdx)];
+            std::wstring wtxt = tools3000::core::WinUtils::utf8ToWstring(ann.text);
+            const auto kr = StudioSingleLineEditor::handleKeyDown(
+                m_hwnd, vk, ctrlDown, shiftDown, wtxt, m_annTextEditState, 64, false);
+            if (kr.finishEditing) {
+                m_editingAnnotationText = false;
+            }
+            if (kr.textChanged) {
+                ann.text = tools3000::core::WinUtils::wstringToUtf8(wtxt);
+                if (ann.kind == StudioAnnotationKind::StepBadge) {
+                    ann.customStepText = !ann.text.empty();
+                    if (!ann.customStepText) resequenceAutoStepBadges();
+                }
+                requestImmediatePreviewRefresh(true);
+            } else if (kr.handled) {
+                InvalidateRect(m_hwnd, nullptr, FALSE);
+            }
+        } else if (vk == VK_ESCAPE || vk == VK_RETURN) {
             m_editingAnnotationText = false;
             InvalidateRect(m_hwnd, nullptr, FALSE);
-            return;
-        }
-        if (ctrlDown && vk == 'V' &&
-            m_selectedAnnIdx >= 0 && m_selectedAnnIdx < static_cast<int>(m_timeline.annotations.size())) {
-            if (OpenClipboard(m_hwnd)) {
-                if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
-                    if (const auto* wptr = static_cast<const wchar_t*>(GlobalLock(hData))) {
-                        auto& ann = m_timeline.annotations[static_cast<size_t>(m_selectedAnnIdx)];
-                        std::wstring cur = tools3000::core::WinUtils::utf8ToWstring(ann.text);
-                        for (size_t i = 0; wptr[i] != L'\0' && cur.size() < 64; ++i) {
-                            if (wptr[i] >= 32) cur.push_back(wptr[i]);
-                        }
-                        ann.text = tools3000::core::WinUtils::wstringToUtf8(cur);
-                        if (ann.kind == StudioAnnotationKind::StepBadge) {
-                            ann.customStepText = !ann.text.empty();
-                        }
-                        GlobalUnlock(hData);
-                    }
-                }
-                CloseClipboard();
-                requestImmediatePreviewRefresh(true);
-            }
-            return;
         }
         return;
     }

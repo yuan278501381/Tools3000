@@ -425,10 +425,21 @@ void CaptureOverlay::startSelection(
     tools3000::core::TraceId::Scope scope;
     const auto totalStarted = std::chrono::steady_clock::now();
 
+    // 记录截图前的前台窗口及其是否处于窗口化/无边框全屏态：
+    // 若当前前台覆盖整屏（如游戏无边框全屏、播放器/浏览器 F11 全屏），需在创建覆盖层后动态移除 NonRudeHWND，
+    // 防止 Win11 explorer.exe (CRudeAppManager) 在 SetForegroundWindow(m_hwnd) 时退出 Rude Fullscreen 并抬起任务栏。
+    HWND capturedPrevFg = GetForegroundWindow();
+    if (m_hwnd && capturedPrevFg == m_hwnd) {
+        capturedPrevFg = m_prevForegroundHwnd;
+    }
+
     // 防御性安全重置：若上次截图/录屏覆盖层未正常清理，先执行全量复位
     if (m_hwnd || m_state.state.load() != OverlayState::Idle) {
         realCancel();
     }
+
+    m_prevForegroundHwnd = capturedPrevFg;
+    m_prevForegroundWasFullscreen = isWindowedFullscreenForeground(m_prevForegroundHwnd, m_hwnd);
 
     // The virtual-desktop overlay is physically pixel-sized. Scale its HUD from
     // the monitor under the pointer before DWrite resources are created, so the
@@ -444,12 +455,15 @@ void CaptureOverlay::startSelection(
 
     const auto windowStarted = std::chrono::steady_clock::now();
     if (!m_hwnd && (!m_hInstance || !createOverlayWindow(m_hInstance))) {
+        m_prevForegroundHwnd = nullptr;
+        m_prevForegroundWasFullscreen = false;
         LOG_ERROR("无法启动截图: 覆盖层窗口初始化失败");
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
             tools3000::core::trWCstr(L"截图界面初始化失败，请重试", L"Failed to initialize capture overlay, please retry")});
         if (m_closedCallback) m_closedCallback();
         return;
     }
+    syncNonRudeWindowProp();
     tools3000::core::PerformanceMonitor::instance().recordLatency(
         "screenshot.window", elapsedMilliseconds(windowStarted));
 
@@ -1284,7 +1298,85 @@ void CaptureOverlay::cleanupAfterDelivery(bool trimMemory) {
     }
 }
 
+bool CaptureOverlay::isWindowedFullscreenForeground(HWND fgHwnd, HWND selfHwnd) noexcept {
+    if (!fgHwnd || !IsWindow(fgHwnd) || fgHwnd == selfHwnd ||
+        !IsWindowVisible(fgHwnd) || IsIconic(fgHwnd)) {
+        return false;
+    }
+    if (fgHwnd == GetDesktopWindow() || fgHwnd == GetShellWindow()) {
+        return false;
+    }
+    DWORD fgPid = 0;
+    GetWindowThreadProcessId(fgHwnd, &fgPid);
+    if (fgPid == GetCurrentProcessId()) {
+        return false;
+    }
+    wchar_t clsName[128]{};
+    const int clsLen = GetClassNameW(fgHwnd, clsName, static_cast<int>(std::size(clsName)));
+    if (clsLen > 0) {
+        if (_wcsicmp(clsName, L"Progman") == 0 ||
+            _wcsicmp(clsName, L"WorkerW") == 0 ||
+            _wcsicmp(clsName, L"Shell_TrayWnd") == 0 ||
+            _wcsicmp(clsName, L"Shell_SecondaryTrayWnd") == 0 ||
+            _wcsicmp(clsName, L"NotifyIconOverflowWindow") == 0) {
+            return false;
+        }
+    }
+    RECT fgRect{};
+    if (!GetWindowRect(fgHwnd, &fgRect)) {
+        return false;
+    }
+    HMONITOR hMon = MonitorFromWindow(fgHwnd, MONITOR_DEFAULTTONEAREST);
+    if (!hMon) {
+        return false;
+    }
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hMon, &mi)) {
+        return false;
+    }
+    const bool coversFullMonitor =
+        (fgRect.left <= mi.rcMonitor.left + 1 &&
+         fgRect.top <= mi.rcMonitor.top + 1 &&
+         fgRect.right >= mi.rcMonitor.right - 1 &&
+         fgRect.bottom >= mi.rcMonitor.bottom - 1);
+    if (!coversFullMonitor) {
+        return false;
+    }
+    const bool workAreaSmallerThanMonitor =
+        (mi.rcWork.left > mi.rcMonitor.left ||
+         mi.rcWork.top > mi.rcMonitor.top ||
+         mi.rcWork.right < mi.rcMonitor.right ||
+         mi.rcWork.bottom < mi.rcMonitor.bottom);
+    const LONG_PTR style = GetWindowLongPtrW(fgHwnd, GWL_STYLE);
+    const bool looksStandardMaximized =
+        IsZoomed(fgHwnd) &&
+        ((style & WS_CAPTION) == WS_CAPTION) &&
+        ((style & WS_THICKFRAME) != 0);
+    return workAreaSmallerThanMonitor || !looksStandardMaximized;
+}
+
+void CaptureOverlay::syncNonRudeWindowProp() noexcept {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    if (m_prevForegroundWasFullscreen) {
+        RemovePropW(m_hwnd, L"NonRudeHWND");
+    } else {
+        SetPropW(m_hwnd, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
+    }
+}
+
+void CaptureOverlay::restoreFullscreenForeground(HWND prevFg, bool wasFullscreen) noexcept {
+    if (!wasFullscreen || !prevFg || !IsWindow(prevFg) ||
+        !IsWindowVisible(prevFg) || IsIconic(prevFg)) {
+        return;
+    }
+    SetForegroundWindow(prevFg);
+}
+
 void CaptureOverlay::realCancel() {
+    HWND prevFg = std::exchange(m_prevForegroundHwnd, nullptr);
+    const bool prevWasFullscreen = std::exchange(m_prevForegroundWasFullscreen, false);
+
     if (m_state.state.load() != OverlayState::Idle &&
         !m_state.frozenScreen.empty() &&
         m_state.mode != OverlayMode::RecordRegion) {
@@ -1317,6 +1409,9 @@ void CaptureOverlay::realCancel() {
     if (m_hwnd) {
         tools3000::core::accessibility::hideOverlay(m_hwnd);
         ShowWindow(m_hwnd, SW_HIDE);
+    }
+    if (!editPinnedCb && !editPinnedMarkupCb && !editLongCb) {
+        restoreFullscreenForeground(prevFg, prevWasFullscreen);
     }
     cleanupAfterDelivery();
     if (editPinnedCb) {
@@ -1466,9 +1561,21 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
     ReleaseCapture();
     SetCursor(LoadCursor(nullptr, IDC_ARROW));
 
+    HWND prevFg = std::exchange(m_prevForegroundHwnd, nullptr);
+    const bool prevWasFullscreen = std::exchange(m_prevForegroundWasFullscreen, false);
+
     if (m_hwnd) {
         tools3000::core::accessibility::hideOverlay(m_hwnd);
         ShowWindow(m_hwnd, SW_HIDE);
+    }
+
+    const bool shouldRestoreFullscreenFg =
+        prevWasFullscreen &&
+        !editPinnedCb && !editPinnedMarkupCb && !editLongCb &&
+        completion.action != CaptureCompletionAction::SaveAs &&
+        completion.action != CaptureCompletionAction::Pin;
+    if (shouldRestoreFullscreenFg) {
+        restoreFullscreenForeground(prevFg, prevWasFullscreen);
     }
 
     // 阶段 2 & 3 (资源清理与业务交付):
@@ -1491,6 +1598,14 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
             editPinnedMarkupCb(true, cleanBaseDelivered, cropped, std::move(updatedElements));
         }
         if ((editPinnedCb || editPinnedMarkupCb) && !cropped.empty() &&
+            completion.action == CaptureCompletionAction::Copy) {
+            const bool copied = ScreenCapture::instance().copyToClipboard(cropped);
+            const bool isZh = tools3000::core::isUiLanguageChinese();
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                copied
+                    ? (tools3000::core::trWCstrFor(isZh, L"已复制编辑后的贴图到剪贴板", L"Copied edited pin to clipboard"))
+                    : (tools3000::core::trWCstrFor(isZh, L"复制到剪贴板失败", L"Failed to copy to clipboard"))});
+        } else if ((editPinnedCb || editPinnedMarkupCb) && !cropped.empty() &&
             (completion.action == CaptureCompletionAction::QuickSave ||
              (completion.action == CaptureCompletionAction::SaveAs && !completion.filePath.empty()))) {
             auto& cfg = tools3000::core::ConfigManager::instance();

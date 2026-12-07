@@ -34,8 +34,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, ReleaseCapture, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -47,16 +48,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CXCURSOR, SM_SWAPBUTTON, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, WA_INACTIVE, WM_ACTIVATE, WM_APP,
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED,
-    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOVING,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_SETCURSOR, WM_SIZE, WM_SYSCOMMAND,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, SIZE_MINIMIZED,
+    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOVING, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_SETCURSOR, WM_SIZE,
+    WM_SYSCOMMAND, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, SIZE_MINIMIZED,
 };
 
 const CLIP_SUBCLASS_ID: usize = 0x5433_434C; // "T3CL"
 const WM_CLIP_BEGIN_NATIVE_DRAG: u32 = WM_APP + 0x41;
 const WM_CLIP_SYNC_CURSOR: u32 = WM_APP + 0x42;
 const WM_CLIP_RESET_POINTER_GRAB: u32 = WM_APP + 0x43;
+const WM_CLIP_ESCAPE_FALLBACK: u32 = WM_APP + 0x44;
+const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
+const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
+const HID_USAGE_GENERIC_KEYBOARD: u16 = 0x06;
 const WM_IME_STARTCOMPOSITION_MSG: u32 = 0x010D;
 const WM_IME_ENDCOMPOSITION_MSG: u32 = 0x010E;
 const MK_LBUTTON_MASK: usize = 0x0001;
@@ -81,6 +86,8 @@ static CLIP_IME_COMPOSING: AtomicBool = AtomicBool::new(false);
 static CLIP_LAST_DARK: AtomicBool = AtomicBool::new(false);
 static CLIP_LAST_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 static PENDING_NATIVE_DRAG_ITEM_ID: AtomicU64 = AtomicU64::new(0);
+static ESCAPE_HANDLED_BY_SLINT: AtomicBool = AtomicBool::new(false);
+static ESCAPE_FALLBACK_POSTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreateWindowHints {
@@ -126,6 +133,7 @@ impl SubclassVisualState {
 pub type HostWindowEventSink = Rc<dyn Fn(&str) + 'static>;
 pub type NativeDragTriggerSink = Rc<dyn Fn(HWND, u64, bool) + 'static>;
 pub type CloseRequestSink = Rc<dyn Fn() + 'static>;
+pub type EscapeFallbackSink = Rc<dyn Fn() + 'static>;
 pub type LocalStateSink = Rc<dyn Fn(LocalWin32Event) + 'static>;
 
 thread_local! {
@@ -138,6 +146,8 @@ thread_local! {
     static NATIVE_DRAG_TRIGGER_SINK: RefCell<Option<NativeDragTriggerSink>> =
         RefCell::new(None);
     static CLOSE_REQUEST_SINK: RefCell<Option<CloseRequestSink>> =
+        RefCell::new(None);
+    static ESCAPE_FALLBACK_SINK: RefCell<Option<EscapeFallbackSink>> =
         RefCell::new(None);
     static LOCAL_STATE_SINK: RefCell<Option<LocalStateSink>> =
         RefCell::new(None);
@@ -187,6 +197,42 @@ pub fn set_close_request_sink(sink: Option<CloseRequestSink>) {
     });
 }
 
+pub fn set_escape_fallback_sink(sink: Option<EscapeFallbackSink>) {
+    ESCAPE_FALLBACK_SINK.with(|cell| {
+        *cell.borrow_mut() = sink;
+    });
+}
+
+pub fn mark_escape_handled_by_slint() {
+    ESCAPE_HANDLED_BY_SLINT.store(true, Ordering::Release);
+}
+
+pub(crate) fn build_winit_raw_input_remove_devices() -> [RAWINPUTDEVICE; 2] {
+    [
+        RAWINPUTDEVICE {
+            usUsagePage: HID_USAGE_PAGE_GENERIC,
+            usUsage: HID_USAGE_GENERIC_MOUSE,
+            dwFlags: RIDEV_REMOVE,
+            hwndTarget: HWND(std::ptr::null_mut()),
+        },
+        RAWINPUTDEVICE {
+            usUsagePage: HID_USAGE_PAGE_GENERIC,
+            usUsage: HID_USAGE_GENERIC_KEYBOARD,
+            dwFlags: RIDEV_REMOVE,
+            hwndTarget: HWND(std::ptr::null_mut()),
+        },
+    ]
+}
+
+/// 彻底移除 winit 0.30 在 EventLoop::new 时自动注册的同进程鼠标/键盘 Raw Input 监听，
+/// 杜绝其在 Win10/Win11 上干扰同进程宿主 Tools3000.exe 的全局 WH_KEYBOARD_LL 钩子管线。
+pub fn unregister_winit_raw_input_devices() -> bool {
+    let devices = build_winit_raw_input_remove_devices();
+    unsafe {
+        RegisterRawInputDevices(&devices, std::mem::size_of::<RAWINPUTDEVICE>() as u32).is_ok()
+    }
+}
+
 pub fn set_local_state_sink(sink: Option<LocalStateSink>) {
     LOCAL_STATE_SINK.with(|cell| {
         *cell.borrow_mut() = sink;
@@ -217,6 +263,7 @@ pub fn cleanup_thread_local_resources() {
     set_host_event_sink(None);
     set_native_drag_trigger_sink(None);
     set_close_request_sink(None);
+    set_escape_fallback_sink(None);
     set_local_state_sink(None);
     CLIP_IN_SIZE_MOVE.store(false, Ordering::Release);
     CLIP_PENDING_MOVE_DRAG.store(false, Ordering::Release);
@@ -229,6 +276,8 @@ pub fn cleanup_thread_local_resources() {
     POINTER_RESET_REHOVER.store(false, Ordering::Release);
     CLIP_IME_COMPOSING.store(false, Ordering::Release);
     PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
+    ESCAPE_HANDLED_BY_SLINT.store(false, Ordering::Release);
+    ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
 }
 
 #[inline]
@@ -450,6 +499,8 @@ pub fn force_hide_hwnd(hwnd: HWND, keep_topmost: bool) {
     CURSOR_SYNC_POSTED.store(false, Ordering::Release);
     CLIP_IME_COMPOSING.store(false, Ordering::Release);
     PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
+    ESCAPE_HANDLED_BY_SLINT.store(false, Ordering::Release);
+    ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
     // 异步排队顶层复位，绝不在 Slint 回调（如点击 X 按钮 / 点击粘贴）栈内重入 dispatch_event！
     schedule_pointer_grab_reset(hwnd, false);
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
@@ -464,7 +515,8 @@ pub fn force_hide_hwnd(hwnd: HWND, keep_topmost: bool) {
     }
 }
 
-/// 异步投递 SC_MOVE (0xF012)：防重入且原生支持最大化 Aero Tear-Off 脱离还原
+/// 异步投递 SC_MOVE (0xF012)：对齐 begin_window_drag_resize，先摘除 WS_EX_NOACTIVATE 并激活窗口，
+/// 彻底根治无焦点态下 Win32 SC_MOVE 拖移循环静默失败导致剪贴板弹窗无法拖动移动的问题！
 pub fn begin_window_drag_move(hwnd: HWND) {
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return;
@@ -476,13 +528,22 @@ pub fn begin_window_drag_move(hwnd: HWND) {
     // 仅武装待入态，严格待 WM_ENTERSIZEMOVE 真实进入系统拖移循环后才置 CLIP_DRAGGING_WINDOW=true，
     // 彻底杜绝用户极速松手未触发 WM_EXITSIZEMOVE 时闭合抓手永久泄漏！
     CLIP_PENDING_MOVE_DRAG.store(true, Ordering::Release);
+    set_no_activate_mode(hwnd, false);
+    emit_host_event(r#"{"action":"requestFocus"}"#);
     unsafe {
+        let _ = SetForegroundWindow(hwnd);
         let _ = ReleaseCapture();
         let closed = resolve_grab_cursor(hwnd, true);
         if closed != 0 {
             SetCursor(HCURSOR(closed as *mut c_void));
         }
-        let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(0xF012), LPARAM(0));
+        let mut pt = POINT::default();
+        let lp = if GetCursorPos(&mut pt).is_ok() {
+            make_client_lparam(pt.x, pt.y)
+        } else {
+            LPARAM(0)
+        };
+        let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(0xF012), lp);
     }
 }
 
@@ -509,6 +570,7 @@ pub fn begin_window_drag_resize(hwnd: HWND, dir_code: i32) {
     CLIP_PENDING_MOVE_DRAG.store(false, Ordering::Release);
     CLIP_DRAGGING_WINDOW.store(false, Ordering::Release);
     set_no_activate_mode(hwnd, false);
+    emit_host_event(r#"{"action":"requestFocus"}"#);
     unsafe {
         let _ = SetForegroundWindow(hwnd);
         let _ = ReleaseCapture();
@@ -1036,6 +1098,38 @@ unsafe fn clip_subclass_proc_inner(
             }
             return LRESULT(0);
         }
+        WM_CLIP_ESCAPE_FALLBACK => {
+            ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
+            if !ESCAPE_HANDLED_BY_SLINT.swap(false, Ordering::AcqRel)
+                && is_window_visible(hwnd)
+                && !is_ime_composing()
+            {
+                let cb = ESCAPE_FALLBACK_SINK.with(|c| c.borrow().clone());
+                if let Some(f) = cb {
+                    f();
+                } else {
+                    force_hide_hwnd(hwnd, false);
+                    emit_host_event(r#"{"action":"hideWindow"}"#);
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_KEYDOWN => {
+            if wparam.0 == VK_ESCAPE.0 as usize && !is_ime_composing() {
+                ESCAPE_HANDLED_BY_SLINT.store(false, Ordering::Release);
+                let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                if !ESCAPE_HANDLED_BY_SLINT.load(Ordering::Acquire)
+                    && is_window_visible(hwnd)
+                    && !is_ime_composing()
+                    && !ESCAPE_FALLBACK_POSTED.swap(true, Ordering::AcqRel)
+                {
+                    if PostMessageW(hwnd, WM_CLIP_ESCAPE_FALLBACK, WPARAM(0), LPARAM(0)).is_err() {
+                        ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
+                    }
+                }
+                return res;
+            }
+        }
         WM_CLOSE => {
             // Alt+F4 / 鼠标手势 ↓← / 外部 WM_CLOSE 绝不销毁热窗，瞬间隐藏并回告宿主
             let cb = CLOSE_REQUEST_SINK.with(|c| c.borrow().clone());
@@ -1172,7 +1266,9 @@ unsafe fn clip_subclass_proc_inner(
             let state = (wparam.0 & 0xFFFF) as u32;
             let active = state != WA_INACTIVE;
             emit_local_state(LocalWin32Event::FocusChanged(active));
-            if !active {
+            if active {
+                emit_host_event(r#"{"action":"windowActivated"}"#);
+            } else {
                 if !CLIP_IN_SIZE_MOVE.load(Ordering::Acquire) {
                     CLIP_PENDING_MOVE_DRAG.store(false, Ordering::Release);
                     CLIP_DRAGGING_WINDOW.store(false, Ordering::Release);
@@ -1475,5 +1571,32 @@ mod tests {
             list_src.contains("parent.width - 14px"),
             "ClipListCard must reserve a 14px gutter so the ListView scrollbar never overlaps the selected card border"
         );
+        assert!(
+            list_src.contains("card-inline-action"),
+            "ClipListCard must expose inline quick action buttons (copy, pinImage, pin, delete)"
+        );
+        assert!(
+            clipboard_src.contains("clear-history-clicked"),
+            "ClipboardPopupWindow header must expose two-step clear unpinned history action"
+        );
+        assert!(
+            runtime_src.contains("unregister_winit_raw_input_devices"),
+            "Slint event loop must remove winit Raw Input registrations to prevent host WH_KEYBOARD_LL interference"
+        );
+    }
+
+    #[test]
+    fn raw_input_remove_descriptor_targets_generic_mouse_and_keyboard_with_null_hwnd() {
+        let devs = build_winit_raw_input_remove_devices();
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs[0].usUsagePage, 0x01);
+        assert_eq!(devs[0].usUsage, 0x02);
+        assert_eq!(devs[0].dwFlags, RIDEV_REMOVE);
+        assert!(devs[0].hwndTarget.0.is_null());
+
+        assert_eq!(devs[1].usUsagePage, 0x01);
+        assert_eq!(devs[1].usUsage, 0x06);
+        assert_eq!(devs[1].dwFlags, RIDEV_REMOVE);
+        assert!(devs[1].hwndTarget.0.is_null());
     }
 }

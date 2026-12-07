@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "Riwayat Papan Klip",
     "trayFeatureSearch": "Pencarian Cepat",
     "trayFeatureTranslate": "Terjemahan Cepat",
-    "trayFeaturePauseGesture": "Jeda / Lanjutkan Gestur"
+    "trayFeaturePauseGesture": "Jeda / Lanjutkan Gestur",
+    "shortcutQuickFullscreenRecord": "Rekam Layar Penuh Cepat"
   },
   "plugins": {
     "capabilities": "Kemampuan modul",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "Tumpang tindih dengan tombol tangkapan bawaan (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
     "actionShortcutBadgeConflict": "Konflik Konteks",
     "actionShortcutBadgeOverlap": "Menimpa Bawaan",
-    "actionShortcutUnboundPlaceholder": "Belum ditetapkan (klik untuk atur)"
+    "actionShortcutUnboundPlaceholder": "Belum ditetapkan (klik untuk atur)",
+    "pinHideAllShortcutDesc": "Sembunyikan semua sematan layar sekaligus dan tekan lagi untuk memulihkannya (mis. Ctrl+Q)",
+    "pinToggleShortcutDesc": "Alihkan mode tembus klik pada sematan di bawah kursor agar klik menembus ke jendela di bawahnya",
+    "pinArrangeShortcutDesc": "Susun semua sematan layar aktif secara rapi ke dalam tata letak teratur",
+    "pinInteractionModeTitle": "Mode Interaksi Teks & Seret Sematan",
+    "pinInteractionModeDesc": "Pilih perilaku seret klik kiri bawaan saat sematan memuat teks hasil pengenalan",
+    "pinInteractionTextFirst": "Prioritas Pilih Teks (Bawaan): Seret untuk memilih teks, tahan Space untuk memindahkan sematan",
+    "pinInteractionDragFirst": "Prioritas Seret: Seret di mana saja untuk memindahkan, tahan Alt atau klik kanan untuk memilih teks",
+    "pinShowBorderTitle": "Tampilkan Bingkai Sematan",
+    "pinShowBorderDesc": "Gambar bingkai tipis di sekitar gambar sematan (saat nonaktif, hanya sematan tembus klik yang menampilkan indikator sian)",
+    "pinToolbarButtonsTitle": "Bilah Alat Layang & Integrasi Explorer",
+    "pinToolbarButtonsDesc": "Pilih tombol aksi cepat yang tampil di bilah alat layang sematan",
+    "pinToolbarShowAnnotateTitle": "Tampilkan Tombol \"Edit / Anotasi\"",
+    "pinToolbarShowOcrTitle": "Tampilkan Tombol \"Ekstrak Teks (OCR)\"",
+    "pinToolbarShowTranslateTitle": "Tampilkan Tombol \"Terjemahkan di Tempat\"",
+    "contextMenuPinImageTitle": "Klik Kanan Explorer \"Sematkan Gambar ke Layar\"",
+    "contextMenuPinImageDesc": "Tambahkan aksi \"Sematkan Gambar ke Layar\" pada file gambar di Windows Explorer (HKCU per pengguna, berlaku langsung)"
   },
   "history": {
     "title": "Riwayat Tangkapan Layar",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "Putar berulang terus",
     "gifLoopOnce": "Putar sekali (tanpa ulang)",
     "gifShowProgressBar": "Tampilkan bilah kemajuan pada GIF",
-    "gifShowProgressBarDesc": "Gambar bilah kemajuan rapi di bagian bawah GIF agar penonton mengetahui awal dan akhir pemutaran"
+    "gifShowProgressBarDesc": "Gambar bilah kemajuan rapi di bagian bawah GIF agar penonton mengetahui awal dan akhir pemutaran",
+    "quickFullscreenShortcutDesc": "Lewati tampilan pilih area dan langsung mulai atau hentikan perekaman layar penuh pada monitor tempat kursor berada (bawaan belum diatur)"
   },
   "ocr": {
     "title": "Pengaturan OCR Teks",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "Pintasan dipakai oleh aplikasi lain atau sistem",
     "errWinLReserved": "Win+L dicadangkan oleh Windows untuk mengunci layar",
     "errCheckUnavailable": "Tidak dapat memeriksa konflik pintasan pada thread jendela",
-    "errConflictWith": "Berbenturan dengan {{target}}"
+    "errConflictWith": "Berbenturan dengan {{target}}",
+    "mouseMiddle": "Klik Tengah",
+    "pressKeysOrMiddleClick": "Tekan tombol, kombinasi, atau klik tengah..."
   },
   "search": {
     "title": "Pencarian berkas cepat",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "Hapus cakupan folder dan cari di semua (Backspace)",
     "placeholderFolderScoped": "Cari di {{folder}}... [Backspace untuk cari di semua]",
     "previewFileTitle": "Pratinjau QuickLook berkas terpilih ({{shortcut}})",
-    "previewShortcut": "Pratinjau"
+    "previewShortcut": "Pratinjau",
+    "badgeSetting": "Pengaturan",
+    "syntaxExSettings": "Buka 85+ Pengaturan Sistem Windows 10/11 secara luring dengan set:/settings: (mis. display, sound, bluetooth, wifi, proxy, startup)",
+    "pinnedSearchesTitle": "Pencarian Disematkan",
+    "pinnedLimitReached": "Mendukung maksimal {{max}} pencarian disematkan",
+    "pinnedAddNewTip": "Sematkan kueri, cakupan folder, atau filter yang sering digunakan",
+    "pinnedAddNew": "Sematkan Pencarian",
+    "pinnedEmptyHint": "Sematkan kueri, filter sintaksis, atau folder yang sering dipakai di sini untuk akses satu klik.",
+    "pinnedDragHint": "Seret untuk mengurutkan",
+    "pinnedModeContent": "Teks Lengkap",
+    "pinnedModeName": "Nama File",
+    "pinnedMoveUp": "Pindah ke atas",
+    "pinnedMoveDown": "Pindah ke bawah",
+    "pinnedEdit": "Edit pencarian disematkan",
+    "pinnedUnpin": "Lepas sematan",
+    "pinnedModalEditTitle": "Edit Pencarian Disematkan",
+    "pinnedModalCreateTitle": "Sematkan Pencarian Sering Dipakai",
+    "pinnedNameLabel": "Nama Tampilan",
+    "pinnedNamePlaceholder": "mis. Laporan Bulanan, Dokumen Proyek...",
+    "pinnedQueryLabel": "Kata Kunci atau Sintaksis Pencarian",
+    "pinnedQueryPlaceholder": "mis. ext:pdf laporan, dm:thisweek, set:wifi",
+    "pinnedFolderLabel": "Cakupan Folder (Opsional)",
+    "pinnedFolderPlaceholder": "mis. D:\\Work\\Projects (kosongkan untuk semua drive)",
+    "pinnedBrowseFolder": "Telusuri",
+    "pinnedCategoryLabel": "Filter Kategori",
+    "pinnedModeLabel": "Mode Pencarian",
+    "pinnedSaveChanges": "Simpan Perubahan",
+    "pinnedSaveConfirm": "Sematkan ke Beranda",
+    "pinnedCurrentEditTip": "Sudah disematkan di beranda (klik untuk mengedit)",
+    "pinnedCurrentTip": "Sematkan pencarian saat ini ke beranda",
+    "pinnedUpdatedToast": "Pencarian disematkan \"{{name}}\" diperbarui",
+    "pinnedAddedToast": "\"{{name}}\" disematkan ke beranda pencarian",
+    "pinnedRemovedToast": "Sematan \"{{name}}\" dilepas"
   },
   "searchPage": {
     "tabSettings": "Pengaturan & Pintasan",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "Gagal menyimpan pengaturan zoom default",
     "zoomOption100": "100% (Piksel Asli)",
     "zoomOptionAutoDpi": "Sesuaikan Skala DPI Sistem (Disarankan untuk 4K)",
-    "zoomOptionFit": "Sesuaikan Area Tampilan"
+    "zoomOptionFit": "Sesuaikan Area Tampilan",
+    "defaultWindowModeTitle": "Mode Mulai Bawaan",
+    "defaultWindowModeDesc": "Pilih cara gambar dibuka secara bawaan: Hamparan Mengambang melayang rapi di atas desktop dan lepas menjadi jendela saat diseret, sedangkan Jendela Bebas terbuka dengan bilah judul asli serta mengingat ukuran dan posisi terakhir. Dapat juga diubah kapan saja dari menu klik kanan penampil.",
+    "windowModeOptionOverlay": "Hamparan Mengambang (Disarankan)",
+    "windowModeOptionWindowed": "Jendela Bebas (Ingat Ukuran & Posisi)",
+    "defaultWindowModeSaveFailed": "Gagal menyimpan mode mulai bawaan",
+    "shortcutPin": "Sematkan gambar saat ini ke layar"
   },
   "translate": {
     "groupTitle": "Saluran Terjemahan",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "Pindah lebih akhir di antrean",
     "dragToGroupTip": "Lepas di sini untuk memindahkan ke grup ini",
     "splitResizeTip": "Seret untuk mengubah lebar daftar dan pratinjau",
-    "contextMoveToGroup": "Pindah ke grup"
+    "contextMoveToGroup": "Pindah ke grup",
+    "clearHistoryBtn": "Hapus riwayat (pertahankan yang disematkan)",
+    "confirmClearHistoryBtn": "Konfirmasi",
+    "historyClearedToast": "Riwayat tidak disematkan dihapus",
+    "copiedToast": "Disalin ke papan klip"
   },
   "clipboardPage": {
     "overviewGroup": "Riwayat Papan Klip Persisten",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "Kata sebelumnya",
     "ruleLabelRenameSymbol": "Ubah nama simbol",
     "ruleLabelSelectNextOccurrence": "Pilih kemunculan berikutnya",
-    "ruleLabelSearchWorkspace": "Cari ruang kerja"
+    "ruleLabelSearchWorkspace": "Cari ruang kerja",
+    "badgeSoloOnly": "Hanya tunggal",
+    "onlyWithoutModifiersLabel": "Picu hanya tanpa tombol pengubah (loloskan kombinasi)",
+    "onlyWithoutModifiersDesc": "Saat aktif, kombinasi seperti Ctrl/Alt/Shift/Win + tombol ini diteruskan apa adanya untuk menghindari konflik dengan pintasan global aplikasi lain.",
+    "passthroughShortcutsTitle": "Pintasan Lolos Langsung Global",
+    "passthroughShortcutsLabel": "Lewati Pemetaan Ulang untuk Pintasan Tertentu",
+    "passthroughShortcutsDesc": "Tombol fisik atau kombinasi di daftar ini selalu diteruskan apa adanya tanpa memandang aplikasi aktif — ideal untuk pintasan global alat tangkapan layar atau utilitas latar belakang (mis. SnowShot).",
+    "passthroughPlaceholder": "Klik lalu tekan tombol atau pintasan (mis. F1, Ctrl+Alt+A)",
+    "noPassthroughShortcuts": "Belum ada pintasan lolos langsung yang diatur",
+    "removePassthroughAria": "Hapus {{shortcut}}"
   },
   "builtinCommandPicker": {
     "placeholder": "Pilih perintah bawaan",

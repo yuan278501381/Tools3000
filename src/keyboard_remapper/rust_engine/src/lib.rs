@@ -11,7 +11,7 @@
 //   4. 256 位兴趣位图 (Trigger Interest Mask) 供 C++ 钩子无锁快路径 <3ns 直通无关按键。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::slice;
 
 pub const VK_CAPITAL: u32 = 0x14;
@@ -34,6 +34,9 @@ pub const REMAP_MOD_CTRL: u8 = 0x01;
 pub const REMAP_MOD_ALT: u8 = 0x02;
 pub const REMAP_MOD_SHIFT: u8 = 0x04;
 pub const REMAP_MOD_WIN: u8 = 0x08;
+
+/// 单键规则附加标志位（通过 t3k_remap_add_rule 的 trigger_mods 字段在 rule_kind==0 时透传，零 ABI 破坏）
+pub const SINGLE_KEY_FLAG_ONLY_WITHOUT_MODIFIERS: u8 = 0x01;
 
 /// FFI 输出动作类型
 #[repr(u8)]
@@ -123,9 +126,15 @@ enum CapsLayerState {
     LayerActive,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SingleKeyRule {
+    pub target: RemapTarget,
+    pub only_without_modifiers: bool,
+}
+
 #[derive(Debug, Default, Clone)]
 struct RuleScope {
-    key_rules: HashMap<u32, RemapTarget>,
+    key_rules: HashMap<u32, SingleKeyRule>,
     shortcut_rules: HashMap<(u8, u32), RemapTarget>,
     caps_rules: HashMap<u32, RemapTarget>,
 }
@@ -136,6 +145,9 @@ pub struct RemapperEngine {
     caps_tap_action: CapsTapAction,
     shift_caps_toggles_native: bool,
     excluded_apps: Vec<String>,
+    /// 全局透传快捷键白名单 (mods_mask & 0x0F, vk)：
+    /// 命中即在任意规则匹配与前台进程判定之前直接原样放行物理按键，彻底解决后台工具（如 SnowShot）热键冲突。
+    passthrough_shortcuts: HashSet<(u8, u32)>,
     global_scope: RuleScope,
     app_scopes: HashMap<String, RuleScope>,
     text_table: Vec<String>,
@@ -160,6 +172,7 @@ impl RemapperEngine {
             caps_tap_action: CapsTapAction::ToggleCaps,
             shift_caps_toggles_native: true,
             excluded_apps: Vec::new(),
+            passthrough_shortcuts: HashSet::new(),
             global_scope: RuleScope::default(),
             app_scopes: HashMap::new(),
             text_table: Vec::new(),
@@ -191,6 +204,7 @@ impl RemapperEngine {
 
     pub fn clear_rules(&mut self) {
         self.excluded_apps.clear();
+        self.passthrough_shortcuts.clear();
         self.global_scope = RuleScope::default();
         self.app_scopes.clear();
         self.text_table.clear();
@@ -219,6 +233,18 @@ impl RemapperEngine {
         }
     }
 
+    pub fn add_passthrough_shortcut(&mut self, mods: u8, vk: u32) {
+        if vk == 0 {
+            return;
+        }
+        self.passthrough_shortcuts.insert((mods & 0x0F, vk));
+    }
+
+    fn is_passthrough_shortcut(&self, mods_mask: u8, vk: u32) -> bool {
+        !self.passthrough_shortcuts.is_empty()
+            && self.passthrough_shortcuts.contains(&(mods_mask & 0x0F, vk))
+    }
+
     pub fn add_text(&mut self, text: &str) -> u32 {
         let idx = self.text_table.len() as u32;
         self.text_table.push(text.to_string());
@@ -242,19 +268,33 @@ impl RemapperEngine {
     }
 
     pub fn add_key_rule(&mut self, app_exe: &str, trigger_vk: u32, target: RemapTarget) {
+        self.add_key_rule_with_options(app_exe, trigger_vk, target, false);
+    }
+
+    pub fn add_key_rule_with_options(
+        &mut self,
+        app_exe: &str,
+        trigger_vk: u32,
+        target: RemapTarget,
+        only_without_modifiers: bool,
+    ) {
         if trigger_vk == 0 {
             return;
         }
         self.mark_trigger_vk(trigger_vk);
+        let rule = SingleKeyRule {
+            target,
+            only_without_modifiers,
+        };
         let norm = normalize_exe(app_exe);
         if norm.is_empty() {
-            self.global_scope.key_rules.insert(trigger_vk, target);
+            self.global_scope.key_rules.insert(trigger_vk, rule);
         } else {
             self.app_scopes
                 .entry(norm)
                 .or_default()
                 .key_rules
-                .insert(trigger_vk, target);
+                .insert(trigger_vk, rule);
         }
     }
 
@@ -309,11 +349,11 @@ impl RemapperEngine {
         self.excluded_apps.iter().any(|e| e == fg_exe_lower)
     }
 
-    fn lookup_key_rule(&self, fg_exe_lower: &str, vk: u32) -> Option<&RemapTarget> {
+    fn lookup_key_rule(&self, fg_exe_lower: &str, vk: u32) -> Option<&SingleKeyRule> {
         if !fg_exe_lower.is_empty() {
             if let Some(scope) = self.app_scopes.get(fg_exe_lower) {
-                if let Some(t) = scope.key_rules.get(&vk) {
-                    return Some(t);
+                if let Some(r) = scope.key_rules.get(&vk) {
+                    return Some(r);
                 }
             }
         }
@@ -523,6 +563,12 @@ impl RemapperEngine {
             return true;
         }
 
+        // 1.5 全局透传快捷键白名单（无需检查前台进程名，严格早于 CapsLock 层 / 快捷键层 / 单键层！）：
+        // 命中即原样放行物理按键，绝不消费、绝不改写为 LLKHF_INJECTED，彻底解决后台工具（如 SnowShot）全局热键冲突。
+        if self.is_passthrough_shortcut(mods_mask, vk) {
+            return false;
+        }
+
         let fg_lower = normalize_exe(fg_exe);
         if self.caps_state == CapsLayerState::Idle && self.is_excluded(&fg_lower) {
             return false;
@@ -599,17 +645,21 @@ impl RemapperEngine {
         }
 
         // 5. 单键映射 (Single Key -> Key / Combo / Program / Text / Disabled)
-        if let Some(target) = self.lookup_key_rule(&fg_lower, vk).cloned() {
-            match target {
+        if let Some(rule) = self.lookup_key_rule(&fg_lower, vk).cloned() {
+            if rule.only_without_modifiers && mods_mask != 0 {
+                return false;
+            }
+            match rule.target {
                 RemapTarget::Key(_) => {
-                    // 单键 -> 单键支持透传当前物理修饰键（例如 Insert -> Delete 时，Shift+Insert 自动成为 Shift+Delete）
-                    self.dispatch_target(vk, mods_mask, target, false, out);
+                    // 单键 -> 单键默认支持透传当前物理修饰键（例如 Insert -> Delete 时，Shift+Insert 自动成为 Shift+Delete）；
+                    // 若规则显式开启 only_without_modifiers，则上方已放行带任意修饰键的组合。
+                    self.dispatch_target(vk, mods_mask, rule.target, false, out);
                     return true;
                 }
                 _ => {
                     // 单键 -> 组合键 / 启动程序 / 文本 / 禁用 仅在无修饰键按下时生效，避免误伤 Ctrl/Alt/Shift 组合
                     if mods_mask == 0 {
-                        self.dispatch_target(vk, 0, target, false, out);
+                        self.dispatch_target(vk, 0, rule.target, false, out);
                         return true;
                     }
                 }
@@ -771,6 +821,17 @@ pub unsafe extern "C" fn t3k_remap_add_excluded_app(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn t3k_remap_add_passthrough_shortcut(
+    ptr: *mut RemapperEngine,
+    mods: u8,
+    vk: u32,
+) {
+    if let Some(engine) = ptr.as_mut() {
+        engine.add_passthrough_shortcut(mods, vk);
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn t3k_remap_add_text(
     ptr: *mut RemapperEngine,
     text_utf8: *const u8,
@@ -836,7 +897,12 @@ pub unsafe extern "C" fn t3k_remap_add_rule(
     };
 
     match rule_kind {
-        0 => engine.add_key_rule(app_str, trigger_vk, target),
+        0 => engine.add_key_rule_with_options(
+            app_str,
+            trigger_vk,
+            target,
+            (trigger_mods & SINGLE_KEY_FLAG_ONLY_WITHOUT_MODIFIERS) != 0,
+        ),
         1 => engine.add_shortcut_rule(app_str, trigger_mods, trigger_vk, target),
         2 => engine.add_caps_rule(app_str, trigger_vk, target),
         _ => {}
@@ -1148,5 +1214,174 @@ mod tests {
         assert!(eng.process_key(VK_CAPITAL, false, 0, "notepad.exe", &mut acts));
         assert!(acts.is_empty());
         assert!(!eng.has_active_state());
+    }
+
+    #[test]
+    fn single_key_only_without_modifiers_passes_combos_through() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        // A -> B (仅单按生效，组合键放行)
+        eng.add_key_rule_with_options("", 'A' as u32, RemapTarget::Key('B' as u32), true);
+        // Insert -> Delete (默认允许透传修饰键)
+        eng.add_key_rule("", VK_INSERT, RemapTarget::Key(VK_DELETE));
+
+        let mut acts = Vec::new();
+        // 单按 A -> 映射为 B
+        assert!(eng.process_key('A' as u32, true, 0, "notepad.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, 'B' as u32);
+        assert!(eng.process_key('A' as u32, false, 0, "notepad.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, 'B' as u32);
+
+        // 带修饰键的 Ctrl+Alt+A / Alt+A / Shift+A 必须直接放行，绝不吞掉或改写为 LLKHF_INJECTED
+        assert!(!eng.process_key(
+            'A' as u32,
+            true,
+            REMAP_MOD_CTRL | REMAP_MOD_ALT,
+            "notepad.exe",
+            &mut acts
+        ));
+        assert!(acts.is_empty());
+        assert!(!eng.process_key('A' as u32, true, REMAP_MOD_ALT, "chrome.exe", &mut acts));
+        assert!(acts.is_empty());
+        assert!(!eng.process_key('A' as u32, true, REMAP_MOD_SHIFT, "code.exe", &mut acts));
+        assert!(acts.is_empty());
+
+        // 默认未勾选 only_without_modifiers 的 Insert -> Delete 仍透传 Shift+Insert
+        assert!(eng.process_key(VK_INSERT, true, REMAP_MOD_SHIFT, "code.exe", &mut acts));
+        assert_eq!(acts[0].vk, VK_DELETE);
+        assert!(eng.process_key(VK_INSERT, false, REMAP_MOD_SHIFT, "code.exe", &mut acts));
+    }
+
+    #[test]
+    fn passthrough_shortcuts_bypass_all_layers_regardless_of_foreground_app() {
+        let eng_ptr = t3k_remap_create();
+        unsafe {
+            t3k_remap_set_enabled(eng_ptr, 1);
+            t3k_remap_set_caps_options(eng_ptr, 1, 0, 1);
+            // 配置单键 F1 -> F2、单键 A -> B、快捷键 Alt+Q -> Ctrl+W、Caps+I -> Up
+            t3k_remap_add_rule(
+                eng_ptr,
+                0,
+                std::ptr::null(),
+                0,
+                0,
+                VK_F1,
+                RuleTargetType::Key as u8,
+                0,
+                VK_F2,
+                0,
+            );
+            t3k_remap_add_rule(
+                eng_ptr,
+                0,
+                std::ptr::null(),
+                0,
+                0,
+                'A' as u32,
+                RuleTargetType::Key as u8,
+                0,
+                'B' as u32,
+                0,
+            );
+            t3k_remap_add_rule(
+                eng_ptr,
+                1,
+                std::ptr::null(),
+                0,
+                REMAP_MOD_ALT,
+                'Q' as u32,
+                RuleTargetType::Combo as u8,
+                REMAP_MOD_CTRL,
+                'W' as u32,
+                0,
+            );
+            // 将 F1、Ctrl+Alt+A、Alt+Q 加入全局透传快捷键白名单（解决 SnowShot 等后台工具热键冲突）
+            t3k_remap_add_passthrough_shortcut(eng_ptr, 0, VK_F1);
+            t3k_remap_add_passthrough_shortcut(eng_ptr, REMAP_MOD_CTRL | REMAP_MOD_ALT, 'A' as u32);
+            t3k_remap_add_passthrough_shortcut(eng_ptr, REMAP_MOD_ALT, 'Q' as u32);
+
+            let fg = b"notepad.exe";
+            let mut out = [RemapOutputAction::default(); 4];
+            let mut count = 0usize;
+
+            // 1. 即使前台是 notepad.exe（非 SnowShot），F1 命中透传白名单必须直接返回 0 原样放行
+            let c1 = t3k_remap_process_key(
+                eng_ptr,
+                VK_F1,
+                1,
+                0,
+                fg.as_ptr(),
+                fg.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            );
+            assert_eq!(c1, 0);
+            assert_eq!(count, 0);
+
+            // 2. Ctrl+Alt+A 命中透传白名单直接返回 0 原样放行（即使单键 A->B 允许修饰键透传）
+            let c2 = t3k_remap_process_key(
+                eng_ptr,
+                'A' as u32,
+                1,
+                REMAP_MOD_CTRL | REMAP_MOD_ALT,
+                fg.as_ptr(),
+                fg.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            );
+            assert_eq!(c2, 0);
+            assert_eq!(count, 0);
+
+            // 3. Alt+Q 命中透传白名单直接返回 0 原样放行（优先级严格高于快捷键映射 Alt+Q->Ctrl+W）
+            let c3 = t3k_remap_process_key(
+                eng_ptr,
+                'Q' as u32,
+                1,
+                REMAP_MOD_ALT,
+                fg.as_ptr(),
+                fg.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            );
+            assert_eq!(c3, 0);
+            assert_eq!(count, 0);
+
+            // 4. 未命中白名单的普通单按 A 依然正常映射为 B
+            let c4 = t3k_remap_process_key(
+                eng_ptr,
+                'A' as u32,
+                1,
+                0,
+                fg.as_ptr(),
+                fg.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            );
+            assert_eq!(c4, 1);
+            assert_eq!(count, 1);
+            assert_eq!(out[0].vk, 'B' as u32);
+            let c4_up = t3k_remap_process_key(
+                eng_ptr,
+                'A' as u32,
+                0,
+                0,
+                fg.as_ptr(),
+                fg.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            );
+            assert_eq!(c4_up, 1);
+            assert_eq!(out[0].kind, RemapActionKind::KeyUp as u8);
+
+            t3k_remap_destroy(eng_ptr);
+        }
     }
 }

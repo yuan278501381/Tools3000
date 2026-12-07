@@ -141,8 +141,14 @@ static UINT g_wmWindowKitWorkspaceCaptureResult = 0;
 static UINT g_wmWindowKitQuickSwitchBounds = 0;
 static UINT g_wmWindowKitWorkspaceDialogJump = 0;
 static UINT g_wmWindowKitOpenWorkspaceManager = 0;
+static UINT g_wmWindowKitAlwaysOnTopResult = 0;
 static UINT g_wmLaunchWorkspaceRequest = 0;
+static UINT g_wmPinImageRequest = 0;
+static UINT g_wmOpenSettingsPageRequest = 0;
 static constexpr wchar_t kLaunchWorkspaceBroadcastName[] = L"Tools3000_LaunchWorkspace_Request";
+static constexpr wchar_t kPinImageBroadcastName[] = L"Tools3000_PinImage_Request";
+static constexpr wchar_t kOpenSettingsPageBroadcastName[] = L"Tools3000_OpenSettingsPage_Request";
+static std::optional<std::wstring> extractCliNamedArg(std::wstring_view flagName);
 static std::optional<std::wstring> extractLaunchWorkspaceArg();
 static std::optional<std::filesystem::path> g_performanceScenarioOutput;
 static std::atomic<bool> g_restartLaunchStarted{false};
@@ -925,14 +931,32 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/,
 
     // ── 7. 初始化其他子系统 ──────────────────────────────────────────────
     const auto cliLaunchWorkspace = extractLaunchWorkspaceArg();
+    const auto cliPinImage = extractCliNamedArg(L"--pin-image");
+    const auto cliOpenSettings = extractCliNamedArg(L"--open-settings");
     const bool silentStart = hasCommandLineFlag(L"--silent") ||
                              hasCommandLineFlag(L"--autostart") ||
-                             cliLaunchWorkspace.has_value();
+                             cliLaunchWorkspace.has_value() ||
+                             cliPinImage.has_value();
     initializeSubsystems(hwndMessage, false);
     if (cliLaunchWorkspace.has_value() && !cliLaunchWorkspace->empty()) {
         const std::string wsIdUtf8 = tools3000::core::WinUtils::wstringToUtf8(*cliLaunchWorkspace);
         tools3000::core::MainThreadDispatcher::instance().post([wsIdUtf8]() {
             tools3000::core::WindowKitController::instance().launchWorkspaceById(wsIdUtf8);
+        });
+    }
+    if (cliPinImage.has_value() && !cliPinImage->empty()) {
+        const std::string imgPathUtf8 = tools3000::core::WinUtils::wstringToUtf8(*cliPinImage);
+        tools3000::core::MainThreadDispatcher::instance().post([imgPathUtf8]() {
+            tools3000::core::EventBus::instance().publish(
+                tools3000::core::ActionPinImageFileEvent{imgPathUtf8, false, false});
+        });
+    }
+    if (cliOpenSettings.has_value() && !cliOpenSettings->empty()) {
+        const std::string pageUtf8 = tools3000::core::WinUtils::wstringToUtf8(*cliOpenSettings);
+        tools3000::core::MainThreadDispatcher::instance().postDeferred([pageUtf8]() {
+            tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", {
+                {"page", pageUtf8}
+            });
         });
     }
     tools3000::core::PerformanceMonitor::instance().recordLatency(
@@ -1118,6 +1142,47 @@ bool checkSingleInstance() {
         return false;
     }
 
+    // 若携带 --pin-image "<path>" 参数，通过受控文件信号 + 注册消息通知已有实例直接贴图（不唤醒设置窗口）
+    if (const auto pinArg = extractCliNamedArg(L"--pin-image"); pinArg.has_value() && !pinArg->empty()) {
+        const auto cfgDir = tools3000::core::WinUtils::getConfigDirectory();
+        std::error_code ec;
+        std::filesystem::create_directories(cfgDir, ec);
+        const auto reqPath = cfgDir / L"cli_pin_image.json";
+        const nlohmann::json payload = {
+            {"path", tools3000::core::WinUtils::wstringToUtf8(*pinArg)}
+        };
+        tools3000::core::WinUtils::atomicWriteFileWithFlush(reqPath.wstring(), payload.dump());
+        const UINT msgPin = RegisterWindowMessageW(kPinImageBroadcastName);
+        HWND existing = FindWindowW(WINDOW_CLASS_NAME, nullptr);
+        if (existing && msgPin != 0) {
+            PostMessageW(existing, msgPin, 0, 0);
+        } else if (msgPin != 0) {
+            PostMessageW(HWND_BROADCAST, msgPin, 0, 0);
+        }
+        return false;
+    }
+
+    // 若携带 --open-settings <page> 参数，通知已有实例打开设置并跳转指定页签
+    if (const auto pageArg = extractCliNamedArg(L"--open-settings"); pageArg.has_value() && !pageArg->empty()) {
+        const auto cfgDir = tools3000::core::WinUtils::getConfigDirectory();
+        std::error_code ec;
+        std::filesystem::create_directories(cfgDir, ec);
+        const auto reqPath = cfgDir / L"cli_open_settings.json";
+        const nlohmann::json payload = {
+            {"page", tools3000::core::WinUtils::wstringToUtf8(*pageArg)}
+        };
+        tools3000::core::WinUtils::atomicWriteFileWithFlush(reqPath.wstring(), payload.dump());
+        AllowSetForegroundWindow(ASFW_ANY);
+        const UINT msgOpen = RegisterWindowMessageW(kOpenSettingsPageBroadcastName);
+        HWND existing = FindWindowW(WINDOW_CLASS_NAME, nullptr);
+        if (existing && msgOpen != 0) {
+            PostMessageW(existing, msgOpen, 0, 0);
+        } else if (msgOpen != 0) {
+            PostMessageW(HWND_BROADCAST, msgOpen, 0, 0);
+        }
+        return false;
+    }
+
     // 允许现有后台实例将窗口置顶于前台
     AllowSetForegroundWindow(ASFW_ANY);
 
@@ -1186,22 +1251,27 @@ std::optional<std::wstring> commandLineStringValue(std::wstring_view prefix) {
     return std::nullopt;
 }
 
-std::optional<std::wstring> extractLaunchWorkspaceArg() {
+std::optional<std::wstring> extractCliNamedArg(std::wstring_view flagName) {
     const auto& args = ParsedCommandLine::instance().args;
+    const std::wstring flagOwned(flagName);
+    const std::wstring prefix = flagOwned + L"=";
     for (size_t i = 1; i < args.size(); ++i) {
         std::wstring_view arg(args[i]);
-        constexpr std::wstring_view kPrefix = L"--launch-workspace=";
-        if (arg.size() > kPrefix.size() &&
-            _wcsnicmp(arg.data(), kPrefix.data(), static_cast<int>(kPrefix.size())) == 0) {
-            return std::wstring(arg.substr(kPrefix.size()));
+        if (arg.size() > prefix.size() &&
+            _wcsnicmp(arg.data(), prefix.data(), static_cast<int>(prefix.size())) == 0) {
+            return std::wstring(arg.substr(prefix.size()));
         }
-        if (_wcsicmp(args[i].c_str(), L"--launch-workspace") == 0 && i + 1 < args.size()) {
+        if (_wcsicmp(args[i].c_str(), flagOwned.c_str()) == 0 && i + 1 < args.size()) {
             if (!args[i + 1].empty()) {
                 return args[i + 1];
             }
         }
     }
     return std::nullopt;
+}
+
+std::optional<std::wstring> extractLaunchWorkspaceArg() {
+    return extractCliNamedArg(L"--launch-workspace");
 }
 
 HWND createMessageWindow(HINSTANCE hInstance) {
@@ -1255,9 +1325,21 @@ HWND createMessageWindow(HINSTANCE hInstance) {
         if (g_wmWindowKitOpenWorkspaceManager != 0) {
             ChangeWindowMessageFilterEx(hwnd, g_wmWindowKitOpenWorkspaceManager, MSGFLT_ALLOW, nullptr);
         }
+        g_wmWindowKitAlwaysOnTopResult = RegisterWindowMessageW(tools3000::core::kWindowKitAlwaysOnTopResultMsgName);
+        if (g_wmWindowKitAlwaysOnTopResult != 0) {
+            ChangeWindowMessageFilterEx(hwnd, g_wmWindowKitAlwaysOnTopResult, MSGFLT_ALLOW, nullptr);
+        }
         g_wmLaunchWorkspaceRequest = RegisterWindowMessageW(kLaunchWorkspaceBroadcastName);
         if (g_wmLaunchWorkspaceRequest != 0) {
             ChangeWindowMessageFilterEx(hwnd, g_wmLaunchWorkspaceRequest, MSGFLT_ALLOW, nullptr);
+        }
+        g_wmPinImageRequest = RegisterWindowMessageW(kPinImageBroadcastName);
+        if (g_wmPinImageRequest != 0) {
+            ChangeWindowMessageFilterEx(hwnd, g_wmPinImageRequest, MSGFLT_ALLOW, nullptr);
+        }
+        g_wmOpenSettingsPageRequest = RegisterWindowMessageW(kOpenSettingsPageBroadcastName);
+        if (g_wmOpenSettingsPageRequest != 0) {
+            ChangeWindowMessageFilterEx(hwnd, g_wmOpenSettingsPageRequest, MSGFLT_ALLOW, nullptr);
         }
     }
 
@@ -1777,6 +1859,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             "Screenshot",
             "Repeat Last Capture",
             "Record",
+            "Quick Fullscreen Record",
             "Record Pause",
             "Record Snapshot",
             "OCR",
@@ -3780,12 +3863,20 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     });
 
     // 6. 键盘与鼠标核心输入总线
-    // 初始化搜索窗口内快速预览快捷键无锁原子缓存（与 /search/previewShortcut 单一事实源对齐，默认 Alt+Space）
+    // 初始化搜索窗口内快速预览快捷键无锁原子缓存（与 /search/previewShortcut 单一事实源对齐，默认 Alt+P；
+    // 对未显式自定义的历史旧默认 "Alt+Space" 自动平滑迁移至 "Alt+P"，彻底解除与 Toggle Search 撞车 #105）
     {
-        std::string previewStr = tools3000::core::ConfigManager::instance().get<std::string>(
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        const std::string rawPreview = cfg.get<std::string>(
             "/search/previewShortcut", tools3000::core::kDefaultSearchPreviewShortcut);
-        while (!previewStr.empty() && previewStr.front() == ' ') previewStr.erase(previewStr.begin());
-        while (!previewStr.empty() && previewStr.back() == ' ') previewStr.pop_back();
+        const std::string toggleSearchHk = cfg.get<std::string>(
+            "/hotkeys/Toggle Search", "Alt+Space");
+        const bool previewCustomized = cfg.get<bool>("/search/previewShortcutCustomized", false);
+        const std::string previewStr = tools3000::core::resolveEffectiveSearchPreviewShortcut(
+            rawPreview, toggleSearchHk, previewCustomized);
+        if (previewStr != rawPreview) {
+            cfg.set<std::string>("/search/previewShortcut", previewStr);
+        }
         if (previewStr.empty()) {
             tools3000::core::KeyboardHook::instance().setSearchPreviewShortcut(tools3000::core::HotkeyDef{});
         } else if (const auto parsed = tools3000::core::HotkeyDef::fromString(previewStr);
@@ -3799,7 +3890,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
     // 6a. 最高优先级功能内上下文快捷键仲裁器（严格早于 m_hookHotkeys 与 OS RegisterHotKey，
     //     且完全脱离资源管理器 g_quickLookEnabled 空格预览开关门控）：
-    //     搜索窗前台获焦或 QuickLook 处于有效预览上下文时，无论用户保持默认 Alt+Space 还是自定义为
+    //     搜索窗前台获焦或 QuickLook 处于有效预览上下文时，无论用户保持默认 Alt+P 还是自定义为
     //     F3 / Alt+X / Ctrl+Shift+O 等与全局热键同名的按键，均 100% 上下文优先响应预览开关；
     //     一旦切出搜索窗或清空预览快捷键，100% 放行归还给全局 Toggle Search / Pin Paste 等热键。
     tools3000::core::KeyboardHook::instance().setContextPriorityInterceptor(
@@ -4439,6 +4530,8 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (msg == WM_HOTKEY) {
+        // 真实物理热键触发时零开销自检 WH_KEYBOARD_LL 健康态（若被系统静默摘除且超 3s 无回调，带 5s 冷却自动重装自愈）
+        tools3000::core::KeyboardHook::instance().ensureHealthyOnExternalTrigger();
         tools3000::core::HotkeyManager::instance().handleHotkeyMessage(wParam);
         return 0;
     }
@@ -4522,6 +4615,13 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         return 0;
     }
 
+    if (g_wmWindowKitAlwaysOnTopResult != 0 && msg == g_wmWindowKitAlwaysOnTopResult) {
+        tools3000::core::WindowKitController::instance().handleAlwaysOnTopResult(
+            static_cast<int>(wParam),
+            reinterpret_cast<HWND>(lParam));
+        return 0;
+    }
+
     if (g_wmLaunchWorkspaceRequest != 0 && msg == g_wmLaunchWorkspaceRequest) {
         const auto reqPath = tools3000::core::WinUtils::getConfigDirectory() / L"window_kit_cli_launch.json";
         std::ifstream ifs(reqPath, std::ios::binary);
@@ -4535,6 +4635,48 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 const std::string wsId = parsed.value("workspaceId", std::string{});
                 if (!wsId.empty()) {
                     tools3000::core::WindowKitController::instance().launchWorkspaceById(wsId);
+                }
+            }
+        }
+        return 0;
+    }
+
+    if (g_wmPinImageRequest != 0 && msg == g_wmPinImageRequest) {
+        const auto reqPath = tools3000::core::WinUtils::getConfigDirectory() / L"cli_pin_image.json";
+        std::ifstream ifs(reqPath, std::ios::binary);
+        std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        ifs.close();
+        std::error_code ec;
+        std::filesystem::remove(reqPath, ec);
+        if (!raw.empty()) {
+            const auto parsed = nlohmann::json::parse(raw, nullptr, false);
+            if (parsed.is_object()) {
+                const std::string imgPath = parsed.value("path", std::string{});
+                if (!imgPath.empty()) {
+                    tools3000::core::EventBus::instance().publish(
+                        tools3000::core::ActionPinImageFileEvent{imgPath, false, false});
+                }
+            }
+        }
+        return 0;
+    }
+
+    if (g_wmOpenSettingsPageRequest != 0 && msg == g_wmOpenSettingsPageRequest) {
+        const auto reqPath = tools3000::core::WinUtils::getConfigDirectory() / L"cli_open_settings.json";
+        std::ifstream ifs(reqPath, std::ios::binary);
+        std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        ifs.close();
+        std::error_code ec;
+        std::filesystem::remove(reqPath, ec);
+        showSettingsWindow();
+        if (!raw.empty()) {
+            const auto parsed = nlohmann::json::parse(raw, nullptr, false);
+            if (parsed.is_object()) {
+                const std::string page = parsed.value("page", std::string{});
+                if (!page.empty()) {
+                    tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", {
+                        {"page", page}
+                    });
                 }
             }
         }

@@ -598,12 +598,21 @@ export default function QuickLookApp() {
         return;
       }
       const target = e.target as HTMLElement | null;
-      const isInteractiveTarget = Boolean(
+      const isTextInputTarget = Boolean(
         typeof target?.closest === 'function' &&
-          target.closest('button, a, input, select, textarea, video, audio, [role="button"]'),
+          target.closest('input, select, textarea, [contenteditable=""], [contenteditable="true"]'),
       );
+      const isMediaControlTarget = Boolean(
+        typeof target?.closest === 'function' && target.closest('video, audio'),
+      );
+      const isActionButtonTarget = Boolean(
+        typeof target?.closest === 'function' && target.closest('button, a, [role="button"]'),
+      );
+      const isNavigationBlocked = isTextInputTarget || isMediaControlTarget;
+
+      // 仅在真实文本输入框或音视频播放控件上豁免 Space；焦点停留在顶栏普通按钮时依然可一键 Space 关闭预览
       if (e.key === ' ' || e.code === 'Space') {
-        if (isInteractiveTarget) return;
+        if (isNavigationBlocked) return;
         e.preventDefault();
         hidePreviewAndRelease();
         return;
@@ -615,7 +624,7 @@ export default function QuickLookApp() {
           void bridgeRequest('quicklook.stepSelection', { delta });
           return;
         }
-        if (!isInteractiveTarget && data?.exists) {
+        if (!isNavigationBlocked && data?.exists) {
           const container = contentRef.current;
           const hasVerticalOverflow = Boolean(
             container && container.scrollHeight > container.clientHeight + 2,
@@ -637,6 +646,22 @@ export default function QuickLookApp() {
           }
         }
       }
+      // 图片预览模式下支持左右方向键切换上一张/下一张（未放大平移时直通切图，或按住修饰键强制切图）
+      if (
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        !e.shiftKey &&
+        data?.type === 'image' &&
+        data.exists &&
+        !isNavigationBlocked
+      ) {
+        const forceStep = e.altKey || e.ctrlKey || e.metaKey;
+        if (forceStep || imageScale <= 1.01) {
+          const delta = e.key === 'ArrowRight' ? 1 : -1;
+          e.preventDefault();
+          void bridgeRequest('quicklook.stepSelection', { delta });
+          return;
+        }
+      }
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         if (data?.path) {
@@ -645,7 +670,7 @@ export default function QuickLookApp() {
         return;
       }
       if (e.key === 'Enter') {
-        if (isInteractiveTarget) return;
+        if (isTextInputTarget || isMediaControlTarget || isActionButtonTarget) return;
         e.preventDefault();
         if (data?.path) {
           void bridgeRequest('quicklook.open', { path: data.path });
@@ -659,7 +684,7 @@ export default function QuickLookApp() {
           return;
         }
       }
-      if (data?.type === 'presentation' && data.presentation && data.presentation.slides.length > 0 && !isInteractiveTarget) {
+      if (data?.type === 'presentation' && data.presentation && data.presentation.slides.length > 0 && !isNavigationBlocked) {
         const total = data.presentation.slides.length;
         if (e.key === 'ArrowRight' || e.key === 'PageDown') {
           e.preventDefault();
@@ -674,7 +699,7 @@ export default function QuickLookApp() {
       }
       if (data?.type === 'image') {
         if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'p' || e.key === 'P')) {
-          if (!isInteractiveTarget && data.path) {
+          if (!isNavigationBlocked && data.path) {
             e.preventDefault();
             handlePinImage(data.path);
             return;
@@ -727,7 +752,7 @@ export default function QuickLookApp() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [data, hasRenderedPdfPages, htmlViewMode, previewShortcut, handleCopyPath, handlePinImage, hidePreviewAndRelease]);
+  }, [data, hasRenderedPdfPages, htmlViewMode, imageScale, previewShortcut, handleCopyPath, handlePinImage, hidePreviewAndRelease]);
 
   const handleImageWheel = useCallback((e: ReactWheelEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -1221,7 +1246,17 @@ export default function QuickLookApp() {
           </div>
         </div>
 
-        <div className="ql-actions">
+        <div
+          className="ql-actions"
+          onClick={(e) => {
+            if (e.detail > 0) {
+              const btn = (e.target as HTMLElement | null)?.closest('button');
+              if (btn instanceof HTMLButtonElement) {
+                btn.blur();
+              }
+            }
+          }}
+        >
           {data.type === 'html' && (
             <div className="ql-code-controls">
               <button

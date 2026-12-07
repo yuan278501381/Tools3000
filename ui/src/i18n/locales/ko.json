@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "클립보드 기록",
     "trayFeatureSearch": "빠른 검색",
     "trayFeatureTranslate": "빠른 번역",
-    "trayFeaturePauseGesture": "마우스 제스처 일시중지 / 재개"
+    "trayFeaturePauseGesture": "마우스 제스처 일시중지 / 재개",
+    "shortcutQuickFullscreenRecord": "빠른 전체 화면 녹화"
   },
   "plugins": {
     "capabilities": "모듈 기능",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "기본 캡처 단축키(Ctrl+C / Ctrl+S / Ctrl+Z / Enter 등)와 겹칩니다",
     "actionShortcutBadgeConflict": "영역 내 충돌",
     "actionShortcutBadgeOverlap": "내장 키 덮어쓰기",
-    "actionShortcutUnboundPlaceholder": "미지정 (클릭하여 설정)"
+    "actionShortcutUnboundPlaceholder": "미지정 (클릭하여 설정)",
+    "pinHideAllShortcutDesc": "화면의 모든 고정 이미지를 한 번에 숨기고 다시 누르면 복원합니다 (예: Ctrl+Q)",
+    "pinToggleShortcutDesc": "커서 아래 고정 이미지의 클릭 통과 모드를 전환하여 아래 창을 가리지 않고 조작합니다",
+    "pinArrangeShortcutDesc": "활성화된 모든 화면 고정 이미지를 깔끔한 레이아웃으로 자동 정렬합니다",
+    "pinInteractionModeTitle": "고정 이미지 텍스트 및 드래그 상호작용 모드",
+    "pinInteractionModeDesc": "인식된 텍스트가 포함된 고정 이미지를 왼쪽 드래그할 때의 기본 동작을 선택합니다",
+    "pinInteractionTextFirst": "텍스트 선택 우선 (기본값): 드래그로 텍스트 선택, Space 키를 누른 채 고정 이미지 이동",
+    "pinInteractionDragFirst": "드래그 이동 우선: 아무 곳이나 드래그하여 이동, Alt 키 또는 우클릭 드래그로 텍스트 선택",
+    "pinShowBorderTitle": "고정 이미지 테두리 표시",
+    "pinShowBorderDesc": "고정된 이미지 주위에 은은한 테두리를 그립니다 (끄면 클릭 통과 상태일 때만 청록색 표시선 유지)",
+    "pinToolbarButtonsTitle": "호버 도구 모음 및 탐색기 통합",
+    "pinToolbarButtonsDesc": "고정 이미지 호버 도구 모음에 표시할 빠른 작업 버튼을 선택합니다",
+    "pinToolbarShowAnnotateTitle": "편집 / 주석 버튼 표시",
+    "pinToolbarShowOcrTitle": "텍스트 추출 (OCR) 버튼 표시",
+    "pinToolbarShowTranslateTitle": "제자리 번역 버튼 표시",
+    "contextMenuPinImageTitle": "탐색기 우클릭 \"화면에 이미지 고정\"",
+    "contextMenuPinImageDesc": "Windows 탐색기의 이미지 파일 우클릭 메뉴에 \"화면에 이미지 고정\" 항목을 추가합니다 (현재 사용자 HKCU 전용, 즉시 적용)"
   },
   "history": {
     "title": "캡처 기록",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "무한 반복",
     "gifLoopOnce": "한 번만 재생 (반복 안 함)",
     "gifShowProgressBar": "GIF 하단 진행 표시줄 표시",
-    "gifShowProgressBarDesc": "내보낸 GIF 하단에 깔끔한 진행 표시줄을 그려 재생 시작과 끝을 한눈에 파악할 수 있습니다"
+    "gifShowProgressBarDesc": "내보낸 GIF 하단에 깔끔한 진행 표시줄을 그려 재생 시작과 끝을 한눈에 파악할 수 있습니다",
+    "quickFullscreenShortcutDesc": "영역 선택 화면을 건너뛰고 커서가 위치한 모니터의 전체 화면 녹화를 즉시 시작하거나 중지합니다 (기본값: 미지정)"
   },
   "ocr": {
     "title": "오프라인 OCR 설정",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "다른 앱이나 시스템에서 이미 사용 중인 단축키입니다",
     "errWinLReserved": "Win+L은 Windows 화면 잠금 예약 키이므로 덮어쓸 수 없습니다",
     "errCheckUnavailable": "창 스레드에서 단축키 충돌을 확인할 수 없습니다",
-    "errConflictWith": "{{target}}와(과) 충돌합니다"
+    "errConflictWith": "{{target}}와(과) 충돌합니다",
+    "mouseMiddle": "마우스 휠 클릭",
+    "pressKeysOrMiddleClick": "키, 조합 키 또는 마우스 휠 클릭을 누르세요..."
   },
   "search": {
     "title": "초고속 파일 검색",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "폴더 범위를 지우고 전체 검색으로 복귀 (Backspace)",
     "placeholderFolderScoped": "{{folder}}에서 검색... [Backspace로 전체 검색]",
     "previewFileTitle": "선택한 파일 빠른 미리보기 ({{shortcut}})",
-    "previewShortcut": "미리보기"
+    "previewShortcut": "미리보기",
+    "badgeSetting": "설정",
+    "syntaxExSettings": "set:/settings: 접두사로 85개 이상의 Windows 10/11 시스템 설정을 오프라인 실행 (예: display, sound, bluetooth, wifi, proxy, startup)",
+    "pinnedSearchesTitle": "고정된 검색",
+    "pinnedLimitReached": "고정된 검색은 최대 {{max}}개까지 지원됩니다",
+    "pinnedAddNewTip": "자주 쓰는 검색어, 필터 구문 또는 폴더 범위를 고정해 원클릭 실행",
+    "pinnedAddNew": "검색 고정",
+    "pinnedEmptyHint": "자주 쓰는 키워드, 검색 구문 또는 폴더를 여기에 고정하면 홈에서 바로 실행할 수 있습니다.",
+    "pinnedDragHint": "드래그하여 순서 변경",
+    "pinnedModeContent": "문서 본문",
+    "pinnedModeName": "파일 이름",
+    "pinnedMoveUp": "위로 이동",
+    "pinnedMoveDown": "아래로 이동",
+    "pinnedEdit": "고정된 검색 편집",
+    "pinnedUnpin": "고정 해제",
+    "pinnedModalEditTitle": "고정된 검색 편집",
+    "pinnedModalCreateTitle": "자주 쓰는 검색 고정",
+    "pinnedNameLabel": "표시 이름",
+    "pinnedNamePlaceholder": "예: 월간 보고서, 프로젝트 문서...",
+    "pinnedQueryLabel": "키워드 또는 검색 구문",
+    "pinnedQueryPlaceholder": "예: ext:pdf 보고서, dm:thisweek, set:wifi",
+    "pinnedFolderLabel": "폴더 범위 (선택 사항)",
+    "pinnedFolderPlaceholder": "예: D:\\Work\\Projects (비워 두면 전체 드라이브 검색)",
+    "pinnedBrowseFolder": "찾아보기",
+    "pinnedCategoryLabel": "카테고리 필터",
+    "pinnedModeLabel": "검색 모드",
+    "pinnedSaveChanges": "변경 사항 저장",
+    "pinnedSaveConfirm": "홈에 고정",
+    "pinnedCurrentEditTip": "홈에 이미 고정됨 (클릭하여 편집)",
+    "pinnedCurrentTip": "현재 검색을 홈에 고정",
+    "pinnedUpdatedToast": "고정된 검색 \"{{name}}\"을(를) 업데이트했습니다",
+    "pinnedAddedToast": "\"{{name}}\"을(를) 검색 홈에 고정했습니다",
+    "pinnedRemovedToast": "\"{{name}}\" 고정을 해제했습니다"
   },
   "searchPage": {
     "tabSettings": "기본 설정 및 단축키",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "기본 확대 배율 저장에 실패했습니다",
     "zoomOption100": "100% (원본 픽셀)",
     "zoomOptionAutoDpi": "시스템 DPI 배율 따르기 (4K 권장)",
-    "zoomOptionFit": "화면 영역에 맞춤"
+    "zoomOptionFit": "화면 영역에 맞춤",
+    "defaultWindowModeTitle": "기본 시작 모드",
+    "defaultWindowModeDesc": "이미지를 열 때의 기본 형태를 선택합니다. 플로팅 오버레이는 바탕 화면 위에 깔끔하게 떠 있으며 드래그 시 독립 창으로 분리됩니다. 독립 창은 기본 제목 표시줄로 열리며 마지막 크기와 위치를 기억합니다. 뷰어 우클릭 메뉴에서도 언제든 전환할 수 있습니다.",
+    "windowModeOptionOverlay": "플로팅 오버레이 (권장)",
+    "windowModeOptionWindowed": "독립 창 (크기 및 위치 기억)",
+    "defaultWindowModeSaveFailed": "기본 시작 모드를 저장하지 못했습니다",
+    "shortcutPin": "현재 이미지를 화면에 고정"
   },
   "translate": {
     "groupTitle": "번역 채널",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "대기열에서 뒤로 이동",
     "dragToGroupTip": "여기에 놓아 이 그룹으로 이동",
     "splitResizeTip": "드래그하여 목록과 미리보기 너비 조절",
-    "contextMoveToGroup": "그룹으로 이동"
+    "contextMoveToGroup": "그룹으로 이동",
+    "clearHistoryBtn": "기록 지우기 (고정 항목 유지)",
+    "confirmClearHistoryBtn": "지우기 확인",
+    "historyClearedToast": "고정되지 않은 기록을 지웠습니다",
+    "copiedToast": "클립보드에 복사되었습니다"
   },
   "clipboardPage": {
     "overviewGroup": "영구 클립보드 기록",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "이전 단어",
     "ruleLabelRenameSymbol": "기호 이름 바꾸기",
     "ruleLabelSelectNextOccurrence": "다음 일치 항목 선택",
-    "ruleLabelSearchWorkspace": "작업 영역 검색"
+    "ruleLabelSearchWorkspace": "작업 영역 검색",
+    "badgeSoloOnly": "단독 입력만",
+    "onlyWithoutModifiersLabel": "보조 키 없이 단독으로 누를 때만 작동 (조합 키 통과)",
+    "onlyWithoutModifiersDesc": "활성화하면 Ctrl / Alt / Shift / Win 과 함께 누른 조합은 그대로 통과시켜 외부 앱의 전역 단축키 충돌을 방지합니다.",
+    "passthroughShortcutsTitle": "전역 통과 단축키 허용 목록",
+    "passthroughShortcutsLabel": "특정 단축키 리매핑 건너뛰기",
+    "passthroughShortcutsDesc": "여기에 등록된 물리 키나 단축키 조합은 현재 활성 앱과 관계없이 항상 그대로 통과됩니다. SnowShot 같은 백그라운드 캡처 또는 유틸리티 전역 단축키에 이상적입니다.",
+    "passthroughPlaceholder": "클릭 후 통과시킬 키 또는 단축키 입력 (예: F1, Ctrl+Alt+A)",
+    "noPassthroughShortcuts": "설정된 전역 통과 단축키가 없습니다",
+    "removePassthroughAria": "{{shortcut}} 제거"
   },
   "builtinCommandPicker": {
     "placeholder": "내장 명령 선택",

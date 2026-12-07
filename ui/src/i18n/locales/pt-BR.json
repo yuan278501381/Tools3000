@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "Histórico da Área de Transferência",
     "trayFeatureSearch": "Busca Rápida",
     "trayFeatureTranslate": "Tradução Rápida",
-    "trayFeaturePauseGesture": "Pausar / Retomar Gestos"
+    "trayFeaturePauseGesture": "Pausar / Retomar Gestos",
+    "shortcutQuickFullscreenRecord": "Gravação rápida em tela cheia"
   },
   "plugins": {
     "capabilities": "Recursos do módulo",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "Sobrepõe uma tecla nativa da captura (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
     "actionShortcutBadgeConflict": "Conflito local",
     "actionShortcutBadgeOverlap": "Substitui nativa",
-    "actionShortcutUnboundPlaceholder": "Não definido (clique para definir)"
+    "actionShortcutUnboundPlaceholder": "Não definido (clique para definir)",
+    "pinHideAllShortcutDesc": "Oculta todas as fixações na tela de uma vez e restaura ao pressionar novamente (ex.: Ctrl+Q)",
+    "pinToggleShortcutDesc": "Alterna o modo clique através na fixação sob o cursor para clicar nas janelas abaixo",
+    "pinArrangeShortcutDesc": "Organiza automaticamente todas as fixações ativas na tela em um layout alinhado",
+    "pinInteractionModeTitle": "Modo de interação de texto e arraste da fixação",
+    "pinInteractionModeDesc": "Escolha o comportamento padrão ao arrastar com o botão esquerdo quando a fixação contém texto reconhecido",
+    "pinInteractionTextFirst": "Seleção de texto primeiro (Padrão): arraste para selecionar texto, segure Space para mover",
+    "pinInteractionDragFirst": "Arraste primeiro: arraste em qualquer lugar para mover, segure Alt ou botão direito para selecionar texto",
+    "pinShowBorderTitle": "Mostrar borda da fixação",
+    "pinShowBorderDesc": "Desenha uma borda sutil ao redor das imagens fixadas (desativado, apenas fixações em clique através mantêm a borda ciano)",
+    "pinToolbarButtonsTitle": "Barra flutuante e integração com o Explorer",
+    "pinToolbarButtonsDesc": "Escolha quais botões de ação rápida aparecem na barra flutuante das fixações",
+    "pinToolbarShowAnnotateTitle": "Mostrar botão \"Editar / Anotar\"",
+    "pinToolbarShowOcrTitle": "Mostrar botão \"Extrair texto (OCR)\"",
+    "pinToolbarShowTranslateTitle": "Mostrar botão \"Traduzir no local\"",
+    "contextMenuPinImageTitle": "Menu de contexto do Explorer \"Fixar imagem na tela\"",
+    "contextMenuPinImageDesc": "Adiciona a ação \"Fixar imagem na tela\" aos arquivos de imagem no Explorador de Arquivos do Windows (HKCU por usuário, efeito imediato)"
   },
   "history": {
     "title": "Histórico de Capturas",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "Repetir continuamente",
     "gifLoopOnce": "Reproduzir uma vez (sem loop)",
     "gifShowProgressBar": "Exibir barra de progresso no GIF",
-    "gifShowProgressBarDesc": "Desenha uma barra de progresso discreta na parte inferior do GIF para identificar início e fim"
+    "gifShowProgressBarDesc": "Desenha uma barra de progresso discreta na parte inferior do GIF para identificar início e fim",
+    "quickFullscreenShortcutDesc": "Pula a tela de seleção e inicia ou para imediatamente a gravação em tela cheia no monitor do cursor (sem atalho por padrão)"
   },
   "ocr": {
     "title": "Configurações de OCR de Texto",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "O atalho está ocupado por outro aplicativo ou pelo sistema",
     "errWinLReserved": "Win+L é reservado pelo Windows para bloquear a tela",
     "errCheckUnavailable": "Não foi possível verificar conflito de atalho na thread da janela",
-    "errConflictWith": "Conflita com {{target}}"
+    "errConflictWith": "Conflita com {{target}}",
+    "mouseMiddle": "Clique do meio",
+    "pressKeysOrMiddleClick": "Pressione uma tecla, combinação ou clique do meio..."
   },
   "search": {
     "title": "Pesquisa rápida de arquivos",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "Limpar escopo da pasta e buscar em todo o disco (Backspace)",
     "placeholderFolderScoped": "Pesquisar em {{folder}}... [Backspace para busca global]",
     "previewFileTitle": "Pré-visualizar arquivo selecionado ({{shortcut}})",
-    "previewShortcut": "Pré-visualizar"
+    "previewShortcut": "Pré-visualizar",
+    "badgeSetting": "Configurações",
+    "syntaxExSettings": "Abra offline mais de 85 configurações do Windows 10/11 com set:/settings: (ex.: display, sound, bluetooth, wifi, proxy, startup)",
+    "pinnedSearchesTitle": "Buscas fixadas",
+    "pinnedLimitReached": "Até {{max}} buscas fixadas são suportadas",
+    "pinnedAddNewTip": "Fixe uma consulta, pasta ou filtro frequente para acesso em um clique",
+    "pinnedAddNew": "Fixar busca",
+    "pinnedEmptyHint": "Fixe aqui consultas frequentes, filtros de sintaxe ou pastas para iniciar com um clique.",
+    "pinnedDragHint": "Arraste para reordenar",
+    "pinnedModeContent": "Texto completo",
+    "pinnedModeName": "Nome do arquivo",
+    "pinnedMoveUp": "Mover para cima",
+    "pinnedMoveDown": "Mover para baixo",
+    "pinnedEdit": "Editar busca fixada",
+    "pinnedUnpin": "Desafixar",
+    "pinnedModalEditTitle": "Editar busca fixada",
+    "pinnedModalCreateTitle": "Fixar busca frequente",
+    "pinnedNameLabel": "Nome de exibição",
+    "pinnedNamePlaceholder": "ex.: Relatórios mensais, Docs do projeto...",
+    "pinnedQueryLabel": "Palavras-chave ou sintaxe de busca",
+    "pinnedQueryPlaceholder": "ex.: ext:pdf relatório, dm:thisweek, set:wifi",
+    "pinnedFolderLabel": "Escopo de pasta (Opcional)",
+    "pinnedFolderPlaceholder": "ex.: D:\\Work\\Projects (deixe em branco para todos os discos)",
+    "pinnedBrowseFolder": "Procurar",
+    "pinnedCategoryLabel": "Filtro de categoria",
+    "pinnedModeLabel": "Modo de busca",
+    "pinnedSaveChanges": "Salvar alterações",
+    "pinnedSaveConfirm": "Fixar no início",
+    "pinnedCurrentEditTip": "Já fixada no início (clique para editar)",
+    "pinnedCurrentTip": "Fixar busca atual no início",
+    "pinnedUpdatedToast": "Busca fixada \"{{name}}\" atualizada",
+    "pinnedAddedToast": "\"{{name}}\" fixada no início da busca",
+    "pinnedRemovedToast": "\"{{name}}\" desafixada"
   },
   "searchPage": {
     "tabSettings": "Básico e Atalho",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "Falha ao salvar o zoom padrão",
     "zoomOption100": "100% (pixels originais)",
     "zoomOptionAutoDpi": "Seguir escala DPI do sistema (recomendado para 4K)",
-    "zoomOptionFit": "Ajustar à área visível"
+    "zoomOptionFit": "Ajustar à área visível",
+    "defaultWindowModeTitle": "Modo de inicialização padrão",
+    "defaultWindowModeDesc": "Escolha como as imagens abrem por padrão: a sobreposição flutuante flutua sobre a área de trabalho e se solta em janela ao arrastar, enquanto a janela móvel abre com barra de título nativa lembrando o último tamanho e posição. Também alternável a qualquer momento no menu de contexto do visualizador.",
+    "windowModeOptionOverlay": "Sobreposição flutuante (Recomendado)",
+    "windowModeOptionWindowed": "Janela móvel (Lembrar tamanho e posição)",
+    "defaultWindowModeSaveFailed": "Falha ao salvar o modo de inicialização padrão",
+    "shortcutPin": "Fixar imagem atual na tela"
   },
   "translate": {
     "groupTitle": "Canal de Tradução",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "Mover depois na fila",
     "dragToGroupTip": "Solte aqui para mover para este grupo",
     "splitResizeTip": "Arraste para redimensionar os painéis",
-    "contextMoveToGroup": "Mover para grupo"
+    "contextMoveToGroup": "Mover para grupo",
+    "clearHistoryBtn": "Limpar histórico (manter fixados)",
+    "confirmClearHistoryBtn": "Confirmar",
+    "historyClearedToast": "Histórico não fixado limpo",
+    "copiedToast": "Copiado para a área de transferência"
   },
   "clipboardPage": {
     "overviewGroup": "Histórico Persistente da Área de Transferência",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "Palavra anterior",
     "ruleLabelRenameSymbol": "Renomear símbolo",
     "ruleLabelSelectNextOccurrence": "Selecionar próxima ocorrência",
-    "ruleLabelSearchWorkspace": "Pesquisar na área de trabalho"
+    "ruleLabelSearchWorkspace": "Pesquisar na área de trabalho",
+    "badgeSoloOnly": "Só individual",
+    "onlyWithoutModifiersLabel": "Acionar apenas sem modificadores (deixar combinações passarem)",
+    "onlyWithoutModifiersDesc": "Quando ativado, combinações como Ctrl/Alt/Shift/Win + esta tecla passam intactas para evitar conflitos com atalhos globais externos.",
+    "passthroughShortcutsTitle": "Atalhos globais de passagem direta",
+    "passthroughShortcutsLabel": "Ignorar remapeamento para atalhos específicos",
+    "passthroughShortcutsDesc": "Teclas físicas ou combinações listadas aqui sempre passam intactas independentemente do aplicativo em foco — ideal para atalhos globais de captura ou utilitários em segundo plano (ex.: SnowShot).",
+    "passthroughPlaceholder": "Clique e pressione uma tecla ou atalho (ex.: F1, Ctrl+Alt+A)",
+    "noPassthroughShortcuts": "Nenhum atalho de passagem direta configurado",
+    "removePassthroughAria": "Remover {{shortcut}}"
   },
   "builtinCommandPicker": {
     "placeholder": "Selecione um comando integrado",

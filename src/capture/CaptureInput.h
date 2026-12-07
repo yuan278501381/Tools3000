@@ -86,7 +86,8 @@ private:
     void cancelPendingExpansionDwell(HWND hwnd) noexcept;
     void cancelPendingFastSweepProbe(HWND hwnd) noexcept;
     void cancelAllDetectionStabilizers(HWND hwnd) noexcept;
-    void scheduleDeferredExpansion(HWND hwnd, const std::vector<DetectedElementCandidate>& candidates);
+    void scheduleDeferredExpansion(HWND hwnd, const std::vector<DetectedElementCandidate>& candidates,
+                                   UINT dwellDelayMs = kExpansionDwellMs);
     void flushPendingCoarseDetection(HWND hwnd, bool requirePointMatch, POINT clientPt);
     void handleCoarseDetectDeferTimer(HWND hwnd);
     void handleExpansionDwellTimer(HWND hwnd);

@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "Pano Geçmişi",
     "trayFeatureSearch": "Hızlı Arama",
     "trayFeatureTranslate": "Hızlı Çeviri",
-    "trayFeaturePauseGesture": "Hareketleri Duraklat / Devam Ettir"
+    "trayFeaturePauseGesture": "Hareketleri Duraklat / Devam Ettir",
+    "shortcutQuickFullscreenRecord": "Hızlı Tam Ekran Kaydı"
   },
   "plugins": {
     "capabilities": "Modül yetenekleri",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "Yerleşik bir yakalama tuşuyla çakışıyor (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
     "actionShortcutBadgeConflict": "Bağlam Çakışması",
     "actionShortcutBadgeOverlap": "Yerleşiği Geçersiz Kılar",
-    "actionShortcutUnboundPlaceholder": "Atanmamış (ayarlamak için tıklayın)"
+    "actionShortcutUnboundPlaceholder": "Atanmamış (ayarlamak için tıklayın)",
+    "pinHideAllShortcutDesc": "Tüm ekran sabitlemelerini tek seferde gizleyin, geri getirmek için tekrar basın (örn. Ctrl+Q)",
+    "pinToggleShortcutDesc": "Tıklamaların alttaki pencerelere geçmesi için imleç altındaki sabit görselin tıklama geçişini açıp kapatın",
+    "pinArrangeShortcutDesc": "Ekrandaki tüm etkin sabit görselleri düzenli bir yerleşime otomatik sıralayın",
+    "pinInteractionModeTitle": "Sabit Görsel Metin ve Sürükleme Etkileşim Modu",
+    "pinInteractionModeDesc": "Sabit görsel tanınan metin içerdiğinde varsayılan sol sürükleme davranışını seçin",
+    "pinInteractionTextFirst": "Önce Metin Seçimi (Varsayılan): Seçmek için sürükleyin, taşımak için Space tuşunu basılı tutun",
+    "pinInteractionDragFirst": "Önce Sürükleme: Taşımak için herhangi bir yerden sürükleyin, metin seçmek için Alt veya sağ tık kullanın",
+    "pinShowBorderTitle": "Sabit Görsel Kenarlığını Göster",
+    "pinShowBorderDesc": "Sabitlenen görsellerin etrafına ince bir kenarlık çizer (kapalıyken yalnızca tıklama geçişli görseller camgöbeği kenarlığı korur)",
+    "pinToolbarButtonsTitle": "Üzerine Gelme Araç Çubuğu ve Gezgin Entegrasyonu",
+    "pinToolbarButtonsDesc": "Sabit görselin kayan araç çubuğunda görünecek hızlı işlem düğmelerini seçin",
+    "pinToolbarShowAnnotateTitle": "\"Düzenle / İşaretle\" Düğmesini Göster",
+    "pinToolbarShowOcrTitle": "\"Metin Çıkar (OCR)\" Düğmesini Göster",
+    "pinToolbarShowTranslateTitle": "\"Yerinde Çevir\" Düğmesini Göster",
+    "contextMenuPinImageTitle": "Gezgin Sağ Tık \"Görseli Ekrana Sabitle\"",
+    "contextMenuPinImageDesc": "Windows Dosya Gezgini'ndeki görsel dosyalarına \"Görseli Ekrana Sabitle\" eylemini ekler (kullanıcıya özel HKCU, anında etkilidir)"
   },
   "history": {
     "title": "Yakalama Geçmişi",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "Sürekli döngü",
     "gifLoopOnce": "Bir kez oynat (döngüsüz)",
     "gifShowProgressBar": "GIF üzerinde ilerleme çubuğu göster",
-    "gifShowProgressBarDesc": "İzleyicilerin oynatmanın nerede başlayıp bittiğini görebilmesi için dışa aktarılan GIF'lere net bir alt ilerleme çubuğu çizer"
+    "gifShowProgressBarDesc": "İzleyicilerin oynatmanın nerede başlayıp bittiğini görebilmesi için dışa aktarılan GIF'lere net bir alt ilerleme çubuğu çizer",
+    "quickFullscreenShortcutDesc": "Alan seçimini atlayarak imlecin bulunduğu monitörde tam ekran kaydını hemen başlatır veya durdurur (varsayılan olarak atanmamış)"
   },
   "ocr": {
     "title": "Metin OCR Ayarları",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "Kısayol başka bir uygulama veya sistem tarafından kullanılıyor",
     "errWinLReserved": "Win+L, ekranı kilitlemek için Windows tarafından ayrılmıştır",
     "errCheckUnavailable": "Pencere iş parçacığında kısayol çakışması denetlenemedi",
-    "errConflictWith": "{{target}} ile çakışıyor"
+    "errConflictWith": "{{target}} ile çakışıyor",
+    "mouseMiddle": "Orta Tık",
+    "pressKeysOrMiddleClick": "Bir tuşa, bileşime veya orta tıka basın..."
   },
   "search": {
     "title": "Hızlı dosya arama",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "Klasör kapsamını temizle ve her yerde ara (Backspace)",
     "placeholderFolderScoped": "{{folder}} içinde ara... [Her yerde aramak için Backspace]",
     "previewFileTitle": "Seçili dosyayı QuickLook ile önizle ({{shortcut}})",
-    "previewShortcut": "Önizle"
+    "previewShortcut": "Önizle",
+    "badgeSetting": "Ayarlar",
+    "syntaxExSettings": "set:/settings: ile 85'ten fazla Windows 10/11 Sistem Ayarını çevrimdışı açın (örn. display, sound, bluetooth, wifi, proxy, startup)",
+    "pinnedSearchesTitle": "Sabitlenen Aramalar",
+    "pinnedLimitReached": "En fazla {{max}} sabitlenen arama desteklenir",
+    "pinnedAddNewTip": "Sık kullanılan bir arama sorgusunu, klasör kapsamını veya filtreyi sabitleyin",
+    "pinnedAddNew": "Aramayı Sabitle",
+    "pinnedEmptyHint": "Tek tıkla başlatmak için sık kullanılan sorguları, söz dizimi filtrelerini veya klasörleri buraya sabitleyin.",
+    "pinnedDragHint": "Sıralamak için sürükleyin",
+    "pinnedModeContent": "Tam Metin",
+    "pinnedModeName": "Dosya Adı",
+    "pinnedMoveUp": "Yukarı taşı",
+    "pinnedMoveDown": "Aşağı taşı",
+    "pinnedEdit": "Sabitlenen aramayı düzenle",
+    "pinnedUnpin": "Sabitlemeyi kaldır",
+    "pinnedModalEditTitle": "Sabitlenen Aramayı Düzenle",
+    "pinnedModalCreateTitle": "Sık Kullanılan Aramayı Sabitle",
+    "pinnedNameLabel": "Görünen Ad",
+    "pinnedNamePlaceholder": "örn. Aylık Raporlar, Proje Belgeleri...",
+    "pinnedQueryLabel": "Anahtar Kelimeler veya Arama Söz Dizimi",
+    "pinnedQueryPlaceholder": "örn. ext:pdf rapor, dm:thisweek, set:wifi",
+    "pinnedFolderLabel": "Klasör Kapsamı (İsteğe bağlı)",
+    "pinnedFolderPlaceholder": "örn. D:\\Work\\Projects (tüm diskler için boş bırakın)",
+    "pinnedBrowseFolder": "Gözat",
+    "pinnedCategoryLabel": "Kategori Filtresi",
+    "pinnedModeLabel": "Arama Modu",
+    "pinnedSaveChanges": "Değişiklikleri Kaydet",
+    "pinnedSaveConfirm": "Ana Sayfaya Sabitle",
+    "pinnedCurrentEditTip": "Ana sayfaya zaten sabitlendi (düzenlemek için tıklayın)",
+    "pinnedCurrentTip": "Mevcut aramayı ana sayfaya sabitle",
+    "pinnedUpdatedToast": "\"{{name}}\" sabitlenen araması güncellendi",
+    "pinnedAddedToast": "\"{{name}}\" arama ana sayfasına sabitlendi",
+    "pinnedRemovedToast": "\"{{name}}\" sabitlemesi kaldırıldı"
   },
   "searchPage": {
     "tabSettings": "Ayarlar ve Kısayol",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "Varsayılan yakınlaştırma ayarı kaydedilemedi",
     "zoomOption100": "%100 (Özgün Piksel)",
     "zoomOptionAutoDpi": "Sistem DPI Ölçeğini Eşle (4K için önerilir)",
-    "zoomOptionFit": "Görüntü Alanına Sığdır"
+    "zoomOptionFit": "Görüntü Alanına Sığdır",
+    "defaultWindowModeTitle": "Varsayılan Başlangıç Modu",
+    "defaultWindowModeDesc": "Görsellerin varsayılan olarak nasıl açılacağını seçin: Kayan Katman masaüstünün üzerinde süzülür ve sürüklendiğinde pencereye ayrılır; Taşınabilir Pencere yerel başlık çubuğuyla açılır ve son boyut ile konumu hatırlar. Görüntüleyici sağ tık menüsünden de istediğiniz zaman değiştirilebilir.",
+    "windowModeOptionOverlay": "Kayan Katman (Önerilen)",
+    "windowModeOptionWindowed": "Taşınabilir Pencere (Boyut ve Konumu Hatırla)",
+    "defaultWindowModeSaveFailed": "Varsayılan başlangıç modu kaydedilemedi",
+    "shortcutPin": "Mevcut görseli ekrana sabitle"
   },
   "translate": {
     "groupTitle": "Çeviri Kanalı",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "Kuyrukta geriye taşı",
     "dragToGroupTip": "Bu gruba taşımak için buraya bırakın",
     "splitResizeTip": "Liste ve önizleme genişliğini ayarlamak için sürükleyin",
-    "contextMoveToGroup": "Gruba taşı"
+    "contextMoveToGroup": "Gruba taşı",
+    "clearHistoryBtn": "Geçmişi temizle (sabitlenenleri koru)",
+    "confirmClearHistoryBtn": "Onayla",
+    "historyClearedToast": "Sabitlenmeyen geçmiş temizlendi",
+    "copiedToast": "Panoya kopyalandı"
   },
   "clipboardPage": {
     "overviewGroup": "Kalıcı Pano Geçmişi",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "Önceki Sözcük",
     "ruleLabelRenameSymbol": "Sembolü Yeniden Adlandır",
     "ruleLabelSelectNextOccurrence": "Sonraki Eşleşmeyi Seç",
-    "ruleLabelSearchWorkspace": "Çalışma Alanında Ara"
+    "ruleLabelSearchWorkspace": "Çalışma Alanında Ara",
+    "badgeSoloOnly": "Yalnızca tek basış",
+    "onlyWithoutModifiersLabel": "Yalnızca değiştirici tuşlar olmadan tetikle (kombinasyonları geçir)",
+    "onlyWithoutModifiersDesc": "Etkinleştirildiğinde Ctrl/Alt/Shift/Win + bu tuş kombinasyonları değiştirilmeden geçer; harici genel kısayollarla çakışma önlenir.",
+    "passthroughShortcutsTitle": "Genel Doğrudan Geçiş Kısayolları",
+    "passthroughShortcutsLabel": "Belirli Kısayollar İçin Yeniden Eşlemeyi Atla",
+    "passthroughShortcutsDesc": "Burada listelenen fiziksel tuşlar veya kombinasyonlar etkin uygulamadan bağımsız olarak her zaman dokunulmadan geçer — SnowShot gibi arka plan ekran görüntüsü veya yardımcı araç kısayolları için idealdir.",
+    "passthroughPlaceholder": "Tıklayıp bir tuş veya kısayola basın (örn. F1, Ctrl+Alt+A)",
+    "noPassthroughShortcuts": "Yapılandırılmış doğrudan geçiş kısayolu yok",
+    "removePassthroughAria": "{{shortcut}} kısayolunu kaldır"
   },
   "builtinCommandPicker": {
     "placeholder": "Yerleşik komut seçin",

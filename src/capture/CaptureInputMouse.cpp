@@ -21,6 +21,7 @@
 #include "capture/WgcWindowCaptureBackend.h"
 #include "capture/CaptureInteractionPolicy.h"
 #include "capture/CaptureShortcutPolicy.h"
+#include "capture/CaptureActionShortcutsConfig.h"
 #include "capture/CaptureTextEditor.h"
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/CaptureStylePopover.h"
@@ -89,6 +90,16 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 updateHoverCursor(pt);
                 return 0;
             }
+            // 普通截图模式下若任意核心动作绑定了鼠标中键，消费按下事件并在 WM_MBUTTONUP 执行，防止系统自动滚动干扰
+            if (this && m_state && m_state->mode == OverlayMode::Screenshot) {
+                const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
+                if (actionShortcuts.pin.isMouseButton() ||
+                    actionShortcuts.ocr.isMouseButton() ||
+                    actionShortcuts.translate.isMouseButton() ||
+                    actionShortcuts.scrollCapture.isMouseButton()) {
+                    return 0;
+                }
+            }
             break;
         }
         case WM_MBUTTONUP: {
@@ -97,6 +108,68 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                 updateHoverCursor(pt);
                 return 0;
+            }
+            if (this && m_state && m_state->mode == OverlayMode::Screenshot) {
+                const bool editingText = (m_state->activeElement != nullptr &&
+                                          m_state->activeElement->tool == MarkupTool::Text &&
+                                          m_state->activeElement->isEditing);
+                if (!editingText && !m_state->dragging && !m_state->isMarking) {
+                    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                    const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+                    const bool win = ((GetKeyState(VK_LWIN) & 0x8000) != 0) ||
+                                     ((GetKeyState(VK_RWIN) & 0x8000) != 0);
+                    const auto actionShortcuts = loadCaptureActionShortcutsFromConfig();
+                    auto curState = m_state->state.load();
+                    const bool hasSel = (curState == OverlayState::Selected || curState == OverlayState::Marking);
+
+                    // 在未锁定选区的预选态（Selecting）中键点击自动识别窗口时，先锁选该窗口再执行绑定的中键动作
+                    CaptureKeyContext midCtx{};
+                    midCtx.mode = OverlayMode::Screenshot;
+                    midCtx.overlayState = hasSel ? curState : OverlayState::Selected;
+                    midCtx.isLongImageMode = m_state->isLongImageMode();
+                    const auto decision = CaptureShortcutPolicy::resolveKeyDown(
+                        midCtx, VK_MBUTTON, ctrl, shift, alt, actionShortcuts, win);
+
+                    auto dispatchMidAction = [&]() -> bool {
+                        ToolbarButton btn{};
+                        switch (decision.action) {
+                            case CaptureShortcutAction::PinSelection:
+                                btn.command = ToolbarCommand::PinWindow;
+                                break;
+                            case CaptureShortcutAction::ExtractTextFromSelection:
+                                btn.command = ToolbarCommand::ExtractText;
+                                break;
+                            case CaptureShortcutAction::TranslateSelection:
+                                btn.command = ToolbarCommand::Translate;
+                                break;
+                            case CaptureShortcutAction::StartScrollCapture:
+                                btn.command = ToolbarCommand::ScrollCapture;
+                                break;
+                            default:
+                                return false;
+                        }
+                        if (!hasSel) {
+                            if (m_state->detectedWindow.right <= m_state->detectedWindow.left ||
+                                m_state->detectedWindow.bottom <= m_state->detectedWindow.top) {
+                                return false;
+                            }
+                            m_state->dragStart = {static_cast<LONG>(m_state->detectedWindow.left),
+                                                  static_cast<LONG>(m_state->detectedWindow.top)};
+                            m_state->dragEnd = {static_cast<LONG>(m_state->detectedWindow.right),
+                                                static_cast<LONG>(m_state->detectedWindow.bottom)};
+                            m_state->cornerRadius = m_state->detectedWindowCornerRadius;
+                            m_state->state = OverlayState::Selected;
+                            prepareMarkupBase();
+                        }
+                        executeToolbarCommand(btn);
+                        return true;
+                    };
+
+                    if (dispatchMidAction()) {
+                        return 0;
+                    }
+                }
             }
             break;
         }

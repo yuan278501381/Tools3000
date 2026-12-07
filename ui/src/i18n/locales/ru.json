@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "История буфера обмена",
     "trayFeatureSearch": "Быстрый поиск",
     "trayFeatureTranslate": "Быстрый перевод",
-    "trayFeaturePauseGesture": "Пауза / возобновление жестов"
+    "trayFeaturePauseGesture": "Пауза / возобновление жестов",
+    "shortcutQuickFullscreenRecord": "Быстрая запись всего экрана"
   },
   "plugins": {
     "capabilities": "Возможности модуля",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "Пересекается со встроенной клавишей снимка (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
     "actionShortcutBadgeConflict": "Локальный конфликт",
     "actionShortcutBadgeOverlap": "Перекрывает встроенную",
-    "actionShortcutUnboundPlaceholder": "Не назначено (нажмите для ввода)"
+    "actionShortcutUnboundPlaceholder": "Не назначено (нажмите для ввода)",
+    "pinHideAllShortcutDesc": "Скрыть все закрепления на экране одним нажатием и вернуть их повторным нажатием (напр., Ctrl+Q)",
+    "pinToggleShortcutDesc": "Переключить режим сквозного клика для закрепления под курсором, чтобы клики проходили в окна под ним",
+    "pinArrangeShortcutDesc": "Аккуратно упорядочить все активные закрепления на экране",
+    "pinInteractionModeTitle": "Режим взаимодействия с текстом и перемещением закрепления",
+    "pinInteractionModeDesc": "Выберите действие по умолчанию при перетаскивании левой кнопкой мыши, если на закреплении есть распознанный текст",
+    "pinInteractionTextFirst": "Сначала выделение текста (По умолчанию): тяните для выделения, удерживайте Space для перемещения",
+    "pinInteractionDragFirst": "Сначала перемещение: тяните в любом месте для перемещения, удерживайте Alt или ПКМ для выделения текста",
+    "pinShowBorderTitle": "Показывать рамку закрепления",
+    "pinShowBorderDesc": "Отображать тонкую рамку вокруг закреплённых изображений (если отключено, бирюзовая рамка остаётся только в режиме сквозного клика)",
+    "pinToolbarButtonsTitle": "Всплывающая панель и интеграция с Проводником",
+    "pinToolbarButtonsDesc": "Выберите, какие кнопки быстрых действий отображать на всплывающей панели закрепления",
+    "pinToolbarShowAnnotateTitle": "Показывать кнопку «Редактировать / Разметка»",
+    "pinToolbarShowOcrTitle": "Показывать кнопку «Извлечь текст (OCR)»",
+    "pinToolbarShowTranslateTitle": "Показывать кнопку «Перевести на месте»",
+    "contextMenuPinImageTitle": "Контекстное меню Проводника «Закрепить изображение на экране»",
+    "contextMenuPinImageDesc": "Добавляет пункт «Закрепить изображение на экране» для изображений в Проводнике Windows (HKCU для текущего пользователя, действует сразу)"
   },
   "history": {
     "title": "История снимков",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "Бесконечный цикл",
     "gifLoopOnce": "Один раз (без цикла)",
     "gifShowProgressBar": "Полоса прогресса в GIF",
-    "gifShowProgressBarDesc": "Рисует аккуратную полосу прогресса внизу GIF, чтобы было видно начало и конец анимации"
+    "gifShowProgressBarDesc": "Рисует аккуратную полосу прогресса внизу GIF, чтобы было видно начало и конец анимации",
+    "quickFullscreenShortcutDesc": "Пропустить выбор области и сразу начать или остановить запись всего экрана на мониторе с курсором (по умолчанию не назначено)"
   },
   "ocr": {
     "title": "Настройки распознавания текста (OCR)",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "Сочетание занято другим приложением или системой",
     "errWinLReserved": "Win+L зарезервировано Windows для блокировки экрана",
     "errCheckUnavailable": "Не удалось проверить конфликт сочетания в потоке окна",
-    "errConflictWith": "Конфликт с «{{target}}»"
+    "errConflictWith": "Конфликт с «{{target}}»",
+    "mouseMiddle": "Средняя кнопка мыши",
+    "pressKeysOrMiddleClick": "Нажмите клавишу, сочетание или среднюю кнопку мыши..."
   },
   "search": {
     "title": "Быстрый поиск файлов",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "Сбросить область папки и искать по всем дискам (Backspace)",
     "placeholderFolderScoped": "Поиск в {{folder}}... [Backspace для глобального поиска]",
     "previewFileTitle": "Быстрый предпросмотр выбранного файла ({{shortcut}})",
-    "previewShortcut": "Просмотр"
+    "previewShortcut": "Просмотр",
+    "badgeSetting": "Параметры",
+    "syntaxExSettings": "Открывайте офлайн более 85 разделов параметров Windows 10/11 через set:/settings: (напр., display, sound, bluetooth, wifi, proxy, startup)",
+    "pinnedSearchesTitle": "Закреплённые запросы",
+    "pinnedLimitReached": "Поддерживается до {{max}} закреплённых запросов",
+    "pinnedAddNewTip": "Закрепите частый поисковый запрос, папку или фильтр для запуска в один клик",
+    "pinnedAddNew": "Закрепить запрос",
+    "pinnedEmptyHint": "Закрепляйте здесь частые запросы, синтаксические фильтры или папки для мгновенного запуска с главной страницы.",
+    "pinnedDragHint": "Перетащите для сортировки",
+    "pinnedModeContent": "По содержимому",
+    "pinnedModeName": "По имени файла",
+    "pinnedMoveUp": "Вверх",
+    "pinnedMoveDown": "Вниз",
+    "pinnedEdit": "Изменить закреплённый запрос",
+    "pinnedUnpin": "Открепить",
+    "pinnedModalEditTitle": "Изменить закреплённый запрос",
+    "pinnedModalCreateTitle": "Закрепить частый запрос",
+    "pinnedNameLabel": "Отображаемое название",
+    "pinnedNamePlaceholder": "напр., Ежемесячные отчёты, Документы проекта...",
+    "pinnedQueryLabel": "Ключевые слова или синтаксис поиска",
+    "pinnedQueryPlaceholder": "напр., ext:pdf отчёт, dm:thisweek, set:wifi",
+    "pinnedFolderLabel": "Область папки (необязательно)",
+    "pinnedFolderPlaceholder": "напр., D:\\Work\\Projects (пусто — все диски)",
+    "pinnedBrowseFolder": "Обзор",
+    "pinnedCategoryLabel": "Фильтр категорий",
+    "pinnedModeLabel": "Режим поиска",
+    "pinnedSaveChanges": "Сохранить изменения",
+    "pinnedSaveConfirm": "Закрепить на главной",
+    "pinnedCurrentEditTip": "Уже закреплено на главной (нажмите для редактирования)",
+    "pinnedCurrentTip": "Закрепить текущий поиск на главной",
+    "pinnedUpdatedToast": "Закреплённый запрос «{{name}}» обновлён",
+    "pinnedAddedToast": "«{{name}}» закреплено на главной поиска",
+    "pinnedRemovedToast": "«{{name}}» откреплено"
   },
   "searchPage": {
     "tabSettings": "Основные и клавиша",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "Не удалось сохранить масштаб по умолчанию",
     "zoomOption100": "100% (исходные пиксели)",
     "zoomOptionAutoDpi": "По масштабу DPI системы (рекомендуется для 4K)",
-    "zoomOptionFit": "Вписать в область экрана"
+    "zoomOptionFit": "Вписать в область экрана",
+    "defaultWindowModeTitle": "Режим запуска по умолчанию",
+    "defaultWindowModeDesc": "Выберите, как открывать изображения по умолчанию: плавающий оверлей легко парит поверх рабочего стола и при перетаскивании превращается в окно, а отдельное окно открывается со стандартным заголовком и запоминает размер и положение. Режим также можно переключить в контекстном меню просмотрщика.",
+    "windowModeOptionOverlay": "Плавающий оверлей (Рекомендуется)",
+    "windowModeOptionWindowed": "Отдельное окно (Запоминать размер и позицию)",
+    "defaultWindowModeSaveFailed": "Не удалось сохранить режим запуска по умолчанию",
+    "shortcutPin": "Закрепить текущее изображение на экране"
   },
   "translate": {
     "groupTitle": "Канал перевода",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "Переместить позже в очереди",
     "dragToGroupTip": "Отпустите здесь, чтобы переместить в группу",
     "splitResizeTip": "Перетащите, чтобы изменить ширину панелей",
-    "contextMoveToGroup": "Переместить в группу"
+    "contextMoveToGroup": "Переместить в группу",
+    "clearHistoryBtn": "Очистить историю (сохранить закреплённые)",
+    "confirmClearHistoryBtn": "Подтвердить",
+    "historyClearedToast": "Незакреплённая история очищена",
+    "copiedToast": "Скопировано в буфер обмена"
   },
   "clipboardPage": {
     "overviewGroup": "Постоянная история буфера обмена",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "Предыдущее слово",
     "ruleLabelRenameSymbol": "Переименовать символ",
     "ruleLabelSelectNextOccurrence": "Выбрать следующее вхождение",
-    "ruleLabelSearchWorkspace": "Поиск по рабочей области"
+    "ruleLabelSearchWorkspace": "Поиск по рабочей области",
+    "badgeSoloOnly": "Только одиночно",
+    "onlyWithoutModifiersLabel": "Срабатывать только без модификаторов (пропускать сочетания)",
+    "onlyWithoutModifiersDesc": "При включении сочетания вроде Ctrl/Alt/Shift/Win + эта клавиша проходят без изменений, исключая конфликты с внешними глобальными горячими клавишами.",
+    "passthroughShortcutsTitle": "Глобальные сквозные сочетания",
+    "passthroughShortcutsLabel": "Пропускать переназначение для выбранных сочетаний",
+    "passthroughShortcutsDesc": "Физические клавиши и сочетания из этого списка всегда передаются системе без изменений независимо от активного окна — идеально для фоновых утилит и скриншотеров (например, SnowShot).",
+    "passthroughPlaceholder": "Нажмите сюда и введите клавишу или сочетание (напр., F1, Ctrl+Alt+A)",
+    "noPassthroughShortcuts": "Сквозные сочетания не настроены",
+    "removePassthroughAria": "Удалить {{shortcut}}"
   },
   "builtinCommandPicker": {
     "placeholder": "Выберите встроенную команду",
