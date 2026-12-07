@@ -35,6 +35,7 @@ fn build_static_image(
         height: h,
         has_alpha,
         source_dpi: None,
+        panorama_kind: crate::panorama::PanoramaKind::None,
         frames: vec![ImageFrame {
             width: w,
             height: h,

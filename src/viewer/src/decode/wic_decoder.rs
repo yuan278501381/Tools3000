@@ -446,6 +446,7 @@ pub fn decode_via_wic(path: &Path, file_size: u64) -> Result<DecodedImage, Decod
             height: h,
             has_alpha,
             source_dpi,
+            panorama_kind: crate::panorama::PanoramaKind::None,
             frames: vec![ImageFrame {
                 width: w,
                 height: h,

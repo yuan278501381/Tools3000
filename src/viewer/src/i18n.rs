@@ -382,6 +382,18 @@ pub struct ViewerStrings {
     pub toast_tools3000_missing: &'static str,
     pub toast_default_window_mode_prefix: &'static str,
     pub toast_opening_settings: &'static str,
+
+    // 360° 全景沉浸看图模式
+    pub tip_panorama_enter: &'static str,
+    pub tip_panorama_exit: &'static str,
+    pub tip_panorama_compass: &'static str,
+    pub menu_panorama_360: &'static str,
+    pub toast_panorama_entered: &'static str,
+    pub toast_panorama_exited: &'static str,
+    pub toast_panorama_reset: &'static str,
+    pub toast_panorama_unavailable: &'static str,
+    pub exif_panorama_label: &'static str,
+    pub exif_panorama_value: &'static str,
 }
 
 impl ViewerStrings {
@@ -458,6 +470,10 @@ impl ViewerStrings {
             ExifField::FocalLengthMm(mm) => {
                 (self.exif_focal_length.to_string(), format!("{mm:.0} mm"))
             }
+            ExifField::Panorama360 => (
+                self.exif_panorama_label.to_string(),
+                self.exif_panorama_value.to_string(),
+            ),
         }
     }
 
@@ -675,7 +691,17 @@ pub const STRINGS_ZH_CN: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "已将当前图片贴图到屏幕",
     toast_tools3000_missing: "未找到同目录 Tools3000.exe",
     toast_default_window_mode_prefix: "默认启动模式: ",
-    toast_opening_settings: "正在打开 Tools3000 看图设置...",
+    toast_opening_settings: "正在打开 Tools3000 看图设置...",
+    tip_panorama_enter: "360° 全景沉浸模式 (3)",
+    tip_panorama_exit: "退出 360° 全景模式 (3)",
+    tip_panorama_compass: "单击重置全景视角 (0 / R)",
+    menu_panorama_360: "360° 全景沉浸模式\t3",
+    toast_panorama_entered: "已进入 360° 全景模式 · 拖拽环视 / 滚轮调视角",
+    toast_panorama_exited: "已退出 360° 全景模式",
+    toast_panorama_reset: "已回正全景视角",
+    toast_panorama_unavailable: "当前图形环境暂不支持 360° 硬件全景渲染",
+    exif_panorama_label: "全景投影",
+    exif_panorama_value: "360° 等距柱状全景",
 };
 
 // ─── 2. 繁體中文 (zh-TW) ───────────────────────────────────────────────────────
@@ -850,7 +876,17 @@ pub const STRINGS_ZH_TW: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "已將目前圖片貼圖到螢幕",
     toast_tools3000_missing: "找不到同目錄 Tools3000.exe",
     toast_default_window_mode_prefix: "預設啟動模式: ",
-    toast_opening_settings: "正在開啟 Tools3000 看圖設定...",
+    toast_opening_settings: "正在開啟 Tools3000 看圖設定...",
+    tip_panorama_enter: "360° 全景沉浸模式 (3)",
+    tip_panorama_exit: "離開 360° 全景模式 (3)",
+    tip_panorama_compass: "按一下重設全景視角 (0 / R)",
+    menu_panorama_360: "360° 全景沉浸模式\t3",
+    toast_panorama_entered: "已進入 360° 全景模式 · 拖曳環視 / 滾輪調視角",
+    toast_panorama_exited: "已離開 360° 全景模式",
+    toast_panorama_reset: "已回正全景視角",
+    toast_panorama_unavailable: "目前圖形環境暫不支援 360° 硬體全景渲染",
+    exif_panorama_label: "全景投影",
+    exif_panorama_value: "360° 等距柱狀全景",
 };
 
 // ─── 3. English (en-US) ────────────────────────────────────────────────────────
@@ -1025,7 +1061,17 @@ pub const STRINGS_EN_US: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "Image pinned to screen",
     toast_tools3000_missing: "Tools3000.exe was not found in the viewer folder",
     toast_default_window_mode_prefix: "Default startup mode: ",
-    toast_opening_settings: "Opening Tools3000 Viewer Settings...",
+    toast_opening_settings: "Opening Tools3000 Viewer Settings...",
+    tip_panorama_enter: "360° Panorama Mode (3)",
+    tip_panorama_exit: "Exit 360° Panorama Mode (3)",
+    tip_panorama_compass: "Click to reset panorama view (0 / R)",
+    menu_panorama_360: "360° Panorama Mode\t3",
+    toast_panorama_entered: "360° Panorama Mode · Drag to look / Wheel to zoom FOV",
+    toast_panorama_exited: "Exited 360° Panorama Mode",
+    toast_panorama_reset: "Panorama view centered",
+    toast_panorama_unavailable: "360° GPU panorama rendering is unavailable here",
+    exif_panorama_label: "Panorama",
+    exif_panorama_value: "360° Equirectangular",
 };
 
 // ─── 4. 日本語 (ja-JP) ─────────────────────────────────────────────────────────
@@ -1200,7 +1246,17 @@ pub const STRINGS_JA_JP: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "画像を画面にピン留めしました",
     toast_tools3000_missing: "同じフォルダに Tools3000.exe が見つかりません",
     toast_default_window_mode_prefix: "既定の起動モード: ",
-    toast_opening_settings: "Tools3000 ビューアー設定を開いています...",
+    toast_opening_settings: "Tools3000 ビューアー設定を開いています...",
+    tip_panorama_enter: "360° パノラマモード (3)",
+    tip_panorama_exit: "360° パノラマモードを終了 (3)",
+    tip_panorama_compass: "クリックで視点をリセット (0 / R)",
+    menu_panorama_360: "360° パノラマモード\t3",
+    toast_panorama_entered: "360° パノラマモード · ドラッグで見回し / ホイールで視野角",
+    toast_panorama_exited: "360° パノラマモードを終了しました",
+    toast_panorama_reset: "パノラマ視点を正面にリセットしました",
+    toast_panorama_unavailable: "この環境では 360° ハードウェア描画を利用できません",
+    exif_panorama_label: "パノラマ投影",
+    exif_panorama_value: "360° 正距円筒図法",
 };
 
 // ─── 5. 한국어 (ko-KR) ─────────────────────────────────────────────────────────
@@ -1375,7 +1431,17 @@ pub const STRINGS_KO_KR: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "현재 이미지를 화면에 고정했습니다",
     toast_tools3000_missing: "같은 폴더에서 Tools3000.exe를 찾을 수 없습니다",
     toast_default_window_mode_prefix: "기본 시작 모드: ",
-    toast_opening_settings: "Tools3000 뷰어 설정을 여는 중...",
+    toast_opening_settings: "Tools3000 뷰어 설정을 여는 중...",
+    tip_panorama_enter: "360° 파노라마 모드 (3)",
+    tip_panorama_exit: "360° 파노라마 모드 종료 (3)",
+    tip_panorama_compass: "클릭하여 파노라마 시점 초기화 (0 / R)",
+    menu_panorama_360: "360° 파노라마 모드\t3",
+    toast_panorama_entered: "360° 파노라마 모드 · 드래그로 둘러보기 / 휠로 시야각 조절",
+    toast_panorama_exited: "360° 파노라마 모드를 종료했습니다",
+    toast_panorama_reset: "파노라마 시점을 정면으로 초기화했습니다",
+    toast_panorama_unavailable: "현재 그래픽 환경에서 360° 파노라마 렌더링을 사용할 수 없습니다",
+    exif_panorama_label: "파노라마 투영",
+    exif_panorama_value: "360° 등장방형도법",
 };
 
 // ─── 6. Русский (ru-RU) ────────────────────────────────────────────────────────
@@ -1550,7 +1616,17 @@ pub const STRINGS_RU_RU: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "Изображение закреплено на экране",
     toast_tools3000_missing: "Tools3000.exe не найден в папке просмотрщика",
     toast_default_window_mode_prefix: "Режим запуска: ",
-    toast_opening_settings: "Открытие настроек Tools3000...",
+    toast_opening_settings: "Открытие настроек Tools3000...",
+    tip_panorama_enter: "Режим панорамы 360° (3)",
+    tip_panorama_exit: "Выйти из режима панорамы 360° (3)",
+    tip_panorama_compass: "Нажмите для сброса обзора (0 / R)",
+    menu_panorama_360: "Режим панорамы 360°\t3",
+    toast_panorama_entered: "Панорама 360° · Перетаскивание для обзора / Колесо для угла",
+    toast_panorama_exited: "Режим панорамы 360° отключен",
+    toast_panorama_reset: "Вид панорамы выровнен по центру",
+    toast_panorama_unavailable: "Аппаратный рендеринг панорамы 360° недоступен",
+    exif_panorama_label: "Панорама",
+    exif_panorama_value: "360° Эквиректангулярная",
 };
 
 // ─── 7. Português - Brasil (pt-BR) ─────────────────────────────────────────────
@@ -1725,7 +1801,17 @@ pub const STRINGS_PT_BR: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "Imagem fixada na tela",
     toast_tools3000_missing: "Tools3000.exe não encontrado na pasta do visualizador",
     toast_default_window_mode_prefix: "Modo de inicialização: ",
-    toast_opening_settings: "Abrindo configurações do Tools3000...",
+    toast_opening_settings: "Abrindo configurações do Tools3000...",
+    tip_panorama_enter: "Modo Panorama 360° (3)",
+    tip_panorama_exit: "Sair do Modo Panorama 360° (3)",
+    tip_panorama_compass: "Clique para centralizar a vista (0 / R)",
+    menu_panorama_360: "Modo Panorama 360°\t3",
+    toast_panorama_entered: "Modo Panorama 360° · Arraste para olhar / Roda para FOV",
+    toast_panorama_exited: "Saiu do Modo Panorama 360°",
+    toast_panorama_reset: "Vista panoramica centralizada",
+    toast_panorama_unavailable: "Renderizacao 360° por GPU indisponivel neste ambiente",
+    exif_panorama_label: "Panorama",
+    exif_panorama_value: "360° Equiretangular",
 };
 
 // ─── 8. Español (es-ES) ────────────────────────────────────────────────────────
@@ -1900,7 +1986,17 @@ pub const STRINGS_ES_ES: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "Imagen fijada en pantalla",
     toast_tools3000_missing: "No se encontró Tools3000.exe en la carpeta del visor",
     toast_default_window_mode_prefix: "Modo de inicio: ",
-    toast_opening_settings: "Abriendo configuración de Tools3000...",
+    toast_opening_settings: "Abriendo configuración de Tools3000...",
+    tip_panorama_enter: "Modo panorámico 360° (3)",
+    tip_panorama_exit: "Salir del modo panorámico 360° (3)",
+    tip_panorama_compass: "Haz clic para centrar la vista (0 / R)",
+    menu_panorama_360: "Modo panorámico 360°\t3",
+    toast_panorama_entered: "Modo 360° · Arrastra para mirar / Rueda para ajustar FOV",
+    toast_panorama_exited: "Modo panorámico 360° desactivado",
+    toast_panorama_reset: "Vista panorámica centrada",
+    toast_panorama_unavailable: "El renderizado panorámico 360° por GPU no está disponible",
+    exif_panorama_label: "Panorama",
+    exif_panorama_value: "360° Equirrectangular",
 };
 
 // ─── 9. Deutsch (de-DE) ────────────────────────────────────────────────────────
@@ -2075,7 +2171,17 @@ pub const STRINGS_DE_DE: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "Bild auf dem Bildschirm angeheftet",
     toast_tools3000_missing: "Tools3000.exe wurde im Betrachter-Ordner nicht gefunden",
     toast_default_window_mode_prefix: "Standard-Startmodus: ",
-    toast_opening_settings: "Tools3000-Einstellungen werden geöffnet...",
+    toast_opening_settings: "Tools3000-Einstellungen werden geöffnet...",
+    tip_panorama_enter: "360°-Panoramamodus (3)",
+    tip_panorama_exit: "360°-Panoramamodus beenden (3)",
+    tip_panorama_compass: "Klicken zum Zurücksetzen der Ansicht (0 / R)",
+    menu_panorama_360: "360°-Panoramamodus\t3",
+    toast_panorama_entered: "360°-Panoramamodus · Ziehen zum Umsehen / Rad für Sichtfeld",
+    toast_panorama_exited: "360°-Panoramamodus beendet",
+    toast_panorama_reset: "Panoramaansicht zentriert",
+    toast_panorama_unavailable: "360°-GPU-Panoramarendering ist hier nicht verfügbar",
+    exif_panorama_label: "Panorama",
+    exif_panorama_value: "360° Equirectangular",
 };
 
 // ─── 10. Français (fr-FR) ──────────────────────────────────────────────────────
@@ -2250,7 +2356,17 @@ pub const STRINGS_FR_FR: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "Image épinglée à l'écran",
     toast_tools3000_missing: "Tools3000.exe introuvable dans le dossier",
     toast_default_window_mode_prefix: "Mode de démarrage : ",
-    toast_opening_settings: "Ouverture des paramètres Tools3000...",
+    toast_opening_settings: "Ouverture des paramètres Tools3000...",
+    tip_panorama_enter: "Mode panorama 360° (3)",
+    tip_panorama_exit: "Quitter le mode panorama 360° (3)",
+    tip_panorama_compass: "Cliquer pour recentrer la vue (0 / R)",
+    menu_panorama_360: "Mode panorama 360°\t3",
+    toast_panorama_entered: "Mode panorama 360° · Glisser pour explorer / Molette pour FOV",
+    toast_panorama_exited: "Mode panorama 360° désactivé",
+    toast_panorama_reset: "Vue panoramique recentrée",
+    toast_panorama_unavailable: "Le rendu panorama 360° GPU est indisponible ici",
+    exif_panorama_label: "Panorama",
+    exif_panorama_value: "360° Équirectangulaire",
 };
 
 // ─── 11. Polski (pl-PL) ────────────────────────────────────────────────────────
@@ -2425,7 +2541,17 @@ pub const STRINGS_PL_PL: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "Przypięto obraz do ekranu",
     toast_tools3000_missing: "Nie znaleziono Tools3000.exe w folderze przeglądarki",
     toast_default_window_mode_prefix: "Domyślny tryb uruchamiania: ",
-    toast_opening_settings: "Otwieranie ustawień Tools3000...",
+    toast_opening_settings: "Otwieranie ustawień Tools3000...",
+    tip_panorama_enter: "Tryb panoramy 360° (3)",
+    tip_panorama_exit: "Wyjdź z trybu panoramy 360° (3)",
+    tip_panorama_compass: "Kliknij, aby wyśrodkować widok (0 / R)",
+    menu_panorama_360: "Tryb panoramy 360°\t3",
+    toast_panorama_entered: "Panorama 360° · Przeciągnij, aby się rozejrzeć / Kółko dla FOV",
+    toast_panorama_exited: "Wyłączono tryb panoramy 360°",
+    toast_panorama_reset: "Wyśrodkowano widok panoramy",
+    toast_panorama_unavailable: "Sprzętowe renderowanie panoramy 360° jest niedostępne",
+    exif_panorama_label: "Panorama",
+    exif_panorama_value: "360° Równokątna",
 };
 
 // ─── 12. Türkçe (tr-TR) ────────────────────────────────────────────────────────
@@ -2600,7 +2726,17 @@ pub const STRINGS_TR_TR: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "Görsel ekrana sabitlendi",
     toast_tools3000_missing: "Görüntüleyici klasöründe Tools3000.exe bulunamadı",
     toast_default_window_mode_prefix: "Varsayılan başlangıç modu: ",
-    toast_opening_settings: "Tools3000 ayarları açılıyor...",
+    toast_opening_settings: "Tools3000 ayarları açılıyor...",
+    tip_panorama_enter: "360° Panorama Modu (3)",
+    tip_panorama_exit: "360° Panorama Modundan Çık (3)",
+    tip_panorama_compass: "Görünümü sıfırlamak için tıklayın (0 / R)",
+    menu_panorama_360: "360° Panorama Modu\t3",
+    toast_panorama_entered: "360° Panorama · Bakmak için sürükleyin / Görüş açısı için tekerlek",
+    toast_panorama_exited: "360° Panorama Modundan çıkıldı",
+    toast_panorama_reset: "Panorama görünümü ortalandı",
+    toast_panorama_unavailable: "360° GPU panorama oluşturma bu ortamda kullanılamıyor",
+    exif_panorama_label: "Panorama",
+    exif_panorama_value: "360° Eşit Dikdörtgen",
 };
 
 // ─── 13. Tiếng Việt (vi-VN) ────────────────────────────────────────────────────
@@ -2775,7 +2911,17 @@ pub const STRINGS_VI_VN: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "Đã ghim ảnh lên màn hình",
     toast_tools3000_missing: "Không tìm thấy Tools3000.exe cùng thư mục",
     toast_default_window_mode_prefix: "Chế độ khởi động mặc định: ",
-    toast_opening_settings: "Đang mở cài đặt Tools3000...",
+    toast_opening_settings: "Đang mở cài đặt Tools3000...",
+    tip_panorama_enter: "Chế độ toàn cảnh 360° (3)",
+    tip_panorama_exit: "Thoát chế độ toàn cảnh 360° (3)",
+    tip_panorama_compass: "Nhấp để đặt lại góc nhìn (0 / R)",
+    menu_panorama_360: "Chế độ toàn cảnh 360°\t3",
+    toast_panorama_entered: "Toàn cảnh 360° · Kéo để xoay nhìn / Cuộn để đổi góc nhìn",
+    toast_panorama_exited: "Đã thoát chế độ toàn cảnh 360°",
+    toast_panorama_reset: "Đã cân giữa góc nhìn toàn cảnh",
+    toast_panorama_unavailable: "Môi trường đồ họa hiện tại không hỗ trợ kết xuất 360°",
+    exif_panorama_label: "Toàn cảnh",
+    exif_panorama_value: "360° Hình trụ đều",
 };
 
 // ─── 14. Italiano (it-IT) ──────────────────────────────────────────────────────
@@ -2950,7 +3096,17 @@ pub const STRINGS_IT_IT: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "Immagine fissata sullo schermo",
     toast_tools3000_missing: "Tools3000.exe non trovato nella cartella",
     toast_default_window_mode_prefix: "Modalità di avvio: ",
-    toast_opening_settings: "Apertura impostazioni Tools3000...",
+    toast_opening_settings: "Apertura impostazioni Tools3000...",
+    tip_panorama_enter: "Modalità panorama 360° (3)",
+    tip_panorama_exit: "Esci dalla modalità panorama 360° (3)",
+    tip_panorama_compass: "Fai clic per centrare la vista (0 / R)",
+    menu_panorama_360: "Modalità panorama 360°\t3",
+    toast_panorama_entered: "Panorama 360° · Trascina per esplorare / Rotella per FOV",
+    toast_panorama_exited: "Modalità panorama 360° disattivata",
+    toast_panorama_reset: "Vista panoramica centrata",
+    toast_panorama_unavailable: "Il rendering panorama 360° GPU non è disponibile qui",
+    exif_panorama_label: "Panorama",
+    exif_panorama_value: "360° Equirettangolare",
 };
 
 // ─── 15. Bahasa Indonesia (id-ID) ──────────────────────────────────────────────
@@ -3125,7 +3281,17 @@ pub const STRINGS_ID_ID: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "Gambar disematkan ke layar",
     toast_tools3000_missing: "Tools3000.exe tidak ditemukan di folder penampil",
     toast_default_window_mode_prefix: "Mode mulai bawaan: ",
-    toast_opening_settings: "Membuka pengaturan Tools3000...",
+    toast_opening_settings: "Membuka pengaturan Tools3000...",
+    tip_panorama_enter: "Mode Panorama 360° (3)",
+    tip_panorama_exit: "Keluar dari Mode Panorama 360° (3)",
+    tip_panorama_compass: "Klik untuk mengatur ulang tampilan (0 / R)",
+    menu_panorama_360: "Mode Panorama 360°\t3",
+    toast_panorama_entered: "Panorama 360° · Seret untuk melihat / Gulir untuk ubah FOV",
+    toast_panorama_exited: "Keluar dari Mode Panorama 360°",
+    toast_panorama_reset: "Tampilan panorama dipusatkan",
+    toast_panorama_unavailable: "Render panorama 360° GPU tidak tersedia di lingkungan ini",
+    exif_panorama_label: "Panorama",
+    exif_panorama_value: "360° Equirectangular",
 };
 
 // ─── 16. العربية (ar-SA · RTL) ─────────────────────────────────────────────────
@@ -3300,7 +3466,17 @@ pub const STRINGS_AR_SA: ViewerStrings = ViewerStrings {
     toast_pinned_to_screen: "تم تثبيت الصورة على الشاشة",
     toast_tools3000_missing: "لم يتم العثور على Tools3000.exe في نفس المجلد",
     toast_default_window_mode_prefix: "وضع التشغيل الافتراضي: ",
-    toast_opening_settings: "جارٍ فتح إعدادات Tools3000...",
+    toast_opening_settings: "جارٍ فتح إعدادات Tools3000...",
+    tip_panorama_enter: "وضع بانوراما 360° (3)",
+    tip_panorama_exit: "الخروج من وضع بانوراما 360° (3)",
+    tip_panorama_compass: "انقر لإعادة توسيط العرض (0 / R)",
+    menu_panorama_360: "وضع بانوراما 360°\t3",
+    toast_panorama_entered: "بانوراما 360° · اسحب للاستعراض / العجلة لتغيير زاوية الرؤية",
+    toast_panorama_exited: "تم الخروج من وضع بانوراما 360°",
+    toast_panorama_reset: "تمت إعادة توسيط عرض البانوراما",
+    toast_panorama_unavailable: "عرض بانوراما 360° عبر GPU غير متاح هنا",
+    exif_panorama_label: "البانوراما",
+    exif_panorama_value: "360° إسقاط متساوي المستطيلات",
 };
 
 #[cfg(test)]
@@ -3485,6 +3661,16 @@ mod tests {
             ("toast_tools3000_missing", s.toast_tools3000_missing),
             ("toast_default_window_mode_prefix", s.toast_default_window_mode_prefix),
             ("toast_opening_settings", s.toast_opening_settings),
+            ("tip_panorama_enter", s.tip_panorama_enter),
+            ("tip_panorama_exit", s.tip_panorama_exit),
+            ("tip_panorama_compass", s.tip_panorama_compass),
+            ("menu_panorama_360", s.menu_panorama_360),
+            ("toast_panorama_entered", s.toast_panorama_entered),
+            ("toast_panorama_exited", s.toast_panorama_exited),
+            ("toast_panorama_reset", s.toast_panorama_reset),
+            ("toast_panorama_unavailable", s.toast_panorama_unavailable),
+            ("exif_panorama_label", s.exif_panorama_label),
+            ("exif_panorama_value", s.exif_panorama_value),
         ];
         for grp in s.assoc_grp_titles {
             out.push(("assoc_grp_titles", grp));
@@ -3610,6 +3796,7 @@ mod tests {
             let shortcut_menus = [
                 ("menu_actual_or_fit", s.menu_actual_or_fit, "1"),
                 ("menu_fit_width", s.menu_fit_width, "W"),
+                ("menu_panorama_360", s.menu_panorama_360, "3"),
                 ("menu_play_slideshow", s.menu_play_slideshow, "F5"),
                 ("menu_stop_slideshow", s.menu_stop_slideshow, "F5"),
                 ("menu_fullscreen_overlay", s.menu_fullscreen_overlay, "F11"),
@@ -3734,6 +3921,7 @@ mod tests {
                     best_selected: false,
                     duration_sec: Some(1.6),
                 },
+                ExifField::Panorama360,
             ];
             for f in &exif_samples {
                 let (k, v) = s.format_exif_field(f);

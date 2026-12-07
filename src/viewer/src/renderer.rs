@@ -17,6 +17,7 @@ use crate::constants::{
     THUMB_WAVE_START_DELAY_SEC,
 };
 use crate::i18n::ViewerLanguage;
+use crate::panorama::{PanoramaCamera, PanoramaGpuRenderer};
 use crate::physics::{
     close_implode_curve, ease_out_back_soft, ease_out_cubic, ease_out_picasa_open, ease_out_quad,
     ease_out_quart, smoothstep_s_curve,
@@ -62,9 +63,10 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
-    D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
+    D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
@@ -237,6 +239,8 @@ pub struct RenderFrameParams<'a> {
     pub toast_text: Option<&'a str>,
     pub show_info: bool,
     pub zoom_badge_alpha: f32,
+    pub panorama_mode: bool,
+    pub panorama_camera: &'a PanoramaCamera,
 }
 
 /// 静态预烘焙高频矢量几何体集合（彻底消除 120~240Hz 渲染循环中的每帧 PathGeometry 分配）
@@ -297,6 +301,10 @@ pub struct ViewerRenderer {
 
     uploaded_key: Option<(PathBuf, usize)>,
     main_bitmap: Option<ID2D1Bitmap1>,
+    main_texture: Option<ID3D11Texture2D>,
+    main_texture_rev: u64,
+    pano_gpu: Option<PanoramaGpuRenderer>,
+    pano_gpu_failed: bool,
     upload_error: Option<DecodeError>,
     outgoing_slide: Option<OutgoingSlide>,
     thumb_lru_tick: u64,
@@ -733,6 +741,10 @@ impl ViewerRenderer {
                 max_bitmap_size,
                 uploaded_key: None,
                 main_bitmap: None,
+                main_texture: None,
+                main_texture_rev: 0,
+                pano_gpu: None,
+                pano_gpu_failed: false,
                 upload_error: None,
                 outgoing_slide: None,
                 thumb_lru_tick: 0,
@@ -959,13 +971,19 @@ impl ViewerRenderer {
     pub fn clear_main_bitmap(&mut self) {
         self.uploaded_key = None;
         self.main_bitmap = None;
+        self.main_texture = None;
         self.upload_error = None;
+    }
+
+    pub fn is_panorama_gpu_unavailable(&self) -> bool {
+        self.pano_gpu_failed
     }
 
     /// 零拷贝接管当前 GPU 主图纹理作为翻图平滑淡切或幻灯片 650ms 交叉叠化的离场旧图
     pub fn capture_outgoing_for_slide(&mut self, camera: &ViewportCamera, img: &SharedImage) {
         if let Some(bmp) = self.main_bitmap.take() {
             self.uploaded_key = None;
+            self.main_texture = None;
             self.outgoing_slide = Some(OutgoingSlide {
                 bitmap: bmp,
                 img_w: img.width as f32,
@@ -1122,6 +1140,7 @@ impl ViewerRenderer {
                     }
                     Err(err) => {
                         self.main_bitmap = None;
+                        self.main_texture = None;
                         self.uploaded_key = Some((path.clone(), frame_idx));
                         self.upload_error = Some(err);
                         return;
@@ -1131,8 +1150,8 @@ impl ViewerRenderer {
                 (frame.width, frame.height, frame.bgra_premul.as_slice())
             };
 
-        // 同尺寸动图播放优化：直接 CopyFromMemory 原地更新 GPU 纹理，零显存重分配开销
-        if let Some(existing) = self.main_bitmap.as_ref() {
+        // 同尺寸动图播放优化：直接 CopyFromMemory 原地更新共享 GPU 纹理，零显存重分配开销
+        if let (Some(existing), Some(_)) = (self.main_bitmap.as_ref(), self.main_texture.as_ref()) {
             let cur_px = unsafe { existing.GetPixelSize() };
             if cur_px.width == upload_w && cur_px.height == upload_h {
                 let copy_res = unsafe {
@@ -1143,6 +1162,7 @@ impl ViewerRenderer {
                     )
                 };
                 if copy_res.is_ok() {
+                    self.main_texture_rev = self.main_texture_rev.wrapping_add(1);
                     self.uploaded_key = Some((path.clone(), frame_idx));
                     self.upload_error = None;
                     return;
@@ -1150,17 +1170,74 @@ impl ViewerRenderer {
             }
         }
 
-        match self.create_gpu_bitmap(upload_w, upload_h, upload_pixels) {
-            Ok(bmp) => {
+        match self.create_main_gpu_bitmap_with_tex(upload_w, upload_h, upload_pixels) {
+            Ok((bmp, tex)) => {
                 self.main_bitmap = Some(bmp);
+                self.main_texture = Some(tex);
+                self.main_texture_rev = self.main_texture_rev.wrapping_add(1);
                 self.uploaded_key = Some((path.clone(), frame_idx));
                 self.upload_error = None;
             }
             Err(err) => {
                 self.main_bitmap = None;
+                self.main_texture = None;
                 self.uploaded_key = Some((path.clone(), frame_idx));
                 self.upload_error = Some(DecodeError::GpuUploadFailed(err));
             }
+        }
+    }
+
+    /// 为当前主图创建零冗余共享 GPU 纹理（同时供 Direct2D 平面绘制与 Direct3D11 360° 全景 Shader 采样）
+    fn create_main_gpu_bitmap_with_tex(
+        &self,
+        w: u32,
+        h: u32,
+        bgra_premul: &[u8],
+    ) -> Result<(ID2D1Bitmap1, ID3D11Texture2D), String> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init_data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: bgra_premul.as_ptr() as *const _,
+            SysMemPitch: w * 4,
+            SysMemSlicePitch: 0,
+        };
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            ..Default::default()
+        };
+        unsafe {
+            let mut tex_opt: Option<ID3D11Texture2D> = None;
+            self.d3d_device
+                .CreateTexture2D(&desc, Some(&init_data), Some(&mut tex_opt))
+                .map_err(|e| format!("CreateTexture2D 失败: {e}"))?;
+            let tex = tex_opt.ok_or_else(|| "CreateTexture2D 返回空句柄".to_string())?;
+            let surface: IDXGISurface = tex
+                .cast()
+                .map_err(|e| format!("主图纹理转 IDXGISurface 失败: {e}"))?;
+            let bmp = self
+                .d2d_ctx
+                .CreateBitmapFromDxgiSurface(&surface, Some(&props))
+                .map_err(|e| format!("CreateBitmapFromDxgiSurface 失败: {e}"))?;
+            Ok((bmp, tex))
         }
     }
 
@@ -1270,45 +1347,126 @@ impl ViewerRenderer {
 
         let effective_error = params.error.or(self.upload_error.as_ref());
 
+        let base_bg = if params.is_windowed {
+            match params.backdrop {
+                BackdropMode::PicasaGlass => COLOR_WINDOWED_BG_DARK,
+                BackdropMode::SolidDark => COLOR_WINDOWED_BG_SOLID_DARK,
+                BackdropMode::SoftLight => COLOR_WINDOWED_BG_LIGHT,
+            }
+        } else {
+            match params.backdrop {
+                BackdropMode::PicasaGlass => COLOR_BACKDROP_GLASS,
+                BackdropMode::SolidDark => COLOR_BACKDROP_SOLID_DARK,
+                BackdropMode::SoftLight => COLOR_BACKDROP_LIGHT,
+            }
+        };
+
+        // ─── 2.5 硬件 D3D11 360° 球面全景 Pass（在 Direct2D BeginDraw 之前渲染至共享 BackBuffer）───
+        if !params.panorama_mode {
+            if let Some(pano) = self.pano_gpu.as_mut() {
+                pano.release_texture();
+            }
+        }
+
+        let mut pano_rendered = false;
+        if params.panorama_mode && !is_closing && effective_error.is_none() {
+            if let (Some(img), Some(src_tex)) = (params.image, self.main_texture.as_ref()) {
+                if self.pano_gpu.is_none() && !self.pano_gpu_failed {
+                    match PanoramaGpuRenderer::new(&self.d3d_device) {
+                        Ok(gpu) => self.pano_gpu = Some(gpu),
+                        Err(_) => self.pano_gpu_failed = true,
+                    }
+                }
+                if let Some(pano) = self.pano_gpu.as_mut() {
+                    let safe_idx = params.frame_index.min(img.frames.len().saturating_sub(1));
+                    let target_tex: Option<ID3D11Texture2D> =
+                        if let Some(sc) = self.swap_chain.as_ref() {
+                            unsafe { sc.GetBuffer::<ID3D11Texture2D>(0).ok() }
+                        } else {
+                            self.offscreen_tex.clone()
+                        };
+                    if let Some(target_tex) = target_tex {
+                        if pano
+                            .sync_from_gpu_texture(
+                                &self.d3d_device,
+                                &self.d3d_ctx,
+                                src_tex,
+                                (&img.path, safe_idx, self.main_texture_rev),
+                            )
+                            .is_ok()
+                        {
+                            let bg_a = (base_bg[3] * backdrop_life_alpha).clamp(0.0, 1.0);
+                            let backdrop_premul = if let Some(sim) = params.simulated_desktop_bg {
+                                let sa = sim[3].clamp(0.0, 1.0);
+                                let inv = 1.0 - bg_a;
+                                [
+                                    base_bg[0] * bg_a + sim[0] * sa * inv,
+                                    base_bg[1] * bg_a + sim[1] * sa * inv,
+                                    base_bg[2] * bg_a + sim[2] * sa * inv,
+                                    (bg_a + sa * inv).clamp(0.0, 1.0),
+                                ]
+                            } else {
+                                [
+                                    base_bg[0] * bg_a,
+                                    base_bg[1] * bg_a,
+                                    base_bg[2] * bg_a,
+                                    bg_a,
+                                ]
+                            };
+                            let rot_quarter = ((params.camera.visual_rotation_deg.round() as i32
+                                / 90)
+                                .rem_euclid(4)) as u32;
+                            if pano
+                                .render_to_target(
+                                    &self.d3d_device,
+                                    &self.d3d_ctx,
+                                    &target_tex,
+                                    self.phys_w,
+                                    self.phys_h,
+                                    params.panorama_camera,
+                                    rot_quarter,
+                                    params.camera.visual_flip_x,
+                                    params.camera.visual_flip_y,
+                                    img_life_alpha,
+                                    backdrop_premul,
+                                )
+                                .is_ok()
+                            {
+                                pano_rendered = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let eff_dim = params
+            .close_snapshot
+            .map(|s| s.start_cinema_dim)
+            .unwrap_or(params.cinema_dim);
+
         unsafe {
             self.d2d_ctx.BeginDraw();
             self.d2d_ctx.SetTransform(&Matrix3x2::identity());
 
-            // ─── 图层 1：全屏半透明桌面穿透遮罩
-            if let Some(sim_bg) = params.simulated_desktop_bg {
-                self.d2d_ctx.Clear(Some(&color_f(sim_bg)));
-            } else {
-                self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.0,
-                }));
-            }
-
-            let base_bg = if params.is_windowed {
-                match params.backdrop {
-                    BackdropMode::PicasaGlass => COLOR_WINDOWED_BG_DARK,
-                    BackdropMode::SolidDark => COLOR_WINDOWED_BG_SOLID_DARK,
-                    BackdropMode::SoftLight => COLOR_WINDOWED_BG_LIGHT,
+            if !pano_rendered {
+                // ─── 图层 1：全屏半透明桌面穿透遮罩
+                if let Some(sim_bg) = params.simulated_desktop_bg {
+                    self.d2d_ctx.Clear(Some(&color_f(sim_bg)));
+                } else {
+                    self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.0,
+                    }));
                 }
-            } else {
-                match params.backdrop {
-                    BackdropMode::PicasaGlass => COLOR_BACKDROP_GLASS,
-                    BackdropMode::SolidDark => COLOR_BACKDROP_SOLID_DARK,
-                    BackdropMode::SoftLight => COLOR_BACKDROP_LIGHT,
-                }
-            };
-            let eff_dim = params
-                .close_snapshot
-                .map(|s| s.start_cinema_dim)
-                .unwrap_or(params.cinema_dim);
 
-            let prefer_fast_linear = is_closing
-                || slide_active
-                || (open_scale_mul - 1.0).abs() > 0.001
-                || params.camera.is_camera_animating()
-                || (eff_dim > 0.001 && eff_dim < 0.999);
+                let prefer_fast_linear = is_closing
+                    || slide_active
+                    || (open_scale_mul - 1.0).abs() > 0.001
+                    || params.camera.is_camera_animating()
+                    || (eff_dim > 0.001 && eff_dim < 0.999);
 
             // ─── 进出幻灯片整屏双场景平滑交叉叠化（全程标准 SOURCE_OVER，彻底杜绝透明 PNG 过曝亮晕与棋盘格突变）───
             let portal_dissolve_active =
@@ -1772,19 +1930,22 @@ impl ViewerRenderer {
                 );
             }
 
-            if use_additive_dissolve {
-                self.d2d_ctx
-                    .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                if use_additive_dissolve {
+                    self.d2d_ctx
+                        .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                }
             }
 
-            // ─── 图层 3：Ctrl + 左键框选局部特写框与右下角缩放迷你导航框
+            // ─── 图层 3：Ctrl + 左键框选局部特写框、右下角缩放迷你导航框与 360° 右上角罗盘 HUD
             let reg_cinema_fade =
                 (1.0 - smoothstep_s_curve((eff_dim / 0.36).clamp(0.0, 1.0))).clamp(0.0, 1.0);
             let reg_hud_alpha = (hud_life_alpha * reg_cinema_fade).clamp(0.0, 1.0);
 
-            if let Some(sel) = params.selection_box {
-                if reg_hud_alpha > 0.05 {
-                    self.draw_selection_box(sel);
+            if !params.panorama_mode {
+                if let Some(sel) = params.selection_box {
+                    if reg_hud_alpha > 0.05 {
+                        self.draw_selection_box(sel);
+                    }
                 }
             }
 
@@ -1806,6 +1967,14 @@ impl ViewerRenderer {
                         reg_hud_alpha,
                     );
                 }
+                if let Some(compass_rc) = params.layout.panorama_compass_rect {
+                    self.draw_panorama_compass_hud(
+                        compass_rc,
+                        params.panorama_camera,
+                        params.hovered == HitTarget::PanoramaCompass,
+                        reg_hud_alpha,
+                    );
+                }
             }
 
             // ─── 图层 4：按 I 键呼出的左上角真 EXIF 玻璃卡
@@ -1815,13 +1984,21 @@ impl ViewerRenderer {
                 }
             }
 
-            // ─── 图层 4b：原版 Picasa 招牌正中央悬浮缩放倍率胶囊
+            // ─── 图层 4b：原版 Picasa 招牌正中央悬浮缩放倍率 / 360° FOV 胶囊
             if !is_closing && reg_hud_alpha > 0.02 && params.zoom_badge_alpha > 0.01 {
-                let zoom_pct = (params.camera.target_zoom * 100.0).round().max(1.0) as i32;
+                let badge_label = if params.panorama_mode {
+                    format!(
+                        "FOV {}°",
+                        params.panorama_camera.target_fov_deg.round() as i32
+                    )
+                } else {
+                    let zoom_pct = (params.camera.target_zoom * 100.0).round().max(1.0) as i32;
+                    format!("{zoom_pct}%")
+                };
                 self.draw_zoom_badge(
                     params.view_w,
                     params.view_h,
-                    zoom_pct,
+                    &badge_label,
                     (params.zoom_badge_alpha * reg_hud_alpha).clamp(0.0, 1.0),
                 );
             }
@@ -2119,10 +2296,9 @@ impl ViewerRenderer {
         self.d2d_ctx.SetTransform(&Matrix3x2::identity());
     }
 
-    /// 原版 Picasa 招牌正中央缩放倍率圆角胶囊（如 `100%` / `6398%`，高分屏等宽锐利数字，停止缩放后柔和淡出）
-    unsafe fn draw_zoom_badge(&self, view_w: f32, view_h: f32, zoom_pct: i32, alpha: f32) {
-        let label = format!("{zoom_pct}%");
-        let box_w = (label.len() as f32 * 10.5 + 32.0).clamp(84.0, 168.0);
+    /// 原版 Picasa 招牌正中央缩放倍率 / 360° 视场角圆角胶囊（如 `100%` / `FOV 75°`，停止缩放后柔和淡出）
+    unsafe fn draw_zoom_badge(&self, view_w: f32, view_h: f32, label: &str, alpha: f32) {
+        let box_w = (label.chars().count() as f32 * 10.5 + 32.0).clamp(84.0, 176.0);
         let box_h = 36.0f32;
         let left = (view_w - box_w) * 0.5;
         let top = (view_h - box_h) * 0.5;
@@ -2159,12 +2335,157 @@ impl ViewerRenderer {
         self.d2d_ctx
             .DrawRoundedRectangle(&rr, &self.brush, 1.0, None);
 
-        let wt = to_wide(&label);
+        let wt = to_wide(label);
         self.brush.SetColor(&color_alpha([1.0, 1.0, 1.0, 0.98], alpha));
         self.d2d_ctx.DrawText(
             &wt[..wt.len() - 1],
             &self.fmt_zoom_badge,
             &rr.rect,
+            &self.brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            Default::default(),
+        );
+    }
+
+    /// 360° 全景模式专属右上角微晶玻璃罗盘与视场角胶囊（单击一键平滑回正水平中心）
+    unsafe fn draw_panorama_compass_hud(
+        &self,
+        rc: RectF,
+        cam: &PanoramaCamera,
+        is_hover: bool,
+        alpha: f32,
+    ) {
+        let radius = rc.height() * 0.5;
+        let rr = D2D1_ROUNDED_RECT {
+            rect: to_d2d_rect(rc),
+            radiusX: radius,
+            radiusY: radius,
+        };
+
+        // 柔和阴影托底，确保在强光天空/雪地全景中同样纤毫可读
+        self.brush
+            .SetColor(&color_alpha([0.0, 0.0, 0.0, 0.28], alpha));
+        self.d2d_ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: rc.left - 1.5,
+                    top: rc.top + 1.0,
+                    right: rc.right + 1.5,
+                    bottom: rc.bottom + 2.5,
+                },
+                radiusX: radius + 1.5,
+                radiusY: radius + 1.5,
+            },
+            &self.brush,
+        );
+
+        let bg = if is_hover {
+            [0.16, 0.17, 0.21, 0.90]
+        } else {
+            COLOR_PANEL_BG
+        };
+        let border = if is_hover {
+            [0.92, 0.95, 1.0, 0.44]
+        } else {
+            COLOR_PANEL_BORDER
+        };
+        self.brush.SetColor(&color_alpha(bg, alpha));
+        self.d2d_ctx.FillRoundedRectangle(&rr, &self.brush);
+        self.brush.SetColor(&color_alpha(border, alpha));
+        self.d2d_ctx
+            .DrawRoundedRectangle(&rr, &self.brush, 1.0, None);
+
+        // 左侧实时旋转矢量罗盘
+        let cx = rc.left + 19.0;
+        let cy = rc.center_y();
+        let dial_r = 9.5f32;
+        self.brush
+            .SetColor(&color_alpha([1.0, 1.0, 1.0, 0.26], alpha));
+        self.d2d_ctx.DrawEllipse(
+            &D2D1_ELLIPSE {
+                point: p2(cx, cy),
+                radiusX: dial_r,
+                radiusY: dial_r,
+            },
+            &self.brush,
+            1.1,
+            None,
+        );
+        // 12 点钟正前方微刻度点
+        self.brush
+            .SetColor(&color_alpha([1.0, 1.0, 1.0, 0.72], alpha));
+        self.d2d_ctx.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: p2(cx, cy - dial_r),
+                radiusX: 1.15,
+                radiusY: 1.15,
+            },
+            &self.brush,
+        );
+
+        // 磁针随相机偏航角反向实时旋转（朝上代表回正到初始 0° 正前方）
+        let angle = (-cam.heading_deg()).to_radians();
+        let sin_a = angle.sin();
+        let cos_a = angle.cos();
+        let rot_pt = |lx: f32, ly: f32| -> D2D_POINT_2F {
+            p2(cx + lx * cos_a - ly * sin_a, cy + lx * sin_a + ly * cos_a)
+        };
+        let tip_n = rot_pt(0.0, -7.2);
+        let tip_s = rot_pt(0.0, 7.0);
+        let side_l = rot_pt(-2.5, 0.0);
+        let side_r = rot_pt(2.5, 0.0);
+
+        if let Ok(n_geom) = self.d2d_factory.CreatePathGeometry() {
+            if let Ok(sink) = n_geom.Open() {
+                sink.BeginFigure(tip_n, D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddLine(side_r);
+                sink.AddLine(side_l);
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                if sink.Close().is_ok() {
+                    self.brush
+                        .SetColor(&color_alpha([0.98, 0.42, 0.32, 0.98], alpha));
+                    self.d2d_ctx.FillGeometry(&n_geom, &self.brush, None);
+                }
+            }
+        }
+        if let Ok(s_geom) = self.d2d_factory.CreatePathGeometry() {
+            if let Ok(sink) = s_geom.Open() {
+                sink.BeginFigure(tip_s, D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddLine(side_l);
+                sink.AddLine(side_r);
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                if sink.Close().is_ok() {
+                    self.brush
+                        .SetColor(&color_alpha([0.84, 0.88, 0.94, 0.56], alpha));
+                    self.d2d_ctx.FillGeometry(&s_geom, &self.brush, None);
+                }
+            }
+        }
+        self.brush
+            .SetColor(&color_alpha([1.0, 1.0, 1.0, 0.96], alpha));
+        self.d2d_ctx.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: p2(cx, cy),
+                radiusX: 1.5,
+                radiusY: 1.5,
+            },
+            &self.brush,
+        );
+
+        // 右侧清晰等宽数字显示当前视场角（如 `75°`，0 本地化截断风险）
+        let fov_text = format!("{}°", cam.fov_deg.round() as i32);
+        let wt = to_wide(&fov_text);
+        self.brush
+            .SetColor(&color_alpha(COLOR_TEXT_PRIMARY, alpha));
+        self.d2d_ctx.DrawText(
+            &wt[..wt.len() - 1],
+            &self.fmt_mono_center,
+            &D2D_RECT_F {
+                left: rc.left + 35.0,
+                top: rc.top,
+                right: rc.right - 10.0,
+                bottom: rc.bottom,
+            },
             &self.brush,
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
             Default::default(),
@@ -2964,6 +3285,30 @@ impl ViewerRenderer {
         };
         self.brush.SetColor(&color_alpha(icon_color, alpha));
         self.draw_vector_icon(btn.action, btn.rect, btn.active, params.anim_speed, alpha);
+
+        // 自动识别到 360° 全景图时的克制微光提示圆点（提醒用户可一键切换全景沉浸模式）
+        if btn.hint_dot {
+            let dot_pt = p2(btn.rect.right - 4.6, btn.rect.top + 4.6);
+            self.brush
+                .SetColor(&color_alpha([0.06, 0.07, 0.09, 0.92], alpha));
+            self.d2d_ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: dot_pt,
+                    radiusX: 3.3,
+                    radiusY: 3.3,
+                },
+                &self.brush,
+            );
+            self.brush.SetColor(&color_alpha(COLOR_ACCENT, alpha));
+            self.d2d_ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: dot_pt,
+                    radiusX: 2.3,
+                    radiusY: 2.3,
+                },
+                &self.brush,
+            );
+        }
     }
 
     unsafe fn draw_metallic_wing_arrow(
@@ -3277,6 +3622,37 @@ impl ViewerRenderer {
             }
             ToolbarAction::FlipVertical => {
                 self.draw_flip_icon(cx, cy, false, alpha);
+            }
+            ToolbarAction::TogglePanorama => {
+                // 极简高精矢量经纬球面图标（外球环 + 中心经线椭圆 + 赤道纬线）
+                let r = 5.6f32;
+                self.d2d_ctx.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: p2(cx, cy),
+                        radiusX: r,
+                        radiusY: r,
+                    },
+                    &self.brush,
+                    1.45,
+                    None,
+                );
+                self.d2d_ctx.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: p2(cx, cy),
+                        radiusX: r * 0.48,
+                        radiusY: r,
+                    },
+                    &self.brush,
+                    1.15,
+                    None,
+                );
+                self.d2d_ctx.DrawLine(
+                    p2(cx - r + 0.3, cy),
+                    p2(cx + r - 0.3, cy),
+                    &self.brush,
+                    1.2,
+                    &self.stroke_flat,
+                );
             }
             ToolbarAction::AnimTogglePlay => {
                 if active {
@@ -4200,6 +4576,7 @@ mod tests {
                 bgra_premul: px,
             }],
             total_duration_ms: 0,
+            panorama_kind: crate::panorama::PanoramaKind::None,
             exif_summary: Vec::new(),
         })
     }
@@ -4228,6 +4605,8 @@ mod tests {
             is_actual_zoom: false,
             is_flipped_h: false,
             is_flipped_v: false,
+            is_panorama: false,
+            panorama_detected: false,
             show_info: false,
             show_minimap: false,
             img_eff_w: 200.0,
@@ -4236,6 +4615,7 @@ mod tests {
         });
 
         let open_at = Instant::now();
+        let pano_cam = PanoramaCamera::new();
         let params = RenderFrameParams {
             now: open_at + Duration::from_secs(2),
             open_started_at: open_at,
@@ -4276,6 +4656,8 @@ mod tests {
             toast_text: None,
             show_info: false,
             zoom_badge_alpha: 0.0,
+            panorama_mode: false,
+            panorama_camera: &pano_cam,
         };
         renderer.render(&params).expect("渲染成功");
         let fb = renderer.readback_offscreen_frame().expect("回读帧成功");
@@ -4329,6 +4711,8 @@ mod tests {
             is_actual_zoom: false,
             is_flipped_h: false,
             is_flipped_v: false,
+            is_panorama: false,
+            panorama_detected: false,
             show_info: false,
             show_minimap: false,
             img_eff_w: 200.0,
@@ -4337,6 +4721,7 @@ mod tests {
         });
 
         let open_at = Instant::now();
+        let pano_cam = PanoramaCamera::new();
         let params = RenderFrameParams {
             now: open_at + Duration::from_secs(2),
             open_started_at: open_at,
@@ -4377,6 +4762,8 @@ mod tests {
             toast_text: None,
             show_info: false,
             zoom_badge_alpha: 0.0,
+            panorama_mode: false,
+            panorama_camera: &pano_cam,
         };
         renderer.render(&params).expect("小窗渲染成功");
         let fb = renderer.readback_offscreen_frame().expect("回读帧成功");
@@ -4473,6 +4860,7 @@ mod tests {
                 s.exif_exposure,
                 s.exif_focal_length,
                 s.exif_display_scale,
+                s.exif_panorama_label,
             ];
             for label in exif_labels {
                 let w = measure_text_width(&renderer.dwrite, &renderer.fmt_ui, label);
@@ -4506,6 +4894,9 @@ mod tests {
                 s.tip_anim_speed,
                 s.tip_save_png,
                 s.tip_scrub_frames,
+                s.tip_panorama_enter,
+                s.tip_panorama_exit,
+                s.tip_panorama_compass,
             ];
             for tip in tips {
                 let w = measure_text_width(&renderer.dwrite, &renderer.fmt_status_bold, tip);
@@ -4537,6 +4928,8 @@ mod tests {
             is_actual_zoom: false,
             is_flipped_h: false,
             is_flipped_v: false,
+            is_panorama: false,
+            panorama_detected: false,
             show_info: true,
             show_minimap: false,
             img_eff_w: 320.0,
@@ -4544,6 +4937,7 @@ mod tests {
             exif_line_count: 6,
         });
         let open_at = Instant::now();
+        let pano_cam = PanoramaCamera::new();
         let params = RenderFrameParams {
             now: open_at + Duration::from_secs(2),
             open_started_at: open_at,
@@ -4584,10 +4978,167 @@ mod tests {
             toast_text: Some(ViewerLanguage::ArSA.strings().toast_copied_image),
             show_info: true,
             zoom_badge_alpha: 1.0,
+            panorama_mode: false,
+            panorama_camera: &pano_cam,
         };
         ar_live.render(&params).expect("Arabic RTL full HUD render should succeed");
         let fb = ar_live.readback_offscreen_frame().expect("readback should succeed");
         assert_eq!(fb.width, 1280);
         assert_eq!(fb.height, 720);
+    }
+
+    #[test]
+    fn panorama_360_gpu_shader_projects_cardinal_directions_without_seam_artifacts() {
+        // 构造四方位等距柱状 360° 全景图 (1024x512):
+        //   u in [0.00, 0.125) | [0.875, 1.00] -> 正后方 ±180° (黄 RGB 230,210,30)
+        //   u in [0.125, 0.375)                -> 正左方  -90° (绿 RGB  40,210,70)
+        //   u in [0.375, 0.625)                -> 正前方    0° (蓝 RGB  40,110,235)
+        //   u in [0.625, 0.875)                -> 正右方  +90° (红 RGB 235, 55, 55)
+        let w = 1024u32;
+        let h = 512u32;
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let u = (x as f32 + 0.5) / (w as f32);
+                let (r, g, b) = if (0.375..0.625).contains(&u) {
+                    (40u8, 110u8, 235u8)
+                } else if (0.625..0.875).contains(&u) {
+                    (235u8, 55u8, 55u8)
+                } else if (0.125..0.375).contains(&u) {
+                    (40u8, 210u8, 70u8)
+                } else {
+                    (230u8, 210u8, 30u8)
+                };
+                let off = ((y * w + x) * 4) as usize;
+                px[off] = b;
+                px[off + 1] = g;
+                px[off + 2] = r;
+                px[off + 3] = 255;
+            }
+        }
+        let img = Arc::new(DecodedImage {
+            path: PathBuf::from("test_pano_360.jpg"),
+            format_kind: ImageFormatKind::Static("JPEG".to_string()),
+            file_size_bytes: 2048,
+            width: w,
+            height: h,
+            has_alpha: false,
+            source_dpi: None,
+            frames: vec![ImageFrame {
+                width: w,
+                height: h,
+                delay_ms: 0,
+                bgra_premul: px,
+            }],
+            total_duration_ms: 0,
+            panorama_kind: crate::panorama::PanoramaKind::EquirectangularAspect,
+            exif_summary: vec![crate::types::ExifField::Panorama360],
+        });
+
+        let view_w = 640u32;
+        let view_h = 360u32;
+        let mut renderer = ViewerRenderer::new_offscreen(view_w, view_h, 96.0, ViewerLanguage::ZhCN)
+            .expect("离屏渲染器初始化成功");
+        let cam2d = ViewportCamera::default();
+        let siblings = vec![img.path.clone()];
+        let layout = ViewerUiLayout::compute(&LayoutInput {
+            view_w: view_w as f32,
+            view_h: view_h as f32,
+            sibling_count: 1,
+            current_index: 0,
+            filmstrip_scroll_offset: 0.0,
+            is_animated: false,
+            anim_playing: false,
+            is_slideshow: false,
+            is_windowed: true,
+            is_actual_zoom: false,
+            is_flipped_h: false,
+            is_flipped_v: false,
+            is_panorama: true,
+            panorama_detected: true,
+            show_info: false,
+            show_minimap: false,
+            img_eff_w: w as f32,
+            img_eff_h: h as f32,
+            exif_line_count: 2,
+        });
+        assert!(layout.panorama_compass_rect.is_some());
+        assert!(layout.minimap_rect.is_none());
+
+        let open_at = Instant::now();
+        let render_center_rgb = |renderer: &mut ViewerRenderer, yaw_deg: f32| -> (u8, u8, u8) {
+            let mut pcam = PanoramaCamera::new();
+            pcam.yaw_deg = yaw_deg;
+            let params = RenderFrameParams {
+                now: open_at + Duration::from_secs(2),
+                open_started_at: open_at,
+                lang: ViewerLanguage::ZhCN,
+                view_w: view_w as f32,
+                view_h: view_h as f32,
+                dpi: 96.0,
+                backdrop_open_progress: 1.0,
+                open_anim_armed: true,
+                open_progress: 1.0,
+                close_progress: 0.0,
+                close_snapshot: None,
+                slide_progress: 1.0,
+                slide_dir: 0.0,
+                slide_is_crossfade: false,
+                slide_fast_repeat: false,
+                cinema_dim: 0.0,
+                slideshow_portal: None,
+                close_hover_anim: 0.0,
+                play_hover_anim: 0.0,
+                backdrop: BackdropMode::SolidDark,
+                simulated_desktop_bg: None,
+                camera: &cam2d,
+                image: Some(&img),
+                fallback_thumb_path: None,
+                frame_index: 0,
+                error: None,
+                loading_name: None,
+                show_loading_box: false,
+                current_index: 0,
+                sibling_paths: &siblings,
+                is_slideshow: false,
+                is_windowed: true,
+                layout: &layout,
+                hovered: HitTarget::None,
+                anim_speed: 1.0,
+                selection_box: None,
+                toast_text: None,
+                show_info: false,
+                zoom_badge_alpha: 0.0,
+                panorama_mode: true,
+                panorama_camera: &pcam,
+            };
+            renderer.render(&params).expect("360° 全景离屏渲染必须成功");
+            assert!(
+                !renderer.is_panorama_gpu_unavailable(),
+                "360° GPU 着色器管线不得降级失败"
+            );
+            let fb = renderer.readback_offscreen_frame().expect("回读帧成功");
+            let off = (((view_h / 2) * view_w + (view_w / 2)) * 4) as usize;
+            (fb.bgra_premul[off + 2], fb.bgra_premul[off + 1], fb.bgra_premul[off])
+        };
+
+        // 正前方 0° -> 蓝色主通道主导
+        let (r0, g0, b0) = render_center_rgb(&mut renderer, 0.0);
+        assert!(b0 > 200 && r0 < 80, "yaw=0° 应采样正前方蓝色区域，实际 RGB=({r0},{g0},{b0})");
+
+        // 正右方 +90° -> 红色主通道主导
+        let (r90, g90, b90) = render_center_rgb(&mut renderer, 90.0);
+        assert!(r90 > 200 && b90 < 90, "yaw=+90° 应采样正右方红色区域，实际 RGB=({r90},{g90},{b90})");
+
+        // 正左方 -90° -> 绿色主通道主导
+        let (rm90, gm90, bm90) = render_center_rgb(&mut renderer, -90.0);
+        assert!(gm90 > 180 && rm90 < 80, "yaw=-90° 应采样正左方绿色区域，实际 RGB=({rm90},{gm90},{bm90})");
+
+        // 正后方 180°（正对 u=0/1 经度接缝正中）-> 必须连续呈现纯黄色，绝无黑缝/杂色伪影
+        let (r180, g180, b180) = render_center_rgb(&mut renderer, 180.0);
+        assert!(
+            r180 > 200 && g180 > 180 && b180 < 70,
+            "yaw=180° (u=0/1 接缝处) 必须连续无黑线呈现黄色，实际 RGB=({r180},{g180},{b180})"
+        );
     }
 }

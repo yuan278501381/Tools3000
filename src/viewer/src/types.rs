@@ -68,6 +68,7 @@ pub enum ExifField {
     DateTaken(String),
     Exposure(String),
     FocalLengthMm(f64),
+    Panorama360,
 }
 
 /// 结构化解码/上传错误（支持 8 语种完整本地化展示，杜绝非中文环境泄露汉字）
@@ -131,6 +132,8 @@ pub struct DecodedImage {
     /// 图片文件内嵌物理分辨率元数据（如 PNG pHYs / JPEG JFIF / EXIF Resolution，单位 DPI）。
     /// 用于 AutoDpi 智能缩放识别高分屏 2x 截图（144/192 DPI）以避免被二次放大。
     pub source_dpi: Option<f32>,
+    /// 360° 等距柱状全景自动识别结果（XMP GPano 权威标记或标准 2:1 全景比例）
+    pub panorama_kind: crate::panorama::PanoramaKind,
     pub frames: Vec<ImageFrame>,
     pub total_duration_ms: u64,
     pub exif_summary: Vec<ExifField>,
@@ -168,6 +171,7 @@ impl DecodedImage {
             height: self.height,
             has_alpha: self.has_alpha,
             source_dpi: self.source_dpi,
+            panorama_kind: self.panorama_kind,
             frames: self
                 .frames
                 .iter()
@@ -451,6 +455,8 @@ pub enum ToolbarAction {
     RotateCw,
     FlipHorizontal,
     FlipVertical,
+    TogglePanorama,
+    ResetPanoramaView,
     OpenImageFile,
     AnimTogglePlay,
     AnimPrevFrame,
