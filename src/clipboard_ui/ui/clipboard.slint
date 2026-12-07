@@ -1909,8 +1909,9 @@ export component ClipboardPopupWindow inherits Window {
                                         mouse-cursor: pointer;
                                         clicked => {
                                             let m = root.group-picker-mode;
+                                            let gid = g.id;
                                             root.group-picker-mode = 0;
-                                            root.assign-group-picked(m, g.id);
+                                            root.assign-group-picked(m, gid);
                                         }
                                     }
                                 }
@@ -1987,11 +1988,12 @@ export component ClipboardPopupWindow inherits Window {
                             c-ta := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
+                                    let act-id = entry.id;
                                     root.ctx-menu-open = false;
-                                    if (entry.id == "group") {
+                                    if (act-id == "group") {
                                         root.group-picker-mode = 3;
                                     } else {
-                                        root.ctx-action(entry.id);
+                                        root.ctx-action(act-id);
                                     }
                                 }
                             }

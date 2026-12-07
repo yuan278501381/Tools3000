@@ -648,6 +648,7 @@ struct UiControllerState {
     active_group_id: String,
     multi_select_mode: bool,
     merge_sep_index: i32,
+    ctx_menu_row: i32,
     last_reported_preview_image_id: u64,
     last_click_item_id: u64,
     last_click_instant: Option<Instant>,
@@ -692,6 +693,7 @@ impl UiControllerState {
             active_group_id: String::new(),
             multi_select_mode: false,
             merge_sep_index: 0,
+            ctx_menu_row: -1,
             last_reported_preview_image_id: 0,
             last_click_item_id: 0,
             last_click_instant: None,
@@ -705,6 +707,38 @@ impl UiControllerState {
             pending_fixed_toast: false,
         }
     }
+}
+
+/// 纯函数：根据归组模式解析目标条目 ID 列表，严禁在持有 UI_STATE 借用期间回查 Slint 窗口（根治 #119）。
+fn resolve_assign_group_item_ids(
+    inner: &VirtualListInner,
+    mode: i32,
+    ctx_menu_row: i32,
+) -> Vec<u64> {
+    match mode {
+        2 => inner.selection.selected_ids.clone(),
+        3 => {
+            if ctx_menu_row >= 0 {
+                inner
+                    .items
+                    .get(ctx_menu_row as usize)
+                    .map(|i| vec![i.id])
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        }
+        _ => inner
+            .items
+            .get(inner.selection.active_index)
+            .map(|i| vec![i.id])
+            .unwrap_or_default(),
+    }
+}
+
+/// 防波堤包装：阻断单个 Slint UI 回调中的任何未预期 panic 穿透事件循环杀死 Tools3000-ClipSlint 线程。
+fn run_ui_callback_guarded(f: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
 }
 
 thread_local! {
@@ -968,7 +1002,9 @@ fn sync_detail_pane_to_window(win: &ClipboardPopupWindow) {
     let preview_max_h = ((log_h * 0.52).max(160.0) * scale).round() as u32;
 
     enum DetailPlan {
-        Empty,
+        Empty {
+            report_preview_image_id: Option<u64>,
+        },
         Populated {
             item: ClipboardItemDto,
             full_text: String,
@@ -1000,10 +1036,9 @@ fn sync_detail_pane_to_window(win: &ClipboardPopupWindow) {
             } else {
                 None
             };
-            if let Some(id) = report {
-                emit_host_action(json!({"action": "setActivePreviewTarget", "imageItemId": id}));
-            }
-            return DetailPlan::Empty;
+            return DetailPlan::Empty {
+                report_preview_image_id: report,
+            };
         };
 
         let target_img_id = if !f3_paused && item.kind == "image" {
@@ -1074,7 +1109,12 @@ fn sync_detail_pane_to_window(win: &ClipboardPopupWindow) {
     };
 
     match plan {
-        DetailPlan::Empty => {
+        DetailPlan::Empty {
+            report_preview_image_id,
+        } => {
+            if let Some(id) = report_preview_image_id {
+                emit_host_action(json!({"action": "setActivePreviewTarget", "imageItemId": id}));
+            }
             win.set_detail_has_selection(false);
             win.set_detail_is_editing(false);
             win.set_detail_has_preview_image(false);
@@ -1698,61 +1738,65 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     });
 
     win.on_create_group_submit(|name| {
-        let trimmed = name.trim().to_string();
-        if let Some(w) = clone_window() {
-            w.set_creating_group(false);
-            w.set_new_group_draft(SharedString::default());
-        }
-        if !trimmed.is_empty() {
-            emit_host_action(json!({"action": "createGroup", "name": trimmed}));
-        }
+        run_ui_callback_guarded(|| {
+            let trimmed = name.trim().to_string();
+            if let Some(w) = clone_window() {
+                w.set_creating_group(false);
+                w.set_new_group_draft(SharedString::default());
+            }
+            if !trimmed.is_empty() {
+                emit_host_action(json!({"action": "createGroup", "name": trimmed}));
+            }
+        });
     });
 
     win.on_rename_group_submit(|gid, name| {
-        let trimmed = name.trim().to_string();
-        if let Some(w) = clone_window() {
-            w.set_renaming_group_id(SharedString::default());
-            w.set_rename_group_draft(SharedString::default());
-        }
-        if !trimmed.is_empty() {
-            emit_host_action(json!({"action": "renameGroup", "id": gid.as_str(), "name": trimmed}));
-        }
+        run_ui_callback_guarded(|| {
+            let trimmed = name.trim().to_string();
+            if let Some(w) = clone_window() {
+                w.set_renaming_group_id(SharedString::default());
+                w.set_rename_group_draft(SharedString::default());
+            }
+            if !trimmed.is_empty() {
+                emit_host_action(json!({"action": "renameGroup", "id": gid.as_str(), "name": trimmed}));
+            }
+        });
     });
 
     win.on_delete_group_clicked(|gid| {
-        let g = gid.to_string();
-        with_state(|st| {
-            if st.active_group_id == g {
-                st.active_group_id.clear();
-            }
+        run_ui_callback_guarded(|| {
+            let g = gid.to_string();
+            with_state(|st| {
+                if st.active_group_id == g {
+                    st.active_group_id.clear();
+                }
+            });
+            emit_host_action(json!({"action": "deleteGroup", "id": g}));
         });
-        emit_host_action(json!({"action": "deleteGroup", "id": g}));
     });
 
     win.on_assign_group_picked(|mode, gid| {
-        let ids: Vec<u64> = with_state(|st| {
-            let inner = st.list_model.inner.borrow();
-            match mode {
-                2 => inner.selection.selected_ids.clone(),
-                3 => {
-                    let row = clone_window().map(|w| w.get_ctx_menu_row()).unwrap_or(-1);
-                    if row >= 0 {
-                        inner.items.get(row as usize).map(|i| vec![i.id]).unwrap_or_default()
-                    } else {
-                        Vec::new()
-                    }
-                }
-                _ => inner
-                    .items
-                    .get(inner.selection.active_index)
-                    .map(|i| vec![i.id])
-                    .unwrap_or_default(),
+        run_ui_callback_guarded(|| {
+            // 严守单层借用铁律：必须在进入 with_state() 之前完成窗口属性读取，杜绝 UI_STATE 重入 RefCell panic (#119)
+            let window_ctx_row = if mode == 3 {
+                clone_window().map(|w| w.get_ctx_menu_row()).unwrap_or(-1)
+            } else {
+                -1
+            };
+            let ids: Vec<u64> = with_state(|st| {
+                let effective_ctx_row = if window_ctx_row >= 0 {
+                    window_ctx_row
+                } else {
+                    st.ctx_menu_row
+                };
+                let inner = st.list_model.inner.borrow();
+                resolve_assign_group_item_ids(&inner, mode, effective_ctx_row)
+            })
+            .unwrap_or_default();
+            if !ids.is_empty() {
+                emit_host_action(json!({"action": "setItemsGroup", "ids": ids, "groupId": gid.as_str()}));
             }
-        })
-        .unwrap_or_default();
-        if !ids.is_empty() {
-            emit_host_action(json!({"action": "setItemsGroup", "ids": ids, "groupId": gid.as_str()}));
-        }
+        });
     });
 
     // 4. 粘贴队列完整控制（含上一步 + 队列项移动）
@@ -2083,22 +2127,25 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     });
 
     win.on_card_open_context_menu(|row_idx, gx, gy| {
-        if row_idx < 0 {
-            return;
-        }
-        let info = with_state(|st| {
-            let inner = st.list_model.inner.borrow();
-            inner.items.get(row_idx as usize).map(|i| (i.has_rich_text, i.pinned))
-        })
-        .flatten();
-        if let (Some((has_rich, pinned)), Some(w)) = (info, clone_window()) {
-            w.set_ctx_menu_row(row_idx);
-            w.set_ctx_menu_has_rich(has_rich);
-            w.set_ctx_menu_pinned(pinned);
-            w.set_ctx_menu_x(gx);
-            w.set_ctx_menu_y(gy);
-            w.set_ctx_menu_open(true);
-        }
+        run_ui_callback_guarded(|| {
+            if row_idx < 0 {
+                return;
+            }
+            let info = with_state(|st| {
+                st.ctx_menu_row = row_idx;
+                let inner = st.list_model.inner.borrow();
+                inner.items.get(row_idx as usize).map(|i| (i.has_rich_text, i.pinned))
+            })
+            .flatten();
+            if let (Some((has_rich, pinned)), Some(w)) = (info, clone_window()) {
+                w.set_ctx_menu_row(row_idx);
+                w.set_ctx_menu_has_rich(has_rich);
+                w.set_ctx_menu_pinned(pinned);
+                w.set_ctx_menu_x(gx);
+                w.set_ctx_menu_y(gy);
+                w.set_ctx_menu_open(true);
+            }
+        });
     });
 
     win.on_card_inline_action(|row_idx, act| {
@@ -2153,49 +2200,51 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     });
 
     win.on_ctx_action(|act| {
-        let row = clone_window().map(|w| w.get_ctx_menu_row()).unwrap_or(-1);
-        if row < 0 {
-            return;
-        }
-        let idx = row as usize;
-        match act.as_str() {
-            "paste" => activate_item_index(idx, None, Some(true)),
-            "pastePlain" => activate_item_index(idx, Some(true), Some(true)),
-            "copy" => activate_item_index(idx, None, Some(false)),
-            "queue" => {
-                if let Some(id) = with_state(|st| {
-                    st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
-                })
-                .flatten()
-                {
-                    emit_host_action(json!({
-                        "action": "queueEnqueueIds",
-                        "ids": [id],
-                        "append": true,
-                        "hideAfter": false
-                    }));
-                }
+        run_ui_callback_guarded(|| {
+            let row = clone_window().map(|w| w.get_ctx_menu_row()).unwrap_or(-1);
+            if row < 0 {
+                return;
             }
-            "pin" => {
-                if let Some(id) = with_state(|st| {
-                    st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
-                })
-                .flatten()
-                {
-                    emit_host_action(json!({"action": "togglePin", "id": id}));
+            let idx = row as usize;
+            match act.as_str() {
+                "paste" => activate_item_index(idx, None, Some(true)),
+                "pastePlain" => activate_item_index(idx, Some(true), Some(true)),
+                "copy" => activate_item_index(idx, None, Some(false)),
+                "queue" => {
+                    if let Some(id) = with_state(|st| {
+                        st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
+                    })
+                    .flatten()
+                    {
+                        emit_host_action(json!({
+                            "action": "queueEnqueueIds",
+                            "ids": [id],
+                            "append": true,
+                            "hideAfter": false
+                        }));
+                    }
                 }
-            }
-            "delete" => {
-                if let Some(id) = with_state(|st| {
-                    st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
-                })
-                .flatten()
-                {
-                    emit_host_action(json!({"action": "deleteItem", "id": id}));
+                "pin" => {
+                    if let Some(id) = with_state(|st| {
+                        st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
+                    })
+                    .flatten()
+                    {
+                        emit_host_action(json!({"action": "togglePin", "id": id}));
+                    }
                 }
+                "delete" => {
+                    if let Some(id) = with_state(|st| {
+                        st.list_model.inner.borrow().items.get(idx).map(|i| i.id)
+                    })
+                    .flatten()
+                    {
+                        emit_host_action(json!({"action": "deleteItem", "id": id}));
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        }
+        });
     });
 
     // 7. 右侧详情区动作矩阵
@@ -2987,17 +3036,33 @@ fn ensure_slint_thread() -> bool {
                 let _ = tx_ready.send(true);
             });
 
-            let _ = slint::run_event_loop_until_quit();
-
-            // 线程退出清理
-            UI_STATE.with(|cell| {
-                *cell.borrow_mut() = None;
-            });
-            if let Ok(mut g) = global_media_cache().lock() {
-                *g = None;
+            // 线程退出清理哨兵：即使事件循环万一因极端异常 unwind，也确保确定性清理状态并通知宿主自愈重启
+            struct RuntimeThreadExitGuard;
+            impl Drop for RuntimeThreadExitGuard {
+                fn drop(&mut self) {
+                    let unexpected = !RUNTIME_SHUTTING_DOWN.load(Ordering::Acquire);
+                    RUNTIME_VISIBLE.store(false, Ordering::Release);
+                    RUNTIME_STARTED.store(false, Ordering::Release);
+                    UI_STATE.with(|cell| {
+                        if let Ok(mut b) = cell.try_borrow_mut() {
+                            *b = None;
+                        }
+                    });
+                    if let Ok(mut g) = global_media_cache().lock() {
+                        *g = None;
+                    }
+                    set_active_hwnd(0);
+                    cleanup_thread_local_resources();
+                    if unexpected {
+                        emit_host_action(json!({"action": "runtimeExited"}));
+                    }
+                }
             }
-            set_active_hwnd(0);
-            cleanup_thread_local_resources();
+            let _exit_guard = RuntimeThreadExitGuard;
+
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = slint::run_event_loop_until_quit();
+            }));
         }) {
         Ok(h) => h,
         Err(_) => return false,
@@ -3128,18 +3193,20 @@ pub fn shutdown_runtime() {
     RUNTIME_SHUTTING_DOWN.store(true, Ordering::Release);
     RUNTIME_VISIBLE.store(false, Ordering::Release);
     set_native_drag_handler(None, 0);
-    if !RUNTIME_STARTED.load(Ordering::Acquire) {
-        return;
-    }
-    let _ = slint::invoke_from_event_loop(|| {
-        if let Some(w) = clone_window() {
-            let _ = w.hide();
-        }
-        UI_STATE.with(|c| {
-            *c.borrow_mut() = None;
+    if RUNTIME_STARTED.load(Ordering::Acquire) {
+        let _ = slint::invoke_from_event_loop(|| {
+            if let Some(w) = clone_window() {
+                let _ = w.hide();
+            }
+            UI_STATE.with(|c| {
+                if let Ok(mut b) = c.try_borrow_mut() {
+                    *b = None;
+                }
+            });
+            let _ = slint::quit_event_loop();
         });
-        let _ = slint::quit_event_loop();
-    });
+    }
+    // 无论事件循环是否已提前退出，必须始终 join UI 线程句柄，杜绝 FreeLibrary 竞态
     if let Ok(mut g) = runtime_thread().lock() {
         if let Some(h) = g.take() {
             let _ = h.join();
@@ -3158,7 +3225,7 @@ pub fn show_window(payload: ShowPayload) -> bool {
         CURRENT_SHOW_EPOCH.store(payload.show_epoch, Ordering::Release);
     }
     RUNTIME_VISIBLE.store(true, Ordering::Release);
-    let _ = slint::invoke_from_event_loop(move || {
+    let posted = slint::invoke_from_event_loop(move || {
         if payload.show_epoch > 0
             && payload.show_epoch < CURRENT_SHOW_EPOCH.load(Ordering::Acquire)
         {
@@ -3179,6 +3246,7 @@ pub fn show_window(payload: ShowPayload) -> bool {
             };
             // 每次呼出重置瞬态多选、首行激活与拖拽标记，确保回到干净首行体验
             st.multi_select_mode = false;
+            st.ctx_menu_row = -1;
             st.suppress_next_click_item_id = 0;
             {
                 let mut inner = st.list_model.inner.borrow_mut();
@@ -3289,6 +3357,12 @@ pub fn show_window(payload: ShowPayload) -> bool {
             });
         }
     });
+    if posted.is_err() {
+        RUNTIME_VISIBLE.store(false, Ordering::Release);
+        RUNTIME_STARTED.store(false, Ordering::Release);
+        set_active_hwnd(0);
+        return false;
+    }
     true
 }
 
@@ -3925,5 +3999,74 @@ mod tests {
         );
         assert_eq!(collapse_preview_single_line("   \r\n\t "), "");
         assert_eq!(collapse_preview_single_line("中文\n换行\t测试"), "中文 换行 测试");
+    }
+
+    #[test]
+    fn assign_group_modes_resolve_single_batch_and_context_row_safely() {
+        let model = ClipboardListModel::new(None);
+        {
+            let mut inner = model.inner.borrow_mut();
+            inner.items = vec![
+                ClipboardItemDto { id: 101, ..Default::default() },
+                ClipboardItemDto { id: 202, ..Default::default() },
+                ClipboardItemDto { id: 303, ..Default::default() },
+            ];
+            inner.selection.active_index = 1;
+            inner.selection.selected_ids = vec![303, 101];
+        }
+        let inner = model.inner.borrow();
+        // mode 1: 详情区单条归组 -> 当前激活行
+        assert_eq!(resolve_assign_group_item_ids(&inner, 1, 2), vec![202]);
+        // mode 2: 批量多选归组 -> 严格勾选集合
+        assert_eq!(resolve_assign_group_item_ids(&inner, 2, 0), vec![303, 101]);
+        // mode 3: 卡片右键菜单归组 -> 指定右键行（#119 回归防线）
+        assert_eq!(resolve_assign_group_item_ids(&inner, 3, 2), vec![303]);
+        assert_eq!(resolve_assign_group_item_ids(&inner, 3, -1), Vec::<u64>::new());
+        assert_eq!(resolve_assign_group_item_ids(&inner, 3, 99), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn run_ui_callback_guarded_contains_panic_without_terminating_thread() {
+        let mut entered = false;
+        run_ui_callback_guarded(|| {
+            entered = true;
+            panic!("simulated unexpected callback panic");
+        });
+        assert!(entered);
+    }
+
+    #[test]
+    fn no_reentrant_clone_window_call_inside_with_state_blocks() {
+        // 防回退守卫 (#119)：禁止任何生产代码在 with_state(...) 可变借用 UI_STATE 期间再调用 clone_window()
+        let src = include_str!("ui_runtime.rs");
+        let prod_src = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let lines: Vec<&str> = prod_src.lines().collect();
+        for (idx, line) in lines.iter().enumerate() {
+            if !line.contains("with_state(") || line.trim_start().starts_with("//") {
+                continue;
+            }
+            let mut depth: i32 = 0;
+            let mut started = false;
+            for scan in &lines[idx..] {
+                let code = scan.split("//").next().unwrap_or(scan);
+                if started && code.contains("clone_window(") {
+                    panic!(
+                        "Detected forbidden re-entrant clone_window() inside with_state() starting at line {}",
+                        idx + 1
+                    );
+                }
+                for ch in code.chars() {
+                    if ch == '(' {
+                        depth += 1;
+                        started = true;
+                    } else if ch == ')' {
+                        depth -= 1;
+                    }
+                }
+                if started && depth <= 0 {
+                    break;
+                }
+            }
+        }
     }
 }
