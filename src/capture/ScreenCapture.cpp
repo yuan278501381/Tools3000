@@ -33,6 +33,7 @@
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/CaptureHistory.h"
 #include "capture/OcrPresentationCoordinator.h"
+#include "capture/CaptureFeedbackSound.h"
 #include <commdlg.h>
 #include <array>
 #include <algorithm>
@@ -126,6 +127,11 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
                         : activeOpts.savePath;
                 const bool flushToDisk = decision.shouldSaveExplicitly;
                 result.filePath = saveToFile(*encodedPtr, path, saveFormat, flushToDisk);
+                if (!result.filePath.empty()) {
+                    playCaptureFeedbackSound(isQuickSave
+                        ? CaptureFeedbackCue::QuickSave
+                        : CaptureFeedbackCue::Save);
+                }
                 if (decision.shouldSaveExplicitly) {
                     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                         result.filePath.empty()
@@ -147,6 +153,11 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
             int padY = (deliverableImage.rows > region.height && region.height > 0) ? (deliverableImage.rows - region.height) / 2 : 0;
             const std::vector<uint8_t>* preEncoded = sharedPngBytes.empty() ? nullptr : &sharedPngBytes;
             copiedOk = copyToClipboard(deliverableImage, widePath, &region, padX, padY, preEncoded);
+            if (copiedOk) {
+                playCaptureFeedbackSound(isQuickSave
+                    ? CaptureFeedbackCue::QuickSave
+                    : CaptureFeedbackCue::Copy);
+            }
             if (!isQuickSave) {
                 tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
                     tools3000::core::trWCstrFor(isZh, L"截图已复制到剪贴板", L"Screenshot copied to clipboard")});

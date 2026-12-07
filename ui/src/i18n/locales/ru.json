@@ -864,7 +864,17 @@
     "pinBorderStyleVividGlow": "Постоянное мягкое свечение",
     "pinBorderStyleShadowOnly": "Только объемная тень",
     "actionShortcutQrCode": "Распознать QR-код",
-    "actionShortcutQrCodeDesc": "Офлайн-распознавание QR-кодов в выбранной области скриншота с панелью результатов"
+    "actionShortcutQrCodeDesc": "Офлайн-распознавание QR-кодов в выбранной области скриншота с панелью результатов",
+    "feedbackSoundEnabled": "Звуки скриншотов",
+    "feedbackSoundEnabledDesc": "Воспроизводить короткий звук при закреплении, копировании, сохранении и быстром сохранении",
+    "feedbackSoundPaste": "Звук закрепления",
+    "feedbackSoundPasteDesc": "Воспроизводить звук затвора при закреплении скриншота на экране",
+    "feedbackSoundCopy": "Звук копирования",
+    "feedbackSoundCopyDesc": "Воспроизводить звук при копировании скриншота в буфер обмена",
+    "feedbackSoundSave": "Звук сохранения",
+    "feedbackSoundSaveDesc": "Воспроизводить подтверждающий звук при успешном сохранении",
+    "feedbackSoundQuickSave": "Звук быстрого сохранения",
+    "feedbackSoundQuickSaveDesc": "Отдельный звук для быстрого сохранения (Ctrl+Shift+S)"
   },
   "history": {
     "title": "История снимков",

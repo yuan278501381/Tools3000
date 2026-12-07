@@ -864,7 +864,17 @@
     "pinBorderStyleVividGlow": "常驻柔和主题外发光",
     "pinBorderStyleShadowOnly": "纯立体悬浮阴影",
     "actionShortcutQrCode": "识别二维码",
-    "actionShortcutQrCodeDesc": "离线识别当前截图选区内的二维码并弹出多码结果浮窗"
+    "actionShortcutQrCodeDesc": "离线识别当前截图选区内的二维码并弹出多码结果浮窗",
+    "feedbackSoundEnabled": "截图音效",
+    "feedbackSoundEnabledDesc": "贴图、复制、保存、快速保存截图时播放提示音",
+    "feedbackSoundPaste": "贴图音效",
+    "feedbackSoundPasteDesc": "截图贴到屏幕时播放快门声",
+    "feedbackSoundCopy": "复制音效",
+    "feedbackSoundCopyDesc": "截图复制到剪贴板时播放提示音",
+    "feedbackSoundSave": "保存音效",
+    "feedbackSoundSaveDesc": "截图保存成功时播放确认音",
+    "feedbackSoundQuickSave": "快速保存音效",
+    "feedbackSoundQuickSaveDesc": "快速保存（Ctrl+Shift+S）时播放专属提示音"
   },
   "history": {
     "title": "截图历史",

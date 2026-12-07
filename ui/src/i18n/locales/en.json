@@ -864,7 +864,17 @@
     "pinBorderStyleVividGlow": "Always-On Soft Accent Glow",
     "pinBorderStyleShadowOnly": "Pure Floating Shadow",
     "actionShortcutQrCode": "Scan QR Code",
-    "actionShortcutQrCodeDesc": "Scan QR codes offline in the active capture selection and show a multi-code result panel"
+    "actionShortcutQrCodeDesc": "Scan QR codes offline in the active capture selection and show a multi-code result panel",
+    "feedbackSoundEnabled": "Screenshot Sound Effects",
+    "feedbackSoundEnabledDesc": "Play a short sound when you pin, copy, save, or quick-save a screenshot",
+    "feedbackSoundPaste": "Pin sound",
+    "feedbackSoundPasteDesc": "Play a shutter sound when a screenshot is pinned onto the screen",
+    "feedbackSoundCopy": "Copy sound",
+    "feedbackSoundCopyDesc": "Play a sound when the screenshot is copied to the clipboard",
+    "feedbackSoundSave": "Save sound",
+    "feedbackSoundSaveDesc": "Play a confirmation sound when the screenshot is saved successfully",
+    "feedbackSoundQuickSave": "Quick save sound",
+    "feedbackSoundQuickSaveDesc": "Play a distinct sound for quick save (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Capture History",

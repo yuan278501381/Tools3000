@@ -1,3 +1,4 @@
+#include "capture/CaptureFeedbackSound.h"
 #include "core/plugin/IPlugin.h"
 #include "core/i18n/UiI18n.h"
 #include "core/Tools3000Version.h"
@@ -1127,6 +1128,23 @@ public:
         LOG_INFO("CapturePlugin: 初始化截图/录屏引擎");
         PinWindow::resetModuleShutdown();
 
+        // 截图流程音效（贴图/复制/保存/快速保存）：把默认值显式落盘到配置，
+        // 保证「首次运行即默认开启」且重启后不会被前端未初始化状态回写为 false。
+        {
+            auto& soundConfig = tools3000::core::ConfigManager::instance();
+            static constexpr const char* kSoundKeys[] = {
+                "feedbackSoundEnabled", "feedbackSoundPaste", "feedbackSoundCopy",
+                "feedbackSoundSave", "feedbackSoundQuickSave"
+            };
+            for (const char* key : kSoundKeys) {
+                const std::string fullKey = std::string("/capture/") + key;
+                if (!soundConfig.has(fullKey)) {
+                    soundConfig.set<bool>(fullKey, true);
+                }
+            }
+        }
+        tools3000::capture::reloadCaptureFeedbackSoundConfig();
+
         if (!initializeMarkupTextRenderer()) return false;
 
         HMODULE hMod = GetModuleHandleW(nullptr);
@@ -1450,6 +1468,12 @@ public:
                 {"showCrosshair", config.get<bool>("/capture/showCrosshair", false)},
                 {"autoDetectWindow", config.get<bool>("/capture/autoDetectWindow", true)},
                 {"showShortcutHints", config.get<bool>("/capture/showShortcutHints", true)},
+                // 截图流程音效（贴图/复制/保存/快速保存），默认全部开启
+                {"feedbackSoundEnabled", config.get<bool>("/capture/feedbackSoundEnabled", true)},
+                {"feedbackSoundPaste", config.get<bool>("/capture/feedbackSoundPaste", true)},
+                {"feedbackSoundCopy", config.get<bool>("/capture/feedbackSoundCopy", true)},
+                {"feedbackSoundSave", config.get<bool>("/capture/feedbackSoundSave", true)},
+                {"feedbackSoundQuickSave", config.get<bool>("/capture/feedbackSoundQuickSave", true)},
                 {"autoBypassFullscreen", config.get<bool>("/capture/autoBypassFullscreen", true)},
                 {"beautyShellEnabled", config.get<bool>("/capture/beautyShellEnabled", false)},
                 {"beautyShellStyle", config.get<std::string>("/capture/beautyShellStyle", "canvas")},
@@ -1792,6 +1816,10 @@ public:
             }
             const bool saved = tools3000::core::ConfigManager::instance().mergePatch(
                 {{"capture", normalizedParams}}, "/capture");
+            if (saved) {
+                // 截图流程音效开关变更后立即热重载（音效目录缓存也要清空）
+                tools3000::capture::reloadCaptureFeedbackSoundConfig();
+            }
             if (saved && shortcutsTouched) {
                 const auto curShortcuts = tools3000::capture::loadCaptureActionShortcutsFromConfig();
                 tools3000::core::MessageBridge::instance().pushEvent("capture:shortcutsChanged", {
