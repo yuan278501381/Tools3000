@@ -6,6 +6,19 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-08] 独立看图器零膨胀硬件 360° 全景模式 (`#120`) 与搜索计算器科学函数/语法指引补全 (`#121`) (`feat/viewer-360-panorama` · `v1.6.34`)
+- **1. 产品轻量化定位与边界拍板（2026-12-07 负责人评审 `#120` 确立）**：
+  - 坚决拒绝在 Tools3000 内引入重型音视频独立播放器、完整压缩包管理器或主力文本编辑器，守住安装包体积极简与桌面轻量化定位（音视频/文档/压缩包继续聚焦空格 QuickLook 免打开快速预览）；
+  - 精选 `#120` 第 4 项做成世界级零膨胀解决方案：**独立看图器（`Tools3000_Picasa_Viewer`）原生硬件 360° 全景沉浸模式**。
+- **2. 零额外依赖/零额外 CPU 内存的 D3D11 + Direct2D 混合 360° 全景管线 (`src/viewer/src/{panorama.rs,renderer.rs,app.rs,ui_layout.rs,i18n.rs,integration.rs,decode/mod.rs}`)**：
+  - **动态按需编译 HLSL**：零新增 Cargo 依赖，仅首次进入全景模式时通过 `LoadLibraryW("d3dcompiler_47.dll") + GetProcAddress("D3DCompile")` 懒编译内置 HLSL SM 4.0 全屏三角形着色器（常规 2D 看图 0ms 冷启损耗，原生兼容 x64 与 ARM64）；
+  - **零 CPU 双份驻留与 360° 动图兼容**：主图改由 `ID3D11Texture2D`（`SHADER_RESOURCE | RENDER_TARGET`）经 `CreateBitmapFromDxgiSurface` 共享包装给 `ID2D1Bitmap1`，支持在静态图释放 CPU 像素缓冲后零重解切入全景；进入全景后以 GPU-to-GPU `CopySubresourceRegion + GenerateMips` 驱动 8x 各向异性采样（退出全景即释放 Mip 副本），并用 `u` / `frac(u+0.5)` 双相位最小梯度 `SampleGrad` 彻底消灭 `u=0/1` 经度 1px 接缝伪影；
+  - **双通道混排**：在 `d2d_ctx.BeginDraw()` 之前直接在 BackBuffer 上执行 D3D11 全景 Pass 并立刻解绑 RTV/SRV（绝不长持 SwapChain 引用防 `ResizeBuffers` 失败），随后进入 Direct2D 跳过 `Clear` 直接叠画全套高分屏矢量 HUD（右上角微晶玻璃罗盘与 FOV 胶囊、16 语种提示与 EXIF 条目）；
+  - **快捷键与交互避让**：因 `P` 已分配给置顶贴图 (`PinToScreen`)，全景切换快捷键定为 **`3`**，进入后支持抓拖 360° 惯性环视、滚轮调 FOV (`20°~122°`)、单击罗盘 / 双击 / `0` / `1` / `R` 最短弧平滑回正与 `Shift+方向键` 精细微调；自动通过前 128KB XMP `GPano` 与 `>=1024x512` 2:1 宽高比识别全景并在底栏球体钮右上角点亮提示点。
+- **3. 搜索框实时科学计算器补齐与语法指引可发现性 (`#121` · `calculatorEngine.ts`, `searchConstants.ts`, 16 套 `ui/src/i18n/locales/*.json`)**：
+  - `Alt+Space` 离线递归下降计算器补全 `exp`/`log2`/`log10`/`asin`/`acos`/`atan`/`atan2`/`sinh`/`cosh`/`tanh`/`cbrt`/`trunc`/`sign` 与常数 `tau`；带数字函数名（`log2`/`log10`/`atan2`）强约束「白名单 + 后紧跟 `(`」，守住 `v2`/`log2file`/`exp2026.txt` 等文件名零误判；
+  - 语法帮助面板新增 `Calculator` 独立分类与 3 条可一键填入示例（16 语种全覆盖）。
+
 ### [2026-12-07] Slint 剪贴板冷启首帧渲染 4 道硬锁与双层同心焦点环精修 (`fix/clipboard-slint-focus-and-cold-render`)
 - **1. 根治「退出重开后 12s 预热前首次 `Alt+V` 窗口错乱 / 缺字 / 线条穿洞」4 重底层竞态 (`ui_runtime.rs`, `win32_host.rs`)**：
   - **致命根因**：① `i-slint-backend-winit 1.19.1`（`winitwindowadapter.rs:957`）默认对所有新建 Win32 窗口开启 `.with_transparent(true)`，使 `winit 0.30.13` 调用 `DwmEnableBlurBehindWindow` 开启按像素 Alpha 合成，而 `win32_host.rs` 的 `WM_ERASEBKGND` 调用 GDI `FillRect` 会把重定向位图 Alpha 通道写成 `0x00`（全透明穿洞）；② `winitwindowadapter` 在 `ShowWindow` 前对不可见 HWND 预渲染第 1 帧，虽被 DWM 丢弃但使 `softbuffer 0.4.8` 置 `buffer.presented = true`（`age() == 1` -> 永久 `ReusedBuffer` 局部脏区重绘），且 `present_with_damage` 后执行 `ValidateRect(hwnd, NULL)` 吞噬整窗 `WM_PAINT`；③ 首次 `win.show()` 之后才挂子类化与触发 `SWP_FRAMECHANGED`；④ 12s 预热未触发前，后台 `T3k-ClipFont` 在窗口刚可见瞬间热切 `ThemeTokens.font-family`（`Microsoft YaHei UI -> Noto Sans SC`），叠加异步图标/详情刷新，导致 `PartialRenderer` 仅 `BitBlt` 零碎局部条带而周围穿洞/缺字/叠线。

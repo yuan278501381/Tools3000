@@ -32,6 +32,7 @@ use crate::integration::{
     save_frame_as_png_dialog, save_window_rect, set_as_desktop_wallpaper, show_native_context_menu,
     ContextMenuState,
 };
+use crate::panorama::PanoramaCamera;
 use crate::physics::exp_smooth;
 use crate::renderer::{RenderError, RenderFrameParams, ViewerRenderer};
 use crate::types::{
@@ -472,6 +473,8 @@ pub struct ViewerApp {
     user_adjusted_viewport_for_current: bool,
     loading_since: Instant,
     camera: ViewportCamera,
+    panorama_mode: bool,
+    panorama_camera: PanoramaCamera,
     backdrop: BackdropMode,
     layout: ViewerUiLayout,
 
@@ -519,6 +522,7 @@ pub struct ViewerApp {
     anim_timer_running: bool,
 
     dragging_image: bool,
+    dragging_panorama: bool,
     dragging_minimap: bool,
     dragging_anim_scrubber: bool,
     pressing_filmstrip: bool,
@@ -616,6 +620,8 @@ impl ViewerApp {
             user_adjusted_viewport_for_current: false,
             loading_since: now,
             camera: initial_camera,
+            panorama_mode: false,
+            panorama_camera: PanoramaCamera::new(),
             backdrop: BackdropMode::PicasaGlass,
             layout: ViewerUiLayout::default(),
             phase: if initial_window_mode == WindowMode::Windowed {
@@ -665,6 +671,7 @@ impl ViewerApp {
             last_cursor_dip: (0.0, 0.0),
             anim_timer_running: false,
             dragging_image: false,
+            dragging_panorama: false,
             dragging_minimap: false,
             dragging_anim_scrubber: false,
             pressing_filmstrip: false,
@@ -1401,6 +1408,14 @@ impl ViewerApp {
                         if img.is_animated() {
                             self.ensure_anim_timer();
                         }
+                        if self.panorama_mode {
+                            if img.panorama_kind.is_panorama() {
+                                self.panorama_camera.reset_immediate();
+                            } else {
+                                self.panorama_mode = false;
+                                self.dragging_panorama = false;
+                            }
+                        }
                         self.memory_trim_dirty = true;
                     }
                     self.current_image = Some(img);
@@ -1451,6 +1466,7 @@ impl ViewerApp {
 
     fn clear_pointer_captures_without_release(&mut self) {
         self.dragging_image = false;
+        self.dragging_panorama = false;
         self.camera.is_dragging = false;
         self.dragging_minimap = false;
         self.dragging_anim_scrubber = false;
@@ -1480,6 +1496,8 @@ impl ViewerApp {
             return;
         }
         let from_windowed = self.is_windowed();
+        self.panorama_mode = false;
+        self.dragging_panorama = false;
         let mut portal = SlideshowPortalSnapshot {
             zoom: self.camera.zoom,
             pan_x: self.camera.pan_x,
@@ -1834,6 +1852,11 @@ impl ViewerApp {
 
         let is_actual_zoom =
             (self.camera.target_zoom - 1.0).abs() < 0.02 && !self.camera.is_fit_mode;
+        let panorama_detected = self
+            .current_image
+            .as_ref()
+            .map(|i| i.panorama_kind.is_panorama())
+            .unwrap_or(false);
 
         self.layout = ViewerUiLayout::compute(&LayoutInput {
             view_w: self.view_w,
@@ -1848,6 +1871,8 @@ impl ViewerApp {
             is_actual_zoom,
             is_flipped_h: self.camera.is_screen_flipped_h(),
             is_flipped_v: self.camera.is_screen_flipped_v(),
+            is_panorama: self.panorama_mode,
+            panorama_detected,
             show_info: self.show_info,
             show_minimap,
             img_eff_w: eff_w,
@@ -1917,6 +1942,7 @@ impl ViewerApp {
                 .unwrap_or(false),
             flipped_h: self.camera.is_screen_flipped_h(),
             flipped_v: self.camera.is_screen_flipped_v(),
+            is_panorama: self.panorama_mode,
             default_zoom_mode: self.camera.default_zoom_mode,
             default_window_mode: self.default_window_mode,
             lang: self.lang,
@@ -1973,19 +1999,25 @@ impl ViewerApp {
                 if self.is_slideshow() {
                     self.stop_slideshow_gracefully();
                 }
-                let (iw, ih) = self.current_image_dims();
-                if iw > 0.0 && ih > 0.0 {
-                    self.mark_user_viewport_adjusted();
-                    self.camera.zoom_at_point(
-                        -1.5,
-                        self.view_w * 0.5,
-                        self.view_h * 0.5,
-                        iw,
-                        ih,
-                        self.view_w,
-                        self.view_h,
-                    );
+                if self.panorama_mode {
+                    self.panorama_camera.step_fov(false);
                     self.show_zoom_badge();
+                    self.ensure_anim_timer();
+                } else {
+                    let (iw, ih) = self.current_image_dims();
+                    if iw > 0.0 && ih > 0.0 {
+                        self.mark_user_viewport_adjusted();
+                        self.camera.zoom_at_point(
+                            -1.5,
+                            self.view_w * 0.5,
+                            self.view_h * 0.5,
+                            iw,
+                            ih,
+                            self.view_w,
+                            self.view_h,
+                        );
+                        self.show_zoom_badge();
+                    }
                 }
             }
             ToolbarAction::ZoomIn => {
@@ -1993,19 +2025,25 @@ impl ViewerApp {
                 if self.is_slideshow() {
                     self.stop_slideshow_gracefully();
                 }
-                let (iw, ih) = self.current_image_dims();
-                if iw > 0.0 && ih > 0.0 {
-                    self.mark_user_viewport_adjusted();
-                    self.camera.zoom_at_point(
-                        1.5,
-                        self.view_w * 0.5,
-                        self.view_h * 0.5,
-                        iw,
-                        ih,
-                        self.view_w,
-                        self.view_h,
-                    );
+                if self.panorama_mode {
+                    self.panorama_camera.step_fov(true);
                     self.show_zoom_badge();
+                    self.ensure_anim_timer();
+                } else {
+                    let (iw, ih) = self.current_image_dims();
+                    if iw > 0.0 && ih > 0.0 {
+                        self.mark_user_viewport_adjusted();
+                        self.camera.zoom_at_point(
+                            1.5,
+                            self.view_w * 0.5,
+                            self.view_h * 0.5,
+                            iw,
+                            ih,
+                            self.view_w,
+                            self.view_h,
+                        );
+                        self.show_zoom_badge();
+                    }
                 }
             }
             ToolbarAction::ToggleActualSize => {
@@ -2013,18 +2051,58 @@ impl ViewerApp {
                 if self.is_slideshow() {
                     self.stop_slideshow_gracefully();
                 }
-                let (iw, ih) = self.current_image_dims();
-                if iw > 0.0 && ih > 0.0 {
-                    self.mark_user_viewport_adjusted();
-                    self.camera.toggle_actual_or_fit(
-                        self.view_w * 0.5,
-                        self.view_h * 0.5,
-                        iw,
-                        ih,
-                        self.view_w,
-                        self.view_h,
-                    );
-                    self.show_zoom_badge();
+                if self.panorama_mode {
+                    self.panorama_camera.animate_reset();
+                    self.show_toast(s.toast_panorama_reset);
+                    self.ensure_anim_timer();
+                } else {
+                    let (iw, ih) = self.current_image_dims();
+                    if iw > 0.0 && ih > 0.0 {
+                        self.mark_user_viewport_adjusted();
+                        self.camera.toggle_actual_or_fit(
+                            self.view_w * 0.5,
+                            self.view_h * 0.5,
+                            iw,
+                            ih,
+                            self.view_w,
+                            self.view_h,
+                        );
+                        self.show_zoom_badge();
+                    }
+                }
+            }
+            ToolbarAction::TogglePanorama => {
+                self.touch_activity();
+                if self.is_slideshow() {
+                    self.stop_slideshow_gracefully();
+                }
+                if self.panorama_mode {
+                    self.panorama_mode = false;
+                    self.dragging_panorama = false;
+                    self.show_toast(s.toast_panorama_exited);
+                } else if self.current_image.is_some() {
+                    if self
+                        .renderer
+                        .as_ref()
+                        .map(|r| r.is_panorama_gpu_unavailable())
+                        .unwrap_or(false)
+                    {
+                        self.show_toast(s.toast_panorama_unavailable);
+                    } else {
+                        self.panorama_mode = true;
+                        self.dragging_panorama = false;
+                        self.panorama_camera.reset_immediate();
+                        self.show_toast(s.toast_panorama_entered);
+                        self.ensure_anim_timer();
+                    }
+                }
+            }
+            ToolbarAction::ResetPanoramaView => {
+                self.touch_activity();
+                if self.panorama_mode {
+                    self.panorama_camera.animate_reset();
+                    self.show_toast(s.toast_panorama_reset);
+                    self.ensure_anim_timer();
                 }
             }
             ToolbarAction::FitToWidth => {
@@ -2600,9 +2678,13 @@ impl ViewerApp {
             strip_moved = true;
         }
 
-        // 8. 2D 物理相机（缩放、惯性滑行、橡皮筋边界回弹、连续旋转、水平/垂直镜像翻转）
+        // 8. 2D 物理相机 + 360° 球面全景惯性相机
         let (iw, ih) = self.current_image_dims();
         if self.camera.step_animation(dt, iw, ih, self.view_w, self.view_h) {
+            dirty = true;
+            keep_ticking = true;
+        }
+        if self.panorama_mode && self.panorama_camera.tick(dt) {
             dirty = true;
             keep_ticking = true;
         }
@@ -2896,6 +2978,8 @@ impl ViewerApp {
                 toast_text: self.toast.as_ref().map(|(s, _)| s.as_str()),
                 show_info: self.show_info,
                 zoom_badge_alpha,
+                panorama_mode: self.panorama_mode,
+                panorama_camera: &self.panorama_camera,
             };
             if let Some(renderer) = self.renderer.as_mut() {
                 match renderer.render(&params) {
@@ -2964,6 +3048,8 @@ impl ViewerApp {
                 toast_text: self.toast.as_ref().map(|(s, _)| s.as_str()),
                 show_info: self.show_info,
                 zoom_badge_alpha: compute_zoom_badge_alpha(self.zoom_badge_shown_at, now),
+                panorama_mode: self.panorama_mode,
+                panorama_camera: &self.panorama_camera,
             };
             if let Some(renderer) = self.renderer.as_mut() {
                 if renderer.render(&params).is_ok() {
@@ -2971,6 +3057,21 @@ impl ViewerApp {
                     rendered_ok = true;
                 }
             }
+        }
+        if self.panorama_mode
+            && self
+                .renderer
+                .as_ref()
+                .map(|r| r.is_panorama_gpu_unavailable())
+                .unwrap_or(false)
+        {
+            self.panorama_mode = false;
+            self.dragging_panorama = false;
+            let msg = self.lang.strings().toast_panorama_unavailable;
+            self.show_toast(msg);
+            self.recompute_layout();
+            self.render_now();
+            return;
         }
         if rendered_ok {
             self.release_uploaded_static_image_cpu_pixels();
@@ -3507,6 +3608,24 @@ impl ViewerApp {
                     }
                     return Some(LRESULT(0));
                 }
+                if self.dragging_panorama {
+                    let move_x = dx - self.drag_last_x;
+                    let move_y = dy - self.drag_last_y;
+                    if move_x.abs() < 1e-4 && move_y.abs() < 1e-4 {
+                        return Some(LRESULT(0));
+                    }
+                    let move_dt = now.duration_since(self.drag_last_move_at).as_secs_f32();
+                    if move_x.abs() > 0.8 || move_y.abs() > 0.8 {
+                        self.drag_moved = true;
+                    }
+                    self.drag_last_x = dx;
+                    self.drag_last_y = dy;
+                    self.drag_last_move_at = now;
+                    self.panorama_camera
+                        .drag_by(move_x, move_y, move_dt, self.view_h);
+                    self.render_now();
+                    return Some(LRESULT(0));
+                }
                 if self.dragging_image {
                     let move_x = dx - self.drag_last_x;
                     let move_y = dy - self.drag_last_y;
@@ -3615,6 +3734,9 @@ impl ViewerApp {
                             SetCapture(hwnd);
                         }
                     }
+                    HitTarget::PanoramaCompass => {
+                        self.execute_action(ToolbarAction::ResetPanoramaView);
+                    }
                     HitTarget::Minimap => {
                         self.dragging_minimap = true;
                         unsafe {
@@ -3628,6 +3750,15 @@ impl ViewerApp {
                             self.stop_slideshow_gracefully();
                             self.recompute_layout();
                             self.render_now();
+                        } else if self.panorama_mode {
+                            self.dragging_panorama = true;
+                            self.drag_last_x = dx;
+                            self.drag_last_y = dy;
+                            self.drag_last_move_at = Instant::now();
+                            self.panorama_camera.begin_drag();
+                            unsafe {
+                                SetCapture(hwnd);
+                            }
                         } else if ctrl {
                             self.selecting_zoom_box = true;
                             self.selection_start = (dx, dy);
@@ -3663,7 +3794,13 @@ impl ViewerApp {
                         }
                     }
                     HitTarget::EmptyBackdrop => {
-                        if ctrl && !self.is_slideshow() {
+                        if self.panorama_mode && !self.is_slideshow() {
+                            self.dragging_panorama = true;
+                            self.drag_last_x = dx;
+                            self.drag_last_y = dy;
+                            self.drag_last_move_at = Instant::now();
+                            self.panorama_camera.begin_drag();
+                        } else if ctrl && !self.is_slideshow() {
                             self.selecting_zoom_box = true;
                             self.selection_start = (dx, dy);
                             self.selection_box = Some(RectF::new(dx, dy, dx, dy));
@@ -3757,6 +3894,19 @@ impl ViewerApp {
                             self.enter_windowed_mode(false);
                         }
                     }
+                } else if self.dragging_panorama {
+                    self.dragging_panorama = false;
+                    let stalled = Instant::now().duration_since(self.drag_last_move_at)
+                        > Duration::from_millis(45);
+                    if stalled {
+                        self.panorama_camera.begin_drag();
+                    }
+                    self.panorama_camera.end_drag();
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    self.ensure_anim_timer();
+                    self.render_now();
                 } else if self.dragging_image {
                     self.dragging_image = false;
                     let stalled = Instant::now().duration_since(self.drag_last_move_at)
@@ -3786,6 +3936,13 @@ impl ViewerApp {
                 let hit =
                     self.layout
                         .hit_test(dx, dy, self.image_screen_rect(), self.ui_opacity > 0.05);
+                if self.panorama_mode
+                    && !self.is_slideshow()
+                    && matches!(hit, HitTarget::ImageCanvas | HitTarget::EmptyBackdrop)
+                {
+                    self.execute_action(ToolbarAction::ResetPanoramaView);
+                    return Some(LRESULT(0));
+                }
                 if should_restore_overlay_on_double_click(
                     self.window_mode,
                     hit,
@@ -3926,6 +4083,11 @@ impl ViewerApp {
                 ) {
                     let step = if wheel_delta > 0.0 { -1 } else { 1 };
                     self.step_image(step, self.is_slideshow());
+                } else if self.panorama_mode && !self.is_slideshow() {
+                    self.panorama_camera.zoom_by_wheel(wheel_delta);
+                    self.show_zoom_badge();
+                    self.ensure_anim_timer();
+                    self.render_now();
                 } else {
                     let (iw, ih) = self.current_image_dims();
                     if iw > 0.0 && ih > 0.0 {
@@ -3974,6 +4136,22 @@ impl ViewerApp {
                             self.request_animated_close();
                         }
                     }
+                    x if self.panorama_mode && shift && x == VK_LEFT.0 => {
+                        self.panorama_camera.nudge_angles(-10.0, 0.0);
+                        self.render_now();
+                    }
+                    x if self.panorama_mode && shift && x == VK_RIGHT.0 => {
+                        self.panorama_camera.nudge_angles(10.0, 0.0);
+                        self.render_now();
+                    }
+                    x if self.panorama_mode && shift && x == VK_UP.0 => {
+                        self.panorama_camera.nudge_angles(0.0, 8.0);
+                        self.render_now();
+                    }
+                    x if self.panorama_mode && shift && x == VK_DOWN.0 => {
+                        self.panorama_camera.nudge_angles(0.0, -8.0);
+                        self.render_now();
+                    }
                     x if x == VK_LEFT.0 || x == b'J' as u16 || x == b'A' as u16 => {
                         self.execute_action(ToolbarAction::PrevImage)
                     }
@@ -3994,46 +4172,66 @@ impl ViewerApp {
                         if self.is_slideshow() {
                             self.stop_slideshow_gracefully();
                         }
-                        let (iw, ih) = self.current_image_dims();
-                        if iw > 0.0 && ih > 0.0 {
-                            self.mark_user_viewport_adjusted();
-                            self.camera.zoom_at_point(
-                                4.0,
-                                self.view_w * 0.5,
-                                self.view_h * 0.5,
-                                iw,
-                                ih,
-                                self.view_w,
-                                self.view_h,
-                            );
+                        if self.panorama_mode {
+                            self.panorama_camera.zoom_by_wheel(3.0);
                             self.show_zoom_badge();
-                            self.recompute_layout();
+                            self.ensure_anim_timer();
                             self.render_now();
+                        } else {
+                            let (iw, ih) = self.current_image_dims();
+                            if iw > 0.0 && ih > 0.0 {
+                                self.mark_user_viewport_adjusted();
+                                self.camera.zoom_at_point(
+                                    4.0,
+                                    self.view_w * 0.5,
+                                    self.view_h * 0.5,
+                                    iw,
+                                    ih,
+                                    self.view_w,
+                                    self.view_h,
+                                );
+                                self.show_zoom_badge();
+                                self.recompute_layout();
+                                self.render_now();
+                            }
                         }
                     }
                     x if x == VK_NEXT.0 => {
                         if self.is_slideshow() {
                             self.stop_slideshow_gracefully();
                         }
-                        let (iw, ih) = self.current_image_dims();
-                        if iw > 0.0 && ih > 0.0 {
-                            self.mark_user_viewport_adjusted();
-                            self.camera.zoom_at_point(
-                                -4.0,
-                                self.view_w * 0.5,
-                                self.view_h * 0.5,
-                                iw,
-                                ih,
-                                self.view_w,
-                                self.view_h,
-                            );
+                        if self.panorama_mode {
+                            self.panorama_camera.zoom_by_wheel(-3.0);
                             self.show_zoom_badge();
-                            self.recompute_layout();
+                            self.ensure_anim_timer();
                             self.render_now();
+                        } else {
+                            let (iw, ih) = self.current_image_dims();
+                            if iw > 0.0 && ih > 0.0 {
+                                self.mark_user_viewport_adjusted();
+                                self.camera.zoom_at_point(
+                                    -4.0,
+                                    self.view_w * 0.5,
+                                    self.view_h * 0.5,
+                                    iw,
+                                    ih,
+                                    self.view_w,
+                                    self.view_h,
+                                );
+                                self.show_zoom_badge();
+                                self.recompute_layout();
+                                self.render_now();
+                            }
                         }
                     }
                     x if x == b'0' as u16 || x == b'1' as u16 => {
                         self.execute_action(ToolbarAction::ToggleActualSize)
+                    }
+                    x if x == b'3' as u16 && !ctrl => {
+                        self.execute_action(ToolbarAction::TogglePanorama)
+                    }
+                    x if x == b'R' as u16 && !ctrl && !shift && self.panorama_mode => {
+                        self.execute_action(ToolbarAction::ResetPanoramaView)
                     }
                     x if x == b'W' as u16 && !ctrl => {
                         self.execute_action(ToolbarAction::FitToWidth)
