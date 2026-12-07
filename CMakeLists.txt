@@ -231,6 +231,8 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/PinGroupManager.cpp
     src/capture/PinContextMenuModel.cpp
     src/capture/PinContextMenu.cpp
+    src/capture/PinFloatingBarWindow.cpp
+    src/capture/PinImageContextMenu.cpp
     src/capture/PinMemoryGovernor.cpp
     src/capture/CaptureHistory.cpp
 )

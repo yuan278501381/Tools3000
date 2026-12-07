@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "Historia schowka",
     "trayFeatureSearch": "Szybkie wyszukiwanie",
     "trayFeatureTranslate": "Szybkie tłumaczenie",
-    "trayFeaturePauseGesture": "Wstrzymaj / Wznów gesty"
+    "trayFeaturePauseGesture": "Wstrzymaj / Wznów gesty",
+    "shortcutQuickFullscreenRecord": "Szybkie nagrywanie pełnego ekranu"
   },
   "plugins": {
     "capabilities": "Możliwości modułu",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "Koliduje z wbudowanym klawiszem przechwytywania (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
     "actionShortcutBadgeConflict": "Konflikt kontekstowy",
     "actionShortcutBadgeOverlap": "Nadpisuje wbudowany",
-    "actionShortcutUnboundPlaceholder": "Nieprzypisano (kliknij, aby ustawić)"
+    "actionShortcutUnboundPlaceholder": "Nieprzypisano (kliknij, aby ustawić)",
+    "pinHideAllShortcutDesc": "Ukryj wszystkie przypięcia na ekranie naraz i naciśnij ponownie, aby je przywrócić (np. Ctrl+Q)",
+    "pinToggleShortcutDesc": "Przełącz przenikanie kliknięć dla przypięcia pod kursorem, aby kliknięcia trafiały do okien pod spodem",
+    "pinArrangeShortcutDesc": "Uporządkuj wszystkie aktywne przypięcia na ekranie w przejrzystym układzie",
+    "pinInteractionModeTitle": "Tryb interakcji tekstu i przeciągania przypięć",
+    "pinInteractionModeDesc": "Wybierz domyślne zachowanie przeciągania lewym przyciskiem, gdy przypięcie zawiera rozpoznany tekst",
+    "pinInteractionTextFirst": "Najpierw zaznaczanie tekstu (Domyślnie): przeciągnij, aby zaznaczyć, przytrzymaj Space, aby przesunąć",
+    "pinInteractionDragFirst": "Najpierw przesuwanie: przeciągnij w dowolnym miejscu, przytrzymaj Alt lub PPM, aby zaznaczyć tekst",
+    "pinShowBorderTitle": "Pokaż ramkę przypięcia",
+    "pinShowBorderDesc": "Rysuje subtelną ramkę wokół przypiętych obrazów (po wyłączeniu tylko przypięcia z przenikaniem kliknięć zachowują cyjanowy obrys)",
+    "pinToolbarButtonsTitle": "Pasek po najechaniu i integracja z Eksploratorem",
+    "pinToolbarButtonsDesc": "Wybierz przyciski szybkich akcji widoczne na pływającym pasku przypięcia",
+    "pinToolbarShowAnnotateTitle": "Pokaż przycisk „Edytuj / Adnotacje”",
+    "pinToolbarShowOcrTitle": "Pokaż przycisk „Wyodrębnij tekst (OCR)”",
+    "pinToolbarShowTranslateTitle": "Pokaż przycisk „Przetłumacz w miejscu”",
+    "contextMenuPinImageTitle": "Menu kontekstowe Eksploratora „Przypnij obraz do ekranu”",
+    "contextMenuPinImageDesc": "Dodaje akcję „Przypnij obraz do ekranu” do plików obrazów w Eksploratorze plików Windows (HKCU bieżącego użytkownika, działa natychmiast)"
   },
   "history": {
     "title": "Historia zrzutów",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "Odtwarzaj w pętli",
     "gifLoopOnce": "Odtwórz raz (bez pętli)",
     "gifShowProgressBar": "Pokaż pasek postępu na GIF",
-    "gifShowProgressBarDesc": "Rysuje wyraźny pasek postępu u dołu eksportowanych GIF-ów, wskazujący początek i koniec animacji"
+    "gifShowProgressBarDesc": "Rysuje wyraźny pasek postępu u dołu eksportowanych GIF-ów, wskazujący początek i koniec animacji",
+    "quickFullscreenShortcutDesc": "Pomiń wybór obszaru i natychmiast rozpocznij lub zatrzymaj nagrywanie pełnego ekranu na monitorze z kursorem (domyślnie nieprzypisany)"
   },
   "ocr": {
     "title": "Ustawienia OCR tekstu",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "Skrót klawiszowy jest zajęty przez inną aplikację lub system",
     "errWinLReserved": "Kombinacja Win+L jest zarezerwowana przez system Windows do blokowania ekranu",
     "errCheckUnavailable": "Nie można sprawdzić konfliktu skrótu klawiszowego w wątku okna",
-    "errConflictWith": "Konflikt z: {{target}}"
+    "errConflictWith": "Konflikt z: {{target}}",
+    "mouseMiddle": "Środkowy przycisk myszy",
+    "pressKeysOrMiddleClick": "Naciśnij klawisz, kombinację lub środkowy przycisk myszy..."
   },
   "search": {
     "title": "Szybkie wyszukiwanie plików",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "Wyczyść zakres folderu i szukaj wszędzie (Backspace)",
     "placeholderFolderScoped": "Szukaj w {{folder}}... [Backspace, aby szukać wszędzie]",
     "previewFileTitle": "Podgląd QuickLook zaznaczonego pliku ({{shortcut}})",
-    "previewShortcut": "Podgląd"
+    "previewShortcut": "Podgląd",
+    "badgeSetting": "Ustawienia",
+    "syntaxExSettings": "Otwieraj offline ponad 85 ustawień systemu Windows 10/11 przez set:/settings: (np. display, sound, bluetooth, wifi, proxy, startup)",
+    "pinnedSearchesTitle": "Przypięte wyszukiwania",
+    "pinnedLimitReached": "Obsługiwanych jest maksymalnie {{max}} przypiętych wyszukiwań",
+    "pinnedAddNewTip": "Przypnij częste zapytanie, folder lub filtr do uruchamiania jednym kliknięciem",
+    "pinnedAddNew": "Przypnij wyszukiwanie",
+    "pinnedEmptyHint": "Przypnij tutaj częste zapytania, filtry składniowe lub foldery, aby uruchamiać je jednym kliknięciem z ekranu głównego.",
+    "pinnedDragHint": "Przeciągnij, aby zmienić kolejność",
+    "pinnedModeContent": "Pełny tekst",
+    "pinnedModeName": "Nazwa pliku",
+    "pinnedMoveUp": "Przenieś w górę",
+    "pinnedMoveDown": "Przenieś w dół",
+    "pinnedEdit": "Edytuj przypięte wyszukiwanie",
+    "pinnedUnpin": "Odepnij",
+    "pinnedModalEditTitle": "Edytuj przypięte wyszukiwanie",
+    "pinnedModalCreateTitle": "Przypnij częste wyszukiwanie",
+    "pinnedNameLabel": "Nazwa wyświetlana",
+    "pinnedNamePlaceholder": "np. Raporty miesięczne, Dokumenty projektu...",
+    "pinnedQueryLabel": "Słowa kluczowe lub składnia wyszukiwania",
+    "pinnedQueryPlaceholder": "np. ext:pdf raport, dm:thisweek, set:wifi",
+    "pinnedFolderLabel": "Zakres folderu (Opcjonalnie)",
+    "pinnedFolderPlaceholder": "np. D:\\Work\\Projects (puste oznacza wszystkie dyski)",
+    "pinnedBrowseFolder": "Przeglądaj",
+    "pinnedCategoryLabel": "Filtr kategorii",
+    "pinnedModeLabel": "Tryb wyszukiwania",
+    "pinnedSaveChanges": "Zapisz zmiany",
+    "pinnedSaveConfirm": "Przypnij na głównej",
+    "pinnedCurrentEditTip": "Już przypięto na głównej (kliknij, aby edytować)",
+    "pinnedCurrentTip": "Przypnij bieżące wyszukiwanie na głównej",
+    "pinnedUpdatedToast": "Zaktualizowano przypięte wyszukiwanie „{{name}}”",
+    "pinnedAddedToast": "Przypięto „{{name}}” na ekranie głównym wyszukiwania",
+    "pinnedRemovedToast": "Odpięto „{{name}}”"
   },
   "searchPage": {
     "tabSettings": "Ustawienia i skróty",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "Nie udało się zapisać domyślnego powiększenia",
     "zoomOption100": "100% (oryginalne piksele)",
     "zoomOptionAutoDpi": "Dopasuj do skali DPI systemu (zalecane dla 4K)",
-    "zoomOptionFit": "Dopasuj do obszaru wyświetlania"
+    "zoomOptionFit": "Dopasuj do obszaru wyświetlania",
+    "defaultWindowModeTitle": "Domyślny tryb uruchamiania",
+    "defaultWindowModeDesc": "Wybierz domyślny sposób otwierania obrazów: nakładka pływająca unosi się nad pulpitem i odłącza się jako okno po przeciągnięciu, a niezależne okno otwiera się z natywnym paskiem tytułu i zapamiętuje rozmiar oraz położenie. Tryb można też zmienić w menu kontekstowym przeglądarki.",
+    "windowModeOptionOverlay": "Nakładka pływająca (Zalecane)",
+    "windowModeOptionWindowed": "Niezależne okno (Zapamiętaj rozmiar i położenie)",
+    "defaultWindowModeSaveFailed": "Nie udało się zapisać domyślnego trybu uruchamiania",
+    "shortcutPin": "Przypnij bieżący obraz do ekranu"
   },
   "translate": {
     "groupTitle": "Kanał tłumaczenia",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "Przesuń później w kolejce",
     "dragToGroupTip": "Upuść tutaj, aby przenieść do tej grupy",
     "splitResizeTip": "Przeciągnij, aby zmienić szerokość paneli",
-    "contextMoveToGroup": "Przenieś do grupy"
+    "contextMoveToGroup": "Przenieś do grupy",
+    "clearHistoryBtn": "Wyczyść historię (zachowaj przypięte)",
+    "confirmClearHistoryBtn": "Potwierdź",
+    "historyClearedToast": "Wyczyszczono nieprzypiętą historię",
+    "copiedToast": "Skopiowano do schowka"
   },
   "clipboardPage": {
     "overviewGroup": "Trwała historia Schowka",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "Poprzednie słowo",
     "ruleLabelRenameSymbol": "Zmień nazwę symbolu",
     "ruleLabelSelectNextOccurrence": "Zaznacz następne wystąpienie",
-    "ruleLabelSearchWorkspace": "Szukaj w obszarze roboczym"
+    "ruleLabelSearchWorkspace": "Szukaj w obszarze roboczym",
+    "badgeSoloOnly": "Tylko pojedynczo",
+    "onlyWithoutModifiersLabel": "Uruchamiaj tylko bez modyfikatorów (przepuszczaj kombinacje)",
+    "onlyWithoutModifiersDesc": "Po włączeniu kombinacje takie jak Ctrl/Alt/Shift/Win + ten klawisz są przepuszczane bez zmian, co zapobiega konfliktom z zewnętrznymi globalnymi skrótami.",
+    "passthroughShortcutsTitle": "Globalne skróty przepuszczane bez zmian",
+    "passthroughShortcutsLabel": "Pomijaj mapowanie dla wybranych skrótów",
+    "passthroughShortcutsDesc": "Fizyczne klawisze i kombinacje z tej listy są zawsze przepuszczane bez zmian niezależnie od aktywnej aplikacji — idealne dla globalnych skrótów narzędzi w tle (np. SnowShot).",
+    "passthroughPlaceholder": "Kliknij i naciśnij klawisz lub skrót (np. F1, Ctrl+Alt+A)",
+    "noPassthroughShortcuts": "Nie skonfigurowano skrótów przepuszczanych",
+    "removePassthroughAria": "Usuń {{shortcut}}"
   },
   "builtinCommandPicker": {
     "placeholder": "Wybierz wbudowane polecenie",

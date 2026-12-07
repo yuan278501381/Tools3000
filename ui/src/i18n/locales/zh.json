@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "剪贴板历史",
     "trayFeatureSearch": "全局秒搜",
     "trayFeatureTranslate": "划词与剪贴板翻译",
-    "trayFeaturePauseGesture": "暂停 / 恢复鼠标手势"
+    "trayFeaturePauseGesture": "暂停 / 恢复鼠标手势",
+    "shortcutQuickFullscreenRecord": "一键全屏录屏"
   },
   "plugins": {
     "capabilities": "模块能力",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "与截图内基础固定操作键（Ctrl+C / Ctrl+S / Ctrl+Z / Enter 等）重叠",
     "actionShortcutBadgeConflict": "域内冲突",
     "actionShortcutBadgeOverlap": "覆盖内置键",
-    "actionShortcutUnboundPlaceholder": "未绑定（点击录入）"
+    "actionShortcutUnboundPlaceholder": "未绑定（点击录入）",
+    "pinHideAllShortcutDesc": "一键隐藏当前全部贴图，再次按下立即恢复显示（建议设为顺手热键如 Ctrl+Q）",
+    "pinToggleShortcutDesc": "切换鼠标所在贴图的点击穿透状态，穿透期间不遮挡底层窗口操作",
+    "pinArrangeShortcutDesc": "将屏幕上散落的贴图按整齐网格或停靠边栏一键排列",
+    "pinInteractionModeTitle": "贴图文字交互优先策略",
+    "pinInteractionModeDesc": "当贴图包含识别文字时，选择左键拖动的默认行为",
+    "pinInteractionTextFirst": "划词优先（默认）：拖动文字直接选中，按住空格拖移贴图",
+    "pinInteractionDragFirst": "拖拽优先：左键任意处拖移贴图，按住 Alt 或右键划词",
+    "pinShowBorderTitle": "显示贴图外边框",
+    "pinShowBorderDesc": "在贴图四周绘制柔和边界线以区分背景内容（关闭后仅点击穿透态保留青色指示框）",
+    "pinToolbarButtonsTitle": "悬停工具栏与右键菜单集成",
+    "pinToolbarButtonsDesc": "按需保留贴图悬停浮岛中的快捷按钮，精简界面零干扰",
+    "pinToolbarShowAnnotateTitle": "显示「二次编辑」按钮",
+    "pinToolbarShowOcrTitle": "显示「文字识别 (OCR)」按钮",
+    "pinToolbarShowTranslateTitle": "显示「原位翻译」按钮",
+    "contextMenuPinImageTitle": "图片右键菜单「贴图到屏幕」",
+    "contextMenuPinImageDesc": "在 Windows 资源管理器中右键任意图片文件时显示「贴图到屏幕」（仅写入当前用户注册表，免重启生效）"
   },
   "history": {
     "title": "截图历史",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "无限循环播放",
     "gifLoopOnce": "不循环（仅播放一次）",
     "gifShowProgressBar": "GIF 底部进度条",
-    "gifShowProgressBarDesc": "在直出与导出 GIF 画面底部绘制精致进度条，一眼分辨动画播放起点与终点"
+    "gifShowProgressBarDesc": "在直出与导出 GIF 画面底部绘制精致进度条，一眼分辨动画播放起点与终点",
+    "quickFullscreenShortcutDesc": "跳过选区取景界面，直接开始或停止录制当前鼠标所在显示器的完整屏幕（默认未绑定）"
   },
   "ocr": {
     "title": "文本识别设置",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "快捷键已被其他程序或系统占用",
     "errWinLReserved": "Win+L 为系统锁屏保留键，不可覆盖",
     "errCheckUnavailable": "无法在窗口线程检查快捷键冲突",
-    "errConflictWith": "与 {{target}} 冲突"
+    "errConflictWith": "与 {{target}} 冲突",
+    "mouseMiddle": "鼠标中键",
+    "pressKeysOrMiddleClick": "按下按键、组合键或鼠标中键..."
   },
   "search": {
     "title": "快速文件搜索",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "清除文件夹范围并返回全盘搜索（退格键）",
     "placeholderFolderScoped": "在 {{folder}} 中搜索... [按退格键返回全盘]",
     "previewFileTitle": "快速预览当前选中文件 ({{shortcut}})",
-    "previewShortcut": "预览"
+    "previewShortcut": "预览",
+    "badgeSetting": "系统设置",
+    "syntaxExSettings": "离线直达 85+ 项 Windows 10/11 系统设置，支持 set:/settings: 前缀（如 display、sound、bluetooth、wifi、proxy、startup）",
+    "pinnedSearchesTitle": "固定常用搜索",
+    "pinnedLimitReached": "最多支持固定 {{max}} 项常用搜索",
+    "pinnedAddNewTip": "固定常用的搜索词、语法或指定目录，首页一键直达",
+    "pinnedAddNew": "固定常用搜索",
+    "pinnedEmptyHint": "可将常用关键词、筛选语法或指定目录固定在此，首页一键发起检索。",
+    "pinnedDragHint": "拖拽调整排序",
+    "pinnedModeContent": "文档内容",
+    "pinnedModeName": "文件名",
+    "pinnedMoveUp": "上移",
+    "pinnedMoveDown": "下移",
+    "pinnedEdit": "编辑固定搜索",
+    "pinnedUnpin": "取消固定",
+    "pinnedModalEditTitle": "编辑固定常用搜索",
+    "pinnedModalCreateTitle": "固定常用搜索",
+    "pinnedNameLabel": "显示名称",
+    "pinnedNamePlaceholder": "例如：月度报表、项目文档...",
+    "pinnedQueryLabel": "搜索关键词或语法",
+    "pinnedQueryPlaceholder": "例如：ext:pdf 报告、dm:thisweek、set:wifi",
+    "pinnedFolderLabel": "指定目录（可选）",
+    "pinnedFolderPlaceholder": "例如：D:\\Work\\Projects（留空则搜索全盘）",
+    "pinnedBrowseFolder": "浏览",
+    "pinnedCategoryLabel": "分类筛选",
+    "pinnedModeLabel": "搜索模式",
+    "pinnedSaveChanges": "保存修改",
+    "pinnedSaveConfirm": "固定到首页",
+    "pinnedCurrentEditTip": "已固定到首页（点击可编辑）",
+    "pinnedCurrentTip": "将当前搜索固定到首页",
+    "pinnedUpdatedToast": "已更新固定搜索「{{name}}」",
+    "pinnedAddedToast": "已将「{{name}}」固定到搜索首页",
+    "pinnedRemovedToast": "已取消固定「{{name}}」"
   },
   "searchPage": {
     "tabSettings": "基础与热键",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "保存默认缩放倍数失败",
     "zoomOption100": "100%（原始像素）",
     "zoomOptionAutoDpi": "跟随系统 DPI 缩放（推荐 4K 高分屏）",
-    "zoomOptionFit": "铺满显示范围"
+    "zoomOptionFit": "铺满显示范围",
+    "defaultWindowModeTitle": "默认启动模式",
+    "defaultWindowModeDesc": "选择打开图片时的默认呈现形态：沉浸悬浮浮层可半透明贴合桌面并随时拖拽顶部抓手转为窗口；独立可拖动窗口自带标题栏并记忆上次窗口位置与尺寸。也可在看图器右键菜单中随时切换。",
+    "windowModeOptionOverlay": "沉浸悬浮浮层（推荐）",
+    "windowModeOptionWindowed": "独立可拖动窗口（记忆位置与尺寸）",
+    "defaultWindowModeSaveFailed": "保存默认启动模式失败",
+    "shortcutPin": "将当前图片贴图到屏幕 (Pin)"
   },
   "translate": {
     "groupTitle": "翻译通道",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "队列后移",
     "dragToGroupTip": "松手归入此分组",
     "splitResizeTip": "拖拽调节列表与预览区宽度",
-    "contextMoveToGroup": "归入分组"
+    "contextMoveToGroup": "归入分组",
+    "clearHistoryBtn": "清空历史（保留置顶）",
+    "confirmClearHistoryBtn": "确认清空",
+    "historyClearedToast": "已清空非置顶历史",
+    "copiedToast": "已复制到剪贴板"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪贴板历史",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "上一个词",
     "ruleLabelRenameSymbol": "重命名符号",
     "ruleLabelSelectNextOccurrence": "选中下一个匹配项",
-    "ruleLabelSearchWorkspace": "全局搜索工作区"
+    "ruleLabelSearchWorkspace": "全局搜索工作区",
+    "badgeSoloOnly": "仅单按",
+    "onlyWithoutModifiersLabel": "仅单按生效（组合键放行）",
+    "onlyWithoutModifiersDesc": "开启后，Ctrl / Alt / Shift / Win + 该键组合将原样放行，避免误拦截外部软件全局快捷键。",
+    "passthroughShortcutsTitle": "全局透传快捷键白名单",
+    "passthroughShortcutsLabel": "对指定快捷键原样放行（忽略所有映射）",
+    "passthroughShortcutsDesc": "列入白名单的物理按键或组合键无论当前前台是什么软件都会直接放行，绝不改写或拦截，适合 SnowShot 等后台截图/效率工具的全局热键。",
+    "passthroughPlaceholder": "点击后按下要放行的按键或快捷键（如 F1、Ctrl+Alt+A）",
+    "noPassthroughShortcuts": "暂未配置全局透传快捷键",
+    "removePassthroughAria": "移除透传快捷键 {{shortcut}}"
   },
   "builtinCommandPicker": {
     "placeholder": "选择内置命令",

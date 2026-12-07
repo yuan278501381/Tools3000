@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "クリップボード履歴",
     "trayFeatureSearch": "クイック検索",
     "trayFeatureTranslate": "クイック翻訳",
-    "trayFeaturePauseGesture": "マウスジェスチャーの一時停止 / 再開"
+    "trayFeaturePauseGesture": "マウスジェスチャーの一時停止 / 再開",
+    "shortcutQuickFullscreenRecord": "クイック全画面録画"
   },
   "plugins": {
     "capabilities": "モジュール機能",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "組み込みのキャプチャ基本キー（Ctrl+C / Ctrl+S / Ctrl+Z / Enter 等）と重複しています",
     "actionShortcutBadgeConflict": "画面内競合",
     "actionShortcutBadgeOverlap": "組み込みを上書き",
-    "actionShortcutUnboundPlaceholder": "未設定（クリックして登録）"
+    "actionShortcutUnboundPlaceholder": "未設定（クリックして登録）",
+    "pinHideAllShortcutDesc": "すべてのピン留め画像を一括で非表示にし、もう一度押すと元に戻します（例: Ctrl+Q）",
+    "pinToggleShortcutDesc": "カーソル下のピン画像のクリックスルーを切り替え、背面ウィンドウをそのまま操作できるようにします",
+    "pinArrangeShortcutDesc": "画面上のピン留め画像を見やすく自動整列します",
+    "pinInteractionModeTitle": "ピン画像のテキスト選択・ドラッグ優先モード",
+    "pinInteractionModeDesc": "認識済みテキストを含むピン画像で左ドラッグしたときの既定動作を選択します",
+    "pinInteractionTextFirst": "テキスト選択優先（既定）: ドラッグで文字選択、Space を押しながらピン移動",
+    "pinInteractionDragFirst": "ドラッグ移動優先: どこでも左ドラッグでピン移動、Alt または右ドラッグで文字選択",
+    "pinShowBorderTitle": "ピン画像の枠線を表示",
+    "pinShowBorderDesc": "ピン留め画像の周囲に控えめな枠線を描画します（オフ時はクリックスルー中のみシアン枠を表示）",
+    "pinToolbarButtonsTitle": "ホバーツールバーとエクスプローラー連携",
+    "pinToolbarButtonsDesc": "ピン画像のホバーツールバーに表示するクイック操作ボタンを選択します",
+    "pinToolbarShowAnnotateTitle": "「編集 / 注釈」ボタンを表示",
+    "pinToolbarShowOcrTitle": "「テキスト抽出 (OCR)」ボタンを表示",
+    "pinToolbarShowTranslateTitle": "「その場翻訳」ボタンを表示",
+    "contextMenuPinImageTitle": "エクスプローラー右クリック「画像を画面にピン留め」",
+    "contextMenuPinImageDesc": "Windows エクスプローラーの画像ファイル右クリックメニューに「画像を画面にピン留め」を追加します（ユーザー単位 HKCU・即時反映）"
   },
   "history": {
     "title": "キャプチャ履歴",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "無限ループ再生",
     "gifLoopOnce": "1 回のみ再生（ループなし）",
     "gifShowProgressBar": "GIF に進捗バーを表示",
-    "gifShowProgressBarDesc": "出力 GIF の下部にスリムな進捗バーを描画し、再生の開始と終了をひと目で分かるようにします"
+    "gifShowProgressBarDesc": "出力 GIF の下部にスリムな進捗バーを描画し、再生の開始と終了をひと目で分かるようにします",
+    "quickFullscreenShortcutDesc": "範囲選択オーバーレイをスキップし、カーソルのあるモニターの全画面録画を即座に開始／停止します（既定は未割り当て）"
   },
   "ocr": {
     "title": "テキスト OCR 設定",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "他のアプリまたはシステムによって使用されています",
     "errWinLReserved": "Win+L は Windows の画面ロック用に予約されているため上書きできません",
     "errCheckUnavailable": "ウィンドウスレッドでショートカットの競合を確認できません",
-    "errConflictWith": "{{target}} と競合しています"
+    "errConflictWith": "{{target}} と競合しています",
+    "mouseMiddle": "中クリック",
+    "pressKeysOrMiddleClick": "キー、組み合わせ、または中クリックを入力..."
   },
   "search": {
     "title": "高速ファイル検索",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "フォルダ範囲をクリアして全体検索に戻す（Backspace）",
     "placeholderFolderScoped": "{{folder}} 内を検索... [Backspace で全体検索]",
     "previewFileTitle": "選択中のファイルをプレビュー ({{shortcut}})",
-    "previewShortcut": "プレビュー"
+    "previewShortcut": "プレビュー",
+    "badgeSetting": "設定",
+    "syntaxExSettings": "set:/settings: で 85 種類以上の Windows 10/11 システム設定をオフライン起動（例: display、sound、bluetooth、wifi、proxy、startup）",
+    "pinnedSearchesTitle": "ピン留め検索",
+    "pinnedLimitReached": "ピン留め検索は最大 {{max}} 件まで登録できます",
+    "pinnedAddNewTip": "よく使う検索語、構文フィルター、対象フォルダーをピン留めしてワンクリック起動",
+    "pinnedAddNew": "検索をピン留め",
+    "pinnedEmptyHint": "よく使うキーワード、検索構文、フォルダーをここにピン留めするとホームからすぐ検索できます。",
+    "pinnedDragHint": "ドラッグして並べ替え",
+    "pinnedModeContent": "全文検索",
+    "pinnedModeName": "ファイル名",
+    "pinnedMoveUp": "上へ移動",
+    "pinnedMoveDown": "下へ移動",
+    "pinnedEdit": "ピン留め検索を編集",
+    "pinnedUnpin": "ピン留め解除",
+    "pinnedModalEditTitle": "ピン留め検索を編集",
+    "pinnedModalCreateTitle": "よく使う検索をピン留め",
+    "pinnedNameLabel": "表示名",
+    "pinnedNamePlaceholder": "例: 月次レポート、プロジェクト資料...",
+    "pinnedQueryLabel": "キーワードまたは検索構文",
+    "pinnedQueryPlaceholder": "例: ext:pdf レポート、dm:thisweek、set:wifi",
+    "pinnedFolderLabel": "対象フォルダー（任意）",
+    "pinnedFolderPlaceholder": "例: D:\\Work\\Projects（空欄で全ドライブ検索）",
+    "pinnedBrowseFolder": "参照",
+    "pinnedCategoryLabel": "カテゴリフィルター",
+    "pinnedModeLabel": "検索モード",
+    "pinnedSaveChanges": "変更を保存",
+    "pinnedSaveConfirm": "ホームにピン留め",
+    "pinnedCurrentEditTip": "ホームにピン留め済み（クリックして編集）",
+    "pinnedCurrentTip": "現在の検索をホームにピン留め",
+    "pinnedUpdatedToast": "ピン留め検索「{{name}}」を更新しました",
+    "pinnedAddedToast": "「{{name}}」を検索ホームにピン留めしました",
+    "pinnedRemovedToast": "「{{name}}」のピン留めを解除しました"
   },
   "searchPage": {
     "tabSettings": "基本設定・ホットキー",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "既定の拡大率の保存に失敗しました",
     "zoomOption100": "100%（元のピクセル）",
     "zoomOptionAutoDpi": "システム DPI 倍率に合わせる（4K 推奨）",
-    "zoomOptionFit": "表示領域に合わせる"
+    "zoomOptionFit": "表示領域に合わせる",
+    "defaultWindowModeTitle": "既定の起動モード",
+    "defaultWindowModeDesc": "画像を開いたときの既定の表示方法を選びます。「フローティングオーバーレイ」はデスクトップ上に軽快に浮遊し、ドラッグで独立ウィンドウへ切り離せます。「独立ウィンドウ」は標準タイトルバー付きで開き、前回の位置とサイズを記憶します。ビューアーの右クリックメニューからいつでも切替可能です。",
+    "windowModeOptionOverlay": "フローティングオーバーレイ（推奨）",
+    "windowModeOptionWindowed": "独立ウィンドウ（位置とサイズを記憶）",
+    "defaultWindowModeSaveFailed": "既定の起動モードの保存に失敗しました",
+    "shortcutPin": "現在の画像を画面にピン留め"
   },
   "translate": {
     "groupTitle": "翻訳チャネル",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "キュー内で後ろに移動",
     "dragToGroupTip": "ここにドロップしてグループに移動",
     "splitResizeTip": "ドラッグして一覧とプレビューの幅を調整",
-    "contextMoveToGroup": "グループに移動"
+    "contextMoveToGroup": "グループに移動",
+    "clearHistoryBtn": "履歴をクリア（ピン留めを保持）",
+    "confirmClearHistoryBtn": "クリア確認",
+    "historyClearedToast": "ピン留め以外の履歴をクリアしました",
+    "copiedToast": "クリップボードにコピーしました"
   },
   "clipboardPage": {
     "overviewGroup": "永続クリップボード履歴",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "前の単語",
     "ruleLabelRenameSymbol": "シンボルの名前変更",
     "ruleLabelSelectNextOccurrence": "次の一致項目を選択",
-    "ruleLabelSearchWorkspace": "ワークスペースを検索"
+    "ruleLabelSearchWorkspace": "ワークスペースを検索",
+    "badgeSoloOnly": "単押しのみ",
+    "onlyWithoutModifiersLabel": "修飾キーなしの場合のみ発動（組み合わせは通過）",
+    "onlyWithoutModifiersDesc": "有効にすると、Ctrl / Alt / Shift / Win との組み合わせはそのまま通過し、外部アプリのグローバルショートカットとの競合を防ぎます。",
+    "passthroughShortcutsTitle": "グローバル透過ショートカット",
+    "passthroughShortcutsLabel": "特定のショートカットをリマップ対象外にする",
+    "passthroughShortcutsDesc": "ここに登録した物理キーや組み合わせは、アクティブなアプリに関わらず常にそのまま通過します。SnowShot などの常駐スクリーンショット・ツール用ホットキーに最適です。",
+    "passthroughPlaceholder": "クリックして通過させるキーやショートカットを入力（例: F1、Ctrl+Alt+A）",
+    "noPassthroughShortcuts": "グローバル透過ショートカットは未設定です",
+    "removePassthroughAria": "{{shortcut}} を削除"
   },
   "builtinCommandPicker": {
     "placeholder": "組み込みコマンドを選択",

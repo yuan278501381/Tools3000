@@ -601,11 +601,19 @@ void StudioPreviewWindow::renderExportModalOverlay(float W, float H, bool dark, 
 
     const std::wstring extHint = tools3000::core::WinUtils::utf8ToWstring(
         StudioVideoCompositor::extensionForExportFormat(m_exportOpts.format));
-    std::wstring nameShown = m_exportFileNameStem;
-    if (m_editingExportName && ((GetTickCount() / 500) % 2 == 0)) {
-        nameShown.push_back(L'|');
-    }
-    drawTxt(nameShown, m_bodyFmt.Get(), D2D1::RectF(inL + 12.0f, y, inR - 56.0f, y + 38.0f), colPrimary);
+    StudioSingleLineEditor::renderInput(
+        m_renderTarget.Get(),
+        brush,
+        m_dwriteFactory.Get(),
+        m_inputEditFmt ? m_inputEditFmt.Get() : m_bodyFmt.Get(),
+        D2D1::RectF(inL + 12.0f, y, inR - 56.0f, y + 38.0f),
+        m_exportFileNameStem,
+        L"",
+        m_editingExportName,
+        m_exportNameEditState,
+        colPrimary,
+        colSecondary,
+        colAccent);
     drawTxt(extHint, m_monoFmt.Get(), D2D1::RectF(inR - 54.0f, y, inR - 12.0f, y + 38.0f), colSecondary, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
     y += 48.0f;

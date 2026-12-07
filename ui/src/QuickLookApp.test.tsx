@@ -633,4 +633,56 @@ describe('QuickLookApp Usability & Media Pipeline', () => {
     expect(cssText).toContain('width: 14px');
     expect(cssText).toContain('min-height: 44px');
   });
+
+  it('fills image viewport cleanly without 70vh black bars and handles ArrowLeft/ArrowRight & Space even when header button has focus', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fsModule = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (file: string, encoding: string) => string;
+    };
+    const cssText = fsModule.readFileSync('src/QuickLookApp.css', 'utf8');
+    expect(cssText).not.toContain('max-height: 70vh');
+    expect(cssText).toContain('max-height: 100%');
+
+    render(<QuickLookApp />);
+    await act(async () => {
+      fileChangedHandler?.({
+        exists: true,
+        path: 'C:\\Pictures\\photo_01.png',
+        name: 'photo_01.png',
+        extension: 'png',
+        type: 'image',
+        isDirectory: false,
+        size: 102400,
+        formattedSize: '100.0 KB',
+        modified: '2026-12-07 10:00:00',
+        mediaUrl: 'https://quicklook-media.tools3000.local/photo_01.png',
+      });
+    });
+
+    // Focus a header action button and verify ArrowLeft/ArrowRight/ArrowDown/Space still work
+    const copyBtn = screen.getByText('Copy Path').closest('button') as HTMLButtonElement;
+    expect(copyBtn).not.toBeNull();
+    copyBtn.focus();
+    expect(document.activeElement).toBe(copyBtn);
+
+    fireEvent.keyDown(copyBtn, { key: 'ArrowRight' });
+    expect(bridgeSpy).toHaveBeenCalledWith('quicklook.stepSelection', { delta: 1 });
+
+    fireEvent.keyDown(copyBtn, { key: 'ArrowLeft' });
+    expect(bridgeSpy).toHaveBeenCalledWith('quicklook.stepSelection', { delta: -1 });
+
+    // Zoomed image (>1x) should not accidentally step on bare ArrowRight, unless modifier is held
+    bridgeSpy.mockClear();
+    fireEvent.keyDown(window, { key: '+' });
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(bridgeSpy).not.toHaveBeenCalledWith('quicklook.stepSelection', expect.anything());
+    fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true });
+    expect(bridgeSpy).toHaveBeenCalledWith('quicklook.stepSelection', { delta: 1 });
+
+    // Space closes preview even when focus sits on a header button
+    bridgeSpy.mockClear();
+    copyBtn.focus();
+    fireEvent.keyDown(copyBtn, { key: ' ', code: 'Space' });
+    expect(bridgeSpy).toHaveBeenCalledWith('quicklook.hide');
+  });
 });

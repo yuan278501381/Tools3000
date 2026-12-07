@@ -26,6 +26,12 @@ pub const HOST_WORKSPACE_CAPTURE_RESULT_MSG_NAME: &str = "Tools3000_WindowKit_Wo
 pub const HOST_QUICKSWITCH_BOUNDS_MSG_NAME: &str = "Tools3000_WindowKit_QuickSwitchBounds";
 pub const HOST_WORKSPACE_DIALOG_JUMP_MSG_NAME: &str = "Tools3000_WindowKit_WorkspaceDialogJump";
 pub const HOST_OPEN_WORKSPACE_MANAGER_MSG_NAME: &str = "Tools3000_WindowKit_OpenWorkspaceManager";
+pub const HOST_ALWAYS_ON_TOP_RESULT_MSG_NAME: &str = "Tools3000_WindowKit_AlwaysOnTopResult";
+
+/// AlwaysOnTop 切换结果状态码（HOST_ALWAYS_ON_TOP_RESULT_MSG_NAME 的 WPARAM 契约，与 C++ WindowKitController 1:1 对齐）
+pub const AOT_RESULT_PINNED: usize = 1;
+pub const AOT_RESULT_UNPINNED: usize = 2;
+pub const AOT_RESULT_FAILED_PERMISSION: usize = 3;
 
 /// 控制窗口自定义消息契约（宿主 <-> WindowKit）
 pub const WM_WK_RELOAD_CONFIG: u32 = WM_APP + 1;

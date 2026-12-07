@@ -434,6 +434,11 @@ public:
     static void refreshAllVisualsAndGroupBar();
     static void broadcastGroupStateChanged();
 
+    /// 当前贴图交互偏好单一事实源读取
+    static PinHoverToolbarOptions configuredHoverToolbarOptions() noexcept;
+    static bool isDragFirstInteractionMode() noexcept;
+    static bool isPinBorderEnabled() noexcept;
+
     /// 当前贴图数量
     static size_t count() { return s_instances.size(); }
 
@@ -461,6 +466,8 @@ private:
     void applySharpWindowCorners();
     void updateWindowCornerRegion();
     void render();
+    void onExternalFloatingBarHoverLeave();
+    bool hitTestOcrBlockAtClientPoint(int x, int y) const;
     void applyLayeredOpacity();  // 按 opacity × 穿透提示系数 应用分层透明度
     void handleMouseWheel(WPARAM wParam, LPARAM lParam);
     void handleZoomWheel(int delta, POINT cursorScreenPt, bool hasCursorPt);

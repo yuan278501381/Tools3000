@@ -2188,6 +2188,68 @@ bool reconcilePicasaViewerEnabledFromRegistry() {
 
 constexpr const wchar_t* kPicasaViewerPrefsRegPath = L"Software\\Tools3000\\PicasaViewer\\Preferences";
 constexpr const wchar_t* kPicasaViewerDefaultZoomRegName = L"DefaultZoomMode";
+constexpr const wchar_t* kPicasaViewerDefaultWindowModeRegName = L"DefaultWindowMode";
+
+std::string normalizePicasaDefaultWindowMode(std::string raw) {
+    std::transform(raw.begin(), raw.end(), raw.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (raw == "windowed" || raw == "window" || raw == "standalone") return "windowed";
+    return "overlay";
+}
+
+std::optional<std::string> readPicasaDefaultWindowModeFromRegistry() {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kPicasaViewerPrefsRegPath, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return std::nullopt;
+    }
+    DWORD type = 0;
+    DWORD byteLen = 0;
+    std::optional<std::string> result;
+    if (RegQueryValueExW(hKey, kPicasaViewerDefaultWindowModeRegName, nullptr, &type, nullptr, &byteLen) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ) && byteLen >= sizeof(wchar_t) && byteLen <= 128) {
+        std::wstring buf(byteLen / sizeof(wchar_t), L'\0');
+        if (RegQueryValueExW(hKey, kPicasaViewerDefaultWindowModeRegName, nullptr, &type,
+                             reinterpret_cast<LPBYTE>(buf.data()), &byteLen) == ERROR_SUCCESS) {
+            while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
+            if (!buf.empty()) {
+                result = normalizePicasaDefaultWindowMode(WinUtils::wstringToUtf8(buf));
+            }
+        }
+    }
+    RegCloseKey(hKey);
+    return result;
+}
+
+bool writePicasaDefaultWindowModeToRegistry(const std::string& normalizedMode) {
+    HKEY hKey = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kPicasaViewerPrefsRegPath, 0, nullptr,
+                        REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    const std::wstring wideVal = WinUtils::utf8ToWstring(normalizedMode);
+    const DWORD byteLen = static_cast<DWORD>((wideVal.size() + 1) * sizeof(wchar_t));
+    const LSTATUS st = RegSetValueExW(
+        hKey, kPicasaViewerDefaultWindowModeRegName, 0, REG_SZ,
+        reinterpret_cast<const BYTE*>(wideVal.c_str()), byteLen);
+    RegCloseKey(hKey);
+    return st == ERROR_SUCCESS;
+}
+
+std::string resolvePicasaDefaultWindowMode() {
+    auto& cfg = ConfigManager::instance();
+    if (const auto regVal = readPicasaDefaultWindowModeFromRegistry(); regVal.has_value()) {
+        if (cfg.get<std::string>("/picasa_viewer/defaultWindowMode", "") != *regVal) {
+            cfg.set<std::string>("/picasa_viewer/defaultWindowMode", *regVal);
+        }
+        return *regVal;
+    }
+    const std::string cfgVal = normalizePicasaDefaultWindowMode(
+        cfg.get<std::string>("/picasa_viewer/defaultWindowMode", "overlay"));
+    if (cfgVal != "overlay") {
+        (void)writePicasaDefaultWindowModeToRegistry(cfgVal);
+    }
+    return cfgVal;
+}
 
 std::string normalizePicasaDefaultZoomMode(std::string raw) {
     std::transform(raw.begin(), raw.end(), raw.begin(),
@@ -2298,6 +2360,7 @@ json buildPicasaViewerStatusJson() {
         {"supportedCount", supportedCount},
         {"allAssociated", installed && registered.size() >= supportedCount},
         {"defaultZoomMode", resolvePicasaDefaultZoomMode()},
+        {"defaultWindowMode", resolvePicasaDefaultWindowMode()},
     };
 }
 
@@ -4741,12 +4804,25 @@ void MessageBridge::registerBuiltinHandlers() {
     });
 
     registerHostHandler("picasaViewer.updateSettings", [](const json& params) -> json {
-        if (!params.is_object() || !params.contains("defaultZoomMode") || !params["defaultZoomMode"].is_string()) {
-            return {{"success", false}, {"error", "defaultZoomMode is required"}};
+        if (!params.is_object()) {
+            return {{"success", false}, {"error", "invalid settings payload"}};
         }
-        const std::string normalized = normalizePicasaDefaultZoomMode(params["defaultZoomMode"].get<std::string>());
-        const bool regOk = writePicasaDefaultZoomToRegistry(normalized);
-        ConfigManager::instance().set<std::string>("/picasa_viewer/defaultZoomMode", normalized);
+        const bool hasZoom = params.contains("defaultZoomMode") && params["defaultZoomMode"].is_string();
+        const bool hasWinMode = params.contains("defaultWindowMode") && params["defaultWindowMode"].is_string();
+        if (!hasZoom && !hasWinMode) {
+            return {{"success", false}, {"error", "defaultZoomMode or defaultWindowMode is required"}};
+        }
+        bool regOk = true;
+        if (hasZoom) {
+            const std::string normalized = normalizePicasaDefaultZoomMode(params["defaultZoomMode"].get<std::string>());
+            regOk = writePicasaDefaultZoomToRegistry(normalized) && regOk;
+            ConfigManager::instance().set<std::string>("/picasa_viewer/defaultZoomMode", normalized);
+        }
+        if (hasWinMode) {
+            const std::string normalized = normalizePicasaDefaultWindowMode(params["defaultWindowMode"].get<std::string>());
+            regOk = writePicasaDefaultWindowModeToRegistry(normalized) && regOk;
+            ConfigManager::instance().set<std::string>("/picasa_viewer/defaultWindowMode", normalized);
+        }
         const auto status = buildPicasaViewerStatusJson();
         MessageBridge::instance().pushEvent("picasa_viewer:stateChanged", status);
         return {

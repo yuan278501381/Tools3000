@@ -1340,6 +1340,9 @@ void StudioPreviewWindow::updateCurrentComposedBitmap() {
             eval.spotlightHalfH = lerpF(eval.spotlightHalfH, e1.spotlightHalfH);
         }
     }
+    // 单一事实源时间轴戳：与 insertAnnotationCardPreset 及 hitTestStageAnnotation 100% 对齐，
+    // 彻底杜绝 eval.ptsMs 量化落回 floor(i0) 导致刚添加的标注在取消演示/开始拖动瞬间因 ptsMs < startMs 消失。
+    eval.ptsMs = static_cast<int64_t>(std::llround(srcSec * 1000.0));
 
     const bool fastTimeScrub = m_hoverSkimming || m_scrubbingTimeline || m_trackDragKind != TrackDragKind::None;
     const bool interactiveControlDrag =
@@ -1480,11 +1483,15 @@ void StudioPreviewWindow::updateCurrentComposedBitmap() {
         m_selectedAnnIdx < static_cast<int>(m_timeline.annotations.size())) {
         const ULONGLONG now64 = GetTickCount64();
         if (now64 >= m_annDemoStartTick && (now64 - m_annDemoStartTick) <= 1450) {
-            annPreviewElapsedMs = static_cast<int64_t>(now64 - m_annDemoStartTick);
+            // 首帧下限 48ms，防止刚插入瞬间 elapsed==0ms 触发 enterLinear==0 -> masterAlpha==0 隐形闪烁
+            annPreviewElapsedMs = (std::max<int64_t>)(48, static_cast<int64_t>(now64 - m_annDemoStartTick));
+        } else {
+            m_annDemoStartTick = 0;
         }
     }
-    // 播放或掠览时全速运行动态标注三段式动力学；暂停静止编辑时展示 100% 闭合稳态以便像素级拖拽定位
-    const bool animateAnns = m_playing || m_hoverSkimming || m_scrubbingTimeline || (annPreviewElapsedMs >= 0);
+    // 播放或掠览时全速运行动态标注三段式动力学；暂停静止编辑时其余标注保持 100% 闭合稳态，
+    // 仅新插入的演示目标自身走 isLiveDemoTarget 动效（绝不误伤同帧已有其他标注）。
+    const bool animateAnns = m_playing || m_hoverSkimming || m_scrubbingTimeline;
     cv::Mat composedBgr = m_previewCompositor.composeFrame(
         srcFrame, activeEval, m_config, targetSz, annPtr,
         animateAnns, annPreviewElapsedMs, m_selectedAnnIdx);
@@ -1569,6 +1576,9 @@ bool StudioPreviewWindow::ensureRenderResources() {
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.1f, localeName, m_bodyFmt.GetAddressOf());
         m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 12.1f, localeName, m_inputEditFmt.GetAddressOf());
+        m_dwriteFactory->CreateTextFormat(
+            uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.9f, localeName, m_captionFmt.GetAddressOf());
         m_dwriteFactory->CreateTextFormat(
             uiFont, nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
@@ -1594,6 +1604,12 @@ bool StudioPreviewWindow::ensureRenderResources() {
         configureSingleLineEllipsis(m_bodyFmt.Get(), true);
         configureSingleLineEllipsis(m_captionFmt.Get(), true);
         configureSingleLineEllipsis(m_monoFmt.Get(), false);
+        if (m_inputEditFmt) {
+            m_inputEditFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            m_inputEditFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            m_inputEditFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            tools3000::core::applyUiReadingDirection(m_inputEditFmt.Get());
+        }
 
         if (m_captionWrapFmt) {
             m_captionWrapFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
@@ -1800,8 +1816,7 @@ void StudioPreviewWindow::onPlaybackTick() {
         InvalidateRect(m_hwnd, nullptr, FALSE);
     }
 
-    if (m_exporting.load(std::memory_order_acquire) || m_editingExportName ||
-        m_editingAnnotationText || m_editingWatermarkText) {
+    if (m_exporting.load(std::memory_order_acquire)) {
         InvalidateRect(m_hwnd, nullptr, FALSE);
         return;
     }
@@ -1820,7 +1835,7 @@ void StudioPreviewWindow::onPlaybackTick() {
         }
     }
 
-    // 若用户刚添加动态重点标注，在暂停态下亦以 60FPS 逐帧驱动舞台演示 1.45s 的一笔勾勒与声呐脉冲
+    // 若用户刚添加动态重点标注（含自动进入文本编辑态的文字标注），即使在编辑文本期间也必须持续推进 1.45s 入场演示并平滑落位稳态
     if (m_annDemoStartTick > 0) {
         const ULONGLONG now64 = GetTickCount64();
         if (now64 >= m_annDemoStartTick && (now64 - m_annDemoStartTick) <= 1450) {
@@ -1832,6 +1847,11 @@ void StudioPreviewWindow::onPlaybackTick() {
             updateCurrentComposedBitmap();
             InvalidateRect(m_hwnd, nullptr, FALSE);
         }
+    }
+
+    if (m_editingExportName || m_editingAnnotationText || m_editingWatermarkText) {
+        InvalidateRect(m_hwnd, nullptr, FALSE);
+        return;
     }
 
     // 悬停在时间轴上实时掠览看点时不推进主播放头；若鼠标已停稳 >= 65ms 且上一帧使用的是代理图，自动无感升格为 100% 原生全清帧

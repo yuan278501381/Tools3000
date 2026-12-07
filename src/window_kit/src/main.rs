@@ -25,7 +25,9 @@ use crate::core::win_utils::{
     write_text_file_atomic, ActionTargetOverrideGuard,
 };
 use crate::features::alt_drag::AltDragManager;
-use crate::features::always_on_top::AlwaysOnTopManager;
+use crate::features::always_on_top::{
+    notify_host_always_on_top_result, AlwaysOnTopManager, AlwaysOnTopToggleOutcome,
+};
 use crate::features::focus_border::FocusBorderManager;
 use crate::features::layout_editor::{EditorCloseOutcome, LayoutEditorManager, OpenEditorRequest};
 use crate::features::layout_hub::{
@@ -2158,8 +2160,19 @@ impl ManagedRuntime {
 
         match action_id {
             ACTION_TOGGLE_ALWAYS_ON_TOP => {
-                self.always_on_top
-                    .toggle_foreground(&self.config, &mut self.gfx, trace_id);
+                let (target_hwnd, outcome) = if let Some(target) = explicit_target {
+                    (
+                        target,
+                        self.always_on_top
+                            .toggle_window(target, &self.config, &mut self.gfx, trace_id),
+                    )
+                } else {
+                    self.always_on_top
+                        .toggle_foreground(&self.config, &mut self.gfx, trace_id)
+                };
+                if outcome != AlwaysOnTopToggleOutcome::Ignored {
+                    notify_host_always_on_top_result(target_hwnd, outcome, trace_id);
+                }
                 self.sync_border_reconcile_timer();
                 self.ensure_animation_timer();
                 self.schedule_cold_path_trim();
@@ -3160,15 +3173,18 @@ unsafe extern "system" fn control_wnd_proc(
                                     rt.schedule_cold_path_trim();
                                 }
                                 QuickSwitchDelegatedAction::TogglePinWindow(raw) => {
-                                    let _guard = ActionTargetOverrideGuard::enter(Some(HWND(
-                                        raw as *mut c_void,
-                                    )));
-                                    rt.always_on_top.toggle_foreground(
+                                    let target = HWND(raw as *mut c_void);
+                                    let outcome = rt.always_on_top.toggle_window(
+                                        target,
                                         &rt.config,
                                         &mut rt.gfx,
                                         &trace,
                                     );
+                                    if outcome != AlwaysOnTopToggleOutcome::Ignored {
+                                        notify_host_always_on_top_result(target, outcome, &trace);
+                                    }
                                     rt.sync_border_reconcile_timer();
+                                    rt.ensure_animation_timer();
                                     rt.quick_switch.refresh_theme_if_open(&rt.config);
                                     rt.schedule_cold_path_trim();
                                 }

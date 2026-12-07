@@ -1407,6 +1407,7 @@ impl ViewerRenderer {
                 }
 
                 if !params.is_windowed {
+                    self.draw_overlay_drag_handle(params, hud_life_alpha);
                     self.draw_corner_close_button(params, hud_life_alpha);
                 }
 
@@ -1825,8 +1826,9 @@ impl ViewerRenderer {
                 );
             }
 
-            // ─── 图层 5：右上角标志性费茨定律 40 DIP 关闭徽章（仅浮层态绘制，小窗口态已有系统标题栏关闭钮故隐藏）
+            // ─── 图层 5：浮层顶部轻柔拖拽抓手 + 右上角标志性费茨定律 40 DIP 关闭徽章（仅浮层态绘制）
             if !params.is_windowed && reg_hud_alpha > 0.015 {
+                self.draw_overlay_drag_handle(params, reg_hud_alpha);
                 self.draw_corner_close_button(params, reg_hud_alpha);
             }
 
@@ -2352,6 +2354,73 @@ impl ViewerRenderer {
     }
 
     /// 右上角标志性费茨定律关闭徽章（1:1 复刻原版 Picasa 深炭灰无白框扇形 + 20 阶解析高斯模糊外阴影）
+    /// 浮层态顶部中央极简克制拖拽抓手：
+    /// - 静止未悬停时仅呈现 44×4 DIP 半透明磨砂指示胶囊，绝不打扰经典桌面悬浮美学；
+    /// - 鼠标悬停时舒展为清晰微晶玻璃抓手胶囊与 6 点矢量抓手，暗示可按住直接拖出为独立窗口。
+    unsafe fn draw_overlay_drag_handle(&self, params: &RenderFrameParams<'_>, alpha: f32) {
+        let Some(rc) = params.layout.top_drag_handle_rect else {
+            return;
+        };
+        if alpha <= 0.015 {
+            return;
+        }
+        let is_hovered = params.hovered == HitTarget::OverlayDragHandle;
+        let cx = rc.center_x();
+        let cy = rc.center_y();
+
+        if is_hovered {
+            let pill = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: rc.left + 4.0,
+                    top: rc.top + 1.0,
+                    right: rc.right - 4.0,
+                    bottom: rc.bottom - 1.0,
+                },
+                radiusX: 10.0,
+                radiusY: 10.0,
+            };
+            self.brush
+                .SetColor(&color_alpha([0.11, 0.12, 0.14, 0.84], alpha));
+            self.d2d_ctx.FillRoundedRectangle(&pill, &self.brush);
+
+            self.brush
+                .SetColor(&color_alpha([1.0, 1.0, 1.0, 0.28], alpha));
+            self.d2d_ctx
+                .DrawRoundedRectangle(&pill, &self.brush, 1.0, None);
+
+            // 居中 2x3 极简矢量圆点抓手
+            self.brush
+                .SetColor(&color_alpha([0.96, 0.97, 0.99, 0.92], alpha));
+            for row in [-2.6f32, 2.6f32] {
+                for col in [-8.0f32, 0.0f32, 8.0f32] {
+                    self.d2d_ctx.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: p2(cx + col, cy + row),
+                            radiusX: 1.35,
+                            radiusY: 1.35,
+                        },
+                        &self.brush,
+                    );
+                }
+            }
+        } else {
+            // 静默轻盈指示条（44x4 DIP 胶囊），保持高辨识度同时零视觉干扰
+            let pill = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx - 22.0,
+                    top: rc.top + 5.0,
+                    right: cx + 22.0,
+                    bottom: rc.top + 9.0,
+                },
+                radiusX: 2.0,
+                radiusY: 2.0,
+            };
+            self.brush
+                .SetColor(&color_alpha([1.0, 1.0, 1.0, 0.24], alpha));
+            self.d2d_ctx.FillRoundedRectangle(&pill, &self.brush);
+        }
+    }
+
     unsafe fn draw_corner_close_button(&self, params: &RenderFrameParams<'_>, alpha: f32) {
         let h = params.close_hover_anim.clamp(0.0, 1.0);
         let r = params.layout.close_corner_radius + 3.0 * h;

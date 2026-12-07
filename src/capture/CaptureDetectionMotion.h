@@ -45,26 +45,26 @@ inline constexpr float kSpringPositionEpsilon = 0.6f;
 inline constexpr float kSpringVelocityEpsilon = 18.0f; // 18px/s 在 60Hz 单帧位移 < 0.3px，亚像素级干脆吸附并立刻释放 RENDER_TIMER_ID
 
 // 跨入新顶层窗口且同步探测仅返回整窗/任务栏粗框时的异步 UIA 极短宽限时间（毫秒）。
-// 仅约 2 帧，足以让绝大多数 Win11 任务栏 / 现代窗口 UIA 精化一步到位锁定细粒度控件，
-// 若超时仍未回包则立刻瞬时落回暂存粗框保底，绝不丢框也绝不出现二次拉扯。
-inline constexpr UINT kCrossWindowCoarseDeferMs = 32u;
+// 压缩至 ~14ms（约 1 帧），兼顾防二次抽搐与鼠标快速跨窗扫过时的极致跟手响应。
+inline constexpr UINT kCrossWindowCoarseDeferMs = 14u;
 
 // 第 1 层：非对称缝隙扩张滞后 (Asymmetric Expansion Dwell / Gap-Bridge Hysteresis) 常量
-inline constexpr UINT kExpansionDwellMs = 135u;             // 鼠标停留在缝隙/空白处满 135ms 才切至外层大容器
-inline constexpr UINT kExpansionDwellRecheckMs = 48u;       // 到期时若鼠标仍高速划过，短步进顺延复检防中途爆白
-inline constexpr double kExpansionAreaRatioThreshold = 2.6; // 新框面积 >= 旧框 2.6 倍视为大幅扩张
-inline constexpr int64_t kExpansionMinTargetAreaPx2 = 19200; // 160x120，小于此面积的小控件正常切换永不滞后
-inline constexpr double kExpansionContainmentThreshold = 0.68; // 旧框 >= 68% 面积落在新框内部 -> 子元素跌回父容器
-inline constexpr float kDwellCommitMaxSpeedPxPerSec = 260.0f;  // 停留确认提交时允许的最大残留移动速度
-inline constexpr double kDwellIdleCommitMs = 75.0;             // 鼠标静止 >= 75ms 视为已完全停稳，直接允许提交
+inline constexpr UINT kExpansionDwellMs = 45u;                // 鼠标停留在缝隙/空白处满 45ms 即顺滑扩张至外层容器
+inline constexpr UINT kAsyncRefineAwaitFallbackMs = 55u;      // 同窗等待异步 UIA 精化的最大兜底宽限（防止卡死旧框）
+inline constexpr UINT kExpansionDwellRecheckMs = 20u;         // 到期时若鼠标仍处于高速扫过，短步进 20ms 复检
+inline constexpr double kExpansionAreaRatioThreshold = 2.6;   // 新框面积 >= 旧框 2.6 倍视为大幅扩张
+inline constexpr int64_t kExpansionMinTargetAreaPx2 = 19200;  // 160x120，小于此面积的小控件正常切换永不滞后
+inline constexpr double kExpansionContainmentThreshold = 0.68;// 旧框 >= 68% 面积落在新框内部 -> 子元素跌回父容器
+inline constexpr float kDwellCommitMaxSpeedPxPerSec = 650.0f; // 放宽停留确认提交的残留速度上限，显著减少反复顺延
+inline constexpr double kDwellIdleCommitMs = 30.0;            // 鼠标静止 >= 30ms 视为已停稳，直接允许提交
 
 // 第 2 层：光标速度感知节流 (Velocity-Aware Motion Gate) 常量
-inline constexpr float kFastSweepEnterSpeedPxPerSec = 1150.0f; // 高速扫屏进入阈值（超过后暂停沿途细碎抢切）
-inline constexpr float kFastSweepExitSpeedPxPerSec = 520.0f;   // 高速扫屏退出阈值（迟滞防临界震荡）
-inline constexpr UINT kFastSweepSettleMs = 48u;                // 高速扫屏减速/停稳落地探针周期
-inline constexpr double kFastSweepIdleSettleMs = 35.0;         // 鼠标完全停稳 >= 35ms 立即解除高速态并精准锁定落点
-inline constexpr double kVelocityDecayWindowMs = 80.0;         // 超过 80ms 无移动则认为瞬时速率已衰减归零
-inline constexpr double kVelocityResetGapMs = 120.0;           // 两次采样间隔 > 120ms 时直接重启测速基线
+inline constexpr float kFastSweepEnterSpeedPxPerSec = 2400.0f;// 仅极端跨屏高速甩鼠标才暂停沿途细碎抢切，日常扫屏指哪亮哪
+inline constexpr float kFastSweepExitSpeedPxPerSec = 1100.0f; // 高速扫屏快速恢复阈值（迟滞防临界震荡）
+inline constexpr UINT kFastSweepSettleMs = 20u;               // 高速扫屏减速/停稳落地探针周期
+inline constexpr double kFastSweepIdleSettleMs = 20.0;        // 鼠标完全停稳 >= 20ms 立即解除高速态并精准锁定落点
+inline constexpr double kVelocityDecayWindowMs = 80.0;        // 超过 80ms 无移动则认为瞬时速率已衰减归零
+inline constexpr double kVelocityResetGapMs = 120.0;          // 两次采样间隔 > 120ms 时直接重启测速基线
 
 enum class CursorDetectionAction {
     ApplySyncImmediately,
@@ -157,7 +157,7 @@ struct CursorVelocityTracker {
             // 保护高回报率鼠标 < 1ms 微小间隔避免除零尖峰
             const double safeDtMs = (std::max)(dtMs, 2.0);
             const float instSpeed = static_cast<float>(dist * 1000.0 / safeDtMs);
-            constexpr float kEmaAlpha = 0.45f;
+            constexpr float kEmaAlpha = 0.55f;
             smoothedSpeedPxPerSec =
                 smoothedSpeedPxPerSec * (1.0f - kEmaAlpha) + instSpeed * kEmaAlpha;
         }

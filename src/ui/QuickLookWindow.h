@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <mutex>
 #include <thread>
+#include <vector>
 #include "ui/WebViewEnvironmentManager.h"
 #include "ui/WebViewSuspend.h"
 #include "ui/QuickLookPreviewHost.h"
@@ -123,6 +124,13 @@ private:
     std::string m_activeMediaToken;
     std::wstring m_activeHtmlRootPath;
     std::string m_activeHtmlToken;
+
+    std::mutex m_explorerOrderMutex;
+    HWND m_sourceExplorerHwnd = nullptr;
+    HWND m_cachedExplorerHwnd = nullptr;
+    uint64_t m_cachedExplorerGen = 0;
+    uint64_t m_cachedExplorerTick = 0;
+    std::vector<std::wstring> m_cachedExplorerOrderedPaths;
 
     std::mutex m_asyncMutex;
     std::condition_variable_any m_asyncCv;

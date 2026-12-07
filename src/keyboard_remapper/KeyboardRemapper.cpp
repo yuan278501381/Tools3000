@@ -44,6 +44,7 @@ constexpr uint8_t kActionExecCommandIndex = 8;
 constexpr uint8_t kRuleKindSingleKey = 0;
 constexpr uint8_t kRuleKindShortcut = 1;
 constexpr uint8_t kRuleKindCapsLayer = 2;
+constexpr uint8_t kSingleKeyFlagOnlyWithoutModifiers = 0x01;
 
 constexpr uint8_t kTargetTypeKey = 0;
 constexpr uint8_t kTargetTypeCombo = 1;
@@ -69,6 +70,7 @@ void t3k_remap_set_caps_options(
     uint8_t tap_action_code,
     uint8_t shift_caps_native);
 void t3k_remap_add_excluded_app(RemapperEngine* ptr, const uint8_t* exe_utf8, size_t exe_len);
+void t3k_remap_add_passthrough_shortcut(RemapperEngine* ptr, uint8_t mods, uint32_t vk);
 uint32_t t3k_remap_add_text(RemapperEngine* ptr, const uint8_t* text_utf8, size_t text_len);
 uint8_t t3k_remap_get_text(
     const RemapperEngine* ptr,
@@ -316,6 +318,11 @@ nlohmann::json normalizeRuleArray(const nlohmann::json& rawArr, const char* idPr
         } else if (targetType == "builtin" && !commandParam.empty()) {
             normalized["commandParam"] = commandParam;
         }
+        if (item.contains("onlyWithoutModifiers") &&
+            item["onlyWithoutModifiers"].is_boolean() &&
+            item["onlyWithoutModifiers"].get<bool>()) {
+            normalized["onlyWithoutModifiers"] = true;
+        }
         out.push_back(std::move(normalized));
         ++idx;
     }
@@ -337,6 +344,28 @@ nlohmann::json normalizeExcludedApps(const nlohmann::json& rawArr) {
                 }
             }
             if (!exists) cleaned.push_back(exe);
+        }
+    }
+    return cleaned;
+}
+
+nlohmann::json normalizePassthroughShortcuts(const nlohmann::json& rawArr) {
+    nlohmann::json cleaned = nlohmann::json::array();
+    if (!rawArr.is_array()) return cleaned;
+    std::vector<std::pair<uint8_t, uint32_t>> seenKeys;
+    for (const auto& item : rawArr) {
+        if (!item.is_string()) continue;
+        const std::string text = trimAscii(item.get<std::string>());
+        if (text.empty()) continue;
+        uint8_t mods = 0;
+        uint32_t vk = 0;
+        if (!tools3000::keyboard_remapper::KeyboardRemapper::parseComboString(text, mods, vk)) {
+            continue;
+        }
+        const std::pair<uint8_t, uint32_t> sig{static_cast<uint8_t>(mods & 0x0Fu), vk};
+        if (std::find(seenKeys.begin(), seenKeys.end(), sig) == seenKeys.end()) {
+            seenKeys.push_back(sig);
+            cleaned.push_back(text);
         }
     }
     return cleaned;
@@ -402,6 +431,7 @@ nlohmann::json KeyboardRemapper::buildDefaultSettingsJson() {
         {"excludedApps", nlohmann::json::array({
             "cs2.exe", "dota2.exe", "valorant.exe", "mstsc.exe", "vmware.exe"
         })},
+        {"passthroughShortcuts", nlohmann::json::array()},
         {"keyRules", nlohmann::json::array()},
         {"shortcutRules", nlohmann::json::array()},
         {"capsLayer", {
@@ -684,6 +714,9 @@ void KeyboardRemapper::loadFromConfigLocked() {
         if (saved.contains("excludedApps") && saved["excludedApps"].is_array()) {
             m_settings["excludedApps"] = normalizeExcludedApps(saved["excludedApps"]);
         }
+        if (saved.contains("passthroughShortcuts") && saved["passthroughShortcuts"].is_array()) {
+            m_settings["passthroughShortcuts"] = normalizePassthroughShortcuts(saved["passthroughShortcuts"]);
+        }
         if (saved.contains("keyRules") && saved["keyRules"].is_array()) {
             m_settings["keyRules"] = normalizeRuleArray(saved["keyRules"], "key");
         }
@@ -780,6 +813,17 @@ void KeyboardRemapper::rebuildRustRulesLocked() {
         }
     }
 
+    if (m_settings.contains("passthroughShortcuts") && m_settings["passthroughShortcuts"].is_array()) {
+        for (const auto& item : m_settings["passthroughShortcuts"]) {
+            if (!item.is_string()) continue;
+            uint8_t ptMods = 0;
+            uint32_t ptVk = 0;
+            if (parseComboString(item.get<std::string>(), ptMods, ptVk)) {
+                t3k_remap_add_passthrough_shortcut(m_engine, ptMods, ptVk);
+            }
+        }
+    }
+
     auto registerRuleList = [&](uint8_t ruleKind, const std::string& appExe, const nlohmann::json& list) {
         if (!list.is_array()) return;
         const uint8_t* appPtr = appExe.empty()
@@ -803,6 +847,9 @@ void KeyboardRemapper::rebuildRustRulesLocked() {
             } else {
                 triggerVk = parseKeyNameToVk(triggerStr);
                 if (triggerVk == 0) continue;
+                if (ruleKind == kRuleKindSingleKey && item.value("onlyWithoutModifiers", false)) {
+                    triggerMods = kSingleKeyFlagOnlyWithoutModifiers;
+                }
             }
 
             const std::string targetType = toLowerAscii(item.value("targetType", std::string("key")));
@@ -1043,6 +1090,9 @@ nlohmann::json KeyboardRemapper::updateSettings(const nlohmann::json& params) {
         }
         if (params.contains("excludedApps") && params["excludedApps"].is_array()) {
             m_settings["excludedApps"] = normalizeExcludedApps(params["excludedApps"]);
+        }
+        if (params.contains("passthroughShortcuts") && params["passthroughShortcuts"].is_array()) {
+            m_settings["passthroughShortcuts"] = normalizePassthroughShortcuts(params["passthroughShortcuts"]);
         }
         if (params.contains("keyRules") && params["keyRules"].is_array()) {
             m_settings["keyRules"] = normalizeRuleArray(params["keyRules"], "key");

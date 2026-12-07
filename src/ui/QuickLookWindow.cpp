@@ -19,6 +19,7 @@
 #include "ui/WebViewWindowStyle.h"
 #include "ui/WebViewSecurity.h"
 #include "ui/QuickLookNavigation.h"
+#include "ui/QuickLookExplorerSync.h"
 #include "ui/QuickLookLayout.h"
 #include <WebView2.h>
 #include <wrl/event.h>
@@ -1324,9 +1325,43 @@ void QuickLookWindow::asyncWorkerLoop(std::stop_token st) {
         }
 
         if (runStep) {
-            const std::wstring nextPath = resolveSiblingPreviewPath(stepBase, stepDelta);
+            constexpr uint64_t kExplorerOrderCacheTtlMs = 15000;
+            HWND sourceExplorer = nullptr;
+            std::wstring nextPath;
+            {
+                std::lock_guard lock(m_explorerOrderMutex);
+                sourceExplorer = m_sourceExplorerHwnd;
+                const uint64_t nowTick = GetTickCount64();
+                if (sourceExplorer &&
+                    sourceExplorer == m_cachedExplorerHwnd &&
+                    stepGen == m_cachedExplorerGen &&
+                    !m_cachedExplorerOrderedPaths.empty() &&
+                    (nowTick - m_cachedExplorerTick) <= kExplorerOrderCacheTtlMs) {
+                    nextPath = resolveOrderedSiblingPath(m_cachedExplorerOrderedPaths, stepBase, stepDelta);
+                }
+            }
+
+            if (nextPath.empty() && sourceExplorer && IsWindow(sourceExplorer)) {
+                auto refreshedOrder = queryExplorerOrderedFiles(sourceExplorer, stepBase);
+                if (!refreshedOrder.empty()) {
+                    nextPath = resolveOrderedSiblingPath(refreshedOrder, stepBase, stepDelta);
+                    std::lock_guard lock(m_explorerOrderMutex);
+                    if (m_sourceExplorerHwnd == sourceExplorer) {
+                        m_cachedExplorerHwnd = sourceExplorer;
+                        m_cachedExplorerGen = stepGen;
+                        m_cachedExplorerTick = GetTickCount64();
+                        m_cachedExplorerOrderedPaths = std::move(refreshedOrder);
+                    }
+                }
+            }
+
+            if (nextPath.empty()) {
+                nextPath = resolveSiblingPreviewPath(stepBase, stepDelta);
+            }
+
             if (!st.stop_requested() && !nextPath.empty() &&
                 _wcsicmp(nextPath.c_str(), stepBase.c_str()) != 0) {
+                // 第一时间通知 UI 线程立即切换预览，随后在后台 STA 线程联动资源管理器选中高亮，零阻塞感
                 tools3000::core::MainThreadDispatcher::instance().postDeferred(
                     [this, stepBase, nextPath, stepGen]() {
                         if (stepGen != m_generation.load() || !isVisible()) {
@@ -1336,6 +1371,9 @@ void QuickLookWindow::asyncWorkerLoop(std::stop_token st) {
                             previewFile(nextPath);
                         }
                     });
+                if (sourceExplorer && IsWindow(sourceExplorer)) {
+                    (void)syncExplorerSelectionToPath(sourceExplorer, nextPath);
+                }
             }
             continue;
         }
@@ -1499,6 +1537,33 @@ void QuickLookWindow::asyncWorkerLoop(std::stop_token st) {
 
             if (!st.stop_requested() && previewGen == m_generation.load() &&
                 previewReqId == m_previewRequestId.load()) {
+                // 优先预热来源资源管理器当前视图真实顺序，供首次方向键切图 0ms 瞬切并严格对齐排序
+                HWND sourceExplorer = nullptr;
+                bool needExplorerRefresh = false;
+                {
+                    std::lock_guard lock(m_explorerOrderMutex);
+                    sourceExplorer = m_sourceExplorerHwnd;
+                    if (sourceExplorer && IsWindow(sourceExplorer)) {
+                        const bool cacheFresh =
+                            (sourceExplorer == m_cachedExplorerHwnd) &&
+                            (previewGen == m_cachedExplorerGen) &&
+                            !m_cachedExplorerOrderedPaths.empty() &&
+                            !resolveOrderedSiblingPath(m_cachedExplorerOrderedPaths, previewPath, 1).empty();
+                        needExplorerRefresh = !cacheFresh;
+                    }
+                }
+                if (needExplorerRefresh && sourceExplorer && IsWindow(sourceExplorer)) {
+                    auto ordered = queryExplorerOrderedFiles(sourceExplorer, previewPath);
+                    if (!ordered.empty()) {
+                        std::lock_guard lock(m_explorerOrderMutex);
+                        if (m_sourceExplorerHwnd == sourceExplorer) {
+                            m_cachedExplorerHwnd = sourceExplorer;
+                            m_cachedExplorerGen = previewGen;
+                            m_cachedExplorerTick = GetTickCount64();
+                            m_cachedExplorerOrderedPaths = std::move(ordered);
+                        }
+                    }
+                }
                 warmDirectorySiblingsCache(previewPath);
             }
         }
@@ -1524,6 +1589,28 @@ void QuickLookWindow::stepSiblingAsync(int delta) {
 void QuickLookWindow::show(const std::wstring& filePath, HINSTANCE hInstance) {
     const std::wstring normalizedPath = normalizePreviewFilePath(filePath);
     const bool wasAlreadyVisible = isVisible();
+    // 在抢占前台焦点前捕获来源资源管理器/桌面根窗口，用于视图顺序对齐与切图高亮双向联动
+    {
+        std::lock_guard lock(m_explorerOrderMutex);
+        if (!wasAlreadyVisible) {
+            HWND explorerRoot = nullptr;
+            bool isDesktop = false;
+            const HWND prevFg = GetForegroundWindow();
+            if (prevFg != m_hwnd && resolveExplorerOrDesktopRoot(prevFg, explorerRoot, isDesktop)) {
+                m_sourceExplorerHwnd = explorerRoot;
+            } else {
+                m_sourceExplorerHwnd = nullptr;
+            }
+            m_cachedExplorerHwnd = nullptr;
+            m_cachedExplorerTick = 0;
+            m_cachedExplorerOrderedPaths.clear();
+        } else if (m_sourceExplorerHwnd && !IsWindow(m_sourceExplorerHwnd)) {
+            m_sourceExplorerHwnd = nullptr;
+            m_cachedExplorerHwnd = nullptr;
+            m_cachedExplorerTick = 0;
+            m_cachedExplorerOrderedPaths.clear();
+        }
+    }
     m_currentFilePath = normalizedPath;
     m_pendingFilePath = normalizedPath;
     m_showTimeTick = GetTickCount64();
@@ -1945,7 +2032,9 @@ void QuickLookWindow::previewFile(const std::wstring& filePath) {
         m_webView->PostWebMessageAsString(wMsg.c_str());
         notifyWindowStateToFrontend(false);
 
-        if (exists && needsAsyncDeepLoad) {
+        // 只要目标文件存在即投递轻量后台任务：深度解码文件执行解析+预热，普通图片等快速路径仅异步预热同目录/Explorer 视图列表，
+        // 绝不阻塞首帧显示，并让首次按方向键切图 0ms 瞬切。
+        if (exists) {
             ensureAsyncWorkerStarted();
             {
                 std::lock_guard lock(m_asyncMutex);
@@ -2125,6 +2214,13 @@ void QuickLookWindow::hide() {
     m_currentFilePath.clear();
     m_pendingFilePath.clear();
     m_lastDispatchedPath.clear();
+    {
+        std::lock_guard lock(m_explorerOrderMutex);
+        m_sourceExplorerHwnd = nullptr;
+        m_cachedExplorerHwnd = nullptr;
+        m_cachedExplorerTick = 0;
+        m_cachedExplorerOrderedPaths.clear();
+    }
     clearCachedPinDataUri();
     m_currentIsPdfPreview.store(false, std::memory_order_release);
     if (m_webView && m_webViewReady) {
@@ -2178,6 +2274,13 @@ void QuickLookWindow::destroy() {
     m_nativeOfficeAvailableForCurrent = false;
     m_pinned.store(false, std::memory_order_release);
     m_userResizedInSession = false;
+    {
+        std::lock_guard lock(m_explorerOrderMutex);
+        m_sourceExplorerHwnd = nullptr;
+        m_cachedExplorerHwnd = nullptr;
+        m_cachedExplorerTick = 0;
+        m_cachedExplorerOrderedPaths.clear();
+    }
     clearCachedPinDataUri();
     m_currentIsPdfPreview.store(false, std::memory_order_release);
     clearActiveMediaBinding();

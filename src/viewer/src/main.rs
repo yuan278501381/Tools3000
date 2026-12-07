@@ -110,6 +110,7 @@ pub fn pick_image_via_dialog(owner: HWND, lang: ViewerLanguage) -> Option<PathBu
 fn is_known_bool_flag(arg: &str) -> bool {
     arg.eq_ignore_ascii_case("--slideshow")
         || arg.eq_ignore_ascii_case("--windowed")
+        || arg.eq_ignore_ascii_case("--overlay")
         || arg.eq_ignore_ascii_case("--hover-close")
         || arg.eq_ignore_ascii_case("--show-info")
         || arg.eq_ignore_ascii_case("--zoom-badge")
@@ -298,6 +299,7 @@ fn main() {
     let mut dump_dpi: f32 = 96.0;
     let mut dump_slideshow = false;
     let mut dump_windowed = false;
+    let mut window_mode_override: Option<types::WindowMode> = None;
     let mut dump_hover_close = false;
     let mut dump_show_info = false;
     let mut dump_zoom_badge = false;
@@ -331,6 +333,9 @@ fn main() {
             dump_slideshow = true;
         } else if a.eq_ignore_ascii_case("--windowed") {
             dump_windowed = true;
+            window_mode_override = Some(types::WindowMode::Windowed);
+        } else if a.eq_ignore_ascii_case("--overlay") {
+            window_mode_override = Some(types::WindowMode::Overlay);
         } else if a.eq_ignore_ascii_case("--hover-close") {
             dump_hover_close = true;
         } else if a.eq_ignore_ascii_case("--show-info") {
@@ -479,7 +484,7 @@ fn main() {
         return;
     }
 
-    if let Err(err) = app::ViewerApp::run(&abs_path, lang_override) {
+    if let Err(err) = app::ViewerApp::run(&abs_path, lang_override, window_mode_override) {
         show_message_box("Tools3000 Picasa Viewer", &err, true, lang);
     }
 }

@@ -16,9 +16,10 @@ use std::thread;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-/// 后台解码完成通知消息（唤醒 UI 线程立即重绘）
+/// 后台解码与异步目录扫描完成通知消息（唤醒 UI 线程立即重绘）
 pub const WM_VIEWER_IMAGE_READY: u32 = WM_APP + 101;
 pub const WM_VIEWER_THUMB_READY: u32 = WM_APP + 102;
+pub const WM_VIEWER_SIBLINGS_READY: u32 = WM_APP + 103;
 
 #[derive(Clone, Debug)]
 enum DecodeTask {

@@ -96,6 +96,13 @@ interface CaptureSettings {
   shortcutScrollCapture?: string;
   pinDoubleClickAction?: 'edit' | 'fold' | 'close';
   pinMiddleClickAction?: 'reset_scale' | 'close' | 'fold';
+  pinMiddleClickClose?: boolean;
+  pinInteractionMode?: 'text_first' | 'drag_first';
+  pinToolbarShowAnnotate?: boolean;
+  pinToolbarShowOcr?: boolean;
+  pinToolbarShowTranslate?: boolean;
+  pinShowBorder?: boolean;
+  contextMenuPinImage?: boolean;
 }
 
 interface RecordingSettings {
@@ -214,7 +221,15 @@ export const CapturePage: FC = () => {
     watermarkPolicyForced: false,
     regionHistoryLimit: 10, regionHistoryKey: 'R', regionHistoryCount: 0,
     ...DEFAULT_CAPTURE_ACTION_SHORTCUTS,
-    pinDoubleClickAction: 'edit', pinMiddleClickAction: 'reset_scale',
+    pinDoubleClickAction: 'edit',
+    pinMiddleClickAction: 'reset_scale',
+    pinMiddleClickClose: false,
+    pinInteractionMode: 'text_first',
+    pinToolbarShowAnnotate: true,
+    pinToolbarShowOcr: true,
+    pinToolbarShowTranslate: true,
+    pinShowBorder: true,
+    contextMenuPinImage: false,
   });
   const [recording, setRecording] = useState<RecordingSettings>({
     format: 'mp4_h264', fps: 30, bitrate: 8, includeCursor: true, showClickEffects: false,
@@ -244,7 +259,11 @@ export const CapturePage: FC = () => {
   const [screenshotHotkey, setScreenshotHotkey] = useState('F1');
   const [repeatCaptureHotkey, setRepeatCaptureHotkey] = useState('Shift+F1');
   const [pinPasteHotkey, setPinPasteHotkey] = useState('F3');
+  const [pinHideAllHotkey, setPinHideAllHotkey] = useState('Ctrl+Alt+Shift+H');
+  const [pinToggleHotkey, setPinToggleHotkey] = useState('Ctrl+Alt+Shift+X');
+  const [pinArrangeHotkey, setPinArrangeHotkey] = useState('Ctrl+Alt+Shift+G');
   const [recordHotkey, setRecordHotkey] = useState('Ctrl+Shift+R');
+  const [quickFullscreenRecordHotkey, setQuickFullscreenRecordHotkey] = useState('');
   const [recordPauseHotkey, setRecordPauseHotkey] = useState('Ctrl+Shift+P');
   const [recordSnapshotHotkey, setRecordSnapshotHotkey] = useState('Ctrl+Shift+S');
   const [editingExclusionHotkey, setEditingExclusionHotkey] = useState<HotkeyEntry | null>(null);
@@ -309,7 +328,11 @@ export const CapturePage: FC = () => {
       setScreenshotHotkey(hkList.find(item => item.name === 'Screenshot')?.shortcut ?? 'F1');
       setRepeatCaptureHotkey(hkList.find(item => item.name === 'Repeat Last Capture')?.shortcut ?? 'Shift+F1');
       setPinPasteHotkey(hkList.find(item => item.name === 'Pin Paste')?.shortcut ?? 'F3');
+      setPinHideAllHotkey(hkList.find(item => item.name === 'Pin Hide All')?.shortcut ?? 'Ctrl+Alt+Shift+H');
+      setPinToggleHotkey(hkList.find(item => item.name === 'Pin Toggle')?.shortcut ?? 'Ctrl+Alt+Shift+X');
+      setPinArrangeHotkey(hkList.find(item => item.name === 'Pin Arrange')?.shortcut ?? 'Ctrl+Alt+Shift+G');
       setRecordHotkey(hkList.find(item => item.name === 'Record')?.shortcut ?? 'Ctrl+Shift+R');
+      setQuickFullscreenRecordHotkey(hkList.find(item => item.name === 'Quick Fullscreen Record')?.shortcut ?? '');
       setRecordPauseHotkey(hkList.find(item => item.name === 'Record Pause')?.shortcut ?? 'Ctrl+Shift+P');
       setRecordSnapshotHotkey(hkList.find(item => item.name === 'Record Snapshot')?.shortcut ?? 'Ctrl+Shift+S');
       setAudioDevices(capabilities.audioDevices || []);
@@ -447,7 +470,11 @@ export const CapturePage: FC = () => {
       setScreenshotHotkey(findKey('Screenshot', 'F1'));
       setRepeatCaptureHotkey(findKey('Repeat Last Capture', 'Shift+F1'));
       setPinPasteHotkey(findKey('Pin Paste', 'F3'));
+      setPinHideAllHotkey(findKey('Pin Hide All', 'Ctrl+Alt+Shift+H'));
+      setPinToggleHotkey(findKey('Pin Toggle', 'Ctrl+Alt+Shift+X'));
+      setPinArrangeHotkey(findKey('Pin Arrange', 'Ctrl+Alt+Shift+G'));
       setRecordHotkey(findKey('Record', 'Ctrl+Shift+R'));
+      setQuickFullscreenRecordHotkey(findKey('Quick Fullscreen Record', ''));
       setRecordPauseHotkey(findKey('Record Pause', 'Ctrl+Shift+P'));
       setRecordSnapshotHotkey(findKey('Record Snapshot', 'Ctrl+Shift+S'));
       setEditingExclusionHotkey(prev => (prev ? refreshed.find(item => item.name === prev.name) ?? null : null));
@@ -461,7 +488,17 @@ export const CapturePage: FC = () => {
   });
 
   const rebindHotkey = async (
-    name: 'Screenshot' | 'Repeat Last Capture' | 'Pin Paste' | 'Record' | 'Record Pause' | 'Record Snapshot',
+    name:
+      | 'Screenshot'
+      | 'Repeat Last Capture'
+      | 'Pin Paste'
+      | 'Pin Hide All'
+      | 'Pin Toggle'
+      | 'Pin Arrange'
+      | 'Record'
+      | 'Quick Fullscreen Record'
+      | 'Record Pause'
+      | 'Record Snapshot',
     value: string,
   ) => {
     try {
@@ -473,7 +510,11 @@ export const CapturePage: FC = () => {
       if (name === 'Screenshot') setScreenshotHotkey(result.shortcut ?? value);
       else if (name === 'Repeat Last Capture') setRepeatCaptureHotkey(result.shortcut ?? value);
       else if (name === 'Pin Paste') setPinPasteHotkey(result.shortcut ?? value);
+      else if (name === 'Pin Hide All') setPinHideAllHotkey(result.shortcut ?? value);
+      else if (name === 'Pin Toggle') setPinToggleHotkey(result.shortcut ?? value);
+      else if (name === 'Pin Arrange') setPinArrangeHotkey(result.shortcut ?? value);
       else if (name === 'Record') setRecordHotkey(result.shortcut ?? value);
+      else if (name === 'Quick Fullscreen Record') setQuickFullscreenRecordHotkey(result.shortcut ?? value);
       else if (name === 'Record Pause') setRecordPauseHotkey(result.shortcut ?? value);
       else setRecordSnapshotHotkey(result.shortcut ?? value);
 
@@ -1082,12 +1123,119 @@ export const CapturePage: FC = () => {
                 />
               </div>
             </SettingRow>
+            <SettingRow
+              label={
+                <div className="capture-page__inline-label">
+                  <span>{t('general.shortcutPinHideAll', 'Hide / Show All Pins')}</span>
+                  <HotkeyStatusBadge entry={getHotkey('Pin Hide All')} />
+                </div>
+              }
+              description={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.pinHideAllShortcutDesc' as any, 'Hide all screen pins at once and press again to restore them (e.g. bind to Ctrl+Q)'),
+              )}
+            >
+              <div className="capture-page__inline-actions">
+                {renderExclusionButton('Pin Hide All')}
+                <HotkeyRecorder
+                  id="capture-pin-hide-all-shortcut"
+                  value={pinHideAllHotkey}
+                  ariaLabel={t('general.shortcutPinHideAll', 'Hide / Show All Pins')}
+                  onChange={(v) => void rebindHotkey('Pin Hide All', v)}
+                />
+              </div>
+            </SettingRow>
+            <SettingRow
+              label={
+                <div className="capture-page__inline-label">
+                  <span>{t('general.shortcutPinToggle', 'Toggle Pin Click-Through')}</span>
+                  <HotkeyStatusBadge entry={getHotkey('Pin Toggle')} />
+                </div>
+              }
+              description={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.pinToggleShortcutDesc' as any, 'Toggle click-through mode on the pin under the cursor so clicks pass through to windows underneath'),
+              )}
+            >
+              <div className="capture-page__inline-actions">
+                {renderExclusionButton('Pin Toggle')}
+                <HotkeyRecorder
+                  id="capture-pin-toggle-shortcut"
+                  value={pinToggleHotkey}
+                  ariaLabel={t('general.shortcutPinToggle', 'Toggle Pin Click-Through')}
+                  onChange={(v) => void rebindHotkey('Pin Toggle', v)}
+                />
+              </div>
+            </SettingRow>
+            <SettingRow
+              label={
+                <div className="capture-page__inline-label">
+                  <span>{t('general.shortcutPinArrange', 'Arrange All Pins')}</span>
+                  <HotkeyStatusBadge entry={getHotkey('Pin Arrange')} />
+                </div>
+              }
+              description={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.pinArrangeShortcutDesc' as any, 'Neatly arrange all active screen pins into an organized layout'),
+              )}
+            >
+              <div className="capture-page__inline-actions">
+                {renderExclusionButton('Pin Arrange')}
+                <HotkeyRecorder
+                  id="capture-pin-arrange-shortcut"
+                  value={pinArrangeHotkey}
+                  ariaLabel={t('general.shortcutPinArrange', 'Arrange All Pins')}
+                  onChange={(v) => void rebindHotkey('Pin Arrange', v)}
+                />
+              </div>
+            </SettingRow>
             <Toggle
               id="capture-pin-auto-ocr"
               label={t('capture.pinAutoOcrTitle')}
               description={t('capture.pinAutoOcrDesc')}
               checked={liveTextOnPin}
               onChange={(v) => updateLiveTextOnPin(v)}
+            />
+            <SettingRow
+              label={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.pinInteractionModeTitle' as any, 'Pin Text & Drag Interaction Mode'),
+              )}
+              description={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.pinInteractionModeDesc' as any, 'Choose the default left-drag behavior when a pin contains recognized text'),
+              )}
+            >
+              <Select
+                id="capture-pin-interaction-mode"
+                value={capture.pinInteractionMode ?? 'text_first'}
+                onChange={(v) => updateCapture('pinInteractionMode', v as 'text_first' | 'drag_first')}
+                options={[
+                  {
+                    value: 'text_first',
+                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    label: String(t('capture.pinInteractionTextFirst' as any, 'Text Selection First (Default): Drag text to select, hold Space to move pin')),
+                  },
+                  {
+                    value: 'drag_first',
+                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    label: String(t('capture.pinInteractionDragFirst' as any, 'Drag First: Drag anywhere to move pin, hold Alt or right-click to select text')),
+                  },
+                ]}
+              />
+            </SettingRow>
+            <Toggle
+              id="capture-pin-show-border"
+              label={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.pinShowBorderTitle' as any, 'Show Pin Border'),
+              )}
+              description={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.pinShowBorderDesc' as any, 'Draw a subtle border around pinned images (when off, only click-through pins keep a cyan indicator)'),
+              )}
+              checked={capture.pinShowBorder ?? true}
+              onChange={(v) => updateCapture('pinShowBorder', v)}
             />
             <SettingRow
               label={t('capture.pinDoubleClickActionTitle', 'Double-Click Pin Action')}
@@ -1111,7 +1259,15 @@ export const CapturePage: FC = () => {
               <Select
                 id="capture-pin-midclick-action"
                 value={capture.pinMiddleClickAction ?? 'reset_scale'}
-                onChange={(v) => updateCapture('pinMiddleClickAction', v as 'reset_scale' | 'close' | 'fold')}
+                onChange={(v) => {
+                  const next = v as 'reset_scale' | 'close' | 'fold';
+                  setCapture(prev => ({
+                    ...prev,
+                    pinMiddleClickAction: next,
+                    pinMiddleClickClose: next === 'close',
+                  }));
+                  updateCapture('pinMiddleClickAction', next);
+                }}
                 options={[
                   { value: 'reset_scale', label: t('capture.pinActionResetScale', 'Reset to 1:1 Size (Default)') },
                   { value: 'close', label: t('capture.pinActionClose', 'Close Pin') },
@@ -1119,6 +1275,61 @@ export const CapturePage: FC = () => {
                 ]}
               />
             </SettingRow>
+          </Card>
+        </SettingGroup>
+
+        <SettingGroup
+          title={String(
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            t('capture.pinToolbarButtonsTitle' as any, 'Hover Toolbar & Explorer Integration'),
+          )}
+          icon={<Sparkles size={18} />}
+        >
+          <Card>
+            <Toggle
+              id="capture-pin-toolbar-annotate"
+              label={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.pinToolbarShowAnnotateTitle' as any, 'Show Edit / Markup Button'),
+              )}
+              description={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.pinToolbarButtonsDesc' as any, 'Choose which quick-action buttons appear on the pin hover toolbar'),
+              )}
+              checked={capture.pinToolbarShowAnnotate ?? true}
+              onChange={(v) => updateCapture('pinToolbarShowAnnotate', v)}
+            />
+            <Toggle
+              id="capture-pin-toolbar-ocr"
+              label={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.pinToolbarShowOcrTitle' as any, 'Show Extract Text (OCR) Button'),
+              )}
+              checked={capture.pinToolbarShowOcr ?? true}
+              onChange={(v) => updateCapture('pinToolbarShowOcr', v)}
+            />
+            <Toggle
+              id="capture-pin-toolbar-translate"
+              label={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.pinToolbarShowTranslateTitle' as any, 'Show Translate In-Place Button'),
+              )}
+              checked={capture.pinToolbarShowTranslate ?? true}
+              onChange={(v) => updateCapture('pinToolbarShowTranslate', v)}
+            />
+            <Toggle
+              id="capture-context-menu-pin-image"
+              label={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.contextMenuPinImageTitle' as any, 'Explorer Right-Click "Pin Image to Screen"'),
+              )}
+              description={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('capture.contextMenuPinImageDesc' as any, 'Add a "Pin Image to Screen" action to image files in Windows Explorer (per-user HKCU, instant effect)'),
+              )}
+              checked={capture.contextMenuPinImage ?? false}
+              onChange={(v) => updateCapture('contextMenuPinImage', v)}
+            />
           </Card>
         </SettingGroup>
 
@@ -1194,6 +1405,37 @@ export const CapturePage: FC = () => {
                 value={recordHotkey}
                 onChange={(v) => void rebindHotkey('Record', v)}
               />
+            </SettingRow>
+            <SettingRow
+              label={
+                <div className="capture-page__inline-label">
+                  <span>
+                    {String(
+                      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                      t('general.shortcutQuickFullscreenRecord' as any, 'Quick Fullscreen Record'),
+                    )}
+                  </span>
+                  <HotkeyStatusBadge entry={getHotkey('Quick Fullscreen Record')} />
+                </div>
+              }
+              description={String(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                t('recording.quickFullscreenShortcutDesc' as any, 'Skip the selection overlay and immediately start or stop fullscreen recording on the cursor\'s monitor (unbound by default)'),
+              )}
+            >
+              <div className="capture-page__inline-actions">
+                {renderExclusionButton('Quick Fullscreen Record')}
+                <HotkeyRecorder
+                  id="recording-quick-fullscreen-shortcut"
+                  value={quickFullscreenRecordHotkey}
+                  ariaLabel={String(
+                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    t('general.shortcutQuickFullscreenRecord' as any, 'Quick Fullscreen Record'),
+                  )}
+                  placeholder={t('capture.actionShortcutUnboundPlaceholder', 'Unbound (click to set)')}
+                  onChange={(v) => void rebindHotkey('Quick Fullscreen Record', v)}
+                />
+              </div>
             </SettingRow>
             <SettingRow
               label={

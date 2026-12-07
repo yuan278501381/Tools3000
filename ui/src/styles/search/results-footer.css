@@ -1372,6 +1372,16 @@
     color: #fbbf24;
 }
 
+.file-bookmark-badge--setting {
+    background: color-mix(in srgb, var(--info) 12%, var(--bg-elevated));
+    border-color: color-mix(in srgb, var(--info) 30%, var(--card-border));
+    color: #2563eb;
+}
+
+:root:not([data-theme="light"]) .file-bookmark-badge--setting {
+    color: var(--info);
+}
+
 .file-bookmark-badge--bookmark {
     background: color-mix(in srgb, var(--primary) 11%, var(--bg-elevated));
     border-color: color-mix(in srgb, var(--primary) 28%, var(--card-border));

@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import {
   Search,
   Pin,
+  BookmarkPlus,
+  BookmarkCheck,
   Minus,
   Maximize2,
   Minimize2,
@@ -58,6 +60,9 @@ export interface SearchHeaderProps {
   showSyntaxHelp: boolean;
   onToggleSyntaxHelp: () => void;
   onResetPlacement: () => void;
+  canPinCurrentSearch?: boolean;
+  isCurrentSearchPinned?: boolean;
+  onPinCurrentSearch?: () => void;
   searchHistory?: SearchHistoryEntry[];
   showHistoryMenu?: boolean;
   onToggleHistoryMenu?: () => void;
@@ -95,6 +100,9 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
   onToggleViewSettings,
   showSyntaxHelp,
   onToggleSyntaxHelp,
+  canPinCurrentSearch = false,
+  isCurrentSearchPinned = false,
+  onPinCurrentSearch,
   searchHistory = [],
   showHistoryMenu = false,
   onToggleHistoryMenu,
@@ -394,6 +402,30 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
           aria-label={t('search.clearQuery', 'Clear search query')}
         >
           <X size={15} aria-hidden="true" />
+        </button>
+      )}
+
+      {canPinCurrentSearch && onPinCurrentSearch && (
+        <button
+          type="button"
+          className={`search-pin-current-btn ${isCurrentSearchPinned ? 'search-pin-current-btn--active' : ''}`}
+          onClick={() => onPinCurrentSearch()}
+          title={
+            isCurrentSearchPinned
+              ? t('search.pinnedCurrentEditTip', 'Already pinned to home (click to edit)')
+              : t('search.pinnedCurrentTip', 'Pin current search to home')
+          }
+          aria-label={
+            isCurrentSearchPinned
+              ? t('search.pinnedCurrentEditTip', 'Already pinned to home (click to edit)')
+              : t('search.pinnedCurrentTip', 'Pin current search to home')
+          }
+        >
+          {isCurrentSearchPinned ? (
+            <BookmarkCheck size={15} aria-hidden="true" />
+          ) : (
+            <BookmarkPlus size={15} aria-hidden="true" />
+          )}
         </button>
       )}
 

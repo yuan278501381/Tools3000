@@ -1227,7 +1227,7 @@ static nlohmann::json buildLocalFusedResultsShared(
     if (enableAppsAndCommands &&
         tools3000::search::SystemCommandCatalog::shouldMixLauncherInGeneralQuery(query)) {
         mixedCommands = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
-            query, 8u, /*allowEmptyQuery=*/false, isPreferChineseLanguageFromConfig());
+            query, 10u, /*allowEmptyQuery=*/false, isPreferChineseLanguageFromConfig());
         mixedApps = tools3000::search::InstalledAppIndex::instance().searchLocalApps(
             query, 12u, /*allowEmptyQuery=*/false);
 
@@ -1324,9 +1324,20 @@ public:
         if (!initializePipeEndpoint()) return false;
         g_searchWindowExplicitlyShown.store(false);
         tools3000::search::InstalledAppIndex::instance().setPortableAppDirs(readPortableAppDirsFromConfig());
-        syncSearchPreviewShortcutToHook(
-            tools3000::core::ConfigManager::instance().get<std::string>(
-                "/search/previewShortcut", tools3000::core::kDefaultSearchPreviewShortcut));
+        {
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            const std::string rawPreview = cfg.get<std::string>(
+                "/search/previewShortcut", tools3000::core::kDefaultSearchPreviewShortcut);
+            const std::string toggleSearchHk = cfg.get<std::string>(
+                "/hotkeys/Toggle Search", "Alt+Space");
+            const bool previewCustomized = cfg.get<bool>("/search/previewShortcutCustomized", false);
+            const std::string effectivePreview = tools3000::core::resolveEffectiveSearchPreviewShortcut(
+                rawPreview, toggleSearchHk, previewCustomized);
+            if (effectivePreview != rawPreview) {
+                cfg.set<std::string>("/search/previewShortcut", effectivePreview);
+            }
+            syncSearchPreviewShortcutToHook(effectivePreview);
+        }
 
         auto& mb = tools3000::core::MessageBridge::instance();
         
@@ -1384,17 +1395,19 @@ public:
                 return makeOfflineResponse(std::move(bmResults), t0);
             }
 
-            // ── 2. 极客系统命令离线直搜 (`cmd:` 前缀，0ms 响应，绝不拉起全盘索引服务) ──
+            // ── 2. 极客系统命令 & Windows 10/11 系统设置离线直搜 (`cmd:` / `set:` / `setting:` / `settings:` 前缀，0ms 响应，绝不拉起全盘索引服务) ──
             const auto cmdParsed = tools3000::search::SystemCommandCatalog::parseCommandQuery(query);
             if (cmdParsed.isExplicitCommandQuery) {
                 const auto t0 = std::chrono::steady_clock::now();
+                const size_t explicitCmdLimit = (std::min<size_t>)(
+                    200u, (std::max<size_t>)(safeOfflineLimit, 50u));
                 auto cmdResults = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
-                    cmdParsed.cleanQuery, safeOfflineLimit, /*allowEmptyQuery=*/true,
-                    isPreferChineseLanguageFromConfig());
+                    cmdParsed.cleanQuery, explicitCmdLimit, /*allowEmptyQuery=*/true,
+                    isPreferChineseLanguageFromConfig(), cmdParsed.settingsOnly);
                 tools3000::search::LauncherFrecencyStore::instance().applyToResults(cmdResults);
                 tools3000::search::FusionOptions opts;
                 opts.profile = tools3000::search::RankingProfile::LauncherFirst;
-                opts.maxTotalResults = safeOfflineLimit;
+                opts.maxTotalResults = explicitCmdLimit;
                 auto sorted = tools3000::search::fuseSearchResults(
                     nlohmann::json::array(), nlohmann::json::array(), cmdResults, nlohmann::json::array(), opts);
                 return makeOfflineResponse(std::move(sorted), t0);
@@ -1944,8 +1957,11 @@ public:
             auto& cfg = tools3000::core::ConfigManager::instance();
             std::string hotkey = cfg.get<std::string>("/hotkeys/Toggle Search", "Alt+Space");
             std::string folderHotkey = cfg.get<std::string>("/hotkeys/Search In Current Folder", "");
-            std::string previewShortcut = cfg.get<std::string>(
+            const std::string rawPreviewShortcut = cfg.get<std::string>(
                 "/search/previewShortcut", tools3000::core::kDefaultSearchPreviewShortcut);
+            const bool previewShortcutCustomized = cfg.get<bool>("/search/previewShortcutCustomized", false);
+            std::string previewShortcut = tools3000::core::resolveEffectiveSearchPreviewShortcut(
+                rawPreviewShortcut, hotkey, previewShortcutCustomized);
             int maxResults = cfg.get<int>("/search/maxResults", 50);
             std::string defaultCategory = cfg.get<std::string>("/search/defaultCategory", "all");
             bool caseSensitive = cfg.get<bool>("/search/caseSensitive", false);
@@ -2029,6 +2045,7 @@ public:
                 {"hotkey", hotkey},
                 {"folderHotkey", folderHotkey},
                 {"previewShortcut", previewShortcut},
+                {"previewShortcutCustomized", previewShortcutCustomized},
                 {"maxResults", maxResults},
                 {"defaultCategory", defaultCategory},
                 {"defaultSearchMode", defaultSearchMode},
@@ -2121,6 +2138,7 @@ public:
                     updatedPreviewShortcut.pop_back();
                 }
                 searchPatch["previewShortcut"] = updatedPreviewShortcut;
+                searchPatch["previewShortcutCustomized"] = true;
                 hasPreviewShortcutUpdate = true;
             }
             if (params.contains("maxResults") && params["maxResults"].is_number()) {

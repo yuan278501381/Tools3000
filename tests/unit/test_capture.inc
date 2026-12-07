@@ -20,6 +20,9 @@
 #include "capture/MarkupCurvedText.h"
 #include "capture/MarkupFontCatalog.h"
 #include "capture/PinContextMenu.h"
+#include "capture/PinFloatingBarWindow.h"
+#include "capture/PinImageContextMenu.h"
+#include "capture/StudioSingleLineEditor.h"
 #include "capture/InPlaceTranslateEngine.h"
 
 TEST(CaptureBackendTest, Direct3DAndGdiSmoke) {
@@ -14984,7 +14987,7 @@ TEST(CaptureMarkupRegression20261116, MultiPointPolylineAndCentripetalSmoothCurv
 TEST(PinContextMenuTest, CognitiveLoadArchitectureAndDynamicStateBadges) {
     using namespace tools3000::capture;
 
-    // 1. 单张默认贴图：一级可选菜单项严格收敛至 6 项，自动隐藏多贴图批处理，0 括号多别名噪音
+    // 1. 单张默认贴图：一级可选菜单项为 7 项（含批量管理以随时「隐藏全部贴图」），且单张时不展示「关闭其他贴图」，0 括号多别名噪音
     PinContextMenuSnapshot singleSnap{};
     singleSnap.isChinese = true;
     singleSnap.totalPinCount = 1;
@@ -15005,6 +15008,8 @@ TEST(PinContextMenuTest, CognitiveLoadArchitectureAndDynamicStateBadges) {
 
     size_t selectableCount = 0;
     bool hasBatchManageInSingle = false;
+    bool hasHideAllInSingle = false;
+    bool hasCloseOthersInSingle = false;
     auto verifyCleanShortcuts = [](const std::vector<PinMenuItem>& list, auto& selfRef) -> void {
         for (const auto& item : list) {
             if (item.isSeparator) continue;
@@ -15023,11 +15028,17 @@ TEST(PinContextMenuTest, CognitiveLoadArchitectureAndDynamicStateBadges) {
             ++selectableCount;
             if (item.label.find(L"批量") != std::wstring::npos) {
                 hasBatchManageInSingle = true;
+                for (const auto& sub : item.submenu) {
+                    if (sub.command.action == PinMenuAction::ToggleHideAllPins) hasHideAllInSingle = true;
+                    if (sub.command.action == PinMenuAction::CloseOtherPins) hasCloseOthersInSingle = true;
+                }
             }
         }
     }
-    EXPECT_EQ(selectableCount, 6u);
-    EXPECT_FALSE(hasBatchManageInSingle);
+    EXPECT_EQ(selectableCount, 7u);
+    EXPECT_TRUE(hasBatchManageInSingle);
+    EXPECT_TRUE(hasHideAllInSingle);
+    EXPECT_FALSE(hasCloseOthersInSingle);
 
     // 2. 多贴图 + 局部 OCR 选字 + 非默认缩放/反色 + 宝石色分组：动态置顶与状态微标外显
     PinContextMenuSnapshot richSnap{};
@@ -22897,4 +22908,166 @@ TEST(CaptureLiveQrRadarTest, SafeHttpUrlWhitelistAndPreviewSanitizer) {
         EXPECT_EQ(results.front().text, "https://tools3000.org/download");
         EXPECT_EQ(extractSafeHttpUrl(results.front().text), "https://tools3000.org/download");
     }
+}
+
+TEST(StudioSingleLineEditorTest, CaretNavigationSelectionInsertAndFilenameSanitizer) {
+    using namespace tools3000::capture;
+
+    std::wstring text = L"Hello World";
+    StudioSingleLineEditState state{};
+    state.resetToEnd(text);
+    EXPECT_EQ(state.caret, text.size());
+    EXPECT_EQ(state.anchor, text.size());
+
+    // 1. Ctrl+Left 按词回退到 "World" 起点并插入 "Tools3000 "
+    auto r1 = StudioSingleLineEditor::handleKeyDown(nullptr, VK_LEFT, true, false, text, state, 64, false);
+    EXPECT_TRUE(r1.handled);
+    EXPECT_FALSE(r1.textChanged);
+    EXPECT_EQ(state.caret, 6u);
+    EXPECT_EQ(state.anchor, 6u);
+
+    EXPECT_TRUE(StudioSingleLineEditor::handleCharInput(L'T', text, state, 64, false));
+    EXPECT_TRUE(StudioSingleLineEditor::handleCharInput(L' ', text, state, 64, false));
+    EXPECT_EQ(text, L"Hello T World");
+    EXPECT_EQ(state.caret, 8u);
+
+    // 2. Shift+Home 选中到行首，再按 Delete 删除选中前缀
+    auto r2 = StudioSingleLineEditor::handleKeyDown(nullptr, VK_HOME, false, true, text, state, 64, false);
+    EXPECT_TRUE(r2.handled);
+    EXPECT_EQ(state.caret, 0u);
+    EXPECT_EQ(state.anchor, 8u);
+
+    auto r3 = StudioSingleLineEditor::handleKeyDown(nullptr, VK_DELETE, false, false, text, state, 64, false);
+    EXPECT_TRUE(r3.handled);
+    EXPECT_TRUE(r3.textChanged);
+    EXPECT_EQ(text, L"World");
+    EXPECT_EQ(state.caret, 0u);
+
+    // 3. End + Backspace 与 Ctrl+A 全选替换
+    StudioSingleLineEditor::handleKeyDown(nullptr, VK_END, false, false, text, state, 64, false);
+    EXPECT_EQ(state.caret, 5u);
+    StudioSingleLineEditor::handleKeyDown(nullptr, VK_BACK, false, false, text, state, 64, false);
+    EXPECT_EQ(text, L"Worl");
+    StudioSingleLineEditor::handleKeyDown(nullptr, 'A', true, false, text, state, 64, false);
+    EXPECT_EQ(state.anchor, 0u);
+    EXPECT_EQ(state.caret, 4u);
+    EXPECT_TRUE(StudioSingleLineEditor::handleCharInput(L'X', text, state, 64, false));
+    EXPECT_EQ(text, L"X");
+
+    // 4. 导出文件名模式严格拦截 Windows 非法路径字符
+    EXPECT_FALSE(StudioSingleLineEditor::handleCharInput(L':', text, state, 64, true));
+    EXPECT_FALSE(StudioSingleLineEditor::handleCharInput(L'/', text, state, 64, true));
+    EXPECT_EQ(StudioSingleLineEditor::sanitizePastedSingleLine(L"demo:2026/a*b?\r\nline2", true), L"demo2026abline2");
+    EXPECT_EQ(StudioSingleLineEditor::sanitizePastedSingleLine(L"Line1\r\nLine2", false), L"Line1 Line2");
+}
+
+TEST(PinInputControllerWorkstreamBTest, SmallPinResizeGuardDragFirstAndToolbarOptions) {
+    using namespace tools3000::capture;
+
+    // 1. 单行文字条贴图 (200x24px) 边缘缩放热区严格收紧至 extent / 5 (= 4px)，确保中段文字可安全划词不被缩放吃掉
+    const RECT stripRect{100, 100, 300, 124};
+    EXPECT_FALSE(PinInputController::hitTestResize(stripRect, POINT{200, 112}, 1.0f, 1.0f).active());
+    EXPECT_FALSE(PinInputController::hitTestResize(stripRect, POINT{200, 106}, 1.0f, 1.0f).active());
+    EXPECT_FALSE(PinInputController::hitTestResize(stripRect, POINT{200, 118}, 1.0f, 1.0f).active());
+    const auto topHit = PinInputController::hitTestResize(stripRect, POINT{200, 101}, 1.0f, 1.0f);
+    EXPECT_TRUE(topHit.active());
+    EXPECT_EQ(topHit.direction.y, -1);
+    const auto bottomHit = PinInputController::hitTestResize(stripRect, POINT{200, 122}, 1.0f, 1.0f);
+    EXPECT_TRUE(bottomHit.active());
+    EXPECT_EQ(bottomHit.direction.y, 1);
+
+    // 2. dragFirstMode 默认左键拖拽移动贴图，仅在显式开启选字态或 Alt 辅助态下走划词
+    PinLiveTextState lt{};
+    lt.liveTextEnabled = true;
+    lt.ocrReady = true;
+    lt.hitTextBlock = true;
+    lt.dragFirstMode = true;
+    EXPECT_EQ(PinInputController::resolveLeftPressMode(lt, false), PinLeftPressMode::StartWindowDrag);
+    EXPECT_EQ(PinInputController::resolveCursorKind(lt), PinCursorKind::MoveWindow);
+    lt.altHeld = true;
+    EXPECT_EQ(PinInputController::resolveLeftPressMode(lt, false), PinLeftPressMode::StartLiveTextSelection);
+    EXPECT_EQ(PinInputController::resolveCursorKind(lt), PinCursorKind::TextBeam);
+    lt.altHeld = false;
+    lt.textSelectionMode = true;
+    EXPECT_EQ(PinInputController::resolveLeftPressMode(lt, false), PinLeftPressMode::StartLiveTextSelection);
+
+    // 3. 悬停工具栏按钮按需显示开关：关闭 OCR 与翻译按钮后工具栏自动收缩并隐藏对应按钮槽位 (索引 4/5)
+    PinHoverToolbarOptions opts{};
+    opts.showAnnotate = true;
+    opts.showOcr = false;
+    opts.showTranslate = false;
+    const auto fullLayout = PinInputController::computeHoverToolbarLayout(400.0f, 240.0f, 1.0f, PinHoverToolbarOptions{});
+    const auto slimLayout = PinInputController::computeHoverToolbarLayout(400.0f, 240.0f, 1.0f, opts);
+    EXPECT_GT(slimLayout.buttons[3].right, slimLayout.buttons[3].left);
+    EXPECT_LE(slimLayout.buttons[4].right, slimLayout.buttons[4].left);
+    EXPECT_LE(slimLayout.buttons[5].right, slimLayout.buttons[5].left);
+    EXPECT_LT(slimLayout.toolbarRect.right - slimLayout.toolbarRect.left,
+              fullLayout.toolbarRect.right - fullLayout.toolbarRect.left);
+}
+
+TEST(CaptureShortcutPolicyMouseMiddleTest, ParseNormalizeAndMatchMouseMiddle) {
+    using namespace tools3000::capture;
+
+    bool valid = false;
+    const auto mid = parseCaptureActionShortcut("MouseMiddle", &valid);
+    EXPECT_TRUE(valid);
+    EXPECT_TRUE(mid.isBound());
+    EXPECT_TRUE(mid.isMouseButton());
+    EXPECT_EQ(mid.vk, static_cast<WPARAM>(VK_MBUTTON));
+    EXPECT_EQ(mid.canonical, "MouseMiddle");
+    EXPECT_TRUE(mid.matches(VK_MBUTTON, false, false, false, false));
+    EXPECT_FALSE(mid.matches(VK_MBUTTON, true, false, false, false));
+
+    const auto ctrlMid = parseCaptureActionShortcut("ctrl+middleclick", &valid);
+    EXPECT_TRUE(valid);
+    EXPECT_TRUE(ctrlMid.isMouseButton());
+    EXPECT_EQ(ctrlMid.canonical, "Ctrl+MouseMiddle");
+    EXPECT_TRUE(ctrlMid.matches(VK_MBUTTON, true, false, false, false));
+
+    const auto kb = parseCaptureActionShortcut("Ctrl+T", &valid);
+    EXPECT_TRUE(valid);
+    EXPECT_FALSE(kb.isMouseButton());
+}
+
+TEST(PinFloatingBarWindowTest, DockedPlacementAboveFlipBelowAndHorizontalClamp) {
+    using namespace tools3000::capture;
+
+    const RECT workArea{0, 0, 1920, 1040};
+
+    // 1. 常规贴图：优先贴靠在贴图正上方，并水平居中对齐贴图
+    const RECT midPin{500, 300, 620, 328};
+    const auto above = PinFloatingBarWindow::computeDockedPlacement(midPin, 240.0f, 32.0f, 1.0f, workArea, true);
+    EXPECT_FALSE(above.placedBelow);
+    EXPECT_LT(above.windowPos.y + static_cast<LONG>(above.panelRect.bottom), midPin.top);
+
+    // 2. 贴靠屏幕顶部边缘的扁平贴图：上方空间不足自动翻转到贴图正下方，绝不越出工作区顶部
+    const RECT topPin{500, 4, 620, 32};
+    const auto below = PinFloatingBarWindow::computeDockedPlacement(topPin, 240.0f, 32.0f, 1.0f, workArea, true);
+    EXPECT_TRUE(below.placedBelow);
+    EXPECT_GE(below.windowPos.y + static_cast<LONG>(below.panelRect.top), topPin.bottom);
+
+    // 3. 紧靠右边缘的小贴图：浮窗面板右边界自动钳制在 workArea.right 内
+    const RECT rightPin{1860, 400, 1916, 428};
+    const auto clamped = PinFloatingBarWindow::computeDockedPlacement(rightPin, 260.0f, 32.0f, 1.0f, workArea, true);
+    EXPECT_LE(clamped.windowPos.x + static_cast<LONG>(clamped.panelRect.right), workArea.right);
+    EXPECT_GE(clamped.windowPos.x + static_cast<LONG>(clamped.panelRect.left), workArea.left);
+}
+
+TEST(PinImageContextMenuTest, ShellCommandAndTempHkcuRoundTrip) {
+    using namespace tools3000::capture;
+
+    const std::wstring cmd = PinImageContextMenu::buildShellCommand(L"C:\\Program Files\\Tools3000\\Tools3000.exe");
+    EXPECT_EQ(cmd, L"\"C:\\Program Files\\Tools3000\\Tools3000.exe\" --pin-image \"%1\"");
+
+    // 仅在独立单元测试隔离键下执行 HKCU 读写与清理闭环，绝不污染真实系统右键菜单
+    constexpr const wchar_t* kTestSubKey = L"Software\\Tools3000_UnitTest_PinImageContextMenu";
+    PinImageContextMenu::syncExplorerContextMenu(false, {}, {}, kTestSubKey);
+    EXPECT_FALSE(PinImageContextMenu::isExplorerContextMenuRegistered(kTestSubKey));
+
+    EXPECT_TRUE(PinImageContextMenu::syncExplorerContextMenu(
+        true, L"C:\\Tools3000\\Tools3000.exe", L"Pin Image to Screen", kTestSubKey));
+    EXPECT_TRUE(PinImageContextMenu::isExplorerContextMenuRegistered(kTestSubKey));
+
+    EXPECT_TRUE(PinImageContextMenu::syncExplorerContextMenu(false, {}, {}, kTestSubKey));
+    EXPECT_FALSE(PinImageContextMenu::isExplorerContextMenuRegistered(kTestSubKey));
 }

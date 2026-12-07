@@ -2273,6 +2273,12 @@ bool WinUtils::isWindowFullscreen(HWND hwnd) {
     // 允许 2px 容差，兼容 DWM Focus Assist 避让缩进 (vw-1, vh-1) 与高分屏 DPI 舍入误差
     constexpr LONG kFullscreenTolerancePx = 2;
 
+    auto isRunningD3dExclusiveFullscreen = []() noexcept -> bool {
+        QUERY_USER_NOTIFICATION_STATE quns = QUNS_NOT_PRESENT;
+        return SUCCEEDED(SHQueryUserNotificationState(&quns)) &&
+               quns == QUNS_RUNNING_D3D_FULL_SCREEN;
+    };
+
     // 若具有标准标题栏（WS_CAPTION），常规最大化窗口 (IsZoomed) 非全屏；
     // 但部分 DXGI / SDL2 全屏游戏保留了 WS_CAPTION 样式位且未处于最大化状态，其客户区覆盖整个物理显示器
     LONG style = GetWindowLongW(hwnd, GWL_STYLE);
@@ -2293,8 +2299,33 @@ bool WinUtils::isWindowFullscreen(HWND hwnd) {
                 ptBottomRight.y >= mi.rcMonitor.bottom - kFullscreenTolerancePx);
     }
 
+    // 无 WS_CAPTION 的无边框自定义标题栏桌面应用（如 PhotoCraft、Electron/WPF/Avalonia/自绘图形软件）：
+    // 若处于标准最大化状态 (IsZoomed) 且系统未报告 D3D 独占全屏 (QUNS_RUNNING_D3D_FULL_SCREEN)，
+    // 属于常规最大化窗口而非全屏独占应用，绝不可误判为全屏（即便任务栏自动隐藏使 rcWork == rcMonitor）。
+    const bool d3dExclusive = isRunningD3dExclusiveFullscreen();
+    if (IsZoomed(hwnd) && !d3dExclusive) {
+        return false;
+    }
+
     RECT rcWindow{};
     if (!GetWindowRect(hwnd, &rcWindow)) return false;
+
+    // 若当前显示器存在可见任务栏（rcWork 严格小于 rcMonitor），窗口仅贴合工作区而非压住任务栏时非全屏
+    const bool hasVisibleTaskbar =
+        (mi.rcWork.left != mi.rcMonitor.left ||
+         mi.rcWork.top != mi.rcMonitor.top ||
+         mi.rcWork.right != mi.rcMonitor.right ||
+         mi.rcWork.bottom != mi.rcMonitor.bottom);
+    if (hasVisibleTaskbar && !d3dExclusive) {
+        const bool withinWorkArea =
+            (rcWindow.left >= mi.rcWork.left - kFullscreenTolerancePx &&
+             rcWindow.top >= mi.rcWork.top - kFullscreenTolerancePx &&
+             rcWindow.right <= mi.rcWork.right + kFullscreenTolerancePx &&
+             rcWindow.bottom <= mi.rcWork.bottom + kFullscreenTolerancePx);
+        if (withinWorkArea) {
+            return false;
+        }
+    }
 
     // 判定无边框窗口是否覆盖整个物理显示器区域（含 2px 容差）
     return (rcWindow.left <= mi.rcMonitor.left + kFullscreenTolerancePx &&
@@ -2410,6 +2441,8 @@ inline bool isElectronOrIdeProductivityProcessName(std::wstring_view procFile) n
         L"slack.exe", L"teams.exe", L"zoom.exe", L"wemeetapp.exe",
         L"winword.exe", L"excel.exe", L"onenote.exe", L"outlook.exe",
         L"wps.exe", L"et.exe", L"photoshop.exe", L"illustrator.exe",
+        L"photocraft.exe", L"figma.exe", L"krita.exe", L"gimp-2.10.exe",
+        L"affinityphoto2.exe", L"affinitydesigner2.exe", L"clipstudiopaint.exe",
         L"acad.exe", L"blender.exe", L"unity.exe", L"unrealeditor.exe",
         L"ue4editor.exe", L"godot.exe", L"scrcpy.exe", L"explorer.exe", L"tools3000.exe"
     };
@@ -2828,8 +2861,11 @@ FullscreenScene WinUtils::classifyFullscreenScene(bool isFullscreen,
         return FullscreenScene::Productivity;
     }
 
-    // 7. 其余未知的全屏独占非生产力窗口（如自研引擎全屏 3D 游戏）默认按游戏场景保护
-    return FullscreenScene::Game;
+    // 7. 精准收敛原则（对齐 shouldSuspendWindowKitForContext）：
+    //    未知进程/未知类名的普通无边框最大化或全屏桌面软件（如 PhotoCraft、自绘设计/效率软件）
+    //    不再一刀切兜底归类为 Game，避免粗暴卸载剪贴板与全部全局热键；
+    //    仅在真实句柄态命中已知游戏、游戏引擎或内核 QUNS_RUNNING_D3D_FULL_SCREEN 时才归为 Game。
+    return FullscreenScene::Productivity;
 }
 
 FullscreenScene WinUtils::classifyWindowScene(HWND hwnd) {
@@ -2855,7 +2891,23 @@ FullscreenScene WinUtils::classifyWindowScene(HWND hwnd) {
     const std::wstring procPath = processPathFromPid(pid);
 
     if (isWindowFullscreen(hwnd)) {
-        return classifyFullscreenScene(true, procName, className, procPath);
+        const FullscreenScene scene = classifyFullscreenScene(true, procName, className, procPath);
+        if (scene == FullscreenScene::Productivity) {
+            const std::wstring_view procFile = extractFileNameView(
+                !procName.empty() ? std::wstring_view(procName) : std::wstring_view(procPath));
+            const bool knownNonGame =
+                isTools3000UiClassName(className) ||
+                isProductivityToolkitClassName(className) ||
+                (!procFile.empty() && isNonGameLauncherOrUtilityProcessName(procFile));
+            if (!knownNonGame) {
+                QUERY_USER_NOTIFICATION_STATE quns = QUNS_NOT_PRESENT;
+                if (SUCCEEDED(SHQueryUserNotificationState(&quns)) &&
+                    quns == QUNS_RUNNING_D3D_FULL_SCREEN) {
+                    return FullscreenScene::Game;
+                }
+            }
+        }
+        return scene;
     }
 
     // 针对明确已知的大型电竞/3D 游戏进程或安装于游戏库目录下的游戏，

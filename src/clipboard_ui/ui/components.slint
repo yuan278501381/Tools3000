@@ -47,6 +47,7 @@ export component WinIconButton inherits Rectangle {
     in property <image> icon-source;
     in property <bool> active: false;
     in property <bool> danger: false;
+    in property <bool> disabled: false;
     in property <string> tooltip-text: "";
     callback clicked();
     callback hover-tooltip(string, length, length);
@@ -54,12 +55,15 @@ export component WinIconButton inherits Rectangle {
     width: 30px;
     height: 30px;
     border-radius: 8px;
-    background: root.danger && ta.has-hover
-        ? ThemeTokens.danger-soft-bg
-        : root.active
-            ? ThemeTokens.accent-pill-bg
-            : (ta.has-hover ? ThemeTokens.pill-hover : transparent);
-    border-width: root.active ? 1px : 0px;
+    opacity: root.disabled ? 0.38 : 1.0;
+    background: root.disabled
+        ? transparent
+        : root.danger && ta.has-hover
+            ? ThemeTokens.danger-soft-bg
+            : root.active
+                ? ThemeTokens.accent-pill-bg
+                : (ta.has-hover ? ThemeTokens.pill-hover : transparent);
+    border-width: root.active && !root.disabled ? 1px : 0px;
     border-color: ThemeTokens.accent-subtle-border;
 
     VectorIcon {
@@ -67,15 +71,18 @@ export component WinIconButton inherits Rectangle {
         y: (parent.height - self.height) / 2;
         icon-source: root.icon-source;
         icon-size: 15px;
-        icon-color: root.danger && ta.has-hover
-            ? ThemeTokens.danger
-            : root.active
-                ? ThemeTokens.accent
-                : ThemeTokens.text-secondary;
+        icon-color: root.disabled
+            ? ThemeTokens.text-muted
+            : root.danger && ta.has-hover
+                ? ThemeTokens.danger
+                : root.active
+                    ? ThemeTokens.accent
+                    : ThemeTokens.text-secondary;
     }
 
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: !root.disabled;
+        mouse-cursor: root.disabled ? default : pointer;
         changed has-hover => {
             if (root.tooltip-text != "") {
                 root.hover-tooltip(
@@ -345,7 +352,7 @@ export component WindowDragStrip inherits TouchArea {
 
     moved => {
         if (self.pressed && !self.fired
-            && (abs(self.mouse-x - self.px) > 4px || abs(self.mouse-y - self.py) > 4px)) {
+            && (abs(self.mouse-x - self.px) > 3px || abs(self.mouse-y - self.py) > 3px)) {
             self.fired = true;
             root.drag-move-requested();
         }

@@ -147,6 +147,131 @@ impl Default for LocaleBundle {
     }
 }
 
+#[cfg(test)]
+const EXTRA_CLIPBOARD_KEYS: &[&str] = &[
+    "clearHistoryBtn",
+    "confirmClearHistoryBtn",
+    "historyClearedToast",
+    "copiedToast",
+];
+
+fn lookup_extra_builtin(lang: ClipboardLanguage, key: &str) -> &'static str {
+    match lang {
+        ClipboardLanguage::ZhCN => match key {
+            "clearHistoryBtn" => "清空历史（保留置顶）",
+            "confirmClearHistoryBtn" => "确认清空",
+            "historyClearedToast" => "已清空非置顶历史",
+            "copiedToast" => "已复制到剪贴板",
+            _ => "",
+        },
+        ClipboardLanguage::ZhTW => match key {
+            "clearHistoryBtn" => "清空歷史（保留釘選）",
+            "confirmClearHistoryBtn" => "確認清空",
+            "historyClearedToast" => "已清空未釘選歷史",
+            "copiedToast" => "已複製到剪貼簿",
+            _ => "",
+        },
+        ClipboardLanguage::EnUS => match key {
+            "clearHistoryBtn" => "Clear history (keep pinned)",
+            "confirmClearHistoryBtn" => "Confirm Clear",
+            "historyClearedToast" => "Cleared unpinned history",
+            "copiedToast" => "Copied to clipboard",
+            _ => "",
+        },
+        ClipboardLanguage::JaJP => match key {
+            "clearHistoryBtn" => "履歴をクリア（ピン留めを保持）",
+            "confirmClearHistoryBtn" => "クリア確認",
+            "historyClearedToast" => "ピン留め以外の履歴をクリアしました",
+            "copiedToast" => "クリップボードにコピーしました",
+            _ => "",
+        },
+        ClipboardLanguage::KoKR => match key {
+            "clearHistoryBtn" => "기록 지우기 (고정 항목 유지)",
+            "confirmClearHistoryBtn" => "지우기 확인",
+            "historyClearedToast" => "고정되지 않은 기록을 지웠습니다",
+            "copiedToast" => "클립보드에 복사되었습니다",
+            _ => "",
+        },
+        ClipboardLanguage::RuRU => match key {
+            "clearHistoryBtn" => "Очистить историю (сохранить закреплённые)",
+            "confirmClearHistoryBtn" => "Подтвердить",
+            "historyClearedToast" => "Незакреплённая история очищена",
+            "copiedToast" => "Скопировано в буфер обмена",
+            _ => "",
+        },
+        ClipboardLanguage::PtBR => match key {
+            "clearHistoryBtn" => "Limpar histórico (manter fixados)",
+            "confirmClearHistoryBtn" => "Confirmar",
+            "historyClearedToast" => "Histórico não fixado limpo",
+            "copiedToast" => "Copiado para a área de transferência",
+            _ => "",
+        },
+        ClipboardLanguage::EsES => match key {
+            "clearHistoryBtn" => "Limpiar historial (mantener fijados)",
+            "confirmClearHistoryBtn" => "Confirmar",
+            "historyClearedToast" => "Historial no fijado limpiado",
+            "copiedToast" => "Copiado al portapapeles",
+            _ => "",
+        },
+        ClipboardLanguage::DeDE => match key {
+            "clearHistoryBtn" => "Verlauf leeren (Angeheftete behalten)",
+            "confirmClearHistoryBtn" => "Bestätigen",
+            "historyClearedToast" => "Nicht angehefteter Verlauf geleert",
+            "copiedToast" => "In die Zwischenablage kopiert",
+            _ => "",
+        },
+        ClipboardLanguage::FrFR => match key {
+            "clearHistoryBtn" => "Effacer l'historique (garder les épinglés)",
+            "confirmClearHistoryBtn" => "Confirmer",
+            "historyClearedToast" => "Historique non épinglé effacé",
+            "copiedToast" => "Copié dans le presse-papiers",
+            _ => "",
+        },
+        ClipboardLanguage::PlPL => match key {
+            "clearHistoryBtn" => "Wyczyść historię (zachowaj przypięte)",
+            "confirmClearHistoryBtn" => "Potwierdź",
+            "historyClearedToast" => "Wyczyszczono nieprzypiętą historię",
+            "copiedToast" => "Skopiowano do schowka",
+            _ => "",
+        },
+        ClipboardLanguage::TrTR => match key {
+            "clearHistoryBtn" => "Geçmişi temizle (sabitlenenleri koru)",
+            "confirmClearHistoryBtn" => "Onayla",
+            "historyClearedToast" => "Sabitlenmeyen geçmiş temizlendi",
+            "copiedToast" => "Panoya kopyalandı",
+            _ => "",
+        },
+        ClipboardLanguage::ViVN => match key {
+            "clearHistoryBtn" => "Xóa lịch sử (giữ mục đã ghim)",
+            "confirmClearHistoryBtn" => "Xác nhận xóa",
+            "historyClearedToast" => "Đã xóa lịch sử chưa ghim",
+            "copiedToast" => "Đã sao chép vào bảng tạm",
+            _ => "",
+        },
+        ClipboardLanguage::ItIT => match key {
+            "clearHistoryBtn" => "Cancella cronologia (mantieni fissati)",
+            "confirmClearHistoryBtn" => "Conferma",
+            "historyClearedToast" => "Cronologia non fissata cancellata",
+            "copiedToast" => "Copiato negli appunti",
+            _ => "",
+        },
+        ClipboardLanguage::IdID => match key {
+            "clearHistoryBtn" => "Hapus riwayat (pertahankan yang disematkan)",
+            "confirmClearHistoryBtn" => "Konfirmasi",
+            "historyClearedToast" => "Riwayat tidak disematkan dihapus",
+            "copiedToast" => "Disalin ke papan klip",
+            _ => "",
+        },
+        ClipboardLanguage::ArSA => match key {
+            "clearHistoryBtn" => "مسح السجل (الاحتفاظ بالمثبتة)",
+            "confirmClearHistoryBtn" => "تأكيد المسح",
+            "historyClearedToast" => "تم مسح السجل غير المثبت",
+            "copiedToast" => "تم النسخ إلى الحافظة",
+            _ => "",
+        },
+    }
+}
+
 impl LocaleBundle {
     pub fn new(tag: &str, rtl_override: Option<bool>, overrides: HashMap<String, String>) -> Self {
         let lang = ClipboardLanguage::from_tag(tag);
@@ -168,7 +293,15 @@ impl LocaleBundle {
         if !val.is_empty() {
             return val.to_string();
         }
-        lookup_builtin(ClipboardLanguage::EnUS, key).to_string()
+        let extra = lookup_extra_builtin(self.lang, key);
+        if !extra.is_empty() {
+            return extra.to_string();
+        }
+        let en = lookup_builtin(ClipboardLanguage::EnUS, key);
+        if !en.is_empty() {
+            return en.to_string();
+        }
+        lookup_extra_builtin(ClipboardLanguage::EnUS, key).to_string()
     }
 
     pub fn tr_fmt(&self, key: &str, pairs: &[(&str, &str)]) -> String {
@@ -200,6 +333,15 @@ mod tests {
                 let val = lookup_builtin(lang, key);
                 assert!(!val.is_empty(), "empty translation for {:?}.{}", lang, key);
                 assert!(!contains_emoji(val), "emoji detected in {:?}.{}: {}", lang, key, val);
+            }
+            for &key in EXTRA_CLIPBOARD_KEYS {
+                let val = lookup_extra_builtin(lang, key);
+                assert!(!val.is_empty(), "empty extra translation for {:?}.{}", lang, key);
+                assert!(!contains_emoji(val), "emoji detected in extra {:?}.{}: {}", lang, key, val);
+                if lang != ClipboardLanguage::EnUS {
+                    let en_val = lookup_extra_builtin(ClipboardLanguage::EnUS, key);
+                    assert_ne!(val, en_val, "untranslated extra key {:?}.{}", lang, key);
+                }
             }
         }
     }

@@ -9,6 +9,7 @@
 #include "capture/StudioTimeline.h"
 #include "capture/StudioAudioPlayer.h"
 #include "capture/StudioVideoCompositor.h"
+#include "capture/StudioSingleLineEditor.h"
 #include "core/utils/WindowImeGuard.h"
 
 #include <windows.h>
@@ -307,6 +308,7 @@ private:
     LeftRailTab m_activeTab = LeftRailTab::CanvasBg;
     int m_nextStepBadgeNumber = 1;
     bool m_editingAnnotationText = false;
+    StudioSingleLineEditState m_annTextEditState{};
     StageAnnDragKind m_stageAnnDrag = StageAnnDragKind::None;
     int m_hoveredStageAnnIdx = -1;
     StageAnnDragKind m_hoveredStageAnnPart = StageAnnDragKind::None;
@@ -381,6 +383,7 @@ private:
 
     // 演播室企业/品牌水印抽屉与舞台拖拽交互状态
     bool m_editingWatermarkText = false;
+    StudioSingleLineEditState m_wmTextEditState{};
     std::vector<std::string> m_recentLogoPaths;
     std::array<Microsoft::WRL::ComPtr<ID2D1Bitmap>, 6> m_recentLogoThumbBitmaps;
     bool m_recentLogoThumbsDirty = true;
@@ -425,6 +428,7 @@ private:
     bool m_closeAfterSaveExport = false;
     bool m_confirmSkipStudioNextTime = false;
     bool m_editingExportName = false;
+    StudioSingleLineEditState m_exportNameEditState{};
     bool m_userEditedExportStem = false;
     ExportDropdownKind m_openDropdown = ExportDropdownKind::None;
     std::wstring m_initialFileNameStem;
@@ -458,6 +462,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_titleFmt;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_sectionFmt;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_bodyFmt;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_inputEditFmt;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_captionFmt;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_captionWrapFmt;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_monoFmt;
