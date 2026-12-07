@@ -1,13 +1,88 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 75,
+  "totalKnownReleases": 76,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.32",
+      "tag": "v1.6.32",
+      "kind": "patch",
+      "publishedAt": "2026-12-07T20:07:59+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.32**（以已正式发布的 **v1.6.31** 为对比基线）。本版本聚焦剪贴板历史浏览效率与高频交互稳定性，集中落地 3 项社区反馈改进：",
+        "counts": {
+          "feature": 0,
+          "improvement": 1,
+          "fix": 2,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "剪贴板历史新增三档列表密度，单页轻松浏览 20+ 条",
+            "category": "improvement",
+            "items": [
+              "**舒适卡片 / 标准双行 / 紧凑单行随心切换**（感谢 `@lucky6star9` 在 `#113` 提出的建议）：",
+              "**舒适卡片（默认）**：保留经典三行大卡片、来源应用胶囊、多行预览与大图缩略图；",
+              "**标准双行**：高度减半，单页可展示约 **10–13 条**，兼顾单行摘要与来源应用图标；",
+              "**紧凑单行**：单条精炼至紧凑单行高度，单页轻松展示 **20 余条**历史记录，同时守住清晰饱满的字号字重、迷你图片缩略图/色块、悬停快捷图标条（复制/贴图/置顶/删除）、多选、拖拽直贴与右侧完整详情预览，5,000 条虚拟滚动依旧流畅满帧，翻页键步长随密度智能适配；",
+              "**面板一键瞬切 + 设置页同步记忆**：在剪贴板面板筛选栏右侧直接点击密度切换按钮即可 0 延迟循环切换三档视图，同时在 `设置 -> 剪贴板历史 -> 历史列表显示密度` 双向实时同步并持久保存（完整支持 16 语种、深浅主题与 RTL 布局）。"
+            ]
+          },
+          {
+            "title": "彻底修复剪贴板「失去焦点立即隐藏」不立马生效的问题",
+            "category": "fix",
+            "items": [
+              "**快捷键呼出后点窗外即刻隐藏**（感谢 `@beipuo` 在 `#117` 提供的精准复现）：修复开启「失去焦点时自动隐藏面板」后，用快捷键弹出剪贴板直接点击桌面或外部窗口空白处未立即隐藏、需要先点一次剪贴板再点空白处才隐藏的问题；同时解除鼠标手势暂停/关闭对窗外点击监听的连坐影响，无论手势是否开启，首次点击外部任意区域均可立即隐藏。"
+            ]
+          },
+          {
+            "title": "修复桌面新建文件夹重命名按空格误弹快速预览（QuickLook）",
+            "category": "fix",
+            "items": [
+              "**中英文重命名彻底告别空格冲突**（感谢 `@420024` 在 `#112` 提供的复现步骤与诊断日志）：全面加固桌面与资源管理器行内重命名编辑态识别（覆盖文本光标 Caret、系统真实输入线程、桌面与文件夹视图下可见重命名编辑框以及中文输入法组字/候选态），现在在桌面新建文件夹并输入中文后按空格选词或输入空格，均不再误触空格快速预览。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.32** (compared against **v1.6.31**). This focused maintenance and efficiency release delivers three community-requested improvements for Clipboard History and Spacebar QuickLook:",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 0,
+          "total": 3
+        },
+        "sections": [
+          {
+            "title": "Three-Tier Clipboard History List Density (20+ Entries per Page)",
+            "category": "improvement",
+            "items": [
+              "**Comfortable / Standard / Compact Modes**: Added a new **History List Display Density** setting (`Settings -> Clipboard History` and a one-click cycle button right in the clipboard panel toolbar) supporting **Comfortable (`116px`)**, **Standard Two-Row (`68px`, ~10–13 items/page)**, and **Compact Single-Line (`34px`, 20+ items/page)** views (thanks to `@lucky6star9` in `#113`).",
+              "**Full Feature Continuity & Crisp Readability**: Compact and Standard modes keep smooth 60–120 FPS virtual scrolling across up to 5,000 entries, crisp `12px` / Medium typography, mini image thumbnails and color swatches, inline hover actions (Copy, Pin image, Pin, Delete), multi-select, drag-to-paste, RTL mirroring, Dark/Light themes, and adaptive `PageUp` / `PageDown` stepping across all 16 languages."
+            ]
+          },
+          {
+            "title": "Instant Hide-on-Blur Fix for Clipboard History",
+            "category": "improvement",
+            "items": [
+              "**Fixed Outside-Click Dismissal Right After Hotkey Open**: Resolved a regression where opening Clipboard History via shortcut with **Auto-hide on focus loss** enabled did not dismiss immediately when clicking empty desktop space (previously requiring a click inside the clipboard window first). Outside-click dismissal now works immediately on the very first click—even when Mouse Gestures are disabled or paused (thanks to `@beipuo` in `#117`)."
+            ]
+          },
+          {
+            "title": "Zero Spacebar QuickLook Interference While Renaming on Desktop & Explorer",
+            "category": "improvement",
+            "items": [
+              "**Fixed Spacebar Triggering QuickLook During Chinese/IME Folder Rename**: Hardened desktop and Explorer inline-rename detection across Windows 10/11 (covering active text carets, real foreground input threads, visible inline `Edit` rename controls under Desktop/Explorer views, and active IME composition/candidate windows), so pressing `Space` to commit Chinese text or insert spaces while renaming never triggers QuickLook unexpectedly (thanks to `@420024` in `#112`)."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.31",
       "tag": "v1.6.31",
       "kind": "patch",
-      "publishedAt": "2026-12-07T17:43:04+08:00",
+      "publishedAt": "2026-12-07T18:14:12+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.31**（以已正式发布的 **v1.6.30** 为对比基线）。本版本集中响应社区反馈，彻底根治了原生剪贴板键盘钩子冲突与窗体交互、录屏演播室标注、窗口化全屏截图、空格预览与设置页侧边栏等一批高频问题，并带来贴图效率套件、快速搜索扩展、Picasa 看图器秒开与键盘映射透传等全面体验升级：",
         "counts": {
@@ -5109,78 +5184,6 @@
             "category": "fix",
             "items": [
               "Fixed three interaction issues that caused batch delete to remove only a single item: clicking item checkboxes now toggles selection independently without clearing existing selections; the detail panel's **Delete** button automatically switches to batch delete (`Delete (N)`) whenever multiple entries are checked; and pressing `Delete` after `Ctrl+A` with an empty search box deletes all selected entries directly."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.4.9",
-      "tag": "v1.4.9",
-      "kind": "patch",
-      "publishedAt": "2026-11-25T12:35:05+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.4.9**。本版本以已正式发布的 **v1.4.8** 为对比基线，紧急修复 PP-OCRv6 离线模型包下载校验失败问题，加固全部 4 类离线 AI 模型下载完整性，并从内核 I/O 层消除搜索服务触发安全软件「浏览器密码保护盾」误报：",
-        "counts": {
-          "feature": 0,
-          "improvement": 0,
-          "fix": 2,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "彻底修复 `PP-OCRv6` 离线模型下载校验失败并加固全部 4 类模型包下载",
-            "category": "fix",
-            "items": [
-              "**修复 `PP-OCRv6_rec_small.onnx` / `PP-OCRv6_rec_medium.onnx` 下载后误判损坏**：根治 `v1.4.8` 下载完成识别模型后误调用旧版 OpenCV DNN 试解析导致报错 `Failed to download or verify PP-OCRv6_rec_small.onnx` 的问题，全新安装、从旧版 `v4` 一键升级至 `PP-OCRv6` 以及下载高精度增强包均可在国内直连秒速稳定完成；",
-              "**全 4 类模型包完整防截断校验**：为 **PP-OCRv6 核心包**、**+73 MB 高精度增强包**、**韩/俄/阿/泰 4 国扩展包** 与 **MI-GAN 512 原位改字修复模型** 全面补齐 HTTP `Content-Length` 精确字节防截断断言与完整 ONNX `ModelProto` 结构校验（同时消除校验瞬间约 200 MB 内存峰值）；",
-              "**修复升级失败静默吞错提示**：修复老版 `v4` 用户点击「升级至 PP-OCRv6」遇到异常时错误 Toast 未弹出的问题；",
-              "**红章压字与代码行号槽识别优化**：升级红章穿透为光学反混合还原（避免半透明红章覆盖的黑字被漂淡断行），并新增代码编辑器左侧孤立行号槽隔离，拖选折行 JSON/代码复制不再夹带行号。"
-            ]
-          },
-          {
-            "title": "搜索服务对浏览器敏感凭据文件零句柄触碰",
-            "category": "fix",
-            "attribution": {
-              "issueNumber": 28,
-              "label": "#28 · @aungkokomm"
-            },
-            "items": [
-              "在本地 NTFS 索引服务 `Tools3000_Service.exe` 的 USN 实时属性刷新、后台目录水合、搜索结果属性查询与全文内容搜索 4 条全链路中，显式跳过主流浏览器（Chrome / Edge / Brave / Opera / Vivaldi / Firefox 等）的密码、Cookie、密钥库文件（`Login Data`、`Web Data`、`Cookies`、`Local State`、`logins.json`、`key4.db`、`cookies.sqlite` 等）及 Windows 凭据目录；",
-              "从系统文件句柄层面彻底做到“连属性都不触碰”，消除部分安全软件「浏览器密码保护盾」误报弹窗，同时不影响正常工作目录与文档搜索。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.4.9** (compared against **v1.4.8**). This rapid maintenance release fixes PP-OCRv6 offline model download verification, hardens integrity checks across all four downloadable AI model packs, and prevents security software false positives on browser profile folders:",
-        "counts": {
-          "feature": 0,
-          "improvement": 1,
-          "fix": 1,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "PP-OCRv6 & AI Model Pack Download Verification Fix",
-            "category": "fix",
-            "items": [
-              "Fixed a verification bug in `v1.4.8` where `PP-OCRv6_rec_small.onnx` and `PP-OCRv6_rec_medium.onnx` failed integrity checks right after downloading (`Failed to download or verify PP-OCRv6_rec_small.onnx`).",
-              "Replaced the legacy OpenCV DNN probe with full ONNX `ModelProto` structural validation, embedded dictionary verification, and exact HTTP `Content-Length` truncation checks across all four downloadable packs (**PP-OCRv6 Small**, **PP-OCRv6 Rec Medium**, **4 Multilingual Extension Packs**, and **MI-GAN 512 AI Inpaint**).",
-              "Fixed a UI feedback gap where a failed upgrade from legacy `PP-OCRv4` to `PP-OCRv6` silently hid the error toast.",
-              "Improved red-stamp inverse alpha unblending (preventing black text under translucent stamps from splitting) and isolated standalone code-editor line-number gutters so copying wrapped JSON/code never pulls leading line numbers into the selection."
-            ]
-          },
-          {
-            "title": "Zero Handle Touch on Browser Credential Files",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 28,
-              "label": "#28 · @aungkokomm"
-            },
-            "items": [
-              "Hardened `Tools3000_Service.exe` (local NTFS filename indexing service) to explicitly skip metadata handles (`OpenFileById` / `GetFileAttributesExW`) and full-text content scanning for browser credential/session files (`Login Data`, `Web Data`, `Cookies`, `Local State`, `logins.json`, `key4.db`, `cookies.sqlite`, etc.) and browser profile / Windows credential directories across Chrome, Edge, Brave, Opera, Vivaldi, Firefox, and derivatives.",
-              "Completely eliminates antivirus \"browser password shield\" false-positive alerts while keeping normal file search unaffected."
             ]
           }
         ]
