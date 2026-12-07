@@ -168,6 +168,7 @@ pub fn decode_gif(path: &Path, file_size: u64) -> Result<DecodedImage, DecodeErr
         height: canvas_h,
         has_alpha: any_alpha,
         source_dpi: None,
+        panorama_kind: crate::panorama::PanoramaKind::None,
         frames,
         total_duration_ms,
         exif_summary: exif,

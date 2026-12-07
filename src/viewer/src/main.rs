@@ -13,6 +13,7 @@ mod decode;
 mod folder;
 mod i18n;
 mod integration;
+mod panorama;
 mod physics;
 mod renderer;
 mod types;
@@ -226,6 +227,8 @@ fn run_offscreen_ui_dump(
         is_actual_zoom: false,
         is_flipped_h: false,
         is_flipped_v: false,
+        is_panorama: false,
+        panorama_detected: decoded.panorama_kind.is_panorama(),
         show_info,
         show_minimap: false,
         img_eff_w: decoded.width as f32,
@@ -241,6 +244,7 @@ fn run_offscreen_ui_dump(
         ui_layout::HitTarget::None
     };
 
+    let pano_cam = panorama::PanoramaCamera::new();
     let params = renderer::RenderFrameParams {
         now,
         open_started_at,
@@ -285,6 +289,8 @@ fn run_offscreen_ui_dump(
         toast_text: None,
         show_info,
         zoom_badge_alpha: if show_zoom_badge { 1.0 } else { 0.0 },
+        panorama_mode: false,
+        panorama_camera: &pano_cam,
     };
     renderer.render(&params).map_err(|e| e.to_string())?;
     let frame = renderer.readback_offscreen_frame()?;

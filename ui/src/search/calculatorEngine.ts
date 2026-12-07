@@ -110,19 +110,33 @@ interface Token {
 
 const KNOWN_CONSTANTS: Record<string, number> = {
   pi: Math.PI,
+  tau: Math.PI * 2,
   e: Math.E,
 };
 
 const KNOWN_FUNCTIONS = new Set([
   'sqrt',
+  'cbrt',
   'abs',
+  'sign',
   'round',
   'floor',
   'ceil',
+  'trunc',
   'sin',
   'cos',
   'tan',
+  'asin',
+  'acos',
+  'atan',
+  'atan2',
+  'sinh',
+  'cosh',
+  'tanh',
+  'exp',
   'log',
+  'log2',
+  'log10',
   'ln',
   'pow',
   'min',
@@ -197,16 +211,27 @@ function tokenizeArithmetic(input: string): TokenizeResult | null {
       continue;
     }
 
-    // 标识符（仅允许白名单常量与函数名，任何文件名/普通英文单词立即拒绝）
+    // 标识符（仅允许白名单常量与函数名，含 log2/log10/atan2 等带数字科学函数；任何文件名/普通英文单词立即拒绝）
     if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
       let j = i;
       while (j < n && ((input[j] >= 'a' && input[j] <= 'z') || (input[j] >= 'A' && input[j] <= 'Z'))) {
         j += 1;
       }
-      // 如果后面紧跟数字/点/下划线（例如 v2, a1, log2file），直接拒绝防文件名误判
-      if (j < n && /[0-9._]/.test(input[j])) return null;
+      const digitsStart = j;
+      while (j < n && input[j] >= '0' && input[j] <= '9') {
+        j += 1;
+      }
+      const hasTrailingDigits = j > digitsStart;
+      // 若后续紧跟字母/点/下划线（例如 log2file, v2.1, exp_1），直接拒绝防文件名误判
+      if (j < n && /[a-zA-Z._]/.test(input[j])) return null;
       const ident = input.slice(i, j).toLowerCase();
-      if (!(ident in KNOWN_CONSTANTS) && !KNOWN_FUNCTIONS.has(ident)) {
+      if (hasTrailingDigits) {
+        // 带数字的标识仅允许白名单科学函数，且其后必须紧跟 '('，防止 v2 / log2 等搜索词被误判
+        if (!KNOWN_FUNCTIONS.has(ident)) return null;
+        let k = j;
+        while (k < n && (input[k] === ' ' || input[k] === '\t')) k += 1;
+        if (k >= n || input[k] !== '(') return null;
+      } else if (!(ident in KNOWN_CONSTANTS) && !KNOWN_FUNCTIONS.has(ident)) {
         return null;
       }
       if (KNOWN_FUNCTIONS.has(ident)) {
@@ -453,22 +478,37 @@ class ArithmeticParser {
 
   private applyFunction(name: string, args: number[]): number | null {
     if (args.length === 0) return null;
+    let out: number | null;
     switch (name) {
-      case 'sqrt': return args.length === 1 && args[0] >= 0 ? Math.sqrt(args[0]) : null;
-      case 'abs': return args.length === 1 ? Math.abs(args[0]) : null;
-      case 'round': return args.length === 1 ? Math.round(args[0]) : null;
-      case 'floor': return args.length === 1 ? Math.floor(args[0]) : null;
-      case 'ceil': return args.length === 1 ? Math.ceil(args[0]) : null;
-      case 'sin': return args.length === 1 ? Math.sin(args[0]) : null;
-      case 'cos': return args.length === 1 ? Math.cos(args[0]) : null;
-      case 'tan': return args.length === 1 ? Math.tan(args[0]) : null;
-      case 'log': return args.length === 1 && args[0] > 0 ? Math.log10(args[0]) : null;
-      case 'ln': return args.length === 1 && args[0] > 0 ? Math.log(args[0]) : null;
-      case 'pow': return args.length === 2 ? Math.pow(args[0], args[1]) : null;
-      case 'min': return Math.min(...args);
-      case 'max': return Math.max(...args);
-      default: return null;
+      case 'sqrt': out = args.length === 1 && args[0] >= 0 ? Math.sqrt(args[0]) : null; break;
+      case 'cbrt': out = args.length === 1 ? Math.cbrt(args[0]) : null; break;
+      case 'abs': out = args.length === 1 ? Math.abs(args[0]) : null; break;
+      case 'sign': out = args.length === 1 ? Math.sign(args[0]) : null; break;
+      case 'round': out = args.length === 1 ? Math.round(args[0]) : null; break;
+      case 'floor': out = args.length === 1 ? Math.floor(args[0]) : null; break;
+      case 'ceil': out = args.length === 1 ? Math.ceil(args[0]) : null; break;
+      case 'trunc': out = args.length === 1 ? Math.trunc(args[0]) : null; break;
+      case 'sin': out = args.length === 1 ? Math.sin(args[0]) : null; break;
+      case 'cos': out = args.length === 1 ? Math.cos(args[0]) : null; break;
+      case 'tan': out = args.length === 1 ? Math.tan(args[0]) : null; break;
+      case 'asin': out = args.length === 1 && args[0] >= -1 && args[0] <= 1 ? Math.asin(args[0]) : null; break;
+      case 'acos': out = args.length === 1 && args[0] >= -1 && args[0] <= 1 ? Math.acos(args[0]) : null; break;
+      case 'atan': out = args.length === 1 ? Math.atan(args[0]) : null; break;
+      case 'atan2': out = args.length === 2 ? Math.atan2(args[0], args[1]) : null; break;
+      case 'sinh': out = args.length === 1 ? Math.sinh(args[0]) : null; break;
+      case 'cosh': out = args.length === 1 ? Math.cosh(args[0]) : null; break;
+      case 'tanh': out = args.length === 1 ? Math.tanh(args[0]) : null; break;
+      case 'exp': out = args.length === 1 ? Math.exp(args[0]) : null; break;
+      case 'log': out = args.length === 1 && args[0] > 0 ? Math.log10(args[0]) : null; break;
+      case 'log2': out = args.length === 1 && args[0] > 0 ? Math.log2(args[0]) : null; break;
+      case 'log10': out = args.length === 1 && args[0] > 0 ? Math.log10(args[0]) : null; break;
+      case 'ln': out = args.length === 1 && args[0] > 0 ? Math.log(args[0]) : null; break;
+      case 'pow': out = args.length === 2 ? Math.pow(args[0], args[1]) : null; break;
+      case 'min': out = Math.min(...args); break;
+      case 'max': out = Math.max(...args); break;
+      default: out = null; break;
     }
+    return out !== null && Number.isFinite(out) ? out : null;
   }
 }
 

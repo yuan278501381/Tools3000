@@ -71,6 +71,7 @@ export const SYNTAX_CATEGORIES = [
   { id: 'path', labelKey: 'search.syntaxCatPath', defaultLabel: 'Path & Drive' },
   { id: 'ext', labelKey: 'search.syntaxCatExt', defaultLabel: 'Wildcards & Exts' },
   { id: 'logic', labelKey: 'search.syntaxCatLogic', defaultLabel: 'Logic & Regex' },
+  { id: 'calc', labelKey: 'search.syntaxCatCalc', defaultLabel: 'Calculator' },
 ];
 
 export const SYNTAX_EXAMPLES: SyntaxExampleItem[] = [
@@ -101,6 +102,9 @@ export const SYNTAX_EXAMPLES: SyntaxExampleItem[] = [
   { category: 'logic', syntax: 'app:code', descKey: 'search.syntaxExApp', defaultDesc: 'Search installed Start Menu, App Paths, and portable apps offline without waking the file index service', highlight: true },
   { category: 'logic', syntax: 'cmd:env', descKey: 'search.syntaxExCommand', defaultDesc: 'Launch 35+ built-in Windows system commands offline (e.g. env, services, devmgmt, hosts, taskmgr)', highlight: true },
   { category: 'logic', syntax: 'set:display', descKey: 'search.syntaxExSettings', defaultDesc: 'Open 85+ Windows 10/11 System Settings offline with set:/settings: (e.g. display, sound, bluetooth, wifi, proxy, startup)', highlight: true },
+  { category: 'calc', syntax: 'exp(2) + log2(8)', descKey: 'search.syntaxExCalcMath', defaultDesc: 'Offline instant scientific calculator (supports +, -, *, /, ^, %, sqrt, exp, ln, log2, log10, sin, cos, pi; Enter copies result)', highlight: true },
+  { category: 'calc', syntax: '255 to hex', descKey: 'search.syntaxExCalcRadix', defaultDesc: 'Programmer radix conversion and arithmetic (0xFF, 0b1010, to hex / bin / oct / dec)', highlight: true },
+  { category: 'calc', syntax: '1024mb to gb', descKey: 'search.syntaxExCalcUnit', defaultDesc: 'Offline unit conversion for storage, length, mass, time, and temperature (e.g. 37c to f)' },
 ];
 
 export const CONTENT_FORMAT_CATEGORIES: FormatCategory[] = [

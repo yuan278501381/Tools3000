@@ -137,7 +137,7 @@ pub fn decode_image_file(path: &Path) -> Result<DecodedImage, DecodeError> {
     };
 
     let format = sniff_format(path, &header[..head_len]);
-    match format {
+    let mut img = match format {
         DetectedFormat::Gif => gif_decoder::decode_gif(path, file_size)
             .or_else(|e| wic_decoder::decode_via_wic(path, file_size).map_err(|_| e)),
         DetectedFormat::WebP => webp_decoder::decode_webp(path, file_size)
@@ -149,7 +149,14 @@ pub fn decode_image_file(path: &Path) -> Result<DecodedImage, DecodeError> {
         DetectedFormat::Tga => extra_decoder::decode_tga(path, file_size),
         DetectedFormat::Pnm => extra_decoder::decode_pnm(path, file_size),
         DetectedFormat::WicNative => wic_decoder::decode_via_wic(path, file_size),
+    }?;
+
+    let pano_kind = crate::panorama::detect_panorama_from_file(path, img.width, img.height);
+    if pano_kind.is_panorama() {
+        img.panorama_kind = pano_kind;
+        img.exif_summary.push(crate::types::ExifField::Panorama360);
     }
+    Ok(img)
 }
 
 /// 解码轻量级胶片缩略图（静态图走 WIC 原生硬件缩放，极速省内存）
