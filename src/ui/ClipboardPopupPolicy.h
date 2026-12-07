@@ -206,6 +206,33 @@ struct ClipboardPopupPolicy {
         }
         return true;
     }
+
+    /// 判定全局鼠标窗外点击事件是否应触发失焦自动隐藏检查（#117 双保险核心策略）：
+    /// - 窗口不可见、非鼠标按键按下或点击落在面板自身矩形内：直接忽略；
+    /// - 处于无焦点打开态 (!focusActivated)：立即触发失焦隐藏判定；
+    /// - 处于激活态 (focusActivated) 但真实 Win32 前台窗口已非自身 (!foregroundMatchesSelf)：
+    ///   防止激活态与真实前台失步导致点击桌面空白处无法收起，同样触发隐藏判定。
+    static constexpr bool shouldTriggerOutsideClickHideCheck(
+        bool visible,
+        bool isMouseButtonDown,
+        bool pointInsideWindow,
+        bool focusActivated,
+        bool foregroundMatchesSelf) noexcept {
+        if (!visible || !isMouseButtonDown || pointInsideWindow) {
+            return false;
+        }
+        return !focusActivated || !foregroundMatchesSelf;
+    }
+
+    /// 判定收到异步 windowActivated 动作时是否应确认进入交互激活态：
+    /// 必须同时满足窗口仍可见、Win32 前台句柄确实归属本窗且已摘除 WS_EX_NOACTIVATE，
+    /// 彻底阻断 winit::show() 期间瞬态 WM_ACTIVATE 误将无焦点悬浮态改写为激活态。
+    static constexpr bool shouldAcceptWindowActivated(
+        bool visible,
+        bool foregroundMatchesSelf,
+        bool hasNoActivateExStyle) noexcept {
+        return visible && foregroundMatchesSelf && !hasNoActivateExStyle;
+    }
 };
 
 }  // namespace tools3000::ui

@@ -1,13 +1,16 @@
 /* @vitest-environment jsdom */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import { ClipboardPage } from './ClipboardPage';
 
 const bridgeRequestMock = vi.fn();
+const bridgeEventHandlers = new Map<string, (data: unknown) => void>();
 
 vi.mock('../hooks/useBridge', () => ({
   bridgeRequest: (...args: unknown[]) => bridgeRequestMock(...args),
-  useBridgeEvent: vi.fn(),
+  useBridgeEvent: (event: string, cb: (data: unknown) => void) => {
+    bridgeEventHandlers.set(event, cb);
+  },
 }));
 
 vi.mock('react-i18next', () => ({
@@ -32,6 +35,7 @@ describe('ClipboardPage', () => {
 
   beforeEach(() => {
     bridgeRequestMock.mockReset();
+    bridgeEventHandlers.clear();
     bridgeRequestMock.mockImplementation(async (method: string) => {
       if (method === 'clipboard.getSettings') {
         return {
@@ -122,5 +126,35 @@ describe('ClipboardPage', () => {
     expect(document.getElementById('clipboard-queue-paste-hotkey')).toBeTruthy();
     expect(document.getElementById('clipboard-queue-record-hotkey')).toBeTruthy();
     expect(document.getElementById('clipboard-queue-autofill-hotkey')).toBeTruthy();
+  });
+
+  it('supports switching three-tier list density and syncs live from clipboard:settingsChanged', async () => {
+    render(<ClipboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('42')).toBeTruthy();
+    });
+
+    const compactRadio = screen.getByRole('radio', { name: /Compact/i });
+    const standardRadio = screen.getByRole('radio', { name: /Standard/i });
+    const comfortableRadio = screen.getByRole('radio', { name: /Comfortable/i });
+    expect(comfortableRadio.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(compactRadio);
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.updateSettings', {
+        listDensity: 'compact',
+      });
+    });
+    expect(compactRadio.getAttribute('aria-checked')).toBe('true');
+
+    // 模拟原生 Slint 面板点击密度切换按钮后广播的 clipboard:settingsChanged 事件
+    const settingsChangedCb = bridgeEventHandlers.get('clipboard:settingsChanged');
+    expect(settingsChangedCb).toBeTruthy();
+    act(() => {
+      settingsChangedCb?.({ listDensity: 'standard' });
+    });
+    expect(standardRadio.getAttribute('aria-checked')).toBe('true');
+    expect(compactRadio.getAttribute('aria-checked')).toBe('false');
   });
 });

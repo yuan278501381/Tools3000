@@ -1124,6 +1124,7 @@ bool ClipboardManager::initialize(
     loaded.hideOnPaste = cfg.get<bool>("/clipboard/hideOnPaste", true);
     loaded.keepOpenAfterDrag = cfg.get<bool>("/clipboard/keepOpenAfterDrag", true);
     loaded.singleClickPaste = cfg.get<bool>("/clipboard/singleClickPaste", false);
+    loaded.listDensity = normalizeListDensity(cfg.get<std::string>("/clipboard/listDensity", "comfortable"));
     loaded.windowPositionMode = cfg.get<std::string>("/clipboard/windowPositionMode", "follow_mouse");
     if (loaded.windowPositionMode != "follow_mouse" &&
         loaded.windowPositionMode != "remember_last" &&
@@ -1329,11 +1330,20 @@ ClipboardSettings ClipboardManager::getSettings() const {
     return m_settings;
 }
 
+std::string ClipboardManager::normalizeListDensity(std::string_view raw) {
+    const std::string lower = toLowerAscii(trimAscii(raw));
+    if (lower == "standard" || lower == "compact") {
+        return lower;
+    }
+    return "comfortable";
+}
+
 bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
     ClipboardSettings clamped = next;
     clamped.maxItems = std::clamp(clamped.maxItems, 20, 5000);
     clamped.maxDays = std::clamp(clamped.maxDays, 0, 3650);
     clamped.maxImageMb = std::clamp(clamped.maxImageMb, 1, 64);
+    clamped.listDensity = normalizeListDensity(clamped.listDensity);
     if (clamped.windowPositionMode != "follow_mouse" &&
         clamped.windowPositionMode != "remember_last" &&
         clamped.windowPositionMode != "fixed") {
@@ -1368,6 +1378,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"hideOnPaste", clamped.hideOnPaste},
             {"keepOpenAfterDrag", clamped.keepOpenAfterDrag},
             {"singleClickPaste", clamped.singleClickPaste},
+            {"listDensity", clamped.listDensity},
             {"windowPositionMode", clamped.windowPositionMode},
             {"windowWidthDip", clamped.windowWidthDip},
             {"windowHeightDip", clamped.windowHeightDip},
@@ -1406,6 +1417,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"hideOnPaste", clamped.hideOnPaste},
             {"keepOpenAfterDrag", clamped.keepOpenAfterDrag},
             {"singleClickPaste", clamped.singleClickPaste},
+            {"listDensity", clamped.listDensity},
             {"windowPositionMode", clamped.windowPositionMode},
             {"windowWidthDip", clamped.windowWidthDip},
             {"windowHeightDip", clamped.windowHeightDip},

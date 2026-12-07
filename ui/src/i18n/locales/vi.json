@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Khoảng trễ tự động điền Tab tuần tự (ms)",
     "queueTabDelayDesc": "Thời gian chờ sau mỗi lần dán trước khi nhấn Tab khi tự động điền biểu mẫu một nhấp (25 - 500 ms). Tăng nhẹ cho các biểu mẫu web nặng.",
     "queueAutoFillHotkeyTitle": "Phím tắt tự động điền biểu mẫu Tab một nhấp",
-    "queueAutoFillHotkeyDesc": "Tùy chọn (mặc định chưa gán). Bắt đầu hoặc dừng tự động Dán + Tab tuần tự qua các trường biểu mẫu liên tiếp mà không cướp tiêu điểm."
+    "queueAutoFillHotkeyDesc": "Tùy chọn (mặc định chưa gán). Bắt đầu hoặc dừng tự động Dán + Tab tuần tự qua các trường biểu mẫu liên tiếp mà không cướp tiêu điểm.",
+    "listDensityTitle": "Mật độ hiển thị danh sách lịch sử",
+    "listDensityDesc": "Điều chỉnh chiều cao mỗi mục và số lượng hiển thị trên một trang. Bạn cũng có thể chuyển nhanh bằng nút mật độ trên thanh công cụ bảng.",
+    "densityComfortable": "Thoải mái",
+    "densityComfortableDesc": "Thẻ ba dòng cổ điển hiển thị đầy đủ huy hiệu ứng dụng nguồn, xem trước nhiều dòng và ảnh thu nhỏ lớn.",
+    "densityStandard": "Tiêu chuẩn",
+    "densityStandardDesc": "Thẻ hai dòng cân đối kết hợp tóm tắt một dòng, biểu tượng ứng dụng nguồn và thông tin phụ.",
+    "densityCompact": "Gọn nhẹ",
+    "densityCompactDesc": "Chế độ một dòng siêu gọn hiển thị hơn 20 mục mỗi trang để quét nhanh lịch sử."
   },
   "feedback": {
     "attachLogs": "Đính kèm thông tin môi trường đã ẩn danh cục bộ và 1000 dòng nhật ký gần nhất",

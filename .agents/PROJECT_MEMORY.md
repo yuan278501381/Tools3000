@@ -4513,3 +4513,15 @@
 8. **插件 DLL 自绘窗口类隔离与热重载防 CFG 闪退铁律 (`PinFloatingBarWindow.cpp`, `PinContextMenu.cpp`, `PinGroupBarOverlay.cpp`)**:
    - **血泪根因**：在动态可卸载 DLL（如 `Plugin_Capture.dll`）中若用 `GetModuleHandleW(nullptr)` 注册 `WNDCLASS` 且不在 `shutdown()` 中执行 `UnregisterClassW`，当插件停用卸载并再次加载（ASLR 基址变化）后，`CreateWindowExW` 命中残留类表跳转到旧基址 `lpfnWndProc`，直接触发 Windows CFG `FAST_FAIL_GUARD_ICALL_CHECK_FAILURE`（`0xC0000409`）。
    - **终局铁律**：所有插件内 Win32 自绘窗口类注册必须通过 `GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, ...)` 获取当前模块真实 `HINSTANCE`，遇 `ERROR_CLASS_ALREADY_EXISTS` 先 `UnregisterClassW` 再重注册，并在 `shutdown()` 销毁窗口后严格 `UnregisterClassW` 并复位静态注册标记。
+
+
+---
+
+## 2026-12-07 v1.6.32 社区急修与密度升级（`#117`/`#113`/`#112`）架构沉淀
+1. **根治无焦点剪贴板开启「失去焦点立即隐藏」点击空白处不隐藏 (`#117`, `win32_host.rs`, `ui_runtime.rs`, `MouseHook.cpp`, `ClipboardPopupPolicy.h`, `SlintClipboardWindow.{h,cpp}`)**:
+   - **双重根因**：① `win.show()` 期间 `winit` 会临时剥离 `WS_EX_NOACTIVATE` 并产生瞬态 `WM_ACTIVATE(WA_ACTIVE)`，旧代码无条件上报 `windowActivated` 导致 `SlintClipboardWindow` 提前退订 `m_outsideClickSubId` 后窗口又回到无焦点态；② `MouseHook.cpp` 将 `MouseActivityEvent` 放在 `if (!m_paused && !m_fullscreenSuspended)` 内部，手势暂停或全屏让位时静默丢弃窗外点击。
+   - **架构铁律**：`win32_host.rs` 的 `WM_ACTIVATE` 严格通过 `should_emit_window_activated(active, CLIP_NO_ACTIVATE_MODE)` 门控（无焦点态绝不上报瞬态激活）；`MouseActivityEvent`（仅按键按下、不触碰 1000Hz 移动热路径）移至暂停/全屏门控之外与鼠标统计同级；`SlintClipboardWindow` 的 `m_outsideClickSubId` 全程可见期持续守护并校验真实 `GetForegroundWindow()`，杜绝状态失步。
+2. **原生剪贴板三档列表密度架构 (`#113`, `ClipboardManager.{h,cpp}`, `src/clipboard_ui/**/*`, `ClipboardPage.{tsx,css}`)**:
+   - 新增 `/clipboard/listDensity`（`comfortable` `116px` / `standard` `68px` / `compact` `34px` 单页 20–24 条），Slint `ListView` 同构虚拟滚动支持 5,000 条 60–120 FPS、`PageUp`/`PageDown` 按密度自适应步长（5/8/14），面板工具条与设置页双向实时同步，严守 `12px` / `500 Medium` 字号字重底线、0 Emoji、RTL 与全 16 语种词典对齐。
+3. **根治桌面/资源管理器中文输入重命名按空格误弹 QuickLook (`#112`, `WinUtils.{h,cpp}`, `QuickLookSelectionProvider.cpp`)**:
+   - 补齐 `< 0.02ms` 无跨进程阻塞四重编辑态守卫：`GetGUIThreadInfo(0)` 系统真实前台输入线程 + `hwndCaret != nullptr` / 菜单态拦截 + 桌面 `Progman`/`WorkerW -> SHELLDLL_DefView -> SysListView32` 与资源管理器可见行内 `Edit` 子窗检测 + IME 组字/候选窗类防护。

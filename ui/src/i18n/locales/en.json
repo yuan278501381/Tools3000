@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Auto-Tab Sequential Fill Interval (ms)",
     "queueTabDelayDesc": "Wait interval after each paste before pressing Tab during one-click form auto-fill (25 - 500 ms). Increase slightly for heavy web forms.",
     "queueAutoFillHotkeyTitle": "One-Click Tab Auto-Fill Form Shortcut",
-    "queueAutoFillHotkeyDesc": "Optional (unbound by default). Starts or stops sequential Paste + Tab auto-fill across consecutive form fields without stealing focus."
+    "queueAutoFillHotkeyDesc": "Optional (unbound by default). Starts or stops sequential Paste + Tab auto-fill across consecutive form fields without stealing focus.",
+    "listDensityTitle": "History List Display Density",
+    "listDensityDesc": "Adjust entry row height and how many items fit on screen. You can also cycle modes directly from the clipboard panel toolbar.",
+    "densityComfortable": "Comfortable",
+    "densityComfortableDesc": "Classic three-row cards with full source app badges, multi-line previews, and larger thumbnails.",
+    "densityStandard": "Standard",
+    "densityStandardDesc": "Balanced two-row cards pairing a single-line summary with source app icons and metadata.",
+    "densityCompact": "Compact",
+    "densityCompactDesc": "Ultra-dense single-line rows that display 20+ clipboard items per page for rapid scanning."
   },
   "feedback": {
     "attachLogs": "Attach locally redacted environment info and latest 1000 log lines",

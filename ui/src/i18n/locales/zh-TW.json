@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Tab 連續自動填表間隔 (ms)",
     "queueTabDelayDesc": "使用「Tab 連填」時，每次貼上後等待再按 Tab 跳轉的間隔（25 - 500 ms）。",
     "queueAutoFillHotkeyTitle": "一鍵 Tab 自動連填表單快捷鍵",
-    "queueAutoFillHotkeyDesc": "選用（預設留空不佔鍵位）。佇列啟用時按此快捷鍵可啟動或急停「自動貼上 + Tab 跳下一格」連續填表，全程不搶焦點。"
+    "queueAutoFillHotkeyDesc": "選用（預設留空不佔鍵位）。佇列啟用時按此快捷鍵可啟動或急停「自動貼上 + Tab 跳下一格」連續填表，全程不搶焦點。",
+    "listDensityTitle": "歷史清單顯示密度",
+    "listDensityDesc": "調節剪貼簿歷史清單單列高度與單頁可見筆數，也可在面板篩選列右側點擊密度按鈕即時循環切換。",
+    "densityComfortable": "舒適卡片",
+    "densityComfortableDesc": "經典三行大卡片，完整呈現來源應用程式、多行摘要與大圖縮圖。",
+    "densityStandard": "標準雙行",
+    "densityStandardDesc": "精煉雙行卡片，兼顧單行摘要、來源應用程式圖示與更高瀏覽效率。",
+    "densityCompact": "緊湊單行",
+    "densityCompactDesc": "極速單行高密度檢視，單頁輕鬆預覽二十餘筆剪貼簿歷史。"
   },
   "feedback": {
     "attachLogs": "附帶本地去識別化的執行環境資訊與最近 1000 行診斷日誌",

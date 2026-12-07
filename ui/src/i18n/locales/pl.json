@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Interwał automatycznego przejścia Tab (ms)",
     "queueTabDelayDesc": "Czas oczekiwania po każdym wklejeniu przed naciśnięciem klawisza Tab podczas automatycznego wypełniania formularzy (25 - 500 ms). Zwiększ lekko dla rozbudowanych formularzy WWW.",
     "queueAutoFillHotkeyTitle": "Skrót automatycznego wypełniania formularzy z Tab",
-    "queueAutoFillHotkeyDesc": "Opcjonalny (domyślnie nieprzypisany). Uruchamia lub zatrzymuje sekwencyjne Wklej + Tab między kolejnymi polami formularza bez przejmowania fokusu."
+    "queueAutoFillHotkeyDesc": "Opcjonalny (domyślnie nieprzypisany). Uruchamia lub zatrzymuje sekwencyjne Wklej + Tab między kolejnymi polami formularza bez przejmowania fokusu.",
+    "listDensityTitle": "Gęstość listy historii",
+    "listDensityDesc": "Dostosuj wysokość wpisów oraz liczbę pozycji widocznych na stronie. Tryb możesz też przełączać przyciskiem gęstości na pasku panelu.",
+    "densityComfortable": "Wygodna",
+    "densityComfortableDesc": "Klasyczne trzywierszowe karty z etykietą aplikacji źródłowej, wielowierszowym podglądem i większymi miniaturami.",
+    "densityStandard": "Standardowa",
+    "densityStandardDesc": "Zrównoważone dwuwierszowe karty łączące jednowierszowy skrót z ikoną aplikacji i metadanymi.",
+    "densityCompact": "Kompaktowa",
+    "densityCompactDesc": "Bardzo gęsty widok jednowierszowy mieszczący ponad 20 wpisów na stronie dla szybkiego przeglądania."
   },
   "feedback": {
     "attachLogs": "Dołącz zanonimizowane lokalnie dane środowiska i ostatnie 1000 wierszy dziennika",

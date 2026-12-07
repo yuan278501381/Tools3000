@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Tab 연속 자동 채우기 간격 (ms)",
     "queueTabDelayDesc": "Tab 자동 채우기 중 각 붙여넣기 후 Tab 키를 누르기 전 대기 시간 (25 - 500 ms).",
     "queueAutoFillHotkeyTitle": "Tab 자동 연속 폼 입력 단축키",
-    "queueAutoFillHotkeyDesc": "선택 사항(기본 미지정). 큐 활성 상태에서 누르면 포커스를 뺏지 않고 붙여넣기 + Tab 이동 자동 입력을 시작하거나 즉시 중지합니다."
+    "queueAutoFillHotkeyDesc": "선택 사항(기본 미지정). 큐 활성 상태에서 누르면 포커스를 뺏지 않고 붙여넣기 + Tab 이동 자동 입력을 시작하거나 즉시 중지합니다.",
+    "listDensityTitle": "기록 목록 표시 밀도",
+    "listDensityDesc": "항목 높이와 한 화면에 표시되는 개수를 조절합니다. 클립보드 패널 필터 바 오른쪽의 밀도 버튼으로 즉시 전환할 수도 있습니다.",
+    "densityComfortable": "여유롭게",
+    "densityComfortableDesc": "기존 3줄 카드 형태로 원본 앱 배지, 여러 줄 미리보기, 큰 썸네일을 모두 표시합니다.",
+    "densityStandard": "표준",
+    "densityStandardDesc": "한 줄 요약과 원본 앱 아이콘, 메타 정보를 균형 있게 보여주는 2줄 카드입니다.",
+    "densityCompact": "조밀하게",
+    "densityCompactDesc": "한 페이지에 20개 이상을 빠르게 훑어볼 수 있는 초고밀도 한 줄 목록입니다."
   },
   "feedback": {
     "attachLogs": "로컬 익명화된 환경 정보 및 최근 1000줄 진단 로그 첨부",

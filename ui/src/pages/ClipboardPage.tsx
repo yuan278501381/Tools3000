@@ -17,6 +17,9 @@ import {
   LocateFixed,
   RotateCcw,
   ListOrdered,
+  Rows2,
+  Rows3,
+  Rows4,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -39,6 +42,7 @@ import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
 import './ClipboardPage.css';
 
 type ClipboardWindowPositionMode = 'follow_mouse' | 'remember_last' | 'fixed';
+type ClipboardListDensity = 'comfortable' | 'standard' | 'compact';
 
 interface ClipboardSettings {
   enabled: boolean;
@@ -55,6 +59,7 @@ interface ClipboardSettings {
   hideOnPaste: boolean;
   keepOpenAfterDrag: boolean;
   singleClickPaste: boolean;
+  listDensity: ClipboardListDensity;
   excludedApps: string;
   windowPositionMode: ClipboardWindowPositionMode;
   windowWidthDip: number;
@@ -95,6 +100,7 @@ const DEFAULT_SETTINGS: ClipboardSettings = {
   hideOnPaste: true,
   keepOpenAfterDrag: true,
   singleClickPaste: false,
+  listDensity: 'comfortable',
   excludedApps: 'KeePass.exe,KeePassXC.exe,1Password.exe,Bitwarden.exe,Enpass.exe,LastPass.exe,RoboForm.exe',
   windowPositionMode: 'follow_mouse',
   windowWidthDip: 760,
@@ -217,6 +223,11 @@ export const ClipboardPage: FC = () => {
       ...(typeof data.hideOnPaste === 'boolean' ? { hideOnPaste: data.hideOnPaste } : {}),
       ...(typeof data.keepOpenAfterDrag === 'boolean' ? { keepOpenAfterDrag: data.keepOpenAfterDrag } : {}),
       ...(typeof data.singleClickPaste === 'boolean' ? { singleClickPaste: data.singleClickPaste } : {}),
+      ...(data.listDensity === 'comfortable' ||
+      data.listDensity === 'standard' ||
+      data.listDensity === 'compact'
+        ? { listDensity: data.listDensity }
+        : {}),
       ...(data.windowPositionMode === 'follow_mouse' ||
       data.windowPositionMode === 'remember_last' ||
       data.windowPositionMode === 'fixed'
@@ -664,6 +675,71 @@ export const ClipboardPage: FC = () => {
                 checked={settings.hidePinnedInOtherCategories}
                 onChange={(v) => void patchSettings({ hidePinnedInOtherCategories: v })}
               />
+            </SettingRow>
+
+            <SettingRow
+              layout="vertical"
+              label={t('clipboardPage.listDensityTitle', 'History List Display Density')}
+              description={t(
+                'clipboardPage.listDensityDesc',
+                'Adjust entry row height and how many items fit on screen. You can also cycle modes directly from the clipboard panel toolbar.',
+              )}
+            >
+              <div
+                className="clipboard-page__mode-group"
+                role="radiogroup"
+                aria-label={t('clipboardPage.listDensityTitle', 'History List Display Density')}
+              >
+                {(
+                  [
+                    {
+                      id: 'comfortable' as const,
+                      icon: <Rows2 size={16} strokeWidth={2} className="clipboard-page__density-icon" aria-hidden="true" />,
+                      title: t('clipboardPage.densityComfortable', 'Comfortable'),
+                      desc: t(
+                        'clipboardPage.densityComfortableDesc',
+                        'Classic three-row cards with full source app badges, multi-line previews, and larger thumbnails.',
+                      ),
+                    },
+                    {
+                      id: 'standard' as const,
+                      icon: <Rows3 size={16} strokeWidth={2} className="clipboard-page__density-icon" aria-hidden="true" />,
+                      title: t('clipboardPage.densityStandard', 'Standard'),
+                      desc: t(
+                        'clipboardPage.densityStandardDesc',
+                        'Balanced two-row cards pairing a single-line summary with source app icons and metadata.',
+                      ),
+                    },
+                    {
+                      id: 'compact' as const,
+                      icon: <Rows4 size={16} strokeWidth={2} className="clipboard-page__density-icon" aria-hidden="true" />,
+                      title: t('clipboardPage.densityCompact', 'Compact'),
+                      desc: t(
+                        'clipboardPage.densityCompactDesc',
+                        'Ultra-dense single-line rows that display 20+ clipboard items per page for rapid scanning.',
+                      ),
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = settings.listDensity === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`clipboard-page__mode-card${active ? ' clipboard-page__mode-card--active' : ''}`}
+                      onClick={() => void patchSettings({ listDensity: opt.id })}
+                    >
+                      <span className="clipboard-page__density-header">
+                        {opt.icon}
+                        <span className="clipboard-page__mode-title">{opt.title}</span>
+                      </span>
+                      <span className="clipboard-page__mode-desc">{opt.desc}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </SettingRow>
           </Card>
         </SettingGroup>

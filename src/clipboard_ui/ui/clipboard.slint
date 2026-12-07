@@ -65,6 +65,7 @@ export component ClipboardPopupWindow inherits Window {
     in-out property <bool> hide-pinned-active: false;
     in-out property <bool> multi-select-mode: false;
     in-out property <bool> single-click-paste: false;
+    in-out property <string> list-density: "comfortable"; // "comfortable" | "standard" | "compact"
     in-out property <bool> is-loading: false;
     in-out property <bool> has-clearable-items: false;
     in-out property <bool> clear-history-confirm: false;
@@ -150,6 +151,7 @@ export component ClipboardPopupWindow inherits Window {
     callback toggle-hide-pinned();
     callback toggle-queue-record();
     callback toggle-multi-select();
+    callback cycle-list-density();
 
     callback select-group(string);
     callback create-group-submit(string);
@@ -738,6 +740,55 @@ export component ClipboardPopupWindow inherits Window {
                                 tooltip-text: I18nStrings.tip-multi-select;
                                 hover-tooltip(t, tx, ty) => { root.tooltip-text = t; root.tooltip-x = tx; root.tooltip-y = ty; }
                                 clicked => { root.toggle-multi-select(); }
+                            }
+
+                            // 列表密度三档快速切换胶囊按钮（舒适卡片 -> 标准双行 -> 紧凑单行，0ms 即时切换）
+                            Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 999px;
+                                background: root.list-density != "comfortable"
+                                    ? ThemeTokens.accent-pill-bg
+                                    : (density-ta.has-hover ? ThemeTokens.pill-hover : ThemeTokens.pill-bg);
+                                border-width: 1px;
+                                border-color: root.list-density != "comfortable"
+                                    ? ThemeTokens.accent-border
+                                    : ThemeTokens.border-subtle;
+
+                                VectorIcon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    icon-source: root.list-density == "compact"
+                                        ? LucideIcons.rows-4
+                                        : root.list-density == "standard"
+                                            ? LucideIcons.rows-3
+                                            : LucideIcons.rows-2;
+                                    icon-size: 14px;
+                                    icon-color: root.list-density != "comfortable"
+                                        ? ThemeTokens.accent
+                                        : ThemeTokens.text-secondary;
+                                }
+
+                                density-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    changed has-hover => {
+                                        root.tooltip-text = self.has-hover
+                                            ? (I18nStrings.tooltip-list-density + ": " + (
+                                                root.list-density == "compact"
+                                                    ? I18nStrings.density-compact
+                                                    : root.list-density == "standard"
+                                                        ? I18nStrings.density-standard
+                                                        : I18nStrings.density-comfortable))
+                                            : "";
+                                        root.tooltip-x = self.absolute-position.x + self.width / 2;
+                                        root.tooltip-y = self.absolute-position.y + self.height + 6px;
+                                    }
+                                    clicked => {
+                                        root.tooltip-text = "";
+                                        root.cycle-list-density();
+                                    }
+                                }
                             }
 
                             Text {
@@ -1443,6 +1494,7 @@ export component ClipboardPopupWindow inherits Window {
                         width: root.split-left-w;
                         height: parent.height;
                         items: root.items;
+                        list-density: root.list-density;
                         loading: root.is-loading;
                         show-checkbox: root.multi-select-mode || root.selected-count > 0;
                         multi-select-active: root.multi-select-mode || root.selected-count > 0;

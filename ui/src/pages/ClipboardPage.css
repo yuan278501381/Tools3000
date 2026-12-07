@@ -136,6 +136,21 @@
   color: var(--text-primary);
 }
 
+.clipboard-page__density-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.clipboard-page__density-icon {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.clipboard-page__mode-card--active .clipboard-page__density-icon {
+  color: var(--primary);
+}
+
 .clipboard-page__mode-desc {
   font-size: 0.83rem;
   font-weight: 500;

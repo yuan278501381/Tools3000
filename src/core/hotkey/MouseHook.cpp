@@ -280,6 +280,19 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
     // 不得因为手势暂停、全屏让位、手势插件未加载或拦截器提前 return 而漏计。
     self.recordHookMessageStats(wParam, data->pt);
 
+    // 仅在物理按键按下时向进程内广播极轻量 MouseActivityEvent（0 影响 1000Hz WM_MOUSEMOVE 热路径），
+    // 独立于「手势暂停 / 全屏让位」门控，确保无焦点剪贴板窗外点击隐藏等订阅者绝不遭手势开关连坐。
+    int pressedButton = -1;
+    switch (wParam) {
+        case WM_LBUTTONDOWN: pressedButton = 0; break;
+        case WM_RBUTTONDOWN: pressedButton = 1; break;
+        case WM_MBUTTONDOWN: pressedButton = 2; break;
+        default: break;
+    }
+    if (pressedButton != -1) {
+        EventBus::instance().publish(MouseActivityEvent{pressedButton, data->pt.x, data->pt.y});
+    }
+
     if (!self.m_paused.load(std::memory_order_relaxed) &&
         !self.m_fullscreenSuspended.load(std::memory_order_relaxed)) {
         struct ActiveHookCallGuard {
@@ -335,29 +348,18 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
             }
         }
 
-        // 3. 仅在按键按下时分发活动通知 (杜绝 1000Hz 移动时无脑广播竞争互斥锁)
-        int button = -1;
-        switch (wParam) {
-            case WM_LBUTTONDOWN: button = 0; break;
-            case WM_RBUTTONDOWN: button = 1; break;
-            case WM_MBUTTONDOWN: button = 2; break;
-            default: break;
-        }
-
-        if (button != -1) {
-            if (self.m_hasActivityCallback.load(std::memory_order_relaxed)) {
-                auto* cb = self.m_activityCallback.load(std::memory_order_acquire);
-                if (cb && *cb) {
-                    try {
-                        (*cb)(button, data->pt.x, data->pt.y);
-                    } catch (const std::exception& e) {
-                        LOG_ERROR("MouseHook 活动事件分发异常: {}", e.what());
-                    } catch (...) {
-                        LOG_ERROR("MouseHook 活动事件分发未知异常");
-                    }
+        // 3. 仅在按键按下时分发活动回调（保留 m_activityCallback 与暂停/全屏/拦截器原有门控语义）
+        if (pressedButton != -1 && self.m_hasActivityCallback.load(std::memory_order_relaxed)) {
+            auto* cb = self.m_activityCallback.load(std::memory_order_acquire);
+            if (cb && *cb) {
+                try {
+                    (*cb)(pressedButton, data->pt.x, data->pt.y);
+                } catch (const std::exception& e) {
+                    LOG_ERROR("MouseHook 活动事件分发异常: {}", e.what());
+                } catch (...) {
+                    LOG_ERROR("MouseHook 活动事件分发未知异常");
                 }
             }
-            EventBus::instance().publish(MouseActivityEvent{button, data->pt.x, data->pt.y});
         }
     }
 
