@@ -13,8 +13,8 @@ Welcome to **Tools3000 v1.6.33** (compared against **v1.6.32**). This targeted h
    - **Built-In Runtime Protection & Auto-Recovery**: Added defensive callback containment and automatic runtime recovery so Clipboard History stays responsive and never requires a manual module reset.
 
 2. **Refined Clipboard History Selection Highlight & Unified Circular Order Badges**
-   - **Elevated Five-State Card Hierarchy**: Replaced the harsh high-saturation blue box outline and full-height edge bar with soft accent-tinted surfaces, subtle `1px` hairline borders, and a floating inset pill indicator on the active preview item—adapting seamlessly across Dark/Light themes, all 6 accent colors, all three list densities, and Arabic RTL.
-   - **Unified Circular Multi-Select Order Badges**: Merged the redundant checkbox + circle number pair into a single clean circular control (an understated ring when unchecked, smoothly transitioning into a solid accent circle showing selection order `1`, `2`, `3` when checked) that aligns naturally with the circular `Alt+1..9` badges while clearly separating active preview focus from multi-selected items.
+   - **Concentric Curved Wrap-Around Rim & Crisp Surface**: Replaced the harsh clipped straight edge bar with a smooth concentric rounded wrap-around accent rim (gracefully curving around the top-left and bottom-left corners into a crisp `1px` outer hairline) over clean luminous card surfaces—adapting seamlessly across Dark/Light themes, all 6 accent colors, all three list densities, and Arabic RTL.
+   - **Unified Circular Multi-Select Order Badges**: Merged the redundant checkbox + circle number pair into a single clean circular control (an understated ring when unchecked, smoothly transitioning into a solid accent circle showing selection order `1`, `2`, `3` when checked) that aligns naturally with the circular `Alt+1..9` badges while clearly distinguishing active preview focus from multi-selected items.
 
 3. **Clearer Top-Bar "Clear" Control & Full-Width Bottom-Bar Dragging**
    - **Distinct "Clear (Keep Pinned)" Button**: Upgraded the top-bar clear control into a subtle pill button with a short "Clear" label separated from window controls by a crisp vertical divider, while preserving the 3-second two-step confirmation guard (auto-collapsing cleanly on narrow widths).
@@ -33,8 +33,8 @@ Welcome to **Tools3000 v1.6.33** (compared against **v1.6.32**). This targeted h
 - **新增界面异常防波堤与自动自愈重建**：同步为剪贴板原生面板增加回调异常隔离与运行时自动恢复机制，极端场景下自动无感重启恢复，彻底杜绝剪贴板面板失联。
 
 ### 2. 剪贴板列表选中高亮与多选徽章视觉重塑
-- **微晶柔染底面 + 1px 细柔边 + 内缩悬浮焦点微胶囊**：告别此前“纯白底配高饱和纯蓝硬框 + 贴边撞圆角粗蓝条”的生硬观感，升级为温和主题色微染表面、克制 `1px` 半透微晶柔边以及 WinUI 3 风格的左侧内缩悬浮全圆角焦点微胶囊，同步适配深浅双主题、全部 6 色动态主题色、舒适/标准/紧凑三档密度与阿拉伯语 RTL 镜像；
-- **正圆形二合一融合有序多选徽章**：将多选模式中原先冗余并排的「复选框 + 序号圆球」融合为单个精致的正圆形控件——未勾选时为轻盈细圆环，勾选后原地变为实心主题色正圆序号珠（`1` / `2` / `3`），与常规模式的 `Alt+1..9` 圆形序号标自然对齐；同时清晰区分「当前右侧预览焦点态」与「多选已勾选集合态」，视觉层次干净利落。
+- **同心圆角包边 + 洁净通透卡面**：彻底取代此前贴边硬切出尖角的直角竖条，升级为双层同心圆角包边（左侧弧形主题包边顺着上下圆角自然平滑收束至其余三边 `1px` 细框，零尖角零硬切），搭配干净通透的浅/深卡面，同步适配深浅双主题、全部 6 色动态主题色、舒适/标准/紧凑三档密度与阿拉伯语 RTL 镜像；
+- **正圆形二合一融合有序多选徽章**：将多选模式中原先冗余并排的「复选框 + 序号圆球」融合为单个精致的正圆形控件——未勾选时为轻盈细圆环，勾选后原地变为实心主题色正圆序号珠（`1` / `2` / `3`），与常规模式的 `Alt+1..9` 圆形序号标自然对齐；同时以饱满主题包边与柔和主题包边清晰区分「当前右侧预览焦点态」与「多选已勾选集合态」。
 
 ### 3. 剪贴板顶栏「清空（保留置顶）」视觉分区与底栏全幅拖窗
 - **顶栏「清空」按钮一目了然**：将原先容易淹没在右上角窗口控制图标中的「清空（保留置顶）」入口，升级为带淡色胶囊底、细边框与「清空」简短文字的独立按钮，并以 `1px` 竖线与右侧窗口控制区清晰分隔（窄窗自动收拢保宽，完整保留 3 秒两段红色确认防误删）；
