@@ -1242,7 +1242,28 @@ void SlintClipboardWindow::completeShowOnMainThread() {
     m_dirtyWhileHidden.store(false, std::memory_order_release);
 
     const std::string dumped = showPayload.dump();
-    m_api.show(dumped.c_str());
+    int32_t shown = m_api.show(dumped.c_str());
+    if (shown == 0) {
+        // 故障自愈防线 (#119)：若 Slint UI 线程曾因极端异常退出，自动无感卸载并重建运行时重试一次，杜绝永久变砖
+        LOG_WARN("SlintClipboardWindow: show failed on current runtime; attempting one-shot self-heal reload");
+        destroy();
+        if (ensureRuntimeLoadedSync() && m_api.isLoaded()) {
+            m_visible.store(true, std::memory_order_release);
+            m_focusActivated.store(false, std::memory_order_release);
+            m_showTimeTick = GetTickCount64();
+            pushQueryAsync(m_lastQuery, m_lastKind, m_lastGroupId, excludePinned, 0);
+            m_dirtyWhileHidden.store(false, std::memory_order_release);
+            shown = m_api.show(dumped.c_str());
+        }
+    }
+    if (shown == 0) {
+        LOG_ERROR("SlintClipboardWindow: show failed even after self-heal reload");
+        m_visible.store(false, std::memory_order_release);
+        m_focusActivated.store(false, std::memory_order_release);
+        leaveFocusPreservingMode();
+        uninstallForegroundTracker();
+        return;
+    }
 
     enterFocusPreservingMode();
     installForegroundTracker();
@@ -1649,6 +1670,11 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
     const std::string action = msg.value("action", "");
     auto& mgr = tools3000::clipboard::ClipboardManager::instance();
 
+    if (action == "runtimeExited") {
+        LOG_WARN("SlintClipboardWindow: Slint UI runtime thread exited unexpectedly; recycling runtime for next show");
+        destroy();
+        return;
+    }
     if (action == "windowReady") {
         const auto rawHwnd = msg.value("hwnd", static_cast<intptr_t>(0));
         if (rawHwnd != 0) {
