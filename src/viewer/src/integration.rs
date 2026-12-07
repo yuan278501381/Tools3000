@@ -624,6 +624,7 @@ pub struct ContextMenuState {
     pub is_animated: bool,
     pub flipped_h: bool,
     pub flipped_v: bool,
+    pub is_panorama: bool,
     pub default_zoom_mode: DefaultZoomMode,
     pub default_window_mode: DefaultWindowMode,
     pub lang: ViewerLanguage,
@@ -644,6 +645,7 @@ pub fn show_native_context_menu(
     const CMD_TOGGLE_WINDOW_MODE: usize = 1023;
     const CMD_PIN_TO_SCREEN: usize = 1024;
     const CMD_OPEN_SETTINGS: usize = 1025;
+    const CMD_PANORAMA_360: usize = 1026;
     const CMD_ROT_CW: usize = 1004;
     const CMD_ROT_CCW: usize = 1005;
     const CMD_FLIP_H: usize = 1021;
@@ -681,6 +683,7 @@ pub fn show_native_context_menu(
         add_sep();
         add_item(CMD_ACTUAL, s.menu_actual_or_fit, false);
         add_item(CMD_FIT_WIDTH, s.menu_fit_width, false);
+        add_item(CMD_PANORAMA_360, s.menu_panorama_360, st.is_panorama);
         if let Ok(zoom_sub) = CreatePopupMenu() {
             for (idx, mode) in DefaultZoomMode::ALL.iter().enumerate() {
                 let label = match mode {
@@ -821,6 +824,7 @@ pub fn show_native_context_menu(
             CMD_OPEN_FILE => Some(ToolbarAction::OpenImageFile),
             CMD_ACTUAL => Some(ToolbarAction::ToggleActualSize),
             CMD_FIT_WIDTH => Some(ToolbarAction::FitToWidth),
+            CMD_PANORAMA_360 => Some(ToolbarAction::TogglePanorama),
             CMD_TOGGLE_WINDOW_MODE => Some(ToolbarAction::ToggleWindowMode),
             CMD_PIN_TO_SCREEN => Some(ToolbarAction::PinToScreen),
             CMD_OPEN_SETTINGS => Some(ToolbarAction::OpenViewerSettings),

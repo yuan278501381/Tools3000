@@ -20,6 +20,24 @@ describe('evaluateSearchCalculator', () => {
     expect(evaluateSearchCalculator('15% of 300')?.copyValue).toBe('45');
     expect(evaluateSearchCalculator('sqrt(144) + pow(2, 3)')?.copyValue).toBe('20');
     expect(evaluateSearchCalculator('log(1000)')?.copyValue).toBe('3');
+    // Issue #121 扩展科学计算函数（指数/对数/反三角/双曲/立方根/常数 tau）
+    expect(evaluateSearchCalculator('exp(0)')?.copyValue).toBe('1');
+    expect(Number(evaluateSearchCalculator('exp(1)')?.copyValue)).toBeCloseTo(Math.E, 8);
+    expect(evaluateSearchCalculator('log2(8)')?.copyValue).toBe('3');
+    expect(evaluateSearchCalculator('log10(1000)')?.copyValue).toBe('3');
+    expect(evaluateSearchCalculator('sin(pi / 2)')?.copyValue).toBe('1');
+    expect(Number(evaluateSearchCalculator('asin(1)')?.copyValue)).toBeCloseTo(Math.PI / 2, 8);
+    expect(Number(evaluateSearchCalculator('acos(0)')?.copyValue)).toBeCloseTo(Math.PI / 2, 8);
+    expect(Number(evaluateSearchCalculator('atan2(1, 1)')?.copyValue)).toBeCloseTo(Math.PI / 4, 8);
+    expect(evaluateSearchCalculator('cbrt(27)')?.copyValue).toBe('3');
+    expect(evaluateSearchCalculator('sinh(0) + cosh(0) + tanh(0)')?.copyValue).toBe('1');
+    expect(evaluateSearchCalculator('trunc(-3.9)')?.copyValue).toBe('-3');
+    expect(evaluateSearchCalculator('sign(-42)')?.copyValue).toBe('-1');
+    expect(evaluateSearchCalculator('tau / pi')?.copyValue).toBe('2');
+    // 越界定义域与溢出安全返回 null
+    expect(evaluateSearchCalculator('asin(2)')).toBeNull();
+    expect(evaluateSearchCalculator('log2(0)')).toBeNull();
+    expect(evaluateSearchCalculator('exp(1000)')).toBeNull();
   });
 
   it('supports programmer radix literals and explicit base conversions', () => {
@@ -59,6 +77,10 @@ describe('evaluateSearchCalculator', () => {
       'content:23*5+5',
       'env',
       '10/0',
+      'log2',
+      'log2file',
+      'v2',
+      'exp2026.txt',
     ];
     for (const q of nonCalcInputs) {
       expect(evaluateSearchCalculator(q), `should not evaluate "${q}"`).toBeNull();

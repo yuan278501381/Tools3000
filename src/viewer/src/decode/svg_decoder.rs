@@ -68,6 +68,7 @@ pub fn decode_svg(path: &Path, file_size: u64) -> Result<DecodedImage, DecodeErr
         height: out_h,
         has_alpha: true,
         source_dpi: None,
+        panorama_kind: crate::panorama::PanoramaKind::None,
         frames: vec![ImageFrame {
             width: out_w,
             height: out_h,

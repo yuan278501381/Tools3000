@@ -173,7 +173,7 @@ export interface CategoryFilter {
 }
 
 export interface SyntaxExampleItem {
-  category: 'content' | 'path' | 'ext' | 'logic';
+  category: 'content' | 'path' | 'ext' | 'logic' | 'calc';
   syntax: string;
   descKey: string;
   defaultDesc: string;
