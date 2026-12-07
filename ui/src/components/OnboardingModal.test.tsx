@@ -279,6 +279,29 @@ describe('OnboardingModal', () => {
     }
   });
 
+  it('does NOT close when mousedown starts inside onboarding card and mouseup/click lands on backdrop (#101)', async () => {
+    const { container } = render(<OnboardingModal onComplete={onCompleteMock} />);
+
+    const card = container.querySelector('.onboarding__card') as HTMLElement;
+    const backdrop = container.querySelector('.onboarding') as HTMLElement;
+    expect(card).toBeTruthy();
+    expect(backdrop).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.mouseDown(card);
+      fireEvent.mouseUp(backdrop);
+      fireEvent.click(backdrop);
+    });
+    expect(onCompleteMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.mouseDown(backdrop);
+      fireEvent.mouseUp(backdrop);
+      fireEvent.click(backdrop);
+    });
+    expect(onCompleteMock).toHaveBeenCalledTimes(1);
+  });
+
   it('stops propagation of mouse wheel events on the backdrop', () => {
     const { container } = render(<OnboardingModal onComplete={onCompleteMock} />);
     const backdrop = container.querySelector('.onboarding');

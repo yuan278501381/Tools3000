@@ -15,6 +15,7 @@
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
+#include "capture/PinFloatingBarWindow.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
 #include "core/config/ConfigManager.h"
@@ -83,6 +84,11 @@ PinContextMenuSnapshot buildPinContextMenuSnapshot(const PinWindow* self) {
     snap.totalPinCount = PinWindow::count();
     snap.ungroupedPinCount = PinWindow::countInGroup(PinGroupConstants::kUngroupedId);
     snap.allPinsHidden = PinWindow::isAllHidden();
+    {
+        const std::string configuredHideAll = tools3000::core::ConfigManager::instance().get<std::string>(
+            "/hotkeys/Pin Hide All", "Ctrl+Alt+Shift+H");
+        snap.hideAllShortcutText = tools3000::core::WinUtils::utf8ToWstring(configuredHideAll);
+    }
 
     if (snap.currentGroupId >= PinGroupConstants::kMinGroupId) {
         snap.currentGroupHasCustomization = PinGroupPalette::hasCustomization(snap.currentGroupId);
@@ -746,6 +752,33 @@ void PinWindow::executeInteractiveButton(int btnId, int clientX, int clientY, bo
 // 窗口过程
 // ─────────────────────────────────────────────────────────────────────────────
 
+void PinWindow::onExternalFloatingBarHoverLeave() {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    if (!m_isHovering) return;
+    m_isHovering = false;
+    m_hoverTime = GetTickCount64();
+    SetTimer(m_hwnd, 1, 16, nullptr);
+}
+
+bool PinWindow::hitTestOcrBlockAtClientPoint(int x, int y) const {
+    const float safeScale = (std::max)(0.05f, m_scale);
+    const float imgX = static_cast<float>(x) / safeScale;
+    const float imgY = static_cast<float>(y) / safeScale;
+    std::lock_guard<std::mutex> lock(m_ocrMutex);
+    for (const auto& blk : m_ocrBlocks) {
+        const auto& ob = blk.origBox;
+        if (ob.width <= 0 || ob.height <= 0) continue;
+        constexpr float kPad = 2.0f;
+        if (imgX >= static_cast<float>(ob.x) - kPad &&
+            imgX <= static_cast<float>(ob.x + ob.width) + kPad &&
+            imgY >= static_cast<float>(ob.y) - kPad &&
+            imgY <= static_cast<float>(ob.y + ob.height) + kPad) {
+            return true;
+        }
+    }
+    return false;
+}
+
 PinResizeDrag PinWindow::resizeDragAt(POINT screenPoint) const {
     if (m_folded || m_clickThrough || isTextInputActive() || m_textSelectionMode ||
         m_isSelectingText || m_isDragging || m_pressedToolbarBtn != kPinBtnNone ||
@@ -759,6 +792,14 @@ PinResizeDrag PinWindow::resizeDragAt(POINT screenPoint) const {
             hitTestInteractiveButton(clientPoint.x, clientPoint.y) != kPinBtnNone ||
             (m_translateBarLayout.visible &&
              isPointInRectF(m_translateBarLayout.barRect, clientPoint.x, clientPoint.y))) return {};
+        // 选字优先模式下，若光标正处于已识别 OCR 文字块上且未按住 Space 强制移窗，严禁触发边缘缩放
+        const bool spaceHeld = (GetKeyState(VK_SPACE) & 0x8000) != 0;
+        const bool dragFirst = isDragFirstInteractionMode() || !m_pinnedSourceText.empty();
+        if (!dragFirst && !spaceHeld && isLiveTextEnabled() &&
+            m_ocrReady.load(std::memory_order_acquire) &&
+            hitTestOcrBlockAtClientPoint(clientPoint.x, clientPoint.y)) {
+            return {};
+        }
     }
     return drag;
 }
@@ -850,6 +891,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 cursorState.hitTextBlock = (self->m_hoveredBlockIndex >= 0);
                 cursorState.isTextCard = !self->m_pinnedSourceText.empty();
                 cursorState.spaceHeld = space;
+                cursorState.dragFirstMode = PinWindow::isDragFirstInteractionMode();
 
                 switch (PinInputController::resolveCursorKind(cursorState)) {
                     case PinCursorKind::HandButton:
@@ -1023,6 +1065,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             pressState.hitTextBlock = (hitOcrBlock >= 0);
             pressState.isTextCard = !self->m_pinnedSourceText.empty();
             pressState.spaceHeld = spaceHeld;
+            pressState.dragFirstMode = PinWindow::isDragFirstInteractionMode();
 
             const PinLeftPressMode pressMode = PinInputController::resolveLeftPressMode(
                 pressState, hitBtn != kPinBtnNone);
@@ -2059,6 +2102,10 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_MOUSELEAVE: {
             if (!self) break;
+            if (PinFloatingBarWindow::instance().isCursorInsideOrBridging(hwnd)) {
+                // 鼠标正在经由过渡走廊移入贴图外置无焦点浮条，保持悬停不闪烁
+                return 0;
+            }
             self->m_isHovering = false;
             self->m_hoverTime = GetTickCount64();
             self->m_hoverGroupBadge = false;
@@ -2289,9 +2336,13 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 if (self->m_zoomAnimating || self->m_zoomStageActive) {
                     self->stopZoomAnimation(false);
                 }
-                const auto configuredMid = PinWindow::parseMiddleClickAction(
-                    tools3000::core::ConfigManager::instance().get<std::string>(
-                        "/capture/pinMiddleClickAction", "reset_scale"));
+                const bool midClickCloseFlag = tools3000::core::ConfigManager::instance().get<bool>(
+                    "/capture/pinMiddleClickClose", false);
+                const auto configuredMid = midClickCloseFlag
+                    ? PinWindow::MiddleClickAction::Close
+                    : PinWindow::parseMiddleClickAction(
+                          tools3000::core::ConfigManager::instance().get<std::string>(
+                              "/capture/pinMiddleClickAction", "reset_scale"));
                 const auto effectiveMid = PinWindow::resolveEffectiveMiddleClickAction(
                     configuredMid, self->m_editingTextReplaceIdx >= 0);
                 if (effectiveMid == PinWindow::MiddleClickAction::Close) {
@@ -2385,6 +2436,16 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             return 0;
         }
 
+        case WM_WINDOWPOSCHANGED: {
+            if (self && hwnd) {
+                RECT wr{};
+                if (GetWindowRect(hwnd, &wr)) {
+                    PinFloatingBarWindow::instance().syncOwnerPosition(hwnd, wr);
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+
         case WM_PAINT: {
             if (self) self->render();
             ValidateRect(hwnd, nullptr);
@@ -2393,6 +2454,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_NCDESTROY: {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            PinFloatingBarWindow::instance().hideIfOwnedBy(hwnd);
             if (self) {
                 self->stopZoomAnimation(false);
                 if (self->m_hwnd == hwnd) {

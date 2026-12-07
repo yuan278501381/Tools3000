@@ -74,8 +74,13 @@ private:
     void refreshMonitorCanvasRects();
     void loadUserMarkupPreferences(bool preserveSavedOutputFrame);
     static LRESULT CALLBACK staticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    static bool isWindowedFullscreenForeground(HWND fgHwnd, HWND selfHwnd) noexcept;
+    void syncNonRudeWindowProp() noexcept;
+    void restoreFullscreenForeground(HWND prevFg, bool wasFullscreen) noexcept;
 
     HWND m_hwnd = nullptr;
+    HWND m_prevForegroundHwnd = nullptr;
+    bool m_prevForegroundWasFullscreen = false;
     HINSTANCE m_hInstance = nullptr;
 
     CaptureState m_state;

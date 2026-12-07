@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "Historique du presse-papiers",
     "trayFeatureSearch": "Recherche rapide",
     "trayFeatureTranslate": "Traduction rapide",
-    "trayFeaturePauseGesture": "Mettre en pause / Reprendre les gestes"
+    "trayFeaturePauseGesture": "Mettre en pause / Reprendre les gestes",
+    "shortcutQuickFullscreenRecord": "Enregistrement plein écran rapide"
   },
   "plugins": {
     "capabilities": "Capacités du module",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "Chevauche une touche de capture intégrée (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
     "actionShortcutBadgeConflict": "Conflit contextuel",
     "actionShortcutBadgeOverlap": "Remplace touche intégrée",
-    "actionShortcutUnboundPlaceholder": "Non attribué (cliquer pour définir)"
+    "actionShortcutUnboundPlaceholder": "Non attribué (cliquer pour définir)",
+    "pinHideAllShortcutDesc": "Masquer toutes les épingles d'un coup puis appuyer de nouveau pour les restaurer (ex. Ctrl+Q)",
+    "pinToggleShortcutDesc": "Activer ou désactiver le clic au travers sur l'épingle sous le curseur afin d'interagir avec les fenêtres en dessous",
+    "pinArrangeShortcutDesc": "Disposer proprement toutes les épingles actives dans une mise en page ordonnée",
+    "pinInteractionModeTitle": "Mode d'interaction texte et glisser des épingles",
+    "pinInteractionModeDesc": "Choisir le comportement par défaut du glisser gauche lorsqu'une épingle contient du texte reconnu",
+    "pinInteractionTextFirst": "Sélection de texte prioritaire (Par défaut) : glisser pour sélectionner, maintenir Space pour déplacer",
+    "pinInteractionDragFirst": "Déplacement prioritaire : glisser n'importe où pour déplacer, maintenir Alt ou clic droit pour sélectionner le texte",
+    "pinShowBorderTitle": "Afficher la bordure des épingles",
+    "pinShowBorderDesc": "Dessiner une bordure discrète autour des images épinglées (désactivé, seules les épingles en clic au travers gardent un contour cyan)",
+    "pinToolbarButtonsTitle": "Barre d'outils flottante et intégration Explorateur",
+    "pinToolbarButtonsDesc": "Choisir les boutons d'action rapide affichés dans la barre flottante des épingles",
+    "pinToolbarShowAnnotateTitle": "Afficher le bouton « Modifier / Annoter »",
+    "pinToolbarShowOcrTitle": "Afficher le bouton « Extraire le texte (OCR) »",
+    "pinToolbarShowTranslateTitle": "Afficher le bouton « Traduire sur place »",
+    "contextMenuPinImageTitle": "Menu contextuel Explorateur « Épingler l'image à l'écran »",
+    "contextMenuPinImageDesc": "Ajoute l'action « Épingler l'image à l'écran » aux fichiers image dans l'Explorateur Windows (HKCU utilisateur, effet immédiat)"
   },
   "history": {
     "title": "Historique des captures",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "Boucle continue",
     "gifLoopOnce": "Lire une seule fois",
     "gifShowProgressBar": "Barre de progression sur le GIF",
-    "gifShowProgressBarDesc": "Dessiner une barre de progression nette en bas des GIF exportés pour situer le début et la fin de lecture"
+    "gifShowProgressBarDesc": "Dessiner une barre de progression nette en bas des GIF exportés pour situer le début et la fin de lecture",
+    "quickFullscreenShortcutDesc": "Ignorer la sélection de zone et démarrer ou arrêter immédiatement l'enregistrement plein écran sur l'écran du curseur (non assigné par défaut)"
   },
   "ocr": {
     "title": "Paramètres OCR de texte",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "Ce raccourci est déjà utilisé par le système ou une autre application",
     "errWinLReserved": "Win+L est réservé par Windows pour verrouiller l'écran",
     "errCheckUnavailable": "Impossible de vérifier les conflits de raccourci sur le thread de la fenêtre",
-    "errConflictWith": "En conflit avec {{target}}"
+    "errConflictWith": "En conflit avec {{target}}",
+    "mouseMiddle": "Clic central",
+    "pressKeysOrMiddleClick": "Appuyez sur une touche, combinaison ou clic central..."
   },
   "search": {
     "title": "Recherche rapide de fichiers",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "Effacer la portée du dossier et rechercher partout (Retour arrière)",
     "placeholderFolderScoped": "Rechercher dans {{folder}}... [Retour arrière pour tout rechercher]",
     "previewFileTitle": "Aperçu QuickLook du fichier sélectionné ({{shortcut}})",
-    "previewShortcut": "Aperçu"
+    "previewShortcut": "Aperçu",
+    "badgeSetting": "Paramètres",
+    "syntaxExSettings": "Ouvrir hors ligne plus de 85 paramètres système Windows 10/11 avec set:/settings: (ex. display, sound, bluetooth, wifi, proxy, startup)",
+    "pinnedSearchesTitle": "Recherches épinglées",
+    "pinnedLimitReached": "Jusqu'à {{max}} recherches épinglées prises en charge",
+    "pinnedAddNewTip": "Épingler une requête, un dossier ou un filtre fréquemment utilisé",
+    "pinnedAddNew": "Épingler la recherche",
+    "pinnedEmptyHint": "Épinglez ici vos requêtes, filtres syntaxiques ou dossiers fréquents pour un accès en un clic.",
+    "pinnedDragHint": "Glisser pour réorganiser",
+    "pinnedModeContent": "Texte intégral",
+    "pinnedModeName": "Nom de fichier",
+    "pinnedMoveUp": "Monter",
+    "pinnedMoveDown": "Descendre",
+    "pinnedEdit": "Modifier la recherche épinglée",
+    "pinnedUnpin": "Désépingler",
+    "pinnedModalEditTitle": "Modifier la recherche épinglée",
+    "pinnedModalCreateTitle": "Épingler une recherche fréquente",
+    "pinnedNameLabel": "Nom affiché",
+    "pinnedNamePlaceholder": "ex. Rapports mensuels, Docs projet...",
+    "pinnedQueryLabel": "Mots-clés ou syntaxe de recherche",
+    "pinnedQueryPlaceholder": "ex. ext:pdf rapport, dm:thisweek, set:wifi",
+    "pinnedFolderLabel": "Dossier cible (Facultatif)",
+    "pinnedFolderPlaceholder": "ex. D:\\Work\\Projects (laisser vide pour tous les disques)",
+    "pinnedBrowseFolder": "Parcourir",
+    "pinnedCategoryLabel": "Filtre de catégorie",
+    "pinnedModeLabel": "Mode de recherche",
+    "pinnedSaveChanges": "Enregistrer",
+    "pinnedSaveConfirm": "Épingler à l'accueil",
+    "pinnedCurrentEditTip": "Déjà épinglé à l'accueil (cliquer pour modifier)",
+    "pinnedCurrentTip": "Épingler la recherche actuelle à l'accueil",
+    "pinnedUpdatedToast": "Recherche épinglée « {{name}} » mise à jour",
+    "pinnedAddedToast": "« {{name}} » épinglé à l'accueil de recherche",
+    "pinnedRemovedToast": "« {{name}} » désépinglé"
   },
   "searchPage": {
     "tabSettings": "Paramètres et raccourci",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "Échec de l'enregistrement du zoom par défaut",
     "zoomOption100": "100 % (pixels d'origine)",
     "zoomOptionAutoDpi": "Adapter à la mise à l'échelle DPI du système (recommandé pour la 4K)",
-    "zoomOptionFit": "Ajuster à la zone d'affichage"
+    "zoomOptionFit": "Ajuster à la zone d'affichage",
+    "defaultWindowModeTitle": "Mode de démarrage par défaut",
+    "defaultWindowModeDesc": "Choisissez l'affichage par défaut des images : la superposition flottante flotte au-dessus du bureau et se détache en fenêtre par glisser-déposer, tandis que la fenêtre déplaçable s'ouvre avec une barre de titre native en mémorisant sa taille et sa position. Aussi commutable à tout moment depuis le menu contextuel.",
+    "windowModeOptionOverlay": "Superposition flottante (Recommandé)",
+    "windowModeOptionWindowed": "Fenêtre déplaçable (Mémoriser taille et position)",
+    "defaultWindowModeSaveFailed": "Échec de l'enregistrement du mode de démarrage par défaut",
+    "shortcutPin": "Épingler l'image actuelle à l'écran"
   },
   "translate": {
     "groupTitle": "Canal de traduction",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "Déplacer plus tard dans la file",
     "dragToGroupTip": "Déposez ici pour déplacer dans ce groupe",
     "splitResizeTip": "Glissez pour redimensionner la liste et l’aperçu",
-    "contextMoveToGroup": "Déplacer dans le groupe"
+    "contextMoveToGroup": "Déplacer dans le groupe",
+    "clearHistoryBtn": "Effacer l'historique (garder les épinglés)",
+    "confirmClearHistoryBtn": "Confirmer",
+    "historyClearedToast": "Historique non épinglé effacé",
+    "copiedToast": "Copié dans le presse-papiers"
   },
   "clipboardPage": {
     "overviewGroup": "Historique persistant du presse-papiers",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "Mot précédent",
     "ruleLabelRenameSymbol": "Renommer le symbole",
     "ruleLabelSelectNextOccurrence": "Sélectionner l'occurrence suivante",
-    "ruleLabelSearchWorkspace": "Rechercher dans l'espace de travail"
+    "ruleLabelSearchWorkspace": "Rechercher dans l'espace de travail",
+    "badgeSoloOnly": "Touche seule",
+    "onlyWithoutModifiersLabel": "Déclencher uniquement sans modificateurs (laisser passer les combinaisons)",
+    "onlyWithoutModifiersDesc": "Une fois activé, les combinaisons telles que Ctrl/Alt/Shift/Win + cette touche passent telles quelles afin d'éviter tout conflit avec les raccourcis globaux externes.",
+    "passthroughShortcutsTitle": "Raccourcis globaux en transfert direct",
+    "passthroughShortcutsLabel": "Ignorer le remappage pour des raccourcis spécifiques",
+    "passthroughShortcutsDesc": "Les touches physiques ou combinaisons listées ici passent toujours sans modification quelle que soit l'application au premier plan — idéal pour les raccourcis globaux d'outils en arrière-plan (ex. SnowShot).",
+    "passthroughPlaceholder": "Cliquez et appuyez sur une touche ou un raccourci (ex. F1, Ctrl+Alt+A)",
+    "noPassthroughShortcuts": "Aucun raccourci en transfert direct configuré",
+    "removePassthroughAria": "Supprimer {{shortcut}}"
   },
   "builtinCommandPicker": {
     "placeholder": "Sélectionner une commande intégrée",

@@ -194,6 +194,8 @@ export const OnboardingModal: FC<Props> = ({ onComplete }) => {
     if (step > 0) setStep(step - 1);
   };
 
+  const mouseDownOnBackdropRef = useRef<boolean | null>(null);
+
   const getStepClass = (idx: number) => {
     if (idx === step) return 'onboarding__step onboarding__step--active';
     if (idx < step) return 'onboarding__step onboarding__step--prev';
@@ -203,8 +205,14 @@ export const OnboardingModal: FC<Props> = ({ onComplete }) => {
   return (
     <div
       className="onboarding"
+      onMouseDown={(e) => {
+        mouseDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        const shouldClose =
+          e.target === e.currentTarget && mouseDownOnBackdropRef.current !== false;
+        mouseDownOnBackdropRef.current = null;
+        if (shouldClose) {
           onComplete();
         }
       }}

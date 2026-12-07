@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "Clipboard History",
     "trayFeatureSearch": "Quick Search",
     "trayFeatureTranslate": "Quick Translate",
-    "trayFeaturePauseGesture": "Pause / Resume Gestures"
+    "trayFeaturePauseGesture": "Pause / Resume Gestures",
+    "shortcutQuickFullscreenRecord": "Quick Fullscreen Record"
   },
   "plugins": {
     "capabilities": "Module capabilities",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "Overlaps with a built-in capture key (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
     "actionShortcutBadgeConflict": "Context Conflict",
     "actionShortcutBadgeOverlap": "Overrides Built-in",
-    "actionShortcutUnboundPlaceholder": "Unbound (click to set)"
+    "actionShortcutUnboundPlaceholder": "Unbound (click to set)",
+    "pinHideAllShortcutDesc": "Hide all screen pins at once and press again to restore them (e.g. bind to Ctrl+Q)",
+    "pinToggleShortcutDesc": "Toggle click-through mode on the pin under the cursor so clicks pass through to windows underneath",
+    "pinArrangeShortcutDesc": "Neatly arrange all active screen pins into an organized layout",
+    "pinInteractionModeTitle": "Pin Text & Drag Interaction Mode",
+    "pinInteractionModeDesc": "Choose the default left-drag behavior when a pin contains recognized text",
+    "pinInteractionTextFirst": "Text Selection First (Default): Drag text to select, hold Space to move pin",
+    "pinInteractionDragFirst": "Drag First: Drag anywhere to move pin, hold Alt or right-click to select text",
+    "pinShowBorderTitle": "Show Pin Border",
+    "pinShowBorderDesc": "Draw a subtle border around pinned images (when off, only click-through pins keep a cyan indicator)",
+    "pinToolbarButtonsTitle": "Hover Toolbar & Explorer Integration",
+    "pinToolbarButtonsDesc": "Choose which quick-action buttons appear on the pin hover toolbar",
+    "pinToolbarShowAnnotateTitle": "Show Edit / Markup Button",
+    "pinToolbarShowOcrTitle": "Show Extract Text (OCR) Button",
+    "pinToolbarShowTranslateTitle": "Show Translate In-Place Button",
+    "contextMenuPinImageTitle": "Explorer Right-Click \"Pin Image to Screen\"",
+    "contextMenuPinImageDesc": "Add a \"Pin Image to Screen\" action to image files in Windows Explorer (per-user HKCU, instant effect)"
   },
   "history": {
     "title": "Capture History",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "Loop continuously",
     "gifLoopOnce": "Play once (no loop)",
     "gifShowProgressBar": "Show progress bar on GIF",
-    "gifShowProgressBarDesc": "Draw a crisp bottom progress bar on exported GIFs so viewers can tell where playback starts and ends"
+    "gifShowProgressBarDesc": "Draw a crisp bottom progress bar on exported GIFs so viewers can tell where playback starts and ends",
+    "quickFullscreenShortcutDesc": "Skip the selection overlay and immediately start or stop fullscreen recording on the cursor's monitor (unbound by default)"
   },
   "ocr": {
     "title": "Text OCR Settings",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "Shortcut is occupied by another app or the system",
     "errWinLReserved": "Win+L is reserved by Windows for locking the screen",
     "errCheckUnavailable": "Unable to check shortcut conflict on the window thread",
-    "errConflictWith": "Conflicts with {{target}}"
+    "errConflictWith": "Conflicts with {{target}}",
+    "mouseMiddle": "Middle Click",
+    "pressKeysOrMiddleClick": "Press a key, combo, or middle-click..."
   },
   "search": {
     "title": "Quick file search",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "Clear folder scope and search everywhere (Backspace)",
     "placeholderFolderScoped": "Search in {{folder}}... [Backspace to search everywhere]",
     "previewFileTitle": "QuickLook preview selected file ({{shortcut}})",
-    "previewShortcut": "Preview"
+    "previewShortcut": "Preview",
+    "badgeSetting": "Settings",
+    "syntaxExSettings": "Open 85+ Windows 10/11 System Settings offline with set:/settings: (e.g. display, sound, bluetooth, wifi, proxy, startup)",
+    "pinnedSearchesTitle": "Pinned Searches",
+    "pinnedLimitReached": "Up to {{max}} pinned searches supported",
+    "pinnedAddNewTip": "Pin a frequently used search query, folder scope, or filter",
+    "pinnedAddNew": "Pin Search",
+    "pinnedEmptyHint": "Pin frequent queries, syntax filters, or folders here for one-click launch.",
+    "pinnedDragHint": "Drag to reorder",
+    "pinnedModeContent": "Full-Text",
+    "pinnedModeName": "Filename",
+    "pinnedMoveUp": "Move up",
+    "pinnedMoveDown": "Move down",
+    "pinnedEdit": "Edit pinned search",
+    "pinnedUnpin": "Unpin",
+    "pinnedModalEditTitle": "Edit Pinned Search",
+    "pinnedModalCreateTitle": "Pin Frequent Search",
+    "pinnedNameLabel": "Display Name",
+    "pinnedNamePlaceholder": "e.g. Monthly Reports, Project Docs...",
+    "pinnedQueryLabel": "Keywords or Search Syntax",
+    "pinnedQueryPlaceholder": "e.g. ext:pdf report, dm:thisweek, set:wifi",
+    "pinnedFolderLabel": "Folder Scope (Optional)",
+    "pinnedFolderPlaceholder": "e.g. D:\\Work\\Projects (leave blank for all disks)",
+    "pinnedBrowseFolder": "Browse",
+    "pinnedCategoryLabel": "Category Filter",
+    "pinnedModeLabel": "Search Mode",
+    "pinnedSaveChanges": "Save Changes",
+    "pinnedSaveConfirm": "Pin to Home",
+    "pinnedCurrentEditTip": "Already pinned to home (click to edit)",
+    "pinnedCurrentTip": "Pin current search to home",
+    "pinnedUpdatedToast": "Updated pinned search \"{{name}}\"",
+    "pinnedAddedToast": "Pinned \"{{name}}\" to search home",
+    "pinnedRemovedToast": "Unpinned \"{{name}}\""
   },
   "searchPage": {
     "tabSettings": "Settings & Hotkey",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "Failed to save default zoom setting",
     "zoomOption100": "100% (Original Pixels)",
     "zoomOptionAutoDpi": "Match System DPI Scale (Recommended for 4K)",
-    "zoomOptionFit": "Fit Display Area"
+    "zoomOptionFit": "Fit Display Area",
+    "defaultWindowModeTitle": "Default Startup Mode",
+    "defaultWindowModeDesc": "Choose how images open by default: Floating Overlay floats cleanly above the desktop and detaches into a window when dragged, while Draggable Window opens with a native title bar and remembers its last size and position. Also switchable anytime from the viewer right-click menu.",
+    "windowModeOptionOverlay": "Floating Overlay (Recommended)",
+    "windowModeOptionWindowed": "Draggable Window (Remember Size & Position)",
+    "defaultWindowModeSaveFailed": "Failed to save default startup mode",
+    "shortcutPin": "Pin current image to screen"
   },
   "translate": {
     "groupTitle": "Translation Channel",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "Move later in queue",
     "dragToGroupTip": "Drop card here to move to this group",
     "splitResizeTip": "Drag to resize list and preview panes",
-    "contextMoveToGroup": "Move to Group"
+    "contextMoveToGroup": "Move to Group",
+    "clearHistoryBtn": "Clear history (keep pinned)",
+    "confirmClearHistoryBtn": "Confirm Clear",
+    "historyClearedToast": "Cleared unpinned history",
+    "copiedToast": "Copied to clipboard"
   },
   "clipboardPage": {
     "overviewGroup": "Persistent Clipboard History",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "Previous Word",
     "ruleLabelRenameSymbol": "Rename Symbol",
     "ruleLabelSelectNextOccurrence": "Select Next Occurrence",
-    "ruleLabelSearchWorkspace": "Search Workspace"
+    "ruleLabelSearchWorkspace": "Search Workspace",
+    "badgeSoloOnly": "Solo Only",
+    "onlyWithoutModifiersLabel": "Only trigger without modifiers (pass combos through)",
+    "onlyWithoutModifiersDesc": "When enabled, combinations like Ctrl/Alt/Shift + this key pass through untouched to avoid conflicting with external global hotkeys.",
+    "passthroughShortcutsTitle": "Global Passthrough Shortcuts",
+    "passthroughShortcutsLabel": "Bypass Remapping for Specific Shortcuts",
+    "passthroughShortcutsDesc": "Physical keys or combinations listed here always pass through untouched regardless of the active foreground app — ideal for background screenshot or utility hotkeys (e.g. SnowShot).",
+    "passthroughPlaceholder": "Click and press key or shortcut (e.g. F1, Ctrl+Alt+A)",
+    "noPassthroughShortcuts": "No passthrough shortcuts configured",
+    "removePassthroughAria": "Remove {{shortcut}}"
   },
   "builtinCommandPicker": {
     "placeholder": "Select a built-in command",

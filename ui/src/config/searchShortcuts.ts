@@ -7,7 +7,8 @@
  *   - 默认值与 C++ src/search/SearchPlugin.cpp (/search/previewShortcut) 1:1 绝对一致。
  * ───────────────────────────────────────────────────────────────────────────── */
 
-export const DEFAULT_SEARCH_PREVIEW_SHORTCUT = 'Alt+Space';
+export const DEFAULT_SEARCH_PREVIEW_SHORTCUT = 'Alt+P';
+export const LEGACY_DEFAULT_SEARCH_PREVIEW_SHORTCUT = 'Alt+Space';
 
 /** 搜索窗口内固定的核心键位（用于上下文域内温和冲突提示） */
 const SEARCH_FIXED_RESERVED_COMBOS: ReadonlySet<string> = new Set([
@@ -35,6 +36,26 @@ export interface ParsedSearchShortcut {
 export function normalizeSearchShortcut(raw?: string | null): string {
   if (typeof raw !== 'string') return DEFAULT_SEARCH_PREVIEW_SHORTCUT;
   return raw.trim();
+}
+
+/**
+ * 解析本地缓存的搜索预览快捷键：
+ * 若旧版 localStorage 残留未标记自定义的历史默认 "Alt+Space"，冷启动首帧即平滑回落为 "Alt+P"，
+ * 避免与全局 Toggle Search ("Alt+Space") 撞车；后端权威配置返回后再次同步覆写。
+ */
+export function resolveCachedSearchPreviewShortcut(
+  cached: string | null,
+  customizedFlag: string | null,
+): string {
+  if (cached === null) return DEFAULT_SEARCH_PREVIEW_SHORTCUT;
+  const trimmed = cached.trim();
+  if (
+    customizedFlag !== 'true' &&
+    trimmed.toLowerCase() === LEGACY_DEFAULT_SEARCH_PREVIEW_SHORTCUT.toLowerCase()
+  ) {
+    return DEFAULT_SEARCH_PREVIEW_SHORTCUT;
+  }
+  return trimmed;
 }
 
 export function isReservedSearchShortcut(shortcut?: string | null): boolean {

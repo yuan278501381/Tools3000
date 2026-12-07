@@ -241,4 +241,27 @@ describe('Sidebar Component', () => {
     fireEvent.click(extBtn!);
     expect(onNavigateMock).toHaveBeenCalledWith('third_party_translator');
   });
+
+  it('guards sidebar nav items and groups with flex-shrink: 0 against Flexbox overflow compression (#106)', async () => {
+    const fsSpecifier = ['node', 'fs'].join(':');
+    const fsModule = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (file: string, encoding: string) => string;
+    };
+    const css = fsModule.readFileSync('src/components/Sidebar.css', 'utf8');
+
+    const extractRuleBlock = (selectorPattern: RegExp): string => {
+      const match = css.match(selectorPattern);
+      expect(match, `Missing CSS rule matching ${selectorPattern}`).toBeTruthy();
+      return match![1];
+    };
+
+    const itemBlock = extractRuleBlock(/\.sidebar__item\s*\{([^}]+)\}/);
+    expect(itemBlock).toMatch(/overflow\s*:\s*hidden/);
+    expect(itemBlock).toMatch(/flex-shrink\s*:\s*0/);
+
+    expect(extractRuleBlock(/\.sidebar__section-label\s*\{([^}]+)\}/)).toMatch(/flex-shrink\s*:\s*0/);
+    expect(extractRuleBlock(/\.sidebar__deep-group,\s*\.sidebar__inactive-group\s*\{([^}]+)\}/)).toMatch(/flex-shrink\s*:\s*0/);
+    expect(extractRuleBlock(/\.sidebar__deep-item\s*\{([^}]+)\}/)).toMatch(/flex-shrink\s*:\s*0/);
+    expect(extractRuleBlock(/\.sidebar__inactive-card\s*\{([^}]+)\}/)).toMatch(/flex-shrink\s*:\s*0/);
+  });
 });

@@ -35,10 +35,12 @@ struct SystemCommandSpec {
     const char* iconHint;
     bool supportsRunAs;
     bool isHostsEditor;
+    bool isSystemSetting;
 };
 
 struct CommandQueryParseResult {
     bool isExplicitCommandQuery = false;
+    bool settingsOnly = false;
     std::string cleanQuery;
 };
 
@@ -59,24 +61,26 @@ public:
     /// 从 "cmd://<id>" URI 中安全提取 commandId（仅允许 [a-z0-9_-]，拒绝任何注入字符）
     static std::string extractCommandIdFromUri(std::string_view uri) noexcept;
 
-    /// 解析显式 `cmd:` 前缀查询（大小写不敏感）
+    /// 解析显式 `cmd:` / `set:` / `setting:` / `settings:` 前缀查询（大小写不敏感，支持全角冒号）
     static CommandQueryParseResult parseCommandQuery(std::string_view rawQuery);
 
     /// 判断常规查询是否适合混排系统命令/应用（自动排除路径、通配符及文件专用算子）
     static bool shouldMixLauncherInGeneralQuery(std::string_view rawQuery) noexcept;
 
-    /// 离线检索匹配的系统命令（< 0.05 ms）
+    /// 离线检索匹配的系统命令与 Windows 系统设置（< 0.1 ms）
     static std::vector<SystemCommandMatch> searchCommands(
         std::string_view query,
         size_t limit = 20,
-        bool allowEmptyQuery = false);
+        bool allowEmptyQuery = false,
+        bool settingsOnly = false);
 
-    /// 将匹配的系统命令序列化为标准 SearchResult JSON 数组
+    /// 将匹配的系统命令/系统设置序列化为标准 SearchResult JSON 数组
     static nlohmann::json searchCommandsToJson(
         std::string_view query,
         size_t limit = 20,
         bool allowEmptyQuery = false,
-        bool preferChinese = true);
+        bool preferChinese = true,
+        bool settingsOnly = false);
 
     /// 按静态白名单安全执行系统命令（未在白名单登记的 commandId 一律拒绝返回 false）
     static bool executeWhitelistedCommand(std::string_view commandId, bool asAdmin = false) noexcept;

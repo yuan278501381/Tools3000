@@ -9,6 +9,7 @@
 #include "core/display/MonitorBrightnessController.h"
 #include "core/events/EventBus.h"
 #include "core/i18n/UiI18n.h"
+#include "core/ipc/WindowKitController.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/VirtualDesktopController.h"
@@ -79,11 +80,34 @@ INPUT makeCoreKeyInput(uint16_t vk, bool isUp) noexcept {
 
 void toggleTopmostSafe(HWND hwnd) noexcept {
     if (!hwnd || !IsWindow(hwnd) || isProtectedSystemShellWindow(hwnd)) return;
-    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    const bool isTopmost = (ex & WS_EX_TOPMOST) != 0;
-    SetWindowPos(hwnd, isTopmost ? HWND_NOTOPMOST : HWND_TOPMOST,
-                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    LOG_DEBUG("窗口置顶切换: {} -> {}", isTopmost, !isTopmost);
+    const LONG_PTR exBefore = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    const bool wasTopmost = (exBefore & WS_EX_TOPMOST) != 0;
+    const BOOL setOk = SetWindowPos(
+        hwnd,
+        wasTopmost ? HWND_NOTOPMOST : HWND_TOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    const LONG_PTR exAfter = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    const bool isNowTopmost = (exAfter & WS_EX_TOPMOST) != 0;
+    LOG_DEBUG("窗口置顶切换: {} -> {}", wasTopmost, isNowTopmost);
+
+    try {
+        std::wstring toastMessage;
+        if (!wasTopmost && setOk && isNowTopmost) {
+            toastMessage = UiI18n::trW(L"窗口已置顶", L"Window pinned on top");
+        } else if (wasTopmost && setOk && !isNowTopmost) {
+            toastMessage = UiI18n::trW(L"已取消窗口置顶", L"Window unpinned");
+        } else {
+            toastMessage = UiI18n::trW(
+                L"无法置顶该窗口（可能为管理员权限）",
+                L"Cannot pin this window (requires elevation)");
+        }
+        EventBus::instance().publish(ShowToastEvent{std::move(toastMessage)});
+    } catch (...) {
+    }
 }
 
 void toggleTransparencySafe(HWND hwnd) noexcept {
@@ -662,7 +686,12 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
                 break;
             }
             case BuiltinCommand::ToggleTopmost: {
-                toggleTopmostSafe(resolveTargetHwnd(ctx));
+                HWND h = resolveTargetHwnd(ctx);
+                if (!h || !IsWindow(h) || isProtectedSystemShellWindow(h)) break;
+                if (WindowKitController::instance().tryToggleAlwaysOnTop(h)) {
+                    break;
+                }
+                toggleTopmostSafe(h);
                 break;
             }
             case BuiltinCommand::ToggleWindowTransparency: {

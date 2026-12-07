@@ -694,12 +694,14 @@ export const Modal: FC<ModalProps> = ({ open, title, onClose, children, footer }
   const titleId = useId();
   const modalRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
+  const mouseDownOnBackdropRef = useRef<boolean | null>(null);
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
   useEffect(() => {
+    mouseDownOnBackdropRef.current = null;
     if (!open) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusableSelector = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -746,7 +748,20 @@ export const Modal: FC<ModalProps> = ({ open, title, onClose, children, footer }
 
   if (!open) return null;
   return createPortal(
-    <div className="uikit-modal__overlay" onClick={onClose}>
+    <div
+      className="uikit-modal__overlay"
+      onMouseDown={(e) => {
+        mouseDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const shouldClose =
+          e.target === e.currentTarget && mouseDownOnBackdropRef.current !== false;
+        mouseDownOnBackdropRef.current = null;
+        if (shouldClose) {
+          onClose();
+        }
+      }}
+    >
       <div
         ref={modalRef}
         className="uikit-modal"

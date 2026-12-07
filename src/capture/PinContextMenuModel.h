@@ -287,6 +287,7 @@ struct PinContextMenuSnapshot {
     size_t totalPinCount = 1;
     size_t ungroupedPinCount = 1;
     bool allPinsHidden = false;
+    std::wstring hideAllShortcutText = L"Ctrl+Alt+Shift+H";
     bool currentGroupHasCustomization = false;
     std::wstring currentGroupShortLabel;
     D2D1_COLOR_F currentGroupAccentColor{0.23f, 0.51f, 0.96f, 1.0f};

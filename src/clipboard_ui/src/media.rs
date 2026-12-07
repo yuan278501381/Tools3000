@@ -31,7 +31,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Threading::{
-    GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+    GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
 };
 
 use crate::domain::{parse_file_entries, ParsedFileEntry};
@@ -233,14 +233,17 @@ impl MediaCache {
         let worker = thread::Builder::new()
             .name("T3k-ClipMedia".to_string())
             .spawn(move || {
-                unsafe {
-                    // 内核级低 CPU / 低磁盘 I/O 优先级，杜绝 HDD 缩略图解码或文件探测拖慢前台交互
-                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
-                }
+                // 关键修复（杜绝优先级反转死锁）：
+                // 必须先在普通线程优先级下完成 CoInitializeEx 与 CoCreateInstance(CLSID_WICImagingFactory)
+                // （会加载 WindowsCodecs.dll 并持有进程级 LdrpLoaderLock / COM 锁），
+                // 初始化完毕后再切换至 THREAD_MODE_BACKGROUND_BEGIN 进入低优解码循环。
                 let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
                 {
                     let factory: Option<IWICImagingFactory> = unsafe {
                         CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()
+                    };
+                    let entered_bg = unsafe {
+                        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN).is_ok()
                     };
 
                     'worker: loop {
@@ -330,6 +333,12 @@ impl MediaCache {
                                     }
                                 }
                             }
+                        }
+                    }
+                    // 释放 COM 指针与 CoUninitialize 前恢复普通优先级，杜绝退出阶段低优持锁
+                    if entered_bg {
+                        unsafe {
+                            let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
                         }
                     }
                     // 确保 IWICImagingFactory COM 指针严格在 CoUninitialize() 之前释放，绝不跨公寓析构！

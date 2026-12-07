@@ -245,6 +245,31 @@ describe('UIKit - Modal', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(closeCalls).toBe(1);
   });
+
+  it('does NOT close when dragging text selection from inside modal input to backdrop, and closes on true backdrop click (#101)', () => {
+    const onClose = vi.fn();
+    render(
+      <Modal open={true} title="Drag Guard Modal" onClose={onClose}>
+        <input aria-label="Drag Input" defaultValue="hello world" />
+      </Modal>,
+    );
+
+    const backdrop = document.querySelector('.uikit-modal__overlay') as HTMLElement;
+    const input = screen.getByLabelText('Drag Input');
+    expect(backdrop).toBeTruthy();
+
+    // 弹窗内部输入框 mousedown -> 拖到遮罩 mouseup + click：绝不误关
+    fireEvent.mouseDown(input);
+    fireEvent.mouseUp(backdrop);
+    fireEvent.click(backdrop);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 真实点击遮罩：mousedown + mouseup + click -> 正常关闭
+    fireEvent.mouseDown(backdrop);
+    fireEvent.mouseUp(backdrop);
+    fireEvent.click(backdrop);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('UIKit - Select (Portal Mode)', () => {

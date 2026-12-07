@@ -638,8 +638,8 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         data.items.push_back(std::move(groupParent));
     }
 
-    // 7. 场景感知按需显隐：仅当存在多张贴图 (>= 2) 或全局处于隐藏态时才展示批量管理
-    if (snap.totalPinCount >= 2 || snap.allPinsHidden) {
+    // 7. 贴图显隐与批量管理：即使仅 1 张贴图也始终提供「隐藏/显示全部贴图」入口（关闭其他仅在 >= 2 张时展示）
+    if (snap.totalPinCount >= 1 || snap.allPinsHidden) {
         PinMenuItem multiParent;
         multiParent.icon = CaptureIconId::ActionArrangeGrid;
         multiParent.label = tools3000::core::trWCstrFor(zh, L"多贴图批量管理", L"Manage All Pins");
@@ -659,7 +659,7 @@ PinContextMenuData PinContextMenuBuilder::buildRootMenu(const PinContextMenuSnap
         hideAll.label = snap.allPinsHidden
             ? (tools3000::core::trWCstrFor(zh, L"显示全部贴图", L"Show All Pins"))
             : (tools3000::core::trWCstrFor(zh, L"隐藏全部贴图", L"Hide All Pins"));
-        hideAll.shortcutText = L"Ctrl+Alt+Shift+H";
+        hideAll.shortcutText = snap.hideAllShortcutText;
         hideAll.command = {PinMenuAction::ToggleHideAllPins, 0};
         multiParent.submenu.push_back(std::move(hideAll));
 

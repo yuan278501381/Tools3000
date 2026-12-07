@@ -80,7 +80,7 @@ public:
         }
         specs.push_back({ScrollCaptureHotkeyIds::kConfirm, static_cast<std::uint32_t>(ModKey::None), VK_RETURN,
                          "ScrollCapture.Confirm", ScrollFinishAction::Confirm, false});
-        if (pinShortcut.isBound()) {
+        if (pinShortcut.isBound() && !pinShortcut.isMouseButton()) {
             specs.push_back({ScrollCaptureHotkeyIds::kPin, pinShortcut.toWin32ModMask(),
                              static_cast<UINT>(pinShortcut.vk),
                              "ScrollCapture.Pin", ScrollFinishAction::Pin, false});

@@ -42,17 +42,20 @@ PinResizeDrag PinInputController::hitTestResize(const RECT& windowRect, POINT sc
     if (!PtInRect(&windowRect, screenPoint)) return {};
     const LONG width = windowRect.right - windowRect.left;
     const LONG height = windowRect.bottom - windowRect.top;
-    constexpr float gripWidthDip = 6.0f;
-    const LONG grip = (std::max)(1L, std::lround(gripWidthDip * dpiScale));
+    PinResizeDrag drag;
+    const float safeDpi = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    // 收紧边缘缩放热区至最大 5.0 DIP 且不超过对应边长的 1/5，
+    // 防止单行文字等矮窄贴图上下大半区域被缩放热区吞噬导致选字误缩贴图。
+    constexpr float gripWidthDip = 5.0f;
+    const LONG grip = (std::max)(1L, std::lround(gripWidthDip * safeDpi));
     const auto edge = [grip](LONG offset, LONG extent) -> LONG {
         // Keep the center movable where space permits, and keep a grip even at one pixel.
-        const LONG band = std::clamp(extent / 3, 1L, grip);
+        const LONG band = std::clamp(extent / 5, 1L, grip);
         if (offset < band) return -1;
         if (offset >= extent - band) return 1;
         return 0;
     };
 
-    PinResizeDrag drag;
     drag.direction = {edge(screenPoint.x - windowRect.left, width), edge(screenPoint.y - windowRect.top, height)};
     if (!drag.active()) return {};
     const auto anchor = drag.anchorFraction();
@@ -341,10 +344,29 @@ RECT PinInputController::calculateRotatedWindowRect(const RECT& currentRect,
 PinHoverToolbarLayout PinInputController::computeHoverToolbarLayout(float windowWidth,
                                                                     float windowHeight,
                                                                     float dpiScale) noexcept {
+    return computeHoverToolbarLayout(windowWidth, windowHeight, dpiScale, PinHoverToolbarOptions{});
+}
+
+PinHoverToolbarLayout PinInputController::computeHoverToolbarLayout(float windowWidth,
+                                                                    float windowHeight,
+                                                                    float dpiScale,
+                                                                    const PinHoverToolbarOptions& options) noexcept {
     PinHoverToolbarLayout out{};
     const float safeScale = (dpiScale > 0.0f) ? dpiScale : 1.0f;
     const float safeWinW = (std::max)(16.0f, windowWidth);
     const float safeWinH = (std::max)(16.0f, windowHeight);
+
+    int visibleIndices[kHoverToolbarButtonCount]{};
+    int visibleCount = 0;
+    for (int i = 0; i < kHoverToolbarButtonCount; ++i) {
+        if (i == 3 && !options.showAnnotate) continue;
+        if (i == 4 && !options.showOcr) continue;
+        if (i == 5 && !options.showTranslate) continue;
+        visibleIndices[visibleCount++] = i;
+    }
+    if (visibleCount <= 0) {
+        return out;
+    }
 
     float btnW = 26.0f * safeScale;
     float btnH = 24.0f * safeScale;
@@ -357,13 +379,14 @@ PinHoverToolbarLayout PinInputController::computeHoverToolbarLayout(float window
     const float availW = (std::max)(12.0f, safeWinW - 2.0f * tbPadding);
     const float availH = (std::max)(12.0f, safeWinH - 2.0f * tbPadding);
 
-    // 候选网格布局 (cols x rows): 优先 9x1 -> 5x2 -> 3x3 -> 1x9
-    constexpr int kCandidateCols[] = {9, 5, 3, 1};
-    int chosenCols = 9;
+    // 候选网格布局 (cols x rows): 优先单行 -> 双行 -> 三列 -> 单列
+    const int halfCols = (visibleCount + 1) / 2;
+    const int candidateCols[4] = {visibleCount, (std::max)(1, halfCols), (std::min)(3, visibleCount), 1};
+    int chosenCols = visibleCount;
     int chosenRows = 1;
 
-    for (int cols : kCandidateCols) {
-        const int rows = (kHoverToolbarButtonCount + cols - 1) / cols;
+    for (int cols : candidateCols) {
+        const int rows = (visibleCount + cols - 1) / cols;
         const float reqW = cols * btnW + (cols + 1) * btnPad;
         const float reqH = rows * btnH + (rows + 1) * btnPad;
         if (reqW <= availW && reqH <= availH) {
@@ -381,7 +404,7 @@ PinHoverToolbarLayout PinInputController::computeHoverToolbarLayout(float window
     const float rawW = chosenCols * btnW + (chosenCols + 1) * btnPad;
     const float rawH = chosenRows * btnH + (chosenRows + 1) * btnPad;
 
-    // 若所选网格仍超出窄小窗口尺寸，则等比紧凑缩放按钮与间距，确保 8 个按钮 100% 落在贴图内部
+    // 若所选网格仍超出窄小窗口尺寸，则等比紧凑缩放按钮与间距，确保全部可见按钮 100% 落在贴图内部
     const float fitScaleW = (rawW > availW && rawW > 0.0f) ? (availW / rawW) : 1.0f;
     const float fitScaleH = (rawH > availH && rawH > 0.0f) ? (availH / rawH) : 1.0f;
     const float fitScale = (std::min)(fitScaleW, fitScaleH);
@@ -413,12 +436,13 @@ PinHoverToolbarLayout PinInputController::computeHoverToolbarLayout(float window
         ? (ty + (tbHeight - btnH) * 0.5f)
         : (ty + btnPad);
 
-    for (int i = 0; i < kHoverToolbarButtonCount; ++i) {
-        const int r = i / chosenCols;
-        const int c = i % chosenCols;
+    for (int slot = 0; slot < visibleCount; ++slot) {
+        const int btnIdx = visibleIndices[slot];
+        const int r = slot / chosenCols;
+        const int c = slot % chosenCols;
         const float bx = tx + btnPad + c * (btnW + btnPad);
         const float by = firstRowY + r * rowPitch;
-        out.buttons[i] = D2D1::RectF(bx, by, bx + btnW, by + btnH);
+        out.buttons[btnIdx] = D2D1::RectF(bx, by, bx + btnW, by + btnH);
     }
 
     return out;
@@ -479,9 +503,9 @@ PinCursorKind PinInputController::resolveCursorKind(const PinLiveTextState& stat
     if (state.altHeld || state.isSelectingText || (state.textSelectionMode && !state.ocrReady)) {
         return PinCursorKind::TextBeam;
     }
-    if (state.isTextCard) {
-        // 方案 A (Drag-First)：F3 文本卡片常态全区随手即拖（零拖动死区）；
-        // 仅按住 Alt 或显式切入选字态并悬停真实文字盒时显示 I-Beam 精准划词
+    if (state.isTextCard || state.dragFirstMode) {
+        // 拖拽优先模式（F3 文本卡片或用户显式开启 /capture/pinInteractionMode="drag_first"）：
+        // 常态全区随手即拖（零拖动死区）；仅按住 Alt 或显式切入选字态并悬停真实文字盒时显示 I-Beam 精准划词
         if (state.textSelectionMode && state.ocrReady && state.hitTextBlock) {
             return PinCursorKind::TextBeam;
         }
@@ -505,7 +529,7 @@ PinLeftPressMode PinInputController::resolveLeftPressMode(const PinLiveTextState
         if (state.altHeld) {
             return PinLeftPressMode::StartLiveTextSelection;
         }
-        if (state.isTextCard) {
+        if (state.isTextCard || state.dragFirstMode) {
             if (state.textSelectionMode && state.ocrReady && state.hitTextBlock) {
                 return PinLeftPressMode::StartLiveTextSelection;
             }

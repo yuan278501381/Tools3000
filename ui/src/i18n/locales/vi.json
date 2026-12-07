@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "Lịch sử bảng tạm",
     "trayFeatureSearch": "Tìm kiếm nhanh",
     "trayFeatureTranslate": "Dịch nhanh",
-    "trayFeaturePauseGesture": "Tạm dừng / Tiếp tục cử chỉ"
+    "trayFeaturePauseGesture": "Tạm dừng / Tiếp tục cử chỉ",
+    "shortcutQuickFullscreenRecord": "Quay toàn màn hình nhanh"
   },
   "plugins": {
     "capabilities": "Tính năng mô-đun",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "Trùng với phím chụp tích hợp sẵn (Ctrl+C / Ctrl+S / Ctrl+Z / Enter)",
     "actionShortcutBadgeConflict": "Xung đột ngữ cảnh",
     "actionShortcutBadgeOverlap": "Ghi đè phím tích hợp",
-    "actionShortcutUnboundPlaceholder": "Chưa gán (nhấp để đặt)"
+    "actionShortcutUnboundPlaceholder": "Chưa gán (nhấp để đặt)",
+    "pinHideAllShortcutDesc": "Ẩn toàn bộ ảnh ghim trên màn hình cùng lúc và nhấn lại để khôi phục (vd: Ctrl+Q)",
+    "pinToggleShortcutDesc": "Bật/tắt chế độ xuyên chuột cho ảnh ghim dưới con trỏ để thao tác các cửa sổ phía dưới",
+    "pinArrangeShortcutDesc": "Tự động sắp xếp gọn gàng tất cả ảnh ghim đang hiển thị trên màn hình",
+    "pinInteractionModeTitle": "Chế độ ưu tiên chọn chữ & kéo ảnh ghim",
+    "pinInteractionModeDesc": "Chọn hành vi kéo chuột trái mặc định khi ảnh ghim có văn bản đã nhận diện",
+    "pinInteractionTextFirst": "Ưu tiên chọn chữ (Mặc định): kéo để bôi đen văn bản, giữ Space để di chuyển ảnh ghim",
+    "pinInteractionDragFirst": "Ưu tiên kéo thả: kéo ở bất kỳ đâu để di chuyển, giữ Alt hoặc chuột phải để chọn chữ",
+    "pinShowBorderTitle": "Hiển thị viền ảnh ghim",
+    "pinShowBorderDesc": "Vẽ viền mảnh quanh ảnh ghim (khi tắt, chỉ ảnh ghim ở chế độ xuyên chuột giữ viền xanh lơ)",
+    "pinToolbarButtonsTitle": "Thanh công cụ nổi & tích hợp Explorer",
+    "pinToolbarButtonsDesc": "Chọn các nút thao tác nhanh hiển thị trên thanh công cụ nổi của ảnh ghim",
+    "pinToolbarShowAnnotateTitle": "Hiển thị nút \"Chỉnh sửa / Chú thích\"",
+    "pinToolbarShowOcrTitle": "Hiển thị nút \"Trích xuất văn bản (OCR)\"",
+    "pinToolbarShowTranslateTitle": "Hiển thị nút \"Dịch tại chỗ\"",
+    "contextMenuPinImageTitle": "Menu chuột phải Explorer \"Ghim ảnh lên màn hình\"",
+    "contextMenuPinImageDesc": "Thêm lệnh \"Ghim ảnh lên màn hình\" cho tệp ảnh trong Windows Explorer (HKCU theo người dùng, có hiệu lực ngay)"
   },
   "history": {
     "title": "Lịch sử chụp màn hình",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "Lặp liên tục",
     "gifLoopOnce": "Phát một lần (không lặp)",
     "gifShowProgressBar": "Hiện thanh tiến trình trên GIF",
-    "gifShowProgressBarDesc": "Vẽ thanh tiến trình mảnh ở cạnh dưới GIF xuất ra giúp người xem biết điểm đầu và điểm cuối"
+    "gifShowProgressBarDesc": "Vẽ thanh tiến trình mảnh ở cạnh dưới GIF xuất ra giúp người xem biết điểm đầu và điểm cuối",
+    "quickFullscreenShortcutDesc": "Bỏ qua lớp chọn vùng và lập tức bắt đầu hoặc dừng quay toàn màn hình trên màn hình đang có con trỏ (mặc định chưa gán)"
   },
   "ocr": {
     "title": "Cài đặt nhận dạng văn bản OCR",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "Phím tắt đã bị ứng dụng khác hoặc hệ thống chiếm dụng",
     "errWinLReserved": "Win+L được Windows dành riêng để khóa màn hình",
     "errCheckUnavailable": "Không thể kiểm tra xung đột phím tắt trên luồng cửa sổ",
-    "errConflictWith": "Xung đột với {{target}}"
+    "errConflictWith": "Xung đột với {{target}}",
+    "mouseMiddle": "Nhấp chuột giữa",
+    "pressKeysOrMiddleClick": "Nhấn một phím, tổ hợp phím hoặc chuột giữa..."
   },
   "search": {
     "title": "Tìm kiếm tệp nhanh",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "Xóa phạm vi thư mục và tìm toàn ổ đĩa (Backspace)",
     "placeholderFolderScoped": "Tìm trong {{folder}}... [Backspace để tìm toàn bộ]",
     "previewFileTitle": "Xem nhanh QuickLook tệp đã chọn ({{shortcut}})",
-    "previewShortcut": "Xem trước"
+    "previewShortcut": "Xem trước",
+    "badgeSetting": "Cài đặt",
+    "syntaxExSettings": "Mở ngoại tuyến hơn 85 cài đặt hệ thống Windows 10/11 với set:/settings: (vd: display, sound, bluetooth, wifi, proxy, startup)",
+    "pinnedSearchesTitle": "Tìm kiếm đã ghim",
+    "pinnedLimitReached": "Hỗ trợ tối đa {{max}} tìm kiếm đã ghim",
+    "pinnedAddNewTip": "Ghim từ khóa, thư mục hoặc bộ lọc tìm kiếm thường dùng để mở một chạm",
+    "pinnedAddNew": "Ghim tìm kiếm",
+    "pinnedEmptyHint": "Ghim từ khóa, cú pháp lọc hoặc thư mục thường dùng tại đây để khởi chạy ngay từ trang chủ.",
+    "pinnedDragHint": "Kéo để sắp xếp lại",
+    "pinnedModeContent": "Toàn văn",
+    "pinnedModeName": "Tên tệp",
+    "pinnedMoveUp": "Chuyển lên",
+    "pinnedMoveDown": "Chuyển xuống",
+    "pinnedEdit": "Sửa tìm kiếm đã ghim",
+    "pinnedUnpin": "Bỏ ghim",
+    "pinnedModalEditTitle": "Sửa tìm kiếm đã ghim",
+    "pinnedModalCreateTitle": "Ghim tìm kiếm thường dùng",
+    "pinnedNameLabel": "Tên hiển thị",
+    "pinnedNamePlaceholder": "vd: Báo cáo tháng, Tài liệu dự án...",
+    "pinnedQueryLabel": "Từ khóa hoặc cú pháp tìm kiếm",
+    "pinnedQueryPlaceholder": "vd: ext:pdf báo cáo, dm:thisweek, set:wifi",
+    "pinnedFolderLabel": "Phạm vi thư mục (Tùy chọn)",
+    "pinnedFolderPlaceholder": "vd: D:\\Work\\Projects (để trống để tìm toàn bộ ổ đĩa)",
+    "pinnedBrowseFolder": "Duyệt",
+    "pinnedCategoryLabel": "Bộ lọc danh mục",
+    "pinnedModeLabel": "Chế độ tìm kiếm",
+    "pinnedSaveChanges": "Lưu thay đổi",
+    "pinnedSaveConfirm": "Ghim vào trang chủ",
+    "pinnedCurrentEditTip": "Đã ghim vào trang chủ (nhấp để sửa)",
+    "pinnedCurrentTip": "Ghim tìm kiếm hiện tại vào trang chủ",
+    "pinnedUpdatedToast": "Đã cập nhật tìm kiếm đã ghim \"{{name}}\"",
+    "pinnedAddedToast": "Đã ghim \"{{name}}\" vào trang chủ tìm kiếm",
+    "pinnedRemovedToast": "Đã bỏ ghim \"{{name}}\""
   },
   "searchPage": {
     "tabSettings": "Cài đặt & Phím tắt",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "Lưu cài đặt thu phóng mặc định thất bại",
     "zoomOption100": "100% (Kích thước gốc)",
     "zoomOptionAutoDpi": "Khớp tỷ lệ DPI hệ thống (Khuyên dùng cho 4K)",
-    "zoomOptionFit": "Vừa vùng hiển thị"
+    "zoomOptionFit": "Vừa vùng hiển thị",
+    "defaultWindowModeTitle": "Chế độ khởi động mặc định",
+    "defaultWindowModeDesc": "Chọn cách mở ảnh mặc định: Lớp phủ nổi hiển thị gọn gàng trên màn hình nền và tách thành cửa sổ khi kéo, còn Cửa sổ kéo thả mở với thanh tiêu đề hệ thống và ghi nhớ kích thước, vị trí trước đó. Cũng có thể chuyển nhanh bất cứ lúc nào từ menu chuột phải.",
+    "windowModeOptionOverlay": "Lớp phủ nổi (Khuyên dùng)",
+    "windowModeOptionWindowed": "Cửa sổ kéo thả (Ghi nhớ kích thước & vị trí)",
+    "defaultWindowModeSaveFailed": "Lưu chế độ khởi động mặc định thất bại",
+    "shortcutPin": "Ghim ảnh hiện tại lên màn hình"
   },
   "translate": {
     "groupTitle": "Kênh dịch",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "Đưa xuống sau trong hàng đợi",
     "dragToGroupTip": "Thả vào đây để chuyển vào nhóm này",
     "splitResizeTip": "Kéo để thay đổi độ rộng danh sách và xem trước",
-    "contextMoveToGroup": "Chuyển vào nhóm"
+    "contextMoveToGroup": "Chuyển vào nhóm",
+    "clearHistoryBtn": "Xóa lịch sử (giữ mục đã ghim)",
+    "confirmClearHistoryBtn": "Xác nhận xóa",
+    "historyClearedToast": "Đã xóa lịch sử chưa ghim",
+    "copiedToast": "Đã sao chép vào bảng tạm"
   },
   "clipboardPage": {
     "overviewGroup": "Lịch sử Bảng nhớ tạm bền vững",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "Từ trước",
     "ruleLabelRenameSymbol": "Đổi tên ký hiệu",
     "ruleLabelSelectNextOccurrence": "Chọn mục khớp tiếp theo",
-    "ruleLabelSearchWorkspace": "Tìm kiếm không gian làm việc"
+    "ruleLabelSearchWorkspace": "Tìm kiếm không gian làm việc",
+    "badgeSoloOnly": "Chỉ nhấn đơn",
+    "onlyWithoutModifiersLabel": "Chỉ kích hoạt khi không có phím bổ trợ (cho qua tổ hợp)",
+    "onlyWithoutModifiersDesc": "Khi bật, các tổ hợp như Ctrl/Alt/Shift/Win + phím này sẽ đi qua nguyên vẹn để tránh xung đột với phím tắt toàn cục của ứng dụng khác.",
+    "passthroughShortcutsTitle": "Danh sách phím tắt đi thẳng toàn cục",
+    "passthroughShortcutsLabel": "Bỏ qua ánh xạ lại cho các phím tắt chỉ định",
+    "passthroughShortcutsDesc": "Phím vật lý hoặc tổ hợp trong danh sách này luôn đi qua nguyên vẹn bất kể ứng dụng đang mở — lý tưởng cho phím tắt toàn cục của công cụ chụp ảnh hoặc tiện ích nền (như SnowShot).",
+    "passthroughPlaceholder": "Nhấp và nhấn phím hoặc tổ hợp phím (vd: F1, Ctrl+Alt+A)",
+    "noPassthroughShortcuts": "Chưa cấu hình phím tắt đi thẳng toàn cục",
+    "removePassthroughAria": "Xóa {{shortcut}}"
   },
   "builtinCommandPicker": {
     "placeholder": "Chọn lệnh tích hợp",

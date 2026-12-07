@@ -2162,7 +2162,8 @@ void CaptureInput::cancelAllDetectionStabilizers(HWND hwnd) noexcept {
 
 void CaptureInput::scheduleDeferredExpansion(
     HWND hwnd,
-    const std::vector<DetectedElementCandidate>& candidates) {
+    const std::vector<DetectedElementCandidate>& candidates,
+    UINT dwellDelayMs) {
     if (candidates.empty()) return;
     const bool alreadyWaiting = m_hasPendingExpansionCandidates;
     m_pendingExpansionCandidates = candidates;
@@ -2171,7 +2172,7 @@ void CaptureInput::scheduleDeferredExpansion(
         m_expansionDwellStartMs = steadyClockNowMs();
         HWND targetHwnd = hwnd ? hwnd : m_hwnd;
         if (targetHwnd && IsWindow(targetHwnd)) {
-            SetTimer(targetHwnd, DETECT_EXPANSION_DWELL_TIMER_ID, kExpansionDwellMs, nullptr);
+            SetTimer(targetHwnd, DETECT_EXPANSION_DWELL_TIMER_ID, dwellDelayMs, nullptr);
         }
     }
 }
@@ -2436,10 +2437,10 @@ void CaptureInput::updateWindowDetectionAtCursor(HWND hwnd, POINT screenPt, bool
             SetTimer(hwnd, COARSE_DETECT_DEFER_TIMER_ID, kCrossWindowCoarseDeferMs, nullptr);
         }
     } else {
-        // KeepActiveAwaitAsync：同顶层窗口内同步退化为粗框时，绝不启用 32ms 强砸整窗定时，
-        // 保持当前精细选区静默等待异步 UIA 回包，并挂接 135ms 扩张滞后作为极端 UIA 超时保底。
+        // KeepActiveAwaitAsync：同顶层窗口内同步退化为粗框时，保持当前精细选区静默等待异步 UIA 回包，
+        // 并挂接 55ms 极短兜底宽限，兼顾防闪与快速跟手。
         cancelPendingCoarseDetection(hwnd);
-        scheduleDeferredExpansion(hwnd, syncCandidates);
+        scheduleDeferredExpansion(hwnd, syncCandidates, kAsyncRefineAwaitFallbackMs);
     }
     if (allowAsyncRefine && hwnd && topHwnd) {
         m_elementDetector.requestAsyncRefine(hwnd, screenPt, topHwnd, syncCandidates);

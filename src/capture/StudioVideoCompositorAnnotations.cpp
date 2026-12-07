@@ -428,7 +428,7 @@ void renderTimelineAnnotationsOnInner(
         // ── 计算「抓眼入场 + 驻留微律动 + 优雅退场」三段式动力学包络 ──
         const double durMs = static_cast<double>((std::max<int64_t>)(240, ann.endMs - ann.startMs));
         const double localMs = isLiveDemoTarget
-            ? static_cast<double>(annotationPreviewElapsedMs)
+            ? (std::max)(48.0, static_cast<double>(annotationPreviewElapsedMs))
             : static_cast<double>(ptsMs - ann.startMs);
 
         const bool useMotion = animateAnnotations || isLiveDemoTarget;

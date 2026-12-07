@@ -127,7 +127,7 @@ describe('useSearchKeyboard IME Composition Protection', () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
-  it('triggers copyFileResult on Ctrl+C, copyPathResult on Ctrl+Shift+C, quickLookResult on default Alt+Space, and leaves Ctrl+Space & F3 free', () => {
+  it('triggers copyFileResult on Ctrl+C, copyPathResult on Ctrl+Shift+C, quickLookResult on default Alt+P, and leaves Alt+Space, Ctrl+Space & F3 free', () => {
     const copyFileResult = vi.fn();
     const copyPathResult = vi.fn();
     const quickLookResult = vi.fn();
@@ -150,7 +150,7 @@ describe('useSearchKeyboard IME Composition Protection', () => {
     expect(quickLookResult).not.toHaveBeenCalled();
     expect(imeEvent.defaultPrevented).toBe(false);
 
-    // 默认快捷键为 Alt+Space，F3 不再被搜索窗抢占（留给全局 Pin Paste）
+    // 默认快捷键为 Alt+P，F3（Pin Paste）与 Alt+Space（Toggle Search 关闭搜索窗）均不被搜索窗抢占 (#105)
     const f3Event = new KeyboardEvent('keydown', { key: 'F3', cancelable: true });
     result.current.handleUnifiedKeyDown(f3Event);
     expect(quickLookResult).not.toHaveBeenCalled();
@@ -158,8 +158,13 @@ describe('useSearchKeyboard IME Composition Protection', () => {
 
     const altSpaceEvent = new KeyboardEvent('keydown', { key: ' ', code: 'Space', altKey: true, cancelable: true });
     result.current.handleUnifiedKeyDown(altSpaceEvent);
+    expect(quickLookResult).not.toHaveBeenCalled();
+    expect(altSpaceEvent.defaultPrevented).toBe(false);
+
+    const altPEvent = new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', altKey: true, cancelable: true });
+    result.current.handleUnifiedKeyDown(altPEvent);
     expect(quickLookResult).toHaveBeenCalledTimes(1);
-    expect(altSpaceEvent.defaultPrevented).toBe(true);
+    expect(altPEvent.defaultPrevented).toBe(true);
   });
 
   it('switches to content search on Enter only when not already in content search mode or syntax', () => {
@@ -274,12 +279,12 @@ describe('useSearchKeyboard IME Composition Protection', () => {
     expect(quickLookResult).toHaveBeenLastCalledWith(props.sortedResults[0]);
   });
 
-  it('uses Alt+Space as default previewShortcut without colliding with global F3 Pin Paste', () => {
+  it('uses Alt+P as default previewShortcut without colliding with global Alt+Space Toggle Search or F3 Pin Paste (#105)', () => {
     const quickLookResult = vi.fn();
     const props = createProps({ isComposing: false, quickLookResult });
     renderHook(() => useSearchKeyboard(props));
 
-    // 默认快捷键为 Alt+Space，按 F3 绝不应与全局 Pin Paste 冲突
+    // 默认快捷键为 Alt+P，按 Alt+Space 必须放行给全局 Toggle Search 关闭搜索窗，按 F3 放行给 Pin Paste
     const f3Evt = new KeyboardEvent('keydown', { key: 'F3', code: 'F3', bubbles: true, cancelable: true });
     window.dispatchEvent(f3Evt);
     expect(quickLookResult).not.toHaveBeenCalled();
@@ -292,31 +297,42 @@ describe('useSearchKeyboard IME Composition Protection', () => {
       cancelable: true,
     });
     window.dispatchEvent(altSpaceEvt);
-    expect(quickLookResult).toHaveBeenCalledTimes(1);
-    expect(altSpaceEvt.defaultPrevented).toBe(true);
-  });
+    expect(quickLookResult).not.toHaveBeenCalled();
+    expect(altSpaceEvt.defaultPrevented).toBe(false);
 
-  it('triggers QuickLook using custom previewShortcut and releases Alt+Space when rebound or cleared', () => {
-    const quickLookResult = vi.fn();
-    const props = createProps({ isComposing: false, quickLookResult, previewShortcut: 'Alt+P' });
-    renderHook(() => useSearchKeyboard(props));
-
-    // 改绑后旧默认 Alt+Space 必须释放，不再被硬编码拦截
-    const oldAltSpaceEvt = new KeyboardEvent('keydown', {
-      key: ' ',
-      code: 'Space',
+    const altPEvt = new KeyboardEvent('keydown', {
+      key: 'p',
+      code: 'KeyP',
       altKey: true,
       bubbles: true,
       cancelable: true,
     });
-    window.dispatchEvent(oldAltSpaceEvt);
-    expect(quickLookResult).not.toHaveBeenCalled();
-    expect(oldAltSpaceEvt.defaultPrevented).toBe(false);
-
-    const altPEvt = new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', altKey: true, bubbles: true, cancelable: true });
     window.dispatchEvent(altPEvt);
     expect(quickLookResult).toHaveBeenCalledTimes(1);
     expect(altPEvt.defaultPrevented).toBe(true);
+  });
+
+  it('triggers QuickLook using custom previewShortcut and releases default Alt+P when rebound or cleared', () => {
+    const quickLookResult = vi.fn();
+    const props = createProps({ isComposing: false, quickLookResult, previewShortcut: 'Alt+Q' });
+    renderHook(() => useSearchKeyboard(props));
+
+    // 改绑后默认 Alt+P 必须释放，不再被硬编码拦截
+    const oldAltPEvt = new KeyboardEvent('keydown', {
+      key: 'p',
+      code: 'KeyP',
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(oldAltPEvt);
+    expect(quickLookResult).not.toHaveBeenCalled();
+    expect(oldAltPEvt.defaultPrevented).toBe(false);
+
+    const altQEvt = new KeyboardEvent('keydown', { key: 'q', code: 'KeyQ', altKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(altQEvt);
+    expect(quickLookResult).toHaveBeenCalledTimes(1);
+    expect(altQEvt.defaultPrevented).toBe(true);
   });
 
   it('falls back to hide() on empty search window only when fallbackMinimizeIfEmpty is set', () => {

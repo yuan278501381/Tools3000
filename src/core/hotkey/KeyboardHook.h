@@ -28,6 +28,20 @@ public:
     void uninstall();
     bool isInstalled() const;
 
+    /// 安全重装 WH_KEYBOARD_LL：卸载可能已被内核静默摘除的旧句柄并重建独立输入线程，
+    /// 100% 保留所有已注册回调与 m_hookHotkeys / m_registeredHookVks / m_doubleTapMask。
+    bool reinstall();
+
+    /// 在 OS WM_HOTKEY 等外部真实按键触发时自检 WH_KEYBOARD_LL 健康状态：
+    /// 若距上次回调及上次安装已超过 staleThresholdMs，证明钩子已被系统静默摘除，带 5 秒冷却自动重装自愈。
+    bool ensureHealthyOnExternalTrigger(uint64_t staleThresholdMs = 3000);
+
+    /// 返回最近一次收到 WH_KEYBOARD_LL 回调的系统 Tick（毫秒，0 表示尚未收到）
+    uint64_t lastHookEventTickMs() const noexcept;
+
+    /// 返回累计超过 50ms 回调耗时阈值的慢回调观测次数
+    uint64_t slowCallbackCount() const noexcept;
+
     void setKeycastCallback(std::function<void(const std::string&)> cb);
     void setKeycastKeyInfoCallback(std::function<void(const KeycastKeyInfo&)> cb);
     void setKeyInterceptor(std::function<bool(DWORD vkCode, WPARAM wParam)> interceptor);
@@ -164,6 +178,12 @@ private:
     std::atomic<DWORD> m_threadId{0};
     std::jthread m_inputThread;
     std::atomic<uint32_t> m_activeHookCalls{0};
+    std::atomic<bool> m_reinstalling{false};
+    std::atomic<uint64_t> m_lastHookEventTickMs{0};
+    std::atomic<uint64_t> m_lastInstallTickMs{0};
+    std::atomic<uint64_t> m_lastAutoReinstallTickMs{0};
+    std::atomic<uint64_t> m_lastSlowLogTickMs{0};
+    std::atomic<uint64_t> m_slowCallbackCount{0};
     std::mutex m_lifecycleMutex;
 
     std::atomic<bool> m_paused{false};

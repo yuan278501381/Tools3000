@@ -11,7 +11,13 @@ import { bridgeRequest } from '../hooks/useBridge';
 import {
   Activity,
   AppWindow,
+  BatteryCharging,
+  Bell,
+  Bluetooth,
+  Camera,
+  Clock,
   Cpu,
+  Eye,
   File,
   FileArchive,
   FileAudio,
@@ -20,14 +26,26 @@ import {
   FileText,
   FileVideo,
   Folder,
+  Gamepad2,
   Globe,
   HardDrive,
+  Keyboard,
+  LayoutGrid,
+  Lock,
   Monitor,
+  Mouse,
   Network,
+  Palette,
+  Printer,
   Settings,
   Shield,
   Sliders,
+  Smartphone,
+  Sparkles,
   Terminal,
+  User,
+  Volume2,
+  Wifi,
   Wrench,
 } from 'lucide-react';
 import {
@@ -163,6 +181,44 @@ function renderCommandIcon(iconHint: string | undefined, iconSize: number): Reac
       return <Shield className="file-icon file-icon--exe" size={iconSize} aria-hidden="true" />;
     case 'monitor':
       return <Monitor className="file-icon file-icon--exe" size={iconSize} aria-hidden="true" />;
+    case 'bluetooth':
+      return <Bluetooth className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'wifi':
+      return <Wifi className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'volume':
+      return <Volume2 className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'bell':
+      return <Bell className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'battery':
+      return <BatteryCharging className="file-icon file-icon--exe" size={iconSize} aria-hidden="true" />;
+    case 'palette':
+      return <Palette className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'lock':
+      return <Lock className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'globe':
+      return <Globe className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'keyboard':
+      return <Keyboard className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'mouse':
+      return <Mouse className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'printer':
+      return <Printer className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'gamepad':
+      return <Gamepad2 className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'eye':
+      return <Eye className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'user':
+      return <User className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'clock':
+      return <Clock className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'smartphone':
+      return <Smartphone className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'camera':
+      return <Camera className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'sparkles':
+      return <Sparkles className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
+    case 'layout':
+      return <LayoutGrid className="file-icon file-icon--bookmark" size={iconSize} aria-hidden="true" />;
     case 'terminal':
     default:
       return <Terminal className="file-icon file-icon--exe" size={iconSize} aria-hidden="true" />;
@@ -303,10 +359,12 @@ export const SearchResultRow = memo(function SearchResultRow({
           )}
           {isCommand && (
             <span
-              className="file-bookmark-badge file-bookmark-badge--command"
-              title={result.commandHint || t('search.badgeCommand', 'Command')}
+              className={`file-bookmark-badge ${result.isSystemSetting ? 'file-bookmark-badge--setting' : 'file-bookmark-badge--command'}`}
+              title={result.commandHint || (result.isSystemSetting ? t('search.badgeSetting', 'Settings') : t('search.badgeCommand', 'Command'))}
             >
-              {t('search.badgeCommand', 'Command')}
+              {result.isSystemSetting
+                ? t('search.badgeSetting', 'Settings')
+                : t('search.badgeCommand', 'Command')}
             </span>
           )}
           {isApp && (
