@@ -1,13 +1,93 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 77,
+  "totalKnownReleases": 78,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.34",
+      "tag": "v1.6.34",
+      "kind": "patch",
+      "publishedAt": "2026-12-08T00:11:44+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.34**（以已正式发布的 **v1.6.33** 为对比基线）。本版本为独立看图器带来轻量级硬件加速 **360° 全景沉浸看图模式**，并同步完善搜索框内置实时科学计算器的函数库与语法指引：",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 0,
+          "total": 2
+        },
+        "sections": [
+          {
+            "title": "独立看图器新增「360° 全景沉浸模式」",
+            "category": "improvement",
+            "items": [
+              "**零膨胀硬件球面渲染**（感谢 `@kira4094` 在 `#120` 提出的建议）：原生支持 360° 等距柱状全景照片、全景相机直出图与 2:1 HDRI 天空盒的实时球面环视，支持 8x 各向异性滤波与经度接缝无缝消除（同时兼容 360° 动图实时球面播放）；按需启用、退出即释放显存，普通平面看图零性能与体积损耗；",
+              "**智能全景识别与克制提示**：自动读取图像头 `GPano` XMP 全景元数据并结合标准 2:1 等距柱状比例自动识别全景图，识别后在底栏球体按钮右上角点亮微光提示圆点，并在 `I` 键详情面板中展示「全景投影」条目；",
+              "**丝滑自然操控与右上角微晶罗盘 HUD**：",
+              "点击底栏左侧新增的 **球体图标**、右键菜单勾选「360° 全景沉浸模式」或直接按数字键 **`3`** 一键切换；",
+              "鼠标左键抓拖自由 360° 环视（灵敏度随当前视场角自适应跟手，松手带自然惯性滑行，上下俯仰角钳制在 `±85°` 防万向节翻转）；",
+              "滚轮或 `+`/`-`、`PageUp`/`PageDown` 平滑调节视场角 FOV（`20° ~ 122°`），屏幕中央实时浮现当前 FOV 胶囊；",
+              "右上角实时呈现微晶玻璃 **罗盘航向与视场角胶囊**（自动避开浮层关闭徽章），单击罗盘、双击画面或按 **`0` / `1` / `R`** 均可沿最短路径一键平滑回正水平中心，支持 **`Shift + 方向键`** 精细微调视角；",
+              "切换相邻图片时，若同为全景图自动保持全景模式并重置正前视角，切回普通照片自动退回平面看图，完整覆盖 16 语种界面提示。"
+            ]
+          },
+          {
+            "title": "快速搜索内置实时科学计算器补全与语法帮助增强",
+            "category": "improvement",
+            "items": [
+              "**补全科学计算函数库**（感谢 `@One-sixth` 在 `#121` 提出的建议）：在 `Alt+Space` 搜索框已内置的离线实时计算器（结果置顶、回车一键复制）中，新增补齐 `exp(x)`、`log2(x)`、`log10(x)`、反三角函数（`asin`/`acos`/`atan`/`atan2`）、双曲函数（`sinh`/`cosh`/`tanh`）、`cbrt`、`trunc`、`sign` 与常数 `tau`，同时严格保护普通文件名与检索词（如 `v2`、`log2file` 等）零误判；",
+              "**新增「计算与换算」语法帮助分类**：在搜索语法快速指引面板中新增独立的「计算与换算」分类及一键填入示例（`exp(2) + log2(8)`、`255 to hex`、`1024mb to gb`），覆盖全部 16 种界面语言，让内置离线计算、进制转换与单位换算功能一眼可发现。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.34** (compared against **v1.6.33**). This feature release introduces a lightweight, hardware-accelerated **360° Panorama Mode** in the standalone Picasa-style Image Viewer, and expands the built-in offline **Instant Scientific Calculator** inside Instant Search:",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 0,
+          "total": 2
+        },
+        "sections": [
+          {
+            "title": "**Standalone Image Viewer: Hardware-Accelerated 360° Panorama Mode**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 120,
+              "label": "#120 · thanks to @kira4094"
+            },
+            "items": [
+              "**Zero-Bloat GPU Spherical Projection**: View 360° equirectangular panoramas, VR photos, and 2:1 HDRI skyboxes smoothly with 8x anisotropic filtering and seamless longitude seam elimination — including live 360° animated images — with zero added installer bloat and zero overhead during regular 2D image viewing.",
+              "**Automatic Panorama Detection & Hint**: Automatically detects 360° panoramas via XMP `GPano` metadata or standard 2:1 equirectangular proportions, displaying a subtle accent dot on the bottom toolbar globe button and a `Panorama` entry in the EXIF details card (`I`).",
+              "**Fluid Natural Controls & Compass HUD**:",
+              "Toggle 360° Panorama Mode anytime via the bottom toolbar globe button, right-click menu, or pressing **`3`**;",
+              "Drag freely in 360° with FOV-coupled grab tracking and smooth inertial coasting (vertical pitch safely clamped at `±85°`);",
+              "Scroll the mouse wheel (or press `+`/`-` / `PageUp`/`PageDown`) to adjust FOV smoothly between `20°` and `122°`;",
+              "Click the top-right frosted glass **Compass & FOV HUD**, double-click the canvas, or press **`0` / `1` / `R`** to smoothly re-center to the horizon; use **`Shift + Arrow Keys`** for fine directional nudging;",
+              "Full 16-language UI localization across tooltips, context menu, toasts, and EXIF labels."
+            ]
+          },
+          {
+            "title": "**Instant Search: Expanded Scientific Calculator & Syntax Guide**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 121,
+              "label": "#121 · thanks to @One-sixth"
+            },
+            "items": [
+              "**Complete Scientific Function Suite**: Extended the built-in offline `Alt+Space` real-time calculator with `exp(x)`, `log2(x)`, `log10(x)`, inverse trigonometric functions (`asin`, `acos`, `atan`, `atan2`), hyperbolic functions (`sinh`, `cosh`, `tanh`), `cbrt`, `trunc`, `sign`, and constant `tau`, while strictly protecting filenames and search keywords (`v2`, `log2file`, etc.) from false positives.",
+              "**Discoverable Calculator Syntax Guide**: Added a dedicated **Calculator** category with one-click clickable examples (`exp(2) + log2(8)`, `255 to hex`, `1024mb to gb`) in the Search Syntax Quick Guide across all 16 languages."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.33",
       "tag": "v1.6.33",
       "kind": "patch",
-      "publishedAt": "2026-12-07T22:53:15+08:00",
+      "publishedAt": "2026-12-07T22:55:30+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.33**（以已正式发布的 **v1.6.32** 为对比基线）。本版本第一时间修复社区反馈的剪贴板归入分组必现闪退问题，并同步优化剪贴板顶栏清空分区与底栏全幅拖窗体验：",
         "counts": {
@@ -5061,65 +5141,6 @@
               "**Double-click blank area**: Default `Annotate / Edit`, optional `Fold / Unfold` or `Close Pin`.",
               "**Middle-click pin**: Default `Reset 1:1 Scale`, optional `Close Pin` or `Fold / Unfold`.",
               "Built-in safeguards always unfold a folded pin first on double-click and block accidental closure while editing in-place replaced text."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.4.11",
-      "tag": "v1.4.11",
-      "kind": "patch",
-      "publishedAt": "2026-11-25T16:52:25+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.4.11**。本版本以已正式发布的 **v1.4.10** 为对比基线，专项根治应用内一键覆盖更新时偶发弹出「安装程序无法自动关闭所有应用程序」报错框的问题：",
-        "counts": {
-          "feature": 0,
-          "improvement": 0,
-          "fix": 2,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "彻底消除应用内一键更新「无法自动关闭所有应用程序」报错弹窗",
-            "category": "fix",
-            "items": [
-              "**向下兼容所有存量旧版本一键升级**：安装包在进入准备阶段（Windows Restart Manager 扫描）之前，即抢先等待旧进程优雅保存退出并自动清理残留文件锁，确保从 `v1.4.10` 及更早版本点击软件内一键升级也能全程零报错弹窗、自动平滑覆盖并拉起新版；",
-              "**关闭冗余 Restart Manager 覆盖参数**：应用内更新与 CLI 静默安装统一改由安装器原生清场与拉起逻辑接管，不再因命令行覆盖配置而误弹 Restart Manager 警告框。"
-            ]
-          },
-          {
-            "title": "加固主程序退出阶段防僵死守护",
-            "category": "fix",
-            "items": [
-              "将退出防僵死看门狗前置至 `CoUninitialize()` 之前（在全部配置落盘、自动备份、热键注销、单实例互斥体释放及日志刷盘完成后启动），并补齐顶层退出熔断保护，彻底杜绝 WebView2/COM 卸载阻塞导致后台残留无窗口进程锁住安装目录。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.4.11** (compared against **v1.4.10**). This hotfix release eliminates the \"Setup was unable to automatically close all applications\" prompt during in-app updates and hardens clean process exit:",
-        "counts": {
-          "feature": 0,
-          "improvement": 1,
-          "fix": 1,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "Zero-Prompt In-App Auto-Updates (Including Upgrades from Older Versions)",
-            "category": "fix",
-            "items": [
-              "Fixed an issue where clicking **Install Update** in Settings could trigger Windows Restart Manager's *\"Setup was unable to automatically close all applications\"* dialog before the installer's built-in process cleanup ran.",
-              "Installer silent/auto-update mode now cleanly waits for and clears any lingering old `Tools3000.exe` processes **before** entering the preparing phase, so even users upgrading from `v1.4.10` or earlier experience a completely smooth, prompt-free in-place update.",
-              "Switched in-app updater and CLI install parameters to `/NOCLOSEAPPLICATIONS /NORESTARTAPPLICATIONS` so process handover and relaunch are managed exclusively by the installer without Restart Manager interference."
-            ]
-          },
-          {
-            "title": "Zombie-Proof Process Exit Guard",
-            "category": "improvement",
-            "items": [
-              "Moved the exit watchdog ahead of `CoUninitialize()` (after all settings, backups, hotkeys, and logs are safely flushed and the single-instance mutex is released) and added an 8-second outer shutdown fuse, preventing WebView2/COM teardown stalls from ever leaving a windowless process locking files in the install directory."
             ]
           }
         ]
