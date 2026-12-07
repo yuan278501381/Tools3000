@@ -372,10 +372,10 @@ bool BrowserBookmarkIndex::shouldMixBookmarksInGeneralQuery(std::string_view raw
     }
 
     // 排除所有显式文件搜索操作符与专用前缀，做到 100% 零语法冲突
-    static constexpr std::array<std::string_view, 21> kFileOps = {
+    static constexpr std::array<std::string_view, 24> kFileOps = {
         "content:", "c:", "ext:", "path:", "parent:", "p:", "file:", "folder:", "dir:",
         "size:", "dm:", "date:", "modified:", "regex:", "r:", "case:", "cs:", "exact:",
-        "app:", "cmd:", "bm:"
+        "app:", "cmd:", "bm:", "set:", "setting:", "settings:"
     };
     const std::string low = toLowerAscii(trimmed);
     if (low.find("内容:") != std::string::npos) return false;

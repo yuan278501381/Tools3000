@@ -452,28 +452,31 @@ void SlintClipboardWindow::beginAsyncRuntimeLoad(bool lowPriorityIo) {
     m_loadThread = std::thread([this, gen, dllPath, appDirUtf8, blobsDirUtf8, lowPriorityIo]() {
         auto pending = std::make_shared<PendingLoadedRuntime>();
         DWORD lastErr = 0;
-        {
-            tools3000::core::ScopedBackgroundIoPriority bgIo(lowPriorityIo);
-            if (!dllPath.empty()) {
+        if (!dllPath.empty()) {
+            {
+                // 仅对顺序预读文件进 OS 页缓存启用后台低 I/O 优先级；
+                // 严禁在 THREAD_MODE_BACKGROUND_BEGIN 下调用 LoadLibraryW / init，
+                // 防止低优先级线程持有 LdrpLoaderLock 阻塞主线程或钩子线程造成优先级反转死锁。
+                tools3000::core::ScopedBackgroundIoPriority bgIo(lowPriorityIo);
                 (void)tools3000::core::WinUtils::prefetchFileToOsCache(dllPath, 32ULL * 1024ULL * 1024ULL);
-                if (gen == m_generation.load(std::memory_order_acquire)) {
-                    if (pending->api.load(dllPath.c_str())) {
-                        if (pending->api.init(
-                                appDirUtf8.c_str(),
-                                blobsDirUtf8.c_str(),
-                                &SlintClipboardWindow::onUiActionTrampoline,
-                                this) != 0) {
-                            if (pending->api.setNativeDragHandler) {
-                                pending->api.setNativeDragHandler(
-                                    &SlintClipboardWindow::onNativeDragExecTrampoline, this);
-                            }
-                            pending->loadedOk = true;
-                        } else {
-                            pending->api.unload();
+            }
+            if (gen == m_generation.load(std::memory_order_acquire)) {
+                if (pending->api.load(dllPath.c_str())) {
+                    if (pending->api.init(
+                            appDirUtf8.c_str(),
+                            blobsDirUtf8.c_str(),
+                            &SlintClipboardWindow::onUiActionTrampoline,
+                            this) != 0) {
+                        if (pending->api.setNativeDragHandler) {
+                            pending->api.setNativeDragHandler(
+                                &SlintClipboardWindow::onNativeDragExecTrampoline, this);
                         }
+                        pending->loadedOk = true;
                     } else {
-                        lastErr = GetLastError();
+                        pending->api.unload();
                     }
+                } else {
+                    lastErr = GetLastError();
                 }
             }
         }
@@ -904,10 +907,11 @@ void SlintClipboardWindow::enterFocusPreservingMode() {
             }
 
             const uint64_t gen = m_generation.load();
+            const bool isEscapeKey = (navKey == "Escape");
             json payload = {{"key", navKey}, {"shift", shift}, {"digit", digit}};
             const std::string dumped = payload.dump();
             tools3000::core::MainThreadDispatcher::instance().postDeferred(
-                [this, gen, dumped, needInteractiveFocus]() {
+                [this, gen, dumped, needInteractiveFocus, isEscapeKey]() {
                     if (gen != m_generation.load() || !m_visible.load(std::memory_order_acquire)) {
                         return;
                     }
@@ -916,6 +920,8 @@ void SlintClipboardWindow::enterFocusPreservingMode() {
                     }
                     if (m_runtimeInitialized && m_api.dispatchNavKey) {
                         m_api.dispatchNavKey(dumped.c_str());
+                    } else if (isEscapeKey) {
+                        hide();
                     }
                 });
             return true;
@@ -1092,6 +1098,11 @@ void SlintClipboardWindow::cleanupIdleWindowResources(IdleCleanupStage stage) {
 
             case IdleCleanupStage::PurgeWindow:
             case IdleCleanupStage::LowMemory: {
+                // 若窗口壳已被清理或尚未创建（m_hwnd == nullptr），直接短路返回，
+                // 避免系统持续低内存事件期间反复执行无意义的 purgeWindow + 锁堆紧缩 + 工作集清空。
+                if (m_hwnd.load(std::memory_order_acquire) == nullptr) {
+                    break;
+                }
                 if (m_api.trimCachesTiered) {
                     m_api.trimCachesTiered(1, 0);
                 } else if (m_api.trimCaches) {
@@ -1634,6 +1645,15 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         }
         return;
     }
+    if (action == "windowActivated") {
+        // 窗口被 Win32 实际激活（如拖动移动、边缘缩放或点击输入）时立即退出无焦点拦截态，
+        // 避免 overlayNavInterceptor 误留在非激活态干扰焦点窗内按键与 Esc 关闭。
+        if (m_visible.load(std::memory_order_acquire)) {
+            leaveFocusPreservingMode();
+            m_focusActivated.store(true, std::memory_order_release);
+        }
+        return;
+    }
     if (action == "windowDeactivated") {
         const HWND selfHwnd = m_hwnd.load(std::memory_order_acquire);
         const bool hideOnBlur = mgr.getSettings().hideOnBlur;
@@ -1878,6 +1898,12 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
             }
         }
         (void)mgr.deleteItems(ids, msg.value("skipPinned", false));
+        return;
+    }
+    if (action == "clearHistory") {
+        const bool keepPinned = msg.value("keepPinned", true);
+        const uint32_t removed = mgr.clearHistory(keepPinned);
+        LOG_INFO("SlintClipboardWindow: cleared history (keepPinned={}, removed={})", keepPinned, removed);
         return;
     }
     if (action == "updateItemText") {

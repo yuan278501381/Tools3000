@@ -74,6 +74,21 @@ void PinGroupBarOverlay::shutdown() {
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
+    HMODULE hSelfMod = nullptr;
+    const HINSTANCE hInst = (GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&PinGroupBarOverlay::wndProc),
+            &hSelfMod) && hSelfMod)
+        ? static_cast<HINSTANCE>(hSelfMod)
+        : GetModuleHandleW(nullptr);
+    if (s_classRegistered) {
+        UnregisterClassW(PIN_GROUP_BAR_CLASS, hInst);
+        s_classRegistered = false;
+    }
+    if (s_editPopupClassRegistered) {
+        UnregisterClassW(PIN_GROUP_EDIT_POPUP_CLASS, hInst);
+        s_editPopupClassRegistered = false;
+    }
     m_dcTarget.Reset();
     m_textFormat.Reset();
     m_chips.clear();
@@ -87,7 +102,13 @@ bool PinGroupBarOverlay::ensureWindow() {
         return true;
     }
 
-    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    HMODULE hSelfMod = nullptr;
+    HINSTANCE hInst = (GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&PinGroupBarOverlay::wndProc),
+            &hSelfMod) && hSelfMod)
+        ? static_cast<HINSTANCE>(hSelfMod)
+        : GetModuleHandleW(nullptr);
     if (!s_classRegistered) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
@@ -96,7 +117,10 @@ bool PinGroupBarOverlay::ensureWindow() {
         wc.hInstance = hInst;
         wc.hCursor = LoadCursor(nullptr, IDC_HAND);
         wc.lpszClassName = PIN_GROUP_BAR_CLASS;
-        RegisterClassExW(&wc);
+        if (!RegisterClassExW(&wc) && GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+            UnregisterClassW(PIN_GROUP_BAR_CLASS, hInst);
+            RegisterClassExW(&wc);
+        }
         s_classRegistered = true;
     }
 
@@ -126,7 +150,13 @@ bool PinGroupBarOverlay::ensureInlineEditorPopup() {
         return false;
     }
 
-    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    HMODULE hSelfMod = nullptr;
+    HINSTANCE hInst = (GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&PinGroupBarOverlay::editPopupWndProc),
+            &hSelfMod) && hSelfMod)
+        ? static_cast<HINSTANCE>(hSelfMod)
+        : GetModuleHandleW(nullptr);
     if (!s_editPopupClassRegistered) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
@@ -136,7 +166,10 @@ bool PinGroupBarOverlay::ensureInlineEditorPopup() {
         wc.hCursor = LoadCursor(nullptr, IDC_IBEAM);
         wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
         wc.lpszClassName = PIN_GROUP_EDIT_POPUP_CLASS;
-        RegisterClassExW(&wc);
+        if (!RegisterClassExW(&wc) && GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+            UnregisterClassW(PIN_GROUP_EDIT_POPUP_CLASS, hInst);
+            RegisterClassExW(&wc);
+        }
         s_editPopupClassRegistered = true;
     }
 

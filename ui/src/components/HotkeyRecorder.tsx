@@ -62,6 +62,11 @@ interface HotkeyRecorderProps {
    */
   allowSystemCombos?: boolean;
   /**
+   * 允许录入鼠标中键（MouseMiddle / Ctrl+MouseMiddle 等），专用于截图界面上下文快捷动作；
+   * 默认 false，避免全局系统热键误录鼠标按键。
+   */
+  allowMouseMiddle?: boolean;
+  /**
    * 显式占满父容器宽度（用于独立表单字段或需要拉满整行的场景）；默认按内容紧凑自适应，
    * 确保与同行操作按钮并排时绝不强制折行。
    */
@@ -86,6 +91,7 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
   allowDoubleTapModifier,
   nativeCapture,
   allowSystemCombos = false,
+  allowMouseMiddle = false,
   fullWidth = false,
 }) => {
   const doubleTapAllowed = allowDoubleTapModifier ?? !allowSingleKey;
@@ -358,20 +364,51 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
       }
     };
 
+    const handleMouseDown = (e: MouseEvent) => {
+      if (!allowMouseMiddle || e.button !== 1) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const mods: string[] = [];
+      if (e.ctrlKey) mods.push('Ctrl');
+      if (e.altKey) mods.push('Alt');
+      if (e.shiftKey) mods.push('Shift');
+      if (e.metaKey) mods.push('Win');
+      const combo = [...mods, 'MouseMiddle'];
+      clearDoubleTapState();
+      clearWarning();
+      setActiveKeys(combo);
+      confirmRecording(combo.join('+'));
+    };
+
+    const handleAuxClick = (e: MouseEvent) => {
+      if (!allowMouseMiddle || e.button !== 1) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
     window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('keyup', handleKeyUp, true);
+    if (allowMouseMiddle) {
+      window.addEventListener('mousedown', handleMouseDown, true);
+      window.addEventListener('auxclick', handleAuxClick, true);
+    }
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('keyup', handleKeyUp, true);
+      if (allowMouseMiddle) {
+        window.removeEventListener('mousedown', handleMouseDown, true);
+        window.removeEventListener('auxclick', handleAuxClick, true);
+      }
     };
-  }, [recording, allowSingleKey, doubleTapAllowed, cancelRecording, clearDoubleTapState, confirmRecording, onChange, clearWarning, unlockHotkeyPause]);
+  }, [recording, allowSingleKey, allowMouseMiddle, doubleTapAllowed, cancelRecording, clearDoubleTapState, confirmRecording, onChange, clearWarning, unlockHotkeyPause]);
 
   // ── 点击外部退出录入 ──────────────────────────────────────────────────────
   useEffect(() => {
     if (!recording) return;
 
     const handleClickOutside = (e: MouseEvent) => {
+      if (allowMouseMiddle && e.button === 1) return;
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         cancelRecording();
       }
@@ -385,11 +422,19 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
       clearTimeout(timer);
       document.removeEventListener('mousedown', handleClickOutside);
     };
-  }, [recording, cancelRecording]);
+  }, [recording, allowMouseMiddle, cancelRecording]);
 
   // ── 解析已绑定的快捷键字符串为 token 列表 ─────────────────────────────────
   const parsedDoubleMod = parseDoubleTapModifier(value || '');
   const parsedKeys = parseHotkeyTokens(value || '');
+
+  const formatDisplayToken = (token: string): string => {
+    if (token === 'MouseMiddle') {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return String(t('hotkey.mouseMiddle' as any, 'Middle Click'));
+    }
+    return token;
+  };
 
   // ── 渲染物理键帽簇 ────────────────────────────────────────────────────────
   const renderKeys = (keys: string[]) => {
@@ -410,7 +455,7 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
         {keys.map((key, idx) => (
           <span key={`${key}-${idx}`} style={{ display: 'inline-flex', alignItems: 'center' }}>
             {idx > 0 && <span className="hotkey-recorder__separator">+</span>}
-            <kbd className="hotkey-recorder__key">{key}</kbd>
+            <kbd className="hotkey-recorder__key">{formatDisplayToken(key)}</kbd>
           </span>
         ))}
       </span>
@@ -420,10 +465,13 @@ export const HotkeyRecorder: FC<HotkeyRecorderProps> = ({
   const defaultPlaceholder = placeholder ?? t('capture.pressToBind', 'Press any key combination...');
   const recordingPlaceholder = doubleTapAllowed
     ? t('hotkey.pressKeysOrDoubleTap', 'Press combo or double-tap Ctrl/Alt/Shift...')
-    : t('hotkey.pressKeys', 'Press a key or combination...');
+    : allowMouseMiddle
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ? String(t('hotkey.pressKeysOrMiddleClick' as any, 'Press a key, combo, or middle-click...'))
+      : t('hotkey.pressKeys', 'Press a key or combination...');
   const formattedAccessibleValue = parsedDoubleMod
     ? t('hotkey.doubleTapDisplay', 'Double {{key}}', { key: parsedDoubleMod })
-    : (value || defaultPlaceholder);
+    : (parsedKeys.length > 0 ? parsedKeys.map(formatDisplayToken).join('+') : defaultPlaceholder);
 
   return (
     <div ref={containerRef} className={`hotkey-recorder-wrap${fullWidth ? ' hotkey-recorder-wrap--full' : ''}`}>

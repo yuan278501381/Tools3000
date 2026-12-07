@@ -67,9 +67,11 @@ inline QuickLookWindowRectSpec computeQuickLookWindowRect(
     const int minW = (std::min)(maxW, scaleQuickLookLogicalPx(460, safeScale));
     const int minH = (std::min)(maxH, scaleQuickLookLogicalPx(300, safeScale));
 
-    // 顶栏 (~60dp) + 底栏 (~34dp) + 视觉留白 (~24dp)
-    const int chromeW = scaleQuickLookLogicalPx(32, safeScale);
-    const int chromeH = scaleQuickLookLogicalPx(118, safeScale);
+    // 顶栏 (60dp) + 底栏 (36dp) + 容器边框 (2dp) + 视觉留白
+    // 图片预览模式收紧为对称 8dp 内边距（无右侧 6px 隔离带），总水平/垂直 Chrome 分别为 18dp / 114dp
+    const bool isTightImageView = (fileType == "image");
+    const int chromeW = scaleQuickLookLogicalPx(isTightImageView ? 18 : 32, safeScale);
+    const int chromeH = scaleQuickLookLogicalPx(isTightImageView ? 114 : 118, safeScale);
 
     int targetW = 0;
     int targetH = 0;

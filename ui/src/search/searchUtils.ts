@@ -873,6 +873,9 @@ const FILE_SCOPE_FILTER_PREFIXES = [
   'bm:',
   'app:',
   'cmd:',
+  'set:',
+  'setting:',
+  'settings:',
 ] as const;
 
 /** 将已知算子后的全角冒号 `：`（U+FF1A）归一化为半角 `:`，用于前缀匹配与解析。 */
@@ -1221,6 +1224,9 @@ const VALUE_BEARING_KEYWORD_PREFIXES = new Set([
   'b',
   'app',
   'cmd',
+  'set',
+  'setting',
+  'settings',
 ]);
 
 const SEMANTIC_CATEGORY_BACKEND_PREFIX: Readonly<Record<string, string>> = {
@@ -1251,7 +1257,13 @@ export function detectExplicitCategoryFromQuery(query: string): SearchCategoryId
   if (lower.startsWith('bm:') || (lower.startsWith('b:') && trimmed[2] !== '\\' && trimmed[2] !== '/')) {
     return 'bookmark';
   }
-  if (lower.startsWith('app:') || lower.startsWith('cmd:')) {
+  if (
+    lower.startsWith('app:') ||
+    lower.startsWith('cmd:') ||
+    lower.startsWith('set:') ||
+    lower.startsWith('setting:') ||
+    lower.startsWith('settings:')
+  ) {
     return 'app';
   }
   if (lower.startsWith('folder:') || lower.startsWith('dir:') || trimmed.startsWith('\u6587\u4ef6\u5939:')) {
@@ -1328,7 +1340,7 @@ export function stripCategoryScopePrefixFromQuery(query: string): string {
   const normalized = normalizeOperatorFullwidthColon(cleaned);
 
   const macroMatch = normalized.match(
-    /^(?:bm|app|cmd|folder|dir|\u6587\u4ef6\u5939|doc|docs|document|\u6587\u6863|pic|img|image|\u56fe\u7247|video|vid|\u89c6\u9891|audio|\u97f3\u9891|archive|zip|\u538b\u7f29\u5305|code|\u4ee3\u7801):/i,
+    /^(?:bm|app|cmd|settings|setting|set|folder|dir|\u6587\u4ef6\u5939|doc|docs|document|\u6587\u6863|pic|img|image|\u56fe\u7247|video|vid|\u89c6\u9891|audio|\u97f3\u9891|archive|zip|\u538b\u7f29\u5305|code|\u4ee3\u7801):/i,
   );
   if (macroMatch) {
     return normalized.slice(macroMatch[0].length).trimStart();
@@ -1469,7 +1481,11 @@ export function composeBackendSearchQuery(
   }
 
   const explicit = trimmed ? detectExplicitCategoryFromQuery(trimmed) : null;
-  if (explicit === 'app' || explicit === 'bookmark' || /^(?:cmd|command):/i.test(trimmed)) {
+  if (
+    explicit === 'app' ||
+    explicit === 'bookmark' ||
+    /^(?:cmd|command|set|setting|settings)[:\uFF1A]/i.test(trimmed)
+  ) {
     return trimmed;
   }
 

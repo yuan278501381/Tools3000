@@ -100,6 +100,7 @@ export const SYNTAX_EXAMPLES: SyntaxExampleItem[] = [
   { category: 'logic', syntax: 'b:github', descKey: 'search.syntaxExBookmark', defaultDesc: 'Search local Edge / Chrome / Brave browser bookmarks offline (supports b: and bm:; b:\\ still targets drive B)', highlight: true },
   { category: 'logic', syntax: 'app:code', descKey: 'search.syntaxExApp', defaultDesc: 'Search installed Start Menu, App Paths, and portable apps offline without waking the file index service', highlight: true },
   { category: 'logic', syntax: 'cmd:env', descKey: 'search.syntaxExCommand', defaultDesc: 'Launch 35+ built-in Windows system commands offline (e.g. env, services, devmgmt, hosts, taskmgr)', highlight: true },
+  { category: 'logic', syntax: 'set:display', descKey: 'search.syntaxExSettings', defaultDesc: 'Open 85+ Windows 10/11 System Settings offline with set:/settings: (e.g. display, sound, bluetooth, wifi, proxy, startup)', highlight: true },
 ];
 
 export const CONTENT_FORMAT_CATEGORIES: FormatCategory[] = [

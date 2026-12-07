@@ -124,6 +124,13 @@ struct PinShortcutDecision {
     int nudgeDy = 0;
 };
 
+/// 贴图悬停工具栏扩展功能按钮可见性配置（SSOT）
+struct PinHoverToolbarOptions {
+    bool showAnnotate = true;  // 索引 3: 二次标注 (Pen)
+    bool showOcr = true;       // 索引 4: 识别文字 / 选字 (OCR)
+    bool showTranslate = true; // 索引 5: 原位翻译 (Translate)
+};
+
 /// 贴图悬浮工具栏自适应布局结果 (支持窄窗口自动多行网格与缩放避让)
 struct PinHoverToolbarLayout {
     D2D1_RECT_F toolbarRect{};
@@ -173,6 +180,7 @@ struct PinLiveTextState {
     bool hitTextBlock = false;
     bool isTextCard = false;  // F3 生成式文本/色卡贴图：Drag-First 默认随手即拖，Alt 或显式选字态才进入划词
     bool spaceHeld = false;   // 按住 Space 键万能拖动兜底（供全屏密集文字截图随时移窗）
+    bool dragFirstMode = false; // 用户配置 /capture/pinInteractionMode="drag_first" 时常规贴图亦启用拖拽优先
 };
 
 class PinInputController {
@@ -219,10 +227,14 @@ public:
                                            int newHeight,
                                            const RECT& workArea) noexcept;
 
-    /// 计算悬浮工具栏及其 8 个按钮的自适应几何布局（窄贴图自动折行/紧凑缩放，保障按钮永不越界裁切）
+    /// 计算悬浮工具栏及其按钮的自适应几何布局（窄贴图自动折行/紧凑缩放，支持扩展按钮按配置显隐）
     static PinHoverToolbarLayout computeHoverToolbarLayout(float windowWidth,
                                                            float windowHeight,
                                                            float dpiScale) noexcept;
+    static PinHoverToolbarLayout computeHoverToolbarLayout(float windowWidth,
+                                                           float windowHeight,
+                                                           float dpiScale,
+                                                           const PinHoverToolbarOptions& options) noexcept;
 
     /// 计算悬浮工具栏下方微晶快捷键提示胶囊矩形（自动根据窗口宽高钳制与避让）
     static D2D1_RECT_F computeTooltipRect(const D2D1_RECT_F& toolbarRect,

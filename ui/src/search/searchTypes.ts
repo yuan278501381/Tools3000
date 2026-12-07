@@ -30,6 +30,7 @@ export interface SearchResult {
   commandHint?: string;
   titleKey?: string;
   iconHint?: string;
+  isSystemSetting?: boolean;
   appSource?: string;
   exactAliasMatch?: boolean;
   topHitPinned?: boolean;
@@ -142,6 +143,15 @@ export interface ColumnSetting {
   labelKey?: string;
   visible: boolean;
   flex?: number;
+}
+
+export interface PinnedSearchItem {
+  id: string;
+  name: string;
+  query: string;
+  folderScope?: string;
+  category?: string;
+  searchMode?: 'name' | 'content';
 }
 
 export interface WindowPreset {

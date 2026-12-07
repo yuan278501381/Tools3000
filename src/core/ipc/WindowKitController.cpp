@@ -5,6 +5,7 @@
 #include "core/ipc/WindowKitController.h"
 
 #include "core/config/ConfigManager.h"
+#include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/SharedInputCoherence.h"
@@ -2510,6 +2511,76 @@ bool WindowKitController::handleWorkspaceCaptureResult(bool captured) {
     mb.pushEvent("windowManager:workspaceCaptured", eventPayload);
     LOG_INFO("[WindowKit] Delivered workspace capture snapshot (apps={}, targetWs='{}')",
              apps.size(), targetWsId);
+    return true;
+}
+
+bool WindowKitController::isAlwaysOnTopActive() const noexcept {
+    try {
+        std::lock_guard lock(m_mutex);
+        if (!m_masterEnabled || m_circuitBreakerTripped || !m_settings.is_object()) {
+            return false;
+        }
+        const auto it = m_settings.find("features");
+        if (it == m_settings.end() || !it->is_object()) {
+            return false;
+        }
+        return it->value("alwaysOnTop", false);
+    } catch (...) {
+        return false;
+    }
+}
+
+bool WindowKitController::tryToggleAlwaysOnTop(HWND targetHwnd) {
+    bool aotEnabled = false;
+    {
+        std::lock_guard lock(m_mutex);
+        if (!m_initialized) {
+            loadFromConfigLocked();
+            m_initialized = true;
+        }
+        if (m_masterEnabled && !m_circuitBreakerTripped && m_settings.is_object()) {
+            const auto it = m_settings.find("features");
+            if (it != m_settings.end() && it->is_object()) {
+                aotEnabled = it->value("alwaysOnTop", false);
+            }
+        }
+    }
+    if (!aotEnabled || !isBinaryInstalled()) {
+        return false;
+    }
+    nlohmann::json arg = nullptr;
+    if (targetHwnd && IsWindow(targetHwnd)) {
+        arg = {{"hwnd", reinterpret_cast<int64_t>(targetHwnd)}};
+    }
+    const auto res = execAction("toggle_always_on_top", arg);
+    return res.is_object() && res.value("success", false);
+}
+
+bool WindowKitController::handleAlwaysOnTopResult(int resultCode, HWND targetHwnd) const {
+    std::wstring message;
+    switch (resultCode) {
+        case kWindowKitAlwaysOnTopResultPinned:
+            message = UiI18n::trW(L"窗口已置顶", L"Window pinned on top");
+            break;
+        case kWindowKitAlwaysOnTopResultUnpinned:
+            message = UiI18n::trW(L"已取消窗口置顶", L"Window unpinned");
+            break;
+        case kWindowKitAlwaysOnTopResultFailedPermission:
+            message = UiI18n::trW(
+                L"无法置顶该窗口（可能为管理员权限）",
+                L"Cannot pin this window (requires elevation)");
+            break;
+        default:
+            return false;
+    }
+    try {
+        EventBus::instance().publish(ShowToastEvent{std::move(message)});
+    } catch (...) {
+        return false;
+    }
+    LOG_DEBUG("[WindowKit] AlwaysOnTop result handled: code={} hwnd=0x{:x}",
+              resultCode,
+              reinterpret_cast<uintptr_t>(targetHwnd));
     return true;
 }
 

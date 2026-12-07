@@ -11390,24 +11390,38 @@ TEST(MainThreadDispatcherInvokeTest, MarshalsWorkerCallsOntoUiThreadAndUnblocksC
 // 2026-12-06 上下文快捷键优先仲裁、默认键零冲突与截图模态热键隔离防回退测试
 // ─────────────────────────────────────────────────────────────────────────────
 
-TEST(ContextualShortcutPolicyTest, DefaultSearchPreviewIsAltSpaceAndRoundTripsAtomically) {
+TEST(ContextualShortcutPolicyTest, DefaultSearchPreviewIsAltPAndMigratesLegacyAltSpaceCleanly) {
     using namespace tools3000::core;
-    EXPECT_STREQ(kDefaultSearchPreviewShortcut, "Alt+Space");
+    EXPECT_STREQ(kDefaultSearchPreviewShortcut, "Alt+P");
+    EXPECT_STREQ(kLegacyDefaultSearchPreviewShortcut, "Alt+Space");
 
     const auto parsedDefault = HotkeyDef::fromString(kDefaultSearchPreviewShortcut);
     ASSERT_TRUE(parsedDefault.has_value());
     EXPECT_EQ(parsedDefault->modifiers, ModKey::Alt);
-    EXPECT_EQ(parsedDefault->virtualKey, static_cast<UINT>(VK_SPACE));
+    EXPECT_EQ(parsedDefault->virtualKey, static_cast<UINT>('P'));
 
-    const uint64_t packedAltSpace = packAtomicHotkey(*parsedDefault);
-    EXPECT_NE(packedAltSpace, 0ULL);
-    EXPECT_TRUE(matchesPackedHotkey(packedAltSpace, VK_SPACE, ModKey::Alt));
-    EXPECT_FALSE(matchesPackedHotkey(packedAltSpace, VK_SPACE, ModKey::None));
-    EXPECT_FALSE(matchesPackedHotkey(packedAltSpace, VK_SPACE, ModKey::Ctrl | ModKey::Alt));
-    EXPECT_FALSE(matchesPackedHotkey(packedAltSpace, VK_F3, ModKey::None));
+    const uint64_t packedAltP = packAtomicHotkey(*parsedDefault);
+    EXPECT_NE(packedAltP, 0ULL);
+    EXPECT_TRUE(matchesPackedHotkey(packedAltP, 'P', ModKey::Alt));
+    EXPECT_FALSE(matchesPackedHotkey(packedAltP, 'P', ModKey::None));
+    EXPECT_FALSE(matchesPackedHotkey(packedAltP, 'P', ModKey::Ctrl));
+    EXPECT_FALSE(matchesPackedHotkey(packedAltP, VK_SPACE, ModKey::Alt));
+    EXPECT_FALSE(matchesPackedHotkey(packedAltP, VK_F3, ModKey::None));
 
-    const HotkeyDef unpacked = unpackAtomicHotkey(packedAltSpace);
+    const HotkeyDef unpacked = unpackAtomicHotkey(packedAltP);
     EXPECT_EQ(unpacked, *parsedDefault);
+
+    // 旧默认 "Alt+Space" 在未标记显式自定义且与 Toggle Search ("Alt+Space") 撞车时自动迁移至 "Alt+P" (#105)
+    EXPECT_TRUE(shouldMigrateLegacySearchPreviewShortcut("Alt+Space", "Alt+Space", false));
+    EXPECT_TRUE(shouldMigrateLegacySearchPreviewShortcut(" alt+space ", "", false));
+    EXPECT_EQ(resolveEffectiveSearchPreviewShortcut("Alt+Space", "Alt+Space", false), "Alt+P");
+
+    // 若用户显式自定义（含显式强绑 Alt+Space 或清空）、已自定义为其他键、或 Toggle Search 已改键，绝不误迁移
+    EXPECT_FALSE(shouldMigrateLegacySearchPreviewShortcut("Alt+Space", "Alt+Space", true));
+    EXPECT_EQ(resolveEffectiveSearchPreviewShortcut("Alt+Space", "Alt+Space", true), "Alt+Space");
+    EXPECT_EQ(resolveEffectiveSearchPreviewShortcut("F3", "Alt+Space", false), "F3");
+    EXPECT_EQ(resolveEffectiveSearchPreviewShortcut("", "Alt+Space", false), "");
+    EXPECT_EQ(resolveEffectiveSearchPreviewShortcut("Alt+Space", "Ctrl+Space", false), "Alt+Space");
 
     // 自定义 F3 或清空均 100% 往返保真
     const HotkeyDef f3Def{ModKey::None, VK_F3, false};
@@ -11417,7 +11431,7 @@ TEST(ContextualShortcutPolicyTest, DefaultSearchPreviewIsAltSpaceAndRoundTripsAt
 
     const uint64_t packedEmpty = packAtomicHotkey(HotkeyDef{});
     EXPECT_EQ(packedEmpty, 0ULL);
-    EXPECT_FALSE(matchesPackedHotkey(packedEmpty, VK_SPACE, ModKey::Alt));
+    EXPECT_FALSE(matchesPackedHotkey(packedEmpty, 'P', ModKey::Alt));
     EXPECT_TRUE(unpackAtomicHotkey(packedEmpty).isEmpty());
 }
 

@@ -29,6 +29,7 @@
 #include "capture/PinGroupManager.h"
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinContextMenu.h"
+#include "capture/PinFloatingBarWindow.h"
 #include "core/events/EventBus.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/ipc/MessageBridge.h"
@@ -238,6 +239,9 @@ bool PinWindow::compressCpuImagesToCold() {
 }
 
 void PinWindow::enterHiddenDormantState() {
+    if (m_hwnd) {
+        PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    }
     stopZoomAnimation(false);
     m_bitmap.Reset();
     m_bitmapTiles.clear();
@@ -441,6 +445,9 @@ void PinWindow::close() {
         clearTextReplaceToolbarRects();
     }
     PinContextMenu::instance().dismiss();
+    if (m_hwnd) {
+        PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    }
     clearTranslationState();
     releaseGraphicsResources();
     HWND hwndToDestroy = std::exchange(m_hwnd, nullptr);
@@ -481,6 +488,7 @@ void PinWindow::close() {
 
 void PinWindow::closeAll() {
     PinContextMenu::instance().dismiss();
+    PinFloatingBarWindow::instance().hide();
     std::vector<std::shared_ptr<PinWindow>> targets = std::move(s_instances);
     s_instances.clear();
     for (auto& pin : targets) {
@@ -512,6 +520,7 @@ void PinWindow::closeAll() {
     s_createdGroups.fill(false);
     PinGroupBarOverlay::instance().shutdown();
     if (s_ocrShuttingDown.load(std::memory_order_acquire)) {
+        PinFloatingBarWindow::instance().shutdown();
         PinZoomStage::unregisterWindowClass();
         UnregisterClassW(PIN_CLASS, GetModuleHandleW(nullptr));
         s_classRegistered = false;
@@ -569,16 +578,64 @@ void PinWindow::closeAllExcept(const PinWindow* keepPin) {
     tools3000::core::WinUtils::trimWorkingSet();
 }
 
+PinHoverToolbarOptions PinWindow::configuredHoverToolbarOptions() noexcept {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    PinHoverToolbarOptions opts{};
+    opts.showAnnotate = cfg.get<bool>("/capture/pinToolbarShowAnnotate", true);
+    opts.showOcr = cfg.get<bool>("/capture/pinToolbarShowOcr", true);
+    opts.showTranslate = cfg.get<bool>("/capture/pinToolbarShowTranslate", true);
+    return opts;
+}
+
+bool PinWindow::isDragFirstInteractionMode() noexcept {
+    const std::string mode = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/capture/pinInteractionMode", "text_first");
+    return mode == "drag_first";
+}
+
+bool PinWindow::isPinBorderEnabled() noexcept {
+    return tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowBorder", true);
+}
+
 void PinWindow::toggleHideAll() {
-    if (s_instances.empty()) return;
-    // 智能切换：若当前处于全局隐藏态则按当前分组过滤恢复可见；否则全部隐藏
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    size_t aliveCount = 0;
     bool anyVisible = false;
     for (auto& pin : s_instances) {
-        if (pin && pin->m_hwnd && IsWindowVisible(pin->m_hwnd)) { anyVisible = true; break; }
+        if (!pin || !pin->isAlive() || !pin->m_hwnd || !IsWindow(pin->m_hwnd)) continue;
+        ++aliveCount;
+        if (IsWindowVisible(pin->m_hwnd)) {
+            anyVisible = true;
+        }
     }
+    if (aliveCount == 0) {
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::trWCstrFor(zh, L"当前没有屏幕贴图", L"No desktop pins")});
+        return;
+    }
+
+    // 智能切换：有任意可见贴图 -> 全部隐藏；全部隐藏 -> 全部恢复显示
     const bool show = !anyVisible;
+    if (show && s_activeGroupFilter != PinGroupConstants::kFilterAllGroups) {
+        // 智能兜底：恢复显示时若当前分组过滤下命中 0 张贴图但总贴图数 > 0，自动切回全部分组确保必定恢复可见
+        size_t matched = 0;
+        for (const auto& pin : s_instances) {
+            if (pin && pin->isAlive() && pin->m_groupId == s_activeGroupFilter) {
+                ++matched;
+            }
+        }
+        if (matched == 0) {
+            s_activeGroupFilter = PinGroupConstants::kFilterAllGroups;
+        }
+    }
+
+    if (!show) {
+        PinFloatingBarWindow::instance().hide();
+    }
+
+    size_t affectedCount = 0;
     for (auto& pin : s_instances) {
-        if (!pin || !pin->m_hwnd) continue;
+        if (!pin || !pin->isAlive() || !pin->m_hwnd || !IsWindow(pin->m_hwnd)) continue;
         if (pin->m_zoomAnimating || pin->m_zoomStageActive) {
             pin->stopZoomAnimation(true);
         }
@@ -588,10 +645,12 @@ void PinWindow::toggleHideAll() {
             ShowWindow(pin->m_hwnd, matchFilter ? SW_SHOWNOACTIVATE : SW_HIDE);
             if (matchFilter) {
                 pin->render();
+                ++affectedCount;
             }
         } else {
             ShowWindow(pin->m_hwnd, SW_HIDE);
             pin->enterHiddenDormantState();
+            ++affectedCount;
         }
     }
     s_allHidden = !show;
@@ -602,6 +661,13 @@ void PinWindow::toggleHideAll() {
         enforceGlobalPinMemoryBudget();
     }
     refreshGroupBar();
+
+    const std::wstring toastMsg = show
+        ? (zh ? std::format(L"已显示全部贴图 ({} 张)", affectedCount)
+              : std::format(L"Shown all pins ({})", affectedCount))
+        : (zh ? std::format(L"已隐藏全部贴图 ({} 张)", affectedCount)
+              : std::format(L"Hid all pins ({})", affectedCount));
+    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{toastMsg});
     LOG_INFO("所有贴图已{}", show ? "显示" : "隐藏");
 }
 
@@ -2314,6 +2380,7 @@ void PinWindow::toggleFold() {
     const float dpiScale = m_hwnd ? tools3000::core::dpi::scaleForWindow(m_hwnd) : m_dpiScale;
     m_dpiScale = dpiScale;
     if (!m_folded) {
+        PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
         GetWindowRect(m_hwnd, &m_unfoldedRect);
         m_folded = true;
         clearTranslateBarState();

@@ -448,7 +448,8 @@
     "trayFeatureClipboard": "剪貼簿歷史",
     "trayFeatureSearch": "全域秒搜",
     "trayFeatureTranslate": "劃詞與剪貼簿翻譯",
-    "trayFeaturePauseGesture": "暫停 / 恢復滑鼠手勢"
+    "trayFeaturePauseGesture": "暫停 / 恢復滑鼠手勢",
+    "shortcutQuickFullscreenRecord": "一鍵全螢幕錄影"
   },
   "plugins": {
     "capabilities": "模組能力",
@@ -828,7 +829,23 @@
     "actionShortcutConflictReserved": "與截圖內基礎固定操作鍵（Ctrl+C / Ctrl+S / Ctrl+Z / Enter 等）重疊",
     "actionShortcutBadgeConflict": "域內衝突",
     "actionShortcutBadgeOverlap": "覆蓋內建鍵",
-    "actionShortcutUnboundPlaceholder": "未綁定（點擊錄入）"
+    "actionShortcutUnboundPlaceholder": "未綁定（點擊錄入）",
+    "pinHideAllShortcutDesc": "一鍵隱藏目前全部貼圖，再次按下立即恢復顯示（建議設為順手熱鍵如 Ctrl+Q）",
+    "pinToggleShortcutDesc": "切換滑鼠所在貼圖的點擊穿透狀態，穿透期間不遮擋底層視窗操作",
+    "pinArrangeShortcutDesc": "將螢幕上散落的貼圖按整齊網格或停靠邊欄一鍵排列",
+    "pinInteractionModeTitle": "貼圖文字互動優先策略",
+    "pinInteractionModeDesc": "當貼圖包含辨識文字時，選擇左鍵拖曳的預設行為",
+    "pinInteractionTextFirst": "劃詞優先（預設）：拖曳文字直接選取，按住空白鍵拖移貼圖",
+    "pinInteractionDragFirst": "拖曳優先：左鍵任意處拖移貼圖，按住 Alt 或右鍵劃詞",
+    "pinShowBorderTitle": "顯示貼圖外邊框",
+    "pinShowBorderDesc": "在貼圖四周繪製柔和邊界線以區分背景內容（關閉後僅點擊穿透態保留青色指示框）",
+    "pinToolbarButtonsTitle": "懸停工具列與右鍵選單整合",
+    "pinToolbarButtonsDesc": "依需求保留貼圖懸停浮島中的快捷按鈕，精簡介面零干擾",
+    "pinToolbarShowAnnotateTitle": "顯示「二次編輯」按鈕",
+    "pinToolbarShowOcrTitle": "顯示「文字辨識 (OCR)」按鈕",
+    "pinToolbarShowTranslateTitle": "顯示「原位翻譯」按鈕",
+    "contextMenuPinImageTitle": "圖片右鍵選單「貼圖到螢幕」",
+    "contextMenuPinImageDesc": "在 Windows 檔案總管中右鍵任意圖片檔案時顯示「貼圖到螢幕」（僅寫入目前使用者登錄檔，免重啟生效）"
   },
   "history": {
     "title": "擷圖歷史",
@@ -999,7 +1016,8 @@
     "gifLoopInfinite": "無限循環播放",
     "gifLoopOnce": "不循環（僅播放一次）",
     "gifShowProgressBar": "GIF 底部進度條",
-    "gifShowProgressBarDesc": "在直出與匯出 GIF 畫面底部繪製精緻進度條，一眼分辨動畫播放起點與終點"
+    "gifShowProgressBarDesc": "在直出與匯出 GIF 畫面底部繪製精緻進度條，一眼分辨動畫播放起點與終點",
+    "quickFullscreenShortcutDesc": "跳過選區取景介面，直接開始或停止錄製目前滑鼠所在顯示器的完整螢幕（預設未綁定）"
   },
   "ocr": {
     "title": "文字辨識設定",
@@ -2127,7 +2145,9 @@
     "errOccupiedExternal": "快速鍵已被其他程式或系統佔用",
     "errWinLReserved": "Win+L 為系統鎖定畫面保留鍵，無法覆寫",
     "errCheckUnavailable": "無法在視窗執行緒檢查快速鍵衝突",
-    "errConflictWith": "與 {{target}} 衝突"
+    "errConflictWith": "與 {{target}} 衝突",
+    "mouseMiddle": "滑鼠中鍵",
+    "pressKeysOrMiddleClick": "請按下按鍵、組合鍵或滑鼠中鍵..."
   },
   "search": {
     "title": "快速檔案搜尋",
@@ -2685,7 +2705,39 @@
     "clearFolderScopeChipTip": "清除資料夾範圍並返回全磁碟搜尋（退格鍵）",
     "placeholderFolderScoped": "在 {{folder}} 中搜尋... [按退格鍵返回全磁碟]",
     "previewFileTitle": "快速預覽目前選中檔案 ({{shortcut}})",
-    "previewShortcut": "預覽"
+    "previewShortcut": "預覽",
+    "badgeSetting": "系統設定",
+    "syntaxExSettings": "離線直達 85+ 項 Windows 10/11 系統設定，支援 set:/settings: 前綴（如 display、sound、bluetooth、wifi、proxy、startup）",
+    "pinnedSearchesTitle": "釘選常用搜尋",
+    "pinnedLimitReached": "最多支援釘選 {{max}} 項常用搜尋",
+    "pinnedAddNewTip": "釘選常用的搜尋詞、語法或指定資料夾，首頁一鍵直達",
+    "pinnedAddNew": "釘選常用搜尋",
+    "pinnedEmptyHint": "可將常用關鍵字、篩選語法或指定資料夾釘選於此，首頁一鍵發起檢索。",
+    "pinnedDragHint": "拖曳調整排序",
+    "pinnedModeContent": "文件內容",
+    "pinnedModeName": "檔案名稱",
+    "pinnedMoveUp": "上移",
+    "pinnedMoveDown": "下移",
+    "pinnedEdit": "編輯釘選搜尋",
+    "pinnedUnpin": "取消釘選",
+    "pinnedModalEditTitle": "編輯釘選常用搜尋",
+    "pinnedModalCreateTitle": "釘選常用搜尋",
+    "pinnedNameLabel": "顯示名稱",
+    "pinnedNamePlaceholder": "例如：月度報表、專案文件...",
+    "pinnedQueryLabel": "搜尋關鍵字或語法",
+    "pinnedQueryPlaceholder": "例如：ext:pdf 報表、dm:thisweek、set:wifi",
+    "pinnedFolderLabel": "指定資料夾（選填）",
+    "pinnedFolderPlaceholder": "例如：D:\\Work\\Projects（留空則搜尋全磁碟）",
+    "pinnedBrowseFolder": "瀏覽",
+    "pinnedCategoryLabel": "分類篩選",
+    "pinnedModeLabel": "搜尋模式",
+    "pinnedSaveChanges": "儲存修改",
+    "pinnedSaveConfirm": "釘選到首頁",
+    "pinnedCurrentEditTip": "已釘選到首頁（點擊可編輯）",
+    "pinnedCurrentTip": "將目前搜尋釘選到首頁",
+    "pinnedUpdatedToast": "已更新釘選搜尋「{{name}}」",
+    "pinnedAddedToast": "已將「{{name}}」釘選到搜尋首頁",
+    "pinnedRemovedToast": "已取消釘選「{{name}}」"
   },
   "searchPage": {
     "tabSettings": "基礎與快速鍵",
@@ -3654,7 +3706,13 @@
     "defaultZoomSaveFailed": "儲存預設縮放倍率失敗",
     "zoomOption100": "100%（原始像素）",
     "zoomOptionAutoDpi": "跟隨系統 DPI 縮放（推薦 4K 高分屏）",
-    "zoomOptionFit": "鋪滿顯示範圍"
+    "zoomOptionFit": "鋪滿顯示範圍",
+    "defaultWindowModeTitle": "預設啟動模式",
+    "defaultWindowModeDesc": "選擇開啟圖片時的預設呈現形態：沉浸懸浮圖層可半透明貼合桌面並隨時拖曳頂部抓手轉為視窗；獨立可拖曳視窗自帶標題列並記憶上次視窗位置與尺寸。也可在看圖器右鍵選單中隨時切換。",
+    "windowModeOptionOverlay": "沉浸懸浮圖層（推薦）",
+    "windowModeOptionWindowed": "獨立可拖曳視窗（記憶位置與尺寸）",
+    "defaultWindowModeSaveFailed": "儲存預設啟動模式失敗",
+    "shortcutPin": "將目前圖片貼圖到螢幕 (Pin)"
   },
   "translate": {
     "groupTitle": "翻譯通道",
@@ -3900,7 +3958,11 @@
     "queueMoveDownTip": "佇列後移",
     "dragToGroupTip": "放開以歸入此分組",
     "splitResizeTip": "拖曳調整清單與預覽區寬度",
-    "contextMoveToGroup": "歸入分組"
+    "contextMoveToGroup": "歸入分組",
+    "clearHistoryBtn": "清空歷史（保留釘選）",
+    "confirmClearHistoryBtn": "確認清空",
+    "historyClearedToast": "已清空未釘選歷史",
+    "copiedToast": "已複製到剪貼簿"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪貼簿歷史",
@@ -4855,7 +4917,16 @@
     "ruleLabelPrevWord": "上一個字詞",
     "ruleLabelRenameSymbol": "重新命名符號",
     "ruleLabelSelectNextOccurrence": "選取下一個符合項目",
-    "ruleLabelSearchWorkspace": "搜尋整個工作區"
+    "ruleLabelSearchWorkspace": "搜尋整個工作區",
+    "badgeSoloOnly": "僅單按",
+    "onlyWithoutModifiersLabel": "僅單按生效（組合鍵放行）",
+    "onlyWithoutModifiersDesc": "開啟後，Ctrl / Alt / Shift / Win + 該鍵組合將原樣放行，避免誤攔截外部軟體的全域快速鍵。",
+    "passthroughShortcutsTitle": "全域透傳快速鍵白名單",
+    "passthroughShortcutsLabel": "對指定快速鍵原樣放行（忽略所有對應）",
+    "passthroughShortcutsDesc": "列入白名單的實體按鍵或組合鍵無論目前前景為何種軟體都會直接放行，絕不改寫或攔截，適合 SnowShot 等背景截圖／效率工具的全域熱鍵。",
+    "passthroughPlaceholder": "點擊後按下要放行的按鍵或快速鍵（如 F1、Ctrl+Alt+A）",
+    "noPassthroughShortcuts": "尚未設定全域透傳快速鍵",
+    "removePassthroughAria": "移除透傳快速鍵 {{shortcut}}"
   },
   "builtinCommandPicker": {
     "placeholder": "選擇內建命令",

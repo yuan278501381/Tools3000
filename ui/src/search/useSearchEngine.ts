@@ -951,7 +951,7 @@ export function useSearchEngine({
         activeCategory === 'all' &&
         !folderScopePath &&
         trimmedQuery.length >= 2 &&
-        !/^(?:app|b|bm|cmd)[:\uFF1A]/i.test(trimmedQuery) &&
+        !/^(?:app|b|bm|cmd|set|setting|settings)[:\uFF1A]/i.test(trimmedQuery) &&
         !trimmedQuery.includes('\\') &&
         !trimmedQuery.includes('/');
 

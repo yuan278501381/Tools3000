@@ -212,6 +212,41 @@ pub enum WindowMode {
     Windowed,
 }
 
+/// 看图器默认启动窗口模式偏好（与 HKCU Preferences 及 Tools3000 设置中心双向同步）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum DefaultWindowMode {
+    /// 沉浸悬浮浮层（默认，原版 Picasa 招牌半透明桌面悬浮体验）
+    #[default]
+    Overlay,
+    /// 独立可拖动窗口（带系统标题栏与边框，并记忆上次窗口位置与尺寸）
+    Windowed,
+}
+
+impl DefaultWindowMode {
+    pub const ALL: [Self; 2] = [Self::Overlay, Self::Windowed];
+
+    pub const fn as_config_str(self) -> &'static str {
+        match self {
+            Self::Overlay => "overlay",
+            Self::Windowed => "windowed",
+        }
+    }
+
+    pub fn from_config_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "windowed" | "window" | "standalone" => Self::Windowed,
+            _ => Self::Overlay,
+        }
+    }
+
+    pub const fn to_window_mode(self) -> WindowMode {
+        match self {
+            Self::Overlay => WindowMode::Overlay,
+            Self::Windowed => WindowMode::Windowed,
+        }
+    }
+}
+
 /// 打开图片时的默认缩放上限策略（超越屏幕安全视口时始终自动退回铺满屏幕，绝不溢出裁切）
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum DefaultZoomMode {
@@ -428,6 +463,10 @@ pub enum ToolbarAction {
     ToggleInfo,
     CycleBackdrop,
     ToggleFullscreen,
+    ToggleWindowMode,
+    SetDefaultWindowMode(DefaultWindowMode),
+    PinToScreen,
+    OpenViewerSettings,
     RevealInExplorer,
     OpenWithDialog,
     RegisterDefaultApp,

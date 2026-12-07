@@ -244,6 +244,7 @@ pub struct ViewerStrings {
     pub tip_anim_speed: &'static str,
     pub tip_save_png: &'static str,
     pub tip_scrub_frames: &'static str,
+    pub tip_overlay_drag_handle: &'static str,
 
     // 居中状态与加载卡片
     pub status_cannot_open: &'static str,
@@ -324,6 +325,13 @@ pub struct ViewerStrings {
     pub menu_reveal_explorer: &'static str,
     pub menu_open_with: &'static str,
     pub menu_register_assoc: &'static str,
+    pub menu_open_viewer_settings: &'static str,
+    pub menu_pin_to_screen: &'static str,
+    pub menu_switch_to_windowed: &'static str,
+    pub menu_switch_to_overlay: &'static str,
+    pub menu_default_window_mode: &'static str,
+    pub menu_window_mode_overlay: &'static str,
+    pub menu_window_mode_windowed: &'static str,
     pub menu_delete_recycle: &'static str,
     pub menu_close: &'static str,
 
@@ -370,6 +378,10 @@ pub struct ViewerStrings {
     pub toast_register_failed_prefix: &'static str,
     pub toast_moved_to_recycle: &'static str,
     pub toast_recycle_cancelled: &'static str,
+    pub toast_pinned_to_screen: &'static str,
+    pub toast_tools3000_missing: &'static str,
+    pub toast_default_window_mode_prefix: &'static str,
+    pub toast_opening_settings: &'static str,
 }
 
 impl ViewerStrings {
@@ -652,6 +664,18 @@ pub const STRINGS_ZH_CN: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "注册失败: ",
     toast_moved_to_recycle: "已安全移入回收站",
     toast_recycle_cancelled: "移入回收站已取消",
+    tip_overlay_drag_handle: "按住拖动为独立窗口 / 单击切换窗口模式",
+    menu_pin_to_screen: "贴图到屏幕 (Pin)\tP",
+    menu_switch_to_windowed: "切换为独立可拖动窗口",
+    menu_switch_to_overlay: "切换为沉浸悬浮浮层",
+    menu_default_window_mode: "默认启动模式",
+    menu_window_mode_overlay: "沉浸悬浮浮层（默认）",
+    menu_window_mode_windowed: "独立可拖动窗口（记忆位置）",
+    menu_open_viewer_settings: "打开看图设置...",
+    toast_pinned_to_screen: "已将当前图片贴图到屏幕",
+    toast_tools3000_missing: "未找到同目录 Tools3000.exe",
+    toast_default_window_mode_prefix: "默认启动模式: ",
+    toast_opening_settings: "正在打开 Tools3000 看图设置...",
 };
 
 // ─── 2. 繁體中文 (zh-TW) ───────────────────────────────────────────────────────
@@ -815,6 +839,18 @@ pub const STRINGS_ZH_TW: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "註冊失敗: ",
     toast_moved_to_recycle: "已安全移至資源回收筒",
     toast_recycle_cancelled: "已取消移至資源回收筒",
+    tip_overlay_drag_handle: "按住拖曳為獨立視窗 / 按一下切換視窗模式",
+    menu_pin_to_screen: "貼圖到螢幕 (Pin)\tP",
+    menu_switch_to_windowed: "切換為獨立可拖曳視窗",
+    menu_switch_to_overlay: "切換為沉浸懸浮圖層",
+    menu_default_window_mode: "預設啟動模式",
+    menu_window_mode_overlay: "沉浸懸浮圖層（預設）",
+    menu_window_mode_windowed: "獨立可拖曳視窗（記憶位置）",
+    menu_open_viewer_settings: "開啟看圖設定...",
+    toast_pinned_to_screen: "已將目前圖片貼圖到螢幕",
+    toast_tools3000_missing: "找不到同目錄 Tools3000.exe",
+    toast_default_window_mode_prefix: "預設啟動模式: ",
+    toast_opening_settings: "正在開啟 Tools3000 看圖設定...",
 };
 
 // ─── 3. English (en-US) ────────────────────────────────────────────────────────
@@ -978,6 +1014,18 @@ pub const STRINGS_EN_US: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "Registration failed: ",
     toast_moved_to_recycle: "Moved to Recycle Bin",
     toast_recycle_cancelled: "Move to Recycle Bin cancelled",
+    tip_overlay_drag_handle: "Drag to detach as window / Click to switch window mode",
+    menu_pin_to_screen: "Pin Image to Screen\tP",
+    menu_switch_to_windowed: "Switch to Draggable Window",
+    menu_switch_to_overlay: "Switch to Floating Overlay",
+    menu_default_window_mode: "Default Startup Mode",
+    menu_window_mode_overlay: "Floating Overlay (Default)",
+    menu_window_mode_windowed: "Draggable Window (Remember Size)",
+    menu_open_viewer_settings: "Open Viewer Settings...",
+    toast_pinned_to_screen: "Image pinned to screen",
+    toast_tools3000_missing: "Tools3000.exe was not found in the viewer folder",
+    toast_default_window_mode_prefix: "Default startup mode: ",
+    toast_opening_settings: "Opening Tools3000 Viewer Settings...",
 };
 
 // ─── 4. 日本語 (ja-JP) ─────────────────────────────────────────────────────────
@@ -1141,6 +1189,18 @@ pub const STRINGS_JA_JP: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "登録失敗: ",
     toast_moved_to_recycle: "ごみ箱へ移動しました",
     toast_recycle_cancelled: "ごみ箱への移動をキャンセルしました",
+    tip_overlay_drag_handle: "ドラッグで独立ウィンドウ化 / クリックでモード切替",
+    menu_pin_to_screen: "画面にピン留め\tP",
+    menu_switch_to_windowed: "独立ウィンドウに切り替え",
+    menu_switch_to_overlay: "フローティング表示に切り替え",
+    menu_default_window_mode: "既定の起動モード",
+    menu_window_mode_overlay: "フローティングオーバーレイ（既定）",
+    menu_window_mode_windowed: "独立ウィンドウ（位置とサイズを記憶）",
+    menu_open_viewer_settings: "ビューアー設定を開く...",
+    toast_pinned_to_screen: "画像を画面にピン留めしました",
+    toast_tools3000_missing: "同じフォルダに Tools3000.exe が見つかりません",
+    toast_default_window_mode_prefix: "既定の起動モード: ",
+    toast_opening_settings: "Tools3000 ビューアー設定を開いています...",
 };
 
 // ─── 5. 한국어 (ko-KR) ─────────────────────────────────────────────────────────
@@ -1304,6 +1364,18 @@ pub const STRINGS_KO_KR: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "등록 실패: ",
     toast_moved_to_recycle: "휴지통으로 이동했습니다",
     toast_recycle_cancelled: "휴지통 이동이 취소되었습니다",
+    tip_overlay_drag_handle: "드래그하여 독립 창으로 이동 / 클릭하여 창 모드 전환",
+    menu_pin_to_screen: "화면에 이미지 고정 (Pin)\tP",
+    menu_switch_to_windowed: "독립 창 모드로 전환",
+    menu_switch_to_overlay: "플로팅 오버레이로 전환",
+    menu_default_window_mode: "기본 시작 모드",
+    menu_window_mode_overlay: "플로팅 오버레이 (기본값)",
+    menu_window_mode_windowed: "독립 창 (위치 및 크기 기억)",
+    menu_open_viewer_settings: "뷰어 설정 열기...",
+    toast_pinned_to_screen: "현재 이미지를 화면에 고정했습니다",
+    toast_tools3000_missing: "같은 폴더에서 Tools3000.exe를 찾을 수 없습니다",
+    toast_default_window_mode_prefix: "기본 시작 모드: ",
+    toast_opening_settings: "Tools3000 뷰어 설정을 여는 중...",
 };
 
 // ─── 6. Русский (ru-RU) ────────────────────────────────────────────────────────
@@ -1467,6 +1539,18 @@ pub const STRINGS_RU_RU: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "Ошибка регистрации: ",
     toast_moved_to_recycle: "Перемещено в Корзину",
     toast_recycle_cancelled: "Удаление отменено",
+    tip_overlay_drag_handle: "Перетащите для открепления в окно / Нажмите для смены режима",
+    menu_pin_to_screen: "Закрепить на экране (Pin)\tP",
+    menu_switch_to_windowed: "Переключить в обычное окно",
+    menu_switch_to_overlay: "Переключить в оверлей",
+    menu_default_window_mode: "Режим запуска по умолчанию",
+    menu_window_mode_overlay: "Плавающий оверлей (по умолчанию)",
+    menu_window_mode_windowed: "Отдельное окно (запоминать размер)",
+    menu_open_viewer_settings: "Открыть настройки просмотра...",
+    toast_pinned_to_screen: "Изображение закреплено на экране",
+    toast_tools3000_missing: "Tools3000.exe не найден в папке просмотрщика",
+    toast_default_window_mode_prefix: "Режим запуска: ",
+    toast_opening_settings: "Открытие настроек Tools3000...",
 };
 
 // ─── 7. Português - Brasil (pt-BR) ─────────────────────────────────────────────
@@ -1630,6 +1714,18 @@ pub const STRINGS_PT_BR: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "Falha no registro: ",
     toast_moved_to_recycle: "Movido para a Lixeira",
     toast_recycle_cancelled: "Exclusão cancelada",
+    tip_overlay_drag_handle: "Arraste para destacar como janela / Clique para alternar o modo",
+    menu_pin_to_screen: "Fixar imagem na tela\tP",
+    menu_switch_to_windowed: "Alternar para janela móvel",
+    menu_switch_to_overlay: "Alternar para sobreposição flutuante",
+    menu_default_window_mode: "Modo de inicialização padrão",
+    menu_window_mode_overlay: "Sobreposição flutuante (Padrão)",
+    menu_window_mode_windowed: "Janela móvel (Lembrar posição)",
+    menu_open_viewer_settings: "Abrir configurações do visualizador...",
+    toast_pinned_to_screen: "Imagem fixada na tela",
+    toast_tools3000_missing: "Tools3000.exe não encontrado na pasta do visualizador",
+    toast_default_window_mode_prefix: "Modo de inicialização: ",
+    toast_opening_settings: "Abrindo configurações do Tools3000...",
 };
 
 // ─── 8. Español (es-ES) ────────────────────────────────────────────────────────
@@ -1793,6 +1889,18 @@ pub const STRINGS_ES_ES: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "Error de registro: ",
     toast_moved_to_recycle: "Movido a la papelera de reciclaje",
     toast_recycle_cancelled: "Eliminación cancelada",
+    tip_overlay_drag_handle: "Arrastra para separar como ventana / Clic para cambiar de modo",
+    menu_pin_to_screen: "Fijar imagen en pantalla\tP",
+    menu_switch_to_windowed: "Cambiar a ventana móvil",
+    menu_switch_to_overlay: "Cambiar a superposición flotante",
+    menu_default_window_mode: "Modo de inicio predeterminado",
+    menu_window_mode_overlay: "Superposición flotante (Predeterminado)",
+    menu_window_mode_windowed: "Ventana móvil (Recordar tamaño)",
+    menu_open_viewer_settings: "Abrir configuración del visor...",
+    toast_pinned_to_screen: "Imagen fijada en pantalla",
+    toast_tools3000_missing: "No se encontró Tools3000.exe en la carpeta del visor",
+    toast_default_window_mode_prefix: "Modo de inicio: ",
+    toast_opening_settings: "Abriendo configuración de Tools3000...",
 };
 
 // ─── 9. Deutsch (de-DE) ────────────────────────────────────────────────────────
@@ -1956,6 +2064,18 @@ pub const STRINGS_DE_DE: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "Registrierung fehlgeschlagen: ",
     toast_moved_to_recycle: "In den Papierkorb verschoben",
     toast_recycle_cancelled: "Verschieben in den Papierkorb abgebrochen",
+    tip_overlay_drag_handle: "Ziehen für eigenes Fenster / Klicken zum Moduswechsel",
+    menu_pin_to_screen: "Bild auf Bildschirm anheften\tP",
+    menu_switch_to_windowed: "In bewegliches Fenster wechseln",
+    menu_switch_to_overlay: "In schwebendes Overlay wechseln",
+    menu_default_window_mode: "Standard-Startmodus",
+    menu_window_mode_overlay: "Schwebendes Overlay (Standard)",
+    menu_window_mode_windowed: "Bewegliches Fenster (Größe merken)",
+    menu_open_viewer_settings: "Bildbetrachter-Einstellungen öffnen...",
+    toast_pinned_to_screen: "Bild auf dem Bildschirm angeheftet",
+    toast_tools3000_missing: "Tools3000.exe wurde im Betrachter-Ordner nicht gefunden",
+    toast_default_window_mode_prefix: "Standard-Startmodus: ",
+    toast_opening_settings: "Tools3000-Einstellungen werden geöffnet...",
 };
 
 // ─── 10. Français (fr-FR) ──────────────────────────────────────────────────────
@@ -2119,6 +2239,18 @@ pub const STRINGS_FR_FR: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "Échec de l'enregistrement : ",
     toast_moved_to_recycle: "Déplacé dans la Corbeille",
     toast_recycle_cancelled: "Suppression annulée",
+    tip_overlay_drag_handle: "Glisser pour détacher en fenêtre / Cliquer pour changer de mode",
+    menu_pin_to_screen: "Épingler l'image à l'écran\tP",
+    menu_switch_to_windowed: "Passer en fenêtre déplaçable",
+    menu_switch_to_overlay: "Passer en superposition flottante",
+    menu_default_window_mode: "Mode de démarrage par défaut",
+    menu_window_mode_overlay: "Superposition flottante (Par défaut)",
+    menu_window_mode_windowed: "Fenêtre déplaçable (Mémoriser la taille)",
+    menu_open_viewer_settings: "Ouvrir les paramètres de la visionneuse...",
+    toast_pinned_to_screen: "Image épinglée à l'écran",
+    toast_tools3000_missing: "Tools3000.exe introuvable dans le dossier",
+    toast_default_window_mode_prefix: "Mode de démarrage : ",
+    toast_opening_settings: "Ouverture des paramètres Tools3000...",
 };
 
 // ─── 11. Polski (pl-PL) ────────────────────────────────────────────────────────
@@ -2282,6 +2414,18 @@ pub const STRINGS_PL_PL: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "Rejestracja nie powiodła się: ",
     toast_moved_to_recycle: "Przeniesiono do Kosza",
     toast_recycle_cancelled: "Anulowano przenoszenie do Kosza",
+    tip_overlay_drag_handle: "Przeciągnij, aby odłączyć jako okno / Kliknij, aby zmienić tryb",
+    menu_pin_to_screen: "Przypnij obraz do ekranu\tP",
+    menu_switch_to_windowed: "Przełącz na niezależne okno",
+    menu_switch_to_overlay: "Przełącz na nakładkę pływającą",
+    menu_default_window_mode: "Domyślny tryb uruchamiania",
+    menu_window_mode_overlay: "Nakładka pływająca (Domyślny)",
+    menu_window_mode_windowed: "Niezależne okno (Zapamiętaj rozmiar)",
+    menu_open_viewer_settings: "Otwórz ustawienia przeglądarki...",
+    toast_pinned_to_screen: "Przypięto obraz do ekranu",
+    toast_tools3000_missing: "Nie znaleziono Tools3000.exe w folderze przeglądarki",
+    toast_default_window_mode_prefix: "Domyślny tryb uruchamiania: ",
+    toast_opening_settings: "Otwieranie ustawień Tools3000...",
 };
 
 // ─── 12. Türkçe (tr-TR) ────────────────────────────────────────────────────────
@@ -2445,6 +2589,18 @@ pub const STRINGS_TR_TR: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "Kayıt başarısız: ",
     toast_moved_to_recycle: "Geri Dönüşüm Kutusuna taşındı",
     toast_recycle_cancelled: "Silme işlemi iptal edildi",
+    tip_overlay_drag_handle: "Pencereye ayırmak için sürükleyin / Mod değiştirmek için tıklayın",
+    menu_pin_to_screen: "Görseli Ekrana Sabitle\tP",
+    menu_switch_to_windowed: "Taşınabilir Pencereye Geç",
+    menu_switch_to_overlay: "Kayan Katmana Geç",
+    menu_default_window_mode: "Varsayılan Başlangıç Modu",
+    menu_window_mode_overlay: "Kayan Katman (Varsayılan)",
+    menu_window_mode_windowed: "Taşınabilir Pencere (Konumu Hatırla)",
+    menu_open_viewer_settings: "Görüntüleyici Ayarlarını Aç...",
+    toast_pinned_to_screen: "Görsel ekrana sabitlendi",
+    toast_tools3000_missing: "Görüntüleyici klasöründe Tools3000.exe bulunamadı",
+    toast_default_window_mode_prefix: "Varsayılan başlangıç modu: ",
+    toast_opening_settings: "Tools3000 ayarları açılıyor...",
 };
 
 // ─── 13. Tiếng Việt (vi-VN) ────────────────────────────────────────────────────
@@ -2608,6 +2764,18 @@ pub const STRINGS_VI_VN: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "Đăng ký thất bại: ",
     toast_moved_to_recycle: "Đã chuyển vào Thùng rác",
     toast_recycle_cancelled: "Đã hủy chuyển vào Thùng rác",
+    tip_overlay_drag_handle: "Kéo để tách thành cửa sổ / Nhấp để chuyển chế độ cửa sổ",
+    menu_pin_to_screen: "Ghim ảnh lên màn hình\tP",
+    menu_switch_to_windowed: "Chuyển sang cửa sổ kéo thả",
+    menu_switch_to_overlay: "Chuyển sang lớp phủ nổi",
+    menu_default_window_mode: "Chế độ khởi động mặc định",
+    menu_window_mode_overlay: "Lớp phủ nổi (Mặc định)",
+    menu_window_mode_windowed: "Cửa sổ kéo thả (Ghi nhớ vị trí)",
+    menu_open_viewer_settings: "Mở cài đặt trình xem ảnh...",
+    toast_pinned_to_screen: "Đã ghim ảnh lên màn hình",
+    toast_tools3000_missing: "Không tìm thấy Tools3000.exe cùng thư mục",
+    toast_default_window_mode_prefix: "Chế độ khởi động mặc định: ",
+    toast_opening_settings: "Đang mở cài đặt Tools3000...",
 };
 
 // ─── 14. Italiano (it-IT) ──────────────────────────────────────────────────────
@@ -2771,6 +2939,18 @@ pub const STRINGS_IT_IT: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "Registrazione non riuscita: ",
     toast_moved_to_recycle: "Spostato nel Cestino",
     toast_recycle_cancelled: "Spostamento nel Cestino annullato",
+    tip_overlay_drag_handle: "Trascina per staccare in finestra / Clicca per cambiare modalità",
+    menu_pin_to_screen: "Fissa immagine sullo schermo\tP",
+    menu_switch_to_windowed: "Passa a finestra spostabile",
+    menu_switch_to_overlay: "Passa a overlay fluttuante",
+    menu_default_window_mode: "Modalità di avvio predefinita",
+    menu_window_mode_overlay: "Overlay fluttuante (Predefinita)",
+    menu_window_mode_windowed: "Finestra spostabile (Ricorda posizione)",
+    menu_open_viewer_settings: "Apri impostazioni visualizzatore...",
+    toast_pinned_to_screen: "Immagine fissata sullo schermo",
+    toast_tools3000_missing: "Tools3000.exe non trovato nella cartella",
+    toast_default_window_mode_prefix: "Modalità di avvio: ",
+    toast_opening_settings: "Apertura impostazioni Tools3000...",
 };
 
 // ─── 15. Bahasa Indonesia (id-ID) ──────────────────────────────────────────────
@@ -2934,6 +3114,18 @@ pub const STRINGS_ID_ID: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "Pendaftaran gagal: ",
     toast_moved_to_recycle: "Dipindahkan ke Keranjang Sampah",
     toast_recycle_cancelled: "Pemindahan ke Keranjang Sampah dibatalkan",
+    tip_overlay_drag_handle: "Seret untuk lepas jadi jendela / Klik untuk ganti mode",
+    menu_pin_to_screen: "Sematkan Gambar ke Layar\tP",
+    menu_switch_to_windowed: "Beralih ke Jendela Bebas",
+    menu_switch_to_overlay: "Beralih ke Hamparan Mengambang",
+    menu_default_window_mode: "Mode Mulai Bawaan",
+    menu_window_mode_overlay: "Hamparan Mengambang (Bawaan)",
+    menu_window_mode_windowed: "Jendela Bebas (Ingat Ukuran)",
+    menu_open_viewer_settings: "Buka Pengaturan Penampil...",
+    toast_pinned_to_screen: "Gambar disematkan ke layar",
+    toast_tools3000_missing: "Tools3000.exe tidak ditemukan di folder penampil",
+    toast_default_window_mode_prefix: "Mode mulai bawaan: ",
+    toast_opening_settings: "Membuka pengaturan Tools3000...",
 };
 
 // ─── 16. العربية (ar-SA · RTL) ─────────────────────────────────────────────────
@@ -3097,6 +3289,18 @@ pub const STRINGS_AR_SA: ViewerStrings = ViewerStrings {
     toast_register_failed_prefix: "فشل التسجيل: ",
     toast_moved_to_recycle: "تم النقل إلى سلة المحذوفات",
     toast_recycle_cancelled: "تم إلغاء النقل إلى سلة المحذوفات",
+    tip_overlay_drag_handle: "اسحب للفصل كنافذة مستقلة / انقر لتبديل وضع النافذة",
+    menu_pin_to_screen: "تثبيت الصورة على الشاشة\tP",
+    menu_switch_to_windowed: "التبديل إلى نافذة قابلة للسحب",
+    menu_switch_to_overlay: "التبديل إلى الطبقة العائمة",
+    menu_default_window_mode: "وضع التشغيل الافتراضي",
+    menu_window_mode_overlay: "الطبقة العائمة (افتراضي)",
+    menu_window_mode_windowed: "نافذة مستقلة (تذكر الحجم والموضع)",
+    menu_open_viewer_settings: "فتح إعدادات العارض...",
+    toast_pinned_to_screen: "تم تثبيت الصورة على الشاشة",
+    toast_tools3000_missing: "لم يتم العثور على Tools3000.exe في نفس المجلد",
+    toast_default_window_mode_prefix: "وضع التشغيل الافتراضي: ",
+    toast_opening_settings: "جارٍ فتح إعدادات Tools3000...",
 };
 
 #[cfg(test)]
@@ -3269,6 +3473,18 @@ mod tests {
             ("toast_register_failed_prefix", s.toast_register_failed_prefix),
             ("toast_moved_to_recycle", s.toast_moved_to_recycle),
             ("toast_recycle_cancelled", s.toast_recycle_cancelled),
+            ("tip_overlay_drag_handle", s.tip_overlay_drag_handle),
+            ("menu_pin_to_screen", s.menu_pin_to_screen),
+            ("menu_switch_to_windowed", s.menu_switch_to_windowed),
+            ("menu_switch_to_overlay", s.menu_switch_to_overlay),
+            ("menu_default_window_mode", s.menu_default_window_mode),
+            ("menu_window_mode_overlay", s.menu_window_mode_overlay),
+            ("menu_window_mode_windowed", s.menu_window_mode_windowed),
+            ("menu_open_viewer_settings", s.menu_open_viewer_settings),
+            ("toast_pinned_to_screen", s.toast_pinned_to_screen),
+            ("toast_tools3000_missing", s.toast_tools3000_missing),
+            ("toast_default_window_mode_prefix", s.toast_default_window_mode_prefix),
+            ("toast_opening_settings", s.toast_opening_settings),
         ];
         for grp in s.assoc_grp_titles {
             out.push(("assoc_grp_titles", grp));

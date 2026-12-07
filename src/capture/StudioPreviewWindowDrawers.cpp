@@ -204,6 +204,9 @@ void StudioPreviewWindow::insertAnnotationCardPreset(int cardIndex, const float*
     m_selectedZoomIdx = -1;
     m_selectedClipIdx = -1;
     m_editingAnnotationText = (cardIndex >= 0 && cardIndex <= 4);
+    if (m_editingAnnotationText) {
+        m_annTextEditState.resetToEnd(tools3000::core::WinUtils::utf8ToWstring(ann.text));
+    }
     resequenceAutoStepBadges();
     m_annDemoStartTick = (ann.kind == StudioAnnotationKind::BlurMask) ? 0 : GetTickCount64();
 
@@ -551,12 +554,21 @@ void StudioPreviewWindow::renderAnnotationDrawer(
             setBrush(m_editingAnnotationText ? colAccent : colBorder);
             m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(txtBox, 6.0f, 6.0f), brush, m_editingAnnotationText ? 1.5f : 1.0f);
 
-            std::wstring shown = tools3000::core::WinUtils::utf8ToWstring(ann.text);
-            if (m_editingAnnotationText && ((GetTickCount() / 500) % 2 == 0)) {
-                shown.push_back(L'|');
-            }
-            drawTxt(shown.empty() ? (tools3000::core::trWCstrFor(isZh, L"点击输入文字...", L"Click to type...")) : shown,
-                    m_bodyFmt.Get(), D2D1::RectF(txtBox.left + 8.0f, txtBox.top, txtBox.right - 8.0f, txtBox.bottom), colPrimary);
+            const std::wstring annTextW = tools3000::core::WinUtils::utf8ToWstring(ann.text);
+            const std::wstring placeholder = tools3000::core::trWCstrFor(isZh, L"点击输入文字...", L"Click to type...");
+            StudioSingleLineEditor::renderInput(
+                m_renderTarget.Get(),
+                brush,
+                m_dwriteFactory.Get(),
+                m_inputEditFmt ? m_inputEditFmt.Get() : m_bodyFmt.Get(),
+                D2D1::RectF(txtBox.left + 8.0f, txtBox.top, txtBox.right - 8.0f, txtBox.bottom),
+                annTextW,
+                placeholder,
+                m_editingAnnotationText,
+                m_annTextEditState,
+                colPrimary,
+                colSecondary,
+                colAccent);
         }
     } else if (y + 24.0f <= bottomLimit) {
         drawTxt(tools3000::core::trWCstrFor(isZh, L"点击或拖拽图标到右侧画面即可添加", L"Click or drag icon onto video stage"),
@@ -771,19 +783,29 @@ void StudioPreviewWindow::renderWatermarkDrawer(
         setBrush(m_editingWatermarkText ? colAccent : colBorder);
         m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(txtBox, 6.5f, 6.5f), brush, m_editingWatermarkText ? 1.5f : 1.0f);
 
-        std::wstring shown = tools3000::core::WinUtils::utf8ToWstring(wm.textTemplate);
+        std::wstring wmTextW = tools3000::core::WinUtils::utf8ToWstring(wm.textTemplate);
         {
             size_t nlPos = 0;
-            while ((nlPos = shown.find(L'\n', nlPos)) != std::wstring::npos) {
-                shown.replace(nlPos, 1, L"\\n");
+            while ((nlPos = wmTextW.find(L'\n', nlPos)) != std::wstring::npos) {
+                wmTextW.replace(nlPos, 1, L"\\n");
                 nlPos += 2;
             }
         }
-        if (m_editingWatermarkText && ((GetTickCount() / 500) % 2 == 0)) {
-            shown.push_back(L'|');
-        }
-        drawTxt(shown.empty() ? (tools3000::core::trWCstrFor(isZh, L"点击输入文字或点下方变量...", L"Type text or toggle token...")) : shown,
-                m_bodyFmt.Get(), D2D1::RectF(txtBox.left + 8.0f, txtBox.top, txtBox.right - 8.0f, txtBox.bottom), colPrimary);
+        const std::wstring wmPlaceholder = tools3000::core::trWCstrFor(
+            isZh, L"点击输入文字或点下方变量...", L"Type text or toggle token...");
+        StudioSingleLineEditor::renderInput(
+            m_renderTarget.Get(),
+            brush,
+            m_dwriteFactory.Get(),
+            m_inputEditFmt ? m_inputEditFmt.Get() : m_bodyFmt.Get(),
+            D2D1::RectF(txtBox.left + 8.0f, txtBox.top, txtBox.right - 8.0f, txtBox.bottom),
+            wmTextW,
+            wmPlaceholder,
+            m_editingWatermarkText,
+            m_wmTextEditState,
+            colPrimary,
+            colSecondary,
+            colAccent);
         y += 35.0f;
 
         // 4 枚智能变量胶囊（已包含时高亮激活，点击一键添加或移除）

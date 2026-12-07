@@ -37,6 +37,8 @@ pub struct ViewerUiLayout {
     pub is_windowed: bool,
     pub close_rect: RectF,
     pub close_corner_radius: f32,
+    /// 浮层态顶部中央微晶拖拽抓手热区（按住拖动可无缝切为独立小窗随鼠标拖走，单击切换窗口模式）
+    pub top_drag_handle_rect: Option<RectF>,
 
     // 左上角极简元数据浮标位置
     pub top_left_hud_rect: RectF,
@@ -66,6 +68,7 @@ pub struct ViewerUiLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HitTarget {
     None,
+    OverlayDragHandle,
     ToolbarButton(ToolbarAction),
     AnimScrubber,
     ToolbarBackground,
@@ -114,6 +117,17 @@ impl ViewerUiLayout {
             vw,
             CORNER_CLOSE_RADIUS_DIP,
         );
+
+        // 1b. 浮层态顶部中央极简拖拽抓手（仅浮层常规看图态生效，远离右上角关闭钮与居中相片）
+        if !input.is_slideshow && !input.is_windowed {
+            let handle_w = 108.0f32.min((vw - 160.0).max(64.0));
+            layout.top_drag_handle_rect = Some(RectF::new(
+                cx - handle_w * 0.5,
+                4.0,
+                cx + handle_w * 0.5,
+                26.0,
+            ));
+        }
 
         // 2. 左上角极简元数据浮标（无死板底框，位于 (18, 14)）
         layout.top_left_hud_rect = RectF::new(18.0, 14.0, (vw - 88.0).max(200.0), 40.0);
@@ -400,6 +414,7 @@ impl ViewerUiLayout {
     pub fn hovered_status_tip(&self, target: HitTarget, lang: ViewerLanguage) -> Option<&'static str> {
         let s = lang.strings();
         match target {
+            HitTarget::OverlayDragHandle => Some(s.tip_overlay_drag_handle),
             HitTarget::ToolbarButton(ToolbarAction::CloseViewer) => Some(s.tip_close),
             HitTarget::ToolbarButton(act) => {
                 let is_active = self
@@ -457,6 +472,11 @@ impl ViewerUiLayout {
                 && (dx_corner * dx_corner + dy_corner * dy_corner) <= hit_r * hit_r
             {
                 return HitTarget::ToolbarButton(ToolbarAction::CloseViewer);
+            }
+            if let Some(rc) = self.top_drag_handle_rect {
+                if rc.contains(x, y) {
+                    return HitTarget::OverlayDragHandle;
+                }
             }
         }
 
@@ -661,5 +681,28 @@ mod tests {
             layout.hit_test(play_btn.rect.center_x(), play_btn.rect.center_y(), img_rc, true),
             HitTarget::ToolbarButton(ToolbarAction::ToggleSlideshow)
         );
+        assert!(layout.top_drag_handle_rect.is_none());
+    }
+
+    #[test]
+    fn overlay_mode_exposes_top_center_drag_handle_hidden_in_slideshow() {
+        let input = sample_input();
+        let layout = ViewerUiLayout::compute(&input);
+        let handle = layout
+            .top_drag_handle_rect
+            .expect("浮层常规态应存在顶部拖拽抓手热区");
+        let img_rc = RectF::new(400.0, 120.0, 1520.0, 920.0);
+        assert_eq!(
+            layout.hit_test(handle.center_x(), handle.center_y(), img_rc, true),
+            HitTarget::OverlayDragHandle
+        );
+        assert!(layout
+            .hovered_status_tip(HitTarget::OverlayDragHandle, ViewerLanguage::ZhCN)
+            .is_some());
+
+        let mut ss_input = sample_input();
+        ss_input.is_slideshow = true;
+        let ss_layout = ViewerUiLayout::compute(&ss_input);
+        assert!(ss_layout.top_drag_handle_rect.is_none());
     }
 }

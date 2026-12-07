@@ -34,6 +34,8 @@ export interface UseSearchKeyboardProps {
   setShowColumnManager?: React.Dispatch<React.SetStateAction<boolean>>;
   showPropertyPicker?: boolean;
   setShowPropertyPicker?: React.Dispatch<React.SetStateAction<boolean>>;
+  showPinnedModal?: boolean;
+  onClosePinnedModal?: () => void;
   hide: () => void;
   rebuildIndex: () => Promise<void>;
   togglePin: () => Promise<void>;
@@ -48,7 +50,7 @@ export interface UseSearchKeyboardProps {
   copyPathResult: (result?: SearchResult) => void;
   copyFileResult?: (result?: SearchResult) => Promise<void> | void;
   quickLookResult?: (result?: SearchResult, options?: { toggle?: boolean }) => Promise<void> | void;
-  /** 搜索窗口内结果快速预览自定义快捷键（默认 F3，空串表示仅保留结果列表单按 Space） */
+  /** 搜索窗口内结果快速预览自定义快捷键（默认 Alt+P，空串表示仅保留结果列表单按 Space） */
   previewShortcut?: string;
   exportResultsToCsv: () => void | Promise<void>;
   selectCategory: (cat: CategoryFilter) => void;
@@ -80,6 +82,8 @@ export function useSearchKeyboard({
   setShowColumnManager,
   showPropertyPicker = false,
   setShowPropertyPicker,
+  showPinnedModal = false,
+  onClosePinnedModal,
   hide,
   rebuildIndex,
   togglePin,
@@ -134,7 +138,10 @@ export function useSearchKeyboard({
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (showPropertyPicker && setShowPropertyPicker) {
+      if (showPinnedModal && onClosePinnedModal) {
+        onClosePinnedModal();
+        inputRef.current?.focus();
+      } else if (showPropertyPicker && setShowPropertyPicker) {
         setShowPropertyPicker(false);
         if (!showColumnManager) inputRef.current?.focus();
       } else if (showColumnManager && setShowColumnManager) {
@@ -178,7 +185,7 @@ export function useSearchKeyboard({
     }
 
     // 1b. 模态框、抽屉与弹出菜单打开时，阻断背景结果列表的全局快捷键穿透
-    if (renameTarget.visible) {
+    if (showPinnedModal || renameTarget.visible) {
       return;
     }
     if (showSyntaxHelp) {
@@ -285,8 +292,8 @@ export function useSearchKeyboard({
       }
     }
 
-    // 6b. 用户自定义预览快捷键（默认 Alt+Space；或焦点位于结果列表时单按 Space）快速预览当前选中项 (QuickLook)，
-    //     严禁硬编码额外组合键，确保用户改绑或清空预览快捷键后 Alt+Space 立即归还给全局 Toggle Search 收起窗口
+    // 6b. 用户自定义预览快捷键（默认 Alt+P；或焦点位于结果列表时单按 Space）快速预览当前选中项 (QuickLook)，
+    //     严禁硬编码额外组合键，确保默认 Alt+Space 在搜索窗获焦时 100% 归还给全局 Toggle Search 收起窗口
     const isInteractiveButtonOrLink = Boolean(
       typeof target?.closest === 'function' &&
         target.closest('button, a, select, [role="button"], [role="menuitem"]'),
@@ -444,6 +451,7 @@ export function useSearchKeyboard({
     renameTarget.visible, setRenameTarget, contextMenu.visible, setContextMenu,
     showHistoryMenu, setShowHistoryMenu, showSyntaxHelp, setShowSyntaxHelp,
     showViewSettings, setShowViewSettings, showColumnManager, setShowColumnManager, showPropertyPicker, setShowPropertyPicker,
+    showPinnedModal, onClosePinnedModal,
     hide, rebuildIndex, togglePin, toggleMaximized,
     startRename, handleSelectSort, openResult, openFolderResult, pinResult, openResultAsAdmin,
     showFileProperties, copyPathResult, copyFileResult, quickLookResult, previewShortcut, exportResultsToCsv, selectCategory, categories,
@@ -456,7 +464,7 @@ export function useSearchKeyboard({
     };
     window.addEventListener('keydown', handleGlobal, true);
     const handleTriggerQuickLook = (event: Event) => {
-      if (renameTarget.visible || showHistoryMenu || showSyntaxHelp || showViewSettings || showColumnManager || showPropertyPicker || contextMenu.visible) {
+      if (showPinnedModal || renameTarget.visible || showHistoryMenu || showSyntaxHelp || showViewSettings || showColumnManager || showPropertyPicker || contextMenu.visible) {
         return;
       }
       const current = sortedResults[selectedIndexRef.current] ?? sortedResults[0];
@@ -464,15 +472,15 @@ export function useSearchKeyboard({
         void quickLookResult(current);
         return;
       }
-      // 空搜索窗/无匹配结果时：若触发键恰好与全局 Toggle Search 同键（如默认 Alt+Space），
-      // 自动平滑回退收起搜索窗，保留用户误按 Alt+Space 呼出后再按一次立即关闭的肌肉记忆。
+      // 空搜索窗/无匹配结果时：若用户手动将预览键强绑为与全局 Toggle Search 同键（如 Alt+Space），
+      // 自动平滑回退收起搜索窗，保留再按一次立即关闭的肌肉记忆。
       const detail = (event as CustomEvent<{ fallbackMinimizeIfEmpty?: boolean }>).detail;
       if (detail?.fallbackMinimizeIfEmpty) {
         hide();
       }
     };
     const handleSyncQuickLook = () => {
-      if (renameTarget.visible || showHistoryMenu || showSyntaxHelp || showViewSettings || showColumnManager || showPropertyPicker || contextMenu.visible) {
+      if (showPinnedModal || renameTarget.visible || showHistoryMenu || showSyntaxHelp || showViewSettings || showColumnManager || showPropertyPicker || contextMenu.visible) {
         return;
       }
       const current = sortedResults[selectedIndexRef.current] ?? sortedResults[0];
@@ -513,6 +521,7 @@ export function useSearchKeyboard({
     showViewSettings,
     showColumnManager,
     showPropertyPicker,
+    showPinnedModal,
     sortedResults,
   ]);
 

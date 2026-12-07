@@ -11,7 +11,11 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { AppToaster } from './components/AppToaster';
 import { bridgeRequest, useBridgeEvent } from './hooks/useBridge';
-import { DEFAULT_SEARCH_PREVIEW_SHORTCUT, normalizeSearchShortcut } from './config/searchShortcuts';
+import {
+  DEFAULT_SEARCH_PREVIEW_SHORTCUT,
+  normalizeSearchShortcut,
+  resolveCachedSearchPreviewShortcut,
+} from './config/searchShortcuts';
 import { useAppearance } from './hooks/useAppearance';
 import { WindowResizeHandles } from './components/WindowResizeHandles';
 import {
@@ -22,6 +26,22 @@ import {
 import { VirtualSearchResults } from './search/VirtualSearchResults';
 import { SearchTableHeader } from './search/SearchTableHeader';
 import { SearchHistoryBar } from './search/SearchHistoryBar';
+import {
+  SearchPinnedBar,
+  SearchPinnedEditorModal,
+  type PinnedSearchDraft,
+} from './search/SearchPinnedBar';
+import {
+  buildSuggestedPinnedSearchName,
+  findMatchingPinnedSearch,
+  loadPinnedSearches,
+  normalizePinnedSearches,
+  PINNED_SEARCHES_STORAGE_KEY,
+  removePinnedSearch,
+  reorderPinnedSearches,
+  savePinnedSearches,
+  upsertPinnedSearch,
+} from './search/pinnedSearchUtils';
 import { SearchEmptyState } from './search/SearchEmptyState';
 import { SearchCalculatorBanner } from './search/SearchCalculatorBanner';
 import { evaluateSearchCalculator } from './search/calculatorEngine';
@@ -75,6 +95,7 @@ import type {
   DbStatsSnapshot,
   DriveInfo,
   FormatCategory,
+  PinnedSearchItem,
   PropertyCacheMap,
   SearchDensity,
   SearchIconStyle,
@@ -132,7 +153,7 @@ const REBUILD_POLL_INTERVAL_MS = 1000;
 const REBUILD_POLL_TIMEOUT_MS = 120_000;
 const ALLOWED_MAX_RESULT_LIMITS = [0, 50, 100, 200] as const;
 const VALID_COLUMN_IDS: readonly ColumnId[] = ['name', 'path', 'size', 'modified', 'created', 'snippets'];
-const BARE_OPERATOR_PREFIX_REGEX = /^(content|\u5185\u5bb9|c|ext|path|parent|p|file|folder|dir|size|dm|date|modified|regex|r|case|cs|exact|pinyin|py|nopy|bm|b|app|cmd):$/i;
+const BARE_OPERATOR_PREFIX_REGEX = /^(content|\u5185\u5bb9|c|ext|path|parent|p|file|folder|dir|size|dm|date|modified|regex|r|case|cs|exact|pinyin|py|nopy|bm|b|app|cmd|set|setting|settings):$/i;
 const CJK_CHAR_REGEX = /[\u4e00-\u9fff]/;
 
 function isNonEmptyString(val: unknown): val is string {
@@ -386,8 +407,10 @@ export default function SearchApp() {
   );
   const [previewShortcut, setPreviewShortcut] = useState<string>(() => {
     try {
-      const cached = localStorage.getItem('tools3000_search_preview_shortcut');
-      return cached !== null ? normalizeSearchShortcut(cached) : DEFAULT_SEARCH_PREVIEW_SHORTCUT;
+      return resolveCachedSearchPreviewShortcut(
+        localStorage.getItem('tools3000_search_preview_shortcut'),
+        localStorage.getItem('tools3000_search_preview_shortcut_customized'),
+      );
     } catch {
       return DEFAULT_SEARCH_PREVIEW_SHORTCUT;
     }
@@ -436,6 +459,20 @@ export default function SearchApp() {
   const persistUiPreferencesPatch = useCallback((patch: Record<string, unknown>) => {
     void bridgeRequest('search.saveSettings', { uiPreferences: patch }).catch(() => undefined);
   }, []);
+
+  const [pinnedSearches, setPinnedSearches] = useState<PinnedSearchItem[]>(() => loadPinnedSearches());
+  const [pinnedModalOpen, setPinnedModalOpen] = useState(false);
+  const [pinnedModalDraft, setPinnedModalDraft] = useState<PinnedSearchDraft | null>(null);
+
+  const commitPinnedSearches = useCallback(
+    (nextItems: PinnedSearchItem[]) => {
+      const clean = normalizePinnedSearches(nextItems);
+      setPinnedSearches(clean);
+      savePinnedSearches(clean);
+      persistUiPreferencesPatch({ pinnedSearches: clean });
+    },
+    [persistUiPreferencesPatch],
+  );
 
   const changeMaxResultLimit = (limit: number) => {
     setMaxResultLimit(limit);
@@ -1111,6 +1148,7 @@ export default function SearchApp() {
         hideOnOpen?: boolean;
         clearQueryOnShow?: boolean;
         previewShortcut?: string;
+        previewShortcutCustomized?: boolean;
         rankingProfile?: string;
         defaultCategory?: string;
         maxResults?: number;
@@ -1141,6 +1179,12 @@ export default function SearchApp() {
             const normalizedPreview = normalizeSearchShortcut(res.previewShortcut);
             setPreviewShortcut(normalizedPreview);
             safeStorageSetItem('tools3000_search_preview_shortcut', normalizedPreview);
+            if (typeof res.previewShortcutCustomized === 'boolean') {
+              safeStorageSetItem(
+                'tools3000_search_preview_shortcut_customized',
+                String(res.previewShortcutCustomized),
+              );
+            }
           }
           if (typeof res.defaultCategory === 'string' && res.defaultCategory) {
             const normalizedCat = res.defaultCategory === 'content' ? 'all' : res.defaultCategory;
@@ -1257,6 +1301,11 @@ export default function SearchApp() {
                 safeStorageSetItem(SEARCH_CATEGORY_ORDER_STORAGE_KEY, JSON.stringify(cleanCatOrder));
               }
             }
+            if (Array.isArray(prefs.pinnedSearches)) {
+              const cleanPinned = normalizePinnedSearches(prefs.pinnedSearches);
+              setPinnedSearches(cleanPinned);
+              savePinnedSearches(cleanPinned);
+            }
           }
           const defaultPyByLang = (i18n.resolvedLanguage ?? i18n.language ?? '').toLowerCase().startsWith('zh');
           const excludedSig = remoteExcludedClean ? remoteExcludedClean.map((p) => p.toLowerCase()).join('|') : '';
@@ -1297,6 +1346,8 @@ export default function SearchApp() {
         const synced = safeStorageGetJsonArray<string>(CUSTOM_EXCLUDED_PATHS_STORAGE_KEY, isNonEmptyString, []);
         setCustomExcludedPaths(mergeExcludedPaths([], synced).paths);
         clearResultCache();
+      } else if (e.key === PINNED_SEARCHES_STORAGE_KEY) {
+        setPinnedSearches(loadPinnedSearches());
       }
     };
     window.addEventListener('tools3000:focusSearch', onSyncEvt);
@@ -1479,6 +1530,7 @@ export default function SearchApp() {
     const isLocalOnlyPrefix =
       /^b(?:m)?:\s*/i.test(trimmed) ||
       /^cmd:\s*/i.test(trimmed) ||
+      /^(?:set|setting|settings):\s*/i.test(trimmed) ||
       /^app:\s*/i.test(trimmed) ||
       activeCategory === 'bookmark' ||
       activeCategory === 'app';
@@ -2604,6 +2656,122 @@ export default function SearchApp() {
     inputRef.current?.focus();
   }, [recordSearchHistory, updateQuery]);
 
+  const currentSearchModeForPin: 'name' | 'content' =
+    activeCategory === 'content' || searchMode === 'content' ? 'content' : 'name';
+
+  const matchedPinnedSearch = useMemo(
+    () =>
+      findMatchingPinnedSearch(pinnedSearches, {
+        query,
+        folderScope: folderScopePath,
+        category: activeCategory,
+        searchMode: currentSearchModeForPin,
+      }),
+    [activeCategory, currentSearchModeForPin, folderScopePath, pinnedSearches, query],
+  );
+
+  const canPinCurrentSearch = Boolean(query.trim().length > 0 || folderScopePath);
+
+  const openPinCurrentSearchModal = useCallback(() => {
+    if (matchedPinnedSearch) {
+      setPinnedModalDraft({ ...matchedPinnedSearch });
+      setPinnedModalOpen(true);
+      return;
+    }
+    const catLabel = categories.find((c) => c.id === activeCategory)?.label;
+    setPinnedModalDraft({
+      name: buildSuggestedPinnedSearchName({
+        query,
+        folderScope: folderScopePath,
+        categoryLabel: activeCategory !== 'all' ? catLabel : undefined,
+      }),
+      query: query.trim(),
+      ...(folderScopePath ? { folderScope: folderScopePath } : {}),
+      ...(activeCategory && activeCategory !== 'all' ? { category: activeCategory } : {}),
+      searchMode: currentSearchModeForPin,
+    });
+    setPinnedModalOpen(true);
+  }, [activeCategory, categories, currentSearchModeForPin, folderScopePath, matchedPinnedSearch, query]);
+
+  const openAddPinnedSearchModal = useCallback(() => {
+    setPinnedModalDraft({
+      name: '',
+      query: '',
+      category: 'all',
+      searchMode: 'name',
+    });
+    setPinnedModalOpen(true);
+  }, []);
+
+  const openEditPinnedSearchModal = useCallback((item: PinnedSearchItem) => {
+    setPinnedModalDraft({ ...item });
+    setPinnedModalOpen(true);
+  }, []);
+
+  const handleSavePinnedSearch = useCallback(
+    (draft: PinnedSearchDraft) => {
+      const isEdit = Boolean(draft.id);
+      const next = upsertPinnedSearch(pinnedSearches, draft);
+      commitPinnedSearches(next);
+      setPinnedModalOpen(false);
+      setPinnedModalDraft(null);
+      toast.success(
+        isEdit
+          ? t('search.pinnedUpdatedToast', 'Updated pinned search "{{name}}"', { name: draft.name })
+          : t('search.pinnedAddedToast', 'Pinned "{{name}}" to search home', { name: draft.name }),
+      );
+      window.setTimeout(() => inputRef.current?.focus(), 0);
+    },
+    [commitPinnedSearches, pinnedSearches, t],
+  );
+
+  const handleRemovePinnedSearch = useCallback(
+    (id: string) => {
+      const target = pinnedSearches.find((item) => item.id === id);
+      const next = removePinnedSearch(pinnedSearches, id);
+      commitPinnedSearches(next);
+      if (target) {
+        toast.info(t('search.pinnedRemovedToast', 'Unpinned "{{name}}"', { name: target.name }));
+      }
+    },
+    [commitPinnedSearches, pinnedSearches, t],
+  );
+
+  const handleReorderPinnedSearches = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      const next = reorderPinnedSearches(pinnedSearches, fromIndex, toIndex);
+      commitPinnedSearches(next);
+    },
+    [commitPinnedSearches, pinnedSearches],
+  );
+
+  const handleApplyPinnedSearch = useCallback(
+    (item: PinnedSearchItem) => {
+      const normalizedFolder = item.folderScope ? normalizeFolderScopePath(item.folderScope) : '';
+      setFolderScopePath(normalizedFolder || null);
+
+      const wantContent = item.searchMode === 'content' || item.category === 'content';
+      if (wantContent) {
+        setScopedCategoryOverride('content');
+        setContentSubScope(item.category === 'doc' || item.category === 'code' ? item.category : null);
+      } else {
+        setScopedCategoryOverride(item.category && item.category !== 'all' ? item.category : 'all');
+        setContentSubScope(null);
+        if (searchMode === 'content') {
+          setSearchMode('name');
+        }
+      }
+
+      updateQuery(item.query);
+      if (item.query.trim()) {
+        recordSearchHistory(item.query, { force: true });
+      }
+      setShowHistoryMenu(false);
+      window.setTimeout(() => inputRef.current?.focus(), 0);
+    },
+    [recordSearchHistory, searchMode, updateQuery],
+  );
+
   useBridgeEvent('search:settingsChanged', (rawData) => {
     if (
       rawData &&
@@ -2613,6 +2781,7 @@ export default function SearchApp() {
       const normalized = normalizeSearchShortcut((rawData as { previewShortcut: string }).previewShortcut);
       setPreviewShortcut(normalized);
       safeStorageSetItem('tools3000_search_preview_shortcut', normalized);
+      safeStorageSetItem('tools3000_search_preview_shortcut_customized', 'true');
     }
   });
 
@@ -2699,6 +2868,11 @@ export default function SearchApp() {
     setShowColumnManager,
     showPropertyPicker,
     setShowPropertyPicker,
+    showPinnedModal: pinnedModalOpen,
+    onClosePinnedModal: () => {
+      setPinnedModalOpen(false);
+      setPinnedModalDraft(null);
+    },
     hide,
     rebuildIndex,
     togglePin,
@@ -2813,6 +2987,9 @@ export default function SearchApp() {
             setWindowSize({ width: 760, height: 520 });
             toast.success(t('search.resetPlacementToast', 'Reset to default center and 760×520 size'));
           }}
+          canPinCurrentSearch={canPinCurrentSearch}
+          isCurrentSearchPinned={Boolean(matchedPinnedSearch)}
+          onPinCurrentSearch={openPinCurrentSearchModal}
           searchHistory={searchHistory}
           showHistoryMenu={showHistoryMenu}
           onToggleHistoryMenu={() => {
@@ -2922,6 +3099,25 @@ export default function SearchApp() {
             )}
           </div>
         </div>
+
+        {/* ── 首页固定常用搜索卡片区（空搜索框首页常驻展示，无论有无搜索历史） ── */}
+        <SearchPinnedBar
+          visible={
+            !showSyntaxHelp &&
+            !isInitialIndexing &&
+            !isServiceStarting &&
+            query.trim() === '' &&
+            !folderScopePath &&
+            sortedResults.length === 0
+          }
+          items={pinnedSearches}
+          categories={categories}
+          onApply={handleApplyPinnedSearch}
+          onAddNew={openAddPinnedSearchModal}
+          onEdit={openEditPinnedSearchModal}
+          onRemove={handleRemovePinnedSearch}
+          onReorder={handleReorderPinnedSearches}
+        />
 
         {/* ── 历史搜索词极客气泡条 ── */}
         <SearchHistoryBar
@@ -3347,6 +3543,18 @@ export default function SearchApp() {
             />
           </Suspense>
         )}
+
+        <SearchPinnedEditorModal
+          open={pinnedModalOpen}
+          initialDraft={pinnedModalDraft}
+          categories={categories}
+          onClose={() => {
+            setPinnedModalOpen(false);
+            setPinnedModalDraft(null);
+            window.setTimeout(() => inputRef.current?.focus(), 0);
+          }}
+          onSave={handleSavePinnedSearch}
+        />
 
         {!isMaximized && (
           <>

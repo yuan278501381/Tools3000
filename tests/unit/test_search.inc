@@ -4918,7 +4918,57 @@ TEST(SystemCommandCatalogTest, MatchesGeekCommandsAndEnforcesStrictWhitelist) {
     EXPECT_FALSE(SystemCommandCatalog::executeWhitelistedCommand("not_in_whitelist", false));
     EXPECT_FALSE(SystemCommandCatalog::executeWhitelistedCommand("cmd.exe /c whoami", false));
 
-    // 5. 外部只读 API 严禁放行内存控制/停服接口
+    // 5. Windows 10/11 系统设置离线扩展目录与 set:/setting:/settings: 专项前缀校验 (#105)
+    size_t settingsCount = 0;
+    std::unordered_set<std::string> seenIds;
+    for (const auto& spec : SystemCommandCatalog::allCommands()) {
+        EXPECT_TRUE(seenIds.insert(spec.id).second) << "duplicate command id: " << spec.id;
+        if (spec.isSystemSetting) {
+            ++settingsCount;
+        }
+    }
+    EXPECT_GE(settingsCount, 70u);
+
+    for (const char* prefixQuery : {"set:wifi", "setting: 代理", "SETTINGS: bluetooth", "set\xEF\xBC\x9A 蓝牙"}) {
+        const auto parsed = SystemCommandCatalog::parseCommandQuery(prefixQuery);
+        EXPECT_TRUE(parsed.isExplicitCommandQuery) << "should parse prefix: " << prefixQuery;
+        EXPECT_TRUE(parsed.settingsOnly) << "should mark settingsOnly: " << prefixQuery;
+        EXPECT_FALSE(parsed.cleanQuery.empty());
+    }
+    EXPECT_FALSE(SystemCommandCatalog::parseCommandQuery("cmd:env").settingsOnly);
+    EXPECT_FALSE(SystemCommandCatalog::shouldMixLauncherInGeneralQuery("set:wifi"));
+    EXPECT_FALSE(SystemCommandCatalog::shouldMixLauncherInGeneralQuery("settings:sound"));
+
+    const auto onlySettings = SystemCommandCatalog::searchCommands("", 100, true, /*settingsOnly=*/true);
+    EXPECT_EQ(onlySettings.size(), settingsCount);
+    for (const auto& hit : onlySettings) {
+        EXPECT_TRUE(hit.spec->isSystemSetting) << "non-setting leaked into settingsOnly: " << hit.spec->id;
+    }
+
+    // 中/英/拼音检索高频系统设置 0ms 精准召回
+    for (const auto& [q, expectedId] : std::vector<std::pair<const char*, const char*>>{
+             {"音量", "sound_settings"},
+             {"亮度", "display"},
+             {"壁纸", "background"},
+             {"代理", "proxy"},
+             {"开机自启", "startup"},
+             {"蓝牙", "bluetooth"},
+             {"lanya", "bluetooth"},
+             {"休眠", "power_sleep"},
+             {"wifi", "wifi"},
+             {"深色模式", "colors"},
+             {"任务栏", "taskbar"},
+             {"开发者选项", "developers"},
+         }) {
+        const auto hits = SystemCommandCatalog::searchCommands(q, 10, false, /*settingsOnly=*/true);
+        ASSERT_FALSE(hits.empty()) << "expected system setting hit for query: " << q;
+        const bool foundExpected = std::any_of(hits.begin(), hits.end(), [&](const auto& m) {
+            return std::string_view(m.spec->id) == expectedId;
+        });
+        EXPECT_TRUE(foundExpected) << "query=" << q << " expected=" << expectedId << " top=" << hits[0].spec->id;
+    }
+
+    // 6. 外部只读 API 严禁放行内存控制/停服接口
     EXPECT_FALSE(tools3000::service::external_api::isActionAllowedForExternal("trimMemory"));
     EXPECT_FALSE(tools3000::service::external_api::isActionAllowedForExternal("updateMemoryPolicy"));
     EXPECT_FALSE(tools3000::service::external_api::isActionAllowedForExternal("getMemoryStats"));

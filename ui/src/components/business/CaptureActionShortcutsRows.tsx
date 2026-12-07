@@ -140,6 +140,7 @@ export const CaptureActionShortcutsRows: FC<CaptureActionShortcutsRowsProps> = (
                   value={val}
                   ariaLabel={label}
                   allowSingleKey
+                  allowMouseMiddle
                   allowDoubleTapModifier={false}
                   nativeCapture={false}
                   placeholder={t('capture.actionShortcutUnboundPlaceholder', 'Unbound (click to set)')}

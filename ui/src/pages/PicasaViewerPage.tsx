@@ -37,6 +37,7 @@ interface PicasaViewerStatus {
   supportedCount: number;
   allAssociated: boolean;
   defaultZoomMode?: string;
+  defaultWindowMode?: string;
 }
 
 interface ActionResponse {
@@ -88,10 +89,11 @@ const SHORTCUTS: readonly ShortcutDef[] = [
   { id: 'navigate', keysKey: 'picasaViewer.shortcutKeysNavigate', labelKey: 'picasaViewer.shortcutNavigate' },
   { id: 'slideshow', keys: 'F5 / Esc', labelKey: 'picasaViewer.shortcutSlideshow' },
   { id: 'rotate', keys: 'Q / E · Ctrl+Shift+R / Ctrl+R', labelKey: 'picasaViewer.shortcutRotate' },
+  { id: 'pin', keys: 'P', labelKey: 'picasaViewer.shortcutPin' },
   { id: 'close', keys: 'Esc', labelKey: 'picasaViewer.shortcutClose' },
 ];
 
-type BusyAction = 'toggle' | 'associate' | 'unassociate' | 'config' | 'defaultApps' | 'launch' | 'refresh' | 'zoom' | null;
+type BusyAction = 'toggle' | 'associate' | 'unassociate' | 'config' | 'defaultApps' | 'launch' | 'refresh' | 'zoom' | 'windowMode' | null;
 
 export const PicasaViewerPage: FC = () => {
   const { t } = useTranslation();
@@ -306,6 +308,50 @@ export const PicasaViewerPage: FC = () => {
     }
   }, [busyAction, status?.defaultZoomMode, t]);
 
+  const handleDefaultWindowModeChange = useCallback(async (nextMode: string) => {
+    if (busyAction) return;
+    const prevMode = status?.defaultWindowMode ?? 'overlay';
+    setBusyAction('windowMode');
+    setStatus((prev) => (prev ? { ...prev, defaultWindowMode: nextMode } : prev));
+    try {
+      const res = await bridgeRequest<ActionResponse>(
+        'picasaViewer.updateSettings',
+        { defaultWindowMode: nextMode },
+        { silent: true },
+      );
+      if (res?.status) {
+        setStatus(res.status);
+      }
+      if (res && res.success === false) {
+        setStatus((prev) => (prev ? { ...prev, defaultWindowMode: prevMode } : prev));
+        toast.error(t('picasaViewer.defaultWindowModeSaveFailed', 'Failed to save default startup mode'), {
+          description: res.error || '',
+        });
+      }
+    } catch (error) {
+      setStatus((prev) => (prev ? { ...prev, defaultWindowMode: prevMode } : prev));
+      toast.error(t('picasaViewer.defaultWindowModeSaveFailed', 'Failed to save default startup mode'), {
+        description: String(error),
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }, [busyAction, status?.defaultWindowMode, t]);
+
+  const defaultWindowModeOptions = useMemo(
+    () => [
+      {
+        value: 'overlay',
+        label: t('picasaViewer.windowModeOptionOverlay', 'Floating Overlay (Recommended)'),
+      },
+      {
+        value: 'windowed',
+        label: t('picasaViewer.windowModeOptionWindowed', 'Draggable Window (Remember Size & Position)'),
+      },
+    ],
+    [t],
+  );
+
   const defaultZoomOptions = useMemo(
     () => [
       { value: 'auto_dpi', label: t('picasaViewer.zoomOptionAutoDpi', 'Match System DPI Scale (Recommended for 4K)') },
@@ -473,6 +519,21 @@ export const PicasaViewerPage: FC = () => {
               disabled={!status.installed || busyAction !== null}
               options={defaultZoomOptions}
               onChange={(val) => { void handleDefaultZoomChange(val); }}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t('picasaViewer.defaultWindowModeTitle', 'Default Startup Mode')}
+            description={t(
+              'picasaViewer.defaultWindowModeDesc',
+              'Choose how images open by default: Floating Overlay floats cleanly above the desktop and detaches into a window when dragged, while Draggable Window opens with a native title bar and remembers its last size and position. Also switchable anytime from the viewer right-click menu.',
+            )}
+          >
+            <Select
+              id="picasa-viewer-default-window-mode"
+              value={status.defaultWindowMode ?? 'overlay'}
+              disabled={!status.installed || busyAction !== null}
+              options={defaultWindowModeOptions}
+              onChange={(val) => { void handleDefaultWindowModeChange(val); }}
             />
           </SettingRow>
         </Card>

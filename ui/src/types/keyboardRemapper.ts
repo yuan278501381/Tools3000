@@ -22,6 +22,7 @@ export interface RemapRuleItem {
   targetValue: string;
   commandParam?: string;
   program?: RemapProgramSpec;
+  onlyWithoutModifiers?: boolean;
   label?: string;
   enabled: boolean;
 }
@@ -46,6 +47,7 @@ export interface RemapAppProfile {
 export interface KeyboardRemapperSettings {
   enabled: boolean;
   excludedApps: string[];
+  passthroughShortcuts: string[];
   keyRules: RemapRuleItem[];
   shortcutRules: RemapRuleItem[];
   capsLayer: CapsLayerConfig;
@@ -64,6 +66,7 @@ export const DEFAULT_PROGRAM_SPEC: RemapProgramSpec = {
 export const DEFAULT_KEYBOARD_REMAPPER_SETTINGS: KeyboardRemapperSettings = {
   enabled: false,
   excludedApps: [],
+  passthroughShortcuts: [],
   keyRules: [],
   shortcutRules: [],
   capsLayer: {

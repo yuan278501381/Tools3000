@@ -8,16 +8,20 @@
 use crate::constants::{APP_PROG_ID, SUPPORTED_EXTENSIONS};
 use crate::folder::normalize_full_path;
 use crate::i18n::ViewerLanguage;
-use crate::types::{DefaultZoomMode, ImageFrame, RotationQuarter, ToolbarAction};
+use crate::types::{
+    DefaultWindowMode, DefaultZoomMode, ImageFrame, RotationQuarter, ToolbarAction,
+};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::BufWriter;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{GlobalFree, HGLOBAL, HWND};
+use windows::Win32::Foundation::{GlobalFree, HGLOBAL, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{BI_BITFIELDS, BITMAPV5HEADER};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -53,6 +57,10 @@ const VIEWER_REG_ROOT: &str = "Software\\Tools3000\\PicasaViewer";
 const BACKUP_ASSOC_ROOT: &str = "Software\\Tools3000\\PicasaViewer\\BackupAssoc";
 const PREFS_REG_ROOT: &str = "Software\\Tools3000\\PicasaViewer\\Preferences";
 const PREF_DEFAULT_ZOOM_KEY: &str = "DefaultZoomMode";
+const PREF_DEFAULT_WINDOW_MODE_KEY: &str = "DefaultWindowMode";
+const PREF_SAVED_WINDOW_RECT_KEY: &str = "SavedWindowRect";
+const TOOLS3000_HOST_EXE_NAME: &str = "Tools3000.exe";
+const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
 
 /// 读取用户持久化的默认打开缩放策略（独立存于 HKCU Preferences，取消文件关联绝不误删）
 pub fn load_default_zoom_mode() -> DefaultZoomMode {
@@ -64,6 +72,110 @@ pub fn load_default_zoom_mode() -> DefaultZoomMode {
 /// 持久化用户选定的默认打开缩放策略至 HKCU Preferences（供看图器与 Tools3000 设置中心双向互通）
 pub fn save_default_zoom_mode(mode: DefaultZoomMode) -> Result<(), String> {
     reg_write_sz(PREFS_REG_ROOT, Some(PREF_DEFAULT_ZOOM_KEY), mode.as_config_str())
+}
+
+/// 读取用户持久化的默认启动窗口模式（沉浸悬浮浮层 / 独立可拖动窗口）
+pub fn load_default_window_mode() -> DefaultWindowMode {
+    reg_read_sz(PREFS_REG_ROOT, Some(PREF_DEFAULT_WINDOW_MODE_KEY))
+        .map(|v| DefaultWindowMode::from_config_str(&v))
+        .unwrap_or_default()
+}
+
+/// 持久化用户选定的默认启动窗口模式至 HKCU Preferences（供看图器与 Tools3000 设置中心双向互通）
+pub fn save_default_window_mode(mode: DefaultWindowMode) -> Result<(), String> {
+    reg_write_sz(
+        PREFS_REG_ROOT,
+        Some(PREF_DEFAULT_WINDOW_MODE_KEY),
+        mode.as_config_str(),
+    )
+}
+
+/// 将持久化字符串 `"left,top,right,bottom"` 解析为合法物理窗口矩形（拒绝异常或极小尺寸）
+pub fn parse_window_rect_str(raw: &str) -> Option<RECT> {
+    let mut parts = raw.split(',').map(|p| p.trim().parse::<i32>().ok());
+    let left = parts.next()??;
+    let top = parts.next()??;
+    let right = parts.next()??;
+    let bottom = parts.next()??;
+    if parts.next().is_some() {
+        return None;
+    }
+    let w = right.checked_sub(left)?;
+    let h = bottom.checked_sub(top)?;
+    if !(320..=16384).contains(&w) || !(240..=16384).contains(&h) {
+        return None;
+    }
+    if left.abs() > 32768 || top.abs() > 32768 {
+        return None;
+    }
+    Some(RECT {
+        left,
+        top,
+        right,
+        bottom,
+    })
+}
+
+/// 序列化窗口外框物理矩形为 `"left,top,right,bottom"`
+pub fn format_window_rect_str(rc: RECT) -> String {
+    format!("{},{},{},{}", rc.left, rc.top, rc.right, rc.bottom)
+}
+
+/// 读取上次记忆的独立小窗口位置与尺寸
+pub fn load_saved_window_rect() -> Option<RECT> {
+    reg_read_sz(PREFS_REG_ROOT, Some(PREF_SAVED_WINDOW_RECT_KEY))
+        .and_then(|v| parse_window_rect_str(&v))
+}
+
+/// 持久化独立小窗口位置与尺寸至 HKCU Preferences
+pub fn save_window_rect(rc: RECT) -> Result<(), String> {
+    if parse_window_rect_str(&format_window_rect_str(rc)).is_none() {
+        return Err("invalid window rect".to_string());
+    }
+    reg_write_sz(
+        PREFS_REG_ROOT,
+        Some(PREF_SAVED_WINDOW_RECT_KEY),
+        &format_window_rect_str(rc),
+    )
+}
+
+/// 定位看图器同目录下的 Tools3000.exe 主程序路径（仅同目录解析，防路径劫持）
+pub fn resolve_sibling_tools3000_exe() -> Option<PathBuf> {
+    let cur = std::env::current_exe().ok()?;
+    let dir = cur.parent()?;
+    let candidate = dir.join(TOOLS3000_HOST_EXE_NAME);
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+/// 联动同目录 `Tools3000.exe --pin-image "<abs_path>"` 将当前图片一键悬浮贴图到屏幕
+pub fn pin_image_via_tools3000(image_path: &Path) -> Result<(), String> {
+    let exe = resolve_sibling_tools3000_exe()
+        .ok_or_else(|| "Tools3000.exe not found".to_string())?;
+    let abs = normalize_full_path(image_path);
+    Command::new(exe)
+        .arg("--pin-image")
+        .arg(abs.as_os_str())
+        .creation_flags(CREATE_NO_WINDOW_FLAG)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{e}"))
+}
+
+/// 联动同目录 `Tools3000.exe --open-settings picasa_viewer` 打开 Tools3000 主程序看图设置页
+pub fn open_viewer_settings_in_tools3000() -> Result<(), String> {
+    let exe = resolve_sibling_tools3000_exe()
+        .ok_or_else(|| "Tools3000.exe not found".to_string())?;
+    Command::new(exe)
+        .arg("--open-settings")
+        .arg("picasa_viewer")
+        .creation_flags(CREATE_NO_WINDOW_FLAG)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{e}"))
 }
 
 /// 线程安全 COM STA 生命周期 RAII 守卫（自动精确配对 CoInitializeEx / CoUninitialize）
@@ -507,11 +619,13 @@ pub fn reveal_in_explorer(path: &Path) {
 pub struct ContextMenuState {
     pub is_slideshow: bool,
     pub is_fullscreen: bool,
+    pub is_windowed: bool,
     pub show_info: bool,
     pub is_animated: bool,
     pub flipped_h: bool,
     pub flipped_v: bool,
     pub default_zoom_mode: DefaultZoomMode,
+    pub default_window_mode: DefaultWindowMode,
     pub lang: ViewerLanguage,
 }
 
@@ -527,11 +641,15 @@ pub fn show_native_context_menu(
     const CMD_FIT_WIDTH: usize = 1018;
     const CMD_SLIDESHOW: usize = 1002;
     const CMD_FULLSCREEN: usize = 1003;
+    const CMD_TOGGLE_WINDOW_MODE: usize = 1023;
+    const CMD_PIN_TO_SCREEN: usize = 1024;
+    const CMD_OPEN_SETTINGS: usize = 1025;
     const CMD_ROT_CW: usize = 1004;
     const CMD_ROT_CCW: usize = 1005;
     const CMD_FLIP_H: usize = 1021;
     const CMD_FLIP_V: usize = 1022;
     const CMD_ZOOM_BASE: usize = 1100;
+    const CMD_WIN_MODE_BASE: usize = 1140;
     const CMD_COPY_IMG: usize = 1007;
     const CMD_COPY_PATH: usize = 1008;
     const CMD_SAVE_PNG: usize = 1009;
@@ -593,6 +711,43 @@ pub fn show_native_context_menu(
             );
         }
         add_item(
+            CMD_TOGGLE_WINDOW_MODE,
+            if st.is_windowed {
+                s.menu_switch_to_overlay
+            } else {
+                s.menu_switch_to_windowed
+            },
+            st.is_windowed,
+        );
+        if let Ok(win_sub) = CreatePopupMenu() {
+            for (idx, mode) in DefaultWindowMode::ALL.iter().enumerate() {
+                let label = match mode {
+                    DefaultWindowMode::Overlay => s.menu_window_mode_overlay,
+                    DefaultWindowMode::Windowed => s.menu_window_mode_windowed,
+                };
+                let w = str_wide(label);
+                let flags = MF_STRING
+                    | if *mode == st.default_window_mode {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    };
+                let _ = AppendMenuW(
+                    win_sub,
+                    flags,
+                    CMD_WIN_MODE_BASE + idx,
+                    PCWSTR(w.as_ptr()),
+                );
+            }
+            let title_w = str_wide(s.menu_default_window_mode);
+            let _ = AppendMenuW(
+                hmenu,
+                MF_POPUP,
+                win_sub.0 as usize,
+                PCWSTR(title_w.as_ptr()),
+            );
+        }
+        add_item(
             CMD_SLIDESHOW,
             if st.is_slideshow {
                 s.menu_stop_slideshow
@@ -608,6 +763,7 @@ pub fn show_native_context_menu(
         add_item(CMD_FLIP_H, s.menu_flip_h, st.flipped_h);
         add_item(CMD_FLIP_V, s.menu_flip_v, st.flipped_v);
         add_sep();
+        add_item(CMD_PIN_TO_SCREEN, s.menu_pin_to_screen, false);
         add_item(CMD_COPY_IMG, s.menu_copy_image, false);
         add_item(CMD_COPY_PATH, s.menu_copy_path, false);
         add_item(
@@ -626,6 +782,7 @@ pub fn show_native_context_menu(
         add_item(CMD_REVEAL, s.menu_reveal_explorer, false);
         add_item(CMD_OPEN_WITH, s.menu_open_with, false);
         add_item(CMD_REGISTER, s.menu_register_assoc, false);
+        add_item(CMD_OPEN_SETTINGS, s.menu_open_viewer_settings, false);
         add_sep();
         add_item(CMD_DELETE, s.menu_delete_recycle, false);
         add_item(CMD_CLOSE, s.menu_close, false);
@@ -652,11 +809,21 @@ pub fn show_native_context_menu(
                 DefaultZoomMode::ALL[cmd_id - CMD_ZOOM_BASE],
             ));
         }
+        if cmd_id >= CMD_WIN_MODE_BASE
+            && cmd_id < CMD_WIN_MODE_BASE + DefaultWindowMode::ALL.len()
+        {
+            return Some(ToolbarAction::SetDefaultWindowMode(
+                DefaultWindowMode::ALL[cmd_id - CMD_WIN_MODE_BASE],
+            ));
+        }
 
         match cmd_id {
             CMD_OPEN_FILE => Some(ToolbarAction::OpenImageFile),
             CMD_ACTUAL => Some(ToolbarAction::ToggleActualSize),
             CMD_FIT_WIDTH => Some(ToolbarAction::FitToWidth),
+            CMD_TOGGLE_WINDOW_MODE => Some(ToolbarAction::ToggleWindowMode),
+            CMD_PIN_TO_SCREEN => Some(ToolbarAction::PinToScreen),
+            CMD_OPEN_SETTINGS => Some(ToolbarAction::OpenViewerSettings),
             CMD_SLIDESHOW => Some(ToolbarAction::ToggleSlideshow),
             CMD_FULLSCREEN => Some(ToolbarAction::ToggleFullscreen),
             CMD_ROT_CW => Some(ToolbarAction::RotateCw),
@@ -1074,5 +1241,55 @@ mod tests {
         reg_delete_value(test_key, None);
         assert_eq!(reg_read_sz(test_key, None), None);
         reg_delete_tree(test_key);
+    }
+
+    #[test]
+    fn window_rect_serialization_roundtrips_and_rejects_invalid_values() {
+        let rc = RECT {
+            left: 120,
+            top: 80,
+            right: 1120,
+            bottom: 780,
+        };
+        let encoded = format_window_rect_str(rc);
+        assert_eq!(encoded, "120,80,1120,780");
+        let parsed = parse_window_rect_str(&encoded).expect("valid rect");
+        assert_eq!(parsed.left, 120);
+        assert_eq!(parsed.top, 80);
+        assert_eq!(parsed.right, 1120);
+        assert_eq!(parsed.bottom, 780);
+
+        // 支持多屏左侧负坐标
+        let multi = parse_window_rect_str("-1600,100,-700,720").expect("multi-monitor rect");
+        assert_eq!(multi.left, -1600);
+        assert_eq!(multi.right, -700);
+
+        // 拒绝过小、反转、字段缺失或溢出
+        assert!(parse_window_rect_str("0,0,100,100").is_none());
+        assert!(parse_window_rect_str("500,500,100,100").is_none());
+        assert!(parse_window_rect_str("10,20,30").is_none());
+        assert!(parse_window_rect_str("not,a,rect,str").is_none());
+    }
+
+    #[test]
+    fn default_window_mode_config_roundtrip() {
+        assert_eq!(
+            DefaultWindowMode::from_config_str("windowed"),
+            DefaultWindowMode::Windowed
+        );
+        assert_eq!(
+            DefaultWindowMode::from_config_str("WINDOW"),
+            DefaultWindowMode::Windowed
+        );
+        assert_eq!(
+            DefaultWindowMode::from_config_str("overlay"),
+            DefaultWindowMode::Overlay
+        );
+        assert_eq!(
+            DefaultWindowMode::from_config_str("unknown"),
+            DefaultWindowMode::Overlay
+        );
+        assert_eq!(DefaultWindowMode::Windowed.as_config_str(), "windowed");
+        assert_eq!(DefaultWindowMode::Overlay.as_config_str(), "overlay");
     }
 }

@@ -44,7 +44,13 @@ inline constexpr wchar_t kWindowKitWorkspaceCaptureResultMsgName[] = L"Tools3000
 inline constexpr wchar_t kWindowKitQuickSwitchBoundsMsgName[] = L"Tools3000_WindowKit_QuickSwitchBounds";
 inline constexpr wchar_t kWindowKitWorkspaceDialogJumpMsgName[] = L"Tools3000_WindowKit_WorkspaceDialogJump";
 inline constexpr wchar_t kWindowKitOpenWorkspaceManagerMsgName[] = L"Tools3000_WindowKit_OpenWorkspaceManager";
+inline constexpr wchar_t kWindowKitAlwaysOnTopResultMsgName[] = L"Tools3000_WindowKit_AlwaysOnTopResult";
 inline constexpr wchar_t kWindowKitHostMessageWindowClassName[] = L"Tools3000_MessageWindow";
+
+/// AlwaysOnTop 切换结果回传状态码（与 Rust core/constants.rs AOT_RESULT_* 1:1 对齐）
+inline constexpr int kWindowKitAlwaysOnTopResultPinned = 1;
+inline constexpr int kWindowKitAlwaysOnTopResultUnpinned = 2;
+inline constexpr int kWindowKitAlwaysOnTopResultFailedPermission = 3;
 
 inline constexpr UINT kWindowKitMsgReloadConfig = WM_APP + 1;
 inline constexpr UINT kWindowKitMsgExecAction = WM_APP + 2;
@@ -136,6 +142,16 @@ public:
 
     /// 消费原生工作区快捷面板发回的文件对话框原地目录跳转请求
     bool handleWorkspaceDialogJumpResult();
+
+    /// 检查 WindowKit 及其「窗口置顶 (AlwaysOnTop)」能力是否已启用
+    bool isAlwaysOnTopActive() const noexcept;
+
+    /// 当 WindowKit 及其置顶能力启用时，定向透传目标 HWND 交由 WindowKit 执行置顶切换（原生圆角微光边框 + 状态 Toast）。
+    /// 返回 true 表示已成功路由给 WindowKit；返回 false 表示未启用或不可用，由调用方平滑回退本地置顶。
+    bool tryToggleAlwaysOnTop(HWND targetHwnd);
+
+    /// 消费 WindowKit 异步回告的置顶切换结果，发布 ShowToastEvent 弹出轻量不抢焦状态反馈
+    bool handleAlwaysOnTopResult(int resultCode, HWND targetHwnd) const;
 
     /// 与「快捷键总览」双向镜像同步 WindowKit 全局快捷键（单一事实源）
     bool syncHotkeyFromOverview(const std::string& registeredName, const std::string& shortcutStr);

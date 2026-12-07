@@ -29,10 +29,12 @@ import {
   Play,
   Plus,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Terminal,
   Trash2,
   Type,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -139,6 +141,9 @@ const QUICK_TARGET_KEYS = [
 ] as const;
 const QUICK_TARGET_COMBOS = [
   'Ctrl+C', 'Ctrl+V', 'Ctrl+W', 'Ctrl+Z', 'Ctrl+Shift+Esc', 'Win+Tab', 'Win+Shift+V', 'Alt+Left', 'Alt+Right',
+] as const;
+const QUICK_PASSTHROUGH_SHORTCUTS = [
+  'F1', 'Ctrl+Alt+A', 'Alt+Q', 'PrintScreen',
 ] as const;
 
 interface BuiltinRemapLabelSpec {
@@ -268,6 +273,7 @@ function normalizeRules(raw: unknown): RemapRuleItem[] {
       targetType,
       targetValue,
       ...(rawCmdParam ? { commandParam: rawCmdParam } : {}),
+      ...(obj.onlyWithoutModifiers ? { onlyWithoutModifiers: true } : {}),
       label: typeof obj.label === 'string' ? obj.label : undefined,
       enabled: obj.enabled ?? true,
     };
@@ -311,6 +317,9 @@ function normalizeRemapperSettings(raw: unknown): KeyboardRemapperSettings {
     enabled: Boolean(obj.enabled),
     excludedApps: Array.isArray(obj.excludedApps)
       ? obj.excludedApps.filter((v): v is string => typeof v === 'string')
+      : [],
+    passthroughShortcuts: Array.isArray(obj.passthroughShortcuts)
+      ? obj.passthroughShortcuts.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
       : [],
     keyRules: normalizeRules(obj.keyRules),
     shortcutRules: normalizeRules(obj.shortcutRules),
@@ -356,6 +365,7 @@ interface RuleDraft {
   targetValue: string;
   commandParam: string;
   program: RemapProgramSpec;
+  onlyWithoutModifiers: boolean;
   label: string;
   enabled: boolean;
 }
@@ -368,6 +378,7 @@ function createEmptyRuleDraft(tab: RemapRuleTab): RuleDraft {
     targetValue: '',
     commandParam: '',
     program: { ...DEFAULT_PROGRAM_SPEC },
+    onlyWithoutModifiers: false,
     label: '',
     enabled: true,
   };
@@ -393,6 +404,7 @@ export const KeyboardRemapperPage: FC = () => {
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [ruleDraft, setRuleDraft] = useState<RuleDraft>(() => createEmptyRuleDraft('key'));
   const [ruleError, setRuleError] = useState('');
+  const [passthroughDraft, setPassthroughDraft] = useState('');
   const [builtinCategory, setBuiltinCategory] = useState<'all' | BuiltinCommandCategory>('all');
   const [wmLayouts, setWmLayouts] = useState<SnapZoneLayout[]>([]);
   const [wmWorkspaces, setWmWorkspaces] = useState<WorkspaceItem[]>([]);
@@ -621,6 +633,7 @@ export const KeyboardRemapperPage: FC = () => {
       targetValue: item.targetValue,
       commandParam: item.commandParam ?? '',
       program: normalizeProgram(item.program, item.targetType === 'program' ? item.targetValue : ''),
+      onlyWithoutModifiers: Boolean(item.onlyWithoutModifiers),
       label: item.label ?? '',
       enabled: item.enabled,
     });
@@ -764,6 +777,9 @@ export const KeyboardRemapperPage: FC = () => {
       targetValue: finalTargetValue,
       ...(finalCommandParam ? { commandParam: finalCommandParam } : {}),
       ...(finalProgram ? { program: finalProgram } : {}),
+      ...(activeTab === 'key' && ruleDraft.targetType === 'key' && ruleDraft.onlyWithoutModifiers
+        ? { onlyWithoutModifiers: true }
+        : {}),
       label: ruleDraft.label.trim() || undefined,
       enabled: ruleDraft.enabled,
     };
@@ -783,6 +799,30 @@ export const KeyboardRemapperPage: FC = () => {
 
   const handleDeleteRule = (id: string) => {
     updateCurrentRules(currentRules.filter((r) => r.id !== id));
+  };
+
+  const handleAddPassthroughShortcut = (rawShortcut: string) => {
+    const clean = rawShortcut.trim();
+    if (!clean) return;
+    const exists = settings.passthroughShortcuts.some(
+      (s) => s.toLowerCase() === clean.toLowerCase(),
+    );
+    if (exists) {
+      setPassthroughDraft('');
+      return;
+    }
+    void patchSettings({
+      passthroughShortcuts: [...settings.passthroughShortcuts, clean],
+    });
+    setPassthroughDraft('');
+  };
+
+  const handleRemovePassthroughShortcut = (target: string) => {
+    void patchSettings({
+      passthroughShortcuts: settings.passthroughShortcuts.filter(
+        (s) => s.toLowerCase() !== target.toLowerCase(),
+      ),
+    });
   };
 
   const renderTargetBadgeText = (type: RemapTargetType): string => {
@@ -1286,6 +1326,13 @@ export const KeyboardRemapperPage: FC = () => {
                           <CodeBadge variant="primary">
                             {activeTab === 'caps' ? `Caps + ${item.trigger}` : item.trigger}
                           </CodeBadge>
+                          {activeTab === 'key' && item.onlyWithoutModifiers && (
+                            <Badge
+                              variant="muted"
+                              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                              text={String(t('keyboardRemapper.badgeSoloOnly' as any, 'Solo Only'))}
+                            />
+                          )}
                           <ArrowRight size={14} className="remap-rule-row__arrow" aria-hidden="true" />
                           <Badge variant="muted" text={renderTargetBadgeText(item.targetType)} />
                           {item.targetType === 'program' ? (
@@ -1362,7 +1409,99 @@ export const KeyboardRemapperPage: FC = () => {
           </div>
         </SettingGroup>
 
-        {/* ── 3. 排除避让应用 ──────────────────────────────────────────────── */}
+        {/* ── 3. 全局透传快捷键白名单（解决后台工具全局热键冲突，如 SnowShot） ── */}
+        <SettingGroup
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          title={String(t('keyboardRemapper.passthroughShortcutsTitle' as any, 'Global Passthrough Shortcuts'))}
+          icon={<ShieldCheck size={16} aria-hidden="true" />}
+        >
+          <Card>
+            <SettingRow
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              label={String(t('keyboardRemapper.passthroughShortcutsLabel' as any, 'Bypass Remapping for Specific Shortcuts'))}
+              description={String(
+                t(
+                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                  'keyboardRemapper.passthroughShortcutsDesc' as any,
+                  'Physical keys or combinations listed here always pass through untouched regardless of the active foreground app — ideal for background screenshot or utility hotkeys (e.g. SnowShot).',
+                ),
+              )}
+              layout="vertical"
+            >
+              <div className="remap-passthrough-box">
+                <div className="remap-passthrough-input-row">
+                  <div className="remap-passthrough-recorder">
+                    <HotkeyRecorder
+                      id="remap-passthrough-shortcut-recorder"
+                      value={passthroughDraft}
+                      onChange={setPassthroughDraft}
+                      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                      placeholder={String(t('keyboardRemapper.passthroughPlaceholder' as any, 'Click and press key or shortcut (e.g. F1, Ctrl+Alt+A)'))}
+                      allowSingleKey
+                      allowDoubleTapModifier={false}
+                      nativeCapture
+                      allowSystemCombos
+                    />
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={!passthroughDraft.trim() || saving}
+                    onClick={() => handleAddPassthroughShortcut(passthroughDraft)}
+                  >
+                    <Plus size={14} aria-hidden="true" />
+                    <span>{t('common.add', 'Add')}</span>
+                  </Button>
+                </div>
+
+                <div className="remap-quick-pills">
+                  {QUICK_PASSTHROUGH_SHORTCUTS.map((sc) => {
+                    const alreadyAdded = settings.passthroughShortcuts.some(
+                      (item) => item.toLowerCase() === sc.toLowerCase(),
+                    );
+                    return (
+                      <button
+                        key={sc}
+                        type="button"
+                        className={`remap-quick-pill ${alreadyAdded ? 'is-active' : ''}`}
+                        disabled={alreadyAdded || saving}
+                        onClick={() => handleAddPassthroughShortcut(sc)}
+                      >
+                        + {sc}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {settings.passthroughShortcuts.length === 0 ? (
+                  <p className="remap-passthrough-empty">
+                    {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                    {String(t('keyboardRemapper.noPassthroughShortcuts' as any, 'No passthrough shortcuts configured'))}
+                  </p>
+                ) : (
+                  <div className="remap-passthrough-chips" role="list">
+                    {settings.passthroughShortcuts.map((shortcut) => (
+                      <span key={shortcut} role="listitem" className="remap-passthrough-chip">
+                        <CodeBadge>{shortcut}</CodeBadge>
+                        <button
+                          type="button"
+                          className="remap-passthrough-chip__remove"
+                          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                          aria-label={String(t('keyboardRemapper.removePassthroughAria' as any, 'Remove {{shortcut}}', { shortcut }))}
+                          onClick={() => handleRemovePassthroughShortcut(shortcut)}
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </SettingRow>
+          </Card>
+        </SettingGroup>
+
+        {/* ── 4. 排除避让应用 ──────────────────────────────────────────────── */}
         <SettingGroup
           title={t('keyboardRemapper.excludedAppsTitle', 'Excluded Applications')}
           icon={<ShieldAlert size={16} aria-hidden="true" />}
@@ -1605,6 +1744,28 @@ export const KeyboardRemapperPage: FC = () => {
                     </button>
                   ))}
                 </div>
+                {activeTab === 'key' && (
+                  <div className="remap-solo-option-box">
+                    <label className="remap-program-toggle-item" htmlFor="remap-only-without-modifiers">
+                      <Toggle
+                        id="remap-only-without-modifiers"
+                        size="sm"
+                        checked={ruleDraft.onlyWithoutModifiers}
+                        onChange={(checked) =>
+                          setRuleDraft((prev) => ({ ...prev, onlyWithoutModifiers: checked }))
+                        }
+                      />
+                      <span>
+                        {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                        {String(t('keyboardRemapper.onlyWithoutModifiersLabel' as any, 'Only trigger without modifiers (pass combos through)'))}
+                      </span>
+                    </label>
+                    <p className="remap-solo-option-desc">
+                      {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                      {String(t('keyboardRemapper.onlyWithoutModifiersDesc' as any, 'When enabled, combinations like Ctrl/Alt/Shift + this key pass through untouched to avoid conflicting with external global hotkeys.'))}
+                    </p>
+                  </div>
+                )}
               </Field>
             )}
 

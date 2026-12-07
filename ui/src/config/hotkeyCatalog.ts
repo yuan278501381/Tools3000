@@ -15,6 +15,7 @@ export const HOTKEY_LABEL_KEYS: Readonly<Record<string, string>> = {
   Screenshot: 'onboarding.shortcutCapture',
   'Repeat Last Capture': 'capture.repeatLastCaptureShortcut',
   Record: 'onboarding.shortcutRecord',
+  'Quick Fullscreen Record': 'general.shortcutQuickFullscreenRecord',
   'Record Pause': 'recording.pauseShortcut',
   'Record Snapshot': 'general.shortcutRecordSnapshot',
   OCR: 'onboarding.shortcutOcr',
@@ -148,6 +149,7 @@ export const HOTKEY_DOMAIN_GROUPS: readonly HotkeyDomainGroupSpec[] = [
     members: [
       'Record',
       'recording',
+      'Quick Fullscreen Record',
       'Record Pause',
       'Record Snapshot',
       'Mute System Audio',
