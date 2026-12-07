@@ -837,6 +837,7 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
     tr.set_tip_show_pinned(SharedString::from(locale.tr("showPinnedTip")));
     tr.set_tip_multi_select(SharedString::from(locale.tr("multiSelectTip")));
     tr.set_tip_clear_history(SharedString::from(locale.tr("clearHistoryBtn")));
+    tr.set_clear_history_short(SharedString::from(locale.tr("clearHistoryShort")));
     tr.set_confirm_clear_history_btn(SharedString::from(locale.tr("confirmClearHistoryBtn")));
     tr.set_density_comfortable(SharedString::from(locale.tr("densityComfortable")));
     tr.set_density_standard(SharedString::from(locale.tr("densityStandard")));

@@ -527,20 +527,67 @@ export component ClipboardPopupWindow inherits Window {
                             background: transparent;
                         }
 
-                        // 窗口控制工具组：清空非置顶历史（两段确认防误删） / 固定位置 / 置顶 / 最大化 / 关闭
+                        // 列表清理操作（轻量淡底胶囊按钮，与右侧窗口控制区以 1px 竖线清晰分区）+ 窗口控制工具组
                         HorizontalLayout {
                             horizontal-stretch: 0;
                             spacing: 4px;
                             alignment: center;
 
-                            if !root.clear-history-confirm : WinIconButton {
+                            if !root.clear-history-confirm : Rectangle {
+                                height: 28px;
                                 y: (parent.height - self.height) / 2;
-                                icon-source: LucideIcons.trash;
-                                danger: true;
-                                disabled: !root.has-clearable-items;
-                                tooltip-text: I18nStrings.tip-clear-history;
-                                hover-tooltip(t, tx, ty) => { root.tooltip-text = t; root.tooltip-x = tx; root.tooltip-y = ty; }
-                                clicked => { root.clear-history-clicked(); }
+                                border-radius: 8px;
+                                opacity: root.has-clearable-items ? 1.0 : 0.42;
+                                background: root.has-clearable-items && clr-hist-ta.has-hover
+                                    ? ThemeTokens.danger-soft-bg
+                                    : ThemeTokens.pill-bg;
+                                border-width: 1px;
+                                border-color: root.has-clearable-items && clr-hist-ta.has-hover
+                                    ? ThemeTokens.danger
+                                    : ThemeTokens.border-subtle;
+
+                                HorizontalLayout {
+                                    padding-left: root.width >= 640px ? 8px : 7px;
+                                    padding-right: root.width >= 640px ? 9px : 7px;
+                                    spacing: 4px;
+                                    alignment: center;
+
+                                    VectorIcon {
+                                        y: (parent.height - self.height) / 2;
+                                        icon-source: LucideIcons.trash;
+                                        icon-size: 13px;
+                                        icon-color: root.has-clearable-items && clr-hist-ta.has-hover
+                                            ? ThemeTokens.danger
+                                            : ThemeTokens.text-secondary;
+                                    }
+                                    if root.width >= 640px : Text {
+                                        text: I18nStrings.clear-history-short;
+                                        font-size: 12px;
+                                        font-weight: 550;
+                                        color: root.has-clearable-items && clr-hist-ta.has-hover
+                                            ? ThemeTokens.danger
+                                            : ThemeTokens.text-primary;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                clr-hist-ta := TouchArea {
+                                    enabled: root.has-clearable-items;
+                                    mouse-cursor: root.has-clearable-items ? pointer : default;
+                                    changed has-hover => {
+                                        if (self.has-hover && root.has-clearable-items) {
+                                            root.tooltip-text = I18nStrings.tip-clear-history;
+                                            root.tooltip-x = self.absolute-position.x + self.width / 2;
+                                            root.tooltip-y = self.absolute-position.y + self.height + 6px;
+                                        } else {
+                                            root.tooltip-text = "";
+                                        }
+                                    }
+                                    clicked => {
+                                        root.tooltip-text = "";
+                                        root.clear-history-clicked();
+                                    }
+                                }
                             }
                             if root.clear-history-confirm : Rectangle {
                                 height: 28px;
@@ -575,6 +622,23 @@ export component ClipboardPopupWindow inherits Window {
                                         root.tooltip-text = "";
                                         root.clear-history-clicked();
                                     }
+                                }
+                            }
+
+                            // 1px 垂直分隔线：将数据清理按钮与右侧窗口控制组清晰视觉隔离
+                            Rectangle {
+                                width: 9px;
+                                height: 28px;
+                                y: (parent.height - self.height) / 2;
+                                background: transparent;
+
+                                Rectangle {
+                                    x: 4px;
+                                    y: 6px;
+                                    width: 1px;
+                                    height: 16px;
+                                    background: ThemeTokens.border-strong;
+                                    opacity: 0.72;
                                 }
                             }
 
@@ -1606,11 +1670,21 @@ export component ClipboardPopupWindow inherits Window {
                 }
 
                 // ═════════════════════════════════════════════════════════════════════
-                // 7. 底栏快捷键提示 + 关机重启持久保留（>=660px 始终清爽单行对齐防落单，<660px 窄屏优雅折行）
+                // 7. 底栏快捷键提示 + 关机重启持久保留（>=660px 始终清爽单行对齐防落单，<660px 窄屏优雅折行；整条支持 4px 防抖拖窗 + 双击最大化）
                 // ═════════════════════════════════════════════════════════════════════
                 Rectangle {
                     height: root.width < 660px ? 54px : 36px;
                     background: ThemeTokens.bg-elevated;
+
+                    WindowDragStrip {
+                        width: 100%;
+                        height: 100%;
+                        drag-enabled: !root.bounds-locked;
+                        is-maximized: root.is-maximized;
+                        drag-move-requested => { root.drag-move-requested(); }
+                        toggle-maximize => { root.toggle-maximize(); }
+                        grab-hover-changed(h, p) => { root.grab-hover-changed(h, p); }
+                    }
 
                     Rectangle {
                         y: 0px;
@@ -1634,6 +1708,18 @@ export component ClipboardPopupWindow inherits Window {
                             height: parent.height;
                             mouse-drag-pan-enabled: false;
                             content-width: max(self.width, hints-row-wide.preferred-width);
+
+                            WindowDragStrip {
+                                x: 0px;
+                                y: 0px;
+                                width: max(parent.width, hints-row-wide.preferred-width);
+                                height: parent.height;
+                                drag-enabled: !root.bounds-locked;
+                                is-maximized: root.is-maximized;
+                                drag-move-requested => { root.drag-move-requested(); }
+                                toggle-maximize => { root.toggle-maximize(); }
+                                grab-hover-changed(h, p) => { root.grab-hover-changed(h, p); }
+                            }
 
                             hints-row-wide := HorizontalLayout {
                                 height: parent.height;
@@ -1670,6 +1756,18 @@ export component ClipboardPopupWindow inherits Window {
                             height: 22px;
                             mouse-drag-pan-enabled: false;
                             content-width: max(self.width, hints-row-compact.preferred-width);
+
+                            WindowDragStrip {
+                                x: 0px;
+                                y: 0px;
+                                width: max(parent.width, hints-row-compact.preferred-width);
+                                height: parent.height;
+                                drag-enabled: !root.bounds-locked;
+                                is-maximized: root.is-maximized;
+                                drag-move-requested => { root.drag-move-requested(); }
+                                toggle-maximize => { root.toggle-maximize(); }
+                                grab-hover-changed(h, p) => { root.grab-hover-changed(h, p); }
+                            }
 
                             hints-row-compact := HorizontalLayout {
                                 height: parent.height;
