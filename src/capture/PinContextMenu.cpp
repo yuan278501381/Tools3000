@@ -27,6 +27,17 @@ namespace {
 constexpr const wchar_t* kMenuRootWndClass = L"Tools3000_PinContextMenuRoot";
 constexpr const wchar_t* kMenuSubWndClass  = L"Tools3000_PinContextMenuSub";
 
+HINSTANCE currentModuleInstance() noexcept {
+    HMODULE hMod = nullptr;
+    if (GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&currentModuleInstance),
+            &hMod) && hMod) {
+        return static_cast<HINSTANCE>(hMod);
+    }
+    return GetModuleHandleW(nullptr);
+}
+
 bool ptInRectF(const D2D1_RECT_F& r, float x, float y) noexcept {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
@@ -87,6 +98,15 @@ void PinContextMenu::shutdown() noexcept {
         p.hwnd = nullptr;
         p.visible = false;
         p.releaseSurface();
+    }
+    const HINSTANCE hInst = currentModuleInstance();
+    if (s_rootClassRegistered) {
+        UnregisterClassW(kMenuRootWndClass, hInst);
+        s_rootClassRegistered = false;
+    }
+    if (s_subClassRegistered) {
+        UnregisterClassW(kMenuSubWndClass, hInst);
+        s_subClassRegistered = false;
     }
     m_headerLabelFmt.Reset();
     m_itemLabelFmt.Reset();
@@ -240,7 +260,7 @@ bool PinContextMenu::ensurePlaneWindow(int level, HWND ownerHwnd) {
     auto& plane = m_planes[static_cast<size_t>(level)];
     plane.level = level;
 
-    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    HINSTANCE hInst = currentModuleInstance();
     const bool isRoot = (level == 0);
     const wchar_t* clsName = isRoot ? kMenuRootWndClass : kMenuSubWndClass;
 
@@ -252,9 +272,11 @@ bool PinContextMenu::ensurePlaneWindow(int level, HWND ownerHwnd) {
         wc.hInstance = hInst;
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
         wc.lpszClassName = kMenuRootWndClass;
-        if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
-            s_rootClassRegistered = true;
+        if (!RegisterClassExW(&wc) && GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+            UnregisterClassW(kMenuRootWndClass, hInst);
+            RegisterClassExW(&wc);
         }
+        s_rootClassRegistered = true;
     } else if (!isRoot && !s_subClassRegistered) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
@@ -263,9 +285,11 @@ bool PinContextMenu::ensurePlaneWindow(int level, HWND ownerHwnd) {
         wc.hInstance = hInst;
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
         wc.lpszClassName = kMenuSubWndClass;
-        if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
-            s_subClassRegistered = true;
+        if (!RegisterClassExW(&wc) && GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+            UnregisterClassW(kMenuSubWndClass, hInst);
+            RegisterClassExW(&wc);
         }
+        s_subClassRegistered = true;
     }
 
     if (plane.hwnd && IsWindow(plane.hwnd)) {

@@ -4510,3 +4510,6 @@
 7. **验证基线与 CAT-TIA 注意事项**：
    - 本轮全部 16 语种前端词典对齐 4,707 键、14 语种原生词典对齐 1,367 键；VS Release C++ 全量编译 0 错误，CAT-TIA 22/22 全绿（C++ 7 域 1,136 用例、Rust 4 Crate 200 用例 + ARM64 交叉检查 0 警告、前端 ESLint/tsc/Vitest、8 重静态门禁全通过）；
    - `scripts/test.ps1` 仅跑已编二进制且禁缓存参数为 `-NoCache` / `-Mode full-nocache`，修改 C++ 后须先通过 VS `cmake.exe` 重编再执行门禁。
+8. **插件 DLL 自绘窗口类隔离与热重载防 CFG 闪退铁律 (`PinFloatingBarWindow.cpp`, `PinContextMenu.cpp`, `PinGroupBarOverlay.cpp`)**:
+   - **血泪根因**：在动态可卸载 DLL（如 `Plugin_Capture.dll`）中若用 `GetModuleHandleW(nullptr)` 注册 `WNDCLASS` 且不在 `shutdown()` 中执行 `UnregisterClassW`，当插件停用卸载并再次加载（ASLR 基址变化）后，`CreateWindowExW` 命中残留类表跳转到旧基址 `lpfnWndProc`，直接触发 Windows CFG `FAST_FAIL_GUARD_ICALL_CHECK_FAILURE`（`0xC0000409`）。
+   - **终局铁律**：所有插件内 Win32 自绘窗口类注册必须通过 `GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, ...)` 获取当前模块真实 `HINSTANCE`，遇 `ERROR_CLASS_ALREADY_EXISTS` 先 `UnregisterClassW` 再重注册，并在 `shutdown()` 销毁窗口后严格 `UnregisterClassW` 并复位静态注册标记。
