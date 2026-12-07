@@ -36,6 +36,59 @@ export struct ClipListItemView {
     dragging: bool,
 }
 
+/// 正圆形融合式有序多选徽章（对标 Apple Photos / iOS 风格，单一事实源供三档密度复用）：
+/// - 未勾选：柔和细边正圆环，悬停轻微主题色点亮；
+/// - 已勾选：原地融合为实心主题色正圆珠直接呈现勾选顺序数字（1..9 正圆，10+ 微胶囊自适应扩展），
+///   彻底消灭「空心方勾 + 实心圆球」双徽章冗余堆砌，并与常规态正圆 Alt+1..9 徽标零跳变对齐。
+component SelectionOrderBadge inherits Rectangle {
+    in property <bool> checked: false;
+    in property <string> order-badge: "";
+    in property <bool> compact: false;
+    callback clicked();
+
+    property <length> badge-size: root.compact ? 18px : 20px;
+
+    height: self.badge-size;
+    min-width: self.badge-size;
+    horizontal-stretch: 0;
+    border-radius: self.badge-size / 2;
+    background: root.checked
+        ? (sel-ta.has-hover ? ThemeTokens.accent-hover : ThemeTokens.accent)
+        : (sel-ta.has-hover ? ThemeTokens.checkbox-ring-hover-bg : transparent);
+    border-width: root.checked ? 0px : 1.5px;
+    border-color: sel-ta.has-hover
+        ? ThemeTokens.checkbox-ring-hover-border
+        : ThemeTokens.checkbox-ring-border;
+
+    if root.checked && root.order-badge != "" : HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        alignment: center;
+        Text {
+            text: root.order-badge;
+            font-family: ThemeTokens.mono-font-family;
+            font-size: 11.8px;
+            font-weight: 700;
+            color: ThemeTokens.text-on-accent;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.checked && root.order-badge == "" : VectorIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        icon-source: LucideIcons.check;
+        icon-size: root.compact ? 11px : 12px;
+        icon-color: ThemeTokens.text-on-accent;
+    }
+
+    sel-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component ClipListCard inherits Rectangle {
     in property <ClipListItemView> item;
     in property <string> list-density: "comfortable"; // "comfortable" | "standard" | "compact"
@@ -71,33 +124,45 @@ export component ClipListCard inherits Rectangle {
             && !root.item.dragging
             && (root.item.selected || self.card-hovered);
 
-        // 右侧预留 14px 独立滚动条槽位（RTL 自动镜像至左侧），彻底杜绝滚动条压住卡片选中蓝框产生叠线
+        property <length> outer-radius: root.is-compact ? 6px : (root.is-standard ? 8px : 10px);
+        property <length> lead-inset: root.item.selected
+            ? (root.is-compact ? 3px : (root.is-standard ? 3.5px : 4px))
+            : root.item.checked
+                ? (root.is-compact ? 2.5px : (root.is-standard ? 3px : 3.5px))
+                : 1px;
+        property <length> trail-inset: 1px;
+
+        // 右侧预留 14px 独立滚动条槽位（RTL 自动镜像至左侧），彻底杜绝滚动条压住卡片包边产生叠线
         x: ThemeTokens.is-rtl ? 14px : 0px;
         y: root.is-compact ? 2px : (root.is-standard ? 3px : 4px);
         width: max(160px, parent.width - 14px);
         height: root.is-compact
             ? parent.height - 4px
             : (root.is-standard ? parent.height - 6px : parent.height - 8px);
-        border-radius: root.is-compact ? 6px : (root.is-standard ? 8px : 10px);
+        border-radius: self.outer-radius;
         clip: true;
         opacity: root.item.dragging ? 0.72 : 1.0;
+        // 外层同心包边壳：选中/勾选态呈现顺滑弯曲包裹的圆角包边色，未选中时呈现 1px 中性细边
         background: root.item.selected
-            ? ThemeTokens.bg-elevated
-            : (self.card-hovered ? ThemeTokens.card-hover : ThemeTokens.card-bg);
-        border-width: root.item.selected ? 1.5px : 1px;
-        border-color: root.item.selected
-            ? ThemeTokens.accent
+            ? ThemeTokens.card-active-rim
             : root.item.checked
-                ? ThemeTokens.accent-subtle-border
+                ? ThemeTokens.card-checked-rim
                 : (self.card-hovered ? ThemeTokens.border-strong : ThemeTokens.border-subtle);
 
-        // 勾选态侧边 3px 主题强调竖条（严格随阿拉伯语 RTL 自动镜像）
-        if root.item.checked : Rectangle {
-            x: ThemeTokens.is-rtl ? parent.width - 3px : 0px;
-            y: 0px;
-            width: 3px;
-            height: parent.height;
-            background: ThemeTokens.accent;
+        // 内层同心圆角洁净白卡：与外层 R / R-1 同心嵌套，左侧让出 3~4px 形成零尖角、顺滑弯曲的圆角包边（RTL 自动镜像）
+        card-surface := Rectangle {
+            x: ThemeTokens.is-rtl ? card-box.trail-inset : card-box.lead-inset;
+            y: 1px;
+            width: max(100px, parent.width - card-box.lead-inset - card-box.trail-inset);
+            height: max(16px, parent.height - 2px);
+            border-radius: card-box.outer-radius - 1px;
+            background: (root.item.selected && root.item.checked)
+                ? ThemeTokens.card-active-checked-bg
+                : root.item.checked
+                    ? ThemeTokens.card-checked-bg
+                    : root.item.selected
+                        ? ThemeTokens.card-active-bg
+                        : (card-box.card-hovered ? ThemeTokens.card-hover : ThemeTokens.card-bg);
         }
 
         // 卡片主交互热区（支持单击/双击/Ctrl+Shift 多选/6px 欧氏距离原生拖拽/右键菜单）
@@ -156,8 +221,8 @@ export component ClipListCard inherits Rectangle {
         // 档位 1：舒适卡片视图 (116px，100% 保持原精美三行卡片质感)
         // ═════════════════════════════════════════════════════════════════════
         if root.is-comfortable : VerticalLayout {
-            padding-left: 12px;
-            padding-right: 11px;
+            padding-left: ThemeTokens.is-rtl ? 11px : 12px;
+            padding-right: ThemeTokens.is-rtl ? 12px : 11px;
             padding-top: 7px;
             padding-bottom: 7px;
             spacing: 5px;
@@ -174,52 +239,13 @@ export component ClipListCard inherits Rectangle {
                     spacing: 6px;
                     alignment: start;
 
-                    // 多选复选框 + 严格勾选顺序角标
-                    if root.show-checkbox : HorizontalLayout {
-                        spacing: 4px;
-                        alignment: center;
-
-                        cb-box := Rectangle {
-                            width: 20px;
-                            height: 20px;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 5px;
-                            background: root.item.checked ? ThemeTokens.accent-soft-bg : transparent;
-
-                            VectorIcon {
-                                x: 2px;
-                                y: 2px;
-                                icon-source: root.item.checked ? LucideIcons.check-square : LucideIcons.square;
-                                icon-size: 16px;
-                                icon-color: root.item.checked ? ThemeTokens.accent : ThemeTokens.text-muted;
-                            }
-
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.checkbox-clicked(root.item.index); }
-                            }
-                        }
-
-                        if root.item.order-badge != "" : Rectangle {
-                            height: 18px;
-                            min-width: 18px;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 9px;
-                            background: ThemeTokens.accent;
-                            HorizontalLayout {
-                                padding-left: 5px;
-                                padding-right: 5px;
-                                alignment: center;
-                                Text {
-                                    text: root.item.order-badge;
-                                    font-family: ThemeTokens.mono-font-family;
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    color: ThemeTokens.text-on-accent;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
+                    // 正圆形融合式有序多选徽章
+                    if root.show-checkbox : SelectionOrderBadge {
+                        y: (parent.height - self.height) / 2;
+                        checked: root.item.checked;
+                        order-badge: root.item.order-badge;
+                        compact: false;
+                        clicked => { root.checkbox-clicked(root.item.index); }
                     }
 
                     // 常规态前 9 条 Alt+1..9 编号圆徽标
@@ -526,8 +552,8 @@ export component ClipListCard inherits Rectangle {
         // 档位 2：标准双行卡片视图 (68px，内盒 62px：Row1 32px + 4px + Row2 18px)
         // ═════════════════════════════════════════════════════════════════════
         if root.is-standard : VerticalLayout {
-            padding-left: 10px;
-            padding-right: 10px;
+            padding-left: ThemeTokens.is-rtl ? 10px : 11px;
+            padding-right: ThemeTokens.is-rtl ? 11px : 10px;
             padding-top: 4px;
             padding-bottom: 4px;
             spacing: 4px;
@@ -544,51 +570,12 @@ export component ClipListCard inherits Rectangle {
                     spacing: 6px;
                     alignment: start;
 
-                    if root.show-checkbox : HorizontalLayout {
-                        spacing: 4px;
-                        alignment: center;
-
-                        Rectangle {
-                            width: 19px;
-                            height: 19px;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 5px;
-                            background: root.item.checked ? ThemeTokens.accent-soft-bg : transparent;
-
-                            VectorIcon {
-                                x: 2px;
-                                y: 2px;
-                                icon-source: root.item.checked ? LucideIcons.check-square : LucideIcons.square;
-                                icon-size: 15px;
-                                icon-color: root.item.checked ? ThemeTokens.accent : ThemeTokens.text-muted;
-                            }
-
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.checkbox-clicked(root.item.index); }
-                            }
-                        }
-
-                        if root.item.order-badge != "" : Rectangle {
-                            height: 18px;
-                            min-width: 18px;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 9px;
-                            background: ThemeTokens.accent;
-                            HorizontalLayout {
-                                padding-left: 5px;
-                                padding-right: 5px;
-                                alignment: center;
-                                Text {
-                                    text: root.item.order-badge;
-                                    font-family: ThemeTokens.mono-font-family;
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    color: ThemeTokens.text-on-accent;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
+                    if root.show-checkbox : SelectionOrderBadge {
+                        y: (parent.height - self.height) / 2;
+                        checked: root.item.checked;
+                        order-badge: root.item.order-badge;
+                        compact: false;
+                        clicked => { root.checkbox-clicked(root.item.index); }
                     }
 
                     if !root.show-checkbox && root.item.slot-label != "" : Rectangle {
@@ -869,8 +856,8 @@ export component ClipListCard inherits Rectangle {
         // 档位 3：紧凑单行高密度视图 (34px，内盒 30px，700px 视口轻松呈现 20-21 条)
         // ═════════════════════════════════════════════════════════════════════
         if root.is-compact : HorizontalLayout {
-            padding-left: 8px;
-            padding-right: 8px;
+            padding-left: ThemeTokens.is-rtl ? 8px : 10px;
+            padding-right: ThemeTokens.is-rtl ? 10px : 8px;
             spacing: 6px;
             alignment: stretch;
 
@@ -880,51 +867,12 @@ export component ClipListCard inherits Rectangle {
                 spacing: 5px;
                 alignment: start;
 
-                if root.show-checkbox : HorizontalLayout {
-                    spacing: 3px;
-                    alignment: center;
-
-                    Rectangle {
-                        width: 18px;
-                        height: 18px;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: 4px;
-                        background: root.item.checked ? ThemeTokens.accent-soft-bg : transparent;
-
-                        VectorIcon {
-                            x: 1.5px;
-                            y: 1.5px;
-                            icon-source: root.item.checked ? LucideIcons.check-square : LucideIcons.square;
-                            icon-size: 15px;
-                            icon-color: root.item.checked ? ThemeTokens.accent : ThemeTokens.text-muted;
-                        }
-
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.checkbox-clicked(root.item.index); }
-                        }
-                    }
-
-                    if root.item.order-badge != "" : Rectangle {
-                        height: 18px;
-                        min-width: 18px;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: 9px;
-                        background: ThemeTokens.accent;
-                        HorizontalLayout {
-                            padding-left: 4px;
-                            padding-right: 4px;
-                            alignment: center;
-                            Text {
-                                text: root.item.order-badge;
-                                font-family: ThemeTokens.mono-font-family;
-                                font-size: 12px;
-                                font-weight: 700;
-                                color: ThemeTokens.text-on-accent;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
+                if root.show-checkbox : SelectionOrderBadge {
+                    y: (parent.height - self.height) / 2;
+                    checked: root.item.checked;
+                    order-badge: root.item.order-badge;
+                    compact: true;
+                    clicked => { root.checkbox-clicked(root.item.index); }
                 }
 
                 if !root.show-checkbox && root.item.slot-label != "" : Rectangle {
@@ -1095,7 +1043,7 @@ export component ClipListCard inherits Rectangle {
             border-radius: root.is-compact ? 6px : 7px;
             background: root.item.selected ? ThemeTokens.bg-elevated : ThemeTokens.card-hover;
             border-width: 1px;
-            border-color: ThemeTokens.border-subtle;
+            border-color: root.item.selected ? ThemeTokens.card-active-border : ThemeTokens.border-subtle;
 
             // 底层拦截器：吃掉按钮间隙内的点击，防止穿透到底层卡片误触发粘贴或拖放
             inline-bar-ta := TouchArea {

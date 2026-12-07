@@ -48,6 +48,33 @@ export global ThemeTokens {
     out property <color> bg-elevated: root.dark ? #1c1e26 : #ffffff;
     out property <color> card-bg: root.dark ? #17191f : #ffffff;
     out property <color> card-hover: root.dark ? #1e212a : #f8f9fb;
+    // 卡片五态洁净表面与双层同心圆角包边令牌（洁净白卡底 + 顺滑圆弧同心包边，100% 跟随 6 套动态主题色与深浅模式）
+    // 注：Slint color.mix(other, factor) = self * factor + other * (1 - factor)
+    out property <color> card-active-bg: root.dark
+        ? #1c1e26.mix(root.accent, 0.92)
+        : #ffffff.mix(root.accent, 0.975);
+    out property <color> card-checked-bg: root.dark
+        ? #1c1e26.mix(root.accent, 0.89)
+        : #ffffff.mix(root.accent, 0.96);
+    out property <color> card-active-checked-bg: root.dark
+        ? #1c1e26.mix(root.accent, 0.86)
+        : #ffffff.mix(root.accent, 0.955);
+    out property <color> card-active-rim: root.dark
+        ? root.accent.brighter(0.06)
+        : root.accent;
+    out property <color> card-checked-rim: root.dark
+        ? #1c1e26.mix(root.accent, 0.34)
+        : #ffffff.mix(root.accent, 0.36);
+    out property <color> card-active-border: root.dark
+        ? root.accent.with-alpha(0.42)
+        : root.accent.with-alpha(0.34);
+    out property <color> checkbox-ring-border: root.dark ? #ffffff3d : #18181b33;
+    out property <color> checkbox-ring-hover-border: root.dark
+        ? root.accent.with-alpha(0.75)
+        : root.accent.with-alpha(0.68);
+    out property <color> checkbox-ring-hover-bg: root.dark
+        ? root.accent.with-alpha(0.14)
+        : root.accent.with-alpha(0.08);
     out property <color> input-bg: root.dark ? #181a22 : #f0f1f4;
     out property <color> input-bg-focused: root.dark ? #1f222c : #ffffff;
     out property <color> pill-bg: root.dark ? #1c1f28 : #f4f5f7;
