@@ -49,14 +49,6 @@ std::wstring toLowerW(std::wstring_view sv) {
     return out;
 }
 
-bool equalsInsensitiveW(std::wstring_view a, std::wstring_view b) noexcept {
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        if (std::towlower(a[i]) != std::towlower(b[i])) return false;
-    }
-    return true;
-}
-
 bool containsInsensitiveW(std::wstring_view hay, std::wstring_view needle) noexcept {
     if (needle.empty() || hay.size() < needle.size()) return false;
     for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
@@ -246,20 +238,26 @@ public:
     bool isEnabled(uint32_t) const noexcept override { return true; }
 
     bool canHandleFast(
-        HWND,
+        HWND fgRoot,
         std::wstring_view rootClass,
         std::wstring_view,
         HWND,
-        std::wstring_view,
-        bool,
-        bool) const noexcept override {
+        std::wstring_view focusClass,
+        bool hasCaret,
+        bool inMenuMode) const noexcept override {
+        if (hasCaret || inMenuMode) {
+            return false;
+        }
         if (rootClass != L"CabinetWClass" &&
             rootClass != L"ExploreWClass" &&
             rootClass != L"Progman" &&
             rootClass != L"WorkerW") {
             return false;
         }
-        return WinUtils::isForegroundExplorerReadyForQuickLook();
+        if (!focusClass.empty() && QuickLookSelectionRegistry::isTextInputControlClass(focusClass)) {
+            return false;
+        }
+        return WinUtils::isExplorerWindowReadyForQuickLook(fgRoot);
     }
 
     std::optional<std::wstring> resolveSelectedFile(HWND) const override {
@@ -417,6 +415,93 @@ public:
     }
 };
 
+struct CollectedQuickLookFocus {
+    HWND focusHwnd = nullptr;
+    std::wstring focusClass;
+    bool hasCaret = false;
+    bool inMenuMode = false;
+    bool blockedByInputOrForeignFocus = false;
+};
+
+bool isHwndInTreeOrDesktopOrCoodesker(HWND candidate, HWND fgRoot, std::wstring_view rootClass) noexcept {
+    if (!candidate) return true;
+    if (!IsWindow(candidate)) return false;
+    HWND candRoot = GetAncestor(candidate, GA_ROOT);
+    if (!candRoot) candRoot = candidate;
+    if (candRoot == fgRoot || candidate == fgRoot) {
+        return true;
+    }
+    // 桌面场景下允许兄弟 WorkerW/Progman 宿主树以及 Coodesker 托管桌面盒子（各 Provider 内部继续精筛）
+    if (rootClass == L"Progman" || rootClass == L"WorkerW") {
+        const std::wstring candRootCls = getClassNameW(candRoot);
+        if (candRootCls == L"Progman" || candRootCls == L"WorkerW") {
+            return true;
+        }
+        const std::wstring candProc = getProcessNameLowerFast(candidate);
+        const std::wstring candCls = getClassNameW(candidate);
+        if (QuickLookSelectionRegistry::isCoodeskerWindow(candCls, candProc) ||
+            QuickLookSelectionRegistry::isCoodeskerWindow(candRootCls, candProc)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+CollectedQuickLookFocus collectQuickLookFocusContext(
+    HWND fgRoot,
+    std::wstring_view rootClass,
+    bool checkGlobalForegroundThread) noexcept {
+    CollectedQuickLookFocus out{};
+    constexpr DWORD kMenuFlags = GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE;
+
+    HWND fgFocus = nullptr;
+    std::wstring fgFocusClass;
+    const DWORD fgTid = GetWindowThreadProcessId(fgRoot, nullptr);
+    GUITHREADINFO fgGti{};
+    fgGti.cbSize = sizeof(fgGti);
+    if (fgTid != 0 && GetGUIThreadInfo(fgTid, &fgGti)) {
+        fgFocus = fgGti.hwndFocus;
+        out.hasCaret = out.hasCaret || (fgGti.hwndCaret != nullptr);
+        out.inMenuMode = out.inMenuMode || ((fgGti.flags & kMenuFlags) != 0);
+        if (fgFocus) {
+            fgFocusClass = getClassNameW(fgFocus);
+        }
+    }
+
+    HWND globalFocus = nullptr;
+    std::wstring globalFocusClass;
+    if (checkGlobalForegroundThread) {
+        GUITHREADINFO globalGti{};
+        globalGti.cbSize = sizeof(globalGti);
+        if (GetGUIThreadInfo(0, &globalGti)) {
+            globalFocus = globalGti.hwndFocus;
+            out.hasCaret = out.hasCaret || (globalGti.hwndCaret != nullptr);
+            out.inMenuMode = out.inMenuMode || ((globalGti.flags & kMenuFlags) != 0);
+            if (globalFocus) {
+                globalFocusClass = getClassNameW(globalFocus);
+            }
+            if (!isHwndInTreeOrDesktopOrCoodesker(globalGti.hwndActive, fgRoot, rootClass) ||
+                !isHwndInTreeOrDesktopOrCoodesker(globalGti.hwndFocus, fgRoot, rootClass)) {
+                out.blockedByInputOrForeignFocus = true;
+            }
+        }
+    }
+
+    if ((!fgFocusClass.empty() && QuickLookSelectionRegistry::isTextInputControlClass(fgFocusClass)) ||
+        (!globalFocusClass.empty() && QuickLookSelectionRegistry::isTextInputControlClass(globalFocusClass))) {
+        out.blockedByInputOrForeignFocus = true;
+    }
+
+    if (fgFocus) {
+        out.focusHwnd = fgFocus;
+        out.focusClass = std::move(fgFocusClass);
+    } else if (globalFocus) {
+        out.focusHwnd = globalFocus;
+        out.focusClass = std::move(globalFocusClass);
+    }
+    return out;
+}
+
 }  // namespace
 
 // ── QuickLookSelectionRegistry 实现 ──────────────────────────────────────────
@@ -466,26 +551,7 @@ uint32_t QuickLookSelectionRegistry::adapterMask() const noexcept {
 }
 
 bool QuickLookSelectionRegistry::isTextInputControlClass(std::wstring_view focusClass) noexcept {
-    if (focusClass.empty()) return false;
-    if (equalsInsensitiveW(focusClass, L"Edit") ||
-        equalsInsensitiveW(focusClass, L"TEdit") ||
-        equalsInsensitiveW(focusClass, L"TMemo") ||
-        equalsInsensitiveW(focusClass, L"TInplaceEdit") ||
-        equalsInsensitiveW(focusClass, L"TComboBox") ||
-        equalsInsensitiveW(focusClass, L"ComboBox") ||
-        equalsInsensitiveW(focusClass, L"ComboBoxEx32") ||
-        equalsInsensitiveW(focusClass, L"AutoSuggestBox") ||
-        equalsInsensitiveW(focusClass, L"SearchEditBoxWrapperClass") ||
-        equalsInsensitiveW(focusClass, L"Windows.UI.Input.InputSite.WindowClass") ||
-        equalsInsensitiveW(focusClass, L"Microsoft.UI.Content.DesktopChildSiteBridge")) {
-        return true;
-    }
-    return containsInsensitiveW(focusClass, L"RichEdit") ||
-           containsInsensitiveW(focusClass, L"TextBox") ||
-           containsInsensitiveW(focusClass, L"ComboBox") ||
-           containsInsensitiveW(focusClass, L"SearchBox") ||
-           containsInsensitiveW(focusClass, L"InputSite") ||
-           containsInsensitiveW(focusClass, L"InplaceEdit");
+    return WinUtils::isQuickLookTextInputOrImeClass(focusClass);
 }
 
 bool QuickLookSelectionRegistry::isTotalCommanderListClass(std::wstring_view focusClass) noexcept {
@@ -592,27 +658,20 @@ bool QuickLookSelectionRegistry::canHandleForegroundFast() const noexcept {
     const std::wstring rootClass = getClassNameW(fgRoot);
     const std::wstring procLower = getProcessNameLowerFast(fgRoot);
 
-    HWND focusHwnd = nullptr;
-    std::wstring focusClass;
-    bool hasCaret = false;
-    bool inMenuMode = false;
-    const DWORD fgTid = GetWindowThreadProcessId(fgRoot, nullptr);
-    GUITHREADINFO gti{};
-    gti.cbSize = sizeof(gti);
-    if (fgTid != 0 && GetGUIThreadInfo(fgTid, &gti)) {
-        focusHwnd = gti.hwndFocus;
-        hasCaret = (gti.hwndCaret != nullptr);
-        inMenuMode = (gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)) != 0;
-        if (focusHwnd) {
-            focusClass = getClassNameW(focusHwnd);
-        }
+    const CollectedQuickLookFocus focus = collectQuickLookFocusContext(
+        fgRoot, rootClass, /*checkGlobalForegroundThread=*/true);
+    if (focus.hasCaret || focus.inMenuMode || focus.blockedByInputOrForeignFocus) {
+        return false;
     }
 
     const uint32_t mask = m_adapterMask.load(std::memory_order_acquire);
     std::lock_guard lock(m_providersMutex);
     for (const auto& provider : m_providers) {
         if (!provider || !provider->isEnabled(mask)) continue;
-        if (provider->canHandleFast(fgRoot, rootClass, procLower, focusHwnd, focusClass, hasCaret, inMenuMode)) {
+        if (provider->canHandleFast(
+                fgRoot, rootClass, procLower,
+                focus.focusHwnd, focus.focusClass,
+                focus.hasCaret, focus.inMenuMode)) {
             return true;
         }
     }
@@ -631,20 +690,15 @@ std::optional<std::wstring> QuickLookSelectionRegistry::resolveSelectedFileForWi
     const std::wstring rootClass = getClassNameW(fgRoot);
     const std::wstring procLower = getProcessNameLowerFast(fgRoot);
 
-    HWND focusHwnd = nullptr;
-    std::wstring focusClass;
-    bool hasCaret = false;
-    bool inMenuMode = false;
-    const DWORD fgTid = GetWindowThreadProcessId(fgRoot, nullptr);
-    GUITHREADINFO gti{};
-    gti.cbSize = sizeof(gti);
-    if (fgTid != 0 && GetGUIThreadInfo(fgTid, &gti)) {
-        focusHwnd = gti.hwndFocus;
-        hasCaret = (gti.hwndCaret != nullptr);
-        inMenuMode = (gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)) != 0;
-        if (focusHwnd) {
-            focusClass = getClassNameW(focusHwnd);
-        }
+    const HWND curFg = GetForegroundWindow();
+    HWND curFgRoot = curFg ? GetAncestor(curFg, GA_ROOT) : nullptr;
+    if (!curFgRoot) curFgRoot = curFg;
+    const bool isCurrentForeground = (curFgRoot == fgRoot);
+
+    const CollectedQuickLookFocus focus = collectQuickLookFocusContext(
+        fgRoot, rootClass, /*checkGlobalForegroundThread=*/isCurrentForeground);
+    if (focus.hasCaret || focus.inMenuMode || focus.blockedByInputOrForeignFocus) {
+        return std::nullopt;
     }
 
     const uint32_t mask = m_adapterMask.load(std::memory_order_acquire);
@@ -653,7 +707,10 @@ std::optional<std::wstring> QuickLookSelectionRegistry::resolveSelectedFileForWi
         std::lock_guard lock(m_providersMutex);
         for (const auto& provider : m_providers) {
             if (!provider || !provider->isEnabled(mask)) continue;
-            if (provider->canHandleFast(fgRoot, rootClass, procLower, focusHwnd, focusClass, hasCaret, inMenuMode)) {
+            if (provider->canHandleFast(
+                    fgRoot, rootClass, procLower,
+                    focus.focusHwnd, focus.focusClass,
+                    focus.hasCaret, focus.inMenuMode)) {
                 matched.push_back(provider);
             }
         }

@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Interval Pengisian Berurutan Tab Otomatis (ms)",
     "queueTabDelayDesc": "Waktu tunggu setelah setiap penempelan sebelum menekan Tab selama pengisian formulir otomatis satu klik (25 - 500 ms). Naikkan sedikit untuk formulir web yang berat.",
     "queueAutoFillHotkeyTitle": "Pintasan Isi Formulir Otomatis Tab Satu Klik",
-    "queueAutoFillHotkeyDesc": "Opsional (tidak terikat secara default). Memulai atau menghentikan pengisian otomatis Tempel + Tab berurutan di seluruh kolom formulir tanpa mencuri fokus."
+    "queueAutoFillHotkeyDesc": "Opsional (tidak terikat secara default). Memulai atau menghentikan pengisian otomatis Tempel + Tab berurutan di seluruh kolom formulir tanpa mencuri fokus.",
+    "listDensityTitle": "Kepadatan Tampilan Daftar Riwayat",
+    "listDensityDesc": "Atur tinggi baris dan jumlah item per layar. Anda juga dapat mengganti mode langsung dari tombol kepadatan di bilah alat panel.",
+    "densityComfortable": "Nyaman",
+    "densityComfortableDesc": "Kartu tiga baris klasik dengan lencana aplikasi sumber, pratinjau multibaris, dan gambar mini besar.",
+    "densityStandard": "Standar",
+    "densityStandardDesc": "Kartu dua baris seimbang yang memadukan ringkasan satu baris, ikon aplikasi, dan metadata.",
+    "densityCompact": "Ringkas",
+    "densityCompactDesc": "Tampilan satu baris padat yang menampilkan lebih dari 20 item per halaman untuk pemindaian cepat."
   },
   "feedback": {
     "attachLogs": "Lampirkan info lingkungan yang disensor secara lokal dan 1000 baris log terbaru",

@@ -318,6 +318,21 @@ pub(crate) fn should_force_closed_grab_cursor(
     dragging_window && in_size_move && primary_down
 }
 
+/// 判定 Win32 WM_ACTIVATE 是否应向 Slint 本地状态与 C++ 宿主上报「窗口已交互激活」(#117)：
+/// 当处于无焦点悬浮态 (CLIP_NO_ACTIVATE_MODE == true) 时，winit::show() 期间可能短暂剥离
+/// WS_EX_NOACTIVATE 触发瞬态 WM_ACTIVATE(WA_ACTIVE)；此时绝不可上报 windowActivated 或 FocusChanged(true)，
+/// 否则会破坏宿主的无焦点导航与窗外点击隐藏守护！
+#[inline]
+pub(crate) fn should_emit_window_activated(active: bool, no_activate_mode: bool) -> bool {
+    active && !no_activate_mode
+}
+
+/// 立即同步无焦点原子状态标记（供 FFI 跨线程入口提前消解 setNoActivate 与 SetForegroundWindow 之间的竞态）
+#[inline]
+pub fn set_no_activate_flag(no_activate: bool) {
+    CLIP_NO_ACTIVATE_MODE.store(no_activate, Ordering::Release);
+}
+
 #[inline]
 fn schedule_cursor_sync(hwnd: HWND) {
     if hwnd.0.is_null() {
@@ -1265,10 +1280,14 @@ unsafe fn clip_subclass_proc_inner(
         WM_ACTIVATE => {
             let state = (wparam.0 & 0xFFFF) as u32;
             let active = state != WA_INACTIVE;
-            emit_local_state(LocalWin32Event::FocusChanged(active));
+            let no_activate_mode = CLIP_NO_ACTIVATE_MODE.load(Ordering::Acquire);
             if active {
-                emit_host_event(r#"{"action":"windowActivated"}"#);
+                if should_emit_window_activated(active, no_activate_mode) {
+                    emit_local_state(LocalWin32Event::FocusChanged(true));
+                    emit_host_event(r#"{"action":"windowActivated"}"#);
+                }
             } else {
+                emit_local_state(LocalWin32Event::FocusChanged(false));
                 if !CLIP_IN_SIZE_MOVE.load(Ordering::Acquire) {
                     CLIP_PENDING_MOVE_DRAG.store(false, Ordering::Release);
                     CLIP_DRAGGING_WINDOW.store(false, Ordering::Release);
@@ -1453,6 +1472,17 @@ mod tests {
     }
 
     #[test]
+    fn window_activated_suppressed_while_in_no_activate_mode() {
+        // 仅在真正交互激活（active=true 且已退出无焦点悬浮态 no_activate_mode=false）时才上报 windowActivated
+        assert!(should_emit_window_activated(true, false));
+        // winit::show() 在无焦点悬浮态触发的瞬态 WM_ACTIVATE(WA_ACTIVE) 必须被精准拦截
+        assert!(!should_emit_window_activated(true, true));
+        // 失活事件不走 windowActivated 分支
+        assert!(!should_emit_window_activated(false, false));
+        assert!(!should_emit_window_activated(false, true));
+    }
+
+    #[test]
     fn client_lparam_roundtrips_negative_offscreen_coordinates() {
         let lp = make_client_lparam(-10000, -10000);
         let x = (lp.0 as u16) as i16;
@@ -1514,7 +1544,18 @@ mod tests {
             "VectorIcon must render official Lucide SVGs with Image.colorize for theme/accent tinting"
         );
         let icons_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui").join("icons");
-        for required in ["file-text.svg", "palette.svg", "image.svg", "folder-open.svg", "languages.svg", "locate-fixed.svg", "pin-off.svg"] {
+        for required in [
+            "file-text.svg",
+            "palette.svg",
+            "image.svg",
+            "folder-open.svg",
+            "languages.svg",
+            "locate-fixed.svg",
+            "pin-off.svg",
+            "rows-2.svg",
+            "rows-3.svg",
+            "rows-4.svg",
+        ] {
             let p = icons_dir.join(required);
             let svg = std::fs::read_to_string(&p)
                 .unwrap_or_else(|e| panic!("missing official Lucide SVG {}: {}", p.display(), e));

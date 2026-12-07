@@ -35,8 +35,8 @@ use crate::win32_host::{
     current_create_hints, ensure_window_subclass, extract_win32_hwnd, force_full_window_repaint,
     force_hide_hwnd, is_ime_composing, is_window_maximized, is_window_visible,
     notify_grab_hover_state, request_begin_native_drag, schedule_pointer_grab_reset,
-    set_active_hwnd, set_no_activate_mode, set_window_maximized, set_window_topmost,
-    LocalWin32Event, WindowCreateHintsGuard,
+    set_active_hwnd, set_no_activate_flag, set_no_activate_mode, set_window_maximized,
+    set_window_topmost, LocalWin32Event, WindowCreateHintsGuard,
 };
 
 use generated::{
@@ -303,6 +303,57 @@ fn is_shift_pressed() -> bool {
     unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 }
 }
 
+/// 规范化剪贴板列表显示密度（合法值: "comfortable" | "standard" | "compact"，未知输入兜底 "comfortable"）
+pub(crate) fn normalize_list_density(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "standard" => "standard",
+        "compact" => "compact",
+        _ => "comfortable",
+    }
+}
+
+/// 三档列表密度循环切换：comfortable (116px) -> standard (68px) -> compact (34px) -> comfortable
+pub(crate) fn next_list_density(current: &str) -> &'static str {
+    match normalize_list_density(current) {
+        "comfortable" => "standard",
+        "standard" => "compact",
+        _ => "comfortable",
+    }
+}
+
+/// 按当前列表密度返回键盘 PageUp / PageDown 翻页步长，确保三档密度手感一致顺滑
+pub(crate) fn page_step_for_density(density: &str) -> i32 {
+    match normalize_list_density(density) {
+        "compact" => 14,
+        "standard" => 8,
+        _ => 5,
+    }
+}
+
+/// 将多行摘要文本折叠为紧凑单行（把换行/制表/连续空白压缩为单空格，防止标准/紧凑单行卡片垂直裁切错位）
+pub(crate) fn collapse_preview_single_line(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(256));
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+            if out.len() >= 240 {
+                break;
+            }
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 真视口虚拟化列表模型：O(1) 索引查询 + 按需缩略图异步解码 + 局部增量 row_changed
 // ─────────────────────────────────────────────────────────────────────────────
@@ -512,11 +563,14 @@ impl Model for ClipboardListModel {
             _ => item.preview.clone(),
         };
 
+        let single_line_preview = collapse_preview_single_line(&display_preview);
+
         Some(ClipListItemView {
             index: row as i32,
             item_id: SharedString::from(item.id.to_string()),
             kind: SharedString::from(item.kind.as_str()),
             preview: SharedString::from(display_preview),
+            single_line_preview: SharedString::from(single_line_preview),
             meta_left: SharedString::from(meta_left),
             meta_right: SharedString::from(meta_right),
             slot_label: SharedString::from(slot_label),
@@ -620,6 +674,7 @@ impl UiControllerState {
                 hide_on_blur: true,
                 hide_on_paste: true,
                 keep_open_after_drag: true,
+                list_density: "comfortable".to_string(),
                 window_position_mode: "follow_mouse".to_string(),
                 paste_queue_paste_hotkey: "Alt+Q".to_string(),
                 paste_queue_record_hotkey: "Alt+Shift+Q".to_string(),
@@ -783,6 +838,10 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
     tr.set_tip_multi_select(SharedString::from(locale.tr("multiSelectTip")));
     tr.set_tip_clear_history(SharedString::from(locale.tr("clearHistoryBtn")));
     tr.set_confirm_clear_history_btn(SharedString::from(locale.tr("confirmClearHistoryBtn")));
+    tr.set_density_comfortable(SharedString::from(locale.tr("densityComfortable")));
+    tr.set_density_standard(SharedString::from(locale.tr("densityStandard")));
+    tr.set_density_compact(SharedString::from(locale.tr("densityCompact")));
+    tr.set_tooltip_list_density(SharedString::from(locale.tr("tooltipListDensity")));
 
     let pin_img_label = if settings.pin_paste_hotkey.trim().is_empty() {
         locale.tr("actionPinImage")
@@ -1296,10 +1355,12 @@ fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
         let show_toggle = st.filter_kind != "pinned"
             && (st.settings.hide_pinned_in_other_categories || st.pinned_count > 0);
         let has_clearable = st.total_count > st.pinned_count;
+        let list_density = normalize_list_density(&st.settings.list_density);
         (
             st.search_query.clone(),
             st.filter_kind.clone(),
             st.settings.single_click_paste,
+            list_density,
             st.settings.hide_pinned_in_other_categories,
             show_toggle,
             has_clearable,
@@ -1312,6 +1373,7 @@ fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
         search_query,
         filter_kind,
         single_click_paste,
+        list_density,
         hide_pinned_active,
         show_toggle,
         has_clearable,
@@ -1323,6 +1385,7 @@ fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
         win.set_search_query(SharedString::from(search_query));
         win.set_filter_kind(SharedString::from(filter_kind));
         win.set_single_click_paste(single_click_paste);
+        win.set_list_density(SharedString::from(list_density));
         win.set_hide_pinned_active(hide_pinned_active);
         win.set_show_hide_pinned_toggle(show_toggle);
         win.set_has_clearable_items(has_clearable);
@@ -1602,6 +1665,22 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                 sync_selection_bar_to_window(&w, &locale, 0);
             }
         }
+    });
+
+    win.on_cycle_list_density(|| {
+        let Some((next, active_idx)) = with_state(|st| {
+            let next = next_list_density(&st.settings.list_density);
+            st.settings.list_density = next.to_string();
+            let idx = st.list_model.inner.borrow().selection.active_index;
+            (next, idx)
+        }) else {
+            return;
+        };
+        if let Some(w) = clone_window() {
+            w.set_list_density(SharedString::from(next));
+            w.invoke_scroll_list_to_row(active_idx as i32);
+        }
+        emit_host_action(json!({"action": "setListDensity", "density": next}));
     });
 
     // 3. 分组管理
@@ -2476,8 +2555,9 @@ fn handle_keyboard_command(key: &str, _alt: bool, _ctrl: bool, shift: bool) {
             }
         }
         "PageUp" | "PageDown" => {
-            let delta = if key == "PageUp" { -6 } else { 6 };
             let next = with_state(|st| {
+                let step = page_step_for_density(&st.settings.list_density);
+                let delta = if key == "PageUp" { -step } else { step };
                 let inner = st.list_model.inner.borrow();
                 let len = inner.items.len();
                 if len == 0 {
@@ -3139,6 +3219,8 @@ pub fn show_window(payload: ShowPayload) -> bool {
         win.invoke_reset_focus_to_root();
         win.invoke_scroll_list_to_row(0);
 
+        // 关键防并发：冷建窗尚未物化 HWND 时先同步原子标志，防止 win.show() 期间瞬态 WM_ACTIVATE 误发 windowActivated (#117)
+        set_no_activate_flag(payload.preserve_focus);
         // 若 HWND 已存在，先同步无抢焦属性、异步排队复位残留指针捕获并预落位再显示，避免旧位置闪跳 1 帧或旧光标残留
         if let Some((_, _, w_px, h_px)) = initial_rect {
             win.window().set_size(slint::PhysicalSize::new(w_px, h_px));
@@ -3580,10 +3662,11 @@ pub fn set_queue_state(queue: QueueStateDto) {
     });
 }
 
-pub fn set_settings(settings: SettingsPayload) {
+pub fn set_settings(mut settings: SettingsPayload) {
     if !RUNTIME_STARTED.load(Ordering::Acquire) {
         return;
     }
+    settings.list_density = normalize_list_density(&settings.list_density).to_string();
     let _ = slint::invoke_from_event_loop(move || {
         let res = with_state(|st| {
             st.settings = settings.clone();
@@ -3593,6 +3676,7 @@ pub fn set_settings(settings: SettingsPayload) {
         });
         if let (Some((locale, queue, show_toggle)), Some(w)) = (res, clone_window()) {
             w.set_single_click_paste(settings.single_click_paste);
+            w.set_list_density(SharedString::from(settings.list_density.as_str()));
             w.set_hide_pinned_active(settings.hide_pinned_in_other_categories);
             w.set_show_hide_pinned_toggle(show_toggle);
             let pin_img_label = if settings.pin_paste_hotkey.trim().is_empty() {
@@ -3692,6 +3776,8 @@ pub fn focus_search() {
 }
 
 pub fn set_no_activate(no_activate: bool) {
+    // 入口即同步原子状态位，避免宿主紧接着 SetForegroundWindow 引发跨线程 WM_ACTIVATE 竞态
+    set_no_activate_flag(no_activate);
     if !RUNTIME_STARTED.load(Ordering::Acquire) {
         return;
     }
@@ -3809,5 +3895,34 @@ mod tests {
         RUNTIME_SHUTTING_DOWN.store(true, Ordering::Release);
         assert!(try_reset_shutdown_flag_when_stopped());
         assert!(!RUNTIME_SHUTTING_DOWN.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn list_density_normalization_cycling_and_page_steps() {
+        assert_eq!(normalize_list_density(""), "comfortable");
+        assert_eq!(normalize_list_density("comfortable"), "comfortable");
+        assert_eq!(normalize_list_density("  STANDARD "), "standard");
+        assert_eq!(normalize_list_density("Compact"), "compact");
+        assert_eq!(normalize_list_density("invalid"), "comfortable");
+
+        assert_eq!(next_list_density("comfortable"), "standard");
+        assert_eq!(next_list_density("standard"), "compact");
+        assert_eq!(next_list_density("compact"), "comfortable");
+        assert_eq!(next_list_density("unknown"), "standard");
+
+        assert_eq!(page_step_for_density("comfortable"), 5);
+        assert_eq!(page_step_for_density("standard"), 8);
+        assert_eq!(page_step_for_density("compact"), 14);
+        assert_eq!(page_step_for_density("unknown"), 5);
+    }
+
+    #[test]
+    fn single_line_preview_collapses_newlines_and_redundant_whitespace() {
+        assert_eq!(
+            collapse_preview_single_line("  first line\r\n\tsecond   line\nthird  "),
+            "first line second line third"
+        );
+        assert_eq!(collapse_preview_single_line("   \r\n\t "), "");
+        assert_eq!(collapse_preview_single_line("中文\n换行\t测试"), "中文 换行 测试");
     }
 }

@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Intervalo de autopreenchimento com Tab (ms)",
     "queueTabDelayDesc": "Tempo de espera após cada colagem antes de pressionar Tab no preenchimento automático (25 - 500 ms).",
     "queueAutoFillHotkeyTitle": "Atalho de preenchimento automático com Tab",
-    "queueAutoFillHotkeyDesc": "Opcional (não vinculado por padrão). Inicia ou para a colagem sequencial com Tab entre campos de formulário sem roubar o foco."
+    "queueAutoFillHotkeyDesc": "Opcional (não vinculado por padrão). Inicia ou para a colagem sequencial com Tab entre campos de formulário sem roubar o foco.",
+    "listDensityTitle": "Densidade de exibição da lista",
+    "listDensityDesc": "Ajuste a altura de cada item e quantos registros cabem na tela, ou alterne instantaneamente pelo botão de densidade na barra do painel.",
+    "densityComfortable": "Confortável",
+    "densityComfortableDesc": "Cartões clássicos de três linhas com selo do app de origem, prévia multilinha e miniaturas maiores.",
+    "densityStandard": "Padrão",
+    "densityStandardDesc": "Cartões equilibrados de duas linhas combinando resumo em uma linha, ícone do app e metadados.",
+    "densityCompact": "Compacta",
+    "densityCompactDesc": "Visualização ultracompacta de linha única exibindo mais de 20 itens por página para busca rápida."
   },
   "feedback": {
     "attachLogs": "Anexar informações de ambiente e últimas 1000 linhas de log redigidas localmente",

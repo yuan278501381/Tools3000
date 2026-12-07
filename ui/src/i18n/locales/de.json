@@ -4060,7 +4060,15 @@
     "queueTabDelayTitle": "Intervall für Tab-Auto-Ausfüllen (ms)",
     "queueTabDelayDesc": "Wartezeit nach jedem Einfügen vor dem automatischen Tab-Sprung beim Formularausfüllen (25 - 500 ms). Bei komplexen Webformularen leicht erhöhen.",
     "queueAutoFillHotkeyTitle": "Tastenkürzel für Tab-Auto-Ausfüllen",
-    "queueAutoFillHotkeyDesc": "Optional (standardmäßig nicht belegt). Startet oder stoppt sequenzielles Einfügen + Tab über aufeinanderfolgende Formularfelder ohne Fokusverlust."
+    "queueAutoFillHotkeyDesc": "Optional (standardmäßig nicht belegt). Startet oder stoppt sequenzielles Einfügen + Tab über aufeinanderfolgende Formularfelder ohne Fokusverlust.",
+    "listDensityTitle": "Anzeigedichte der Verlaufsliste",
+    "listDensityDesc": "Passt Zeilenhöhe und sichtbare Einträge pro Seite an. Lässt sich auch direkt über die Dichteschaltfläche rechts in der Filterleiste umschalten.",
+    "densityComfortable": "Komfortabel",
+    "densityComfortableDesc": "Klassische dreizeilige Karten mit Quell-App-Badge, mehrzeiliger Vorschau und größeren Vorschaubildern.",
+    "densityStandard": "Standard",
+    "densityStandardDesc": "Ausgewogene zweizeilige Karten mit einzeiliger Zusammenfassung, App-Symbol und Metadaten.",
+    "densityCompact": "Kompakt",
+    "densityCompactDesc": "Sehr dichte einzeilige Ansicht mit über 20 Einträgen pro Seite für schnelles Durchsuchen."
   },
   "feedback": {
     "attachLogs": "Lokal geschwärzte Systeminfos und die letzten 1000 Protokollzeilen anhängen",

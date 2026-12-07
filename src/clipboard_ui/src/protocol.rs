@@ -68,6 +68,7 @@ pub struct SettingsPayload {
     pub hide_on_paste: bool,
     pub keep_open_after_drag: bool,
     pub single_click_paste: bool,
+    pub list_density: String, // "comfortable" | "standard" | "compact"
     pub window_position_mode: String,
     pub lock_window_bounds: bool,
     pub paste_queue_paste_hotkey: String,

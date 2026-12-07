@@ -56,6 +56,8 @@ struct ClipboardSettings {
     bool hideOnPaste = true;
     bool keepOpenAfterDrag = true;
     bool singleClickPaste = false;
+    /// 历史列表显示密度: "comfortable" (舒适卡片 116px) | "standard" (标准双行 68px) | "compact" (紧凑单行 34px)
+    std::string listDensity = "comfortable";
     /// 窗口位置模式: "follow_mouse" (跟随光标所在显示器居中) | "remember_last" (记住上次位置与大小) | "fixed" (固定位置与大小)
     std::string windowPositionMode = "follow_mouse";
     int windowWidthDip = 760;
@@ -200,6 +202,7 @@ public:
     static bool isClipboardPopupHwnd(HWND hwnd) noexcept;
 
     // ── 纯静态隐私策略、来源应用名称归一化与窗口目标校验工具函数（支持离线单元测试） ──
+    static std::string normalizeListDensity(std::string_view raw);
     static bool isExcludedProcessName(std::string_view processExeName, std::string_view excludedAppsCsv);
     static std::string normalizeProcessKey(std::string_view processExeName);
     static std::string normalizeFriendlyAppName(

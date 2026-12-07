@@ -613,6 +613,7 @@ void SlintClipboardWindow::pushSettingsNow() {
         {"hideOnPaste", s.hideOnPaste},
         {"keepOpenAfterDrag", s.keepOpenAfterDrag},
         {"singleClickPaste", s.singleClickPaste},
+        {"listDensity", s.listDensity},
         {"windowPositionMode", s.windowPositionMode},
         {"lockWindowBounds", s.lockWindowBounds},
         {"pasteQueuePasteHotkey", s.pasteQueuePasteHotkey},
@@ -930,18 +931,25 @@ void SlintClipboardWindow::enterFocusPreservingMode() {
     if (m_outsideClickSubId == 0) {
         m_outsideClickSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::MouseActivityEvent>(
             [this](const tools3000::core::MouseActivityEvent& e) {
-                if (e.button < 0) return;  // 仅响应鼠标按键按下，忽略移动
-                if (!m_visible.load(std::memory_order_acquire) ||
-                    m_focusActivated.load(std::memory_order_acquire)) {
-                    return;
-                }
+                const bool isMouseDown = (e.button >= 0);  // 仅响应鼠标按键按下，忽略移动
+                const bool visible = m_visible.load(std::memory_order_acquire);
+                if (!visible || !isMouseDown) return;
+
                 const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
                 if (!hwnd || !IsWindow(hwnd)) return;
+
                 RECT rc{};
                 const POINT pt{e.x, e.y};
-                if (GetWindowRect(hwnd, &rc) && PtInRect(&rc, pt)) {
+                const bool pointInside = (GetWindowRect(hwnd, &rc) != FALSE) && (PtInRect(&rc, pt) != FALSE);
+                const bool focusActivated = m_focusActivated.load(std::memory_order_acquire);
+                const HWND fg = GetForegroundWindow();
+                const bool fgMatchesSelf = (fg == hwnd) || (fg != nullptr && IsChild(hwnd, fg) != FALSE);
+
+                if (!ClipboardPopupPolicy::shouldTriggerOutsideClickHideCheck(
+                        visible, isMouseDown, pointInside, focusActivated, fgMatchesSelf)) {
                     return;
                 }
+
                 const uint64_t gen = m_generation.load();
                 tools3000::core::MainThreadDispatcher::instance().postDeferred([this, gen]() {
                     if (gen != m_generation.load()) return;
@@ -966,12 +974,16 @@ void SlintClipboardWindow::enterFocusPreservingMode() {
     }
 }
 
-void SlintClipboardWindow::leaveFocusPreservingMode() {
+void SlintClipboardWindow::clearKeyboardNavInterceptor() {
     tools3000::core::KeyboardHook::instance().setOverlayNavInterceptor(nullptr);
     {
         std::lock_guard<std::mutex> lock(m_navMutex);
         m_consumedNavVks.clear();
     }
+}
+
+void SlintClipboardWindow::leaveFocusPreservingMode() {
+    clearKeyboardNavInterceptor();
     if (m_outsideClickSubId != 0) {
         tools3000::core::EventBus::instance().unsubscribe(m_outsideClickSubId);
         m_outsideClickSubId = 0;
@@ -1329,7 +1341,8 @@ void SlintClipboardWindow::toggleMaximize() {
 
 void SlintClipboardWindow::requestInteractiveFocus() {
     if (!m_visible.load(std::memory_order_acquire)) return;
-    leaveFocusPreservingMode();
+    // 仅撤掉键盘导航拦截器，保留 m_outsideClickSubId 作为整个可见期内的低开销窗外点击安全网，直到 hide()/destroy() 退订
+    clearKeyboardNavInterceptor();
     m_focusActivated.store(true, std::memory_order_release);
     // 直接同步摘除 WS_EX_NOACTIVATE 并通知 Slint 侧状态同步，消除跨线程异步竞态（特别是 Ctrl+F 路径）
     const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
@@ -1646,10 +1659,19 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         return;
     }
     if (action == "windowActivated") {
-        // 窗口被 Win32 实际激活（如拖动移动、边缘缩放或点击输入）时立即退出无焦点拦截态，
-        // 避免 overlayNavInterceptor 误留在非激活态干扰焦点窗内按键与 Esc 关闭。
-        if (m_visible.load(std::memory_order_acquire)) {
-            leaveFocusPreservingMode();
+        // 严格核验真实 Win32 前台归属且已摘除 WS_EX_NOACTIVATE，杜绝 winit::show() 瞬态激活误退出无焦点态；
+        // 即便确认激活，也仅撤销键盘拦截器，m_outsideClickSubId 持续守护至 hide()/destroy()。
+        const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+        const bool visible = m_visible.load(std::memory_order_acquire);
+        const HWND fg = GetForegroundWindow();
+        const bool fgMatchesSelf =
+            (hwnd != nullptr && IsWindow(hwnd) != FALSE) &&
+            (fg == hwnd || (fg != nullptr && IsChild(hwnd, fg) != FALSE));
+        const bool hasNoActivate =
+            (hwnd != nullptr && IsWindow(hwnd) != FALSE) &&
+            ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE) != 0);
+        if (ClipboardPopupPolicy::shouldAcceptWindowActivated(visible, fgMatchesSelf, hasNoActivate)) {
+            clearKeyboardNavInterceptor();
             m_focusActivated.store(true, std::memory_order_release);
         }
         return;
@@ -1833,6 +1855,17 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         auto s = mgr.getSettings();
         s.hidePinnedInOtherCategories = msg.value("hidePinned", false);
         (void)mgr.updateSettings(s);
+        return;
+    }
+    if (action == "setListDensity") {
+        const std::string normalized = tools3000::clipboard::ClipboardManager::normalizeListDensity(
+            msg.value("density", "comfortable"));
+        auto s = mgr.getSettings();
+        if (s.listDensity != normalized) {
+            s.listDensity = normalized;
+            (void)mgr.updateSettings(s);
+        }
+        pushSettingsNow();
         return;
     }
     if (action == "pasteItem") {

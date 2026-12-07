@@ -14,6 +14,7 @@ export struct ClipListItemView {
     item-id: string,
     kind: string,              // "text" | "image" | "files" | "color"
     preview: string,
+    single-line-preview: string,
     meta-left: string,         // "2912x1687 · 737.4 KB" / "42 chars" / "3 files"
     meta-right: string,        // "16m"
     slot-label: string,        // "1".."9" or ""
@@ -37,6 +38,7 @@ export struct ClipListItemView {
 
 export component ClipListCard inherits Rectangle {
     in property <ClipListItemView> item;
+    in property <string> list-density: "comfortable"; // "comfortable" | "standard" | "compact"
     in property <bool> show-checkbox: false;
     in property <bool> multi-select-active: false;
     in property <bool> single-click-paste: false;
@@ -51,7 +53,11 @@ export component ClipListCard inherits Rectangle {
     callback card-inline-action(int, string); // "copy" | "pinImage" | "pin" | "delete"
     callback hover-tooltip(string, length, length);
 
-    height: 116px;
+    property <bool> is-compact: root.list-density == "compact";
+    property <bool> is-standard: root.list-density == "standard";
+    property <bool> is-comfortable: !self.is-compact && !self.is-standard;
+
+    height: self.is-compact ? 34px : (self.is-standard ? 68px : 116px);
     background: transparent;
 
     card-box := Rectangle {
@@ -67,10 +73,12 @@ export component ClipListCard inherits Rectangle {
 
         // 右侧预留 14px 独立滚动条槽位（RTL 自动镜像至左侧），彻底杜绝滚动条压住卡片选中蓝框产生叠线
         x: ThemeTokens.is-rtl ? 14px : 0px;
-        y: 4px;
+        y: root.is-compact ? 2px : (root.is-standard ? 3px : 4px);
         width: max(160px, parent.width - 14px);
-        height: parent.height - 8px;
-        border-radius: 10px;
+        height: root.is-compact
+            ? parent.height - 4px
+            : (root.is-standard ? parent.height - 6px : parent.height - 8px);
+        border-radius: root.is-compact ? 6px : (root.is-standard ? 8px : 10px);
         clip: true;
         opacity: root.item.dragging ? 0.72 : 1.0;
         background: root.item.selected
@@ -144,7 +152,10 @@ export component ClipListCard inherits Rectangle {
             }
         }
 
-        VerticalLayout {
+        // ═════════════════════════════════════════════════════════════════════
+        // 档位 1：舒适卡片视图 (116px，100% 保持原精美三行卡片质感)
+        // ═════════════════════════════════════════════════════════════════════
+        if root.is-comfortable : VerticalLayout {
             padding-left: 12px;
             padding-right: 11px;
             padding-top: 7px;
@@ -511,14 +522,577 @@ export component ClipListCard inherits Rectangle {
             }
         }
 
+        // ═════════════════════════════════════════════════════════════════════
+        // 档位 2：标准双行卡片视图 (68px，内盒 62px：Row1 32px + 4px + Row2 18px)
+        // ═════════════════════════════════════════════════════════════════════
+        if root.is-standard : VerticalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 4px;
+
+            // Row 1: 序号/复选框 + 14px类型图标/32x32缩略图/16x16色块 + 单行精炼内容摘要 + 非悬停右侧微标
+            HorizontalLayout {
+                height: 32px;
+                spacing: 7px;
+                alignment: stretch;
+
+                // 左侧复选框 / 序号徽标 / 内容缩略标识
+                HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: 6px;
+                    alignment: start;
+
+                    if root.show-checkbox : HorizontalLayout {
+                        spacing: 4px;
+                        alignment: center;
+
+                        Rectangle {
+                            width: 19px;
+                            height: 19px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 5px;
+                            background: root.item.checked ? ThemeTokens.accent-soft-bg : transparent;
+
+                            VectorIcon {
+                                x: 2px;
+                                y: 2px;
+                                icon-source: root.item.checked ? LucideIcons.check-square : LucideIcons.square;
+                                icon-size: 15px;
+                                icon-color: root.item.checked ? ThemeTokens.accent : ThemeTokens.text-muted;
+                            }
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.checkbox-clicked(root.item.index); }
+                            }
+                        }
+
+                        if root.item.order-badge != "" : Rectangle {
+                            height: 18px;
+                            min-width: 18px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 9px;
+                            background: ThemeTokens.accent;
+                            HorizontalLayout {
+                                padding-left: 5px;
+                                padding-right: 5px;
+                                alignment: center;
+                                Text {
+                                    text: root.item.order-badge;
+                                    font-family: ThemeTokens.mono-font-family;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: ThemeTokens.text-on-accent;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    if !root.show-checkbox && root.item.slot-label != "" : Rectangle {
+                        width: 19px;
+                        height: 19px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 9.5px;
+                        background: ThemeTokens.badge-bg;
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: root.item.slot-label;
+                            font-family: ThemeTokens.mono-font-family;
+                            font-size: 11.8px;
+                            font-weight: 650;
+                            color: ThemeTokens.text-secondary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.item.kind == "image" : Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 5px;
+                        background: ThemeTokens.bg-surface;
+                        border-width: 1px;
+                        border-color: ThemeTokens.border-subtle;
+                        clip: true;
+
+                        if root.item.has-thumb : Image {
+                            width: 100%;
+                            height: 100%;
+                            source: root.item.thumb;
+                            image-fit: cover;
+                        }
+                        if !root.item.has-thumb : VectorIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            icon-source: LucideIcons.image;
+                            icon-size: 14px;
+                            icon-color: ThemeTokens.text-muted;
+                        }
+                    }
+
+                    if root.item.kind == "color" : Rectangle {
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 4px;
+                        background: root.item.color-swatch;
+                        border-width: 1px;
+                        border-color: ThemeTokens.border-strong;
+                    }
+
+                    if root.item.kind != "image" && root.item.kind != "color" : VectorIcon {
+                        y: (parent.height - self.height) / 2;
+                        icon-source: root.item.kind == "files" ? LucideIcons.folder-open : LucideIcons.file-text;
+                        icon-size: 14px;
+                        icon-color: ThemeTokens.text-secondary;
+                    }
+                }
+
+                // 单行精炼内容摘要
+                Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    background: transparent;
+                    clip: true;
+
+                    if root.item.kind == "color" : HorizontalLayout {
+                        width: 100%;
+                        height: 100%;
+                        spacing: 7px;
+                        alignment: start;
+
+                        Text {
+                            horizontal-stretch: 0;
+                            text: root.item.color-hex;
+                            font-family: ThemeTokens.mono-font-family;
+                            font-size: 12.5px;
+                            font-weight: 650;
+                            color: ThemeTokens.text-primary;
+                            vertical-alignment: center;
+                        }
+                        if root.item.single-line-preview != "" && root.item.single-line-preview != root.item.color-hex : Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: root.item.single-line-preview;
+                            font-family: ThemeTokens.mono-font-family;
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: ThemeTokens.text-secondary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    if root.item.kind != "color" : Text {
+                        width: 100%;
+                        height: 100%;
+                        text: root.item.single-line-preview;
+                        font-size: 12.5px;
+                        font-weight: 550;
+                        color: ThemeTokens.text-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-alignment: ThemeTokens.is-rtl ? right : left;
+                    }
+                }
+
+                // 右侧非悬停微标簇（悬停或选中时让位给右上悬浮操作条）
+                if !card-box.show-inline-actions : HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: 4px;
+                    alignment: end;
+
+                    if root.item.queue-badge != "" : Rectangle {
+                        height: 18px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 9px;
+                        background: ThemeTokens.accent;
+                        HorizontalLayout {
+                            padding-left: 5px;
+                            padding-right: 5px;
+                            alignment: center;
+                            Text {
+                                text: root.item.queue-badge;
+                                font-family: ThemeTokens.mono-font-family;
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: ThemeTokens.text-on-accent;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if root.item.copy-count-label != "" : CodeBadge {
+                        y: (parent.height - self.height) / 2;
+                        text: root.item.copy-count-label;
+                    }
+
+                    VectorIcon {
+                        y: (parent.height - self.height) / 2;
+                        icon-source: LucideIcons.grip-vertical;
+                        icon-size: 13px;
+                        icon-color: ThemeTokens.text-muted;
+                        opacity: 0.3;
+                    }
+                }
+            }
+
+            // Row 2: 来源应用迷你图标与名称 + 置顶/分组/富文本徽标 + 右侧简短时间与字数
+            HorizontalLayout {
+                height: 18px;
+                spacing: 6px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 5px;
+                    alignment: start;
+
+                    if root.item.source-app-name != "" : HorizontalLayout {
+                        spacing: 4px;
+                        alignment: center;
+
+                        if root.item.has-source-icon : Image {
+                            width: 13px;
+                            height: 13px;
+                            y: (parent.height - self.height) / 2;
+                            source: root.item.source-app-icon;
+                            image-fit: contain;
+                        }
+                        if !root.item.has-source-icon : VectorIcon {
+                            y: (parent.height - self.height) / 2;
+                            icon-source: LucideIcons.app-window;
+                            icon-size: 12px;
+                            icon-color: ThemeTokens.text-muted;
+                        }
+                        Text {
+                            text: root.item.source-app-name;
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: ThemeTokens.text-secondary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            max-width: 112px;
+                        }
+                    }
+
+                    if root.item.pinned : VectorIcon {
+                        y: (parent.height - self.height) / 2;
+                        icon-source: LucideIcons.pin;
+                        icon-size: 12px;
+                        icon-color: ThemeTokens.accent;
+                    }
+
+                    if root.item.has-rich-text : Rectangle {
+                        height: 18px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 5px;
+                        background: ThemeTokens.accent-soft-bg;
+                        HorizontalLayout {
+                            padding-left: 5px;
+                            padding-right: 5px;
+                            spacing: 2px;
+                            alignment: center;
+                            VectorIcon {
+                                y: (parent.height - self.height) / 2;
+                                icon-source: LucideIcons.sparkles;
+                                icon-size: 10px;
+                                icon-color: ThemeTokens.accent;
+                            }
+                            Text {
+                                text: I18nStrings.rich-text-badge;
+                                font-size: 12px;
+                                font-weight: 550;
+                                color: ThemeTokens.accent;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if root.item.group-label != "" : Rectangle {
+                        height: 18px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 5px;
+                        background: ThemeTokens.pill-bg;
+                        border-width: 1px;
+                        border-color: ThemeTokens.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 5px;
+                            padding-right: 5px;
+                            alignment: center;
+                            Text {
+                                text: root.item.group-label;
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: ThemeTokens.text-secondary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                max-width: 72px;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: 6px;
+                    alignment: end;
+
+                    Text {
+                        text: root.item.meta-left;
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: ThemeTokens.text-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: root.item.meta-right;
+                        font-family: ThemeTokens.mono-font-family;
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: ThemeTokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // ═════════════════════════════════════════════════════════════════════
+        // 档位 3：紧凑单行高密度视图 (34px，内盒 30px，700px 视口轻松呈现 20-21 条)
+        // ═════════════════════════════════════════════════════════════════════
+        if root.is-compact : HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 6px;
+            alignment: stretch;
+
+            // 左侧序号/复选框 + 迷你类型图标/20x20缩略图/14x14色块 + 队列徽标
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: 5px;
+                alignment: start;
+
+                if root.show-checkbox : HorizontalLayout {
+                    spacing: 3px;
+                    alignment: center;
+
+                    Rectangle {
+                        width: 18px;
+                        height: 18px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 4px;
+                        background: root.item.checked ? ThemeTokens.accent-soft-bg : transparent;
+
+                        VectorIcon {
+                            x: 1.5px;
+                            y: 1.5px;
+                            icon-source: root.item.checked ? LucideIcons.check-square : LucideIcons.square;
+                            icon-size: 15px;
+                            icon-color: root.item.checked ? ThemeTokens.accent : ThemeTokens.text-muted;
+                        }
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.checkbox-clicked(root.item.index); }
+                        }
+                    }
+
+                    if root.item.order-badge != "" : Rectangle {
+                        height: 18px;
+                        min-width: 18px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 9px;
+                        background: ThemeTokens.accent;
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            alignment: center;
+                            Text {
+                                text: root.item.order-badge;
+                                font-family: ThemeTokens.mono-font-family;
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: ThemeTokens.text-on-accent;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                if !root.show-checkbox && root.item.slot-label != "" : Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 9px;
+                    background: ThemeTokens.badge-bg;
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: root.item.slot-label;
+                        font-family: ThemeTokens.mono-font-family;
+                        font-size: 11.8px;
+                        font-weight: 650;
+                        color: ThemeTokens.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.item.kind == "image" : Rectangle {
+                    width: 20px;
+                    height: 20px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: ThemeTokens.bg-surface;
+                    border-width: 1px;
+                    border-color: ThemeTokens.border-subtle;
+                    clip: true;
+
+                    if root.item.has-thumb : Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.item.thumb;
+                        image-fit: cover;
+                    }
+                    if !root.item.has-thumb : VectorIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        icon-source: LucideIcons.image;
+                        icon-size: 12px;
+                        icon-color: ThemeTokens.text-muted;
+                    }
+                }
+
+                if root.item.kind == "color" : Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: root.item.color-swatch;
+                    border-width: 1px;
+                    border-color: ThemeTokens.border-strong;
+                }
+
+                if root.item.kind != "image" && root.item.kind != "color" : VectorIcon {
+                    y: (parent.height - self.height) / 2;
+                    icon-source: root.item.kind == "files" ? LucideIcons.folder-open : LucideIcons.file-text;
+                    icon-size: 14px;
+                    icon-color: ThemeTokens.text-secondary;
+                }
+
+                if root.item.queue-badge != "" : Rectangle {
+                    height: 18px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 9px;
+                    background: ThemeTokens.accent;
+                    HorizontalLayout {
+                        padding-left: 5px;
+                        padding-right: 5px;
+                        alignment: center;
+                        Text {
+                            text: root.item.queue-badge;
+                            font-family: ThemeTokens.mono-font-family;
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: ThemeTokens.text-on-accent;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // 单行省略号内容摘要（严格 12px / font-weight 500 守住字号字重底线）
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                background: transparent;
+                clip: true;
+
+                if root.item.kind == "color" : HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    spacing: 6px;
+                    alignment: start;
+
+                    Text {
+                        horizontal-stretch: 0;
+                        text: root.item.color-hex;
+                        font-family: ThemeTokens.mono-font-family;
+                        font-size: 12px;
+                        font-weight: 650;
+                        color: ThemeTokens.text-primary;
+                        vertical-alignment: center;
+                    }
+                    if root.item.single-line-preview != "" && root.item.single-line-preview != root.item.color-hex : Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: root.item.single-line-preview;
+                        font-family: ThemeTokens.mono-font-family;
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: ThemeTokens.text-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                if root.item.kind != "color" : Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.item.single-line-preview;
+                    font-size: 12px;
+                    font-weight: 500;
+                    color: ThemeTokens.text-primary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-alignment: ThemeTokens.is-rtl ? right : left;
+                }
+            }
+
+            // 右侧非悬停态：极简置顶小图标 + 简短时间（悬停或选中时由上层 inline-actions-bar 平滑覆盖）
+            if !card-box.show-inline-actions : HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: 4px;
+                alignment: end;
+
+                if root.item.pinned : VectorIcon {
+                    y: (parent.height - self.height) / 2;
+                    icon-source: LucideIcons.pin;
+                    icon-size: 12px;
+                    icon-color: ThemeTokens.accent;
+                }
+
+                Text {
+                    text: root.item.meta-right;
+                    font-family: ThemeTokens.mono-font-family;
+                    font-size: 12px;
+                    font-weight: 500;
+                    color: ThemeTokens.text-secondary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
         // 行内快捷操作浮条（悬停或选中且非多选模式显示；置于 card-ta 上层严格吃掉点击事件绝不误触发粘贴/拖放）
         inline-actions-bar := Rectangle {
             visible: card-box.show-inline-actions;
-            x: ThemeTokens.is-rtl ? 8px : parent.width - self.width - 8px;
-            y: 5px;
-            height: 24px;
+            x: ThemeTokens.is-rtl
+                ? (root.is-compact ? 5px : 8px)
+                : parent.width - self.width - (root.is-compact ? 5px : 8px);
+            y: root.is-compact
+                ? (parent.height - self.height) / 2
+                : (root.is-standard ? 4px : 5px);
+            height: root.is-compact ? 22px : 24px;
             width: inline-actions-row.preferred-width + 4px;
-            border-radius: 7px;
+            border-radius: root.is-compact ? 6px : 7px;
             background: root.item.selected ? ThemeTokens.bg-elevated : ThemeTokens.card-hover;
             border-width: 1px;
             border-color: ThemeTokens.border-subtle;
@@ -533,7 +1107,7 @@ export component ClipListCard inherits Rectangle {
 
             inline-actions-row := HorizontalLayout {
                 x: 2px;
-                y: 2px;
+                y: (parent.height - self.height) / 2;
                 height: 20px;
                 spacing: 2px;
                 alignment: center;
@@ -670,6 +1244,7 @@ export component ClipListCard inherits Rectangle {
 
 export component ClipListPane inherits Rectangle {
     in property <[ClipListItemView]> items: [];
+    in property <string> list-density: "comfortable";
     in property <bool> loading: false;
     in property <bool> show-checkbox: false;
     in property <bool> multi-select-active: false;
@@ -733,6 +1308,7 @@ export component ClipListPane inherits Rectangle {
         for item in root.items : ClipListCard {
             width: list-view.visible-width;
             item: item;
+            list-density: root.list-density;
             show-checkbox: root.show-checkbox;
             multi-select-active: root.multi-select-active;
             single-click-paste: root.single-click-paste;
