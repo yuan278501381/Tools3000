@@ -213,6 +213,7 @@ Tools3000 is built for complete zero-black-box transparency (full details in **[
    - **Privacy Policy**: See **[PRIVACY.md](docs/PRIVACY.md)** — core features run strictly locally with zero PII, zero device IDs, and zero behavioral tracking; all optional outbound requests (update checks, user-triggered translation/OCR model downloads, optional WebDAV/S3 sync) are fully documented and can be disabled in Settings for 100% offline operation.
    - *SmartScreen Notice*: While the SignPath production certificate rollout is completing or immediately after a fresh release before SmartScreen reputation accumulates, Windows may show an "Unknown publisher" prompt. Verify `SHA256SUMS.txt` and VirusTotal, then click **More info -> Run anyway**, or build from source via the **[Developer Guide](docs/DEVELOPER.md)**.
 4. **Embedded SPDX SBOM**: Both the installer and portable archive ship with `SBOM.spdx.json` and `THIRD_PARTY_NOTICES.txt` documenting every dependency and license.
+5. **Anti-Malware Comment Policy (No PowerShell One-Liners)**: Tools3000 maintainers will **never** ask you in GitHub Issue or Discussion comments to press `Win+R` or run an external PowerShell one-liner (such as `irm ... | iex` or obfuscated "clear UI cache" commands). Any such comment is automated malware spam — do **not** run it and report it immediately.
 
 ---
 

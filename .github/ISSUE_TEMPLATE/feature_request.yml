@@ -1,6 +1,7 @@
 name: Feature Request / 功能建议与共创
 description: Suggest a new feature, UX improvement, or workflow enhancement / 提出新功能想法或交互优化建议
 title: "[Feature] "
+type: Feature
 labels: ["enhancement"]
 body:
   - type: markdown
@@ -8,6 +9,9 @@ body:
       value: |
         We love practical ideas that make everyday Windows workflows faster! Pull Requests are also warmly welcome.
         欢迎提出任何能提升 Windows 日常效率的实用建议，也欢迎提交 Pull Request 一起共创！
+
+        > **[Security Notice / 安全提示]** Maintainers will **never** ask you in comments to run a PowerShell one-liner (`Win+R` / `irm ... | iex`). Any such comment claiming to "clear cache" or "fix UI" is malware spam — do not run it and report it immediately.
+        > 本仓库在**任何情况下都不会**在评论区要求您按 `Win+R` 或运行 PowerShell 一行外部脚本（如声称“清理缓存/修复界面”的 `irm`/`iex` 混淆命令），遇到此类评论均为恶意投毒，切勿执行并请直接举报。
   - type: textarea
     id: scenario
     attributes:

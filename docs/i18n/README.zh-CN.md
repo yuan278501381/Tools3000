@@ -190,7 +190,7 @@ scoop install tools3000/tools3000
 
 ### 安全校验与信任说明
 
-为彻底消除对 Windows 桌面工具的安全顾虑，Tools3000 提供四重零黑盒验证机制（完整披露见 **[SECURITY.md](../../.github/SECURITY.md)**）：
+为彻底消除对 Windows 桌面工具的安全顾虑，Tools3000 提供五重零黑盒验证与防投毒保障机制（完整披露见 **[SECURITY.md](../../.github/SECURITY.md)**）：
 
 1. **官方唯一渠道与 SHA-256 完整性校验**：请仅从官方渠道（**[GitHub Releases](https://github.com/yuan278501381/Tools3000/releases)**、**[tools3000.org](https://tools3000.org/)** 或 **Scoop**）获取安装包，谨防第三方网盘二次打包旧版；下载后可在 PowerShell 中核对 `SHA256SUMS.txt`：
    ```powershell
@@ -204,6 +204,7 @@ scoop install tools3000/tools3000
    - **隐私合规**：详见 **[PRIVACY.md](../PRIVACY.md)** —— 核心功能 100% 本地离线运行，零个人身份信息（PII）、零设备指纹、零行为遥测；全部可选外联（更新检查、用户主动触发的在线翻译/OCR 语言包下载、可选 WebDAV/S3 云同步）均完整公开并可在设置中一键关闭实现 100% 零外联。
    - *关于 SmartScreen 提示*：在 SignPath 正式公网证书完成切换前或新版本刚发布累积云端信誉初期，Windows 可能会提示「未知发布者」；核对 `SHA256SUMS.txt` 与 VirusTotal 无误后点击 **「更多信息 -> 仍要运行」** 即可，或随时依 **[开发者指南](../DEVELOPER.md)** 从源码从零编译。
 4. **内嵌 SPDX 软件物料清单（SBOM）**：每个安装包与便携包根目录均随附 `SBOM.spdx.json` 与 `THIRD_PARTY_NOTICES.txt`，所有依赖与开源许可透明可查。
+5. **防评论区恶意脚本投毒声明**：Tools3000 官方在**任何情况下都不会**在 GitHub Issue 或 Discussion 评论区要求您按 `Win+R` 或在 PowerShell 中运行一行外部脚本（例如伪装成“清理缓存/修复界面”的 `irm ... | iex` 或混淆下载命令）。凡遇到此类评论均为自动化木马投毒，**切勿执行**并请直接点击举报。
 
 ---
 

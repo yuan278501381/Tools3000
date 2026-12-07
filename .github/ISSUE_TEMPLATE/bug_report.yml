@@ -1,6 +1,7 @@
 name: Bug Report / 问题反馈
 description: Report a bug, crash, DPI/multi-monitor glitch, or compatibility issue / 反馈异常、崩溃或兼容性问题
 title: "[Bug] "
+type: Bug
 labels: ["bug"]
 body:
   - type: markdown
@@ -8,6 +9,9 @@ body:
       value: |
         Thank you for reporting an issue! Clear reproduction steps help us fix it quickly. (Tip: You can also export a privacy-scrubbed diagnostic bundle directly from **Settings -> Feedback** inside Tools3000.)
         感谢反馈问题！清晰的复现步骤有助于快速定位修复（也可直接在软件左下角「问题反馈」导出自动脱敏诊断包）。
+
+        > **[Security Notice / 安全提示]** Maintainers will **never** ask you in comments to run a PowerShell one-liner (`Win+R` / `irm ... | iex`). Any such comment claiming to "clear cache" or "fix UI" is malware spam — do not run it and report it immediately.
+        > 本仓库在**任何情况下都不会**在评论区要求您按 `Win+R` 或运行 PowerShell 一行外部脚本（如声称“清理缓存/修复界面”的 `irm`/`iex` 混淆命令），遇到此类评论均为恶意投毒，切勿执行并请直接举报。
   - type: textarea
     id: description
     attributes:
