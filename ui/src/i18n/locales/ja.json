@@ -874,7 +874,7 @@
     "feedbackSoundSave": "保存効果音",
     "feedbackSoundSaveDesc": "スクリーンショットの保存に成功したときの確認音",
     "feedbackSoundQuickSave": "クイック保存効果音",
-    "feedbackSoundQuickSaveDesc": "クイック保存（Ctrl+Shift+S）専用の効果音"
+    "feedbackSoundQuickSaveDesc": "クイック保存（Ctrl+Shift+S）時に効果音を再生します"
   },
   "history": {
     "title": "キャプチャ履歴",

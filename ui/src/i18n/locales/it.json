@@ -874,7 +874,7 @@
     "feedbackSoundSave": "Suono di salvataggio",
     "feedbackSoundSaveDesc": "Riproduce un suono di conferma al salvataggio riuscito",
     "feedbackSoundQuickSave": "Suono di salvataggio rapido",
-    "feedbackSoundQuickSaveDesc": "Suono dedicato al salvataggio rapido (Ctrl+Maiusc+S)"
+    "feedbackSoundQuickSaveDesc": "Riproduce un suono durante il salvataggio rapido (Ctrl+Maiusc+S)"
   },
   "history": {
     "title": "Cronologia catture",

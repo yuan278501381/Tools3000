@@ -874,7 +874,7 @@
     "feedbackSoundSave": "Sonido de guardado",
     "feedbackSoundSaveDesc": "Reproduce un sonido de confirmación al guardar la captura",
     "feedbackSoundQuickSave": "Sonido de guardado rápido",
-    "feedbackSoundQuickSaveDesc": "Sonido exclusivo para guardado rápido (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Reproduce un sonido al guardar rápidamente (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Historial de capturas",

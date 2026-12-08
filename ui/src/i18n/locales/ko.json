@@ -874,7 +874,7 @@
     "feedbackSoundSave": "저장 효과음",
     "feedbackSoundSaveDesc": "스크린샷 저장에 성공했을 때 확인음을 재생합니다",
     "feedbackSoundQuickSave": "빠른 저장 효과음",
-    "feedbackSoundQuickSaveDesc": "빠른 저장(Ctrl+Shift+S) 전용 효과음"
+    "feedbackSoundQuickSaveDesc": "빠른 저장(Ctrl+Shift+S) 시 효과음을 재생합니다"
   },
   "history": {
     "title": "캡처 기록",

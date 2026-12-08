@@ -874,7 +874,7 @@
     "feedbackSoundSave": "Звук сохранения",
     "feedbackSoundSaveDesc": "Воспроизводить подтверждающий звук при успешном сохранении",
     "feedbackSoundQuickSave": "Звук быстрого сохранения",
-    "feedbackSoundQuickSaveDesc": "Отдельный звук для быстрого сохранения (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Воспроизводить звук при быстром сохранении (Ctrl+Shift+S)"
   },
   "history": {
     "title": "История снимков",

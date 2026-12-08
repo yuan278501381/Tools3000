@@ -874,7 +874,7 @@
     "feedbackSoundSave": "保存音效",
     "feedbackSoundSaveDesc": "截图保存成功时播放确认音",
     "feedbackSoundQuickSave": "快速保存音效",
-    "feedbackSoundQuickSaveDesc": "快速保存（Ctrl+Shift+S）时播放专属提示音"
+    "feedbackSoundQuickSaveDesc": "快速保存（Ctrl+Shift+S）时播放提示音"
   },
   "history": {
     "title": "截图历史",

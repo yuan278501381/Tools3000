@@ -874,7 +874,7 @@
     "feedbackSoundSave": "Âm thanh lưu",
     "feedbackSoundSaveDesc": "Phát âm thanh xác nhận khi lưu ảnh chụp màn hình thành công",
     "feedbackSoundQuickSave": "Âm thanh lưu nhanh",
-    "feedbackSoundQuickSaveDesc": "Âm thanh riêng cho lưu nhanh (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Phát âm thanh khi lưu nhanh (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Lịch sử chụp màn hình",

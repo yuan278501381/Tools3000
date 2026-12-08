@@ -1702,7 +1702,10 @@ public:
                 "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
                 "watermarkEnabled", "showSizePosition", "showSizeUnit",
                 "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
-                "pinShowBorder", "pinMiddleClickClose", "contextMenuPinImage"
+                "pinShowBorder", "pinMiddleClickClose", "contextMenuPinImage",
+                // 截图流程音效（贴图/复制/保存/快速保存）
+                "feedbackSoundEnabled", "feedbackSoundPaste", "feedbackSoundCopy",
+                "feedbackSoundSave", "feedbackSoundQuickSave"
             };
             if (!params.is_object() || params.empty()) return {{"success", false}, {"error", "no settings supplied"}};
             const auto currentWm = tools3000::capture::WatermarkRenderer::loadGlobalCaptureConfig();
