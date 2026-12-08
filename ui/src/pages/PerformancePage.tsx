@@ -171,6 +171,7 @@ interface LinkedSearchSettings {
   memoryMode?: string;
   idleTrimMinutes?: number;
   idleStopMinutes?: number;
+  keepWindowResident?: boolean;
 }
 
 interface LinkedWindowManagerSettings {
@@ -211,10 +212,12 @@ export const PerformancePage: FC<PerformancePageProps> = ({ onNavigate }) => {
     memoryMode: string;
     idleTrimMinutes: number;
     idleStopMinutes: number;
+    keepWindowResident: boolean;
   }>({
     memoryMode: 'idle_trim',
     idleTrimMinutes: 2,
     idleStopMinutes: 30,
+    keepWindowResident: false,
   });
   const [windowKitActive, setWindowKitActive] = useState<boolean>(false);
 
@@ -246,6 +249,10 @@ export const PerformancePage: FC<PerformancePageProps> = ({ onNavigate }) => {
             typeof searchRes.value.idleStopMinutes === 'number' && searchRes.value.idleStopMinutes > 0
               ? searchRes.value.idleStopMinutes
               : prev.idleStopMinutes,
+          keepWindowResident:
+            typeof searchRes.value.keepWindowResident === 'boolean'
+              ? searchRes.value.keepWindowResident
+              : prev.keepWindowResident,
         }));
       }
       if (wmRes.status === 'fulfilled' && wmRes.value && typeof wmRes.value === 'object') {
@@ -525,11 +532,16 @@ export const PerformancePage: FC<PerformancePageProps> = ({ onNavigate }) => {
             suspendSec: budgets.searchSuspendSec,
             destroyMin: budgets.searchIdleDestroyMin,
           }),
-          value: t('performancePage.itemSearchWndVal', {
-            suspendSec: budgets.searchSuspendSec,
-            destroyMin: budgets.searchIdleDestroyMin,
-          }),
+          value: searchPolicy.keepWindowResident
+            ? t('performancePage.itemSearchWndValResident', {
+                suspendSec: budgets.searchSuspendSec,
+              })
+            : t('performancePage.itemSearchWndVal', {
+                suspendSec: budgets.searchSuspendSec,
+                destroyMin: budgets.searchIdleDestroyMin,
+              }),
           mechanism: 'timed_reclaim',
+          linkedSetting: true,
           jumpTarget: { navId: 'search' },
         },
         {
@@ -699,7 +711,7 @@ export const PerformancePage: FC<PerformancePageProps> = ({ onNavigate }) => {
         },
       ],
     },
-  ], [autoReleaseSettingsMemory, budgets, ocrExitScheduleText, searchServiceScheduleText, t, windowKitActive]);
+  ], [autoReleaseSettingsMemory, budgets, ocrExitScheduleText, searchPolicy.keepWindowResident, searchServiceScheduleText, t, windowKitActive]);
 
   const mechanismCounts = useMemo(() => {
     const counts: Record<FilterMechanism, number> = {

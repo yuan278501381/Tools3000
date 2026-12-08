@@ -36,6 +36,9 @@ TOOLS3000CORE_API std::wstring extractExistingDirectoryFromText(std::wstring_vie
 /// 解析指定窗口句柄的完整上下文工作目录与元数据（可在后台线程安全调用，内部管理 STA COM）
 TOOLS3000CORE_API WindowContextInfo resolveWindowContext(HWND targetHwnd);
 
+/// 精准读取 OneCommander 主窗口暴露的官方 UIA AutomationId("CurrentPathGet") 当前激活面板目录（零全树扫描）
+TOOLS3000CORE_API std::wstring queryOneCommanderCurrentPathW(HWND oneCommanderRoot);
+
 /// 解析用户主目录 (%USERPROFILE%，UTF-8)
 TOOLS3000CORE_API std::string getUserHomeDirectoryUtf8();
 

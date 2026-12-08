@@ -90,7 +90,9 @@ struct PinFloatingBarShowRequest {
     bool preferAbove = true;
     std::vector<PinFloatingBarItem> items;
     std::function<void(int commandId, bool shiftHeld, POINT anchorScreenPt)> onCommand;
+    std::function<void()> onHoverEnter;
     std::function<void()> onHoverLeave;
+    std::function<bool()> shouldPauseAutoHide;
 };
 
 class PinFloatingBarWindow {
@@ -106,9 +108,21 @@ public:
         const RECT& workArea,
         bool preferAbove = true) noexcept;
 
+    /// 纯几何安全悬停走廊判定（面板外扩盒 + Tooltip 气泡桥接 + 四向贴图全宽/全高安全梯形凸包，无 Win32 副作用）
+    static bool isPointInSafeHoverCorridor(
+        const RECT& pinScreenRect,
+        const RECT& panelScreenRect,
+        const RECT& tooltipScreenRect,
+        PinFloatingBarDockSide dockSide,
+        float dpiScale,
+        POINT screenPt) noexcept;
+
     /// 判断屏幕坐标是否位于浮窗内部或贴图与浮窗之间的安全过渡走廊内
     bool isPointInsideOrBridging(HWND ownerHwnd, POINT screenPt) const noexcept;
     bool isCursorInsideOrBridging(HWND ownerHwnd) const noexcept;
+
+    /// 多贴图紧邻防跨缝抢夺：当用户正从原宿主贴图沿安全走廊移往外置工具栏时，邻近贴图应礼貌让行不抢焦/不抢栏
+    bool shouldDeferHoverTakeover(HWND candidatePinHwnd, POINT screenPt) const noexcept;
 
     void showOrUpdate(const PinFloatingBarShowRequest& req);
     void syncOwnerPosition(HWND ownerHwnd, const RECT& pinScreenRect);
@@ -117,11 +131,13 @@ public:
     void shutdown() noexcept;
 
     bool isVisible() const noexcept { return m_visible && m_hwnd && IsWindow(m_hwnd); }
+    bool isSticky() const noexcept { return m_sticky; }
     HWND ownerHwnd() const noexcept { return m_ownerHwnd; }
     PinFloatingBarKind activeKind() const noexcept { return m_kind; }
     PinFloatingBarDockSide activeDockSide() const noexcept { return m_dockSide; }
     HWND hwnd() const noexcept { return m_hwnd; }
     bool lastRenderedIsDark() const noexcept { return m_lastRenderedIsDark; }
+    uint64_t renderCountForTest() const noexcept { return m_renderCount; }
     RECT panelScreenRect() const noexcept;
     bool itemScreenRectByCommand(int commandId, RECT& outRect) const noexcept;
 
@@ -132,9 +148,13 @@ private:
     PinFloatingBarWindow& operator=(const PinFloatingBarWindow&) = delete;
 
     static constexpr UINT_PTR kTimerIdHoverBridge = 71;
+    static constexpr UINT kHoverPollIntervalMs = 30;
+    static constexpr uint64_t kHoverLeaveGraceMs = 220;
+    static constexpr uint64_t kBridgeLockGraceMs = 240;
     static constexpr float kShadowMarginDip = 8.0f;
     static constexpr float kDockGapDip = 6.0f;
     static constexpr float kBarHeightDip = 32.0f;
+    static constexpr float kBridgeSafeMarginDip = 10.0f;
 
     struct LaidOutItem {
         PinFloatingBarItem item;
@@ -144,6 +164,7 @@ private:
     bool ensureWindow();
     bool ensureGraphicsResources(float dpiScale);
     void releaseSurface() noexcept;
+    bool isRequestVisuallyEquivalent(const PinFloatingBarShowRequest& req) const noexcept;
     float measureTextWidth(const std::wstring& text) const;
     float measureTooltipWidth(const std::wstring& text) const;
     void rebuildLayoutAndRender();
@@ -157,6 +178,7 @@ private:
     RECT m_pinScreenRect{};
     RECT m_windowScreenRect{};
     RECT m_panelScreenRect{};
+    RECT m_tooltipScreenRect{};
     float m_dpiScale = 1.0f;
     PinFloatingBarKind m_kind = PinFloatingBarKind::Hidden;
     PinFloatingBarDockSide m_dockSide = PinFloatingBarDockSide::Above;
@@ -164,10 +186,17 @@ private:
     bool m_preferAbove = true;
     bool m_visible = false;
     bool m_trackingMouse = false;
+    bool m_pointerInsideBar = false;
     bool m_placedBelow = false;
     bool m_lastRenderedIsDark = true;
+    float m_lastAccentR = -1.0f;
+    float m_lastAccentG = -1.0f;
+    float m_lastAccentB = -1.0f;
     int m_hoveredIndex = -1;
     int m_pressedIndex = -1;
+    uint64_t m_outsideSinceTick = 0;
+    uint64_t m_lastInsideSafeZoneTick = 0;
+    uint64_t m_renderCount = 0;
 
     std::vector<PinFloatingBarItem> m_items;
     std::vector<LaidOutItem> m_laidOut;
@@ -175,7 +204,9 @@ private:
     SIZE m_windowSize{0, 0};
 
     std::function<void(int commandId, bool shiftHeld, POINT anchorScreenPt)> m_onCommand;
+    std::function<void()> m_onHoverEnter;
     std::function<void()> m_onHoverLeave;
+    std::function<bool()> m_shouldPauseAutoHide;
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_dcTarget;

@@ -937,10 +937,13 @@ TEST(DialogQuickJumpAndCompatibilityTest, ClassifiesFileManagersAndExtractsClean
     EXPECT_EQ(classifyFileManagerWindow(L"WinUIDesktopWin32WindowClass", L"Files.exe"), FileManagerKind::ModernThirdParty);
     EXPECT_EQ(classifyFileManagerWindow(L"WinUIDesktopWin32WindowClass", L"Files-Dev.exe"), FileManagerKind::ModernThirdParty);
     EXPECT_EQ(classifyFileManagerWindow(L"WindowClass", L"rustyfiles.exe"), FileManagerKind::ModernThirdParty);
-    EXPECT_EQ(classifyFileManagerWindow(L"WindowClass", L"Arke.exe"), FileManagerKind::ModernThirdParty);
+    EXPECT_EQ(classifyFileManagerWindow(L"ArkeWindow", L"Arke.exe"), FileManagerKind::Arke);
+    EXPECT_EQ(classifyFileManagerWindow(L"WindowClass", L"Arke.exe"), FileManagerKind::Arke);
+    EXPECT_EQ(classifyFileManagerWindow(L"ArkeWindow.Popup", L"Arke.exe"), FileManagerKind::None);
     EXPECT_EQ(classifyFileManagerWindow(L"Explorer++", L"Explorer++.exe"), FileManagerKind::ModernThirdParty);
     EXPECT_EQ(classifyFileManagerWindow(L"FPilotWindow", L"FPilot.exe"), FileManagerKind::ModernThirdParty);
-    EXPECT_EQ(classifyFileManagerWindow(L"HwndWrapper", L"OneCommander.exe"), FileManagerKind::ModernThirdParty);
+    EXPECT_EQ(classifyFileManagerWindow(L"HwndWrapper", L"OneCommander.exe"), FileManagerKind::OneCommander);
+    EXPECT_EQ(classifyFileManagerWindow(L"HwndWrapper", L"OneCommanderV3.exe"), FileManagerKind::OneCommander);
     EXPECT_EQ(classifyFileManagerWindow(L"Chrome_WidgetWin_1", L"chrome.exe"), FileManagerKind::None);
 
     // Total Commander TPathPanel 经典尾部 \*.* 与 > 剥离

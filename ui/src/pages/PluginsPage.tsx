@@ -99,6 +99,8 @@ const ALL_BUILTIN_DOMAIN_IDS = new Set<string>(
 interface QuickLookAdapterState {
   totalCommander: boolean;
   coodesker: boolean;
+  oneCommander: boolean;
+  arke: boolean;
 }
 
 const QUICKLOOK_ADAPTER_ITEMS = [
@@ -116,6 +118,20 @@ const QUICKLOOK_ADAPTER_ITEMS = [
     fallbackLabel: 'Coodesker',
     fallbackHint: 'Press Space on files inside Coodesker desktop boxes and mapped folders to preview',
   },
+  {
+    key: 'oneCommander' as const,
+    labelKey: 'plugins.quickLookAdapterOneCommander',
+    hintKey: 'plugins.quickLookAdapterOneCommanderHint',
+    fallbackLabel: 'OneCommander',
+    fallbackHint: 'Press Space on selected files in OneCommander to preview (automatically yields while renaming or filtering)',
+  },
+  {
+    key: 'arke' as const,
+    labelKey: 'plugins.quickLookAdapterArke',
+    hintKey: 'plugins.quickLookAdapterArkeHint',
+    fallbackLabel: 'Arke',
+    fallbackHint: 'Press Space on selected files in Arke to preview via the native Arke integration API',
+  },
 ] as const;
 
 export const PluginsPage: FC<PluginsPageProps> = ({ initialPlugins = [], onNavigate }) => {
@@ -129,6 +145,8 @@ export const PluginsPage: FC<PluginsPageProps> = ({ initialPlugins = [], onNavig
   const [quickLookAdapters, setQuickLookAdapters] = useState<QuickLookAdapterState>({
     totalCommander: true,
     coodesker: true,
+    oneCommander: true,
+    arke: true,
   });
   const [savingAdapterKey, setSavingAdapterKey] = useState<string | null>(null);
 
@@ -143,6 +161,8 @@ export const PluginsPage: FC<PluginsPageProps> = ({ initialPlugins = [], onNavig
         setQuickLookAdapters((prev) => ({
           totalCommander: typeof res.adapters?.totalCommander === 'boolean' ? res.adapters.totalCommander : prev.totalCommander,
           coodesker: typeof res.adapters?.coodesker === 'boolean' ? res.adapters.coodesker : prev.coodesker,
+          oneCommander: typeof res.adapters?.oneCommander === 'boolean' ? res.adapters.oneCommander : prev.oneCommander,
+          arke: typeof res.adapters?.arke === 'boolean' ? res.adapters.arke : prev.arke,
         }));
       }
     } catch {

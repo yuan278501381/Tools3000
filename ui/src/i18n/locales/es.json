@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Pulsa Espacio en Total Commander para previsualizar (desactívalo para mantener la selección nativa)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Pulsa Espacio en archivos dentro de cajas y carpetas vinculadas de Coodesker para previsualizar",
-    "toggleFailed": "Error al actualizar el estado del módulo"
+    "toggleFailed": "Error al actualizar el estado del módulo",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "Pulsa Espacio sobre un archivo en OneCommander para vista previa rápida (cede al renombrar o filtrar)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Pulsa Espacio sobre un archivo en Arke para vista previa rápida mediante la API nativa de Arke"
   },
   "capture": {
     "title": "Configuración de captura de pantalla",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "Vista previa rápida del resultado",
     "previewShortcutScopeBadge": "Solo en búsqueda",
     "previewShortcutDesc": "Previsualiza el archivo seleccionado directamente en la ventana de búsqueda (pulsa de nuevo o Esc para cerrar; Espacio también funciona con el foco en la lista).",
-    "previewShortcutReservedHint": "Coincide con una tecla integrada de la ventana de búsqueda (Enter / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "Coincide con una tecla integrada de la ventana de búsqueda (Enter / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "Residencia de la ventana de búsqueda",
+    "windowResidencyAuto": "Liberación por inactividad (Predeterminado)",
+    "windowResidencyResident": "Siempre residente (Instantáneo)",
+    "windowResidencyAutoDesc": "Predeterminado: libera el renderizador de la ventana oculta tras 5–20 min de inactividad para ahorrar memoria; reabrir tarda ~2 s.",
+    "windowResidencyResidentDesc": "Modo instantáneo: sin precarga al iniciar; mantiene la ventana lista tras la primera apertura (suspendida con ~0 % de CPU) para abrir Alt+Space en ~30–80 ms (~70–120 MB extra)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "Antipaginación HDD, Compactación Segura de Heap y Bajo I/O",
     "itemHeapGuardDesc": "Solo compacta UCRT y heap propio en frío; en HDD omite el volcado forzado a pagefile.sys; guardado de logs por bandera sucia y estadísticas cada {{statsSec}} s sin tocar ganchos de 1000 Hz",
     "itemHeapGuardVal": "2,5–5,5 s debounce · Heap propio · Log dirty / stats {{statsSec}} s",
-    "itemHeapGuardValHdd": "Antipaginación HDD activa · Solo heap · Log dirty / stats {{statsSec}} s"
+    "itemHeapGuardValHdd": "Antipaginación HDD activa · Solo heap · Log dirty / stats {{statsSec}} s",
+    "itemSearchWndValResident": "0 precarga · Suspensión {{suspendSec}} s · Siempre residente (Instantáneo)"
   },
   "changelog": {
     "upgradeTitle": "Novedades en Tools3000",

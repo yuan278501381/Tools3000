@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Premi Spazio in Total Commander per l’anteprima (disattiva per mantenere la selezione nativa)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Premi Spazio sui file nei riquadri e nelle cartelle mappate di Coodesker per l’anteprima",
-    "toggleFailed": "Impossibile aggiornare lo stato del modulo"
+    "toggleFailed": "Impossibile aggiornare lo stato del modulo",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "Premi Spazio sui file in OneCommander per l’anteprima rapida (cede automaticamente durante rinomina/filtro)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Premi Spazio sui file in Arke per l’anteprima rapida tramite API nativa di Arke"
   },
   "capture": {
     "title": "Impostazioni acquisizione schermo",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "Anteprima QuickLook risultato",
     "previewShortcutScopeBadge": "Solo nella ricerca",
     "previewShortcutDesc": "Visualizza l'anteprima del file selezionato direttamente nella finestra di ricerca (premi di nuovo o Esc per chiudere; funziona anche Spazio quando l'elenco risultati ha il focus).",
-    "previewShortcutReservedHint": "Conflitto con un tasto integrato della finestra di ricerca (Invio / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "Conflitto con un tasto integrato della finestra di ricerca (Invio / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "Residenza finestra di ricerca",
+    "windowResidencyAuto": "Rilascio inattivo (Predefinito)",
+    "windowResidencyResident": "Sempre residente (Istantaneo)",
+    "windowResidencyAutoDesc": "Predefinito: rilascia il renderer della finestra nascosta dopo 5–20 min di inattività per risparmiare RAM; la riapertura richiede ~2 s.",
+    "windowResidencyResidentDesc": "Modalità istantanea: nessun precaricamento all’avvio; mantiene la finestra pronta dopo la prima apertura (sospesa a ~0% CPU) aprendo Alt+Space in ~30–80 ms (~70–120 MB extra)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "Anti-paging cross-media, compattazione sicura heap e protezione basso I/O",
     "itemHeapGuardDesc": "Compatta solo gli heap UCRT e predefiniti del processo sui percorsi freddi; i sistemi HDD saltano l'espulsione forzata dal file di paging (zero thrashing); scaricamento log su modifica e salvataggio statistiche ogni {{statsSec}}s, evitando rigorosamente hook a 1000 Hz",
     "itemHeapGuardVal": "Debounce 2,5-5,5s · Compattazione heap proprio · Log su modifica / stat {{statsSec}}s",
-    "itemHeapGuardValHdd": "Anti-paging HDD attivo · Solo compattazione heap · Log su modifica / stat {{statsSec}}s"
+    "itemHeapGuardValHdd": "Anti-paging HDD attivo · Solo compattazione heap · Log su modifica / stat {{statsSec}}s",
+    "itemSearchWndValResident": "0 precaricamento · Sospensione {{suspendSec}} s · Sempre residente (Istantaneo)"
   },
   "changelog": {
     "upgradeTitle": "Novità in Tools3000",

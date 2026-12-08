@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Tekan Spasi di Total Commander untuk pratinjau (matikan untuk mempertahankan seleksi asli)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Tekan Spasi pada file di kotak desktop dan folder peta Coodesker untuk pratinjau",
-    "toggleFailed": "Gagal memperbarui status modul"
+    "toggleFailed": "Gagal memperbarui status modul",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "Tekan Spasi pada file di OneCommander untuk pratinjau cepat (otomatis mengalah saat mengganti nama/memfilter)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Tekan Spasi pada file di Arke untuk pratinjau cepat melalui API integrasi bawaan Arke"
   },
   "capture": {
     "title": "Pengaturan Tangkapan Layar",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "Pratinjau Hasil QuickLook",
     "previewShortcutScopeBadge": "Khusus Di Pencarian",
     "previewShortcutDesc": "Pratinjau berkas yang sedang dipilih langsung di dalam jendela pencarian (tekan lagi atau Esc untuk menutup; Spasi juga berfungsi saat daftar hasil fokus).",
-    "previewShortcutReservedHint": "Bertumpuk dengan tombol bawaan jendela pencarian (Enter / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "Bertumpuk dengan tombol bawaan jendela pencarian (Enter / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "Kebijakan Residensi Jendela Pencarian",
+    "windowResidencyAuto": "Bebaskan Saat Diam (Bawaan)",
+    "windowResidencyResident": "Selalu Residen (Instan)",
+    "windowResidencyAutoDesc": "Bawaan: secara otomatis melepaskan renderer jendela pencarian setelah 5–20 menit diam untuk menghemat RAM; membuka kembali butuh ~2 dtk.",
+    "windowResidencyResidentDesc": "Mode instan: nol pramuat saat mulai; mempertahankan jendela tetap siap setelah dibuka pertama kali (ditangguhkan ~0% CPU saat tersembunyi), Alt+Space terbuka dalam ~30–80 md (+70–120 MB RAM)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "Anti-Paging Lintas Media, Pemadatan Heap Aman & Pengaman I/O Rendah",
     "itemHeapGuardDesc": "Hanya memadatkan UCRT & heap proses bawaan di jalur dingin; sistem HDD melewati pengusiran pagefile paksa (nol beban pagefile); flush log bergerbang-kotor & simpan statistik {{statsSec}} dtk, menghindari hook 1000Hz secara ketat",
     "itemHeapGuardVal": "Debounce 2,5-5,5 dtk · Padatkan heap sendiri · Log kotor / statistik {{statsSec}} dtk",
-    "itemHeapGuardValHdd": "Anti-paging HDD aktif · Hanya padatkan heap · Log kotor / statistik {{statsSec}} dtk"
+    "itemHeapGuardValHdd": "Anti-paging HDD aktif · Hanya padatkan heap · Log kotor / statistik {{statsSec}} dtk",
+    "itemSearchWndValResident": "0 pramuat · Tangguhkan {{suspendSec}} dtk · Selalu residen (Instan)"
   },
   "changelog": {
     "upgradeTitle": "Yang Baru di Tools3000",
