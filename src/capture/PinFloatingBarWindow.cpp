@@ -6,6 +6,8 @@
 
 #include "capture/PinFloatingBarWindow.h"
 #include "capture/FloatingGlassBar.h"
+#include "capture/PinBorderChromeWindow.h"
+#include "capture/PinContextMenu.h"
 #include "core/i18n/UiI18n.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
@@ -341,6 +343,31 @@ bool PinFloatingBarWindow::isCursorInsideOrBridging(HWND ownerHwnd) const noexce
     return isPointInsideOrBridging(ownerHwnd, pt);
 }
 
+void PinFloatingBarWindow::setCursorRestRescueCallback(std::function<void(HWND)> cb) {
+    m_onCursorRestRescue = std::move(cb);
+}
+
+bool PinFloatingBarWindow::isCursorActuallyOverWindow(HWND targetHwnd, POINT screenPt) noexcept {
+    if (!targetHwnd || !IsWindow(targetHwnd) || !IsWindowVisible(targetHwnd)) {
+        return false;
+    }
+    RECT rc{};
+    if (!GetWindowRect(targetHwnd, &rc) || !PtInRect(&rc, screenPt)) {
+        return false;
+    }
+    HWND topHit = WindowFromPoint(screenPt);
+    if (!topHit) {
+        return true;
+    }
+    if (topHit == targetHwnd || GetAncestor(topHit, GA_ROOT) == targetHwnd) {
+        return true;
+    }
+    if (PinBorderChromeWindow::instance().isChromeWindow(topHit)) {
+        return true;
+    }
+    return false;
+}
+
 bool PinFloatingBarWindow::shouldDeferHoverTakeover(HWND candidatePinHwnd, POINT screenPt) const noexcept {
     if (!m_visible || !m_ownerHwnd || !candidatePinHwnd || m_ownerHwnd == candidatePinHwnd) {
         return false;
@@ -355,9 +382,18 @@ bool PinFloatingBarWindow::shouldDeferHoverTakeover(HWND candidatePinHwnd, POINT
     if (m_pointerInsideBar || m_sticky) {
         return true;
     }
+    // 叠放贴图直通裁决：若候选贴图与原宿主矩形重叠且光标落在候选贴图表面（但不在浮条本体内），
+    // 说明用户正主动移入叠在上方的另一张贴图，绝不允许底层贴图走廊误拦接管。
+    RECT ownerRc{}, candRc{}, interRc{};
+    if (GetWindowRect(m_ownerHwnd, &ownerRc) && GetWindowRect(candidatePinHwnd, &candRc) &&
+        IntersectRect(&interRc, &ownerRc, &candRc) && PtInRect(&candRc, screenPt) &&
+        !PtInRect(&m_panelScreenRect, screenPt)) {
+        return false;
+    }
     const uint64_t now = GetTickCount64();
-    return (m_lastInsideSafeZoneTick != 0 && now >= m_lastInsideSafeZoneTick &&
-            (now - m_lastInsideSafeZoneTick) <= kBridgeLockGraceMs);
+    const uint64_t anchorTick = (m_lastOnOwnerOrBarTick != 0) ? m_lastOnOwnerOrBarTick : m_lastInsideSafeZoneTick;
+    return (anchorTick != 0 && now >= anchorTick &&
+            (now - anchorTick) <= kBridgeLockGraceMs);
 }
 
 RECT PinFloatingBarWindow::panelScreenRect() const noexcept {
@@ -588,12 +624,21 @@ void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
         m_onCommand = req.onCommand;
         m_onHoverEnter = req.onHoverEnter;
         m_onHoverLeave = req.onHoverLeave;
+        m_onOwnershipLost = req.onOwnershipLost;
         m_shouldPauseAutoHide = req.shouldPauseAutoHide;
         return;
     }
 
+    const HWND prevOwner = m_ownerHwnd;
+    const bool ownerChanged = (prevOwner != nullptr && prevOwner != req.ownerHwnd);
     const bool ownerOrKindChanged = (m_ownerHwnd != req.ownerHwnd || m_kind != req.kind);
     const bool wasVisible = m_visible;
+    std::function<void()> prevOwnerCleanup;
+    if (ownerChanged) {
+        prevOwnerCleanup = m_onOwnershipLost ? std::move(m_onOwnershipLost) : std::move(m_onHoverLeave);
+    }
+
+    const uint64_t nowTick = GetTickCount64();
     m_ownerHwnd = req.ownerHwnd;
     m_pinScreenRect = req.pinScreenRect;
     m_dpiScale = std::clamp(req.dpiScale > 0.0f ? req.dpiScale : 1.0f, 1.0f, 4.0f);
@@ -604,25 +649,31 @@ void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
     m_onCommand = req.onCommand;
     m_onHoverEnter = req.onHoverEnter;
     m_onHoverLeave = req.onHoverLeave;
+    m_onOwnershipLost = req.onOwnershipLost;
     m_shouldPauseAutoHide = req.shouldPauseAutoHide;
     if (ownerOrKindChanged) {
         m_hoveredIndex = -1;
         m_pressedIndex = -1;
         m_pointerInsideBar = false;
         m_outsideSinceTick = 0;
-        m_lastInsideSafeZoneTick = GetTickCount64();
+        m_lastInsideSafeZoneTick = nowTick;
+        m_lastOnOwnerOrBarTick = nowTick;
     } else if (m_hoveredIndex >= static_cast<int>(m_items.size())) {
         m_hoveredIndex = -1;
     }
 
     if (!ensureGraphicsResources(m_dpiScale)) {
+        if (prevOwnerCleanup) {
+            prevOwnerCleanup();
+        }
         return;
     }
 
     m_visible = true;
     if (!wasVisible) {
         m_outsideSinceTick = 0;
-        m_lastInsideSafeZoneTick = GetTickCount64();
+        m_lastInsideSafeZoneTick = nowTick;
+        m_lastOnOwnerOrBarTick = nowTick;
     }
     rebuildLayoutAndRender();
 
@@ -630,6 +681,12 @@ void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
         SetTimer(m_hwnd, kTimerIdHoverBridge, kHoverPollIntervalMs, nullptr);
     } else if (m_hwnd && IsWindow(m_hwnd)) {
         KillTimer(m_hwnd, kTimerIdHoverBridge);
+    }
+
+    // 锁 1：所有权移交通知。新宿主已完成接管后，原子通知旧宿主清理 m_isHovering 与高亮边框，
+    // 彻底杜绝旧宿主 m_isHovering 永久卡死在 true 导致鼠标回移时两张贴图工具栏全部消失。
+    if (prevOwnerCleanup) {
+        prevOwnerCleanup();
     }
 }
 
@@ -667,7 +724,8 @@ void PinFloatingBarWindow::syncOwnerPosition(HWND ownerHwnd, const RECT& pinScre
         placement.windowPos.x + static_cast<LONG>(std::lround(placement.panelRect.right)),
         placement.windowPos.y + static_cast<LONG>(std::lround(placement.panelRect.bottom))
     };
-    SetWindowPos(m_hwnd, HWND_TOPMOST,
+    SetWindowPos(m_hwnd,
+                 resolveInsertAfter(m_hwnd, m_ownerHwnd, PinContextMenu::instance().activeRootHwnd()),
                  placement.windowPos.x, placement.windowPos.y,
                  0, 0,
                  SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -691,6 +749,7 @@ void PinFloatingBarWindow::hide() noexcept {
     m_pressedIndex = -1;
     m_outsideSinceTick = 0;
     m_lastInsideSafeZoneTick = 0;
+    m_lastOnOwnerOrBarTick = 0;
     m_panelScreenRect = {};
     m_tooltipScreenRect = {};
     m_windowScreenRect = {};
@@ -699,6 +758,7 @@ void PinFloatingBarWindow::hide() noexcept {
     m_onCommand = nullptr;
     m_onHoverEnter = nullptr;
     m_onHoverLeave = nullptr;
+    m_onOwnershipLost = nullptr;
     m_shouldPauseAutoHide = nullptr;
     if (m_hwnd && IsWindow(m_hwnd)) {
         KillTimer(m_hwnd, kTimerIdHoverBridge);
@@ -1058,9 +1118,43 @@ void PinFloatingBarWindow::rebuildLayoutAndRender() {
     bf.AlphaFormat = AC_SRC_ALPHA;
 
     UpdateLayeredWindow(m_hwnd, nullptr, &ptDst, &wndSz, m_memDc, &ptSrc, 0, &bf, ULW_ALPHA);
-    SetWindowPos(m_hwnd, HWND_TOPMOST,
+    SetWindowPos(m_hwnd,
+                 resolveInsertAfter(m_hwnd, m_ownerHwnd, PinContextMenu::instance().activeRootHwnd()),
                  winX, winY, W, H,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+HWND PinFloatingBarWindow::resolveInsertAfter(
+    HWND barHwnd,
+    HWND ownerHwnd,
+    HWND activeMenuRootHwnd) noexcept {
+    auto isTopmost = [](HWND h) noexcept -> bool {
+        return h && IsWindow(h) && ((GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+    };
+
+    // 1. 最高优先级护栏：只要右键/分组复合菜单正在打开，外置工具栏必须严格让位在菜单根窗紧下方
+    if (activeMenuRootHwnd && activeMenuRootHwnd != barHwnd && isTopmost(activeMenuRootHwnd)) {
+        return activeMenuRootHwnd;
+    }
+
+    // 2. 常规态：沿 GW_HWNDPREV 寻找 ownerHwnd 上方紧邻的其它可见 TOPMOST 窗口，
+    //    将外置工具栏精准插入 ownerHwnd 正上方、同时绝不越过更高的置顶弹窗/菜单。
+    if (isTopmost(ownerHwnd)) {
+        HWND cur = GetWindow(ownerHwnd, GW_HWNDPREV);
+        int guard = 0;
+        while (cur && guard++ < 128) {
+            if (cur != barHwnd &&
+                !PinBorderChromeWindow::instance().isChromeWindow(cur) &&
+                IsWindowVisible(cur) &&
+                isTopmost(cur)) {
+                return cur;
+            }
+            cur = GetWindow(cur, GW_HWNDPREV);
+        }
+        return HWND_TOPMOST;
+    }
+
+    return HWND_TOPMOST;
 }
 
 int PinFloatingBarWindow::hitTestItem(float localX, float localY) const noexcept {
@@ -1105,7 +1199,9 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
                 }
             }
             self->m_outsideSinceTick = 0;
-            self->m_lastInsideSafeZoneTick = GetTickCount64();
+            const uint64_t moveTick = GetTickCount64();
+            self->m_lastInsideSafeZoneTick = moveTick;
+            self->m_lastOnOwnerOrBarTick = moveTick;
             if (!self->m_pointerInsideBar) {
                 self->m_pointerInsideBar = true;
                 // 双向悬停保活：通知宿主贴图立刻取消任何正在进行的淡出倒计时，杜绝在鼠标正下方凭空消失
@@ -1150,27 +1246,66 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
                     return 0;
                 }
                 if (self->m_shouldPauseAutoHide && self->m_shouldPauseAutoHide()) {
+                    const uint64_t pauseTick = GetTickCount64();
                     self->m_outsideSinceTick = 0;
-                    self->m_lastInsideSafeZoneTick = GetTickCount64();
+                    self->m_lastInsideSafeZoneTick = pauseTick;
+                    self->m_lastOnOwnerOrBarTick = pauseTick;
                     return 0;
                 }
                 POINT pt{};
                 if (!GetCursorPos(&pt)) {
                     return 0;
                 }
-                RECT pinRc{};
-                const bool onPin = GetWindowRect(self->m_ownerHwnd, &pinRc) && (PtInRect(&pinRc, pt) != FALSE);
-                const bool onBarOrBridge = self->isPointInsideOrBridging(self->m_ownerHwnd, pt);
                 const uint64_t now = GetTickCount64();
-                if (onPin || onBarOrBridge) {
+                const HWND ownerHwnd = self->m_ownerHwnd;
+                // 锁 2：真实 Z-Order 顶层命中裁决，避免被更高贴图遮挡的底层矩形虚报 onPin 永久续期
+                const bool onPin = isCursorActuallyOverWindow(ownerHwnd, pt);
+                HWND topHit = WindowFromPoint(pt);
+                HWND topRoot = topHit ? GetAncestor(topHit, GA_ROOT) : nullptr;
+                const bool onBarDirect = self->m_pointerInsideBar || (topHit == hwnd) || (topRoot == hwnd);
+                const bool onBarOrBridge = onBarDirect || self->isPointInsideOrBridging(ownerHwnd, pt);
+
+                if (onPin || onBarDirect) {
                     self->m_outsideSinceTick = 0;
                     self->m_lastInsideSafeZoneTick = now;
-                    if (onBarOrBridge && self->m_onHoverEnter) {
+                    self->m_lastOnOwnerOrBarTick = now;
+                    if (onBarDirect && self->m_onHoverEnter) {
                         auto onEnter = self->m_onHoverEnter;
                         onEnter();
                     }
                     return 0;
                 }
+
+                // 若光标已移至另一窗口（例如另一张贴图）之上、仅仅恰好落入原宿主安全走廊投影带内：
+                // 仅给予短时跨缝保护窗 kBridgeLockGraceMs；一旦超时仍停在目标贴图上，直接主动交接唤醒目标贴图！
+                if (onBarOrBridge) {
+                    const bool cursorOnOtherWindow =
+                        (topRoot != nullptr && topRoot != ownerHwnd && topRoot != hwnd &&
+                         !PinBorderChromeWindow::instance().isChromeWindow(topHit));
+                    if (cursorOnOtherWindow && self->m_lastOnOwnerOrBarTick != 0 &&
+                        now >= self->m_lastOnOwnerOrBarTick &&
+                        (now - self->m_lastOnOwnerOrBarTick) > kBridgeLockGraceMs) {
+                        KillTimer(hwnd, kTimerIdHoverBridge);
+                        auto onLeave = self->m_onHoverLeave;
+                        auto rescueCb = self->m_onCursorRestRescue;
+                        self->hide();
+                        if (onLeave) {
+                            onLeave();
+                        }
+                        if (rescueCb) {
+                            rescueCb(topRoot);
+                        }
+                        return 0;
+                    }
+                    self->m_outsideSinceTick = 0;
+                    self->m_lastInsideSafeZoneTick = now;
+                    if (self->m_onHoverEnter) {
+                        auto onEnter = self->m_onHoverEnter;
+                        onEnter();
+                    }
+                    return 0;
+                }
+
                 if (self->m_outsideSinceTick == 0) {
                     self->m_outsideSinceTick = now;
                     return 0;
@@ -1179,9 +1314,15 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
                     (now - self->m_outsideSinceTick) >= kHoverLeaveGraceMs) {
                     KillTimer(hwnd, kTimerIdHoverBridge);
                     auto onLeave = self->m_onHoverLeave;
+                    auto rescueCb = self->m_onCursorRestRescue;
                     self->hide();
                     if (onLeave) {
                         onLeave();
+                    }
+                    // 锁 3：隐藏接力唤醒。若此时光标正静止停在另一张贴图表面（不再产生 WM_MOUSEMOVE），
+                    // 立即唤醒该贴图呈现外置工具栏，根治多贴图切换后双双消失。
+                    if (rescueCb && topRoot && topRoot != ownerHwnd && topRoot != hwnd) {
+                        rescueCb(topRoot);
                     }
                 }
                 return 0;

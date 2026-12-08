@@ -131,13 +131,19 @@ TEST(SearchExpressionTest, EverythingSyntaxParsing) {
     EXPECT_TRUE(exprWildcardPath.matches(nestedPassFile, L'D', nestedPassPath));
     EXPECT_FALSE(exprWildcardPath.matches(txtFile, L'C', L"C:\\readme.txt"));
 
-    // 多关键词空格组合跨目录搜索: 智造 部署手册
-    auto exprMultiTerms = SearchExpression::parse(L"智造 部署手册");
+    // 多关键词空格组合默认 (matchPath=false) 严格只匹配文件名，不误匹配父目录 (#122)；
+    // 显式开启 matchPath=true 或使用 path: 前缀时才进行跨目录联合搜索
+    auto exprMultiTermsNameOnly = SearchExpression::parse(L"智造 部署手册");
+    EXPECT_FALSE(exprMultiTermsNameOnly.requiresFullPath());
+    EXPECT_FALSE(exprMultiTermsNameOnly.matches(nestedPassFile, L'D', nestedPassPath));
+
+    const SearchParseOptions matchPathOn{true, true, false};
+    auto exprMultiTerms = SearchExpression::parse(L"智造 部署手册", matchPathOn);
     EXPECT_TRUE(exprMultiTerms.matches(nestedPassFile, L'D', nestedPassPath));
     EXPECT_FALSE(exprMultiTerms.matches(txtFile, L'C', L"C:\\readme.txt"));
 
-    // 拼音与目录联合匹配: 智造 bssc
-    auto exprPinyinDir = SearchExpression::parse(L"智造 bssc");
+    // 拼音与目录联合匹配（显式开启 matchPath=true）: 智造 bssc
+    auto exprPinyinDir = SearchExpression::parse(L"智造 bssc", matchPathOn);
     EXPECT_TRUE(exprPinyinDir.matches(nestedPassFile, L'D', nestedPassPath));
 
     // 9. 用户真实连字符文件名检索: 019-get_Bom_Lev
@@ -895,8 +901,18 @@ TEST(MftParserTest, IncrementalTypingMultiWordCrossPathSearch) {
     auto res2 = parser->Search(L"星云");
     EXPECT_GE(res2.size(), 1u);
 
-    // 3. 用户追加空格与第二个词 "星云 部署手册" (多词全路径匹配，必须绕开单字文件名缓存，正确命中 部署手册.txt)
-    auto res3 = parser->Search(L"星云 部署手册");
+    // 3. 关闭 matchPath 时搜 "星云 部署手册" 严格只在文件名中匹配，不跨目录误召回 (#122)
+    auto resNameOnly = parser->Search(L"星云 部署手册");
+    EXPECT_TRUE(resNameOnly.empty());
+
+    // 4. 显式使用 path: 语法或开启 matchPath=true 时，必须绕开单字文件名缓存，正确命中 部署手册.txt
+    auto resExplicitPath = parser->Search(L"path:星云 部署手册");
+    ASSERT_EQ(resExplicitPath.size(), 1u);
+    EXPECT_EQ(resExplicitPath[0].fileName, L"部署手册.txt");
+    EXPECT_NE(resExplicitPath[0].fullPath.find(L"226-星云科技"), std::wstring::npos);
+
+    const SearchParseOptions matchPathOn{true, true, false};
+    auto res3 = parser->Search(L"星云 部署手册", 100, {}, nullptr, matchPathOn);
     ASSERT_EQ(res3.size(), 1u);
     EXPECT_EQ(res3[0].fileName, L"部署手册.txt");
     EXPECT_NE(res3[0].fullPath.find(L"226-星云科技"), std::wstring::npos);
@@ -938,27 +954,30 @@ TEST(MftParserTest, SeparableDirMaskPinyinNegationAndMixedOrGroup) {
 
     EXPECT_TRUE(parser->importSnapshot(std::move(mockRecords), 123456ULL, 0x11223344));
 
+    // 本用例专项验证开启路径匹配 (matchPath=true) 时可分离目录掩码、拼音、取反与混合 OR 组加速路径
+    const SearchParseOptions matchPathOn{true, true, false};
+
     // 1. 取反目录词过滤: "星云 部署手册 !备份" 应排除 "历史备份" 子目录下的文件
-    auto resNegDir = parser->Search(L"星云 部署手册 !备份");
+    auto resNegDir = parser->Search(L"星云 部署手册 !备份", 100, {}, nullptr, matchPathOn);
     ASSERT_EQ(resNegDir.size(), 1u);
     EXPECT_EQ(resNegDir[0].fileName, L"部署手册.txt");
 
     // 2. 取反文件名词过滤: "星云 部署手册 !旧" 应排除 "部署手册_旧.txt"
-    auto resNegFile = parser->Search(L"星云 部署手册 !旧");
+    auto resNegFile = parser->Search(L"星云 部署手册 !旧", 100, {}, nullptr, matchPathOn);
     ASSERT_EQ(resNegFile.size(), 1u);
     EXPECT_EQ(resNegFile[0].fileName, L"部署手册.txt");
 
     // 3. 跨目录拼音首字母 + 中文混合搜索: "xykj 部署手册 !备份" 与 "星云 bssc !备份"
-    auto resPinyinDir = parser->Search(L"xykj 部署手册 !备份");
+    auto resPinyinDir = parser->Search(L"xykj 部署手册 !备份", 100, {}, nullptr, matchPathOn);
     ASSERT_EQ(resPinyinDir.size(), 1u);
     EXPECT_EQ(resPinyinDir[0].fileName, L"部署手册.txt");
 
-    auto resPinyinFile = parser->Search(L"星云 bssc !备份");
+    auto resPinyinFile = parser->Search(L"星云 bssc !备份", 100, {}, nullptr, matchPathOn);
     ASSERT_EQ(resPinyinFile.size(), 1u);
     EXPECT_EQ(resPinyinFile[0].fileName, L"部署手册.txt");
 
     // 4. 混合多子句 OR 组 (含 folder: 与普通词): "folder:不存在|星云 部署手册 !备份"
-    auto resMixedOr = parser->Search(L"folder:不存在|星云 部署手册 !备份");
+    auto resMixedOr = parser->Search(L"folder:不存在|星云 部署手册 !备份", 100, {}, nullptr, matchPathOn);
     ASSERT_EQ(resMixedOr.size(), 1u);
     EXPECT_EQ(resMixedOr[0].fileName, L"部署手册.txt");
 
@@ -970,7 +989,7 @@ TEST(MftParserTest, SeparableDirMaskPinyinNegationAndMixedOrGroup) {
     ASSERT_EQ(resMultiExt.size(), 1u);
     EXPECT_EQ(resMultiExt[0].fileName, L"部署手册.txt");
 
-    auto resSemiExt = parser->Search(L"星云 *.log;*.txt !备份 !旧");
+    auto resSemiExt = parser->Search(L"星云 *.log;*.txt !备份 !旧", 100, {}, nullptr, matchPathOn);
     ASSERT_EQ(resSemiExt.size(), 1u);
     EXPECT_EQ(resSemiExt[0].fileName, L"部署手册.txt");
 }
@@ -1555,10 +1574,15 @@ TEST(MftParserHydrationTest, RecycleBinRejectionAndGhostPruning) {
     auto resDeleted = parser.Search(L"智造 部署手册");
     EXPECT_EQ(resDeleted.size(), 0u);
 
-    // 3. 显式搜索包含 recycle 关键字时允许呈现
-    auto resExplicit = parser.Search(L"智造 recycle");
-    EXPECT_EQ(resExplicit.size(), 1u);
-    EXPECT_EQ(resExplicit[0].fileName, L"智造 部署手册.txt");
+    // 3. 显式按路径搜索包含 recycle 目录关键字（path:recycle 或开启 matchPath=true）时允许呈现
+    auto resExplicitPath = parser.Search(L"智造 path:recycle");
+    ASSERT_EQ(resExplicitPath.size(), 1u);
+    EXPECT_EQ(resExplicitPath[0].fileName, L"智造 部署手册.txt");
+
+    const SearchParseOptions matchPathOn{true, true, false};
+    auto resExplicitMatchPath = parser.Search(L"智造 recycle", 100, {}, nullptr, matchPathOn);
+    ASSERT_EQ(resExplicitMatchPath.size(), 1u);
+    EXPECT_EQ(resExplicitMatchPath[0].fileName, L"智造 部署手册.txt");
 }
 
 TEST(MftParserHydrationTest, CaseInsensitiveExcludePatterns) {
@@ -2997,7 +3021,9 @@ TEST(SearchExpressionTest, SeparableDirectoryMaskMultiTermSearchPerformanceAndAc
     const auto start = std::chrono::steady_clock::now();
     SearchExcludeOptions excludeOpts;
     excludeOpts.patterns = {L".git", L"node_modules"};
-    const auto results = parser.Search(L"星云 部署手册", 100, excludeOpts);
+    // 显式开启 matchPath=true 验证跨目录多词可分离掩码性能与精准度；关闭 matchPath 时不跨目录误召回 (#122)
+    const SearchParseOptions matchPathOn{true, true, false};
+    const auto results = parser.Search(L"星云 部署手册", 100, excludeOpts, nullptr, matchPathOn);
     const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start).count();
 
@@ -3005,6 +3031,7 @@ TEST(SearchExpressionTest, SeparableDirectoryMaskMultiTermSearchPerformanceAndAc
     EXPECT_EQ(results[0].fileName, L"部署手册.txt");
     EXPECT_EQ(results[0].fullPath, L"D:\\Projects\\226-星云科技\\部署手册.txt");
     EXPECT_LT(elapsedMs, 100);
+    EXPECT_TRUE(parser.Search(L"星云 部署手册", 100, excludeOpts).empty());
 }
 
 TEST(SearchExpressionTest, MultiKeywordStemMatchingAndBestMatchRanking) {
@@ -3019,13 +3046,18 @@ TEST(SearchExpressionTest, MultiKeywordStemMatchingAndBestMatchRanking) {
     EXPECT_TRUE(exprExtAndKeyword.matches(exactStem, L'D', L"D:\\Work\\log.txt"));
     EXPECT_TRUE(exprExtAndKeyword.matches(prefixStem, L'D', L"D:\\Work\\log_viewer.log"));
     EXPECT_TRUE(exprExtAndKeyword.matches(containStem, L'D', L"D:\\Work\\app_error_log.txt"));
-    // 目录名命中 log 时仍允许跨路径匹配，但 matchRank 排在主干命中之后
-    EXPECT_TRUE(exprExtAndKeyword.matches(noiseLog, L'D', L"D:\\Work\\logs\\20260806_1535.log"));
+    // 关闭 matchPath 时，父目录 logs 不应触发跨路径误命中 (#122)
+    EXPECT_FALSE(exprExtAndKeyword.matches(noiseLog, L'D', L"D:\\Work\\logs\\20260806_1535.log"));
+
+    // 开启 matchPath=true 时，目录名命中 log 允许跨路径匹配，且 matchRank 排在主干命中之后
+    auto exprExtAndKeywordMatchPath =
+        SearchExpression::parse(L"*.log *.txt log", SearchParseOptions{true, true, false});
+    EXPECT_TRUE(exprExtAndKeywordMatchPath.matches(noiseLog, L'D', L"D:\\Work\\logs\\20260806_1535.log"));
 
     EXPECT_EQ(exprExtAndKeyword.calculateRank(exactStem), 1);
     EXPECT_EQ(exprExtAndKeyword.calculateRank(prefixStem), 1);
     EXPECT_EQ(exprExtAndKeyword.calculateRank(containStem), 4);
-    EXPECT_EQ(exprExtAndKeyword.calculateRank(noiseLog), 7);
+    EXPECT_EQ(exprExtAndKeywordMatchPath.calculateRank(noiseLog), 7);
 
     // 2. 验证多关键词主干全词命中优于单主干词+目录词命中
     FileRecord bothInStem{10, 0, L"星云部署手册汇总.txt", L"星云部署手册汇总.txt", L"xybsschz.txt", L"xingyunbushushoucehuizong.txt", false};
@@ -7076,4 +7108,384 @@ TEST(SearchTextMatcherTest, CrossLanguageDiacriticsAndTurkishDottedIFolding) {
     assertTopMatch("strasse", "Hauptstraße Maps");
     assertTopMatch("lodz", "Łódź Płatności");
     assertTopMatch("tieng viet", "Tiếng Việt Input");
+}
+
+// -----------------------------------------------------------------------------
+// GitHub Issue #122 防回退回归测试：
+// 1. matchPath=false 时多词空格查询严格只在文件名内匹配，绝不匹配父目录干扰项；
+// 2. 显式路径语法（\、/、path:、parent:）仍可正常匹配目录，且子句级严格隔离；
+// 3. matchPath=true 及纯文件名场景下，全词命中文件名的 chrome.exe 稳居最前排。
+// -----------------------------------------------------------------------------
+TEST(SearchExpressionTest, Issue122RespectsMatchPathToggleAndPrioritizesFullFilenameMatch) {
+    const SearchParseOptions matchPathOff{true, false, false};
+    const SearchParseOptions matchPathOn{true, true, false};
+
+    FileRecord chromeExe{1, 10, L"chrome.exe", L"chrome.exe", L"chrome.exe", L"chrome.exe", false, FILE_ATTRIBUTE_ARCHIVE, 4096, 1000, 1000};
+    FileRecord chromeProxyExe{2, 10, L"chrome_proxy.exe", L"chrome_proxy.exe", L"chrome_proxy.exe", L"chrome_proxy.exe", false, FILE_ATTRIBUTE_ARCHIVE, 4096, 2000, 2000};
+    FileRecord chromeDriverExe{3, 10, L"chromedriver.exe", L"chromedriver.exe", L"chromedriver.exe", L"chromedriver.exe", false, FILE_ATTRIBUTE_ARCHIVE, 4096, 3000, 3000};
+    FileRecord elevationExe{4, 10, L"elevation_service.exe", L"elevation_service.exe", L"elevation_service.exe", L"elevation_service.exe", false, FILE_ATTRIBUTE_ARCHIVE, 4096, 9000, 9000};
+    FileRecord setupExe{5, 10, L"setup.exe", L"setup.exe", L"setup.exe", L"setup.exe", false, FILE_ATTRIBUTE_ARCHIVE, 4096, 9500, 9500};
+    FileRecord dirOnlyReadme{6, 11, L"readme.txt", L"readme.txt", L"readme.txt", L"readme.txt", false, FILE_ATTRIBUTE_ARCHIVE, 1024, 9900, 9900};
+
+    const std::wstring chromeExePath = L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+    const std::wstring elevationPath = L"C:\\Program Files\\Google\\Chrome\\Application\\elevation_service.exe";
+    const std::wstring setupPath = L"C:\\Program Files\\Google\\Chrome\\Application\\setup.exe";
+    const std::wstring dirOnlyReadmePath = L"C:\\Program Files\\Google\\Chrome\\exe_docs\\readme.txt";
+    const std::wstring slashRunnerPath = L"C:\\Tools\\chrome\\exe_runner.bat";
+
+    // 1. matchPath=false 搜索 "chrome exe"：仅文件名同时包含 chrome 与 exe 的文件命中，目录拼凑项必须排除
+    {
+        const auto expr = SearchExpression::parse(L"chrome exe", matchPathOff);
+        EXPECT_FALSE(expr.requiresFullPath());
+        EXPECT_TRUE(expr.matches(chromeExe, L'C', chromeExePath));
+        EXPECT_TRUE(expr.matches(chromeProxyExe, L'C', L"C:\\Program Files\\Google\\Chrome\\Application\\chrome_proxy.exe"));
+        EXPECT_FALSE(expr.matches(elevationExe, L'C', elevationPath));
+        EXPECT_FALSE(expr.matches(setupExe, L'C', setupPath));
+        EXPECT_FALSE(expr.matches(dirOnlyReadme, L'C', dirOnlyReadmePath));
+
+        // 子句级隔离：叠加 size: 或取反词 !temp 时，正向词 chrome 仍绝不泄漏匹配父目录 Chrome
+        const auto exprWithSize = SearchExpression::parse(L"chrome size:>1kb", matchPathOff);
+        EXPECT_TRUE(exprWithSize.matches(chromeExe, L'C', chromeExePath));
+        EXPECT_FALSE(exprWithSize.matches(elevationExe, L'C', elevationPath));
+
+        const auto exprWithNeg = SearchExpression::parse(L"chrome !temp", matchPathOff);
+        EXPECT_TRUE(exprWithNeg.matches(chromeExe, L'C', chromeExePath));
+        EXPECT_FALSE(exprWithNeg.matches(elevationExe, L'C', elevationPath));
+    }
+
+    // 2. matchPath=false 时，显式路径语法 (\、/、path:、parent:) 仍正常匹配目录
+    {
+        FileRecord slashRunner{7, 12, L"exe_runner.bat", L"exe_runner.bat", L"exe_runner.bat", L"exe_runner.bat", false};
+        const auto exprSlash = SearchExpression::parse(L"chrome\\exe", matchPathOff);
+        EXPECT_TRUE(exprSlash.requiresFullPath());
+        EXPECT_TRUE(exprSlash.matches(slashRunner, L'C', slashRunnerPath));
+        EXPECT_FALSE(exprSlash.matches(slashRunner, L'C', L"C:\\Tools\\other\\exe_runner.bat"));
+
+        const auto exprForwardSlash = SearchExpression::parse(L"Google/Chrome/Application/chrome.exe", matchPathOff);
+        EXPECT_TRUE(exprForwardSlash.matches(chromeExe, L'C', chromeExePath));
+
+        const auto exprPathMod = SearchExpression::parse(L"path:chrome exe", matchPathOff);
+        EXPECT_TRUE(exprPathMod.requiresFullPath());
+        EXPECT_TRUE(exprPathMod.matches(chromeExe, L'C', chromeExePath));
+        EXPECT_TRUE(exprPathMod.matches(elevationExe, L'C', elevationPath));
+        // path:chrome 匹配目录，但普通词 exe 仍严格只匹配文件名，绝不误命中 exe_docs\readme.txt
+        EXPECT_FALSE(exprPathMod.matches(dirOnlyReadme, L'C', dirOnlyReadmePath));
+
+        const auto exprParentMod = SearchExpression::parse(L"parent:Application exe", matchPathOff);
+        EXPECT_TRUE(exprParentMod.matches(chromeExe, L'C', chromeExePath));
+        EXPECT_FALSE(exprParentMod.matches(dirOnlyReadme, L'C', dirOnlyReadmePath));
+    }
+
+    // 3. matchPath=true 搜索 "chrome exe"：全词命中文件名评分显著高于目录拼凑命中
+    {
+        const auto expr = SearchExpression::parse(L"chrome exe", matchPathOn);
+        EXPECT_TRUE(expr.requiresFullPath());
+        EXPECT_TRUE(expr.matches(chromeExe, L'C', chromeExePath));
+        EXPECT_TRUE(expr.matches(elevationExe, L'C', elevationPath));
+        EXPECT_TRUE(expr.matches(dirOnlyReadme, L'C', dirOnlyReadmePath));
+
+        const int rankChrome = expr.calculateRank(chromeExe);
+        const int rankProxy = expr.calculateRank(chromeProxyExe);
+        const int rankDriver = expr.calculateRank(chromeDriverExe);
+        const int rankElevation = expr.calculateRank(elevationExe);
+        const int rankDirOnly = expr.calculateRank(dirOnlyReadme);
+
+        EXPECT_EQ(rankChrome, 0);
+        EXPECT_LT(rankChrome, rankProxy);
+        EXPECT_LT(rankChrome, rankDriver);
+        EXPECT_LT(rankProxy, rankElevation);
+        EXPECT_LT(rankElevation, rankDirOnly);
+        EXPECT_FALSE(expr.isDirectoryFallbackRank(rankChrome));
+        EXPECT_FALSE(expr.isDirectoryFallbackRank(rankProxy));
+        EXPECT_TRUE(expr.isDirectoryFallbackRank(rankElevation));
+        EXPECT_TRUE(expr.isDirectoryFallbackRank(rankDirOnly));
+    }
+
+    // 4. MftParser 端到端全链路验证（含 Program Files vs 用户目录跨层排序防倒挂 + 修改时间更晚的派生文件）
+    {
+        MftParser parser;
+        ASSERT_TRUE(parser.Initialize('C'));
+        parser.setRealTimeValidation(false);
+
+        std::vector<FileRecordInit> records;
+        auto addDir = [&](uint64_t frn, uint64_t parent, const wchar_t* name) {
+            FileRecordInit d{};
+            d.fileReferenceNumber = frn;
+            d.parentFileReferenceNumber = parent;
+            d.fileName = name;
+            d.isDirectory = true;
+            d.fileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+            records.push_back(std::move(d));
+        };
+        auto addFile = [&](uint64_t frn, uint64_t parent, const wchar_t* name, uint64_t writeTime) {
+            FileRecordInit f{};
+            f.fileReferenceNumber = frn;
+            f.parentFileReferenceNumber = parent;
+            f.fileName = name;
+            f.isDirectory = false;
+            f.fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
+            f.fileSize = 4096;
+            f.lastWriteTime = writeTime;
+            records.push_back(std::move(f));
+        };
+
+        // C:\Program Files\Google\Chrome\Application\{chrome.exe, chrome_proxy.exe, chromedriver.exe, elevation_service.exe}
+        addDir(10, 0, L"Program Files");
+        addDir(11, 10, L"Google");
+        addDir(12, 11, L"Chrome");
+        addDir(13, 12, L"Application");
+        addFile(101, 13, L"chrome.exe", 133500000000000000ULL);
+        addFile(102, 13, L"chrome_proxy.exe", 133900000000000000ULL);      // 修改时间更新
+        addFile(103, 13, L"chromedriver.exe", 133950000000000000ULL);      // 修改时间更新
+        addFile(104, 13, L"elevation_service.exe", 134000000000000000ULL); // 目录拼凑干扰项
+
+        // C:\Users\alice\Downloads\chrome_installer.exe (用户目录 PrimaryUser，派生名非精确)
+        // C:\Users\alice\Documents\Chrome\elevation_service.exe (用户目录 PrimaryUser，纯目录拼凑干扰项)
+        addDir(20, 0, L"Users");
+        addDir(21, 20, L"alice");
+        addDir(22, 21, L"Downloads");
+        addDir(23, 21, L"Documents");
+        addDir(24, 23, L"Chrome");
+        addFile(201, 22, L"chrome_installer.exe", 134100000000000000ULL);
+        addFile(202, 24, L"elevation_service.exe", 134200000000000000ULL);
+
+        ASSERT_TRUE(parser.importSnapshot(std::move(records), 5000ULL, parser.getVolumeSerialNumber()));
+
+        // 4a. matchPath=false 搜 "chrome exe"：elevation_service.exe 彻底不出现，且 chrome.exe 稳居第 1 位
+        const auto hitsOff = parser.Search(L"chrome exe", 50, {}, nullptr, matchPathOff);
+        ASSERT_EQ(hitsOff.size(), 4u);
+        EXPECT_EQ(hitsOff[0].fileName, L"chrome.exe");
+        for (const auto& h : hitsOff) {
+            EXPECT_NE(h.fileName, L"elevation_service.exe");
+        }
+
+        // 4b. matchPath=true 搜 "chrome exe"：两者均召回，但 chrome.exe 仍稳居第 1 位，
+        //     且所有全词命中文件名的结果均严格排在目录拼凑命中 (elevation_service.exe) 之前
+        const auto hitsOn = parser.Search(L"chrome exe", 50, {}, nullptr, matchPathOn);
+        ASSERT_EQ(hitsOn.size(), 6u);
+        EXPECT_EQ(hitsOn[0].fileName, L"chrome.exe");
+
+        size_t lastFullNameIdx = 0;
+        size_t firstDirFallbackIdx = hitsOn.size();
+        for (size_t i = 0; i < hitsOn.size(); ++i) {
+            if (hitsOn[i].fileName == L"elevation_service.exe") {
+                firstDirFallbackIdx = (std::min)(firstDirFallbackIdx, i);
+            } else {
+                lastFullNameIdx = i;
+            }
+        }
+        EXPECT_LT(lastFullNameIdx, firstDirFallbackIdx)
+            << "Full-filename matches must strictly outrank directory-concatenated matches even across PathTiers";
+
+        // 4c. 纯文件名单关键词搜 "chrome"（matchPath=false）：
+        //     同目录下精确主干 chrome.exe 即使修改时间早于 chrome_proxy.exe / chromedriver.exe 也稳排其前
+        const auto singleHits = parser.Search(L"chrome", 50, {}, nullptr, matchPathOff);
+        size_t idxChromeExe = singleHits.size();
+        size_t idxChromeProxy = singleHits.size();
+        size_t idxChromeDriver = singleHits.size();
+        for (size_t i = 0; i < singleHits.size(); ++i) {
+            if (singleHits[i].fileName == L"chrome.exe") idxChromeExe = i;
+            if (singleHits[i].fileName == L"chrome_proxy.exe") idxChromeProxy = i;
+            if (singleHits[i].fileName == L"chromedriver.exe") idxChromeDriver = i;
+        }
+        ASSERT_LT(idxChromeExe, singleHits.size());
+        ASSERT_LT(idxChromeProxy, singleHits.size());
+        ASSERT_LT(idxChromeDriver, singleHits.size());
+        EXPECT_LT(idxChromeExe, idxChromeProxy);
+        EXPECT_LT(idxChromeExe, idxChromeDriver);
+    }
+}
+
+#include "search/EverythingIpcBridge.h"
+
+TEST(EverythingIpcBridgeTest, BinaryProtocolQuery1Query2SortAndLiveHwndRoundtrip) {
+    using namespace tools3000::search;
+    using namespace EverythingIpcConstants;
+
+    // 1. 验证 MftParser::isFallbackDirectoryWalk() 状态导出接口
+    MftParser parser;
+    EXPECT_FALSE(parser.isFallbackDirectoryWalk());
+
+    // 2. 验证 splitFullPath 对根目录与子目录的准确切分
+    {
+        std::wstring parent, name;
+        EverythingIpcBridge::splitFullPath(L"C:\\Users\\Alice\\report.pdf", parent, name);
+        EXPECT_EQ(parent, L"C:\\Users\\Alice");
+        EXPECT_EQ(name, L"report.pdf");
+
+        EverythingIpcBridge::splitFullPath(L"D:\\readme.txt", parent, name);
+        EXPECT_EQ(parent, L"D:\\");
+        EXPECT_EQ(name, L"readme.txt");
+    }
+
+    // 3. 验证 QUERY2W 二进制解码与 LIST2 升序字段序列化
+    {
+        std::vector<uint8_t> pkt(28, 0u);
+        uint32_t hdr[7] = {
+            0x1234u, 77u, kFlagMatchCase | kFlagMatchPath,
+            0u, 10u,
+            kReqFileName | kReqPath | kReqFullPathAndFileName | kReqExtension | kReqSize | kReqDateModified | kReqAttributes,
+            kSortSizeDesc
+        };
+        std::memcpy(pkt.data(), hdr, sizeof(hdr));
+        const std::wstring qStr = L"*.pdf";
+        const auto* rawW = reinterpret_cast<const uint8_t*>(qStr.c_str());
+        pkt.insert(pkt.end(), rawW, rawW + (qStr.size() + 1) * sizeof(wchar_t));
+
+        COPYDATASTRUCT cds{};
+        cds.dwData = kCopyDataQuery2W;
+        cds.cbData = static_cast<DWORD>(pkt.size());
+        cds.lpData = pkt.data();
+
+        EverythingIpcQuery parsed{};
+        ASSERT_TRUE(EverythingIpcBridge::parseCopyDataQuery(cds, parsed));
+        EXPECT_TRUE(parsed.isVersion2);
+        EXPECT_TRUE(parsed.isUnicode);
+        EXPECT_EQ(parsed.replyHwndRaw, 0x1234u);
+        EXPECT_EQ(parsed.replyCopyDataMessage, 77u);
+        EXPECT_EQ(parsed.searchString, L"*.pdf");
+        EXPECT_EQ(parsed.sortType, kSortSizeDesc);
+
+        EverythingIpcQueryReply reply{};
+        reply.totalItems = 2;
+        reply.totalFolders = 1;
+        reply.totalFiles = 1;
+        reply.items = {
+            {L"small.pdf", L"C:\\Docs", L"C:\\Docs\\small.pdf", false, 512, 1000, 2000, 3000, FILE_ATTRIBUTE_ARCHIVE},
+            {L"BigDir", L"C:\\Docs", L"C:\\Docs\\BigDir", true, 0, 1000, 5000, 3000, FILE_ATTRIBUTE_DIRECTORY},
+        };
+        EverythingIpcBridge::sortResultItems(reply.items, kSortSizeDesc);
+        EXPECT_EQ(reply.items[0].fileName, L"small.pdf");
+
+        const auto bin = EverythingIpcBridge::serializeList2Response(parsed, reply);
+        ASSERT_GT(bin.size(), 20u + 16u);
+        uint32_t outHdr[5]{};
+        std::memcpy(outHdr, bin.data(), sizeof(outHdr));
+        EXPECT_EQ(outHdr[0], 2u); // totitems
+        EXPECT_EQ(outHdr[1], 2u); // numitems
+        EXPECT_EQ(outHdr[3], parsed.requestFlags);
+
+        // 解读第 0 条目的 dataOffset 并校验 FILE_NAME + SIZE 字段
+        uint32_t item0[2]{};
+        std::memcpy(item0, bin.data() + 20u, sizeof(item0));
+        EXPECT_EQ(item0[0], 0u); // file (not folder)
+        size_t pos = item0[1];
+        auto readCountedW = [&]() -> std::wstring {
+            uint32_t len = 0;
+            std::memcpy(&len, bin.data() + pos, 4);
+            pos += 4;
+            std::wstring s(reinterpret_cast<const wchar_t*>(bin.data() + pos), len);
+            pos += (len + 1) * sizeof(wchar_t);
+            return s;
+        };
+        EXPECT_EQ(readCountedW(), L"small.pdf");
+        EXPECT_EQ(readCountedW(), L"C:\\Docs");
+        EXPECT_EQ(readCountedW(), L"C:\\Docs\\small.pdf");
+        EXPECT_EQ(readCountedW(), L"pdf");
+        uint64_t outSize = 0;
+        std::memcpy(&outSize, bin.data() + pos, 8);
+        EXPECT_EQ(outSize, 512u);
+    }
+
+    // 4. 真实 HWND 回环实测：验证 WM_USER 版本/DB 健康检查绝不提前触发查询 (严守 DEMAND_START) + WM_COPYDATA 双向通信
+    const std::wstring testClass = L"TOOLS3000_EVERYTHING_IPC_TEST_" + std::to_wstring(GetCurrentProcessId());
+    EverythingIpcBridge bridge;
+    std::atomic<int> queryInvocations{0};
+
+    ASSERT_TRUE(bridge.start(
+        [&](const EverythingIpcQuery& q) -> EverythingIpcQueryReply {
+            queryInvocations.fetch_add(1, std::memory_order_acq_rel);
+            EverythingIpcQueryReply r{};
+            r.totalFiles = 1;
+            r.totalItems = 1;
+            r.items.push_back({
+                L"matched_" + q.searchString + L".txt",
+                L"D:\\Work",
+                L"D:\\Work\\matched_" + q.searchString + L".txt",
+                false, 4096, 100, 200, 300, FILE_ATTRIBUTE_ARCHIVE
+            });
+            return r;
+        },
+        []() { return true; },
+        testClass.c_str()));
+
+    ASSERT_TRUE(bridge.status().active);
+    ASSERT_NE(bridge.hwnd(), nullptr);
+
+    // WM_USER 版本与 DB 状态探测绝不触发后端查询回调（100% DEMAND_START 守卫）
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdGetMajorVersion, 0), kCompatMajorVersion);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdGetMinorVersion, 0), kCompatMinorVersion);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsDbLoaded, 0), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsAdmin, 0), 1);
+    EXPECT_EQ(queryInvocations.load(), 0) << "Starting bridge or probing WM_USER must NEVER wake search backend";
+
+    // 创建临时接收窗接收异步/同步 WM_COPYDATA 回包
+    struct ReplyReceiver {
+        bool received = false;
+        ULONG_PTR replyTag = 0;
+        std::vector<uint8_t> bytes;
+        static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+            auto* self = reinterpret_cast<ReplyReceiver*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+            if (m == WM_NCCREATE) {
+                self = static_cast<ReplyReceiver*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
+                SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            }
+            if (m == WM_COPYDATA && self) {
+                const auto* rcds = reinterpret_cast<const COPYDATASTRUCT*>(l);
+                if (rcds && rcds->lpData && rcds->cbData > 0) {
+                    self->received = true;
+                    self->replyTag = rcds->dwData;
+                    const auto* p = static_cast<const uint8_t*>(rcds->lpData);
+                    self->bytes.assign(p, p + rcds->cbData);
+                }
+                return TRUE;
+            }
+            return DefWindowProcW(h, m, w, l);
+        }
+    } receiver;
+
+    const std::wstring recvClass = L"TOOLS3000_EVERYTHING_RECV_" + std::to_wstring(GetCurrentProcessId());
+    WNDCLASSEXW rwc{sizeof(rwc)};
+    rwc.lpfnWndProc = ReplyReceiver::proc;
+    rwc.hInstance = GetModuleHandleW(nullptr);
+    rwc.lpszClassName = recvClass.c_str();
+    RegisterClassExW(&rwc);
+    HWND recvHwnd = CreateWindowExW(0, recvClass.c_str(), L"Recv", WS_POPUP, 0, 0, 0, 0,
+                                    nullptr, nullptr, rwc.hInstance, &receiver);
+    ASSERT_NE(recvHwnd, nullptr);
+
+    std::vector<uint8_t> q2pkt(28, 0u);
+    uint32_t q2hdr[7] = {
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(recvHwnd)),
+        999u, 0u, 0u, 20u,
+        kReqFileName | kReqFullPathAndFileName | kReqSize,
+        kSortNameAsc
+    };
+    std::memcpy(q2pkt.data(), q2hdr, sizeof(q2hdr));
+    const std::wstring kw = L"demo";
+    const auto* kwBytes = reinterpret_cast<const uint8_t*>(kw.c_str());
+    q2pkt.insert(q2pkt.end(), kwBytes, kwBytes + (kw.size() + 1) * sizeof(wchar_t));
+
+    COPYDATASTRUCT sendCds{};
+    sendCds.dwData = kCopyDataQuery2W;
+    sendCds.cbData = static_cast<DWORD>(q2pkt.size());
+    sendCds.lpData = q2pkt.data();
+
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_COPYDATA, reinterpret_cast<WPARAM>(recvHwnd),
+                           reinterpret_cast<LPARAM>(&sendCds)), TRUE);
+    EXPECT_EQ(queryInvocations.load(), 1);
+    EXPECT_TRUE(receiver.received);
+    EXPECT_EQ(receiver.replyTag, 999u);
+    ASSERT_GE(receiver.bytes.size(), 28u);
+    uint32_t outTot = 0, outNum = 0;
+    std::memcpy(&outTot, receiver.bytes.data(), 4);
+    std::memcpy(&outNum, receiver.bytes.data() + 4, 4);
+    EXPECT_EQ(outTot, 1u);
+    EXPECT_EQ(outNum, 1u);
+    EXPECT_EQ(bridge.status().handledQueries, 1u);
+
+    DestroyWindow(recvHwnd);
+    UnregisterClassW(recvClass.c_str(), rwc.hInstance);
+    bridge.stop();
+    EXPECT_FALSE(bridge.status().active);
 }

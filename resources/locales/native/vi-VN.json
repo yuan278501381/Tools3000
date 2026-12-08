@@ -1367,5 +1367,11 @@
   "高刷||Smooth": "Siêu mượt",
   "高精度||Medium": "Độ chính xác cao",
   "默认||Default": "Mặc định",
-  "鼠标自动运镜||Auto Zoom": "Thu phóng theo chuột"
+  "鼠标自动运镜||Auto Zoom": "Thu phóng theo chuột",
+  "No QR code found in selection": "Không tìm thấy mã QR trong vùng chọn",
+  "{0} QR codes detected": "Đã nhận diện {0} mã QR",
+  "QR Code Result": "Kết quả mã QR",
+  "TXT": "VĂN BẢN",
+  "Scan QR Code": "Quét mã QR",
+  "Scan QR code": "Quét mã QR"
 }

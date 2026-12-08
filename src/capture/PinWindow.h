@@ -18,6 +18,7 @@
 #include "capture/PinInputController.h"
 #include "capture/PinMemoryGovernor.h"
 #include "capture/PinOcrTypes.h"
+#include "capture/PinBorderChromeWindow.h"
 #include "capture/MarkupEngine.h"
 #include "capture/InPlaceTranslateEngine.h"
 #include "core/utils/WindowImeGuard.h"
@@ -202,6 +203,15 @@ public:
 
     /// 清除过期译图并取消在途翻译请求
     void clearTranslationState();
+
+    /// 直接注入已完成计算的译图与译文段落（供原地无痕浮层 / 独立工作台 0ms 升格为常驻贴图复用，零二次重译）
+    void injectPrecomputedTranslation(cv::Mat translatedImage,
+                                      std::vector<TranslationParagraph> paragraphs,
+                                      std::string targetLang = {},
+                                      std::string providerUsed = {},
+                                      std::wstring providerShort = {},
+                                      std::wstring providerDetail = {},
+                                      bool showImmediately = true);
 
     bool isShowingTranslation() const noexcept {
         return m_showingTranslation && (!m_translatedImage.empty() || !m_translatedVault.empty());
@@ -436,6 +446,7 @@ public:
     static PinHoverToolbarOptions configuredHoverToolbarOptions() noexcept;
     static bool isDragFirstInteractionMode() noexcept;
     static bool isPinBorderEnabled() noexcept;
+    static PinBorderStyle pinBorderStyle() noexcept;
 
     /// 当前贴图数量
     static size_t count() { return s_instances.size(); }
@@ -444,6 +455,9 @@ public:
     static std::shared_ptr<PinWindow> latestInstance() {
         return s_instances.empty() ? nullptr : s_instances.back();
     }
+
+    /// 光标驻留接力唤醒入口：当外置浮条释放/交接时若光标正停在另一张贴图表面，立即唤醒其工具栏
+    static void notifyCursorRestOnHwnd(HWND targetHwnd);
 
     /// 模块级后台 OCR 线程停机门禁与安全排空（插件卸载前等待在途识别线程退出，杜绝 FreeLibrary 崩溃）
     static void resetModuleShutdown() noexcept;
@@ -466,6 +480,7 @@ private:
     void render();
     void onExternalFloatingBarHoverEnter();
     void onExternalFloatingBarHoverLeave();
+    void onExternalFloatingBarOwnershipLost();
     bool hitTestOcrBlockAtClientPoint(int x, int y) const;
     void applyLayeredOpacity();  // 按 opacity × 穿透提示系数 应用分层透明度
     void handleMouseWheel(WPARAM wParam, LPARAM lParam);

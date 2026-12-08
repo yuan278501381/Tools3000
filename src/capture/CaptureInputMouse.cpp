@@ -96,6 +96,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 if (actionShortcuts.pin.isMouseButton() ||
                     actionShortcuts.ocr.isMouseButton() ||
                     actionShortcuts.translate.isMouseButton() ||
+                    actionShortcuts.qrCode.isMouseButton() ||
                     actionShortcuts.scrollCapture.isMouseButton()) {
                     return 0;
                 }
@@ -142,6 +143,9 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                                 break;
                             case CaptureShortcutAction::TranslateSelection:
                                 btn.command = ToolbarCommand::Translate;
+                                break;
+                            case CaptureShortcutAction::ScanQrCodeSelection:
+                                btn.command = ToolbarCommand::ScanQrCode;
                                 break;
                             case CaptureShortcutAction::StartScrollCapture:
                                 btn.command = ToolbarCommand::ScrollCapture;
@@ -313,6 +317,67 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
                 float px = static_cast<float>(point.x);
                 float py = static_cast<float>(point.y);
+
+                // 0.5 主动识别二维码多码微晶结果浮窗（点击复制/安全打开链接，默认操作后自动退出截图，按住 Ctrl 保留继续标注）
+                if (m_state->qrResultPopup.visible) {
+                    const auto hitQrRect = [&](const D2D1_RECT_F& rc) {
+                        return rc.right > rc.left && rc.bottom > rc.top &&
+                               px >= rc.left && px <= rc.right && py >= rc.top && py <= rc.bottom;
+                    };
+                    if (hitQrRect(m_state->qrResultPopup.panelRect)) {
+                        if (hitQrRect(m_state->qrResultPopup.closeRect)) {
+                            m_state->qrResultPopup.reset();
+                            m_state->toolbarLayoutValid = false;
+                            m_renderer->invalidate();
+                            return 0;
+                        }
+                        const bool keepOpen = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                        for (const auto& row : m_state->qrResultPopup.rows) {
+                            if (row.isUrl && hitQrRect(row.openRect)) {
+                                const std::string safeUrl = extractSafeHttpUrl(row.text);
+                                if (!safeUrl.empty()) {
+                                    const std::wstring wUrl = tools3000::core::WinUtils::utf8ToWstring(safeUrl);
+                                    HINSTANCE execRes = ShellExecuteW(
+                                        nullptr, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                                    if (reinterpret_cast<INT_PTR>(execRes) > 32) {
+                                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                                            tools3000::core::trWCstr(L"已打开二维码链接", L"Opened QR link")});
+                                    } else {
+                                        tools3000::core::WinUtils::copyToClipboard(wUrl, hwnd);
+                                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                                            tools3000::core::trWCstr(L"已复制二维码链接", L"Copied QR link")});
+                                    }
+                                    if (!keepOpen && m_cancelCb) {
+                                        m_cancelCb();
+                                    }
+                                }
+                                return 0;
+                            }
+                            if (hitQrRect(row.copyRect) || hitQrRect(row.rowRect)) {
+                                tools3000::core::WinUtils::copyToClipboard(
+                                    tools3000::core::WinUtils::utf8ToWstring(row.text), hwnd);
+                                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                                    row.isUrl
+                                        ? tools3000::core::trWCstr(L"已复制二维码链接", L"Copied QR link")
+                                        : tools3000::core::trWCstr(L"已复制二维码内容到剪贴板", L"Copied QR code content to clipboard")});
+                                if (!keepOpen && m_cancelCb) {
+                                    m_cancelCb();
+                                }
+                                return 0;
+                            }
+                        }
+                        return 0; // 点击在浮窗留白区，消费事件不穿透
+                    } else {
+                        const ToolbarButton* hitBtn = hitTestToolbar(point);
+                        const bool clickedQrTrigger = (hitBtn && hitBtn->command == ToolbarCommand::ScanQrCode);
+                        m_state->qrResultPopup.reset();
+                        m_state->toolbarLayoutValid = false;
+                        m_renderer->invalidate();
+                        if (clickedQrTrigger) {
+                            return 0; // 点击工具栏二维码按钮完成 Toggle 收起，防立刻重开
+                        }
+                    }
+                }
 
                 // 1. 严格按渲染 Z 序自顶向下检测已展开弹出层（尺寸菜单 / 下拉菜单 / 样式子菜单），优先级高于底层 HUD 与二维码胶囊
                 if (m_state->isSizeMenuOpen) {
@@ -2111,6 +2176,47 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
                 // 多项二级菜单「鼠标移过即显、移出即隐」控制器（严格安全走廊防抖）
                 updateHoverMenuStateOnMouseMove(hwnd, m_state->currentCursor, false);
+
+                // 探测多码二维码结果浮窗悬停态
+                if (m_state->qrResultPopup.visible &&
+                    m_state->qrResultPopup.panelRect.right > m_state->qrResultPopup.panelRect.left) {
+                    const auto overQrRect = [&](const D2D1_RECT_F& rc) {
+                        return rc.right > rc.left && rc.bottom > rc.top &&
+                               m_state->currentCursor.x >= rc.left && m_state->currentCursor.x <= rc.right &&
+                               m_state->currentCursor.y >= rc.top && m_state->currentCursor.y <= rc.bottom;
+                    };
+                    const bool nextClose = overQrRect(m_state->qrResultPopup.closeRect);
+                    int nextRow = -1;
+                    int nextAction = 0;
+                    if (!nextClose && overQrRect(m_state->qrResultPopup.panelRect)) {
+                        for (int i = 0; i < static_cast<int>(m_state->qrResultPopup.rows.size()); ++i) {
+                            const auto& row = m_state->qrResultPopup.rows[static_cast<size_t>(i)];
+                            if (row.isUrl && overQrRect(row.openRect)) {
+                                nextRow = i;
+                                nextAction = 2;
+                                break;
+                            }
+                            if (overQrRect(row.copyRect)) {
+                                nextRow = i;
+                                nextAction = 1;
+                                break;
+                            }
+                            if (overQrRect(row.rowRect)) {
+                                nextRow = i;
+                                nextAction = 0;
+                                break;
+                            }
+                        }
+                    }
+                    if (nextClose != m_state->qrResultPopup.hoveredClose ||
+                        nextRow != m_state->qrResultPopup.hoveredRow ||
+                        nextAction != m_state->qrResultPopup.hoveredAction) {
+                        m_state->qrResultPopup.hoveredClose = nextClose;
+                        m_state->qrResultPopup.hoveredRow = nextRow;
+                        m_state->qrResultPopup.hoveredAction = nextAction;
+                        m_renderer->invalidate();
+                    }
+                }
 
                 // 探测二维码胶囊及多码切换/打开链接独立热区悬停态
                 if (!m_state->detectedQrText.empty() && m_state->qrChipRect.right > m_state->qrChipRect.left) {

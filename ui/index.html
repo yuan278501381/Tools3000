@@ -13,11 +13,14 @@
         try {
           var pref = localStorage.getItem('tools3000:theme');
           var accent = localStorage.getItem('tools3000:accent-color') || 'blue';
+          var rawUiFont = (localStorage.getItem('tools3000:ui-font') || 'auto').trim().toLowerCase();
+          var uiFontAttr = (rawUiFont === 'system' || rawUiFont === 'yahei') ? 'system' : 'bundled';
           var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
           var theme = pref === 'light' || pref === 'dark' ? pref : (dark ? 'dark' : 'light');
           var root = document.documentElement;
           root.setAttribute('data-theme', theme);
           root.setAttribute('data-accent', accent);
+          root.setAttribute('data-ui-font', uiFontAttr);
           root.style.colorScheme = theme;
           var rawPref = (localStorage.getItem('tools3000:language') || 'auto').trim().toLowerCase().replace(/_/g, '-');
           var storedSys = (localStorage.getItem('tools3000:system-language') || '').trim().toLowerCase().replace(/_/g, '-');

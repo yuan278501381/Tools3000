@@ -22,6 +22,7 @@ import {
 import { CloudBackupCard } from '../components/business/CloudBackupCard';
 import { CustomLanguagePackPanel } from '../components/business/CustomLanguagePackPanel';
 import { FileManagerSettingsSection } from '../components/business/FileManagerSettingsSection';
+import { HotkeyAppExclusionBar } from '../components/business/HotkeyAppExclusionBar';
 import { PrivacyPingPreviewCard } from '../components/business/PrivacyPingPreviewCard';
 import type { NavId } from '../config/routes';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
@@ -29,9 +30,13 @@ import {
   applyLocalAppearance,
   isAccentColor,
   isThemePreference,
+  isUiFontPreference,
+  normalizeUiFontPreference,
   persistAppearanceToBackend,
   readStoredAccent,
   readStoredTheme,
+  readStoredUiFont,
+  type UiFontPreference,
 } from '../hooks/useAppearance';
 import {
   SUPPORTED_LANGUAGES,
@@ -119,6 +124,7 @@ interface GeneralSettings {
   logRetentionDays?: number;
   theme: string;
   accentColor?: string;
+  fontFamily?: UiFontPreference;
   trayIconTheme?: string;
   trayLeftClickAction?: TrayLeftClickAction;
   trayLeftClickFeature?: TrayLeftClickFeature;
@@ -157,6 +163,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     logRetentionDays: 7,
     theme: readStoredTheme('dark'),
     accentColor: readStoredAccent('blue'),
+    fontFamily: readStoredUiFont('auto'),
     trayIconTheme: 'system',
     trayLeftClickAction: 'double_click',
     trayLeftClickFeature: 'screenshot',
@@ -167,8 +174,41 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
   const [customPacks, setCustomPacks] = useState<CustomLanguagePackSummary[]>([]);
   const [customPacksDir, setCustomPacksDir] = useState<string>('');
   const [loadingCustomPacks, setLoadingCustomPacks] = useState(false);
+  const [globalExcludedApps, setGlobalExcludedApps] = useState<string[]>([]);
 
   const { t } = useTranslation();
+
+  const refreshGlobalExcludedApps = useCallback(async () => {
+    try {
+      const exclusionData = await bridgeRequest<{ global?: string[] }>('hotkey.getExclusions');
+      if (exclusionData && Array.isArray(exclusionData.global)) {
+        setGlobalExcludedApps(exclusionData.global);
+      }
+    } catch {
+      // 静默兜底，避免影响初始化及单测环境
+    }
+  }, []);
+
+  const handleSaveGlobalExclusions = useCallback(async (nextApps: string[]) => {
+    const previous = globalExcludedApps;
+    setGlobalExcludedApps(nextApps);
+    try {
+      const res = await bridgeRequest<OperationResult & { apps?: string[] }>('hotkey.setGlobalExclusions', {
+        apps: nextApps,
+      });
+      if (res && res.success === false) {
+        throw new Error(res.error || t('hotkeyExclusion.saveFailed', 'Failed to save excluded apps'));
+      }
+      if (res && Array.isArray(res.apps)) {
+        setGlobalExcludedApps(res.apps);
+      }
+    } catch (error) {
+      setGlobalExcludedApps(previous);
+      toast.error(t('hotkeyExclusion.saveFailed', 'Failed to save excluded apps'), {
+        description: String(error),
+      });
+    }
+  }, [globalExcludedApps, t]);
 
   const refreshCustomPacks = useCallback(async (): Promise<CustomLanguagePackSummary[]> => {
     setLoadingCustomPacks(true);
@@ -228,9 +268,19 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     window.dispatchEvent(new CustomEvent('tools3000:language-changed', { detail: normalizedPref }));
   }, []);
 
-  // 初始化获取设置与已安装自定义语言包列表
+  // 初始化获取设置、全局免打扰进程黑名单与已安装自定义语言包列表
   useEffect(() => {
     let cancelled = false;
+    void bridgeRequest<{ global?: string[] }>('hotkey.getExclusions')
+      .then((exclusionData) => {
+        if (cancelled) return;
+        if (exclusionData && Array.isArray(exclusionData.global)) {
+          setGlobalExcludedApps(exclusionData.global);
+        }
+      })
+      .catch(() => {
+        // 静默兜底，避免影响 GeneralPage 初始化及单测环境
+      });
     void listCustomLanguagePacks()
       .then((packRes) => {
         if (cancelled || !packRes || !packRes.success) return;
@@ -245,12 +295,20 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     bridgeRequest<GeneralSettings>('general.getSettings')
       .then((res) => {
         if (cancelled) return;
-        setSettings(prev => ({ ...prev, ...res }));
+        setSettings(prev => ({
+          ...prev,
+          ...res,
+          fontFamily: normalizeUiFontPreference(res.fontFamily, 'auto'),
+        }));
         if (isAccentColor(res.accentColor)) {
           setAccent(res.accentColor);
         }
         applyLocalAppearance(
-          { theme: res.theme, accentColor: res.accentColor },
+          {
+            theme: res.theme,
+            accentColor: res.accentColor,
+            fontFamily: normalizeUiFontPreference(res.fontFamily, 'auto'),
+          },
           { dispatchEvents: false },
         );
         const osSystemLang = res.rawSystemLanguage || res.systemLanguage;
@@ -277,7 +335,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
   // 监听后端 appearance:changed 事件与自定义语言包变更事件，保持页面双向数据同步
   useBridgeEvent('appearance:changed', (data: unknown) => {
     if (!data || typeof data !== 'object') return;
-    const payload = data as { theme?: unknown; accentColor?: unknown };
+    const payload = data as { theme?: unknown; accentColor?: unknown; fontFamily?: unknown };
     if (isThemePreference(payload.theme)) {
       setSettings(prev => ({ ...prev, theme: payload.theme as string }));
     }
@@ -285,10 +343,28 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
       setAccent(payload.accentColor);
       setSettings(prev => ({ ...prev, accentColor: payload.accentColor as string }));
     }
+    if (isUiFontPreference(payload.fontFamily)) {
+      setSettings(prev => ({
+        ...prev,
+        fontFamily: normalizeUiFontPreference(payload.fontFamily, 'auto'),
+      }));
+    }
   });
 
   useBridgeEvent('i18n:customPacksChanged', () => {
     void refreshCustomPacks();
+  });
+
+  useBridgeEvent('hotkeys:changed', (data: unknown) => {
+    if (
+      data &&
+      typeof data === 'object' &&
+      Array.isArray((data as { globalExcludedApps?: unknown }).globalExcludedApps)
+    ) {
+      setGlobalExcludedApps((data as { globalExcludedApps: string[] }).globalExcludedApps);
+      return;
+    }
+    void refreshGlobalExcludedApps();
   });
 
   useEffect(() => {
@@ -348,6 +424,8 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
         await applyLanguagePreference(String(localValue));
       } else if (key === 'theme') {
         applyLocalAppearance({ theme: localValue });
+      } else if (key === 'fontFamily') {
+        applyLocalAppearance({ fontFamily: localValue });
       }
     };
     await applyLocalValue(value);
@@ -440,8 +518,9 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
         setAccent(refreshed.accentColor);
       }
       applyLanguagePreference(refreshed.language, refreshed.rawSystemLanguage || refreshed.systemLanguage);
-      applyLocalAppearance({ theme: refreshed.theme, accentColor: refreshed.accentColor });
-      void persistAppearanceToBackend({ theme: refreshed.theme, accentColor: refreshed.accentColor });
+      applyLocalAppearance({ theme: refreshed.theme, accentColor: refreshed.accentColor, fontFamily: refreshed.fontFamily });
+      void persistAppearanceToBackend({ theme: refreshed.theme, accentColor: refreshed.accentColor, fontFamily: refreshed.fontFamily });
+      void refreshGlobalExcludedApps();
     } catch (e) {
       toast.error(t('general.importFailed'), { description: String(e) });
     }
@@ -459,8 +538,9 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
         setAccent(res.accentColor);
       }
       applyLanguagePreference(res.language, res.rawSystemLanguage || res.systemLanguage);
-      applyLocalAppearance({ theme: res.theme, accentColor: res.accentColor });
-      void persistAppearanceToBackend({ theme: res.theme, accentColor: res.accentColor });
+      applyLocalAppearance({ theme: res.theme, accentColor: res.accentColor, fontFamily: res.fontFamily });
+      void persistAppearanceToBackend({ theme: res.theme, accentColor: res.accentColor, fontFamily: res.fontFamily });
+      void refreshGlobalExcludedApps();
     } catch (e) {
       toast.error(t('general.resetFailed'), { description: String(e) });
     }
@@ -474,12 +554,13 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
         setAccent(res.accentColor);
       }
       applyLanguagePreference(res.language, res.rawSystemLanguage || res.systemLanguage);
-      applyLocalAppearance({ theme: res.theme, accentColor: res.accentColor });
-      void persistAppearanceToBackend({ theme: res.theme, accentColor: res.accentColor });
+      applyLocalAppearance({ theme: res.theme, accentColor: res.accentColor, fontFamily: res.fontFamily });
+      void persistAppearanceToBackend({ theme: res.theme, accentColor: res.accentColor, fontFamily: res.fontFamily });
+      void refreshGlobalExcludedApps();
     } catch {
       // 忽略静默刷新异常
     }
-  }, [applyLanguagePreference]);
+  }, [applyLanguagePreference, refreshGlobalExcludedApps]);
 
   const normalizedSelectedLanguage = normalizeLanguagePreference(settings.language);
 
@@ -578,6 +659,30 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
               ]}
             />
           </SettingRow>
+          <SubSettingGroup>
+            <SettingRow
+              layout="vertical"
+              label={t('general.dndProcessBlacklistTitle', 'Do Not Disturb Process Blacklist')}
+              description={t(
+                'general.dndProcessBlacklistDesc',
+                'Automatically pause global shortcuts, mouse gestures, key remapping, window management, and overlays while any listed app is active (supports .exe, .bin, etc.; synced with Global Excluded Apps).',
+              )}
+            >
+              <HotkeyAppExclusionBar
+                apps={globalExcludedApps}
+                compact
+                emptyText={t(
+                  'general.dndProcessBlacklistEmpty',
+                  'No Do Not Disturb apps yet. Add game or app processes (e.g. League of Legends.exe, game.bin) or pick a running window.',
+                )}
+                pickerTitle={t(
+                  'general.dndProcessBlacklistPickerTitle',
+                  'Pick App to Add to Do Not Disturb Blacklist',
+                )}
+                onChange={(nextApps) => void handleSaveGlobalExclusions(nextApps)}
+              />
+            </SettingRow>
+          </SubSettingGroup>
           <FileManagerSettingsSection />
         </Card>
       </SettingGroup>
@@ -687,6 +792,37 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
                       {isSelected && <Check size={13} strokeWidth={2.9} className="general-accent-check" aria-hidden="true" />}
                     </span>
                     <span className="general-accent-label">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            label={t('general.uiFontTitle', 'Interface Font')}
+            description={t(
+              'general.uiFontDesc',
+              'Use the built-in crisp Noto Sans SC (isolated from broken local fonts) or switch to native Windows system fonts (Microsoft YaHei UI / Segoe UI).',
+            )}
+            layout="vertical"
+          >
+            <div id="uiFontFamily" className="general-segmented" role="radiogroup" aria-label={t('general.uiFontTitle', 'Interface Font')}>
+              {([
+                { value: 'auto', label: t('general.uiFontBundled', 'Built-in Noto Sans SC (Recommended)') },
+                { value: 'system', label: t('general.uiFontSystem', 'System Default (Microsoft YaHei UI)') },
+              ] as const).map((opt) => {
+                const activeFont = normalizeUiFontPreference(settings.fontFamily, 'auto');
+                const isSelected = activeFont === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    className={`general-segmented__btn ${isSelected ? 'is-active' : ''}`}
+                    onClick={() => updateSetting('fontFamily', opt.value)}
+                  >
+                    {opt.label}
                   </button>
                 );
               })}

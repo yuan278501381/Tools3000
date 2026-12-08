@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Mostrar historial tras actualizar",
     "showChangelogOnUpdateDesc": "Muestra automáticamente las novedades offline la primera vez que abres Ajustes tras actualizar (nunca en instalaciones nuevas)",
     "globalHotkeyExclusionsTitle": "Aplicaciones excluidas (Global)",
-    "globalHotkeyExclusionsDesc": "Pausa todos los atajos globales de Tools3000 mientras usas cualquiera de estas apps y los restaura automáticamente al cambiar de ventana.",
+    "globalHotkeyExclusionsDesc": "Pausa todos los atajos globales, gestos del ratón, reasignación de teclas, WindowKit y superposiciones de Tools3000 mientras un proceso listado está activo y los restaura al salir (sincronizado con General).",
     "fileManagerTitle": "Gestor de Archivos Predeterminado",
     "fileManagerDesc": "Controla qué administrador de archivos abre carpetas desde la Búsqueda, QuickLook y Tools3000. Se adapta automáticamente a RustyFiles, Arke, Files, Directory Opus, Total Commander y más sin ventanas de error del sistema.",
     "fileManagerModeAuto": "Seguir al Sistema (Inteligente)",
@@ -449,7 +449,15 @@
     "trayFeatureSearch": "Búsqueda rápida",
     "trayFeatureTranslate": "Traducción rápida",
     "trayFeaturePauseGesture": "Pausar / Reanudar gestos",
-    "shortcutQuickFullscreenRecord": "Grabación rápida en pantalla completa"
+    "shortcutQuickFullscreenRecord": "Grabación rápida en pantalla completa",
+    "dndProcessBlacklistTitle": "Lista Global de Procesos No Molestar",
+    "dndProcessBlacklistDesc": "Pausa automáticamente atajos globales, gestos del ratón, reasignación de teclas, WindowKit y superposiciones de Tools3000 cuando un proceso listado está en primer plano. Compartida con Atajos; admite .exe y .bin.",
+    "dndProcessBlacklistEmpty": "Aún no hay procesos añadidos. Escribe arriba o elige entre los procesos en ejecución (p. ej., League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Seleccionar proceso en ejecución para No Molestar",
+    "uiFontTitle": "Fuente de la interfaz",
+    "uiFontDesc": "Usa la fuente integrada Noto Sans SC (aislada de fuentes locales dañadas) o cambia a las fuentes nativas de Windows.",
+    "uiFontBundled": "Noto Sans SC integrada (Recomendado)",
+    "uiFontSystem": "Predeterminada del sistema (Windows)"
   },
   "plugins": {
     "capabilities": "Capacidades del módulo",
@@ -851,7 +859,14 @@
     "pinToolbarShowOcrTitle": "Mostrar botón «Extraer texto (OCR)»",
     "pinToolbarShowTranslateTitle": "Mostrar botón «Traducir en el lugar»",
     "contextMenuPinImageTitle": "Menú contextual del Explorador «Fijar imagen en pantalla»",
-    "contextMenuPinImageDesc": "Añade la acción «Fijar imagen en pantalla» a archivos de imagen en el Explorador de Windows (HKCU por usuario, efecto inmediato)"
+    "contextMenuPinImageDesc": "Añade la acción «Fijar imagen en pantalla» a archivos de imagen en el Explorador de Windows (HKCU por usuario, efecto inmediato)",
+    "pinBorderStyleTitle": "Estilo Visual del Borde del Pin",
+    "pinBorderStyleDesc": "Controla cómo se muestra el halo externo en reposo y al enfocar; siempre oculto por hardware en capturas",
+    "pinBorderStyleSoftGlow": "Sombra Flotante + Brillo al Enfocar (Recomendado)",
+    "pinBorderStyleVividGlow": "Brillo de Acento Suave Permanente",
+    "pinBorderStyleShadowOnly": "Solo Sombra Flotante",
+    "actionShortcutQrCode": "Escanear código QR",
+    "actionShortcutQrCodeDesc": "Reconoce códigos QR sin conexión en la selección activa y muestra un panel de resultados"
   },
   "history": {
     "title": "Historial de capturas",
@@ -1190,7 +1205,13 @@
     "deepPackImpactNote": "Sin él: usa OCR de Windows. Instalado: gran mejora de precisión en todo tipo de escenas, 100% local.",
     "inpaintPackImpactNote": "No hace falta para documentos ni fondos lisos; opcional solo para fotos y carteles complejos.",
     "inpaintAcceptableUseNotice": "Solo para documentación legítima, traducción de capturas y privacidad en demos. No lo uses para falsificar recibos, chats, documentos oficiales ni eliminar marcas de agua de terceros.",
-    "scriptModeLabel": "Modo de detección de idioma"
+    "scriptModeLabel": "Modo de detección de idioma",
+    "capturePresentationTitle": "Presentación tras OCR de captura",
+    "capturePresentationDesc": "Totalmente independiente de los pines: abre el panel in situ por defecto, con traducción y fijación en pantalla en un clic.",
+    "presentationWorkbench": "Panel in situ (Recomendado · Sin pin automático)",
+    "presentationEphemeral": "Superposición temporal in situ (Esc para cerrar)",
+    "presentationPin": "Fijar captura in situ (Texto en vivo clásico)",
+    "presentationSilentCopy": "Solo copiar en silencio (Sin ventana)"
   },
   "gesture": {
     "title": "Configuración de gestos de ratón",
@@ -1601,7 +1622,13 @@
     "resumePaused": "Reanudar",
     "volumeFeedbackSound": "Sonido de confirmación al ajustar el volumen",
     "volumeFeedbackSoundDesc": "Reproduce un sonido suave del sistema al ajustar el volumen con gestos, rueda o atajos (silencioso si está silenciado y con límite de frecuencia)",
-    "shellCwdShortWindow": "Carpeta de ventana"
+    "shellCwdShortWindow": "Carpeta de ventana",
+    "triggerEdgeTopMiddleClick": "Borde Superior + Clic Central",
+    "triggerEdgeBottomMiddleClick": "Borde Inferior + Clic Central",
+    "triggerEdgeLeftMiddleClick": "Borde Izquierdo + Clic Central",
+    "triggerEdgeRightMiddleClick": "Borde Derecho + Clic Central",
+    "clickArrow": "Clic",
+    "presetEdgeMiddleClick": "Clic Central"
   },
   "hotcorner": {
     "title": "Esquinas activas",
@@ -2926,7 +2953,31 @@
     "windowResidencyAuto": "Liberación por inactividad (Predeterminado)",
     "windowResidencyResident": "Siempre residente (Instantáneo)",
     "windowResidencyAutoDesc": "Predeterminado: libera el renderizador de la ventana oculta tras 5–20 min de inactividad para ahorrar memoria; reabrir tarda ~2 s.",
-    "windowResidencyResidentDesc": "Modo instantáneo: sin precarga al iniciar; mantiene la ventana lista tras la primera apertura (suspendida con ~0 % de CPU) para abrir Alt+Space en ~30–80 ms (~70–120 MB extra)."
+    "windowResidencyResidentDesc": "Modo instantáneo: sin precarga al iniciar; mantiene la ventana lista tras la primera apertura (suspendida con ~0 % de CPU) para abrir Alt+Space en ~30–80 ms (~70–120 MB extra).",
+    "serviceRunningMft": "En ejecución: Motor MFT + USN en tiempo real (Servicio del sistema)",
+    "serviceRunningFallback": "En ejecución: Recorrido de directorios estándar (Modo portátil sin UAC)",
+    "serviceRunningMixed": "En ejecución: Modo híbrido (NTFS MFT + Recorrido de directorios)",
+    "serviceRunningFallbackDesc": "Indexando sin privilegios de administrador mediante recorrido de carpetas. Instala el servicio del sistema una sola vez para desbloquear NTFS MFT + USN sin UAC.",
+    "serviceStandbyScm": "En espera bajo demanda (Servicio MFT listo · Inicio sin UAC)",
+    "serviceStandbyPortableDesc": "El servicio del sistema aún no está registrado (modo portátil). Los usuarios estándar usarán recorrido de directorios hasta instalar el servicio MFT una vez.",
+    "installSystemServiceBtn": "Instalar servicio MFT del sistema (UAC una vez)",
+    "installServiceSuccess": "Servicio MFT instalado. Las próximas búsquedas activarán NTFS MFT + USN directamente sin UAC.",
+    "installServiceCancelled": "Solicitud UAC cancelada; el modo portátil sigue activo.",
+    "installServiceFailed": "Error al instalar el servicio de búsqueda del sistema",
+    "indexTechFallbackDesc": "Recorrido de directorios alternativo (sin acceso a MFT / USN)",
+    "indexTechMixedDesc": "NTFS MFT + USN ({{mft}} volumen(es)) y Recorrido ({{fb}} volumen(es))",
+    "daemonModeScmDesc": "Servicio del sistema Windows (LocalSystem · DEMAND_START · Sin UAC)",
+    "daemonModePortableDesc": "Proceso portátil de usuario (Sin UAC · Recorrido de directorios)",
+    "everythingIpcGroupTitle": "Integración con gestores de archivos (Puente Everything IPC)",
+    "everythingIpcToggleTitle": "Activar puente de compatibilidad Everything 1.4 IPC",
+    "everythingIpcToggleDesc": "Permite que Directory Opus, Total Commander y herramientas Everything SDK consulten Tools3000 directamente. Desactivado por defecto; cede automáticamente ante Everything nativo y no despierta el servicio hasta recibir consultas.",
+    "everythingIpcStatusTitle": "Estado del puente",
+    "everythingIpcConflictDesc": "Ventana nativa de Everything detectada: el puente de Tools3000 cedió automáticamente para evitar conflictos.",
+    "everythingIpcActiveDesc": "Escuchando EVERYTHING_TASKBAR_NOTIFICATION (DEMAND_START preservado · {{count}} consulta(s) atendida(s)).",
+    "everythingIpcInactiveDesc": "Desactivado. Activa el interruptor superior para exponer la búsqueda de Tools3000 a gestores compatibles.",
+    "everythingIpcBadgeYielded": "Cedido a Everything nativo",
+    "everythingIpcBadgeActive": "Activo · En espera",
+    "everythingIpcBadgeOff": "Desactivado"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3479,7 +3530,8 @@
     "readyTargetsCount": "{{count}} alcances listos",
     "scopePriorityHint": "Las reglas por aplicación tienen prioridad sobre los gestos globales",
     "catBrowserPreset": "Navegador",
-    "app360Browser": "360 Extreme Browser"
+    "app360Browser": "360 Extreme Browser",
+    "canvasActiveEdgeMiddleHint": "Modo clic central de borde ({{edge}}) · Haz clic central, desliza o gira la rueda para vincular"
   },
   "extGuide": {
     "residentDesc": "Inicio automático en segundo plano con consumo < 1 MB",
@@ -3813,7 +3865,12 @@
     "modeFreeDualDesc": "Edge / Google gratuitos con conmutación automática: rápido y estable",
     "modeCustomTitle": "API propia / modelo local",
     "modeCustomDesc": "Conecta OpenAI, DeepSeek, Gemini, DeepL u Ollama local con claves cifradas",
-    "presetDeepL": "API oficial de DeepL"
+    "presetDeepL": "API oficial de DeepL",
+    "capturePresentationTitle": "Presentación de traducción de captura",
+    "capturePresentationDesc": "Independiente de los pines por defecto: muestra la traducción in situ sin crear un pin (Tab alterna original, Esc cierra, o fija en un clic).",
+    "presentationEphemeral": "Superposición temporal in situ (Recomendado · Sin pin)",
+    "presentationWorkbench": "Panel in situ (Con texto en paralelo)",
+    "presentationPin": "Fijar captura in situ"
   },
   "searchExternal": {
     "groupTitle": "Interfaz CLI y Agentes de IA (MCP)",
@@ -4481,7 +4538,7 @@
     "emptyPerHotkey": "Activo en todas las apps; añade las aplicaciones donde desactivar este atajo.",
     "emptyGlobal": "No hay aplicaciones excluidas globalmente.",
     "removeAppAria": "Quitar {{app}}",
-    "inputPlaceholder": "p. ej., Code.exe, chrome.exe",
+    "inputPlaceholder": "Ej.: Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Añadir",
     "pickWindowBtn": "Elegir ventana abierta",
     "pickerTitle": "Elegir aplicación para excluir",

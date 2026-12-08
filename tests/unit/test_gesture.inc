@@ -1686,6 +1686,7 @@ TEST(MouseHookTest, EventPipelineAndTriggerMode) {
 
     // 清理回调与状态复位
     hook.setEventCallback(nullptr);
+    hook.setIsTracking(false);
     hook.resetTriggerState();
 }
 
@@ -1694,6 +1695,8 @@ TEST(MouseHookWheelGestureTest, RightButtonHoldWheelScrollWorkflowAndSuppression
     hook.setPaused(false);
     hook.setTriggerMode(tools3000::gesture::TriggerMode::RightOnly);
     hook.setActiveTriggerMask(tools3000::gesture::GestureTriggerMask::Right);
+    hook.setEventCallback(nullptr);
+    hook.setIsTracking(false);
     hook.resetTriggerState();
 
     auto defaultProf = tools3000::gesture::GestureProfile::createDefaultGlobal();
@@ -1786,6 +1789,7 @@ TEST(MouseHookWheelGestureTest, RightButtonHoldWheelScrollWorkflowAndSuppression
 
     // 清理测试环境
     hook.setEventCallback(nullptr);
+    hook.setIsTracking(false);
     hook.resetTriggerState();
     dispatcher.clearHandlers();
 }
@@ -2132,6 +2136,8 @@ TEST(GestureModifierStuckAndAutoHealingTest, MouseHookOrphanedTriggerAutoHealing
     hook.setPaused(false);
     hook.setTriggerMode(TriggerMode::RightOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Right);
+    hook.setEventCallback(nullptr);
+    hook.setIsTracking(false);
     hook.resetTriggerState();
 
     MSLLHOOKSTRUCT data{};
@@ -2157,6 +2163,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, MouseHookOrphanedTriggerAutoHealing
 
     // 3. 验证触发态已被完全复位
     EXPECT_FALSE(hook.handleRawMouseEvent(0, WM_LBUTTONUP, data));
+    hook.setEventCallback(nullptr);
 }
 
 TEST(GestureModifierStuckAndAutoHealingTest, ContinuousMoveKeepsTrackingAndLeftClickAutoHeals) {
@@ -2165,6 +2172,8 @@ TEST(GestureModifierStuckAndAutoHealingTest, ContinuousMoveKeepsTrackingAndLeftC
     hook.setPaused(false);
     hook.setTriggerMode(TriggerMode::RightOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Right);
+    hook.setEventCallback(nullptr);
+    hook.setIsTracking(false);
     hook.resetTriggerState();
 
     MSLLHOOKSTRUCT data{};
@@ -2211,6 +2220,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, ContinuousMoveKeepsTrackingAndLeftC
     EXPECT_FALSE(hook.isTriggerButtonDown());
     ASSERT_EQ(receivedEvents.size(), 5u);
     EXPECT_EQ(receivedEvents.back(), MouseEventType::LeftDown);
+    hook.setEventCallback(nullptr);
 }
 
 TEST(GestureModifierStuckAndAutoHealingTest, HumanOperationSequenceAutoHealsEngineState) {
@@ -2219,6 +2229,8 @@ TEST(GestureModifierStuckAndAutoHealingTest, HumanOperationSequenceAutoHealsEngi
     hook.setPaused(false);
     hook.setTriggerMode(TriggerMode::RightOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Right);
+    hook.setEventCallback(nullptr);
+    hook.setIsTracking(false);
     hook.resetTriggerState();
 
     MSLLHOOKSTRUCT data{};
@@ -2363,6 +2375,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, HumanOperationSequenceAutoHealsEngi
     EXPECT_EQ(engineState, MockEngineState::Idle);
     EXPECT_FALSE(hook.isTriggerButtonDown());
     EXPECT_TRUE(trajectory.empty());
+    hook.setEventCallback(nullptr);
 }
 
 TEST(GestureModifierStuckAndAutoHealingTest, MiddleAndXButtonContinuousMoveAndAutoHeal) {
@@ -2371,6 +2384,8 @@ TEST(GestureModifierStuckAndAutoHealingTest, MiddleAndXButtonContinuousMoveAndAu
     hook.setPaused(false);
     hook.setTriggerMode(TriggerMode::MiddleOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Middle);
+    hook.setEventCallback(nullptr);
+    hook.setIsTracking(false);
     hook.resetTriggerState();
 
     MSLLHOOKSTRUCT data{};
@@ -2419,6 +2434,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, MiddleAndXButtonContinuousMoveAndAu
 
     EXPECT_TRUE(hook.handleRawMouseEvent(0, WM_XBUTTONUP, data));
     EXPECT_FALSE(hook.isTriggerButtonDown());
+    hook.setEventCallback(nullptr);
 }
 
 TEST(GestureModifierStuckAndAutoHealingTest, VirtualDesktopWheelThrottlingPreventsFlooding) {
@@ -2642,6 +2658,8 @@ TEST(GestureInputPolicyTest, TriggerUpForMapping) {
 TEST(MouseHookTest, TriggerStateResetCompleteness) {
     using namespace tools3000::gesture;
     auto& hook = tools3000::gesture::MouseHook::instance();
+    hook.setEventCallback(nullptr);
+    hook.setIsTracking(false);
     hook.resetTriggerState();
 
     EXPECT_FALSE(hook.isTriggerButtonDown());
@@ -3444,6 +3462,8 @@ TEST(GestureAuditRegressionTest, A1_ExemptInteractiveOverlayClassesAndPointBypas
     const bool prevPaused = hook.isPaused();
     const uint32_t prevMask = hook.activeTriggerMask();
     hook.setPaused(false);
+    hook.setIsTracking(false);
+    hook.setEventCallback(nullptr);
     hook.setIsTracking(false);
     hook.resetTriggerState();
     hook.setActiveTriggerMask(GestureTriggerMask::AllTriggers);
@@ -6834,4 +6854,395 @@ TEST(GestureShellCommandTest, TemplateExpansionLaunchPlansAndJsonRoundTrip) {
     EXPECT_EQ(restored.shellWindowStyle, "keep_open");
     EXPECT_TRUE(restored.shellRunAsAdmin);
     EXPECT_TRUE(restored.shellUseWindowsTerminal);
+}
+
+TEST(GestureIssue133EdgeMiddleClickTest, PolicyMasksTriggerDownAndTaskbarProtection) {
+    using namespace tools3000::gesture;
+
+    // 1. 4 个边缘中键单击独立位掩码互不重叠，均归属 AnyEdgeMiddleClick / AnyEdge / AllTriggers，且与旧位完全正交
+    constexpr uint32_t kAllMiddleClicks =
+        GestureTriggerMask::EdgeTopMiddleClick |
+        GestureTriggerMask::EdgeBottomMiddleClick |
+        GestureTriggerMask::EdgeLeftMiddleClick |
+        GestureTriggerMask::EdgeRightMiddleClick;
+    EXPECT_EQ(kAllMiddleClicks, GestureTriggerMask::AnyEdgeMiddleClick);
+    EXPECT_EQ(GestureTriggerMask::EdgeTopMiddleClick & GestureTriggerMask::EdgeBottomMiddleClick, 0u);
+    EXPECT_EQ(GestureTriggerMask::EdgeLeftMiddleClick & GestureTriggerMask::EdgeRightMiddleClick, 0u);
+    EXPECT_EQ(GestureTriggerMask::AnyEdgeMiddleClick & GestureTriggerMask::AnyEdgeSlide, 0u);
+    EXPECT_EQ(GestureTriggerMask::AnyEdgeMiddleClick & GestureTriggerMask::AnyEdgeWheel, 0u);
+    EXPECT_EQ(GestureTriggerMask::AnyEdgeMiddleClick & GestureTriggerMask::EdgeTopMiddle, 0u);
+    EXPECT_EQ(GestureTriggerMask::AnyEdge & GestureTriggerMask::AnyEdgeMiddleClick, GestureTriggerMask::AnyEdgeMiddleClick);
+    EXPECT_EQ(GestureTriggerMask::AllTriggers & GestureTriggerMask::AnyEdgeMiddleClick, GestureTriggerMask::AnyEdgeMiddleClick);
+
+    // 2. 边缘枚举到掩码/键名的 SSOT 映射校验
+    EXPECT_EQ(edgeMiddleClickMaskForZone(ScreenEdgeZone::Top), GestureTriggerMask::EdgeTopMiddleClick);
+    EXPECT_EQ(edgeMiddleClickMaskForZone(ScreenEdgeZone::Bottom), GestureTriggerMask::EdgeBottomMiddleClick);
+    EXPECT_EQ(edgeMiddleClickMaskForZone(ScreenEdgeZone::Left), GestureTriggerMask::EdgeLeftMiddleClick);
+    EXPECT_EQ(edgeMiddleClickMaskForZone(ScreenEdgeZone::Right), GestureTriggerMask::EdgeRightMiddleClick);
+    EXPECT_EQ(edgeMiddleClickMaskForZone(ScreenEdgeZone::None), GestureTriggerMask::None);
+
+    EXPECT_STREQ(edgeMiddleClickTriggerKeyForZone(ScreenEdgeZone::Top), "edge_top_middle_click");
+    EXPECT_STREQ(edgeMiddleClickTriggerKeyForZone(ScreenEdgeZone::Bottom), "edge_bottom_middle_click");
+    EXPECT_STREQ(edgeMiddleClickTriggerKeyForZone(ScreenEdgeZone::Left), "edge_left_middle_click");
+    EXPECT_STREQ(edgeMiddleClickTriggerKeyForZone(ScreenEdgeZone::Right), "edge_right_middle_click");
+    EXPECT_STREQ(edgeMiddleClickTriggerKeyForZone(ScreenEdgeZone::None), "");
+
+    // 3. 规范手势编码格式 (4 条边缘 + 修饰键组合)
+    EXPECT_EQ(formatFullGestureCode(ScreenEdgeZone::Top, 0, MouseEventType::MiddleDown, "Click"), "TopEdge+Middle+Click");
+    EXPECT_EQ(formatFullGestureCode(ScreenEdgeZone::Bottom, 0, MouseEventType::MiddleDown, "Click"), "BottomEdge+Middle+Click");
+    EXPECT_EQ(formatFullGestureCode(ScreenEdgeZone::Left, 0, MouseEventType::MiddleDown, "Click"), "LeftEdge+Middle+Click");
+    EXPECT_EQ(formatFullGestureCode(ScreenEdgeZone::Right, 0, MouseEventType::MiddleDown, "Click"), "RightEdge+Middle+Click");
+    EXPECT_EQ(formatFullGestureCode(ScreenEdgeZone::Top, MOUSE_MOD_CTRL, MouseEventType::MiddleDown, "Click"), "TopEdge+Ctrl+Middle+Click");
+    EXPECT_EQ(formatFullGestureCode(ScreenEdgeZone::Right, MOUSE_MOD_ALT | MOUSE_MOD_SHIFT, MouseEventType::MiddleDown, "Click"), "RightEdge+Alt+Shift+Middle+Click");
+
+    // 4. 独立于全局 RightOnly 模式：仅开启单条边缘中键单击时，命中该边缘允许拦截，非边缘与其它边缘绝不误拦
+    const uint32_t topClickOnlyMask = GestureTriggerMask::Right | GestureTriggerMask::EdgeTopMiddleClick;
+    EXPECT_TRUE(isEdgeMiddleClickAllowed(topClickOnlyMask, ScreenEdgeZone::Top));
+    EXPECT_FALSE(isEdgeMiddleClickAllowed(topClickOnlyMask, ScreenEdgeZone::Bottom));
+    EXPECT_FALSE(isEdgeMiddleSlideAllowed(topClickOnlyMask, ScreenEdgeZone::Top));
+
+    EXPECT_TRUE(isGestureTriggerDown(MouseEventType::MiddleDown, TriggerMode::RightOnly, topClickOnlyMask, ScreenEdgeZone::Top));
+    EXPECT_FALSE(isGestureTriggerDown(MouseEventType::MiddleDown, TriggerMode::RightOnly, topClickOnlyMask, ScreenEdgeZone::None));
+    EXPECT_FALSE(isGestureTriggerDown(MouseEventType::MiddleDown, TriggerMode::RightOnly, topClickOnlyMask, ScreenEdgeZone::Bottom));
+    EXPECT_FALSE(isGestureTriggerDown(MouseEventType::MiddleDown, TriggerMode::RightOnly, GestureTriggerMask::Right, ScreenEdgeZone::Top));
+
+    // 四条边均在 RightOnly 下独立工作
+    EXPECT_TRUE(isGestureTriggerDown(MouseEventType::MiddleDown, TriggerMode::RightOnly, GestureTriggerMask::EdgeBottomMiddleClick, ScreenEdgeZone::Bottom));
+    EXPECT_TRUE(isGestureTriggerDown(MouseEventType::MiddleDown, TriggerMode::RightOnly, GestureTriggerMask::EdgeLeftMiddleClick, ScreenEdgeZone::Left));
+    EXPECT_TRUE(isGestureTriggerDown(MouseEventType::MiddleDown, TriggerMode::RightOnly, GestureTriggerMask::EdgeRightMiddleClick, ScreenEdgeZone::Right));
+
+    // 5. 底边缘任务栏保护：bypassTaskbarMiddleClick=true 时 WM_MBUTTONDOWN 必须 0ms 原生放行
+    EXPECT_TRUE(shouldBypassHookForTargetWindow(false, false, true, WM_MBUTTONDOWN, true, true, false));
+    EXPECT_FALSE(shouldBypassHookForTargetWindow(false, false, true, WM_MBUTTONDOWN, true, false, false));
+}
+
+TEST(GestureIssue133EdgeMiddleClickTest, MouseHookEdgeZoneAndRawHookBypassArbitration) {
+    using namespace tools3000::gesture;
+
+    auto& hook = tools3000::gesture::MouseHook::instance();
+    const uint32_t savedMask = hook.activeTriggerMask();
+    const TriggerMode savedMode = hook.triggerMode();
+    const bool savedPaused = hook.isPaused();
+
+    hook.setEventCallback(nullptr);
+    hook.setIsTracking(false);
+    hook.resetTriggerState();
+    hook.setPaused(false);
+    hook.setBypassHook(false);
+    hook.setTriggerMode(TriggerMode::RightOnly);
+
+    // 动态读取主显示器真实物理边界，兼容不同分辨率与 DPI 缩放
+    HMONITOR hMon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    ASSERT_TRUE(hMon != nullptr && GetMonitorInfoW(hMon, &mi));
+    const RECT& rc = mi.rcMonitor;
+    const POINT topPt{(rc.left + rc.right) / 2, rc.top};
+    const POINT bottomPt{(rc.left + rc.right) / 2, rc.bottom - 1};
+    const POINT leftPt{rc.left, (rc.top + rc.bottom) / 2};
+    const POINT rightPt{rc.right - 1, (rc.top + rc.bottom) / 2};
+    const POINT centerPt{(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2};
+
+    // 1. 仅开启 EdgeTopMiddleClick 时，仅 Top + MiddleDown 返回 Top，其它键与滚轮全部返回 None
+    hook.setActiveTriggerMask(GestureTriggerMask::Right | GestureTriggerMask::EdgeTopMiddleClick);
+    EXPECT_EQ(hook.getActiveScreenEdgeZone(topPt, MouseEventType::MiddleDown), ScreenEdgeZone::Top);
+    EXPECT_EQ(hook.getActiveScreenEdgeZone(topPt, MouseEventType::RightDown), ScreenEdgeZone::None);
+    EXPECT_EQ(hook.getActiveScreenEdgeZone(topPt, MouseEventType::LeftDown), ScreenEdgeZone::None);
+    EXPECT_EQ(hook.getActiveScreenEdgeZone(topPt, MouseEventType::WheelUp), ScreenEdgeZone::None);
+    EXPECT_EQ(hook.getActiveScreenEdgeZone(bottomPt, MouseEventType::MiddleDown), ScreenEdgeZone::None);
+
+    // 其余三条边逐一验证
+    hook.setActiveTriggerMask(GestureTriggerMask::EdgeBottomMiddleClick);
+    EXPECT_EQ(hook.getActiveScreenEdgeZone(bottomPt, MouseEventType::MiddleDown), ScreenEdgeZone::Bottom);
+    EXPECT_EQ(hook.getActiveScreenEdgeZone(bottomPt, MouseEventType::RightDown), ScreenEdgeZone::None);
+
+    hook.setActiveTriggerMask(GestureTriggerMask::EdgeLeftMiddleClick);
+    EXPECT_EQ(hook.getActiveScreenEdgeZone(leftPt, MouseEventType::MiddleDown), ScreenEdgeZone::Left);
+    EXPECT_EQ(hook.getActiveScreenEdgeZone(leftPt, MouseEventType::RightDown), ScreenEdgeZone::None);
+
+    hook.setActiveTriggerMask(GestureTriggerMask::EdgeRightMiddleClick);
+    EXPECT_EQ(hook.getActiveScreenEdgeZone(rightPt, MouseEventType::MiddleDown), ScreenEdgeZone::Right);
+    EXPECT_EQ(hook.getActiveScreenEdgeZone(rightPt, MouseEventType::RightDown), ScreenEdgeZone::None);
+
+    // 2. handleRawMouseEvent 在 RightOnly 模式下：顶边中键按下被拦截、屏幕中央放行；
+    //    全局中键在 bypassButtonMask 中被禁用时，顶边中键单击仍正常拦截，仅当 EdgeTopMiddleClick 也被禁用或全量绕行时放行。
+    hook.setActiveTriggerMask(GestureTriggerMask::Right | GestureTriggerMask::EdgeTopMiddleClick);
+    hook.setTriggerMode(TriggerMode::RightOnly);
+    hook.setBypassStateMask(false, GestureTriggerMask::Middle, false, RECT{});
+
+    MSLLHOOKSTRUCT centerDown{};
+    centerDown.pt = centerPt;
+    EXPECT_FALSE(hook.handleRawMouseEvent(HC_ACTION, WM_MBUTTONDOWN, centerDown));
+    EXPECT_FALSE(hook.isTriggerButtonDown());
+
+    MSLLHOOKSTRUCT topDown{};
+    topDown.pt = topPt;
+    EXPECT_TRUE(hook.handleRawMouseEvent(HC_ACTION, WM_MBUTTONDOWN, topDown));
+    EXPECT_TRUE(hook.isTriggerButtonDown());
+    EXPECT_EQ(hook.activeTriggerDown(), MouseEventType::MiddleDown);
+    EXPECT_TRUE(hook.handleRawMouseEvent(HC_ACTION, WM_MBUTTONUP, topDown));
+    EXPECT_FALSE(hook.isTriggerButtonDown());
+
+    // 若前台应用显式禁用了 edge_top_middle_click，则顶边中键必须 0ms 原生放行
+    hook.setBypassStateMask(false, GestureTriggerMask::Middle | GestureTriggerMask::EdgeTopMiddleClick, false, RECT{});
+    EXPECT_FALSE(hook.handleRawMouseEvent(HC_ACTION, WM_MBUTTONDOWN, topDown));
+
+    // 全屏游戏 / 全量禁用名单下，顶边中键同样 0ms 原生放行
+    hook.setBypassStateMask(true, 0u, false, RECT{});
+    EXPECT_FALSE(hook.handleRawMouseEvent(HC_ACTION, WM_MBUTTONDOWN, topDown));
+
+    // 清理并恢复 MouseHook 状态
+    hook.drainRawPackets(64);
+    hook.setEventCallback(nullptr);
+    hook.setIsTracking(false);
+    hook.resetTriggerState();
+    hook.setBypassHook(false);
+    hook.setTriggerMode(savedMode);
+    hook.setActiveTriggerMask(savedMask);
+    hook.setPaused(savedPaused);
+}
+
+TEST(GestureIssue133EdgeMiddleClickTest, EngineClickMatchUnmatchedReplayAndSlideCoexistence) {
+    using namespace tools3000::gesture;
+    using namespace tools3000::core;
+
+    // 1. GestureProfile 序列化与批量触发状态覆盖 4 个边缘中键单击键，且不与同边缘滑动产生误报冲突
+    {
+        GestureProfile trigProf("edge_mclick_serial");
+        trigProf.setAllTriggerStates(TriggerModeState::Enabled);
+        EXPECT_EQ(trigProf.getTriggerState("edge_top_middle_click"), TriggerModeState::Enabled);
+        EXPECT_EQ(trigProf.getTriggerState("edge_bottom_middle_click"), TriggerModeState::Enabled);
+        EXPECT_EQ(trigProf.getTriggerState("edge_left_middle_click"), TriggerModeState::Enabled);
+        EXPECT_EQ(trigProf.getTriggerState("edge_right_middle_click"), TriggerModeState::Enabled);
+
+        GestureMapping clickMap;
+        clickMap.gestureCode = "TopEdge+Middle+Click";
+        clickMap.action.type = ActionType::BuiltinCommand;
+        clickMap.action.builtinCmd = BuiltinCommand::VolumeMute;
+        clickMap.action.name = "Top Edge Mute";
+        trigProf.addMapping(clickMap);
+
+        const auto restored = GestureProfile::fromJson(trigProf.toJson());
+        EXPECT_EQ(restored.getTriggerState("edge_top_middle_click"), TriggerModeState::Enabled);
+        EXPECT_EQ(restored.getTriggerState("edge_bottom_middle_click"), TriggerModeState::Enabled);
+        EXPECT_EQ(restored.getTriggerState("edge_left_middle_click"), TriggerModeState::Enabled);
+        EXPECT_EQ(restored.getTriggerState("edge_right_middle_click"), TriggerModeState::Enabled);
+        EXPECT_TRUE(restored.hasGesture("topedge+middle+click"));
+        EXPECT_TRUE(restored.detectConflicts("TopEdge+Middle+D").empty());
+        EXPECT_TRUE(restored.detectConflicts("TopEdge+Middle+D-R").empty());
+    }
+
+    HWND msgHwnd = CreateWindowExW(
+        0, L"STATIC", L"T3K_Issue133_EdgeMiddleClickHost",
+        0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    ASSERT_NE(msgHwnd, nullptr);
+    auto& dispatcher = MainThreadDispatcher::instance();
+    dispatcher.initialize(msgHwnd);
+
+    auto& engine = GestureEngine::instance();
+    const auto prevDefault = engine.getProfile("default");
+    const auto prevRules = engine.scopeRules().getRules();
+    const std::string prevTrigger = engine.triggerButton();
+    const bool prevTrail = engine.trailVisible();
+    const bool prevHint = engine.showActionHint();
+    const bool prevPaused = engine.isPaused();
+    const bool prevBypass = engine.autoBypassFullscreen();
+    const int prevMinSeg = engine.minSegmentDistance();
+
+    std::atomic<int> topClickHits{0};
+    std::atomic<int> bottomClickHits{0};
+    std::atomic<int> leftClickHits{0};
+    std::atomic<int> rightClickHits{0};
+    std::atomic<int> ctrlTopClickHits{0};
+    std::atomic<int> topSlideHits{0};
+    std::atomic<int> bareRightHits{0};
+
+    auto& cmdDisp = BuiltinCommandDispatcher::instance();
+    cmdDisp.registerHandler(BuiltinCommand::VolumeMute, [&]() { topClickHits.fetch_add(1, std::memory_order_relaxed); });
+    cmdDisp.registerHandler(BuiltinCommand::VolumeDown, [&]() { bottomClickHits.fetch_add(1, std::memory_order_relaxed); });
+    cmdDisp.registerHandler(BuiltinCommand::VolumeUp, [&]() { leftClickHits.fetch_add(1, std::memory_order_relaxed); });
+    cmdDisp.registerHandler(BuiltinCommand::ShowDesktop, [&]() { rightClickHits.fetch_add(1, std::memory_order_relaxed); });
+    cmdDisp.registerHandler(BuiltinCommand::TaskView, [&]() { ctrlTopClickHits.fetch_add(1, std::memory_order_relaxed); });
+    cmdDisp.registerHandler(BuiltinCommand::MediaPlayPause, [&]() { topSlideHits.fetch_add(1, std::memory_order_relaxed); });
+    cmdDisp.registerHandler(BuiltinCommand::MinimizeWindow, [&]() { bareRightHits.fetch_add(1, std::memory_order_relaxed); });
+
+    // 2. 安全默认校验：默认配置绝不开启任何边缘中键单击掩码
+    engine.cancelActiveGesture();
+    engine.setPaused(false);
+    engine.setRecordingMode(false);
+    engine.setAutoBypassFullscreen(false);
+    engine.setTrailVisible(false);
+    engine.setShowActionHint(false);
+    engine.setSuppressReinjectForTesting(true);
+    engine.setDpiScaleForTesting(1.0);
+    engine.setMinSegmentDistance(24);
+    engine.setTriggerButton("right");
+    engine.scopeRules().clearRules();
+    engine.setProfile("default", GestureProfile::createDefaultGlobal());
+    EXPECT_EQ(engine.computeTriggerMask() & GestureTriggerMask::AnyEdgeMiddleClick, 0u);
+
+    // 3. 构造不含全局 Middle+ 滑动的 Profile，仅绑定边缘中键单击并开启边缘中键单击开关：
+    //    验证 computeTriggerMask() 绝不会把全局 Middle 位误打开！
+    GestureProfile prof("default");
+    auto addCmd = [&](const char* code, BuiltinCommand cmd, const char* name) {
+        GestureMapping m;
+        m.gestureCode = code;
+        m.enabled = true;
+        m.action.type = ActionType::BuiltinCommand;
+        m.action.builtinCmd = cmd;
+        m.action.name = name;
+        prof.addMapping(m);
+    };
+    addCmd("D", BuiltinCommand::MinimizeWindow, "Bare Right D");
+    addCmd("TopEdge+Middle+Click", BuiltinCommand::VolumeMute, "Top Click");
+    addCmd("BottomEdge+Middle+Click", BuiltinCommand::VolumeDown, "Bottom Click");
+    addCmd("LeftEdge+Middle+Click", BuiltinCommand::VolumeUp, "Left Click");
+    addCmd("RightEdge+Middle+Click", BuiltinCommand::ShowDesktop, "Right Click");
+    addCmd("TopEdge+Ctrl+Middle+Click", BuiltinCommand::TaskView, "Ctrl Top Click");
+    addCmd("TopEdge+Middle+D", BuiltinCommand::MediaPlayPause, "Top Middle Slide Down");
+
+    prof.setTriggerState("edge_top_middle_click", TriggerModeState::Enabled);
+    prof.setTriggerState("edge_bottom_middle_click", TriggerModeState::Enabled);
+    prof.setTriggerState("edge_left_middle_click", TriggerModeState::Enabled);
+    prof.setTriggerState("edge_right_middle_click", TriggerModeState::Disabled); // 右边缘显式禁用
+    engine.setProfile("default", prof);
+    engine.syncTriggerMask();
+
+    const uint32_t maskClickOnly = engine.computeTriggerMask();
+    EXPECT_EQ(maskClickOnly & GestureTriggerMask::Middle, 0u)
+        << "Edge middle-click mappings must NEVER implicitly enable global Middle gesture interception";
+    EXPECT_NE(maskClickOnly & GestureTriggerMask::EdgeTopMiddleClick, 0u);
+    EXPECT_NE(maskClickOnly & GestureTriggerMask::EdgeBottomMiddleClick, 0u);
+    EXPECT_NE(maskClickOnly & GestureTriggerMask::EdgeLeftMiddleClick, 0u);
+    EXPECT_EQ(maskClickOnly & GestureTriggerMask::EdgeRightMiddleClick, 0u);
+    EXPECT_EQ(tools3000::gesture::MouseHook::instance().triggerMode(), TriggerMode::RightOnly);
+
+    auto performEdgeMiddleClick = [&](ScreenEdgeZone zone, uint8_t mods = 0, int jitterDx = 3, int jitterDy = 2) {
+        const auto t0 = std::chrono::steady_clock::now();
+        MouseEvent down{};
+        down.type = MouseEventType::MiddleDown;
+        down.position = {400, 0};
+        down.modifiers = mods;
+        down.edgeZone = zone;
+        down.isTopEdge = (zone == ScreenEdgeZone::Top);
+        down.foregroundWindow = msgHwnd;
+        down.timestamp = t0;
+        down.downWasSuppressed = true;
+        const bool started = engine.handleMouseEventForTesting(down);
+        if (!started) {
+            return false;
+        }
+        MouseEvent mv = down;
+        mv.type = MouseEventType::Move;
+        mv.position = {400 + jitterDx, jitterDy};
+        mv.timestamp = t0 + std::chrono::milliseconds(15);
+        engine.handleMouseEventForTesting(mv);
+
+        MouseEvent up = down;
+        up.type = MouseEventType::MiddleUp;
+        up.position = {400 + jitterDx, jitterDy};
+        up.timestamp = t0 + std::chrono::milliseconds(40);
+        EXPECT_TRUE(engine.handleMouseEventForTesting(up));
+        dispatcher.drain();
+        EXPECT_EQ(engine.state(), GestureState::Idle);
+        return true;
+    };
+
+    auto performEdgeMiddleSlideDown = [&](ScreenEdgeZone zone) {
+        const auto t0 = std::chrono::steady_clock::now();
+        MouseEvent down{};
+        down.type = MouseEventType::MiddleDown;
+        down.position = {400, 0};
+        down.edgeZone = zone;
+        down.isTopEdge = (zone == ScreenEdgeZone::Top);
+        down.foregroundWindow = msgHwnd;
+        down.timestamp = t0;
+        down.downWasSuppressed = true;
+        ASSERT_TRUE(engine.handleMouseEventForTesting(down));
+
+        for (int i = 1; i <= 10; ++i) {
+            MouseEvent mv = down;
+            mv.type = MouseEventType::Move;
+            mv.position = {400, i * 16};
+            mv.timestamp = t0 + std::chrono::milliseconds(i * 8);
+            engine.handleMouseEventForTesting(mv);
+        }
+        MouseEvent up = down;
+        up.type = MouseEventType::MiddleUp;
+        up.position = {400, 160};
+        up.timestamp = t0 + std::chrono::milliseconds(90);
+        EXPECT_TRUE(engine.handleMouseEventForTesting(up));
+        dispatcher.drain();
+        EXPECT_EQ(engine.state(), GestureState::Idle);
+    };
+
+    // 4. 命中测试：Top / Bottom / Left + Ctrl+Top 精准执行，未启用 RightEdge 放行不触发
+    EXPECT_TRUE(performEdgeMiddleClick(ScreenEdgeZone::Top));
+    EXPECT_EQ(topClickHits.load(), 1);
+    EXPECT_TRUE(performEdgeMiddleClick(ScreenEdgeZone::Bottom));
+    EXPECT_EQ(bottomClickHits.load(), 1);
+    EXPECT_TRUE(performEdgeMiddleClick(ScreenEdgeZone::Left));
+    EXPECT_EQ(leftClickHits.load(), 1);
+    EXPECT_TRUE(performEdgeMiddleClick(ScreenEdgeZone::Top, MOUSE_MOD_CTRL));
+    EXPECT_EQ(ctrlTopClickHits.load(), 1);
+    EXPECT_FALSE(performEdgeMiddleClick(ScreenEdgeZone::Right));
+    EXPECT_EQ(rightClickHits.load(), 0);
+
+    // 启用 RightEdge 后精准命中
+    prof.setTriggerState("edge_right_middle_click", TriggerModeState::Enabled);
+    engine.setProfile("default", prof);
+    engine.syncTriggerMask();
+    EXPECT_TRUE(performEdgeMiddleClick(ScreenEdgeZone::Right));
+    EXPECT_EQ(rightClickHits.load(), 1);
+
+    // 5. 未命中规则（按 Alt 顶边单击，未绑定 TopEdge+Alt+Middle+Click）：不误触无修饰单击也不回退裸右键
+    EXPECT_TRUE(performEdgeMiddleClick(ScreenEdgeZone::Top, MOUSE_MOD_ALT));
+    EXPECT_EQ(topClickHits.load(), 1);
+    EXPECT_EQ(ctrlTopClickHits.load(), 1);
+    EXPECT_EQ(bareRightHits.load(), 0);
+
+    // 6. 仅开启顶边中键单击（未开启 edge_top_slide）时，按住中键向下滑动超阈值 -> 取消不误触单击也不触发滑动
+    performEdgeMiddleSlideDown(ScreenEdgeZone::Top);
+    EXPECT_EQ(topClickHits.load(), 1);
+    EXPECT_EQ(topSlideHits.load(), 0);
+    EXPECT_EQ(bareRightHits.load(), 0);
+
+    // 7. 同时开启 edge_top_slide 与 edge_top_middle_click：滑/点自然共存零串台
+    prof.setTriggerState("edge_top_slide", TriggerModeState::Enabled);
+    engine.setProfile("default", prof);
+    engine.syncTriggerMask();
+
+    performEdgeMiddleSlideDown(ScreenEdgeZone::Top);
+    EXPECT_EQ(topSlideHits.load(), 1);
+    EXPECT_EQ(topClickHits.load(), 1);
+
+    EXPECT_TRUE(performEdgeMiddleClick(ScreenEdgeZone::Top));
+    EXPECT_EQ(topClickHits.load(), 2);
+    EXPECT_EQ(topSlideHits.load(), 1);
+
+    // 清理并恢复全局状态
+    cmdDisp.unregisterHandler(BuiltinCommand::VolumeMute);
+    cmdDisp.unregisterHandler(BuiltinCommand::VolumeDown);
+    cmdDisp.unregisterHandler(BuiltinCommand::VolumeUp);
+    cmdDisp.unregisterHandler(BuiltinCommand::ShowDesktop);
+    cmdDisp.unregisterHandler(BuiltinCommand::TaskView);
+    cmdDisp.unregisterHandler(BuiltinCommand::MediaPlayPause);
+    cmdDisp.unregisterHandler(BuiltinCommand::MinimizeWindow);
+    engine.cancelActiveGesture();
+    engine.setSuppressReinjectForTesting(false);
+    engine.setDpiScaleForTesting(0.0);
+    engine.setMinSegmentDistance(prevMinSeg);
+    engine.setAutoBypassFullscreen(prevBypass);
+    engine.setTrailVisible(prevTrail);
+    engine.setShowActionHint(prevHint);
+    engine.setPaused(prevPaused);
+    engine.setTriggerButton(prevTrigger);
+    engine.scopeRules().clearRules();
+    engine.scopeRules().addRules(prevRules);
+    if (prevDefault.has_value()) {
+        engine.setProfile("default", *prevDefault);
+    }
+    engine.syncTriggerMask();
+    dispatcher.shutdown();
+    DestroyWindow(msgHwnd);
 }

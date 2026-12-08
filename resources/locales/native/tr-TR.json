@@ -1367,5 +1367,11 @@
   "高刷||Smooth": "Akıcı",
   "高精度||Medium": "Orta",
   "默认||Default": "Varsayılan",
-  "鼠标自动运镜||Auto Zoom": "Otomatik Yakınlaştırma"
+  "鼠标自动运镜||Auto Zoom": "Otomatik Yakınlaştırma",
+  "No QR code found in selection": "Seçimde QR kodu bulunamadı",
+  "{0} QR codes detected": "{0} QR kodu algılandı",
+  "QR Code Result": "QR Kodu Sonucu",
+  "TXT": "METİN",
+  "Scan QR Code": "QR Kodu Tara",
+  "Scan QR code": "QR kodu tara"
 }

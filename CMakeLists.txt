@@ -121,6 +121,7 @@ find_package(sol2 CONFIG REQUIRED)
 find_package(Lua REQUIRED)
 find_package(fmt CONFIG REQUIRED)
 find_package(OpenCV CONFIG REQUIRED)
+find_package(ZXing CONFIG REQUIRED)
 find_package(ZLIB REQUIRED)
 
 find_path(FFMPEG_INCLUDE_DIR libavcodec/avcodec.h REQUIRED)
@@ -196,6 +197,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/WatermarkRenderer.cpp
     src/capture/TextReplaceEngine.cpp
     src/capture/InPlaceTranslateEngine.cpp
+    src/capture/TransientResultOverlay.cpp
     src/capture/MarkupEngine.cpp
     src/capture/MarkupEngineEffects.cpp
     src/capture/MarkupEngineShapes.cpp
@@ -428,6 +430,7 @@ set(OCR_OBJECT_SOURCES
     src/ocr/OcrWorkerHost.cpp
     src/ocr/OcrTableReconstructor.cpp
     src/ocr/OcrResultWindow.cpp
+    src/ocr/OcrResultWindowWorkbench.cpp
 )
 add_library(ocr_objects OBJECT ${OCR_OBJECT_SOURCES})
 target_include_directories(ocr_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
@@ -436,6 +439,7 @@ if(OpenCV_FOUND)
 endif()
 target_link_libraries(ocr_objects PUBLIC Tools3000Core
     opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
+    ZXing::ZXing
     d2d1 dwrite d3d11 dxgi dwmapi windowscodecs shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 winhttp windowsapp Shcore
 )
 
@@ -445,6 +449,7 @@ set(SEARCH_OBJECT_SOURCES
     src/search/BrowserBookmarkIndex.cpp
     src/search/SystemCommandCatalog.cpp
     src/search/InstalledAppIndex.cpp
+    src/search/EverythingIpcBridge.cpp
 )
 add_library(search_objects OBJECT ${SEARCH_OBJECT_SOURCES})
 target_include_directories(search_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
@@ -497,6 +502,7 @@ target_compile_definitions(Plugin_Capture PRIVATE PLUGIN_EXPORTS)
 target_include_directories(Plugin_Capture PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(Plugin_Capture PRIVATE Tools3000Core
     opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
+    ZXing::ZXing
     ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY} ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY}
     ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY}
     d2d1 dwrite d3d11 dxgi dxguid dwmapi mfplat mfreadwrite mfuuid
@@ -953,7 +959,7 @@ if(BUILD_TESTING)
             d2d1 dwrite winmm winhttp windowsapp dbghelp version
             propsys uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
             ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
-            ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS}
+            ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS} ZXing::ZXing
         OWNED_DIRS src/capture
         TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc
         FALLBACK_DIRS src/capture src/ocr
@@ -976,7 +982,7 @@ if(BUILD_TESTING)
             ole32 oleaut32 shcore advapi32 mfplat mfreadwrite mfuuid shlwapi
             d2d1 dwrite winmm winhttp windowsapp version ${TOOLS3000_RUST_STD_WIN_LIBS}
             ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
-            ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS}
+            ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS} ZXing::ZXing
         OWNED_DIRS src/ocr
         TEST_SOURCES tests/unit/test_live_ocr.inc
         FALLBACK_DIRS src/ocr src/capture
@@ -1015,11 +1021,17 @@ if(BUILD_TESTING)
     add_executable(Tools3000NativeOverlayPreview EXCLUDE_FROM_ALL
         tests/visual/native_overlay_preview.cpp
         src/keycast/KeycastOverlay.cpp
+        src/ocr/OcrTableReconstructor.cpp
         src/ocr/OcrResultWindow.cpp
+        src/ocr/OcrResultWindowWorkbench.cpp
         src/ui/ToastOverlay.cpp
     )
     target_include_directories(Tools3000NativeOverlayPreview PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(OpenCV_FOUND)
+        target_include_directories(Tools3000NativeOverlayPreview PRIVATE ${OpenCV_INCLUDE_DIRS})
+    endif()
     target_link_libraries(Tools3000NativeOverlayPreview PRIVATE Tools3000Core
+        opencv_core opencv_imgproc
         d2d1 dwrite shcore user32 gdi32 dwmapi msimg32)
 
     # Cross-process IFileDialog integration gate. It is intentionally
@@ -1047,6 +1059,7 @@ if(BUILD_TESTING)
     target_include_directories(Tools3000OcrBench PRIVATE ${CMAKE_SOURCE_DIR}/src ${OpenCV_INCLUDE_DIRS})
     target_link_libraries(Tools3000OcrBench PRIVATE Tools3000Core nlohmann_json::nlohmann_json
         opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
+        ZXing::ZXing
         d3d11 dxgi dxguid ole32 oleaut32 winhttp windowsapp psapi user32 gdi32 shell32 shlwapi advapi32
     )
 endif()

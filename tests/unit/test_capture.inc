@@ -759,7 +759,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F desktop150 = D2D1::SizeF(2304.0f, 1440.0f);
     rebuildCaptureToolbar(screenshot, D2D1::RectF(180.0f, 120.0f, 1600.0f, 980.0f),
                           desktop150);
-    EXPECT_EQ(screenshot.toolbarButtons.size(), 20u);
+    EXPECT_EQ(screenshot.toolbarButtons.size(), 21u);
     EXPECT_EQ(screenshot.secondaryToolbarButtons.size(), 8u); // 方案二：4 形状 + 边框/填充独立属性色卡芯片 + 粗细 + 圆角
     EXPECT_EQ(screenshot.selectionSideButtons.size(), 4u);
     bool hasRecordBtn = false;
@@ -767,11 +767,13 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     bool hasQuickSaveBtn = false;
     bool hasMagnifierBtn = false;
     bool hasTranslateBtn = false;
+    bool hasScanQrBtn = false;
     for (const auto& btn : screenshot.toolbarButtons) {
         if (btn.command == ToolbarCommand::StartRecord) hasRecordBtn = true;
         if (btn.command == ToolbarCommand::Copy) hasCopyBtn = true;
         if (btn.command == ToolbarCommand::QuickSave) hasQuickSaveBtn = true;
         if (btn.command == ToolbarCommand::Translate) hasTranslateBtn = true;
+        if (btn.command == ToolbarCommand::ScanQrCode) hasScanQrBtn = true;
         if (btn.command == ToolbarCommand::SelectTool && btn.tool == MarkupTool::Magnifier) hasMagnifierBtn = true;
     }
     EXPECT_TRUE(hasRecordBtn);
@@ -779,6 +781,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     EXPECT_TRUE(hasQuickSaveBtn);
     EXPECT_TRUE(hasMagnifierBtn);
     EXPECT_TRUE(hasTranslateBtn);
+    EXPECT_TRUE(hasScanQrBtn);
     EXPECT_NEAR(screenshot.toolbarButtons.front().rect.bottom -
                 screenshot.toolbarButtons.front().rect.top, 48.0f, 0.01f);
     check_toolbar_inside_surface(screenshot, desktop150);
@@ -793,7 +796,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     wrapped.dpiScale = 2.0f;
     const D2D1_SIZE_F compact = D2D1::SizeF(1000.0f, 700.0f);
     rebuildCaptureToolbar(wrapped, D2D1::RectF(80.0f, 100.0f, 850.0f, 480.0f), compact);
-    EXPECT_EQ(wrapped.toolbarButtons.size(), 20u);
+    EXPECT_EQ(wrapped.toolbarButtons.size(), 21u);
     EXPECT_EQ(wrapped.secondaryToolbarButtons.size(), 8u); // 方案二：4 形状 + 边框/填充独立属性色卡芯片 + 粗细 + 圆角
     EXPECT_EQ(wrapped.selectionSideButtons.size(), 4u);
     check_toolbar_inside_surface(wrapped, compact);
@@ -835,7 +838,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F desktop500 = D2D1::SizeF(7680.0f, 4320.0f);
     rebuildCaptureToolbar(extreme, D2D1::RectF(500.0f, 400.0f, 7000.0f, 3600.0f),
                           desktop500);
-    EXPECT_EQ(extreme.toolbarButtons.size(), 20u);
+    EXPECT_EQ(extreme.toolbarButtons.size(), 21u);
     check_toolbar_inside_surface(extreme, desktop500);
 }
 
@@ -8707,7 +8710,7 @@ TEST(CaptureMagnifierTest, FirstClassToolbarAndOffsetCalloutLoupe) {
     const D2D1_RECT_F sel = D2D1::RectF(160.0f, 120.0f, 1280.0f, 820.0f);
     rebuildCaptureToolbar(state, sel, surface);
 
-    ASSERT_EQ(state.toolbarButtons.size(), 20u);
+    ASSERT_EQ(state.toolbarButtons.size(), 21u);
     ASSERT_FALSE(state.secondaryToolbarButtons.empty());
 
     bool hasShapeToggle = false;
@@ -16924,7 +16927,7 @@ TEST(CaptureQuickSaveRegressionTest, ToolbarLayoutDpi100And150ContainsZeroOverla
         const D2D1_RECT_F narrowSel = D2D1::RectF(120.0f, 120.0f, 220.0f, 220.0f);
         rebuildCaptureToolbar(state, narrowSel, surface);
 
-        ASSERT_EQ(state.toolbarButtons.size(), 20u);
+        ASSERT_EQ(state.toolbarButtons.size(), 21u);
         check_toolbar_inside_surface(state, surface);
 
         int copyIdx = -1;
@@ -21540,11 +21543,18 @@ TEST(ClipboardAndPinPastePerfTest, CaptureHistoryPrecomputesFingerprintForZeroDe
     PinPasteCoordinator::instance().reset();
     std::unordered_set<uint64_t> visibleOnDesktop{meta0->contentFingerprint};
     const POINT cursor{100, 100};
-    // 清空外部剪贴板中无关图片，确保仅测试历史槽位跳过逻辑
-    if (OpenClipboard(nullptr)) {
-        EmptyClipboard();
-        CloseClipboard();
+    // 清空外部剪贴板中无关图片，确保仅测试历史槽位跳过逻辑（带短重试抵御宿主机剪贴板监听器短暂争抢）
+    bool clipboardOpened = false;
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            clipboardOpened = true;
+            break;
+        }
+        Sleep(15);
     }
+    ASSERT_TRUE(clipboardOpened);
+    EmptyClipboard();
+    CloseClipboard();
     const auto decision = PinPasteCoordinator::instance().stepNext(&cursor, &visibleOnDesktop);
     ASSERT_TRUE(decision.has_value());
     EXPECT_EQ(decision->candidate.contentFingerprint, meta1->contentFingerprint);
@@ -21562,7 +21572,15 @@ TEST(ClipboardAndPinPastePerfTest, StepNextPreservesDirectWriteTextCardBlocks) {
     PinPasteCoordinator::instance().reset();
 
     const std::wstring sampleText = L"Token: 0O1lI-9981\nTools3000 F3 Text Card";
-    ASSERT_TRUE(OpenClipboard(nullptr));
+    bool clipboardOpened = false;
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            clipboardOpened = true;
+            break;
+        }
+        Sleep(15);
+    }
+    ASSERT_TRUE(clipboardOpened);
     EmptyClipboard();
     const size_t bytes = (sampleText.size() + 1) * sizeof(wchar_t);
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
@@ -23514,4 +23532,816 @@ TEST(ShortcutHintOverlayTest, TranslucentPaletteOpacityScalingHoverFadeAndToggle
         std::error_code ec;
         std::filesystem::remove_all(tempCfgDir, ec);
     }
+}
+
+TEST(PinBorderChromeWindowTest, PerPinAmbientGlowStylesAndMenuZOrderAnchor) {
+    using namespace tools3000::capture;
+
+    // 1. 3 档光环样式枚举与持久化字符串双向解析（含未知值安全回退 soft_glow）
+    EXPECT_EQ(parsePinBorderStyle("soft_glow"), PinBorderStyle::SoftGlow);
+    EXPECT_EQ(parsePinBorderStyle("vivid_glow"), PinBorderStyle::VividGlow);
+    EXPECT_EQ(parsePinBorderStyle("shadow_only"), PinBorderStyle::ShadowOnly);
+    EXPECT_EQ(parsePinBorderStyle("unknown_style"), PinBorderStyle::SoftGlow);
+    EXPECT_STREQ(pinBorderStyleToString(PinBorderStyle::SoftGlow), "soft_glow");
+    EXPECT_STREQ(pinBorderStyleToString(PinBorderStyle::VividGlow), "vivid_glow");
+    EXPECT_STREQ(pinBorderStyleToString(PinBorderStyle::ShadowOnly), "shadow_only");
+
+    // 2. 真实 Win32 顶层贴图窗与右键菜单 Z-Order 验证（物理级防小图光环/工具栏盖住右键菜单）
+    WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Tools3000_PinZOrderUnitTestClass";
+    ASSERT_NE(RegisterClassExW(&wc), 0);
+
+    HWND pinA = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"PinA", WS_POPUP | WS_VISIBLE,
+        160, 160, 120, 90, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND pinB = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"PinB", WS_POPUP | WS_VISIBLE,
+        360, 160, 140, 100, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND menuHwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"MenuRoot", WS_POPUP | WS_VISIBLE,
+        180, 180, 160, 220, nullptr, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(pinA, nullptr);
+    ASSERT_NE(pinB, nullptr);
+    ASSERT_NE(menuHwnd, nullptr);
+
+    // 保证菜单严格在两张贴图之上（真实右键弹出瞬间）
+    SetWindowPos(menuHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+    RECT rcA{}, rcB{};
+    ASSERT_TRUE(GetWindowRect(pinA, &rcA));
+    ASSERT_TRUE(GetWindowRect(pinB, &rcB));
+
+    auto& border = PinBorderChromeWindow::instance();
+    border.hide();
+
+    PinBorderChromeRequest reqA{};
+    reqA.ownerHwnd = pinA;
+    reqA.pinScreenRect = rcA;
+    reqA.dpiScale = 1.0f;
+    reqA.strokeWidthPx = 1.0f;
+    reqA.glowPx = 6.0f;
+    reqA.glowIntensity = 0.20f;
+    reqA.shadowRadiusPx = 10.0f;
+    reqA.shadowIntensity = 0.24f;
+    border.showOrUpdate(reqA);
+
+    PinBorderChromeRequest reqB = reqA;
+    reqB.ownerHwnd = pinB;
+    reqB.pinScreenRect = rcB;
+    reqB.strokeWidthPx = 2.0f;
+    reqB.glowPx = 10.0f;
+    reqB.glowIntensity = 0.45f;
+    border.showOrUpdate(reqB);
+
+    // Per-Pin 双窗独立共存：两张贴图同时保有各自可见外扩光环，互不抢占
+    EXPECT_TRUE(border.isVisibleFor(pinA));
+    EXPECT_TRUE(border.isVisibleFor(pinB));
+    EXPECT_GE(border.visibleOwnerCountForTest(), 2u);
+
+    // 纯 Z-Order 锚定策略：外扩边框恒锚于宿主贴图之下，外置工具栏在菜单开启时严格退让到菜单根窗紧下方
+    EXPECT_EQ(PinBorderChromeWindow::resolveInsertAfter(pinA, menuHwnd), pinA);
+    EXPECT_EQ(PinBorderChromeWindow::resolveInsertAfter(pinA, nullptr), pinA);
+    EXPECT_EQ(PinFloatingBarWindow::resolveInsertAfter(nullptr, pinA, menuHwnd), menuHwnd);
+
+    // 遍历真实 Win32 Z-Order 链验证 menuHwnd 严格高于 pinA 及其全部 4 条光环边条
+    auto isStrictlyAbove = [](HWND upper, HWND lower) -> bool {
+        if (!upper || !lower || upper == lower) return false;
+        for (HWND cur = GetWindow(upper, GW_HWNDNEXT); cur != nullptr; cur = GetWindow(cur, GW_HWNDNEXT)) {
+            if (cur == lower) return true;
+        }
+        return false;
+    };
+    EXPECT_TRUE(isStrictlyAbove(menuHwnd, pinA));
+    for (int i = 0; i < 4; ++i) {
+        HWND strip = border.activeWindowForOwnerForTest(pinA, i);
+        ASSERT_NE(strip, nullptr);
+        EXPECT_TRUE(border.isChromeWindow(strip));
+        EXPECT_TRUE(isStrictlyAbove(pinA, strip));
+        EXPECT_TRUE(isStrictlyAbove(menuHwnd, strip));
+    }
+
+    border.removeOwner(pinA);
+    EXPECT_FALSE(border.isVisibleFor(pinA));
+    EXPECT_TRUE(border.isVisibleFor(pinB));
+    border.removeOwner(pinB);
+    EXPECT_FALSE(border.isVisibleFor(pinB));
+
+    DestroyWindow(menuHwnd);
+    DestroyWindow(pinB);
+    DestroyWindow(pinA);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+}
+
+TEST(CaptureQrToolbarTest, ExplicitQrButtonShortcutAndResultPopupLifecycle) {
+    using namespace tools3000::capture;
+
+    // 1. 默认快捷键为 Ctrl+Q 且严格不冲突普通单键 Q（箭头标注）
+    const auto defaults = CaptureActionShortcuts::defaults();
+    EXPECT_EQ(defaults.qrCode.canonical, "Ctrl+Q");
+    EXPECT_EQ(defaults.qrCode.vk, static_cast<UINT>('Q'));
+    EXPECT_TRUE(defaults.qrCode.ctrl);
+
+    CaptureKeyContext ctx{};
+    ctx.mode = OverlayMode::Screenshot;
+    ctx.overlayState = OverlayState::Selected;
+
+    const auto qrDecision = CaptureShortcutPolicy::resolveKeyDown(ctx, 'Q', true, false, false, defaults, false);
+    EXPECT_EQ(qrDecision.action, CaptureShortcutAction::ScanQrCodeSelection);
+
+    const auto plainQDecision = CaptureShortcutPolicy::resolveKeyDown(ctx, 'Q', false, false, false, defaults, false);
+    EXPECT_EQ(plainQDecision.action, CaptureShortcutAction::ToggleMarkupTool);
+    EXPECT_EQ(plainQDecision.tool, MarkupTool::Arrow);
+
+    // 2. 主工具栏在普通截图选区下显式露出「识别二维码」按钮
+    CaptureState state{};
+    state.mode = OverlayMode::Screenshot;
+    state.state = OverlayState::Selected;
+    state.dpiScale = 1.0f;
+    rebuildCaptureToolbar(state, D2D1::RectF(180.0f, 120.0f, 1200.0f, 760.0f), D2D1::SizeF(1920.0f, 1080.0f));
+
+    const auto qrIt = std::find_if(
+        state.toolbarButtons.begin(), state.toolbarButtons.end(),
+        [](const ToolbarButton& btn) { return btn.command == ToolbarCommand::ScanQrCode; });
+    ASSERT_NE(qrIt, state.toolbarButtons.end());
+    EXPECT_FALSE(toolbarButtonAccessibleName(*qrIt).empty());
+
+    // 3. 多码结果浮窗纳入统一弹窗生命周期与双击防误退保护
+    EXPECT_FALSE(hasAnyCapturePopupOpen(state));
+    state.qrResultPopup.visible = true;
+    state.qrResultPopup.panelRect = D2D1::RectF(240.0f, 200.0f, 540.0f, 320.0f);
+    CaptureState::QrResultPopupRow row{};
+    row.text = "https://github.com/yuan278501381/Tools3000";
+    row.isUrl = true;
+    state.qrResultPopup.rows.push_back(row);
+    EXPECT_TRUE(hasAnyCapturePopupOpen(state));
+
+    const auto dblIntent = resolveDoubleClickIntent(
+        state, POINT{300, 260}, true, HitArea::Body, false, nullptr);
+    EXPECT_EQ(dblIntent, DoubleClickIntent::ConsumeNoOp);
+
+    closeAllCapturePopups(state, false);
+    EXPECT_FALSE(state.qrResultPopup.visible);
+    EXPECT_TRUE(state.qrResultPopup.rows.empty());
+    EXPECT_FALSE(hasAnyCapturePopupOpen(state));
+}
+
+TEST(CaptureQrToolbarTest, SelectingStateCtrlQAndArtisticDotLogoQrMatrix) {
+    using namespace tools3000::capture;
+    using namespace tools3000::ocr;
+
+    // 1. Selecting 自动探测态（无选区但非拖拽）直接按 Ctrl+Q 必须触发一键锁选识别
+    const auto defaults = CaptureActionShortcuts::defaults();
+    CaptureKeyContext selCtx{};
+    selCtx.mode = OverlayMode::Screenshot;
+    selCtx.overlayState = OverlayState::Selecting;
+    selCtx.dragging = false;
+
+    const auto selQr = CaptureShortcutPolicy::resolveKeyDown(selCtx, 'Q', true, false, false, defaults, false);
+    EXPECT_EQ(selQr.action, CaptureShortcutAction::ScanQrCodeSelection);
+
+    // Selecting 态不干扰原有取色 C / 移动 W 等基础单键
+    const auto selColor = CaptureShortcutPolicy::resolveKeyDown(selCtx, 'C', false, false, false, defaults, false);
+    EXPECT_EQ(selColor.action, CaptureShortcutAction::CopyCurrentPixelColor);
+
+    // 2. 构造 Chrome 小恐龙风格艺术圆点 + 中心 Logo 遮挡二维码矩阵（纠错等级 H）
+    const std::string expectedUrl = "https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.38";
+    cv::QRCodeEncoder::Params encParams;
+    encParams.correction_level = cv::QRCodeEncoder::CORRECT_LEVEL_H;
+    auto encoder = cv::QRCodeEncoder::create(encParams);
+    ASSERT_NE(encoder, nullptr);
+
+    cv::Mat qrBits;
+    encoder->encode(expectedUrl, qrBits);
+    ASSERT_FALSE(qrBits.empty());
+    const int n = qrBits.cols;
+    ASSERT_EQ(qrBits.rows, n);
+
+    auto isFinderCell = [n](int r, int c) noexcept {
+        return (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
+    };
+
+    auto renderArtisticDotQr = [&](int modulePx, int quietPx, bool withCenterLogo) -> cv::Mat {
+        const int side = n * modulePx + quietPx * 2;
+        cv::Mat img(side, side, CV_8UC3, cv::Scalar(255, 255, 255));
+        const int dotRadius = (std::max)(1, static_cast<int>(std::lround(modulePx * 0.38)));
+
+        for (int r = 0; r < n; ++r) {
+            for (int c = 0; c < n; ++c) {
+                if (qrBits.at<uint8_t>(r, c) != 0) continue; // 0 = 黑色模块
+                const int x0 = quietPx + c * modulePx;
+                const int y0 = quietPx + r * modulePx;
+                if (isFinderCell(r, c)) {
+                    cv::rectangle(img, cv::Rect(x0, y0, modulePx, modulePx), cv::Scalar(0, 0, 0), cv::FILLED);
+                } else {
+                    cv::circle(img, cv::Point(x0 + modulePx / 2, y0 + modulePx / 2),
+                               dotRadius, cv::Scalar(0, 0, 0), cv::FILLED, cv::LINE_AA);
+                }
+            }
+        }
+        if (withCenterLogo) {
+            const int logoSide = static_cast<int>(n * modulePx * 0.21);
+            const int lx = (side - logoSide) / 2;
+            const int ly = (side - logoSide) / 2;
+            cv::rectangle(img, cv::Rect(lx, ly, logoSide, logoSide), cv::Scalar(255, 255, 255), cv::FILLED);
+            // 模拟中心黑色像素小恐龙轮廓
+            cv::rectangle(img, cv::Rect(lx + logoSide / 4, ly + logoSide / 5, logoSide / 2, logoSide / 2),
+                          cv::Scalar(0, 0, 0), cv::FILLED);
+            cv::rectangle(img, cv::Rect(lx + logoSide / 3, ly + logoSide * 3 / 5, logoSide / 3, logoSide / 4),
+                          cv::Scalar(0, 0, 0), cv::FILLED);
+        }
+        return img;
+    };
+
+    auto expectDecoded = [&](const cv::Mat& sample, const char* tag) {
+        const auto hits = OcrEngine::detectQrCodes(sample);
+        bool matched = false;
+        for (const auto& h : hits) {
+            if (h.text == expectedUrl) {
+                matched = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(matched) << "Failed to decode artistic QR variant: " << tag
+                             << " (hits=" << hits.size() << ")";
+    };
+
+    // 变体 1: 标准留白圆点 + 中心 Logo 码
+    expectDecoded(renderArtisticDotQr(10, 32, true), "standard-dot-logo");
+
+    // 变体 2: 0px 紧贴无白边裁切（模拟贴图/精准框选无 Quiet Zone）
+    expectDecoded(renderArtisticDotQr(10, 0, true), "tight-crop-zero-quiet-zone");
+
+    // 变体 3: 深色模式反色圆点 + 中心 Logo 码
+    cv::Mat darkArt = cv::Scalar(255, 255, 255) - renderArtisticDotQr(10, 24, true);
+    expectDecoded(darkArt, "dark-inverted-dot-logo");
+
+    // 变体 4: 1920x1080 大尺寸桌面截图中局部嵌入小型圆点 + Logo 码
+    cv::Mat desktopCanvas(1080, 1920, CV_8UC3, cv::Scalar(246, 247, 250));
+    cv::Mat smallArt = renderArtisticDotQr(6, 16, true);
+    ASSERT_LT(smallArt.cols, 400);
+    smallArt.copyTo(desktopCanvas(cv::Rect(1320, 240, smallArt.cols, smallArt.rows)));
+    expectDecoded(desktopCanvas, "1080p-embedded-small-dot-logo");
+
+    // 变体 5（可选本机实机真图验收，仅当显式传入环境变量 TOOLS3000_VERIFY_REAL_QR_IMAGE 时激活）
+    wchar_t realQrPathBuf[1024]{};
+    const DWORD realPathLen = GetEnvironmentVariableW(
+        L"TOOLS3000_VERIFY_REAL_QR_IMAGE", realQrPathBuf, static_cast<DWORD>(std::size(realQrPathBuf)));
+    if (realPathLen > 0 && realPathLen < std::size(realQrPathBuf)) {
+        std::ifstream ifs(std::filesystem::path(realQrPathBuf), std::ios::binary);
+        ASSERT_TRUE(ifs.good()) << "Cannot open TOOLS3000_VERIFY_REAL_QR_IMAGE";
+        std::vector<uchar> rawBytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        cv::Mat realImg = cv::imdecode(rawBytes, cv::IMREAD_COLOR);
+        ASSERT_FALSE(realImg.empty()) << "Failed to decode real QR image";
+
+        auto verifyRealVariant = [&](const cv::Mat& img, const char* label) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto hits = OcrEngine::detectQrCodes(img);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            ASSERT_FALSE(hits.empty()) << "Real QR variant failed: " << label
+                                       << " (" << img.cols << "x" << img.rows << ", " << ms << "ms)";
+            printf("[REAL_QR_VERIFY] %-20s %4dx%-4d -> %3lldms  text=%s\n",
+                   label, img.cols, img.rows, static_cast<long long>(ms), hits[0].text.c_str());
+        };
+
+        verifyRealVariant(realImg, "full-original");
+
+        // 找到检测出的 QR 包围盒后，模拟用户日志里失败的 366x367 / 367x367 / 368x368 紧贴无白边裁切与 50% 缩放
+        const auto fullHits = OcrEngine::detectQrCodes(realImg);
+        ASSERT_FALSE(fullHits.empty());
+        const cv::Rect qrBox = fullHits[0].boundingBox & cv::Rect(0, 0, realImg.cols, realImg.rows);
+        ASSERT_GT(qrBox.width, 64);
+        ASSERT_GT(qrBox.height, 64);
+
+        verifyRealVariant(realImg(qrBox).clone(), "tight-0px-crop");
+        const cv::Rect cropMinus1 = cv::Rect(qrBox.x + 1, qrBox.y + 1,
+                                             (std::max)(32, qrBox.width - 2),
+                                             (std::max)(32, qrBox.height - 2)) &
+                                    cv::Rect(0, 0, realImg.cols, realImg.rows);
+        verifyRealVariant(realImg(cropMinus1).clone(), "tight-inset-1px");
+
+        cv::Mat resized366, resized367, resized368, halfImg;
+        cv::resize(realImg(qrBox), resized366, cv::Size(366, 367), 0, 0, cv::INTER_AREA);
+        cv::resize(realImg(qrBox), resized367, cv::Size(367, 367), 0, 0, cv::INTER_AREA);
+        cv::resize(realImg(qrBox), resized368, cv::Size(368, 368), 0, 0, cv::INTER_AREA);
+        cv::resize(realImg, halfImg, cv::Size(), 0.5, 0.5, cv::INTER_AREA);
+        verifyRealVariant(resized366, "tight-366x367");
+        verifyRealVariant(resized367, "tight-367x367");
+        verifyRealVariant(resized368, "tight-368x368");
+        verifyRealVariant(halfImg, "half-50pct");
+    }
+}
+
+TEST(PinFloatingBarWindowTest, MultiPinHandoffCleansPreviousOwnerAndHandlesOverlapAndRescue) {
+    using namespace tools3000::capture;
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Tools3000_MultiPinHandoffRegressionClass";
+    RegisterClassExW(&wc);
+
+    // 1. 锁 1（所有权移交原子通知旧主）：A -> B -> A 往返不得丢失旧主清理回调
+    HWND ownerA = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"HandoffA", WS_POPUP | WS_VISIBLE,
+        180, 220, 260, 180, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND ownerB = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"HandoffB", WS_POPUP | WS_VISIBLE,
+        520, 220, 260, 180, nullptr, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(ownerA, nullptr);
+    ASSERT_NE(ownerB, nullptr);
+
+    RECT rcA{}, rcB{};
+    ASSERT_TRUE(GetWindowRect(ownerA, &rcA));
+    ASSERT_TRUE(GetWindowRect(ownerB, &rcB));
+
+    auto makeReq = [](HWND owner, const RECT& rc, int& lostCount) {
+        PinFloatingBarShowRequest req{};
+        req.ownerHwnd = owner;
+        req.pinScreenRect = rc;
+        req.dpiScale = 1.0f;
+        req.kind = PinFloatingBarKind::HoverToolbar;
+        req.sticky = false;
+        req.preferAbove = true;
+        PinFloatingBarItem item{};
+        item.commandId = 1;
+        item.icon = CaptureIconId::ActionCopy;
+        item.tooltip = L"Copy";
+        item.hasIcon = true;
+        req.items.push_back(item);
+        req.onOwnershipLost = [&lostCount]() { ++lostCount; };
+        return req;
+    };
+
+    auto& bar = PinFloatingBarWindow::instance();
+    bar.hide();
+
+    int lostA = 0, lostB = 0;
+    bar.showOrUpdate(makeReq(ownerA, rcA, lostA));
+    EXPECT_TRUE(bar.isVisibleFor(ownerA));
+    EXPECT_FALSE(bar.isVisibleFor(ownerB));
+    EXPECT_EQ(lostA, 0);
+
+    bar.showOrUpdate(makeReq(ownerB, rcB, lostB));
+    EXPECT_FALSE(bar.isVisibleFor(ownerA));
+    EXPECT_TRUE(bar.isVisibleFor(ownerB));
+    EXPECT_EQ(lostA, 1);
+    EXPECT_EQ(lostB, 0);
+
+    bar.showOrUpdate(makeReq(ownerA, rcA, lostA));
+    EXPECT_TRUE(bar.isVisibleFor(ownerA));
+    EXPECT_FALSE(bar.isVisibleFor(ownerB));
+    EXPECT_EQ(lostA, 1);
+    EXPECT_EQ(lostB, 1);
+
+    // 2. 锁 2（叠放贴图直通裁决）：pinTop 压在 pinBottom 上方且两者重叠，
+    //    光标在 pinTop 表面（不在浮条本体内）时，底层 pinBottom 绝不得阻塞 pinTop 接管！
+    HWND pinBottom = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"OverlapBottom", WS_POPUP | WS_VISIBLE,
+        240, 260, 320, 260, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND pinTop = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"OverlapTop", WS_POPUP | WS_VISIBLE,
+        264, 210, 320, 260, nullptr, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(pinBottom, nullptr);
+    ASSERT_NE(pinTop, nullptr);
+    SetWindowPos(pinTop, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+    RECT rcBottom{}, rcTop{};
+    ASSERT_TRUE(GetWindowRect(pinBottom, &rcBottom));
+    ASSERT_TRUE(GetWindowRect(pinTop, &rcTop));
+
+    int lostBottom = 0;
+    bar.showOrUpdate(makeReq(pinBottom, rcBottom, lostBottom));
+    ASSERT_TRUE(bar.isVisibleFor(pinBottom));
+
+    // 取落入 pinBottom 上方安全走廊但位于叠放 pinTop 表面、且在浮条面板之外的点
+    const POINT overlapCorridorPt{rcTop.left + 8, rcBottom.top - 2};
+    ASSERT_TRUE(PtInRect(&rcTop, overlapCorridorPt) != FALSE);
+    EXPECT_FALSE(bar.shouldDeferHoverTakeover(pinTop, overlapCorridorPt));
+
+    bar.hide();
+    DestroyWindow(pinTop);
+    DestroyWindow(pinBottom);
+    DestroyWindow(ownerB);
+    DestroyWindow(ownerA);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+
+    // 3. 真·双 PinWindow 跨 DLL 端到端往返移交 + WM_MOUSELEAVE 后回移自愈回归测试
+    std::array<wchar_t, MAX_PATH> exePathBuf{};
+    const DWORD exeLen = GetModuleFileNameW(nullptr, exePathBuf.data(), static_cast<DWORD>(exePathBuf.size()));
+    ASSERT_GT(exeLen, 0u);
+    const auto exeDir = std::filesystem::path(exePathBuf.data()).parent_path();
+    const auto pluginDllPath = exeDir.parent_path() / L"plugins" / exeDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath));
+
+    HMODULE hMod = LoadLibraryExW(
+        pluginDllPath.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    ASSERT_NE(hMod, nullptr);
+
+    using CreatePluginFunc = tools3000::core::IPlugin* (*)();
+    const auto createPlugin = reinterpret_cast<CreatePluginFunc>(GetProcAddress(hMod, "CreatePlugin"));
+    ASSERT_NE(createPlugin, nullptr);
+    tools3000::core::IPlugin* capturePlugin = createPlugin();
+    ASSERT_NE(capturePlugin, nullptr);
+    ASSERT_TRUE(capturePlugin->initialize());
+
+    const auto tmpPng = std::filesystem::temp_directory_path() /
+                        (L"tools3000_multi_pin_handoff_" + std::to_wstring(GetCurrentProcessId()) + L".png");
+    struct HandoffCleanupGuard {
+        HMODULE mod = nullptr;
+        tools3000::core::IPlugin* plugin = nullptr;
+        std::filesystem::path file;
+        ~HandoffCleanupGuard() {
+            while (HWND existing = FindWindowW(L"Tools3000_PinWindow", nullptr)) {
+                SendMessageW(existing, WM_KEYDOWN, VK_ESCAPE, 0);
+                if (IsWindow(existing)) DestroyWindow(existing);
+            }
+            if (plugin) plugin->shutdown();
+            if (mod) FreeLibrary(mod);
+            std::error_code ec;
+            std::filesystem::remove(file, ec);
+        }
+    } guard{hMod, capturePlugin, tmpPng};
+
+    cv::Mat sampleImg(140, 220, CV_8UC3, cv::Scalar(48, 86, 152));
+    std::vector<uchar> pngBuf;
+    ASSERT_TRUE(cv::imencode(".png", sampleImg, pngBuf));
+    {
+        std::ofstream ofs(tmpPng, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(pngBuf.data()), static_cast<std::streamsize>(pngBuf.size()));
+    }
+
+    auto& bridge = tools3000::core::MessageBridge::instance();
+    const std::string pathUtf8 = tools3000::core::WinUtils::wstringToUtf8(tmpPng.wstring());
+    for (int idx = 0; idx < 2; ++idx) {
+        nlohmann::json req = {
+            {"id", 8100 + idx},
+            {"method", "capture.pinImageFile"},
+            {"params", {{"path", pathUtf8}}}
+        };
+        const std::string resp = bridge.handleMessage(req.dump());
+        EXPECT_NE(resp.find("\"success\":true"), std::string::npos);
+    }
+
+    std::vector<HWND> pinHwnds;
+    HWND cur = FindWindowExW(nullptr, nullptr, L"Tools3000_PinWindow", nullptr);
+    while (cur) {
+        pinHwnds.push_back(cur);
+        cur = FindWindowExW(nullptr, cur, L"Tools3000_PinWindow", nullptr);
+    }
+    ASSERT_GE(pinHwnds.size(), 2u);
+    HWND pin1 = pinHwnds[0];
+    HWND pin2 = pinHwnds[1];
+
+    // 将两张贴图水平排开，便于通过外置浮条屏幕横坐标精准验证归属
+    SetWindowPos(pin1, HWND_TOPMOST, 140, 220, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(pin2, HWND_TOPMOST, 640, 220, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+
+    auto floatingBarCenterX = []() -> int {
+        HWND barHwnd = FindWindowW(L"Tools3000_PinFloatingBarWindow", nullptr);
+        if (!barHwnd || !IsWindowVisible(barHwnd)) return -1;
+        RECT r{};
+        if (!GetWindowRect(barHwnd, &r)) return -1;
+        return (r.left + r.right) / 2;
+    };
+
+    // 1) 移入 pin1：外置浮条现身且锚定在 pin1 附近 (x ≈ 250)
+    SendMessageW(pin1, WM_MOUSEMOVE, 0, MAKELPARAM(40, 40));
+    const int x1 = floatingBarCenterX();
+    EXPECT_GT(x1, 0);
+    EXPECT_LT(x1, 480);
+
+    // 2) 模拟真实离开 pin1 -> 进入 pin2（旧版在此处把 pin1->m_isHovering 永久卡死在 true）
+    SendMessageW(pin1, WM_MOUSELEAVE, 0, 0);
+    SendMessageW(pin2, WM_MOUSEMOVE, 0, MAKELPARAM(40, 40));
+    const int x2 = floatingBarCenterX();
+    EXPECT_GT(x2, 500);
+
+    // 3) 离开 pin2 再移回 pin1：pin1 必须立刻重现外置浮条（绝不得双双消失）
+    SendMessageW(pin2, WM_MOUSELEAVE, 0, 0);
+    SendMessageW(pin1, WM_MOUSEMOVE, 0, MAKELPARAM(40, 40));
+    const int x1Return = floatingBarCenterX();
+    EXPECT_GT(x1Return, 0);
+    EXPECT_LT(x1Return, 480);
+
+    // 4) 再回到 pin2 复验第二次往返同样 100% 稳定
+    SendMessageW(pin1, WM_MOUSELEAVE, 0, 0);
+    SendMessageW(pin2, WM_MOUSEMOVE, 0, MAKELPARAM(40, 40));
+    const int x2Return = floatingBarCenterX();
+    EXPECT_GT(x2Return, 500);
+}
+
+TEST(CaptureQrToolbarTest, QrVectorIconA2HasDistinctFinderCoresAndXCheckerDataQuad) {
+    using namespace tools3000::capture;
+
+    Microsoft::WRL::ComPtr<ID2D1Factory> d2dFactory;
+    ASSERT_EQ(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf()), S_OK);
+    auto props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> dcRt;
+    ASSERT_EQ(d2dFactory->CreateDCRenderTarget(&props, dcRt.GetAddressOf()), S_OK);
+
+    // 渲染 150% DPI (48x48) 浅色/深色与 100% DPI (32x32) 浅色真实工具栏四联图标带 (OCR / 翻译 / 二维码 / 贴图)
+    const int sheetW = 620;
+    const int sheetH = 64;
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = sheetW;
+    bmi.bmiHeader.biHeight = -sheetH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* dibBits = nullptr;
+    HDC memDc = CreateCompatibleDC(nullptr);
+    ASSERT_NE(memDc, nullptr);
+    HBITMAP hBmp = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
+    ASSERT_NE(hBmp, nullptr);
+    HGDIOBJ oldBmp = SelectObject(memDc, hBmp);
+
+    RECT bindRc{0, 0, sheetW, sheetH};
+    ASSERT_EQ(dcRt->BindDC(memDc, &bindRc), S_OK);
+
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lightBg, darkBg, lightInk, darkInk;
+    ASSERT_EQ(dcRt->CreateSolidColorBrush(D2D1::ColorF(0.973f, 0.980f, 0.988f, 1.0f), lightBg.GetAddressOf()), S_OK);
+    ASSERT_EQ(dcRt->CreateSolidColorBrush(D2D1::ColorF(0.133f, 0.149f, 0.180f, 1.0f), darkBg.GetAddressOf()), S_OK);
+    ASSERT_EQ(dcRt->CreateSolidColorBrush(D2D1::ColorF(0.149f, 0.173f, 0.212f, 1.0f), darkInk.GetAddressOf()), S_OK);
+    ASSERT_EQ(dcRt->CreateSolidColorBrush(D2D1::ColorF(0.922f, 0.941f, 0.973f, 1.0f), lightInk.GetAddressOf()), S_OK);
+
+    const std::array<CaptureIconId, 4> stripIcons = {
+        CaptureIconId::ActionExtractText,
+        CaptureIconId::ActionTranslate,
+        CaptureIconId::PropQrCode,
+        CaptureIconId::ActionPinWindow,
+    };
+
+    dcRt->BeginDraw();
+    dcRt->Clear(D2D1::ColorF(0.84f, 0.86f, 0.89f, 1.0f));
+
+    // 段 1: 150% DPI 浅色 (48px 按钮)
+    dcRt->FillRectangle(D2D1::RectF(4.0f, 4.0f, 212.0f, 60.0f), lightBg.Get());
+    for (int i = 0; i < 4; ++i) {
+        const float x0 = 12.0f + i * 48.0f;
+        CaptureVectorIcons::renderIcon(dcRt.Get(), d2dFactory.Get(), stripIcons[static_cast<size_t>(i)],
+                                       D2D1::RectF(x0, 8.0f, x0 + 48.0f, 56.0f), darkInk.Get(), 1.5f);
+    }
+
+    // 段 2: 150% DPI 深色 (48px 按钮)
+    dcRt->FillRectangle(D2D1::RectF(220.0f, 4.0f, 428.0f, 60.0f), darkBg.Get());
+    for (int i = 0; i < 4; ++i) {
+        const float x0 = 228.0f + i * 48.0f;
+        CaptureVectorIcons::renderIcon(dcRt.Get(), d2dFactory.Get(), stripIcons[static_cast<size_t>(i)],
+                                       D2D1::RectF(x0, 8.0f, x0 + 48.0f, 56.0f), lightInk.Get(), 1.5f);
+    }
+
+    // 段 3: 100% DPI 浅色 (32px 按钮)
+    dcRt->FillRectangle(D2D1::RectF(436.0f, 4.0f, 588.0f, 60.0f), lightBg.Get());
+    for (int i = 0; i < 4; ++i) {
+        const float x0 = 448.0f + i * 32.0f;
+        CaptureVectorIcons::renderIcon(dcRt.Get(), d2dFactory.Get(), stripIcons[static_cast<size_t>(i)],
+                                       D2D1::RectF(x0, 16.0f, x0 + 32.0f, 48.0f), darkInk.Get(), 1.0f);
+    }
+
+    ASSERT_EQ(dcRt->EndDraw(), S_OK);
+    GdiFlush();
+
+    cv::Mat rendered(sheetH, sheetW, CV_8UC4, dibBits);
+
+    // 像素级防回退验证（段 1 150% DPI 48x48 浅色 PropQrCode 位于 x=[108..156], y=[8..56]）：
+    // s = 48 / 24 * 0.63 = 1.26, cx = 132, cy = 32
+    auto sampleLumaAtUnit = [&](float ux, float uy) -> int {
+        const int px = static_cast<int>(std::lround(132.0f + (ux - 12.0f) * 1.26f));
+        const int py = static_cast<int>(std::lround(32.0f + (uy - 12.0f) * 1.26f));
+        const auto& bgra = rendered.at<cv::Vec4b>(py, px);
+        return (static_cast<int>(bgra[0]) + static_cast<int>(bgra[1]) + static_cast<int>(bgra[2])) / 3;
+    };
+
+    // 1. 三枚定位框正中心必须有清晰内核墨迹，且白环槽必须保留高亮度留白（绝不糊成黑坨）
+    EXPECT_LT(sampleLumaAtUnit(6.4f, 6.4f), 140) << "Top-left finder center core must be inked";
+    EXPECT_LT(sampleLumaAtUnit(17.6f, 6.4f), 140) << "Top-right finder center core must be inked";
+    EXPECT_LT(sampleLumaAtUnit(6.4f, 17.6f), 140) << "Bottom-left finder center core must be inked";
+    EXPECT_GT(sampleLumaAtUnit(4.6f, 6.4f), 190) << "Top-left finder inner white ring must stay open";
+    EXPECT_GT(sampleLumaAtUnit(12.0f, 12.0f), 220) << "Center crosshair channel must stay crisp white";
+
+    // 2. 右下象限正中心 (17.5, 17.5) 必须为实心 X 棋盘中心点（永久杜绝右下退化为空心第 4 个方框！）
+    EXPECT_LT(sampleLumaAtUnit(17.5f, 17.5f), 140) << "Bottom-right X-checker center dot must be inked (not a 4th hollow square)";
+    EXPECT_GT(sampleLumaAtUnit(17.5f, 14.8f), 190) << "Bottom-right top gap must stay open";
+    EXPECT_GT(sampleLumaAtUnit(14.8f, 17.5f), 190) << "Bottom-right left gap must stay open";
+
+    wchar_t dumpPathBuf[1024]{};
+    const DWORD dumpLen = GetEnvironmentVariableW(
+        L"TOOLS3000_DUMP_QR_ICON_D2D_PNG", dumpPathBuf, static_cast<DWORD>(std::size(dumpPathBuf)));
+    if (dumpLen > 0 && dumpLen < std::size(dumpPathBuf)) {
+        std::vector<uchar> pngBytes;
+        if (cv::imencode(".png", rendered, pngBytes)) {
+            std::ofstream ofs(std::filesystem::path(dumpPathBuf), std::ios::binary | std::ios::trunc);
+            ofs.write(reinterpret_cast<const char*>(pngBytes.data()), static_cast<std::streamsize>(pngBytes.size()));
+        }
+    }
+
+    SelectObject(memDc, oldBmp);
+    DeleteObject(hBmp);
+    DeleteDC(memDc);
+}
+
+#include "capture/OcrPresentationPolicy.h"
+#include "capture/TransientResultOverlay.h"
+#include "ocr/OcrResultWindow.h"
+
+TEST(OcrPresentationPolicyTest, DefaultsDecoupleOcrAndTranslateFromPinAndSupportMigration) {
+    using namespace tools3000::capture;
+
+    // 枚举双向转换闭环
+    EXPECT_EQ(parseOcrCapturePresentation("workbench"), OcrCapturePresentation::Workbench);
+    EXPECT_EQ(parseOcrCapturePresentation("ephemeral"), OcrCapturePresentation::Ephemeral);
+    EXPECT_EQ(parseOcrCapturePresentation("pin"), OcrCapturePresentation::Pin);
+    EXPECT_EQ(parseOcrCapturePresentation("silent_copy"), OcrCapturePresentation::SilentCopy);
+    EXPECT_EQ(parseOcrCapturePresentation("unknown_val"), OcrCapturePresentation::Workbench);
+    EXPECT_STREQ(ocrCapturePresentationToString(OcrCapturePresentation::Workbench), "workbench");
+    EXPECT_STREQ(ocrCapturePresentationToString(OcrCapturePresentation::Ephemeral), "ephemeral");
+
+    EXPECT_EQ(parseTranslateCapturePresentation("ephemeral"), TranslateCapturePresentation::Ephemeral);
+    EXPECT_EQ(parseTranslateCapturePresentation("workbench"), TranslateCapturePresentation::Workbench);
+    EXPECT_EQ(parseTranslateCapturePresentation("pin"), TranslateCapturePresentation::Pin);
+    EXPECT_EQ(parseTranslateCapturePresentation("unknown_val"), TranslateCapturePresentation::Ephemeral);
+    EXPECT_STREQ(translateCapturePresentationToString(TranslateCapturePresentation::Ephemeral), "ephemeral");
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool hadOcrPres = cfg.has(kOcrPresentationConfigKey);
+    const std::string prevOcrPres = cfg.get<std::string>(kOcrPresentationConfigKey, "workbench");
+    const bool hadTransPres = cfg.has(kTranslatePresentationConfigKey);
+    const std::string prevTransPres = cfg.get<std::string>(kTranslatePresentationConfigKey, "ephemeral");
+    struct RestoreGuard {
+        tools3000::core::ConfigManager& c;
+        bool ho, ht;
+        std::string po, pt;
+        ~RestoreGuard() {
+            if (ho) c.set(kOcrPresentationConfigKey, po);
+            if (ht) c.set(kTranslatePresentationConfigKey, pt);
+        }
+    } guard{cfg, hadOcrPres, hadTransPres, prevOcrPres, prevTransPres};
+
+    cfg.set(kOcrPresentationConfigKey, std::string("workbench"));
+    EXPECT_EQ(loadOcrCapturePresentation(cfg), OcrCapturePresentation::Workbench);
+    cfg.set(kTranslatePresentationConfigKey, std::string("ephemeral"));
+    EXPECT_EQ(loadTranslateCapturePresentation(cfg), TranslateCapturePresentation::Ephemeral);
+}
+
+TEST(OcrWorkbenchAndEphemeralOverlayTest, IndependentWorkbenchThreeViewsCleanLayoutAndTransientOverlay) {
+    using namespace tools3000::ocr;
+    using namespace tools3000::capture;
+
+    // 构造清晰逼真的 640x360 合成文档截图，用于真实 Direct2D 离屏渲染与视觉验图
+    cv::Mat sampleDoc(360, 640, CV_8UC4, cv::Scalar(248, 250, 252, 255));
+    cv::rectangle(sampleDoc, cv::Rect(24, 24, 592, 54), cv::Scalar(241, 245, 249, 255), -1);
+    cv::rectangle(sampleDoc, cv::Rect(24, 96, 592, 160), cv::Scalar(255, 255, 255, 255), -1);
+    cv::rectangle(sampleDoc, cv::Rect(24, 96, 592, 160), cv::Scalar(203, 213, 225, 255), 1);
+    cv::putText(sampleDoc, "Tools3000 v1.6.40 Release Checklist", cv::Point(40, 58),
+                cv::FONT_HERSHEY_SIMPLEX, 0.78, cv::Scalar(30, 41, 59, 255), 2, cv::LINE_AA);
+    cv::putText(sampleDoc, "Module          Status      Owner", cv::Point(44, 134),
+                cv::FONT_HERSHEY_SIMPLEX, 0.62, cv::Scalar(51, 65, 85, 255), 1, cv::LINE_AA);
+    cv::putText(sampleDoc, "Font Guard      Passed      Core", cv::Point(44, 180),
+                cv::FONT_HERSHEY_SIMPLEX, 0.60, cv::Scalar(15, 23, 42, 255), 1, cv::LINE_AA);
+    cv::putText(sampleDoc, "OCR Workbench   Passed      Capture", cv::Point(44, 226),
+                cv::FONT_HERSHEY_SIMPLEX, 0.60, cv::Scalar(15, 23, 42, 255), 1, cv::LINE_AA);
+
+    std::vector<OcrResult> lines = {
+        {"Tools3000 v1.6.40 Release Checklist", 0.99f, cv::Rect(36, 32, 480, 34), {}, 0, 0},
+        {"Module", 0.98f, cv::Rect(40, 112, 110, 28), {}, 1, 1},
+        {"Status", 0.98f, cv::Rect(210, 112, 100, 28), {}, 1, 1},
+        {"Owner", 0.98f, cv::Rect(360, 112, 100, 28), {}, 1, 1},
+        {"Font Guard", 0.97f, cv::Rect(40, 158, 135, 28), {}, 1, 2},
+        {"Passed", 0.99f, cv::Rect(210, 158, 100, 28), {}, 1, 2},
+        {"Core", 0.97f, cv::Rect(360, 158, 90, 28), {}, 1, 2},
+        {"OCR Workbench", 0.98f, cv::Rect(40, 204, 155, 28), {}, 1, 3},
+        {"Passed", 0.99f, cv::Rect(210, 204, 100, 28), {}, 1, 3},
+        {"Capture", 0.98f, cv::Rect(360, 204, 105, 28), {}, 1, 3},
+    };
+
+    cv::Mat fakeTranslated = sampleDoc.clone();
+    cv::rectangle(fakeTranslated, cv::Rect(24, 24, 592, 54), cv::Scalar(224, 242, 254, 255), -1);
+    cv::putText(fakeTranslated, "[Translated] Tools3000 v1.6.40", cv::Point(40, 58),
+                cv::FONT_HERSHEY_SIMPLEX, 0.78, cv::Scalar(3, 105, 161, 255), 2, cv::LINE_AA);
+
+    bool pinCallbackCalled = false;
+    bool translateCallbackCalled = false;
+    OcrWorkbenchPayload payload{};
+    payload.sourceImage = sampleDoc;
+    payload.lines = lines;
+    payload.statusBadge = L"PP-OCRv6 · 28ms";
+    payload.statusDetail = L"PP-OCRv6 Mobile (CPU) · 28ms";
+    payload.onPinToDesktop = [&](const RECT&, const OcrWorkbenchTranslation* tr) -> bool {
+        pinCallbackCalled = true;
+        return tr != nullptr && !tr->translatedImage.empty();
+    };
+    payload.onRequestTranslate = [&](uint64_t, const std::string&,
+                                     OcrWorkbenchPayload::TranslateDeliverFn deliver) {
+        translateCallbackCalled = true;
+        OcrWorkbenchTranslation tr{};
+        tr.translatedImage = fakeTranslated.clone();
+        tr.translatedText = "Tools3000 v1.6.40 翻译结果";
+        tr.providerBadge = L"AI Free";
+        deliver(true, std::move(tr), {});
+    };
+
+    auto& wb = OcrResultWindow::instance();
+    RECT anchor{120, 120, 760, 480};
+    wb.showWorkbenchResult(payload, &anchor);
+    ASSERT_TRUE(wb.hasWorkbenchImage());
+    EXPECT_EQ(wb.workbenchLineCount(), lines.size());
+    EXPECT_TRUE(wb.hasDetectedTable());
+
+    // 选区与三视图 + 纯净版面坐标还原切换
+    wb.selectInPlaceLine(0, false);
+    EXPECT_EQ(wb.selectedInPlaceTextUtf8(), "Tools3000 v1.6.40 Release Checklist");
+
+    wb.setViewMode(OcrViewMode::InPlace, false);
+    wb.setInPlaceStyle(OcrInPlaceStyle::Overlay, false);
+    cv::Mat pngOverlay = wb.renderToBgraForTest(760, 500);
+    ASSERT_FALSE(pngOverlay.empty());
+
+    wb.setInPlaceStyle(OcrInPlaceStyle::CleanLayout, false);
+    cv::Mat pngClean = wb.renderToBgraForTest(760, 500);
+    ASSERT_FALSE(pngClean.empty());
+
+    wb.setViewMode(OcrViewMode::Split, false);
+    wb.setInPlaceStyle(OcrInPlaceStyle::Overlay, false);
+    cv::Mat pngSplit = wb.renderToBgraForTest(960, 580);
+    ASSERT_FALSE(pngSplit.empty());
+
+    // 窗内翻译回调 -> 0ms 切换 -> 0ms 升格贴图回调
+    EXPECT_TRUE(wb.triggerInWindowTranslate());
+    EXPECT_TRUE(translateCallbackCalled);
+    tools3000::core::MainThreadDispatcher::instance().drain();
+    EXPECT_TRUE(wb.hasTranslation());
+    EXPECT_TRUE(wb.isShowingTranslated());
+    EXPECT_TRUE(wb.toggleShowTranslated());
+    EXPECT_FALSE(wb.isShowingTranslated());
+    EXPECT_TRUE(wb.toggleShowTranslated());
+    EXPECT_TRUE(wb.triggerPinToDesktop());
+    EXPECT_TRUE(pinCallbackCalled);
+    wb.cleanup();
+
+    // 验证 TransientResultOverlay 使用独立窗口类且 100% 脱离 PinWindow 贴图池（零 PinWindow 符号依赖）
+    bool overlayPinned = false;
+    TransientResultOverlay::Callbacks cbs{};
+    cbs.onPinToDesktop = [&](const TransientResultOverlay::PromotionSnapshot& snap) -> bool {
+        overlayPinned = !snap.sourceImage.empty() && !snap.translatedImage.empty();
+        return overlayPinned;
+    };
+    cbs.onOpenInWorkbench = [](const TransientResultOverlay::PromotionSnapshot&) -> bool { return true; };
+
+    auto ephemeral = TransientResultOverlay::create(
+        sampleDoc, anchor, TransientResultOverlay::Mode::Translate, cbs, /*startAsyncWork=*/false);
+    ASSERT_NE(ephemeral, nullptr);
+    EXPECT_EQ(TransientResultOverlay::activeCount(), 1u);
+    EXPECT_NE(FindWindowW(L"Tools3000_TransientResultOverlay", nullptr), nullptr);
+
+    ephemeral->injectTranslationForTest(fakeTranslated, "Translated text");
+    EXPECT_TRUE(ephemeral->isShowingTranslation());
+    ephemeral->toggleTranslationView();
+    EXPECT_FALSE(ephemeral->isShowingTranslation());
+    ephemeral->toggleTranslationView();
+    EXPECT_TRUE(ephemeral->isShowingTranslation());
+
+    cv::Mat pngEphemeral = ephemeral->renderToBgraForTest(700, 440);
+    ASSERT_FALSE(pngEphemeral.empty());
+
+    // 按需导出视觉验收图供肉眼复核
+    wchar_t dumpDirBuf[1024]{};
+    const DWORD dumpLen = GetEnvironmentVariableW(
+        L"TOOLS3000_DUMP_WORKBENCH_PREVIEW_DIR", dumpDirBuf, static_cast<DWORD>(std::size(dumpDirBuf)));
+    if (dumpLen > 0 && dumpLen < std::size(dumpDirBuf)) {
+        const std::filesystem::path dir(dumpDirBuf);
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        auto saveBgra = [&](const wchar_t* name, const cv::Mat& img) {
+            std::vector<uchar> bytes;
+            if (cv::imencode(".png", img, bytes)) {
+                std::ofstream ofs(dir / name, std::ios::binary | std::ios::trunc);
+                ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            }
+        };
+        saveBgra(L"workbench_inplace_overlay.png", pngOverlay);
+        saveBgra(L"workbench_inplace_clean.png", pngClean);
+        saveBgra(L"workbench_split.png", pngSplit);
+        saveBgra(L"ephemeral_translate.png", pngEphemeral);
+    }
+
+    EXPECT_TRUE(ephemeral->promoteToPin());
+    EXPECT_TRUE(overlayPinned);
+    EXPECT_EQ(TransientResultOverlay::activeCount(), 0u);
+    TransientResultOverlay::closeAll();
 }

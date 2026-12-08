@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "更新后自动显示更新日志",
     "showChangelogOnUpdateDesc": "升级到新版本后首次打开设置时，自动展示跨版亮点摘要（全新安装绝不弹出）",
     "globalHotkeyExclusionsTitle": "全局排除应用",
-    "globalHotkeyExclusionsDesc": "使用以下软件时暂停全部 Tools3000 全局快捷键，切出后自动恢复。",
+    "globalHotkeyExclusionsDesc": "使用以下进程时自动暂停全部 Tools3000 全局快捷键、鼠标手势、键盘映射、窗口增强与全局浮层，切出后自动恢复（与通用设置免打扰黑名单同步）。",
     "fileManagerTitle": "默认文件管理器",
     "fileManagerDesc": "控制文件搜索、QuickLook 预览及 Tools3000 打开文件夹时调用的资源管理器，智能兼容 RustyFiles、Arke、Files、Directory Opus、Total Commander 等第三方工具并彻底杜绝「没有注册类」报错弹窗。",
     "fileManagerModeAuto": "跟随系统（智能兼容）",
@@ -449,7 +449,15 @@
     "trayFeatureSearch": "全局秒搜",
     "trayFeatureTranslate": "划词与剪贴板翻译",
     "trayFeaturePauseGesture": "暂停 / 恢复鼠标手势",
-    "shortcutQuickFullscreenRecord": "一键全屏录屏"
+    "shortcutQuickFullscreenRecord": "一键全屏录屏",
+    "dndProcessBlacklistTitle": "全域免打扰进程黑名单",
+    "dndProcessBlacklistDesc": "以下进程位于前台时自动暂停 Tools3000 全局快捷键、鼠标手势、键盘映射、窗口增强与全局浮层，切出后自动恢复。与快捷键页黑名单共用同一份配置，支持 .exe 与 .bin 进程名。",
+    "dndProcessBlacklistEmpty": "尚未添加免打扰进程，点击上方输入框或「从运行中选取」添加（如 League of Legends.exe、game.bin）",
+    "dndProcessBlacklistPickerTitle": "选择需免打扰的运行中进程",
+    "uiFontTitle": "界面字体",
+    "uiFontDesc": "默认使用与本机损坏字体完全隔离的内置无损思源黑体，也可切换为系统原生微软雅黑 / Segoe UI",
+    "uiFontBundled": "内置思源黑体（推荐）",
+    "uiFontSystem": "系统默认字体（微软雅黑）"
   },
   "plugins": {
     "capabilities": "模块能力",
@@ -851,7 +859,14 @@
     "pinToolbarShowOcrTitle": "显示「文字识别 (OCR)」按钮",
     "pinToolbarShowTranslateTitle": "显示「原位翻译」按钮",
     "contextMenuPinImageTitle": "图片右键菜单「贴图到屏幕」",
-    "contextMenuPinImageDesc": "在 Windows 资源管理器中右键任意图片文件时显示「贴图到屏幕」（仅写入当前用户注册表，免重启生效）"
+    "contextMenuPinImageDesc": "在 Windows 资源管理器中右键任意图片文件时显示「贴图到屏幕」（仅写入当前用户注册表，免重启生效）",
+    "pinBorderStyleTitle": "贴图边框视觉风格",
+    "pinBorderStyleDesc": "控制外扩幽灵光环在静置与聚焦状态下的呈现方式，截屏时始终硬件隐身不留痕迹",
+    "pinBorderStyleSoftGlow": "悬浮柔影 + 聚焦发光（推荐）",
+    "pinBorderStyleVividGlow": "常驻柔和主题外发光",
+    "pinBorderStyleShadowOnly": "纯立体悬浮阴影",
+    "actionShortcutQrCode": "识别二维码",
+    "actionShortcutQrCodeDesc": "离线识别当前截图选区内的二维码并弹出多码结果浮窗"
   },
   "history": {
     "title": "截图历史",
@@ -1190,7 +1205,13 @@
     "deepPackImpactNote": "不装时使用系统自带引擎（清晰文档够用）；安装后全场景识别率大幅提升，且零额外运行时依赖。",
     "inpaintPackImpactNote": "常规文档/纯色/表格编辑无需安装；仅复杂照片或海报底图自动补全背景纹理时按需下载。",
     "inpaintAcceptableUseNotice": "仅限合法文档排版、截图翻译与演示隐私脱敏使用，严禁用于伪造金融凭证、聊天记录、公文证件或去除他人版权标识。",
-    "scriptModeLabel": "语种识别策略"
+    "scriptModeLabel": "语种识别策略",
+    "capturePresentationTitle": "识文后默认呈现方式",
+    "capturePresentationDesc": "完全独立于贴图：默认在独立原位工作台打开（支持原位划字、纯净版面坐标还原、左右对照与一键翻译），需要时再一键转为贴图",
+    "presentationWorkbench": "独立原位工作台（推荐 · 不自动贴图）",
+    "presentationEphemeral": "原地无痕浮层（Esc 即散 · 不入贴图池）",
+    "presentationPin": "原地生成常驻贴图（经典实景选字）",
+    "presentationSilentCopy": "仅静默复制到剪贴板（不弹窗不贴图）"
   },
   "gesture": {
     "title": "鼠标手势设置",
@@ -1601,7 +1622,13 @@
     "resumePaused": "恢复运行",
     "volumeFeedbackSound": "调节音量提示音",
     "volumeFeedbackSoundDesc": "通过手势、滚轮或快捷键调节音量时播放轻柔系统提示音（静音时不发声，内置节流防连发）",
-    "shellCwdShortWindow": "跟随窗口目录"
+    "shellCwdShortWindow": "跟随窗口目录",
+    "triggerEdgeTopMiddleClick": "屏幕上边缘 + 中键单击",
+    "triggerEdgeBottomMiddleClick": "屏幕底边缘 + 中键单击",
+    "triggerEdgeLeftMiddleClick": "屏幕左边缘 + 中键单击",
+    "triggerEdgeRightMiddleClick": "屏幕右边缘 + 中键单击",
+    "clickArrow": "单击",
+    "presetEdgeMiddleClick": "中键单击"
   },
   "hotcorner": {
     "title": "屏幕触发角",
@@ -2926,7 +2953,31 @@
     "windowResidencyAuto": "自动闲置回收（默认）",
     "windowResidencyResident": "常驻秒开",
     "windowResidencyAutoDesc": "默认模式：隐藏后超过硬件分级闲置时长（5–20 分钟）自动销毁窗口渲染器以归还内存，下次打开需约 2 秒冷启动。",
-    "windowResidencyResidentDesc": "常驻模式：开机依然 0 预热；首次打开后保留热实例（隐藏时自动轻量挂起，CPU 接近 0%），后续每次 Alt+Space 约 30–80ms 秒开（额外占用约 70–120 MB 内存）。"
+    "windowResidencyResidentDesc": "常驻模式：开机依然 0 预热；首次打开后保留热实例（隐藏时自动轻量挂起，CPU 接近 0%），后续每次 Alt+Space 约 30–80ms 秒开（额外占用约 70–120 MB 内存）。",
+    "serviceRunningMft": "运行中：MFT + USN 实时引擎（系统服务 · 独立自研）",
+    "serviceRunningFallback": "运行中：标准用户目录遍历模式（便携回退 · 免提权）",
+    "serviceRunningMixed": "运行中：混合索引模式（部分卷 MFT + 部分卷目录遍历）",
+    "serviceRunningFallbackDesc": "当前以普通用户权限通过目录遍历建立索引。点击右侧按钮仅需提权一次注册系统服务，此后标准用户即可零弹窗畅享毫秒级 NTFS MFT + USN 实时索引。",
+    "serviceStandbyScm": "按需待机中（系统 MFT 服务已就绪 · 首次搜索零 UAC 秒唤醒）",
+    "serviceStandbyPortableDesc": "当前尚未注册系统搜索服务（便携模式）。标准用户首次搜索将自动回退目录遍历；也可点击右侧按钮仅提权一次安装系统 MFT 服务。",
+    "installSystemServiceBtn": "安装系统 MFT 搜索服务（仅需提权一次）",
+    "installServiceSuccess": "系统 MFT 搜索服务已注册成功！此后标准用户每次搜索将零 UAC 直接启用 NTFS MFT + USN 实时引擎。",
+    "installServiceCancelled": "已取消管理员授权，当前继续保持免提权便携目录遍历模式。",
+    "installServiceFailed": "安装系统 MFT 搜索服务失败",
+    "indexTechFallbackDesc": "标准用户目录遍历回退（无原始 MFT 卷句柄与 USN 监听权限）",
+    "indexTechMixedDesc": "NTFS MFT + USN（{{mft}} 个卷）与目录遍历（{{fb}} 个卷）",
+    "daemonModeScmDesc": "Windows 系统服务（LocalSystem · 按需启动 · 标准用户零 UAC 唤醒）",
+    "daemonModePortableDesc": "便携用户级守护进程（免提权启动 · 目录遍历回退模式）",
+    "everythingIpcGroupTitle": "第三方文件管理器集成（Everything IPC 兼容桥）",
+    "everythingIpcToggleTitle": "启用 Everything 1.4 IPC 兼容接口",
+    "everythingIpcToggleDesc": "开启后允许 Directory Opus、Total Commander 等工具直接调用 Tools3000 搜索引擎。默认关闭；检测到原生 Everything 运行时自动避让，且严守按需启动，收到外部查询前绝不唤醒索引服务。",
+    "everythingIpcStatusTitle": "兼容桥运行状态",
+    "everythingIpcConflictDesc": "检测到原生 Everything 正在运行——Tools3000 兼容桥已自动礼貌避让，绝不抢占冲突。",
+    "everythingIpcActiveDesc": "正在监听 EVERYTHING_TASKBAR_NOTIFICATION（严守按需待机 · 已响应 {{count}} 次外部查询）。",
+    "everythingIpcInactiveDesc": "当前未启用。开启上方开关后，即可向支持的第三方文件管理器开放 Tools3000 实时搜索接口。",
+    "everythingIpcBadgeYielded": "已自动避让原生 Everything",
+    "everythingIpcBadgeActive": "桥接就绪 · 按需待机",
+    "everythingIpcBadgeOff": "未启用"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3479,7 +3530,8 @@
     "readyTargetsCount": "已就绪 {{count}} 个目标作用域",
     "scopePriorityHint": "专属配置将优先于全局默认手势生效",
     "catBrowserPreset": "浏览器",
-    "app360Browser": "360 极速浏览器"
+    "app360Browser": "360 极速浏览器",
+    "canvasActiveEdgeMiddleHint": "当前处于「{{edge}}」中键模式 · 轻点中键即可绑定，也可划动或滚动滚轮"
   },
   "extGuide": {
     "residentDesc": "随主程序后台常驻与极速唤醒，内存占用 < 1 MB",
@@ -3813,7 +3865,12 @@
     "modeFreeDualDesc": "Edge / Google 主备切换，响应快、稳定抗限流，适合高频查词",
     "modeCustomTitle": "自有 API / 本地模型",
     "modeCustomDesc": "接入 OpenAI、DeepSeek、Gemini、DeepL 或本地 Ollama（密钥本机加密）",
-    "presetDeepL": "DeepL 官方 API"
+    "presetDeepL": "DeepL 官方 API",
+    "capturePresentationTitle": "截图翻译默认呈现方式",
+    "capturePresentationDesc": "默认脱离贴图池：以原地无痕浮层展示译图（按 Tab 瞬切原文、Esc 秒关，需要长期对照时一键转为贴图）",
+    "presentationEphemeral": "原地无痕浮层（推荐 · 独立于贴图）",
+    "presentationWorkbench": "独立原位工作台（含对照文本）",
+    "presentationPin": "原地生成常驻贴图并翻译"
   },
   "searchExternal": {
     "groupTitle": "命令行 (CLI) 与 AI 智能体 (MCP) 接口",
@@ -4481,7 +4538,7 @@
     "emptyPerHotkey": "当前在所有软件中生效，可添加需要禁用的软件。",
     "emptyGlobal": "暂未设置全局排除应用。",
     "removeAppAria": "移除 {{app}}",
-    "inputPlaceholder": "输入进程名，如 Code.exe、chrome.exe",
+    "inputPlaceholder": "输入进程名，如 Code.exe、League of Legends.exe、game.bin",
     "addBtn": "添加",
     "pickWindowBtn": "从运行窗口拾取",
     "pickerTitle": "选择要排除的软件",

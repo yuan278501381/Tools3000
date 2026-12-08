@@ -308,13 +308,12 @@ struct SwitchEntry {
     score: i32,
 }
 
-/// 判断类名是否为 Windows 10/11 壳层过渡窗口（ForegroundStaging / MultitaskingViewFrame / XamlExplorerHostIslandWindow），
-/// 避免这些瞬态系统壳层句柄污染 MRU 历史栈或误触发外部点击关闭。
+/// 判断类名是否为 Windows 10/11 壳层过渡窗口或原生 Alt+Tab 切换器
+///（ForegroundStaging / MultitaskingViewFrame / TaskSwitcherWnd / TaskSwitcherOverlayWnd / XamlExplorerHostIslandWindow），
+/// 避免这些瞬态系统壳层句柄污染 MRU 历史栈、误触发外部点击关闭或误发 0xE8 菜单抑制掩码。
 #[inline]
 pub(crate) fn is_transient_shell_staging_class(class_name: &str) -> bool {
-    class_name.eq_ignore_ascii_case("ForegroundStaging")
-        || class_name.eq_ignore_ascii_case("MultitaskingViewFrame")
-        || class_name.eq_ignore_ascii_case("XamlExplorerHostIslandWindow")
+    crate::core::win_utils::is_windows_native_task_switcher_window(class_name, None)
 }
 
 /// 纯函数：Alt 释放防卡死看门狗状态转移（仅在 Alt+Tab 非搜索锁定态活跃期间以 12ms 节拍调用，关闭即停表 0% CPU）：
@@ -2076,10 +2075,12 @@ mod tests {
 
     #[test]
     fn alt_release_watchdog_and_staging_class_filter_behave_safely() {
-        // 1. Windows 11 过渡壳层类名必须过滤，真实用户窗口类名正常放行
+        // 1. Windows 10/11 过渡壳层与原生切换器类名必须过滤，真实用户窗口类名正常放行
         assert!(is_transient_shell_staging_class("ForegroundStaging"));
         assert!(is_transient_shell_staging_class("foregroundstaging"));
         assert!(is_transient_shell_staging_class("MultitaskingViewFrame"));
+        assert!(is_transient_shell_staging_class("TaskSwitcherWnd"));
+        assert!(is_transient_shell_staging_class("TaskSwitcherOverlayWnd"));
         assert!(is_transient_shell_staging_class("XamlExplorerHostIslandWindow"));
         assert!(!is_transient_shell_staging_class("Chrome_WidgetWin_1"));
         assert!(!is_transient_shell_staging_class("CASCADIA_HOSTING_WINDOW_CLASS"));

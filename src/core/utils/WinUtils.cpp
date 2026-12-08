@@ -6,6 +6,7 @@
 #include "core/utils/FileManagerLauncher.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/HotkeyManager.h"
 #include "core/logger/Logger.h"
 
 #include <windows.h>
@@ -498,36 +499,252 @@ bool WinUtils::trimWorkingSet(bool force, bool allowHddEviction) {
     return true;
 }
 
-std::wstring WinUtils::processNameFromPid(DWORD pid) {
+namespace {
+
+struct NtUnicodeString {
+    USHORT Length;
+    USHORT MaximumLength;
+    PWSTR Buffer;
+};
+
+struct SystemProcessIdInformation {
+    PVOID ProcessId;
+    NtUnicodeString ImageName;
+};
+
+using NtQuerySystemInformationFn = LONG(NTAPI*)(
+    ULONG SystemInformationClass,
+    PVOID SystemInformation,
+    ULONG SystemInformationLength,
+    PULONG ReturnLength);
+
+std::wstring queryFullImageNameWithOpenProcess(DWORD pid) {
     if (pid == 0) return {};
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!proc) return {};
 
-    wchar_t path[MAX_PATH] = {};
-    DWORD size = MAX_PATH;
+    wchar_t stackPath[2048] = {};
+    DWORD size = static_cast<DWORD>(std::size(stackPath));
     std::wstring result;
-    if (QueryFullProcessImageNameW(proc, 0, path, &size)) {
-        std::wstring full(path, size);
-        size_t slash = full.find_last_of(L"\\/");
-        result = (slash == std::wstring::npos) ? full : full.substr(slash + 1);
+    if (QueryFullProcessImageNameW(proc, 0, stackPath, &size)) {
+        result.assign(stackPath, size);
+    } else if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+        size_t cap = 4096;
+        while (cap <= 32768) {
+            std::vector<wchar_t> dynBuf(cap, L'\0');
+            DWORD dynSize = static_cast<DWORD>(dynBuf.size());
+            if (QueryFullProcessImageNameW(proc, 0, dynBuf.data(), &dynSize)) {
+                result.assign(dynBuf.data(), dynSize);
+                break;
+            }
+            if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+                break;
+            }
+            cap *= 2;
+        }
     }
     CloseHandle(proc);
     return result;
 }
 
+std::wstring queryProcessImagePathViaNtSystemInfo(DWORD pid) {
+    if (pid == 0) return {};
+
+    static const NtQuerySystemInformationFn pNtQuerySystemInfo = []() -> NtQuerySystemInformationFn {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (!ntdll) return nullptr;
+        return reinterpret_cast<NtQuerySystemInformationFn>(
+            GetProcAddress(ntdll, "NtQuerySystemInformation"));
+    }();
+    if (!pNtQuerySystemInfo) return {};
+
+    constexpr ULONG kSystemProcessIdInformation = 88;
+    constexpr LONG kStatusInfoLengthMismatch = static_cast<LONG>(0xC0000004L);
+
+    auto extractNtBuffer = [](const NtUnicodeString& us, size_t capacityBytes) -> std::wstring {
+        if (!us.Buffer || us.Length < sizeof(wchar_t)) return {};
+        const size_t safeBytes = (std::min)(static_cast<size_t>(us.Length), capacityBytes);
+        std::wstring out(us.Buffer, safeBytes / sizeof(wchar_t));
+        while (!out.empty() && out.back() == L'\0') {
+            out.pop_back();
+        }
+        return out;
+    };
+
+    // 首选 1024 wchar (2048 字节) 栈缓冲，绝大多数 NT 镜像路径单次系统调用 0 堆分配命中
+    wchar_t stackBuf[1024] = {};
+    SystemProcessIdInformation info{};
+    info.ProcessId = reinterpret_cast<PVOID>(static_cast<ULONG_PTR>(pid));
+    info.ImageName.Length = 0;
+    info.ImageName.MaximumLength = static_cast<USHORT>(sizeof(stackBuf));
+    info.ImageName.Buffer = stackBuf;
+
+    LONG status = pNtQuerySystemInfo(
+        kSystemProcessIdInformation, &info, static_cast<ULONG>(sizeof(info)), nullptr);
+    if (status >= 0) {
+        return extractNtBuffer(info.ImageName, sizeof(stackBuf));
+    }
+
+    // 路径超出 1024 wchar 触发 STATUS_INFO_LENGTH_MISMATCH 时，按内核回填长度动态扩容重试
+    if (status == kStatusInfoLengthMismatch && info.ImageName.MaximumLength >= sizeof(wchar_t)) {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const size_t reqBytes = (std::min)(
+                static_cast<size_t>(info.ImageName.MaximumLength),
+                static_cast<size_t>(0xFFFEu));
+            const size_t reqChars = (reqBytes + sizeof(wchar_t) - 1) / sizeof(wchar_t);
+            if (reqChars == 0) break;
+
+            std::vector<wchar_t> dynBuf(reqChars + 1, L'\0');
+            const size_t capBytes = (std::min)(
+                dynBuf.size() * sizeof(wchar_t),
+                static_cast<size_t>(0xFFFEu));
+            info.ImageName.Length = 0;
+            info.ImageName.MaximumLength = static_cast<USHORT>(capBytes);
+            info.ImageName.Buffer = dynBuf.data();
+
+            status = pNtQuerySystemInfo(
+                kSystemProcessIdInformation, &info, static_cast<ULONG>(sizeof(info)), nullptr);
+            if (status >= 0) {
+                return extractNtBuffer(info.ImageName, capBytes);
+            }
+            if (status != kStatusInfoLengthMismatch || info.ImageName.MaximumLength < sizeof(wchar_t)) {
+                break;
+            }
+        }
+    }
+
+    return {};
+}
+
+std::wstring convertNtDevicePathToDosPath(std::wstring_view ntPath) {
+    if (ntPath.size() < 8 || _wcsnicmp(ntPath.data(), L"\\Device\\", 8) != 0) {
+        return std::wstring(ntPath);
+    }
+
+    wchar_t drivesBuf[512] = {};
+    const DWORD drivesLen = GetLogicalDriveStringsW(
+        static_cast<DWORD>(std::size(drivesBuf) - 1), drivesBuf);
+    if (drivesLen == 0 || drivesLen >= std::size(drivesBuf)) {
+        return std::wstring(ntPath);
+    }
+
+    wchar_t deviceName[1024] = {};
+    for (const wchar_t* p = drivesBuf; *p != L'\0'; p += wcslen(p) + 1) {
+        if (wcslen(p) < 2 || p[1] != L':') continue;
+        const wchar_t driveSpec[3] = { p[0], L':', L'\0' };
+        const DWORD qLen = QueryDosDeviceW(
+            driveSpec, deviceName, static_cast<DWORD>(std::size(deviceName)));
+        if (qLen == 0) continue;
+
+        const std::wstring_view devPrefix(deviceName);
+        if (devPrefix.empty() || ntPath.size() < devPrefix.size()) continue;
+        if (_wcsnicmp(ntPath.data(), devPrefix.data(), devPrefix.size()) == 0 &&
+            (ntPath.size() == devPrefix.size() || ntPath[devPrefix.size()] == L'\\')) {
+            std::wstring dosPath;
+            dosPath.reserve(2 + (ntPath.size() - devPrefix.size()));
+            dosPath.append(driveSpec, 2);
+            dosPath.append(ntPath.substr(devPrefix.size()));
+            return dosPath;
+        }
+    }
+    return std::wstring(ntPath);
+}
+
+std::wstring queryProcessNameViaToolhelp(DWORD pid) {
+    if (pid == 0) return {};
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return {};
+
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    std::wstring result;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == pid) {
+                if (pe.szExeFile[0] != L'\0') {
+                    result.assign(pe.szExeFile);
+                }
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return result;
+}
+
+}  // namespace
+
+std::wstring WinUtils::extractProcessFileNameFromPath(std::wstring_view rawPath) {
+    while (!rawPath.empty() &&
+           (rawPath.back() == L'\0' || std::iswspace(rawPath.back()))) {
+        rawPath.remove_suffix(1);
+    }
+    while (!rawPath.empty() && std::iswspace(rawPath.front())) {
+        rawPath.remove_prefix(1);
+    }
+    if (rawPath.size() >= 2 &&
+        ((rawPath.front() == L'"' && rawPath.back() == L'"') ||
+         (rawPath.front() == L'\'' && rawPath.back() == L'\''))) {
+        rawPath.remove_prefix(1);
+        rawPath.remove_suffix(1);
+        while (!rawPath.empty() && std::iswspace(rawPath.front())) {
+            rawPath.remove_prefix(1);
+        }
+        while (!rawPath.empty() && std::iswspace(rawPath.back())) {
+            rawPath.remove_suffix(1);
+        }
+    }
+    if (rawPath.empty()) return {};
+
+    const size_t slash = rawPath.find_last_of(L"\\/");
+    if (slash != std::wstring_view::npos) {
+        rawPath.remove_prefix(slash + 1);
+    }
+    if (rawPath.empty()) return {};
+    return std::wstring(rawPath);
+}
+
+std::wstring WinUtils::queryProcessImagePathNoHandle(DWORD pid) {
+    return queryProcessImagePathViaNtSystemInfo(pid);
+}
+
+std::wstring WinUtils::processNameFromPid(DWORD pid) {
+    if (pid == 0) return {};
+
+    // 1. 首选极速路径：OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) + QueryFullProcessImageNameW
+    if (std::wstring full = queryFullImageNameWithOpenProcess(pid); !full.empty()) {
+        return extractProcessFileNameFromPath(full);
+    }
+
+    // 2. 免目标进程句柄回退 1：NtQuerySystemInformation(SystemProcessIdInformation = 88)
+    //    绕过腾讯 ACE/TP、Riot Vanguard、EAC、BattlEye 等内核反作弊驱动对 OpenProcess 的拒绝访问拦截
+    if (std::wstring ntPath = queryProcessImagePathViaNtSystemInfo(pid); !ntPath.empty()) {
+        return extractProcessFileNameFromPath(ntPath);
+    }
+
+    // 3. 免目标进程句柄回退 2：Toolhelp32 系统进程快照枚举匹配 PID 的 szExeFile
+    if (std::wstring snapName = queryProcessNameViaToolhelp(pid); !snapName.empty()) {
+        return extractProcessFileNameFromPath(snapName);
+    }
+
+    return {};
+}
+
 std::wstring WinUtils::processPathFromPid(DWORD pid) {
     if (pid == 0) return {};
-    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!proc) return {};
 
-    wchar_t path[2048] = {};
-    DWORD size = static_cast<DWORD>(std::size(path));
-    std::wstring result;
-    if (QueryFullProcessImageNameW(proc, 0, path, &size)) {
-        result.assign(path, size);
+    // 1. 首选极速路径：OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) + QueryFullProcessImageNameW
+    if (std::wstring full = queryFullImageNameWithOpenProcess(pid); !full.empty()) {
+        return full;
     }
-    CloseHandle(proc);
-    return result;
+
+    // 2. 免目标进程句柄回退：NtQuerySystemInformation(SystemProcessIdInformation = 88)
+    //    返回完整 NT 设备路径（如 \Device\HarddiskVolume3\...\League of Legends.exe），并尽量映射为 DOS 盘符路径
+    if (std::wstring ntPath = queryProcessImagePathViaNtSystemInfo(pid); !ntPath.empty()) {
+        return convertNtDevicePathToDosPath(ntPath);
+    }
+
+    return {};
 }
 
 std::optional<std::wstring> WinUtils::getForegroundProcessName() {
@@ -592,12 +809,6 @@ std::filesystem::path WinUtils::utf8ToPath(std::string_view utf8Path) {
 }
 
 namespace {
-
-struct NtUnicodeString {
-    USHORT Length;
-    USHORT MaximumLength;
-    PWSTR Buffer;
-};
 
 using NtQueryInformationProcessFn = LONG(NTAPI*)(
     HANDLE ProcessHandle,
@@ -2242,6 +2453,55 @@ bool WinUtils::isSystemLanguageChinese() {
     return PRIMARYLANGID(langId) == LANG_CHINESE;
 }
 
+bool WinUtils::evaluateBorderlessFullscreenGeometry(
+    const RECT& rcWindow,
+    const RECT& rcMonitor,
+    const RECT& rcWork,
+    bool isZoomed,
+    bool d3dExclusive,
+    LONG tolerancePx) noexcept {
+    // 判定无边框窗口是否覆盖整个物理显示器区域（兼容 125%/150% DPI 缩放舍入与 1px Focus Assist 避让缩进）
+    const bool coversMonitor =
+        (rcWindow.left <= rcMonitor.left + tolerancePx &&
+         rcWindow.top <= rcMonitor.top + tolerancePx &&
+         rcWindow.right >= rcMonitor.right - tolerancePx &&
+         rcWindow.bottom >= rcMonitor.bottom - tolerancePx);
+    if (!coversMonitor) {
+        return false;
+    }
+
+    // 区分“可见任务栏（通常 30~72px）”与“自动隐藏任务栏（0~2px 触发边）”
+    constexpr LONG kMinVisibleTaskbarPx = 16;
+    const bool hasVisibleTaskbar =
+        ((rcWork.left - rcMonitor.left) >= kMinVisibleTaskbarPx ||
+         (rcWork.top - rcMonitor.top) >= kMinVisibleTaskbarPx ||
+         (rcMonitor.right - rcWork.right) >= kMinVisibleTaskbarPx ||
+         (rcMonitor.bottom - rcWork.bottom) >= kMinVisibleTaskbarPx);
+
+    if (hasVisibleTaskbar && !d3dExclusive) {
+        const bool withinWorkArea =
+            (rcWindow.left >= rcWork.left - tolerancePx &&
+             rcWindow.top >= rcWork.top - tolerancePx &&
+             rcWindow.right <= rcWork.right + tolerancePx &&
+             rcWindow.bottom <= rcWork.bottom + tolerancePx);
+        if (withinWorkArea) {
+            return false;
+        }
+        // 存在可见任务栏，且无边框窗口实际已覆盖整块物理显示器（压住任务栏）：
+        // 即便带有 WS_MAXIMIZE (IsZoomed)（如 LOL/部分 DirectX 无边框全屏游戏），亦属真全屏。
+        return true;
+    }
+
+    // 无可见任务栏（任务栏自动隐藏使 rcWork ≈ rcMonitor）时：
+    // 无 WS_CAPTION 的常规桌面应用（PhotoCraft、Electron/WPF/Avalonia）最大化后也会铺满屏幕，
+    // 非 D3D 独占态下保留判非全屏契约（已知游戏仍由 classifyWindowScene 的游戏识别兜底）。
+    if (isZoomed && !d3dExclusive) {
+        return false;
+    }
+
+    return true;
+}
+
 bool WinUtils::isWindowFullscreen(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd)) return false;
     HWND root = GetAncestor(hwnd, GA_ROOT);
@@ -2271,8 +2531,8 @@ bool WinUtils::isWindowFullscreen(HWND hwnd) {
     mi.cbSize = sizeof(MONITORINFO);
     if (!GetMonitorInfoW(hMon, &mi)) return false;
 
-    // 允许 2px 容差，兼容 DWM Focus Assist 避让缩进 (vw-1, vh-1) 与高分屏 DPI 舍入误差
-    constexpr LONG kFullscreenTolerancePx = 2;
+    // 允许 4px 容差，兼容 125%/150%/175% DPI 缩放舍入误差与 1px Focus Assist 避让缩进
+    constexpr LONG kFullscreenTolerancePx = 4;
 
     auto isRunningD3dExclusiveFullscreen = []() noexcept -> bool {
         QUERY_USER_NOTIFICATION_STATE quns = QUNS_NOT_PRESENT;
@@ -2300,39 +2560,16 @@ bool WinUtils::isWindowFullscreen(HWND hwnd) {
                 ptBottomRight.y >= mi.rcMonitor.bottom - kFullscreenTolerancePx);
     }
 
-    // 无 WS_CAPTION 的无边框自定义标题栏桌面应用（如 PhotoCraft、Electron/WPF/Avalonia/自绘图形软件）：
-    // 若处于标准最大化状态 (IsZoomed) 且系统未报告 D3D 独占全屏 (QUNS_RUNNING_D3D_FULL_SCREEN)，
-    // 属于常规最大化窗口而非全屏独占应用，绝不可误判为全屏（即便任务栏自动隐藏使 rcWork == rcMonitor）。
-    const bool d3dExclusive = isRunningD3dExclusiveFullscreen();
-    if (IsZoomed(hwnd) && !d3dExclusive) {
-        return false;
-    }
-
     RECT rcWindow{};
     if (!GetWindowRect(hwnd, &rcWindow)) return false;
 
-    // 若当前显示器存在可见任务栏（rcWork 严格小于 rcMonitor），窗口仅贴合工作区而非压住任务栏时非全屏
-    const bool hasVisibleTaskbar =
-        (mi.rcWork.left != mi.rcMonitor.left ||
-         mi.rcWork.top != mi.rcMonitor.top ||
-         mi.rcWork.right != mi.rcMonitor.right ||
-         mi.rcWork.bottom != mi.rcMonitor.bottom);
-    if (hasVisibleTaskbar && !d3dExclusive) {
-        const bool withinWorkArea =
-            (rcWindow.left >= mi.rcWork.left - kFullscreenTolerancePx &&
-             rcWindow.top >= mi.rcWork.top - kFullscreenTolerancePx &&
-             rcWindow.right <= mi.rcWork.right + kFullscreenTolerancePx &&
-             rcWindow.bottom <= mi.rcWork.bottom + kFullscreenTolerancePx);
-        if (withinWorkArea) {
-            return false;
-        }
-    }
-
-    // 判定无边框窗口是否覆盖整个物理显示器区域（含 2px 容差）
-    return (rcWindow.left <= mi.rcMonitor.left + kFullscreenTolerancePx &&
-            rcWindow.top <= mi.rcMonitor.top + kFullscreenTolerancePx &&
-            rcWindow.right >= mi.rcMonitor.right - kFullscreenTolerancePx &&
-            rcWindow.bottom >= mi.rcMonitor.bottom - kFullscreenTolerancePx);
+    return evaluateBorderlessFullscreenGeometry(
+        rcWindow,
+        mi.rcMonitor,
+        mi.rcWork,
+        IsZoomed(hwnd) != FALSE,
+        isRunningD3dExclusiveFullscreen(),
+        kFullscreenTolerancePx);
 }
 
 namespace {
@@ -2537,10 +2774,13 @@ inline bool isNonGameLauncherOrUtilityProcessName(std::wstring_view procFile) no
 inline bool isExplicitCompetitiveOr3DGameProcessName(std::wstring_view procFile) noexcept {
     static constexpr std::wstring_view kExplicitGames[] = {
         L"dota2.exe", L"cs2.exe", L"csgo.exe", L"hl2.exe", L"deadlock.exe", L"project8.exe",
-        L"league of legends.exe", L"valorant.exe", L"valorant-win64-shipping.exe",
+        L"league of legends.exe", L"lol.exe", L"valorant.exe", L"valorant-win64-shipping.exe",
         L"overwatch.exe", L"wow.exe", L"wowclassic.exe", L"diablo iv.exe", L"diablo iii64.exe",
         L"hearthstone.exe", L"sc2_x64.exe", L"sc2.exe", L"war3.exe",
-        L"r5apex.exe", L"tslgame.exe", L"narakabladepoint.exe",
+        L"r5apex.exe", L"tslgame.exe", L"pubg.exe", L"narakabladepoint.exe", L"naraka.exe",
+        L"crossfire.exe", L"crossfire_x64.exe", L"dnf.exe",
+        L"jx3clientx64.exe", L"ffxiv_dx11.exe", L"ffxiv.exe", L"gw2-64.exe", L"lostark.exe",
+        L"client.bin", L"aion.bin", L"game.bin",
         L"genshinimpact.exe", L"yuanshen.exe", L"starrail.exe", L"zenlesszonezero.exe", L"bh3.exe",
         L"b1-win64-shipping.exe", L"eldenring.exe", L"sekiro.exe", L"darksoulsiii.exe", L"armoredcore6.exe",
         L"cyberpunk2077.exe", L"witcher3.exe", L"bg3.exe", L"bg3_dx11.exe",
@@ -2590,6 +2830,10 @@ inline bool isGameLibraryExecutablePath(std::wstring_view exePath) noexcept {
         L"\\steamapps\\common\\",
         L"\\epic games\\",
         L"\\wegameapps\\",
+        L"\\wegame\\",
+        L"\\tencent games\\",
+        L"\\league of legends\\game\\",
+        L"\\英雄联盟\\game\\",
         L"\\riot games\\",
         L"\\gog galaxy\\games\\",
         L"\\xboxgames\\",
@@ -2888,8 +3132,10 @@ FullscreenScene WinUtils::classifyWindowScene(HWND hwnd) {
 
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    const std::wstring procName = processNameFromPid(pid);
     const std::wstring procPath = processPathFromPid(pid);
+    const std::wstring procName = !procPath.empty()
+        ? extractProcessFileNameFromPath(procPath)
+        : processNameFromPid(pid);
 
     if (isWindowFullscreen(hwnd)) {
         const FullscreenScene scene = classifyFullscreenScene(true, procName, className, procPath);
@@ -2995,6 +3241,17 @@ bool WinUtils::shouldBypassOverlaysForScene(FullscreenScene scene, FullscreenPol
     return scene == FullscreenScene::Game || scene == FullscreenScene::MediaOrBrowser;
 }
 
+bool WinUtils::isWindowGloballyExcluded(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (root) hwnd = root;
+    const auto globalExcluded = HotkeyManager::instance().getGlobalExcludedApps();
+    if (globalExcluded.empty()) return false;
+    const std::string procName = getProcessNameFromWindow(hwnd);
+    if (procName.empty()) return false;
+    return HotkeyManager::isProcessExcluded(procName, globalExcluded, {});
+}
+
 bool WinUtils::shouldSuspendHotkeysForWindow(HWND hwnd, FullscreenPolicyMode mode) {
     if (mode == FullscreenPolicyMode::Off) return false;
     return shouldSuspendHotkeysForScene(classifyWindowScene(hwnd), mode);
@@ -3034,6 +3291,7 @@ bool WinUtils::shouldSuspendWindowKitForContext(bool isFullscreen,
 }
 
 bool WinUtils::shouldSuspendWindowKitForWindow(HWND hwnd, FullscreenPolicyMode mode) {
+    if (isWindowGloballyExcluded(hwnd)) return true;
     if (mode == FullscreenPolicyMode::Off || mode == FullscreenPolicyMode::GestureOnly) {
         return false;
     }
@@ -3059,8 +3317,10 @@ bool WinUtils::shouldSuspendWindowKitForWindow(HWND hwnd, FullscreenPolicyMode m
 
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    const std::wstring procName = processNameFromPid(pid);
     const std::wstring procPath = processPathFromPid(pid);
+    const std::wstring procName = !procPath.empty()
+        ? extractProcessFileNameFromPath(procPath)
+        : processNameFromPid(pid);
 
     if (isWindowFullscreen(hwnd)) {
         return shouldSuspendWindowKitForContext(true, procName, className, procPath, mode);
@@ -3088,6 +3348,7 @@ bool WinUtils::shouldSuspendWindowKitForWindow(HWND hwnd, FullscreenPolicyMode m
 }
 
 bool WinUtils::shouldSuspendGesturesForWindow(HWND hwnd, FullscreenPolicyMode mode) {
+    if (isWindowGloballyExcluded(hwnd)) return true;
     if (mode == FullscreenPolicyMode::Off || !hwnd || !IsWindow(hwnd)) return false;
     HWND root = GetAncestor(hwnd, GA_ROOT);
     if (root) hwnd = root;
@@ -3097,11 +3358,13 @@ bool WinUtils::shouldSuspendGesturesForWindow(HWND hwnd, FullscreenPolicyMode mo
 }
 
 bool WinUtils::shouldBypassCaptureForWindow(HWND hwnd, FullscreenPolicyMode mode) {
+    if (isWindowGloballyExcluded(hwnd)) return true;
     if (mode == FullscreenPolicyMode::Off) return false;
     return shouldBypassCaptureForScene(classifyWindowScene(hwnd), mode);
 }
 
 bool WinUtils::shouldBypassOverlaysForWindow(HWND hwnd, FullscreenPolicyMode mode) {
+    if (isWindowGloballyExcluded(hwnd)) return true;
     if (mode == FullscreenPolicyMode::Off) return false;
     return shouldBypassOverlaysForScene(classifyWindowScene(hwnd), mode);
 }

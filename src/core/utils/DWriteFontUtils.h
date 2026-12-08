@@ -26,18 +26,70 @@
 
 namespace tools3000::core {
 
-/// 探测系统真实已安装的无衬线 UI 字体家族（按当前 16 语种智能优选原生字体，0 安装包膨胀）
+/// 读取当前配置的界面字体偏好：true 表示显式使用系统默认微软雅黑/Segoe UI，不探测本地思源黑体
+inline bool isSystemUiFontPreferred() noexcept {
+    try {
+        const std::string pref = ConfigManager::instance().get<std::string>("/general/fontFamily", "auto");
+        return pref == "system" || pref == "yahei";
+    } catch (...) {
+        return false;
+    }
+}
+
+/// 校验某个已安装字族是否真实包含清晰可用的 Medium (500) 及以上原生字重，
+/// 杜绝用户本机只安装了思源黑体 Thin/ExtraLight 或残缺字重导致原生浮层文字发虚 (#138)。
+inline bool fontFamilyHasNativeMediumWeight(IDWriteFontCollection* fontCollection,
+                                            const wchar_t* familyName) noexcept {
+    if (!fontCollection || !familyName || !*familyName) return false;
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    if (FAILED(fontCollection->FindFamilyName(familyName, &index, &exists)) || !exists) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IDWriteFontFamily> family;
+    if (FAILED(fontCollection->GetFontFamily(index, &family)) || !family) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IDWriteFont> matched;
+    if (FAILED(family->GetFirstMatchingFont(
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            DWRITE_FONT_STRETCH_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+            &matched)) || !matched) {
+        return false;
+    }
+    const DWRITE_FONT_WEIGHT actualWeight = matched->GetWeight();
+    const DWRITE_FONT_SIMULATIONS sims = matched->GetSimulations();
+    return actualWeight >= DWRITE_FONT_WEIGHT_MEDIUM && sims == DWRITE_FONT_SIMULATIONS_NONE;
+}
+
+/// 判断给定候选字族名是否属于易被用户本机残缺极细变体污染的思源黑体系字族
+inline bool isLocalSourceHanFamily(const wchar_t* familyName) noexcept {
+    if (!familyName) return false;
+    return wcscmp(familyName, L"Noto Sans SC") == 0 ||
+           wcscmp(familyName, L"Source Han Sans SC") == 0 ||
+           wcscmp(familyName, L"Source Han Sans CN") == 0;
+}
+
+/// 探测系统真实已安装的无衬线 UI 字体家族（按当前 16 语种与字体偏好智能优选原生字体，0 安装包膨胀）
 inline const wchar_t* resolveInstalledUiFontFamily(IDWriteFactory* dwriteFactory) noexcept {
     const UiLanguage lang = UiI18n::getEffectiveLanguage();
+    const bool preferSystem = isSystemUiFontPreferred();
     auto findFirstInstalled = [&](const wchar_t* const* candidates, std::size_t count, const wchar_t* fallback) noexcept {
         if (dwriteFactory) {
             Microsoft::WRL::ComPtr<IDWriteFontCollection> fontCollection;
             if (SUCCEEDED(dwriteFactory->GetSystemFontCollection(fontCollection.GetAddressOf(), FALSE)) && fontCollection) {
                 for (std::size_t i = 0; i < count; ++i) {
+                    const wchar_t* candidate = candidates[i];
+                    if (isLocalSourceHanFamily(candidate)) {
+                        if (preferSystem) continue;
+                        if (!fontFamilyHasNativeMediumWeight(fontCollection.Get(), candidate)) continue;
+                        return candidate;
+                    }
                     UINT32 index = 0;
                     BOOL exists = FALSE;
-                    if (SUCCEEDED(fontCollection->FindFamilyName(candidates[i], &index, &exists)) && exists) {
-                        return candidates[i];
+                    if (SUCCEEDED(fontCollection->FindFamilyName(candidate, &index, &exists)) && exists) {
+                        return candidate;
                     }
                 }
             }
@@ -82,12 +134,18 @@ inline const wchar_t* resolveInstalledUiFontFamily(IDWriteFactory* dwriteFactory
         case UiLanguage::ItIT:
         case UiLanguage::IdID: {
             static constexpr const wchar_t* kLatinCyr[] = {
-                L"Segoe UI Variable Text", L"Segoe UI", L"Noto Sans SC", L"Microsoft YaHei UI"
+                L"Segoe UI Variable Text", L"Segoe UI", L"Microsoft YaHei UI"
             };
             return findFirstInstalled(kLatinCyr, std::size(kLatinCyr), L"Segoe UI");
         }
         case UiLanguage::ZhCN:
         default: {
+            if (preferSystem) {
+                static constexpr const wchar_t* kZhSystem[] = {
+                    L"Microsoft YaHei UI", L"Segoe UI Variable Text", L"Segoe UI"
+                };
+                return findFirstInstalled(kZhSystem, std::size(kZhSystem), L"Microsoft YaHei UI");
+            }
             static constexpr const wchar_t* kZh[] = {
                 L"Noto Sans SC", L"Source Han Sans SC", L"Microsoft YaHei UI", L"Segoe UI Variable Text", L"Segoe UI"
             };

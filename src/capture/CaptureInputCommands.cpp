@@ -1972,6 +1972,10 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
             }
             break;
 
+        case ToolbarCommand::ScanQrCode:
+            triggerExplicitQrScan();
+            break;
+
         case ToolbarCommand::PinWindow: {
             if (m_state->isMarking) {
                 finishMarkup(m_state->currentCursor);

@@ -11,12 +11,14 @@ export type CaptureActionShortcutKey =
   | 'shortcutPin'
   | 'shortcutOcr'
   | 'shortcutTranslate'
+  | 'shortcutQrCode'
   | 'shortcutScrollCapture';
 
 export interface CaptureActionShortcutValues {
   shortcutPin: string;
   shortcutOcr: string;
   shortcutTranslate: string;
+  shortcutQrCode: string;
   shortcutScrollCapture: string;
 }
 
@@ -24,6 +26,7 @@ export const DEFAULT_CAPTURE_ACTION_SHORTCUTS: Readonly<CaptureActionShortcutVal
   shortcutPin: 'Ctrl+T',
   shortcutOcr: 'Ctrl+O',
   shortcutTranslate: 'Ctrl+Shift+T',
+  shortcutQrCode: 'Ctrl+Q',
   shortcutScrollCapture: 'Ctrl+L',
 } as const;
 
@@ -62,6 +65,14 @@ export const CAPTURE_ACTION_SHORTCUT_SPECS: readonly CaptureActionShortcutSpec[]
     defaultDesc: 'Pin and translate text in-place for the active capture selection',
   },
   {
+    key: 'shortcutQrCode',
+    defaultShortcut: DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutQrCode,
+    labelKey: 'capture.actionShortcutQrCode',
+    defaultLabel: 'Scan QR Code',
+    descKey: 'capture.actionShortcutQrCodeDesc',
+    defaultDesc: 'Scan QR codes offline in the active capture selection and show results',
+  },
+  {
     key: 'shortcutScrollCapture',
     defaultShortcut: DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutScrollCapture,
     labelKey: 'capture.actionShortcutScrollCapture',
@@ -95,7 +106,7 @@ export interface CaptureContextConflictInfo {
 }
 
 /**
- * 检测截图界面内 4 项自定义快捷键的上下文域内冲突：
+ * 检测截图界面内 5 项自定义快捷键的上下文域内冲突：
  * - duplicate: 与另一项截图自定义动作快捷键绑定了完全相同的键位；
  * - reserved: 与截图内固定基础键（Ctrl+C / Ctrl+S / Ctrl+Z / Enter 等）重叠。
  * 绝不与全局快捷键产生跨作用域误报冲突。
@@ -133,6 +144,7 @@ export function isCaptureShortcutsDefault(values: CaptureActionShortcutValues): 
     values.shortcutPin === DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutPin &&
     values.shortcutOcr === DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutOcr &&
     values.shortcutTranslate === DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutTranslate &&
+    values.shortcutQrCode === DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutQrCode &&
     values.shortcutScrollCapture === DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutScrollCapture
   );
 }

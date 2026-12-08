@@ -774,6 +774,31 @@ void PinWindow::onExternalFloatingBarHoverLeave() {
     SetTimer(m_hwnd, 1, 16, nullptr);
 }
 
+void PinWindow::onExternalFloatingBarOwnershipLost() {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    KillTimer(m_hwnd, 1);
+    const bool hadHoverVisual = m_isHovering || (m_hoverAlpha > 0.01f);
+    m_isHovering = false;
+    m_hoverAlpha = 0.0f;
+    m_hoverGroupBadge = false;
+    m_hoverCardQuickCopy = false;
+    m_hoverCardSelectText = false;
+    m_hoverFold = false;
+    m_hoverRotate = false;
+    m_hoverInvert = false;
+    m_hoverEdit = false;
+    m_hoverText = false;
+    m_hoverTranslate = false;
+    m_hoverCopy = false;
+    m_hoverSave = false;
+    m_hoverClose = false;
+    m_hoveredQrBadgeIndex = -1;
+    m_hoveredBlockIndex = -1;
+    if (hadHoverVisual) {
+        render();
+    }
+}
+
 bool PinWindow::hitTestOcrBlockAtClientPoint(int x, int y) const {
     const float safeScale = (std::max)(0.05f, m_scale);
     const float imgX = static_cast<float>(x) / safeScale;
@@ -1150,7 +1175,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (self) {
                 self->m_focused = false;
                 self->endResizeDrag();
-                if (!self->m_isHovering && !self->m_clickThrough) {
+                if (!PinWindow::isPinBorderEnabled() && !self->m_clickThrough) {
                     PinBorderChromeWindow::instance().hideIfOwnedBy(hwnd);
                 }
                 if (self->m_zoomAnimating || self->m_zoomStageActive) {
@@ -1442,20 +1467,28 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     self->m_trackingMouseLeave = true;
                 }
             }
-            if (!self->m_isHovering) {
+            const bool shouldSelfHealHoverBar =
+                !self->m_folded && !self->m_isDragging && !self->m_resizeDrag.active() &&
+                !self->m_isSelectingText && self->m_editingTextReplaceIdx < 0 &&
+                !PinFloatingBarWindow::instance().isVisibleFor(hwnd);
+            if (!self->m_isHovering || shouldSelfHealHoverBar) {
+                const bool wasHovering = self->m_isHovering;
+                const uint64_t nowTick = GetTickCount64();
                 self->m_isHovering = true;
-                self->m_hoverTime = GetTickCount64();
-                self->m_lastInteractionTick = self->m_hoverTime;
-                // 首帧直接跳过 16ms 淡入盲窗：立即将 m_hoverAlpha 拉至 0.25 并同步呈现外置工具栏
-                self->m_hoverAlpha = (std::max)(self->m_hoverAlpha, 0.25f);
-                SetTimer(hwnd, 1, 16, nullptr);
+                self->m_lastInteractionTick = nowTick;
+                if (!wasHovering || self->m_hoverAlpha < 0.25f) {
+                    self->m_hoverTime = nowTick;
+                    // 首帧直接跳过 16ms 淡入盲窗：立即将 m_hoverAlpha 拉至 0.25 并同步呈现外置工具栏
+                    self->m_hoverAlpha = (std::max)(self->m_hoverAlpha, 0.25f);
+                    SetTimer(hwnd, 1, 16, nullptr);
+                }
                 if (!self->m_isDragging && !self->m_resizeDrag.active()) {
                     self->render();
                 }
 
                 // 4K 巨图 / 多贴图按需懒触发升格：用户鼠标首次移上贴图时立即以 Interactive (P0) 队首优先级启动实景识文，
                 // 若该贴图此前正在队尾 SilentWarmup 排队，同样自动插队提权至队首秒级响应！
-                if (!self->m_folded && self->m_pinnedSourceText.empty() &&
+                if (!wasHovering && !self->m_folded && self->m_pinnedSourceText.empty() &&
                     !self->m_ocrReady.load(std::memory_order_acquire) && self->isLiveTextEnabled() &&
                     !isAutomatedTestProcessMode()) {
                     if (self->m_ocrDeferredUntilHover.exchange(false, std::memory_order_acq_rel) ||
@@ -2527,7 +2560,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_NCDESTROY: {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             PinFloatingBarWindow::instance().hideIfOwnedBy(hwnd);
-            PinBorderChromeWindow::instance().hideIfOwnedBy(hwnd);
+            PinBorderChromeWindow::instance().removeOwner(hwnd);
             if (self) {
                 self->stopZoomAnimation(false);
                 if (self->m_hwnd == hwnd) {

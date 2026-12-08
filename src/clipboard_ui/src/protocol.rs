@@ -43,6 +43,7 @@ pub struct ShowPayload {
 pub struct AppearancePayload {
     pub dark: bool,
     pub accent_color: String, // "blue" | "violet" | "cyan" | "amber" | "mint" | "coral" | "#RRGGBB"
+    pub font_family: String,  // "auto" | "system" | "yahei" | "noto-sans-sc"
     pub language_tag: String,
     pub is_rtl: Option<bool>,
     pub custom_overrides: HashMap<String, String>,
