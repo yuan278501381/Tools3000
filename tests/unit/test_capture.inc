@@ -16364,6 +16364,7 @@ TEST(PinWindowCrossRegionVerticalFlowSelectionTest, VerticalStackedRegionsKeepRi
 }
 
 #include "test_studio_recorder.inc"
+#include "test_capture_feedback_sound.inc"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // WindowElementDetector MECE 四维截图自动捕捉引擎防回退回归测试

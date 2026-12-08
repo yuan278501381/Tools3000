@@ -1132,12 +1132,8 @@ public:
         // 保证「首次运行即默认开启」且重启后不会被前端未初始化状态回写为 false。
         {
             auto& soundConfig = tools3000::core::ConfigManager::instance();
-            static constexpr const char* kSoundKeys[] = {
-                "feedbackSoundEnabled", "feedbackSoundPaste", "feedbackSoundCopy",
-                "feedbackSoundSave", "feedbackSoundQuickSave"
-            };
-            for (const char* key : kSoundKeys) {
-                const std::string fullKey = std::string("/capture/") + key;
+            // 键名取自 CaptureFeedbackSound 单一事实源，杜绝前后端键漂移
+            for (const char* fullKey : tools3000::capture::capture_feedback_sound_keys::kAll) {
                 if (!soundConfig.has(fullKey)) {
                     soundConfig.set<bool>(fullKey, true);
                 }
@@ -1469,11 +1465,11 @@ public:
                 {"autoDetectWindow", config.get<bool>("/capture/autoDetectWindow", true)},
                 {"showShortcutHints", config.get<bool>("/capture/showShortcutHints", true)},
                 // 截图流程音效（贴图/复制/保存/快速保存），默认全部开启
-                {"feedbackSoundEnabled", config.get<bool>("/capture/feedbackSoundEnabled", true)},
-                {"feedbackSoundPaste", config.get<bool>("/capture/feedbackSoundPaste", true)},
-                {"feedbackSoundCopy", config.get<bool>("/capture/feedbackSoundCopy", true)},
-                {"feedbackSoundSave", config.get<bool>("/capture/feedbackSoundSave", true)},
-                {"feedbackSoundQuickSave", config.get<bool>("/capture/feedbackSoundQuickSave", true)},
+                {"feedbackSoundEnabled", config.get<bool>(tools3000::capture::capture_feedback_sound_keys::kEnabled, true)},
+                {"feedbackSoundPaste", config.get<bool>(tools3000::capture::capture_feedback_sound_keys::kPaste, true)},
+                {"feedbackSoundCopy", config.get<bool>(tools3000::capture::capture_feedback_sound_keys::kCopy, true)},
+                {"feedbackSoundSave", config.get<bool>(tools3000::capture::capture_feedback_sound_keys::kSave, true)},
+                {"feedbackSoundQuickSave", config.get<bool>(tools3000::capture::capture_feedback_sound_keys::kQuickSave, true)},
                 {"autoBypassFullscreen", config.get<bool>("/capture/autoBypassFullscreen", true)},
                 {"beautyShellEnabled", config.get<bool>("/capture/beautyShellEnabled", false)},
                 {"beautyShellStyle", config.get<std::string>("/capture/beautyShellStyle", "canvas")},
@@ -1696,17 +1692,38 @@ public:
             static const std::unordered_set<std::string> pinDoubleClickActions = {"edit", "fold", "close"};
             static const std::unordered_set<std::string> pinMiddleClickActions = {"reset_scale", "close", "fold"};
             static const std::unordered_set<std::string> pinInteractionModes = {"text_first", "drag_first"};
+            // 上游新增：贴图窗口边框样式枚举
             static const std::unordered_set<std::string> pinBorderStyles = {"soft_glow", "vivid_glow", "shadow_only"};
-            static const std::unordered_set<std::string> boolKeys = {
-                "saveToFile", "copyToClipboard", "includeCursor", "showCrosshair", "autoDetectWindow",
-                "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
-                "watermarkEnabled", "showSizePosition", "showSizeUnit",
-                "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
-                "pinShowBorder", "pinMiddleClickClose", "contextMenuPinImage",
-                // 截图流程音效（贴图/复制/保存/快速保存）
-                "feedbackSoundEnabled", "feedbackSoundPaste", "feedbackSoundCopy",
-                "feedbackSoundSave", "feedbackSoundQuickSave"
-            };
+            // 布尔开关集合：音效开关键名取自原生单一事实源，避免与 UI 列表漂移
+            static const std::unordered_set<std::string> boolKeys = [] {
+                std::unordered_set<std::string> keys = {
+                    "saveToFile", "copyToClipboard", "includeCursor", "showCrosshair", "autoDetectWindow",
+                    "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
+                    "watermarkEnabled", "showSizePosition", "showSizeUnit",
+                    "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
+                    "pinShowBorder", "pinMiddleClickClose", "contextMenuPinImage"
+                };
+                // 截图流程音效开关（贴图/复制/保存/快速保存），键名取自原生单一事实源
+                const std::string capturePrefix = "/capture/";
+                for (const char* fullKey : tools3000::capture::capture_feedback_sound_keys::kAll) {
+                    keys.insert(std::string(fullKey).substr(capturePrefix.size()));
+                }
+                return keys;
+            }();
+            static const std::unordered_set<std::string> boolKeys = [] {
+                std::unordered_set<std::string> keys = {
+                    "saveToFile", "copyToClipboard", "includeCursor", "showCrosshair", "autoDetectWindow",
+                    "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
+                    "watermarkEnabled", "showSizePosition", "showSizeUnit",
+                    "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
+                    "pinShowBorder", "pinMiddleClickClose", "contextMenuPinImage"
+                };
+                // 截图流程音效开关（贴图/复制/保存/快速保存），键名取自原生单一事实源
+                const std::string capturePrefix = "/capture/";
+                for (const char* fullKey : tools3000::capture::capture_feedback_sound_keys::kAll) {
+                    keys.insert(std::string(fullKey).substr(capturePrefix.size()));
+                }
+                return keys;
             if (!params.is_object() || params.empty()) return {{"success", false}, {"error", "no settings supplied"}};
             const auto currentWm = tools3000::capture::WatermarkRenderer::loadGlobalCaptureConfig();
             for (const auto& [key, value] : params.items()) {
