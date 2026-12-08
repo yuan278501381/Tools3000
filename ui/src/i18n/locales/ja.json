@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "アップデート後に更新履歴を自動表示",
     "showChangelogOnUpdateDesc": "新バージョンへ更新後、初めて設定を開いた際に変更点のハイライトを表示します（新規インストール時は非表示）",
     "globalHotkeyExclusionsTitle": "グローバル除外アプリ",
-    "globalHotkeyExclusionsDesc": "以下のアプリを使用している間はすべての Tools3000 グローバルショートカットを一時停止し、切り替えると自動で復元します。",
+    "globalHotkeyExclusionsDesc": "リスト内のプロセスが前面にある間、Tools3000のすべてのグローバルホットキー、マウスジェスチャー、キー再割り当て、ウィンドウ機能、オーバーレイを一時停止し、切り替え後に自動復帰します（一般設定と同期）。",
     "fileManagerTitle": "既定のファイルマネージャー",
     "fileManagerDesc": "ファイル検索、QuickLook、および Tools3000 からフォルダーを開く際に使用するファイラーを設定します。RustyFiles、Arke、Files、Directory Opus、Total Commander などに自動対応し、「クラスが登録されていません」エラーを防ぎます。",
     "fileManagerModeAuto": "システムに従う（自動対応）",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "クイック検索",
     "trayFeatureTranslate": "クイック翻訳",
     "trayFeaturePauseGesture": "マウスジェスチャーの一時停止 / 再開",
-    "shortcutQuickFullscreenRecord": "クイック全画面録画"
+    "shortcutQuickFullscreenRecord": "クイック全画面録画",
+    "dndProcessBlacklistTitle": "グローバルおやすみモード対象プロセス",
+    "dndProcessBlacklistDesc": "リスト内のプロセスが前面にある間、Tools3000のグローバルホットキー、マウスジェスチャー、キー再割り当て、ウィンドウ機能、オーバーレイを自動停止します。ホットキーページの除外リストと同期され、.exe / .bin 名に対応します。",
+    "dndProcessBlacklistEmpty": "まだプロセスが追加されていません。上の入力欄または「実行中から選択」から追加できます（例: League of Legends.exe、game.bin）",
+    "dndProcessBlacklistPickerTitle": "おやすみモードにする実行中プロセスを選択"
   },
   "plugins": {
     "capabilities": "モジュール機能",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "「テキスト抽出 (OCR)」ボタンを表示",
     "pinToolbarShowTranslateTitle": "「その場翻訳」ボタンを表示",
     "contextMenuPinImageTitle": "エクスプローラー右クリック「画像を画面にピン留め」",
-    "contextMenuPinImageDesc": "Windows エクスプローラーの画像ファイル右クリックメニューに「画像を画面にピン留め」を追加します（ユーザー単位 HKCU・即時反映）"
+    "contextMenuPinImageDesc": "Windows エクスプローラーの画像ファイル右クリックメニューに「画像を画面にピン留め」を追加します（ユーザー単位 HKCU・即時反映）",
+    "pinBorderStyleTitle": "ピン留め枠のスタイル",
+    "pinBorderStyleDesc": "待機時とフォーカス時の外枠ゴーストリングの表示方法を設定します（スクリーンショットには常に映り込みません）",
+    "pinBorderStyleSoftGlow": "フローティング影 + フォーカス発光（推奨）",
+    "pinBorderStyleVividGlow": "常時ソフトアクセント発光",
+    "pinBorderStyleShadowOnly": "立体フローティング影のみ",
+    "actionShortcutQrCode": "QRコードをスキャン",
+    "actionShortcutQrCodeDesc": "現在の選択範囲内のQRコードをオフラインで認識し、結果パネルを表示します"
   },
   "history": {
     "title": "キャプチャ履歴",
@@ -1599,7 +1610,13 @@
     "resumePaused": "再開",
     "volumeFeedbackSound": "音量調整のフィードバック音",
     "volumeFeedbackSoundDesc": "ジェスチャー、ホイール、またはショートカットで音量を調整する際に控えめなシステム音を再生します（ミュート時は無音・連続再生抑制付き）",
-    "shellCwdShortWindow": "ウィンドウフォルダー"
+    "shellCwdShortWindow": "ウィンドウフォルダー",
+    "triggerEdgeTopMiddleClick": "画面上端 + 中クリック",
+    "triggerEdgeBottomMiddleClick": "画面下端 + 中クリック",
+    "triggerEdgeLeftMiddleClick": "画面左端 + 中クリック",
+    "triggerEdgeRightMiddleClick": "画面右端 + 中クリック",
+    "clickArrow": "クリック",
+    "presetEdgeMiddleClick": "中クリック"
   },
   "hotcorner": {
     "title": "ホットコーナー",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "{{count}} 件の対象スコープが有効",
     "scopePriorityHint": "アプリ個別ルールはグローバル既定ジェスチャーより優先されます",
     "catBrowserPreset": "ブラウザー",
-    "app360Browser": "360 極速ブラウザー"
+    "app360Browser": "360 極速ブラウザー",
+    "canvasActiveEdgeMiddleHint": "「{{edge}}」中クリックモード · 中クリックでそのまま登録、またはドラッグ・ホイール操作も可能"
   },
   "extGuide": {
     "residentDesc": "本体と共に常駐し待機メモリ 1 MB 未満で瞬時に応答",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "現在すべてのアプリで有効です。無効にしたいアプリを追加できます。",
     "emptyGlobal": "グローバル除外アプリは未設定です。",
     "removeAppAria": "{{app}} を削除",
-    "inputPlaceholder": "プロセス名を入力（例: Code.exe、chrome.exe）",
+    "inputPlaceholder": "例: Code.exe、League of Legends.exe、game.bin",
     "addBtn": "追加",
     "pickWindowBtn": "起動中ウィンドウから選択",
     "pickerTitle": "除外するアプリを選択",

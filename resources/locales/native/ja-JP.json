@@ -1367,5 +1367,11 @@
   "高刷||Smooth": "高フレーム",
   "高精度||Medium": "高精度",
   "默认||Default": "デフォルト",
-  "鼠标自动运镜||Auto Zoom": "マウス自動ズーム"
+  "鼠标自动运镜||Auto Zoom": "マウス自動ズーム",
+  "No QR code found in selection": "選択範囲にQRコードが見つかりません",
+  "{0} QR codes detected": "{0} 件のQRコードを検出しました",
+  "QR Code Result": "QRコード認識結果",
+  "TXT": "テキスト",
+  "Scan QR Code": "QRコードをスキャン",
+  "Scan QR code": "QRコードをスキャン"
 }

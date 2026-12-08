@@ -126,7 +126,66 @@ inline bool isDesktopSwitchThrottled(int64_t elapsedMs, int64_t minIntervalMs = 
     return elapsedMs >= 0 && elapsedMs < minIntervalMs;
 }
 
-/// 判定指定屏幕边缘区域是否启用了对应的按键滑动手势触发位
+/// 将屏幕边缘枚举映射为对应的边缘中键单击触发位掩码
+inline constexpr uint32_t edgeMiddleClickMaskForZone(ScreenEdgeZone edgeZone) noexcept {
+    switch (edgeZone) {
+        case ScreenEdgeZone::Top:    return GestureTriggerMask::EdgeTopMiddleClick;
+        case ScreenEdgeZone::Bottom: return GestureTriggerMask::EdgeBottomMiddleClick;
+        case ScreenEdgeZone::Left:   return GestureTriggerMask::EdgeLeftMiddleClick;
+        case ScreenEdgeZone::Right:  return GestureTriggerMask::EdgeRightMiddleClick;
+        default:                     return GestureTriggerMask::None;
+    }
+}
+
+/// 将屏幕边缘枚举映射为对应的边缘滑动触发位掩码
+inline constexpr uint32_t edgeSlideMaskForZone(ScreenEdgeZone edgeZone) noexcept {
+    switch (edgeZone) {
+        case ScreenEdgeZone::Top:    return GestureTriggerMask::EdgeTopSlide;
+        case ScreenEdgeZone::Bottom: return GestureTriggerMask::EdgeBottomSlide;
+        case ScreenEdgeZone::Left:   return GestureTriggerMask::EdgeLeftSlide;
+        case ScreenEdgeZone::Right:  return GestureTriggerMask::EdgeRightSlide;
+        default:                     return GestureTriggerMask::None;
+    }
+}
+
+/// 将屏幕边缘枚举映射为 Profile triggerStates 中对应的边缘中键单击键名
+inline constexpr const char* edgeMiddleClickTriggerKeyForZone(ScreenEdgeZone edgeZone) noexcept {
+    switch (edgeZone) {
+        case ScreenEdgeZone::Top:    return "edge_top_middle_click";
+        case ScreenEdgeZone::Bottom: return "edge_bottom_middle_click";
+        case ScreenEdgeZone::Left:   return "edge_left_middle_click";
+        case ScreenEdgeZone::Right:  return "edge_right_middle_click";
+        default:                     return "";
+    }
+}
+
+/// 将屏幕边缘枚举映射为 Profile triggerStates 中对应的边缘滑动键名
+inline constexpr const char* edgeSlideTriggerKeyForZone(ScreenEdgeZone edgeZone) noexcept {
+    switch (edgeZone) {
+        case ScreenEdgeZone::Top:    return "edge_top_slide";
+        case ScreenEdgeZone::Bottom: return "edge_bottom_slide";
+        case ScreenEdgeZone::Left:   return "edge_left_slide";
+        case ScreenEdgeZone::Right:  return "edge_right_slide";
+        default:                     return "";
+    }
+}
+
+/// 判定指定屏幕边缘区域是否启用了独立中键单击触发位
+inline constexpr bool isEdgeMiddleClickAllowed(uint32_t triggerMask, ScreenEdgeZone edgeZone) noexcept {
+    const uint32_t bit = edgeMiddleClickMaskForZone(edgeZone);
+    return bit != GestureTriggerMask::None && (triggerMask & bit) != 0;
+}
+
+/// 判定指定屏幕边缘区域是否启用了中键滑动手势（区别于仅开启边缘中键单击）
+inline constexpr bool isEdgeMiddleSlideAllowed(uint32_t triggerMask, ScreenEdgeZone edgeZone) noexcept {
+    if (edgeZone == ScreenEdgeZone::None) return false;
+    if (edgeZone == ScreenEdgeZone::Top) {
+        return (triggerMask & (GestureTriggerMask::EdgeTopSlide | GestureTriggerMask::EdgeTopMiddle)) != 0;
+    }
+    return (triggerMask & edgeSlideMaskForZone(edgeZone)) != 0;
+}
+
+/// 判定指定屏幕边缘区域是否启用了对应的按键滑动或边缘中键单击触发位
 inline bool isEdgeTriggerAllowedForButton(MouseEventType type, uint32_t triggerMask,
                                           ScreenEdgeZone edgeZone) noexcept {
     if (edgeZone == ScreenEdgeZone::None) return false;
@@ -136,14 +195,27 @@ inline bool isEdgeTriggerAllowedForButton(MouseEventType type, uint32_t triggerM
                 return (triggerMask & (GestureTriggerMask::EdgeTopSlide | GestureTriggerMask::EdgeTopRight)) != 0;
             }
             if (type == MouseEventType::MiddleDown) {
-                return (triggerMask & (GestureTriggerMask::EdgeTopSlide | GestureTriggerMask::EdgeTopMiddle)) != 0;
+                return (triggerMask & (GestureTriggerMask::EdgeTopSlide | GestureTriggerMask::EdgeTopMiddle |
+                                       GestureTriggerMask::EdgeTopMiddleClick)) != 0;
             }
             return (triggerMask & GestureTriggerMask::EdgeTopSlide) != 0;
         case ScreenEdgeZone::Bottom:
+            if (type == MouseEventType::MiddleDown) {
+                return (triggerMask & (GestureTriggerMask::EdgeBottomSlide |
+                                       GestureTriggerMask::EdgeBottomMiddleClick)) != 0;
+            }
             return (triggerMask & GestureTriggerMask::EdgeBottomSlide) != 0;
         case ScreenEdgeZone::Left:
+            if (type == MouseEventType::MiddleDown) {
+                return (triggerMask & (GestureTriggerMask::EdgeLeftSlide |
+                                       GestureTriggerMask::EdgeLeftMiddleClick)) != 0;
+            }
             return (triggerMask & GestureTriggerMask::EdgeLeftSlide) != 0;
         case ScreenEdgeZone::Right:
+            if (type == MouseEventType::MiddleDown) {
+                return (triggerMask & (GestureTriggerMask::EdgeRightSlide |
+                                       GestureTriggerMask::EdgeRightMiddleClick)) != 0;
+            }
             return (triggerMask & GestureTriggerMask::EdgeRightSlide) != 0;
         default:
             return false;
@@ -163,6 +235,10 @@ inline bool isGestureTriggerDown(MouseEventType type, TriggerMode mode,
         return mode == TriggerMode::RightOnly || mode == TriggerMode::Both || mode == TriggerMode::All;
     }
     if (type == MouseEventType::MiddleDown) {
+        // 屏幕边缘中键单击独立于全局 TriggerMode（即便处于 RightOnly 且关闭全局中键手势也可生效）
+        if (isEdgeMiddleClickAllowed(triggerMask, edgeZone)) {
+            return true;
+        }
         if (triggerMask != GestureTriggerMask::AllTriggers &&
             (triggerMask & GestureTriggerMask::Middle) == 0 &&
             !isEdgeTriggerAllowedForButton(type, triggerMask, edgeZone)) {

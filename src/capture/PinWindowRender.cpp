@@ -1722,34 +1722,90 @@ void PinWindow::render() {
             ? collectTranslatedTextWindowRects(sx, sy)
             : std::vector<D2D1_RECT_F>{};
 
-        // 边框与边界区分（世界级纯净画布架构）：
+        // 边框与边界区分（世界级纯净画布 + Per-Pin 双态外扩幽灵光环）：
         // - PinWindow 主画布 100% 纯净原图，严禁往图像像素内缩绘制蓝色/彩色/深色边框；
-        // - 未聚焦态依赖原生外部柔和阴影 (CS_DROPSHADOW) 区分层级，框选截图 0 像素边框污染；
-        // - 聚焦 / 悬停 / 鼠标穿透态路由至全系统单例外扩幽灵边框窗 (PinBorderChromeWindow，
-        //   绘制于贴图外侧且挂载 WDA_EXCLUDEFROMCAPTURE，屏幕清晰醒目、任何截屏工具均自动隐身)。
+        // - 每张贴图通过 PinBorderChromeWindow 挂载独立外扩幽灵光环（WDA_EXCLUDEFROMCAPTURE 截屏自动隐身，
+        //   且 Z-Order 严格锚定在 ownerHwnd 紧下方，数学保证永不盖住右键菜单与外置工具栏）：
+        //     * SoftGlow（默认方案 A）：静止态 360° 悬浮柔影 + 1px 淡主题/分组微光细边，聚焦/悬停点亮主题外发光；
+        //     * VividGlow：静止态即带清晰柔和主题/分组外发光环，聚焦时进一步提亮加宽；
+        //     * ShadowOnly：全态零彩色边，仅呈现干净 360° 物理悬浮柔影。
         const bool showPinBorder = isPinBorderEnabled();
+        const PinBorderStyle borderStyle = pinBorderStyle();
         const float scaledCardR = (m_cardCornerRadius > 0.5f)
             ? std::clamp(m_cardCornerRadius * m_scale, 3.0f, (std::max)(3.0f, (std::min)(size.width, size.height) * 0.5f))
             : 0.0f;
         const bool isSourceTextCard = !m_pinnedSourceText.empty();
-        if (!m_zoomStageActive && (m_clickThrough || (showPinBorder && (m_focused || m_isHovering)))) {
+        const bool hasGroup = (m_groupId >= PinGroupConstants::kMinGroupId);
+        const bool isActiveHighlight = (m_focused || m_isHovering);
+        if (!m_zoomStageActive && !m_folded && (m_clickThrough || showPinBorder)) {
             wantBorderChrome = true;
             borderChromeReq.dpiScale = curDpiScale;
             borderChromeReq.cornerRadiusPx = scaledCardR;
             borderChromeReq.opacityScale = m_opacity;
+            borderChromeReq.isDarkTheme = pal.isDark;
+
+            const tools3000::core::AccentColorRGB themeRgb = FloatingGlassBar::effectiveAccentRGB();
+            const D2D1_COLOR_F baseAccent = hasGroup
+                ? PinGroupPalette::accentColor(m_groupId, 1.0f)
+                : D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b, 1.0f);
+
             if (m_clickThrough && (!showPinBorder || !m_focused)) {
-                borderChromeReq.color = D2D1::ColorF(0.0f, 0.85f, 1.0f, 0.78f);
+                borderChromeReq.color = D2D1::ColorF(0.0f, 0.85f, 1.0f, 0.84f);
                 borderChromeReq.strokeWidthPx = 1.8f * curDpiScale;
-            } else if (isSourceTextCard && m_groupId < PinGroupConstants::kMinGroupId && !m_textSelectionMode) {
-                borderChromeReq.color = D2D1::ColorF(0.20f, 0.255f, 0.333f, 0.62f);
-                borderChromeReq.strokeWidthPx = 1.5f * curDpiScale;
+                borderChromeReq.glowPx = 6.0f * curDpiScale;
+                borderChromeReq.glowIntensity = 0.42f;
+                borderChromeReq.shadowRadiusPx = 8.0f * curDpiScale;
+                borderChromeReq.shadowIntensity = pal.isDark ? 0.34f : 0.22f;
+            } else if (borderStyle == PinBorderStyle::ShadowOnly) {
+                borderChromeReq.color = pal.isDark
+                    ? D2D1::ColorF(0.88f, 0.92f, 0.98f, isActiveHighlight ? 0.30f : 0.18f)
+                    : D2D1::ColorF(0.10f, 0.14f, 0.22f, isActiveHighlight ? 0.26f : 0.16f);
+                borderChromeReq.strokeWidthPx = 1.0f * curDpiScale;
+                borderChromeReq.glowPx = 0.0f;
+                borderChromeReq.glowIntensity = 0.0f;
+                borderChromeReq.shadowRadiusPx = (isActiveHighlight ? 11.0f : 9.5f) * curDpiScale;
+                borderChromeReq.shadowIntensity = pal.isDark
+                    ? (isActiveHighlight ? 0.54f : 0.44f)
+                    : (isActiveHighlight ? 0.36f : 0.28f);
+            } else if (borderStyle == PinBorderStyle::VividGlow) {
+                const float strokeA = m_focused ? 0.98f : (m_isHovering ? 0.86f : (hasGroup ? 0.78f : 0.72f));
+                borderChromeReq.color = D2D1::ColorF(baseAccent.r, baseAccent.g, baseAccent.b, strokeA);
+                borderChromeReq.strokeWidthPx = (m_focused ? 2.2f : (m_isHovering ? 2.0f : 1.6f)) * curDpiScale;
+                borderChromeReq.glowPx = (m_focused ? 8.5f : (m_isHovering ? 7.5f : 6.5f)) * curDpiScale;
+                borderChromeReq.glowIntensity = m_focused ? 0.52f : (m_isHovering ? 0.42f : 0.34f);
+                borderChromeReq.shadowRadiusPx = 9.0f * curDpiScale;
+                borderChromeReq.shadowIntensity = pal.isDark ? 0.38f : 0.24f;
             } else {
-                const tools3000::core::AccentColorRGB themeRgb = FloatingGlassBar::effectiveAccentRGB();
-                borderChromeReq.color = (m_groupId >= PinGroupConstants::kMinGroupId)
-                    ? PinGroupPalette::accentColor(m_groupId, m_focused ? 0.96f : 0.78f)
-                    : D2D1::ColorF(themeRgb.r, themeRgb.g, themeRgb.b,
-                                   m_focused ? (isSourceTextCard ? 0.82f : 0.95f) : 0.68f);
-                borderChromeReq.strokeWidthPx = (isSourceTextCard ? 1.6f : 2.0f) * curDpiScale;
+                // SoftGlow（方案 A 默认）：静止态 360° 悬浮柔影 + 1px 淡主题/分组微光细边，聚焦/悬停点亮主题外发光
+                if (isActiveHighlight) {
+                    if (isSourceTextCard && !hasGroup && !m_textSelectionMode && !m_focused) {
+                        borderChromeReq.color = D2D1::ColorF(0.28f, 0.36f, 0.48f, 0.68f);
+                        borderChromeReq.strokeWidthPx = 1.5f * curDpiScale;
+                        borderChromeReq.glowPx = 4.5f * curDpiScale;
+                        borderChromeReq.glowIntensity = 0.22f;
+                    } else {
+                        const float strokeA = m_focused
+                            ? (isSourceTextCard && !hasGroup ? 0.86f : 0.96f)
+                            : (hasGroup ? 0.82f : 0.74f);
+                        borderChromeReq.color = D2D1::ColorF(baseAccent.r, baseAccent.g, baseAccent.b, strokeA);
+                        borderChromeReq.strokeWidthPx = (m_focused ? (isSourceTextCard ? 1.8f : 2.0f) : 1.7f) * curDpiScale;
+                        borderChromeReq.glowPx = (m_focused ? 7.0f : 5.5f) * curDpiScale;
+                        borderChromeReq.glowIntensity = m_focused ? 0.42f : 0.28f;
+                    }
+                    borderChromeReq.shadowRadiusPx = 10.0f * curDpiScale;
+                    borderChromeReq.shadowIntensity = pal.isDark ? 0.46f : 0.30f;
+                } else {
+                    // 静止态：360° 悬浮柔影 + 1px 克制微光细边（白底贴白底 / 黑底贴黑底一眼区分，久看不吵眼）
+                    const float idleAlpha = hasGroup
+                        ? 0.58f
+                        : (pal.isDark ? 0.44f : 0.38f);
+                    borderChromeReq.color = D2D1::ColorF(baseAccent.r, baseAccent.g, baseAccent.b, idleAlpha);
+                    borderChromeReq.strokeWidthPx = (hasGroup ? 1.25f : 1.05f) * curDpiScale;
+                    borderChromeReq.glowPx = (hasGroup ? 4.5f : 3.5f) * curDpiScale;
+                    borderChromeReq.glowIntensity = hasGroup ? 0.22f : 0.14f;
+                    borderChromeReq.shadowRadiusPx = 9.0f * curDpiScale;
+                    borderChromeReq.shadowIntensity = pal.isDark ? 0.42f : 0.27f;
+                }
             }
         }
 

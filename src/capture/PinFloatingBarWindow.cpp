@@ -6,6 +6,8 @@
 
 #include "capture/PinFloatingBarWindow.h"
 #include "capture/FloatingGlassBar.h"
+#include "capture/PinBorderChromeWindow.h"
+#include "capture/PinContextMenu.h"
 #include "core/i18n/UiI18n.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
@@ -667,7 +669,8 @@ void PinFloatingBarWindow::syncOwnerPosition(HWND ownerHwnd, const RECT& pinScre
         placement.windowPos.x + static_cast<LONG>(std::lround(placement.panelRect.right)),
         placement.windowPos.y + static_cast<LONG>(std::lround(placement.panelRect.bottom))
     };
-    SetWindowPos(m_hwnd, HWND_TOPMOST,
+    SetWindowPos(m_hwnd,
+                 resolveInsertAfter(m_hwnd, m_ownerHwnd, PinContextMenu::instance().activeRootHwnd()),
                  placement.windowPos.x, placement.windowPos.y,
                  0, 0,
                  SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -1058,9 +1061,43 @@ void PinFloatingBarWindow::rebuildLayoutAndRender() {
     bf.AlphaFormat = AC_SRC_ALPHA;
 
     UpdateLayeredWindow(m_hwnd, nullptr, &ptDst, &wndSz, m_memDc, &ptSrc, 0, &bf, ULW_ALPHA);
-    SetWindowPos(m_hwnd, HWND_TOPMOST,
+    SetWindowPos(m_hwnd,
+                 resolveInsertAfter(m_hwnd, m_ownerHwnd, PinContextMenu::instance().activeRootHwnd()),
                  winX, winY, W, H,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+HWND PinFloatingBarWindow::resolveInsertAfter(
+    HWND barHwnd,
+    HWND ownerHwnd,
+    HWND activeMenuRootHwnd) noexcept {
+    auto isTopmost = [](HWND h) noexcept -> bool {
+        return h && IsWindow(h) && ((GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+    };
+
+    // 1. 最高优先级护栏：只要右键/分组复合菜单正在打开，外置工具栏必须严格让位在菜单根窗紧下方
+    if (activeMenuRootHwnd && activeMenuRootHwnd != barHwnd && isTopmost(activeMenuRootHwnd)) {
+        return activeMenuRootHwnd;
+    }
+
+    // 2. 常规态：沿 GW_HWNDPREV 寻找 ownerHwnd 上方紧邻的其它可见 TOPMOST 窗口，
+    //    将外置工具栏精准插入 ownerHwnd 正上方、同时绝不越过更高的置顶弹窗/菜单。
+    if (isTopmost(ownerHwnd)) {
+        HWND cur = GetWindow(ownerHwnd, GW_HWNDPREV);
+        int guard = 0;
+        while (cur && guard++ < 128) {
+            if (cur != barHwnd &&
+                !PinBorderChromeWindow::instance().isChromeWindow(cur) &&
+                IsWindowVisible(cur) &&
+                isTopmost(cur)) {
+                return cur;
+            }
+            cur = GetWindow(cur, GW_HWNDPREV);
+        }
+        return HWND_TOPMOST;
+    }
+
+    return HWND_TOPMOST;
 }
 
 int PinFloatingBarWindow::hitTestItem(float localX, float localY) const noexcept {

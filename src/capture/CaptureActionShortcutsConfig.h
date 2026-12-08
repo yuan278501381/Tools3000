@@ -39,6 +39,8 @@ inline CaptureActionShortcuts loadCaptureActionShortcutsFromConfig() {
         "/capture/shortcutTranslate", CaptureActionShortcutDefaults::kTranslate);
     s.scrollCapture = loadConfiguredCaptureActionShortcut(
         "/capture/shortcutScrollCapture", CaptureActionShortcutDefaults::kScrollCapture);
+    s.qrCode = loadConfiguredCaptureActionShortcut(
+        "/capture/shortcutQrCode", CaptureActionShortcutDefaults::kQrCode);
     return s;
 }
 

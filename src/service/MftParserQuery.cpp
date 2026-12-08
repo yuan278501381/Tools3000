@@ -435,6 +435,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
         int rank = 7;
         int folderPriority = 200;
         uint8_t pathTier = tools3000::service::kPathTierPrimaryUser;
+        bool exactStemMatch = false;
     };
 
     struct PendingStatCandidate {
@@ -549,9 +550,20 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
         return CandidateEvalResult::MatchedInMemory;
     };
 
-    auto effectiveSingleDriveTier = [](uint8_t rawTier, int rank) noexcept -> uint8_t {
-        if (rawTier == tools3000::service::kPathTierAppLauncher && rank >= 7) {
-            return tools3000::service::kPathTierGenericShortcut;
+    // 相关性与路径分层联合校准（#122 双保险）：
+    // 1. 开启 matchPath 时，纯路径或「目录 + 文件名」拼凑命中统一降级至 GenericShortcut 层（不高于全词命中文件名）；
+    // 2. 精确全文件名命中（rank == 0，如 Program Files 下的 chrome.exe 或 System32 下的 notepad.exe）
+    //    从 SystemAppData 提升至 PrimaryUser 同级，避免用户目录的非精确模糊命中压过目标程序。
+    auto effectiveSingleDriveTier = [&expr](uint8_t rawTier, int rank) noexcept -> uint8_t {
+        if (expr.isDirectoryFallbackRank(rank)) {
+            if (rawTier < tools3000::service::kPathTierGenericShortcut) {
+                return tools3000::service::kPathTierGenericShortcut;
+            }
+            return rawTier;
+        }
+        if (!expr.hasContentFilter() && rank == 0 &&
+            rawTier == tools3000::service::kPathTierSystemAppData) {
+            return tools3000::service::kPathTierPrimaryUser;
         }
         return rawTier;
     };
@@ -648,7 +660,8 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
                 if (eval == CandidateEvalResult::MatchedInMemory) {
                     filtered.push_back(id);
                     const int rnk = expr.calculateRank(record);
-                    ranked.push_back({id, slotIdx, rnk, fPriority, effectiveSingleDriveTier(pTier, rnk)});
+                    const bool exactStem = expr.isExactStemMatch(record);
+                    ranked.push_back({id, slotIdx, rnk, fPriority, effectiveSingleDriveTier(pTier, rnk), exactStem});
                 } else if (eval == CandidateEvalResult::NeedsLockFreeStat) {
                     appendPendingStat(pendingStatCandidates, id, dirMask, record, std::move(scratchPath), fPriority, pTier);
                 }
@@ -803,7 +816,8 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
                     if (eval == CandidateEvalResult::MatchedInMemory) {
                         localCand.push_back(id);
                         const int rnk = expr.calculateRank(record);
-                        localRank.push_back({id, static_cast<uint32_t>(i), rnk, fPriority, effectiveSingleDriveTier(pTier, rnk)});
+                        const bool exactStem = expr.isExactStemMatch(record);
+                        localRank.push_back({id, static_cast<uint32_t>(i), rnk, fPriority, effectiveSingleDriveTier(pTier, rnk), exactStem});
                     } else if (eval == CandidateEvalResult::NeedsLockFreeStat) {
                         appendPendingStat(localPendingStat, id, dirMask, record, std::move(scratchPath), fPriority, pTier);
                     }
@@ -839,6 +853,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
     const auto compareRank = [&expr, this](const RankedCandidate& a, const RankedCandidate& b) {
         if (a.pathTier != b.pathTier) return a.pathTier < b.pathTier;
         if (a.rank != b.rank) return a.rank < b.rank;
+        if (a.exactStemMatch != b.exactStemMatch) return a.exactStemMatch > b.exactStemMatch;
         if (a.folderPriority != b.folderPriority) return a.folderPriority > b.folderPriority;
         const auto* recA = m_Store.at(a.recordSlot);
         const auto* recB = m_Store.at(b.recordSlot);
@@ -929,6 +944,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
             uint8_t pathTier = tools3000::service::kPathTierPrimaryUser;
             uint32_t fileAttributes = 0;
             bool metadataHydrated = false;
+            bool exactStemMatch = false;
         };
 
         std::vector<OwnedRankedItem> ownedRanked;
@@ -949,6 +965,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
                 r.pathTier,
                 rec->unpackAttributes(),
                 rec->isMetadataHydrated(),
+                r.exactStemMatch,
             });
         }
         {
@@ -1011,6 +1028,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
                     [&item]() { return item.fullPath; });
                 if (status == SearchExpression::InMemoryMatchStatus::Matched) {
                     const int rnk = expr.calculateRank(viewRec);
+                    const bool exactStem = expr.isExactStemMatch(viewRec);
                     localHits.push_back(OwnedRankedItem{
                         item.id,
                         std::move(item.fileName),
@@ -1024,6 +1042,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
                         effectiveSingleDriveTier(item.pathTier, rnk),
                         item.fileAttributes,
                         statOk,
+                        exactStem,
                     });
                 }
             }
@@ -1043,6 +1062,7 @@ std::vector<SearchResult> MftParser::Search(const std::wstring& query, int limit
         const auto compareOwned = [&expr](const OwnedRankedItem& a, const OwnedRankedItem& b) {
             if (a.pathTier != b.pathTier) return a.pathTier < b.pathTier;
             if (a.rank != b.rank) return a.rank < b.rank;
+            if (a.exactStemMatch != b.exactStemMatch) return a.exactStemMatch > b.exactStemMatch;
             if (expr.hasContentFilter()) {
                 if (a.folderPriority != b.folderPriority) return a.folderPriority > b.folderPriority;
                 return a.lastWriteTime > b.lastWriteTime;

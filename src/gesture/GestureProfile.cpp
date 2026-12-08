@@ -170,6 +170,8 @@ void GestureProfile::setAllTriggerStates(TriggerModeState state) {
         "right", "middle", "left", "xbutton1", "xbutton2",
         "edge_top_slide", "edge_bottom_slide", "edge_left_slide", "edge_right_slide",
         "edge_top_wheel", "edge_bottom_wheel", "edge_left_wheel", "edge_right_wheel",
+        "edge_top_middle_click", "edge_bottom_middle_click",
+        "edge_left_middle_click", "edge_right_middle_click",
         "edge_top_right", "edge_top_middle", "edge_top_left"
     };
 

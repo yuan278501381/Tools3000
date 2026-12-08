@@ -290,6 +290,114 @@ describe('U-06 GestureStrokePreview & GestureDrawCanvas Regression Suite', () =>
     expect(document.body.textContent ?? '').not.toContain('prefixConflict');
     expect(document.body.textContent ?? '').not.toContain('conflictWithPrefix');
   });
+
+  it('records edge middle-click via direct middle click or quick preset chip on GestureDrawCanvas and saves cleanly in GestureEditorModal (Issue #133)', () => {
+    vi.spyOn(bridge, 'bridgeRequest').mockResolvedValue({ success: true });
+    const onChange = vi.fn();
+    const { container, rerender } = render(<GestureDrawCanvas value="" onChange={onChange} />);
+
+    const pad = container.querySelector('.gesture-draw-pad') as HTMLDivElement;
+    vi.spyOn(pad, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 240,
+      width: 400,
+      height: 240,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // 1. 默认 Global 模式下原地轻点中键绝不录制
+    fireEvent.pointerDown(pad, { clientX: 180, clientY: 120, button: 1, pointerId: 40 });
+    fireEvent.pointerUp(pad, { clientX: 180, clientY: 120, button: 1, pointerId: 40 });
+    expect(onChange).not.toHaveBeenCalled();
+
+    // 2. 选定 Top Edge 后直接原地轻点物理中键 -> 录制成 'TopEdge+Middle+Click'
+    const topEdgePill = container.querySelector('[data-edge-option="top"]') as HTMLButtonElement;
+    fireEvent.click(topEdgePill);
+    fireEvent.pointerDown(pad, { clientX: 180, clientY: 120, button: 1, pointerId: 41 });
+    fireEvent.pointerUp(pad, { clientX: 182, clientY: 121, button: 1, pointerId: 41 });
+    expect(onChange).toHaveBeenLastCalledWith('TopEdge+Middle+Click');
+
+    // 3. 选定 Bottom Edge 且按住 Ctrl 原地轻点中键 -> 录制成 'BottomEdge+Ctrl+Middle+Click'
+    onChange.mockClear();
+    rerender(<GestureDrawCanvas value="" onChange={onChange} />);
+    const bottomEdgePill = container.querySelector('[data-edge-option="bottom"]') as HTMLButtonElement;
+    fireEvent.click(bottomEdgePill);
+    fireEvent.pointerDown(pad, { clientX: 200, clientY: 120, button: 1, ctrlKey: true, pointerId: 42 });
+    fireEvent.pointerUp(pad, { clientX: 200, clientY: 120, button: 1, ctrlKey: true, pointerId: 42 });
+    expect(onChange).toHaveBeenLastCalledWith('BottomEdge+Ctrl+Middle+Click');
+
+    // 4. 选定 Top Edge 原地轻点右键绝不录制非法 Click
+    onChange.mockClear();
+    rerender(<GestureDrawCanvas value="" onChange={onChange} />);
+    fireEvent.click(topEdgePill);
+    fireEvent.pointerDown(pad, { clientX: 180, clientY: 120, button: 2, pointerId: 43 });
+    fireEvent.pointerUp(pad, { clientX: 180, clientY: 120, button: 2, pointerId: 43 });
+    expect(onChange).not.toHaveBeenCalled();
+
+    // 5. 选定 Left Edge 后点击预设条「中键单击」快捷胶囊 -> 一键填入 'LeftEdge+Middle+Click'
+    const leftEdgePill = container.querySelector('[data-edge-option="left"]') as HTMLButtonElement;
+    fireEvent.click(leftEdgePill);
+    const presetBtn = container.querySelector('[data-preset-code="LeftEdge+Middle+Click"]') as HTMLButtonElement;
+    expect(presetBtn).not.toBeNull();
+    fireEvent.click(presetBtn);
+    expect(onChange).toHaveBeenLastCalledWith('LeftEdge+Middle+Click');
+
+    // 6. GestureEditorModal 端到端校验：录制 RightEdge+Middle+Click 与 RightEdge+Middle+L 共存无前缀冲突，且保存通过
+    cleanup();
+    const onSave = vi.fn();
+    render(
+      <GestureEditorModal
+        existingCodes={['RightEdge+Middle+L']}
+        onSave={onSave}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const modalRightEdge = document.body.querySelector('[data-edge-option="right"]') as HTMLButtonElement;
+    const modalPad = document.body.querySelector('.gesture-draw-pad') as HTMLDivElement;
+    vi.spyOn(modalPad, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 240,
+      width: 400,
+      height: 240,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.click(modalRightEdge);
+    fireEvent.pointerDown(modalPad, { clientX: 160, clientY: 100, button: 1, pointerId: 44 });
+    fireEvent.pointerUp(modalPad, { clientX: 160, clientY: 100, button: 1, pointerId: 44 });
+
+    expect(document.body.textContent ?? '').not.toContain('Invalid gesture track');
+    expect(document.body.textContent ?? '').not.toContain('prefixConflict');
+
+    const nameInput = document.body.querySelector<HTMLInputElement>('input');
+    expect(nameInput).not.toBeNull();
+    fireEvent.change(nameInput!, { target: { value: 'Mute On Right Edge' } });
+
+    const hotkeyBtn = document.getElementById('gesture-hotkey-recorder') as HTMLButtonElement | null;
+    expect(hotkeyBtn).not.toBeNull();
+    fireEvent.click(hotkeyBtn!);
+    fireEvent.keyDown(window, { key: 'm', code: 'KeyM', ctrlKey: true });
+    fireEvent.keyUp(window, { key: 'm', code: 'KeyM', ctrlKey: false });
+
+    const saveBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('common.save'),
+    );
+    expect(saveBtn).toBeDefined();
+    expect(saveBtn?.disabled).toBe(false);
+    fireEvent.click(saveBtn!);
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0]?.[0]?.gestureCode).toBe('RIGHTEDGE+MIDDLE+CLICK');
+  });
 });
 
 describe('V-01 GeneralPage Theme & Accent Broadcast Synchronization', () => {

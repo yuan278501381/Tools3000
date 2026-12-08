@@ -2,8 +2,9 @@
  * HotkeyAppExclusionBar — 快捷键按前台应用自动让位配置栏 (SSOT 复用组件)
  *
  * 复用于:
- *   1. OcrPage.tsx (全局划词翻译 Alt+X 下方专属避让应用)
- *   2. HotkeysPage.tsx (快捷键一览：全局热键免打扰名单 + 任意单热键专属避让弹窗)
+ *   1. GeneralPage.tsx (全屏免打扰模式下方全域免打扰进程黑名单)
+ *   2. OcrPage.tsx (全局划词翻译 Alt+X 下方专属避让应用)
+ *   3. HotkeysPage.tsx (快捷键一览：全局热键免打扰名单 + 任意单热键专属避让弹窗)
  * ───────────────────────────────────────────────────────────────────────────── */
 
 import { useState, type FC } from 'react';
@@ -21,6 +22,7 @@ export interface HotkeyAppExclusionBarProps {
   compact?: boolean;
   emptyText?: string;
   pickerTitle?: string;
+  placeholder?: string;
 }
 
 export const HotkeyAppExclusionBar: FC<HotkeyAppExclusionBarProps> = ({
@@ -30,20 +32,36 @@ export const HotkeyAppExclusionBar: FC<HotkeyAppExclusionBarProps> = ({
   compact = false,
   emptyText,
   pickerTitle,
+  placeholder,
 }) => {
   const { t } = useTranslation();
   const [draft, setDraft] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickedProcess, setPickedProcess] = useState('');
 
+  const inputPlaceholder =
+    placeholder ||
+    t('hotkeyExclusion.inputPlaceholder', 'e.g. League of Legends.exe, game.bin');
+
   const addProcess = (raw: string) => {
-    const normalized = normalizeProcessInput(raw);
-    if (!normalized) return;
-    if (apps.some((item) => item.toLowerCase() === normalized)) {
-      setDraft('');
-      return;
+    const parts = raw
+      .split(/[,，;；]+/)
+      .map((part) => normalizeProcessInput(part))
+      .filter((item): item is string => Boolean(item));
+    if (parts.length === 0) return;
+    const existingLower = new Set(apps.map((item) => item.toLowerCase()));
+    const nextApps = [...apps];
+    let added = false;
+    for (const normalized of parts) {
+      if (!existingLower.has(normalized)) {
+        existingLower.add(normalized);
+        nextApps.push(normalized);
+        added = true;
+      }
     }
-    onChange([...apps, normalized]);
+    if (added) {
+      onChange(nextApps);
+    }
     setDraft('');
   };
 
@@ -104,7 +122,7 @@ export const HotkeyAppExclusionBar: FC<HotkeyAppExclusionBarProps> = ({
             value={draft}
             onChange={setDraft}
             disabled={disabled}
-            placeholder={t('hotkeyExclusion.inputPlaceholder', 'e.g. ssms.exe, emacs.exe')}
+            placeholder={inputPlaceholder}
           />
         </div>
         <Button
@@ -161,7 +179,7 @@ export const HotkeyAppExclusionBar: FC<HotkeyAppExclusionBarProps> = ({
             <TextInput
               value={pickedProcess}
               onChange={setPickedProcess}
-              placeholder={t('hotkeyExclusion.inputPlaceholder', 'e.g. ssms.exe, emacs.exe')}
+              placeholder={inputPlaceholder}
             />
           </div>
         </Modal>

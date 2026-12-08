@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Tampilkan catatan perubahan setelah pembaruan",
     "showChangelogOnUpdateDesc": "Tampilkan sorotan rilis luring secara otomatis saat pertama kali Pengaturan dibuka setelah peningkatan versi (tidak pernah muncul pada pemasangan baru)",
     "globalHotkeyExclusionsTitle": "Aplikasi Pengecualian Global",
-    "globalHotkeyExclusionsDesc": "Jeda semua pintasan global Tools3000 saat menggunakan aplikasi dalam daftar berikut, lalu pulihkan otomatis saat Anda beralih keluar.",
+    "globalHotkeyExclusionsDesc": "Jeda semua pintasan global, gestur tetikus, pemetaan tombol, WindowKit, dan overlay Tools3000 saat proses terdaftar aktif dan pulihkan otomatis saat berpindah (sinkron dengan Umum).",
     "fileManagerTitle": "Pengelola Berkas Bawaan",
     "fileManagerDesc": "Menentukan pengelola berkas yang membuka folder dari Pencarian, QuickLook, dan Tools3000. Beradaptasi otomatis dengan RustyFiles, Arke, Files, Directory Opus, Total Commander, dan lainnya tanpa pop-up galat sistem.",
     "fileManagerModeAuto": "Ikuti sistem (Cerdas)",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "Pencarian Cepat",
     "trayFeatureTranslate": "Terjemahan Cepat",
     "trayFeaturePauseGesture": "Jeda / Lanjutkan Gestur",
-    "shortcutQuickFullscreenRecord": "Rekam Layar Penuh Cepat"
+    "shortcutQuickFullscreenRecord": "Rekam Layar Penuh Cepat",
+    "dndProcessBlacklistTitle": "Daftar Proses Jangan Ganggu Global",
+    "dndProcessBlacklistDesc": "Menjeda otomatis pintasan global, gestur tetikus, pemetaan tombol, WindowKit, dan overlay Tools3000 saat proses terdaftar berada di latar depan. Berbagi konfigurasi dengan halaman Pintasan; mendukung .exe dan .bin.",
+    "dndProcessBlacklistEmpty": "Belum ada proses ditambahkan. Ketik di atas atau pilih dari aplikasi yang berjalan (mis. League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Pilih proses berjalan untuk Jangan Ganggu"
   },
   "plugins": {
     "capabilities": "Kemampuan modul",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "Tampilkan Tombol \"Ekstrak Teks (OCR)\"",
     "pinToolbarShowTranslateTitle": "Tampilkan Tombol \"Terjemahkan di Tempat\"",
     "contextMenuPinImageTitle": "Klik Kanan Explorer \"Sematkan Gambar ke Layar\"",
-    "contextMenuPinImageDesc": "Tambahkan aksi \"Sematkan Gambar ke Layar\" pada file gambar di Windows Explorer (HKCU per pengguna, berlaku langsung)"
+    "contextMenuPinImageDesc": "Tambahkan aksi \"Sematkan Gambar ke Layar\" pada file gambar di Windows Explorer (HKCU per pengguna, berlaku langsung)",
+    "pinBorderStyleTitle": "Gaya Visual Bingkai Pin",
+    "pinBorderStyleDesc": "Mengatur tampilan bingkai luar saat diam dan saat fokus; selalu tersembunyi secara perangkat keras pada tangkapan layar",
+    "pinBorderStyleSoftGlow": "Bayangan Melayang + Cahaya Fokus (Disarankan)",
+    "pinBorderStyleVividGlow": "Cahaya Aksen Lembut Selalu Aktif",
+    "pinBorderStyleShadowOnly": "Bayangan Melayang Saja",
+    "actionShortcutQrCode": "Pindai Kode QR",
+    "actionShortcutQrCodeDesc": "Pindai kode QR secara luring di area pilihan tangkapan aktif dan tampilkan panel hasil"
   },
   "history": {
     "title": "Riwayat Tangkapan Layar",
@@ -1599,7 +1610,13 @@
     "resumePaused": "Lanjutkan",
     "volumeFeedbackSound": "Suara umpan balik penyesuaian volume",
     "volumeFeedbackSoundDesc": "Putar suara sistem lembut saat menyesuaikan volume melalui gestur, roda gulir, atau pintasan (hening saat dibisukan, berbatas laju)",
-    "shellCwdShortWindow": "Folder Jendela"
+    "shellCwdShortWindow": "Folder Jendela",
+    "triggerEdgeTopMiddleClick": "Tepi Atas Layar + Klik Tengah",
+    "triggerEdgeBottomMiddleClick": "Tepi Bawah Layar + Klik Tengah",
+    "triggerEdgeLeftMiddleClick": "Tepi Kiri Layar + Klik Tengah",
+    "triggerEdgeRightMiddleClick": "Tepi Kanan Layar + Klik Tengah",
+    "clickArrow": "Klik",
+    "presetEdgeMiddleClick": "Klik Tengah"
   },
   "hotcorner": {
     "title": "Sudut Aktif",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "{{count}} cakupan target siap",
     "scopePriorityHint": "Aturan khusus aplikasi lebih diprioritaskan daripada gestur default global",
     "catBrowserPreset": "Peramban",
-    "app360Browser": "360 Extreme Browser"
+    "app360Browser": "360 Extreme Browser",
+    "canvasActiveEdgeMiddleHint": "Mode klik tengah tepi ({{edge}}) · Klik tengah langsung, usap, atau gulir untuk menetapkan"
   },
   "extGuide": {
     "residentDesc": "Luncurkan otomatis dan jaga penggunaan memori < 1 MB",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "Aktif di semua aplikasi; tambahkan aplikasi yang pintasannya ingin dinonaktifkan.",
     "emptyGlobal": "Belum ada aplikasi yang dikecualikan secara global.",
     "removeAppAria": "Hapus {{app}}",
-    "inputPlaceholder": "mis. Code.exe, chrome.exe",
+    "inputPlaceholder": "Mis. Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Tambah",
     "pickWindowBtn": "Pilih Aplikasi Berjalan",
     "pickerTitle": "Pilih Aplikasi untuk Dikecualikan",

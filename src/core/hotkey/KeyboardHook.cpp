@@ -17,19 +17,40 @@
 namespace tools3000::core {
 
 namespace {
-constexpr uint8_t kPhysBitLCtrl  = 0x01;
-constexpr uint8_t kPhysBitRCtrl  = 0x02;
-constexpr uint8_t kPhysBitLAlt   = 0x04;
-constexpr uint8_t kPhysBitRAlt   = 0x08;
-constexpr uint8_t kPhysBitLShift = 0x10;
-constexpr uint8_t kPhysBitRShift = 0x20;
-constexpr uint8_t kPhysBitLWin   = 0x40;
-constexpr uint8_t kPhysBitRWin   = 0x80;
+constexpr uint8_t kPhysBitLCtrl  = KeyboardHook::kPhysBitLCtrl;
+constexpr uint8_t kPhysBitRCtrl  = KeyboardHook::kPhysBitRCtrl;
+constexpr uint8_t kPhysBitLAlt   = KeyboardHook::kPhysBitLAlt;
+constexpr uint8_t kPhysBitRAlt   = KeyboardHook::kPhysBitRAlt;
+constexpr uint8_t kPhysBitLShift = KeyboardHook::kPhysBitLShift;
+constexpr uint8_t kPhysBitRShift = KeyboardHook::kPhysBitRShift;
+constexpr uint8_t kPhysBitLWin   = KeyboardHook::kPhysBitLWin;
+constexpr uint8_t kPhysBitRWin   = KeyboardHook::kPhysBitRWin;
+constexpr ULONG_PTR kInternalRemapperInjectedTag = 0x54334B52u;
+constexpr ULONG_PTR kInternalPasteQueueInjectedTag = 0x54335051u;
 constexpr uint64_t kSoftReleaseWindowMs = 30000;
 constexpr uint64_t kNativeCaptureConsumedKeyUpTtlMs = 2000;
 constexpr uint64_t kHookSlowCallbackWarnMs = 50;
 constexpr uint64_t kHookSlowCallbackLogThrottleMs = 2000;
 constexpr uint64_t kAutoReinstallCooldownMs = 5000;
+
+uint8_t queryLiveLogicalModMask(uint8_t testMods) noexcept {
+    uint8_t logicalMask = 0;
+    if (((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) || ((testMods & KeyboardHook::kModMaskCtrl) != 0)) {
+        logicalMask |= KeyboardHook::kModMaskCtrl;
+    }
+    if (((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) || ((testMods & KeyboardHook::kModMaskAlt) != 0)) {
+        logicalMask |= KeyboardHook::kModMaskAlt;
+    }
+    if (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((testMods & KeyboardHook::kModMaskShift) != 0)) {
+        logicalMask |= KeyboardHook::kModMaskShift;
+    }
+    if (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
+        ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) ||
+        ((testMods & KeyboardHook::kModMaskWin) != 0)) {
+        logicalMask |= KeyboardHook::kModMaskWin;
+    }
+    return logicalMask;
+}
 
 uint8_t physicalBitForVk(DWORD vk) noexcept {
     switch (vk) {
@@ -225,8 +246,30 @@ void KeyboardHook::notifyModifiersSoftReleased(uint8_t modMask) noexcept {
     m_softReleasedModMask.fetch_or(validMask, std::memory_order_acq_rel);
 }
 
-uint8_t KeyboardHook::physicalModifierBitsForTesting() const noexcept {
+uint8_t KeyboardHook::physicalModifierBits() const noexcept {
     return m_physicalModBits.load(std::memory_order_acquire);
+}
+
+uint8_t KeyboardHook::effectiveModifierMask() const noexcept {
+    static const bool s_allowInjectedKeyboard =
+        (GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", nullptr, 0) > 0);
+    const uint8_t testMods = s_allowInjectedKeyboard
+        ? m_testModifierMask.load(std::memory_order_relaxed)
+        : 0;
+    const uint8_t logicalMask = queryLiveLogicalModMask(testMods);
+
+    const uint64_t nowTick = GetTickCount64();
+    const uint64_t softTick = m_softReleasedTickMs.load(std::memory_order_acquire);
+    const uint8_t softMask = m_softReleasedModMask.load(std::memory_order_acquire);
+    const bool softWithinWindow =
+        (softMask != 0) && (softTick != 0) && (nowTick >= softTick) &&
+        ((nowTick - softTick) <= kSoftReleaseWindowMs);
+    const uint8_t physBits = m_physicalModBits.load(std::memory_order_acquire);
+    return resolveEffectiveModifierMask(logicalMask, physBits, softMask, softWithinWindow);
+}
+
+uint8_t KeyboardHook::physicalModifierBitsForTesting() const noexcept {
+    return physicalModifierBits();
 }
 
 uint8_t KeyboardHook::softReleasedModifierMaskForTesting() const noexcept {
@@ -1104,7 +1147,11 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                         self.m_syntheticAltGrCtrlDown.store(false, std::memory_order_relaxed);
                     }
 
-                    if (!isSyntheticAltGr) {
+                    const bool isInternalSoftInjection =
+                        ((data->flags & LLKHF_INJECTED) != 0) &&
+                        (data->dwExtraInfo == kInternalRemapperInjectedTag ||
+                         data->dwExtraInfo == kInternalPasteQueueInjectedTag);
+                    if (!isSyntheticAltGr && !isInternalSoftInjection) {
                         const uint8_t physBit = physicalBitForVk(data->vkCode);
                         if (physBit != 0) {
                             const uint8_t groupMask = modMaskForPhysicalBit(physBit);
@@ -1120,6 +1167,34 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                     static_cast<uint8_t>(~physBit));
                                 if (groupMask != 0 && (collapsePhysicalModBits(remaining) & groupMask) == 0) {
                                     self.m_softReleasedModMask.fetch_and(static_cast<uint8_t>(~groupMask), std::memory_order_acq_rel);
+                                }
+                            }
+                        } else if (evDown && !KeyTranslator::isModifierKey(data->vkCode)) {
+                            // 跨 UAC / 锁屏陈旧物理位前置自愈（让 lowLevelInterceptor 如 KeyboardRemapper 同样受益）：
+                            // 平时未按修饰键时单次原子读即跳过（~1ns）；仅当残留物理位非零时核查并清除过期陈旧位。
+                            const uint8_t curPhysBits = self.m_physicalModBits.load(std::memory_order_acquire);
+                            if (curPhysBits != 0) {
+                                const uint8_t healTestMods = s_allowInjectedKeyboard
+                                    ? self.m_testModifierMask.load(std::memory_order_relaxed)
+                                    : 0;
+                                const uint8_t liveLogicalMask = queryLiveLogicalModMask(healTestMods);
+                                const uint64_t healNowTick = GetTickCount64();
+                                const uint64_t healSoftTick = self.m_softReleasedTickMs.load(std::memory_order_acquire);
+                                uint8_t healSoftMask = self.m_softReleasedModMask.load(std::memory_order_acquire);
+                                const bool healSoftWithinWindow =
+                                    (healSoftMask != 0) && (healSoftTick != 0) && (healNowTick >= healSoftTick) &&
+                                    ((healNowTick - healSoftTick) <= kSoftReleaseWindowMs);
+                                if (healSoftMask != 0 && !healSoftWithinWindow) {
+                                    self.m_softReleasedModMask.store(0, std::memory_order_release);
+                                    healSoftMask = 0;
+                                }
+                                uint8_t staleMask = 0;
+                                if (!(liveLogicalMask & kModMaskCtrl)  && !(healSoftMask & kModMaskCtrl))  staleMask |= (kPhysBitLCtrl | kPhysBitRCtrl);
+                                if (!(liveLogicalMask & kModMaskAlt)   && !(healSoftMask & kModMaskAlt))   staleMask |= (kPhysBitLAlt | kPhysBitRAlt);
+                                if (!(liveLogicalMask & kModMaskShift) && !(healSoftMask & kModMaskShift)) staleMask |= (kPhysBitLShift | kPhysBitRShift);
+                                if (!(liveLogicalMask & kModMaskWin)   && !(healSoftMask & kModMaskWin))   staleMask |= (kPhysBitLWin | kPhysBitRWin);
+                                if (staleMask != 0 && (curPhysBits & staleMask) != 0) {
+                                    self.m_physicalModBits.fetch_and(static_cast<uint8_t>(~staleMask), std::memory_order_acq_rel);
                                 }
                             }
                         }
