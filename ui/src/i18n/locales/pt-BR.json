@@ -614,6 +614,8 @@
     "autoDetectWindowDesc": "Destaca as bordas da janela ao passar o mouse; clique para capturar a janela",
     "showShortcutHints": "Exibir dicas contextuais de atalho",
     "showShortcutHintsDesc": "Exibe um guia discreto no canto inferior esquerdo durante captura, anotação, rolagem e gravação",
+    "shortcutHintOpacity": "Opacidade das dicas de atalho",
+    "shortcutHintOpacityDesc": "Ajusta a opacidade do fundo do guia no canto inferior esquerdo para manter o texto abaixo legível (suaviza automaticamente ao passar o cursor)",
     "autoBypassFullscreen": "Não Perturbe em Tela Cheia",
     "autoBypassFullscreenDesc": "Suprime automaticamente a captura quando a janela ativa estiver em tela cheia exclusiva para não interromper jogos ou vídeos",
     "formatPng": "PNG (Sem perdas)",

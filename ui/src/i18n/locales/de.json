@@ -614,6 +614,8 @@
     "autoDetectWindowDesc": "Fenstergrenzen beim Überfahren hervorheben, klicken zum Erfassen des Fensters",
     "showShortcutHints": "Kontextbezogene Tastenkürzel-Hinweise anzeigen",
     "showShortcutHintsDesc": "Während Screenshot, Markierung, Scroll-Screenshot und Bildschirmaufnahme unten links eine dezente Hilfe einblenden",
+    "shortcutHintOpacity": "Deckkraft der Tastenkürzel-Hinweise",
+    "shortcutHintOpacityDesc": "Hintergrunddeckkraft des Tastenleitfadens unten links anpassen, damit darunterliegender Text lesbar bleibt (blendet beim Überfahren automatisch ab)",
     "autoBypassFullscreen": "Vollbild-Nicht-stören-Modus",
     "autoBypassFullscreenDesc": "Screenshot-Auslöser automatisch unterdrücken, wenn sich das Vordergrundfenster im exklusiven Vollbildmodus befindet, um Spiele oder Videowiedergabe nicht zu unterbrechen",
     "formatPng": "PNG (Verlustfrei)",
