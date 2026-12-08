@@ -565,7 +565,7 @@ void CaptureRenderer::drawSmartAlignmentGuides(const D2D1_RECT_F& selRect, Captu
 }
 
 void CaptureRenderer::drawQrChip(const D2D1_RECT_F& selRect, CaptureState& state) {
-    if (state.detectedQrText.empty() || state.dragging || state.isAdjustingSelection ||
+    if (state.qrResultPopup.visible || state.detectedQrText.empty() || state.dragging || state.isAdjustingSelection ||
         !m_renderTarget || !m_dwriteFactory) {
         state.qrChipRect = D2D1::RectF(0, 0, 0, 0);
         state.qrChipCopyRect = D2D1::RectF(0, 0, 0, 0);
@@ -799,6 +799,272 @@ void CaptureRenderer::drawQrChip(const D2D1_RECT_F& selRect, CaptureState& state
     }
 }
 
+void CaptureRenderer::drawQrResultPopup(const D2D1_RECT_F& selRect, CaptureState& state) {
+    auto& pop = state.qrResultPopup;
+    if (!pop.visible || pop.rows.empty() || state.dragging || state.isAdjustingSelection ||
+        !m_renderTarget || !m_dwriteFactory) {
+        pop.panelRect = D2D1::RectF(0, 0, 0, 0);
+        pop.closeRect = D2D1::RectF(0, 0, 0, 0);
+        return;
+    }
+
+    const float scale = std::clamp(state.dpiScale > 0.0f ? state.dpiScale : 1.0f, 1.0f, 5.0f);
+    const bool zh = isCaptureUiChinese();
+    const auto surfaceSize = m_renderTarget->GetSize();
+    const D2D1_RECT_F vp = resolveCaptureViewportBounds(state, selRect, surfaceSize);
+    const float margin = 10.0f * scale;
+    const float maxPanelW = (std::max)(220.0f * scale, (vp.right - vp.left) - margin * 2.0f);
+    const float panelW = (std::min)(410.0f * scale, maxPanelW);
+
+    const size_t displayCount = (std::min<size_t>)(pop.rows.size(), 6u);
+    const float headerH = 34.0f * scale;
+    const float rowH = 38.0f * scale;
+    const float rowGap = 5.0f * scale;
+    const float padX = 10.0f * scale;
+    const float padBottom = 10.0f * scale;
+    const float panelH = headerH + 6.0f * scale +
+                         static_cast<float>(displayCount) * rowH +
+                         (displayCount > 1 ? static_cast<float>(displayCount - 1) * rowGap : 0.0f) +
+                         padBottom;
+
+    auto rectsOverlap = [](const D2D1_RECT_F& a, const D2D1_RECT_F& b, float gap) -> bool {
+        if (b.right <= b.left || b.bottom <= b.top) return false;
+        return (a.left < b.right + gap && a.right > b.left - gap &&
+                a.top < b.bottom + gap && a.bottom > b.top - gap);
+    };
+
+    const float centerX = (selRect.left + selRect.right) * 0.5f - panelW * 0.5f;
+    const float clampedX = std::clamp(centerX, vp.left + margin, (std::max)(vp.left + margin, vp.right - panelW - margin));
+    const float minY = vp.top + margin;
+    const float maxY = (std::max)(minY, vp.bottom - panelH - margin);
+
+    std::vector<D2D1_RECT_F> candidates = {
+        D2D1::RectF(clampedX, selRect.top - panelH - 10.0f * scale, clampedX + panelW, selRect.top - 10.0f * scale),
+        D2D1::RectF(clampedX, selRect.bottom + 10.0f * scale, clampedX + panelW, selRect.bottom + 10.0f * scale + panelH),
+        D2D1::RectF(clampedX, std::clamp(selRect.top + 12.0f * scale, minY, maxY),
+                    clampedX + panelW, std::clamp(selRect.top + 12.0f * scale, minY, maxY) + panelH),
+    };
+    D2D1_RECT_F panel = candidates.back();
+    for (const auto& c : candidates) {
+        if (c.top < minY || c.bottom > vp.bottom - margin) continue;
+        if (!rectsOverlap(c, state.primaryToolbarRect, 6.0f * scale) &&
+            !rectsOverlap(c, state.secondaryToolbarRect, 6.0f * scale)) {
+            panel = c;
+            break;
+        }
+    }
+    panel.top = std::clamp(panel.top, minY, maxY);
+    panel.bottom = panel.top + panelH;
+    pop.panelRect = panel;
+
+    const auto pal = FloatingGlassBar::resolveThemePalette();
+    ComPtr<ID2D1SolidColorBrush> shadowBr, bgBr, borderBr, sepBr, titleBr, subBr, cardBgBr, cardHoverBr;
+    ComPtr<ID2D1SolidColorBrush> btnBgBr, btnHoverBr, accentBr, accentSoftBr;
+    m_renderTarget->CreateSolidColorBrush(
+        D2D1::ColorF(0.03f, 0.05f, 0.12f, pal.isDark ? 0.42f : 0.16f), shadowBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.panelBg, bgBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.accentBorder, borderBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        pal.isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f) : D2D1::ColorF(0.06f, 0.10f, 0.18f, 0.10f),
+        sepBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.primaryText, titleBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.secondaryText, subBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        pal.isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.055f) : D2D1::ColorF(0.06f, 0.10f, 0.18f, 0.042f),
+        cardBgBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        pal.isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.095f) : D2D1::ColorF(0.06f, 0.10f, 0.18f, 0.072f),
+        cardHoverBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        pal.isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f) : D2D1::ColorF(0.06f, 0.10f, 0.18f, 0.075f),
+        btnBgBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        pal.isDark ? D2D1::ColorF(0.38f, 0.46f, 0.96f, 0.34f) : D2D1::ColorF(0.28f, 0.36f, 0.90f, 0.18f),
+        btnHoverBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(pal.accentText, accentBr.GetAddressOf());
+    m_renderTarget->CreateSolidColorBrush(
+        pal.isDark ? D2D1::ColorF(0.38f, 0.46f, 0.96f, 0.22f) : D2D1::ColorF(0.28f, 0.36f, 0.90f, 0.12f),
+        accentSoftBr.GetAddressOf());
+
+    if (shadowBr) {
+        auto shRc = D2D1::RectF(panel.left, panel.top + 3.0f * scale, panel.right, panel.bottom + 5.0f * scale);
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(shRc, 10.0f * scale, 10.0f * scale), shadowBr.Get());
+    }
+    if (bgBr && borderBr) {
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(panel, 10.0f * scale, 10.0f * scale), bgBr.Get());
+        m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(panel, 10.0f * scale, 10.0f * scale), borderBr.Get(), 1.1f * scale);
+    }
+
+    // 1. 顶部标题栏 + 关闭按钮
+    const D2D1_RECT_F qrIconRc = D2D1::RectF(
+        panel.left + padX, panel.top + 9.0f * scale,
+        panel.left + padX + 16.0f * scale, panel.top + 25.0f * scale);
+    if (accentBr) {
+        CaptureVectorIcons::renderIcon(
+            m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::PropQrCode, qrIconRc, accentBr.Get(), scale);
+    }
+
+    const float closeSz = 22.0f * scale;
+    pop.closeRect = D2D1::RectF(
+        panel.right - padX - closeSz,
+        panel.top + (headerH - closeSz) * 0.5f,
+        panel.right - padX,
+        panel.top + (headerH + closeSz) * 0.5f);
+    if (pop.hoveredClose && btnHoverBr) {
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(pop.closeRect, 5.0f * scale, 5.0f * scale), btnHoverBr.Get());
+    }
+    if (titleBr) {
+        const D2D1_RECT_F closeIcRc = D2D1::RectF(
+            pop.closeRect.left + 4.5f * scale, pop.closeRect.top + 4.5f * scale,
+            pop.closeRect.right - 4.5f * scale, pop.closeRect.bottom - 4.5f * scale);
+        CaptureVectorIcons::renderIcon(
+            m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionCancel, closeIcRc,
+            pop.hoveredClose && accentBr ? accentBr.Get() : titleBr.Get(), scale);
+    }
+
+    const std::wstring headerTitle = (pop.rows.size() > 1)
+        ? tools3000::core::trFmtW(L"识别到 {0} 个二维码", L"{0} QR codes detected",
+                                  {std::to_wstring(pop.rows.size())})
+        : std::wstring(tools3000::core::trWCstrFor(zh, L"二维码识别结果", L"QR Code Result"));
+    if (m_infoTextFormat && titleBr) {
+        TextFormatScope hdrScope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_LEADING,
+                                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+        const D2D1_RECT_F hdrTxtRc = D2D1::RectF(
+            qrIconRc.right + 7.0f * scale, panel.top,
+            pop.closeRect.left - 6.0f * scale, panel.top + headerH);
+        m_renderTarget->DrawTextW(headerTitle.c_str(), static_cast<UINT32>(headerTitle.size()),
+                                  m_infoTextFormat.Get(), hdrTxtRc, titleBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+    if (sepBr) {
+        m_renderTarget->DrawLine(
+            {panel.left + padX, panel.top + headerH},
+            {panel.right - padX, panel.top + headerH},
+            sepBr.Get(), 1.0f * scale);
+    }
+
+    // 2. 多码列表行（每行：类型徽章 + 内容摘要 + 复制 + [打开链接]）
+    const std::wstring copyLabel = tools3000::core::trWCstrFor(zh, L"复制", L"Copy");
+    const std::wstring openLabel = tools3000::core::trWCstrFor(zh, L"打开", L"Open");
+    const std::wstring urlBadge = L"URL";
+    const std::wstring txtBadge = tools3000::core::trWCstrFor(zh, L"文本", L"TXT");
+
+    const float copyBtnW = (zh ? 56.0f : 60.0f) * scale;
+    const float openBtnW = (zh ? 56.0f : 62.0f) * scale;
+    const float btnH = 24.0f * scale;
+    const float btnGap = 5.0f * scale;
+    float curY = panel.top + headerH + 6.0f * scale;
+
+    for (size_t i = 0; i < pop.rows.size(); ++i) {
+        auto& row = pop.rows[i];
+        if (i >= displayCount) {
+            row.rowRect = {};
+            row.copyRect = {};
+            row.openRect = {};
+            continue;
+        }
+        row.rowRect = D2D1::RectF(panel.left + padX, curY, panel.right - padX, curY + rowH);
+        const bool isRowHovered = (pop.hoveredRow == static_cast<int>(i));
+        if (auto* rBg = isRowHovered ? cardHoverBr.Get() : cardBgBr.Get()) {
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(row.rowRect, 6.5f * scale, 6.5f * scale), rBg);
+        }
+
+        const float btnTop = curY + (rowH - btnH) * 0.5f;
+        float rightCur = row.rowRect.right - 6.0f * scale;
+        if (row.isUrl) {
+            row.openRect = D2D1::RectF(rightCur - openBtnW, btnTop, rightCur, btnTop + btnH);
+            rightCur = row.openRect.left - btnGap;
+        } else {
+            row.openRect = {};
+        }
+        row.copyRect = D2D1::RectF(rightCur - copyBtnW, btnTop, rightCur, btnTop + btnH);
+        rightCur = row.copyRect.left - 8.0f * scale;
+
+        // 类型微徽章
+        const float badgeW = 34.0f * scale;
+        const float badgeH = 18.0f * scale;
+        const D2D1_RECT_F badgeRc = D2D1::RectF(
+            row.rowRect.left + 7.0f * scale,
+            curY + (rowH - badgeH) * 0.5f,
+            row.rowRect.left + 7.0f * scale + badgeW,
+            curY + (rowH + badgeH) * 0.5f);
+        if (auto* bBg = row.isUrl ? accentSoftBr.Get() : btnBgBr.Get()) {
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(badgeRc, 4.5f * scale, 4.5f * scale), bBg);
+        }
+        if (m_infoTextFormat) {
+            const std::wstring& badgeStr = row.isUrl ? urlBadge : txtBadge;
+            TextFormatScope bScope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_CENTER,
+                                   DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            m_renderTarget->DrawTextW(badgeStr.c_str(), static_cast<UINT32>(badgeStr.size()),
+                                      m_infoTextFormat.Get(), badgeRc,
+                                      row.isUrl && accentBr ? accentBr.Get() : subBr.Get(),
+                                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+
+        // 内容单行摘要
+        const std::string clean = sanitizeQrPreviewSingleLine(row.text, 140u);
+        std::wstring textW = tools3000::core::WinUtils::utf8ToWstring(clean.empty() ? row.text : clean);
+        if (pop.rows.size() > 1) {
+            textW = L"#" + std::to_wstring(i + 1) + L" " + textW;
+        }
+        if (m_infoTextFormat && titleBr && rightCur > badgeRc.right + 12.0f * scale) {
+            TextFormatScope tScope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_LEADING,
+                                   DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            const D2D1_RECT_F textRc = D2D1::RectF(badgeRc.right + 7.0f * scale, curY, rightCur, curY + rowH);
+            m_renderTarget->DrawTextW(textW.c_str(), static_cast<UINT32>(textW.size()),
+                                      m_infoTextFormat.Get(), textRc, titleBr.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+
+        // 复制按钮
+        const bool copyHov = isRowHovered && (pop.hoveredAction == 1);
+        if (auto* cBg = copyHov ? btnHoverBr.Get() : btnBgBr.Get()) {
+            m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(row.copyRect, 5.0f * scale, 5.0f * scale), cBg);
+        }
+        const D2D1_RECT_F copyIcRc = D2D1::RectF(
+            row.copyRect.left + 5.0f * scale, row.copyRect.top + 5.0f * scale,
+            row.copyRect.left + 17.5f * scale, row.copyRect.bottom - 5.0f * scale);
+        CaptureVectorIcons::renderIcon(
+            m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionCopy, copyIcRc,
+            copyHov && accentBr ? accentBr.Get() : titleBr.Get(), scale);
+        if (m_infoTextFormat && titleBr) {
+            TextFormatScope cpScope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_LEADING,
+                                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+            const D2D1_RECT_F cpTxt = D2D1::RectF(
+                row.copyRect.left + 20.0f * scale, row.copyRect.top,
+                row.copyRect.right - 3.0f * scale, row.copyRect.bottom);
+            m_renderTarget->DrawTextW(copyLabel.c_str(), static_cast<UINT32>(copyLabel.size()),
+                                      m_infoTextFormat.Get(), cpTxt,
+                                      copyHov && accentBr ? accentBr.Get() : titleBr.Get(),
+                                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+
+        // 打开链接按钮（仅安全 http/https URL）
+        if (row.isUrl) {
+            const bool openHov = isRowHovered && (pop.hoveredAction == 2);
+            if (auto* oBg = openHov ? btnHoverBr.Get() : accentSoftBr.Get()) {
+                m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(row.openRect, 5.0f * scale, 5.0f * scale), oBg);
+            }
+            const D2D1_RECT_F openIcRc = D2D1::RectF(
+                row.openRect.left + 5.0f * scale, row.openRect.top + 5.0f * scale,
+                row.openRect.left + 17.5f * scale, row.openRect.bottom - 5.0f * scale);
+            CaptureVectorIcons::renderIcon(
+                m_renderTarget.Get(), m_d2dFactory.Get(), CaptureIconId::ActionOpenLink, openIcRc,
+                accentBr ? accentBr.Get() : titleBr.Get(), scale);
+            if (m_infoTextFormat && accentBr) {
+                TextFormatScope opScope(m_infoTextFormat.Get(), DWRITE_TEXT_ALIGNMENT_LEADING,
+                                        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_NO_WRAP);
+                const D2D1_RECT_F opTxt = D2D1::RectF(
+                    row.openRect.left + 20.0f * scale, row.openRect.top,
+                    row.openRect.right - 3.0f * scale, row.openRect.bottom);
+                m_renderTarget->DrawTextW(openLabel.c_str(), static_cast<UINT32>(openLabel.size()),
+                                          m_infoTextFormat.Get(), opTxt, accentBr.Get(),
+                                          D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+
+        curY += rowH + rowGap;
+    }
+}
+
 void CaptureRenderer::drawCrosshair(float x, float y, CaptureState* pState) {
     if (!m_renderTarget) return;
     auto size = m_renderTarget->GetSize();
@@ -953,6 +1219,9 @@ void CaptureRenderer::updateShortcutHintAvoidance(const CaptureState& state) {
     pushIfValid(avoidRects, state.hierarchyBadgeRect);
     if (!state.detectedQrText.empty()) {
         pushIfValid(avoidRects, state.qrChipRect);
+    }
+    if (state.qrResultPopup.visible) {
+        pushIfValid(avoidRects, state.qrResultPopup.panelRect);
     }
 
     // 4. 主工具栏、二级属性栏、侧边悬浮栏及展开的二级弹窗/滑块/下拉菜单
@@ -1638,6 +1907,7 @@ void CaptureRenderer::renderLongImageStudio(CaptureState& state) {
     drawQrChip(anchorRect, state);
     drawToolbar(anchorRect, state);
     drawSizeMenu(state.sizeHudRect, state);
+    drawQrResultPopup(anchorRect, state);
     updateShortcutHintAvoidance(state);
     drawFloatingToast(state);
 }
@@ -1830,6 +2100,7 @@ void CaptureRenderer::render(CaptureState& state) {
         drawQrChip(selRect, state);
         drawToolbar(selRect, state);
         drawSizeMenu(state.sizeHudRect, state);
+        drawQrResultPopup(selRect, state);
     } else {
         // 空闲/选区前 — 全屏变暗 + 十字准星 + 窗口高亮
         auto size = m_renderTarget->GetSize();

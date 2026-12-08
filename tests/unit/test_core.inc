@@ -12616,3 +12616,384 @@ TEST(ArkeIntegrationClientTest, ParsesStateAndExchangesLiveCopyDataLoopback) {
         UnregisterClassW(L"ArkeWindow", mockWc.hInstance);
     }
 }
+
+TEST(WinUtilsTest, ProcessNameFallbackAndNtDevicePathExtraction) {
+    using tools3000::core::WinUtils;
+
+    // 1. 纯内存路径文件名提取：覆盖 NT 设备路径、中文目录、.bin/.exe、引号及非法边界
+    EXPECT_EQ(
+        WinUtils::extractProcessFileNameFromPath(L"\\Device\\HarddiskVolume3\\Games\\Test\\client.bin"),
+        L"client.bin");
+    EXPECT_EQ(
+        WinUtils::extractProcessFileNameFromPath(
+            L"\\Device\\HarddiskVolume3\\WeGameApps\\英雄联盟\\Game\\League of Legends.exe"),
+        L"League of Legends.exe");
+    EXPECT_EQ(
+        WinUtils::extractProcessFileNameFromPath(L"D:/Tencent Games/LOL/League of Legends.exe"),
+        L"League of Legends.exe");
+    EXPECT_EQ(
+        WinUtils::extractProcessFileNameFromPath(L"  \"C:\\Games\\Aion\\aion.bin\"  "),
+        L"aion.bin");
+    EXPECT_EQ(WinUtils::extractProcessFileNameFromPath(L"game.bin"), L"game.bin");
+    EXPECT_EQ(WinUtils::extractProcessFileNameFromPath(L""), L"");
+    EXPECT_EQ(WinUtils::extractProcessFileNameFromPath(L"   "), L"");
+    EXPECT_EQ(WinUtils::extractProcessFileNameFromPath(L"\\Device\\HarddiskVolume3\\Games\\"), L"");
+
+    // 2. 当前进程通过标准路径与免 OpenProcess 的 NtQuerySystemInformation(SystemProcessIdInformation) 均应成功解析
+    const DWORD selfPid = GetCurrentProcessId();
+    const std::wstring procName = WinUtils::processNameFromPid(selfPid);
+    const std::wstring procPath = WinUtils::processPathFromPid(selfPid);
+    ASSERT_FALSE(procName.empty());
+    ASSERT_FALSE(procPath.empty());
+    EXPECT_EQ(WinUtils::toLower(procName),
+              WinUtils::toLower(WinUtils::extractProcessFileNameFromPath(procPath)));
+
+    const std::wstring ntPathNoHandle = WinUtils::queryProcessImagePathNoHandle(selfPid);
+    ASSERT_FALSE(ntPathNoHandle.empty());
+    EXPECT_EQ(WinUtils::toLower(WinUtils::extractProcessFileNameFromPath(ntPathNoHandle)),
+              WinUtils::toLower(procName));
+
+    // 3. 无效 PID=0 防御
+    EXPECT_TRUE(WinUtils::processNameFromPid(0).empty());
+    EXPECT_TRUE(WinUtils::processPathFromPid(0).empty());
+    EXPECT_TRUE(WinUtils::queryProcessImagePathNoHandle(0).empty());
+}
+
+TEST(WinUtilsTest, BorderlessMaximizedFullscreenAndGameLibraryRecognition) {
+    using tools3000::core::FullscreenScene;
+    using tools3000::core::WinUtils;
+
+    // 1. 纯几何契约验证：有可见任务栏时，覆盖整屏（压住任务栏）的无边框窗口即便带 WS_MAXIMIZE 亦判全屏；
+    //    仅贴合工作区（含 8px 隐形缩放边）的无边框最大化办公窗绝不误判为全屏。
+    const RECT mon{0, 0, 1920, 1080};
+    const RECT workVisibleTaskbar{0, 0, 1920, 1032};
+    const RECT workAutoHide{0, 0, 1920, 1080};
+    const RECT workAutoHideEdge{0, 0, 1920, 1078};
+
+    EXPECT_TRUE(WinUtils::evaluateBorderlessFullscreenGeometry(
+        RECT{0, 0, 1920, 1080}, mon, workVisibleTaskbar, /*isZoomed=*/true, /*d3dExclusive=*/false));
+    // 125%/150% DPI 常见 3px 舍入误差仍可稳定命中无边框全屏
+    EXPECT_TRUE(WinUtils::evaluateBorderlessFullscreenGeometry(
+        RECT{0, 0, 1917, 1077}, mon, workVisibleTaskbar, /*isZoomed=*/true, /*d3dExclusive=*/false));
+    // 普通无边框最大化办公应用（PhotoCraft / Electron）：贴合工作区或带 8px 隐形缩放边框均不误判全屏
+    EXPECT_FALSE(WinUtils::evaluateBorderlessFullscreenGeometry(
+        workVisibleTaskbar, mon, workVisibleTaskbar, /*isZoomed=*/true, /*d3dExclusive=*/false));
+    EXPECT_FALSE(WinUtils::evaluateBorderlessFullscreenGeometry(
+        RECT{-8, -8, 1928, 1040}, mon, workVisibleTaskbar, /*isZoomed=*/true, /*d3dExclusive=*/false));
+    // 自动隐藏任务栏时保留既有 PhotoCraft/Electron 最大化不误判契约，仅 D3D 独占或非最大化全屏判真
+    EXPECT_FALSE(WinUtils::evaluateBorderlessFullscreenGeometry(
+        mon, mon, workAutoHide, /*isZoomed=*/true, /*d3dExclusive=*/false));
+    EXPECT_FALSE(WinUtils::evaluateBorderlessFullscreenGeometry(
+        RECT{-8, -8, 1928, 1086}, mon, workAutoHideEdge, /*isZoomed=*/true, /*d3dExclusive=*/false));
+    EXPECT_TRUE(WinUtils::evaluateBorderlessFullscreenGeometry(
+        mon, mon, workAutoHide, /*isZoomed=*/true, /*d3dExclusive=*/true));
+    EXPECT_TRUE(WinUtils::evaluateBorderlessFullscreenGeometry(
+        mon, mon, workAutoHide, /*isZoomed=*/false, /*d3dExclusive=*/false));
+
+    // 2. 真实 Win32 窗口校验（仅当主屏存在可见任务栏时执行任务栏覆盖对比）
+    HMONITOR hMon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    ASSERT_NE(hMon, nullptr);
+    MONITORINFO mi{sizeof(MONITORINFO)};
+    ASSERT_TRUE(GetMonitorInfoW(hMon, &mi));
+    const bool hostHasVisibleTaskbar =
+        ((mi.rcWork.left - mi.rcMonitor.left) >= 16 ||
+         (mi.rcWork.top - mi.rcMonitor.top) >= 16 ||
+         (mi.rcMonitor.right - mi.rcWork.right) >= 16 ||
+         (mi.rcMonitor.bottom - mi.rcWork.bottom) >= 16);
+    if (hostHasVisibleTaskbar) {
+        WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"Tools3000_BorderlessMaxFullscreenTestWnd";
+        const bool registered = (RegisterClassExW(&wc) != 0);
+
+        HWND hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            wc.lpszClassName,
+            L"BorderlessMaxTest",
+            WS_POPUP | WS_MAXIMIZE,
+            mi.rcWork.left,
+            mi.rcWork.top,
+            mi.rcWork.right - mi.rcWork.left,
+            mi.rcWork.bottom - mi.rcWork.top,
+            nullptr,
+            nullptr,
+            wc.hInstance,
+            nullptr);
+        ASSERT_NE(hwnd, nullptr);
+        ShowWindow(hwnd, SW_SHOWNA);
+        SetWindowPos(
+            hwnd, nullptr,
+            mi.rcWork.left, mi.rcWork.top,
+            mi.rcWork.right - mi.rcWork.left, mi.rcWork.bottom - mi.rcWork.top,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!IsZoomed(hwnd)) {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) | WS_MAXIMIZE);
+            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        ASSERT_TRUE(IsZoomed(hwnd) != FALSE);
+        EXPECT_FALSE(WinUtils::isWindowFullscreen(hwnd));
+
+        SetWindowPos(
+            hwnd, nullptr,
+            mi.rcMonitor.left, mi.rcMonitor.top,
+            mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!IsZoomed(hwnd)) {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) | WS_MAXIMIZE);
+            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        ASSERT_TRUE(IsZoomed(hwnd) != FALSE);
+        EXPECT_TRUE(WinUtils::isWindowFullscreen(hwnd));
+
+        DestroyWindow(hwnd);
+        if (registered) {
+            UnregisterClassW(wc.lpszClassName, wc.hInstance);
+        }
+    }
+
+    // 3. 国服网游/竞技游戏 (.exe/.bin) 与游戏库目录特征识别，且绝不误伤启动器与办公 .bin 软件
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(
+        L"League of Legends.exe", L"RiotWindowClass",
+        L"D:\\WeGameApps\\英雄联盟\\Game\\League of Legends.exe"));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"lol.exe", L"", L""));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"jx3clientx64.exe", L"", L""));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"ffxiv_dx11.exe", L"", L""));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"gw2-64.exe", L"", L""));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"lostark.exe", L"", L""));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"pubg.exe", L"", L""));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"crossfire.exe", L"", L""));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"dnf.exe", L"", L""));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"naraka.exe", L"", L""));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"client.bin", L"", L""));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"aion.bin", L"", L""));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(L"game.bin", L"", L""));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(
+        L"CustomGame.exe", L"", L"D:\\Tencent Games\\CustomTitle\\Bin\\CustomGame.exe"));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(
+        L"CustomGame.exe", L"", L"\\Device\\HarddiskVolume3\\WeGame\\rail_apps\\SomeGame\\CustomGame.exe"));
+    EXPECT_TRUE(WinUtils::isKnownGameProcessOrClass(
+        L"CustomGame.exe", L"", L"D:\\英雄联盟\\Game\\CustomGame.exe"));
+
+    // WeGame / LeagueClient 启动器与 LibreOffice soffice.bin 必须保持非游戏
+    EXPECT_FALSE(WinUtils::isKnownGameProcessOrClass(
+        L"wegame.exe", L"", L"C:\\Program Files (x86)\\WeGame\\wegame.exe"));
+    EXPECT_FALSE(WinUtils::isKnownGameProcessOrClass(
+        L"LeagueClientUx.exe", L"", L"D:\\WeGameApps\\英雄联盟\\LeagueClient\\LeagueClientUx.exe"));
+    EXPECT_FALSE(WinUtils::isKnownGameProcessOrClass(
+        L"soffice.bin", L"SALFRAME", L"C:\\Program Files\\LibreOffice\\program\\soffice.bin"));
+    EXPECT_EQ(
+        WinUtils::classifyFullscreenScene(true, L"soffice.bin", L"SALFRAME", L""),
+        FullscreenScene::Presentation);
+}
+
+TEST(HotkeyManagerTest, GlobalExclusionSupportsExeBinAndWindowDndLinkage) {
+    using tools3000::core::FullscreenPolicyMode;
+    using tools3000::core::HotkeyManager;
+    using tools3000::core::WinUtils;
+
+    // 1. 进程名规范化与匹配：完整兼容 .exe / .bin / .com 及无后缀名自动补 .exe
+    EXPECT_EQ(HotkeyManager::normalizeProcessName("League of Legends.exe"), "league of legends.exe");
+    EXPECT_EQ(HotkeyManager::normalizeProcessName("game.bin"), "game.bin");
+    EXPECT_EQ(HotkeyManager::normalizeProcessName("AION.BIN"), "aion.bin");
+    EXPECT_EQ(
+        HotkeyManager::normalizeProcessName("\\Device\\HarddiskVolume3\\Games\\Test\\client.bin"),
+        "client.bin");
+    EXPECT_EQ(HotkeyManager::normalizeProcessName("D:\\Tools\\Runner.COM"), "runner.com");
+    EXPECT_EQ(HotkeyManager::normalizeProcessName("lol"), "lol.exe");
+
+    const std::vector<std::string> globalList = {
+        "league of legends.exe",
+        "game.bin",
+        "aion.bin",
+        "lol.exe"
+    };
+    EXPECT_TRUE(HotkeyManager::isProcessExcluded("League of Legends.exe", globalList, {}));
+    EXPECT_TRUE(HotkeyManager::isProcessExcluded("AION.BIN", globalList, {}));
+    EXPECT_TRUE(HotkeyManager::isProcessExcluded("game.bin", globalList, {}));
+    EXPECT_TRUE(HotkeyManager::isProcessExcluded("lol", globalList, {}));
+    EXPECT_FALSE(HotkeyManager::isProcessExcluded("game.exe", globalList, {}));
+    EXPECT_FALSE(HotkeyManager::isProcessExcluded("soffice.bin", globalList, {}));
+
+    // 2. 窗口级全域免打扰黑名单联动：即便非全屏且策略为 Off，命中黑名单时手势/窗口管理/截图/浮层均应立即让位
+    auto& hotkeyMgr = HotkeyManager::instance();
+    const auto savedGlobalExclusions = hotkeyMgr.getGlobalExcludedApps();
+    const auto savedPolicy = WinUtils::getFullscreenPolicyMode();
+
+    WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Tools3000_GlobalDndLinkageTestWnd";
+    const bool registered = (RegisterClassExW(&wc) != 0);
+    HWND hwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        wc.lpszClassName,
+        L"GlobalDndTest",
+        WS_POPUP,
+        10, 10, 200, 150,
+        nullptr, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(hwnd, nullptr);
+
+    const std::string selfProc = WinUtils::getProcessNameFromWindow(hwnd);
+    ASSERT_FALSE(selfProc.empty());
+
+    hotkeyMgr.setGlobalExcludedApps({});
+    WinUtils::setFullscreenPolicyMode(FullscreenPolicyMode::Off);
+    EXPECT_FALSE(WinUtils::isWindowGloballyExcluded(hwnd));
+    EXPECT_FALSE(WinUtils::shouldSuspendGesturesForWindow(hwnd, FullscreenPolicyMode::Off));
+    EXPECT_FALSE(WinUtils::shouldSuspendWindowKitForWindow(hwnd, FullscreenPolicyMode::Off));
+    EXPECT_FALSE(WinUtils::shouldBypassOverlaysForWindow(hwnd, FullscreenPolicyMode::Off));
+    EXPECT_FALSE(WinUtils::shouldBypassCaptureForWindow(hwnd, FullscreenPolicyMode::Off));
+
+    hotkeyMgr.setGlobalExcludedApps({selfProc});
+    EXPECT_TRUE(WinUtils::isWindowGloballyExcluded(hwnd));
+    EXPECT_TRUE(WinUtils::shouldSuspendGesturesForWindow(hwnd, FullscreenPolicyMode::Off));
+    EXPECT_TRUE(WinUtils::shouldSuspendWindowKitForWindow(hwnd, FullscreenPolicyMode::Off));
+    EXPECT_TRUE(WinUtils::shouldBypassOverlaysForWindow(hwnd, FullscreenPolicyMode::Off));
+    EXPECT_TRUE(WinUtils::shouldBypassCaptureForWindow(hwnd, FullscreenPolicyMode::Off));
+
+    hotkeyMgr.setGlobalExcludedApps(savedGlobalExclusions);
+    WinUtils::setFullscreenPolicyMode(savedPolicy);
+    DestroyWindow(hwnd);
+    if (registered) {
+        UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    }
+}
+
+TEST(KeyboardRemapperIssue136Test, StrippedModifierTrackerPhysicalBitResolutionAndBuiltinStripPolicy) {
+    using tools3000::core::BuiltinCommand;
+    using tools3000::core::KeyboardHook;
+    using tools3000::keyboard_remapper::KeyboardRemapper;
+    using tools3000::keyboard_remapper::REMAP_MOD_ALT;
+    using tools3000::keyboard_remapper::REMAP_MOD_CTRL;
+    using tools3000::keyboard_remapper::REMAP_MOD_SHIFT;
+    using tools3000::keyboard_remapper::REMAP_MOD_WIN;
+
+    // 1. 物理修饰键软释放引用计数：按住 LCtrl 滚键触发 Ctrl+H -> Left 与 Ctrl+J -> Down 时，
+    //    仅在首键 0->1 时释放 LCtrl，仅在所有剥离键均松开 1->0 后才候选复原 LCtrl，杜绝早复原串键
+    KeyboardRemapper::StrippedModifierTracker tracker;
+    EXPECT_EQ(tracker.acquireForKeyDown('H', KeyboardHook::kPhysBitLCtrl), KeyboardHook::kPhysBitLCtrl);
+    EXPECT_EQ(tracker.activePhysBits(), KeyboardHook::kPhysBitLCtrl);
+    EXPECT_EQ(tracker.heldBitsForTrigger('H'), KeyboardHook::kPhysBitLCtrl);
+    EXPECT_EQ(tracker.acquireForKeyDown('J', KeyboardHook::kPhysBitLCtrl), 0u);
+    EXPECT_EQ(tracker.releaseForKeyUp('H'), 0u);
+    EXPECT_EQ(tracker.activePhysBits(), KeyboardHook::kPhysBitLCtrl);
+    EXPECT_EQ(tracker.releaseForKeyUp('J'), KeyboardHook::kPhysBitLCtrl);
+    EXPECT_EQ(tracker.activePhysBits(), 0u);
+
+    // 2. 左/右物理修饰键位图精确采集与 VK 展开（确保右 Ctrl/右 Alt/右 Shift/右 Win 不漏释放）
+    const uint8_t hookPhys = static_cast<uint8_t>(
+        KeyboardHook::kPhysBitRCtrl | KeyboardHook::kPhysBitRShift);
+    const uint8_t toRelease = KeyboardRemapper::resolvePhysicalModBitsToRelease(
+        static_cast<uint8_t>(REMAP_MOD_CTRL | REMAP_MOD_SHIFT), hookPhys, 0u);
+    EXPECT_EQ(toRelease, hookPhys);
+    const auto vks = KeyboardRemapper::expandPhysicalModBitsToVks(toRelease);
+    ASSERT_EQ(vks.size(), 2u);
+    EXPECT_EQ(vks[0], static_cast<uint32_t>(VK_RCONTROL));
+    EXPECT_EQ(vks[1], static_cast<uint32_t>(VK_RSHIFT));
+
+    // 当左/右掩码未命中物理钩子缓存时（如未安装钩子的冷路径），从异步位图准确回退
+    const uint8_t asyncFallback = KeyboardRemapper::resolvePhysicalModBitsToRelease(
+        static_cast<uint8_t>(REMAP_MOD_ALT | REMAP_MOD_WIN),
+        0u,
+        static_cast<uint8_t>(KeyboardHook::kPhysBitRAlt | KeyboardHook::kPhysBitRWin));
+    EXPECT_EQ(asyncFallback, static_cast<uint8_t>(KeyboardHook::kPhysBitRAlt | KeyboardHook::kPhysBitRWin));
+
+    // 3. 抬起复原策略：物理仍按住且无其它活跃剥离键时复原；物理已松开或被其他键持续占用时绝不误补 DOWN
+    EXPECT_EQ(
+        KeyboardRemapper::resolvePhysicalModBitsToRestore(
+            KeyboardHook::kPhysBitLCtrl, KeyboardHook::kPhysBitLCtrl, true, 0u),
+        KeyboardHook::kPhysBitLCtrl);
+    EXPECT_EQ(
+        KeyboardRemapper::resolvePhysicalModBitsToRestore(
+            KeyboardHook::kPhysBitLCtrl, 0u, true, 0u),
+        0u);
+    EXPECT_EQ(
+        KeyboardRemapper::resolvePhysicalModBitsToRestore(
+            KeyboardHook::kPhysBitLCtrl, KeyboardHook::kPhysBitLCtrl, true, KeyboardHook::kPhysBitLCtrl),
+        0u);
+
+    // 4. 内置按键合成命令白名单完整性校验（覆盖关闭窗口/标签页/虚拟桌面/媒体音量/删除退格/快捷翻译/首尾滚动）
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::CloseWindow));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::CloseTab));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::ShowDesktop));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::TaskView));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::RestoreClosedTab));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::WebSearch));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::MediaPlayPause));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::PrevVirtualDesktop));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::NextVirtualDesktop));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::DeleteKey));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::BackspaceKey));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::QuickTranslate));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::ScrollToTop));
+    EXPECT_TRUE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::ScrollToBottom));
+    EXPECT_FALSE(KeyboardRemapper::builtinCommandNeedsModifierStrip(BuiltinCommand::MinimizeWindow));
+
+    // 5. 校验 KeyboardHook 新导出接口可跨 Tools3000Core DLL 边界零链接错误调用
+    auto& kbHook = KeyboardHook::instance();
+    kbHook.resetPhysicalModifierStateForTesting();
+    EXPECT_EQ(kbHook.physicalModifierBits(), 0u);
+    (void)kbHook.effectiveModifierMask();
+}
+
+#include "core/utils/DWriteFontUtils.h"
+#include <dwrite.h>
+
+TEST(DWriteFontProtectionTest, RespectsSystemPreferenceAndValidatesMediumWeight) {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool needTempInit = cfg.configFilePath().empty();
+    std::filesystem::path tempCfgDir;
+    if (needTempInit) {
+        tempCfgDir = std::filesystem::temp_directory_path() / "tools3000_dwrite_font_guard_test";
+        std::error_code ec;
+        std::filesystem::create_directories(tempCfgDir, ec);
+        ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    }
+    const std::string prevFont = cfg.get<std::string>("/general/fontFamily", "auto");
+    struct RestoreGuard {
+        tools3000::core::ConfigManager& c;
+        std::string font;
+        bool cleanTemp;
+        std::filesystem::path dir;
+        ~RestoreGuard() {
+            c.set("/general/fontFamily", font);
+            tools3000::core::UiI18n::setLanguageOverrideForTest("");
+            if (cleanTemp && !dir.empty()) {
+                c.shutdown();
+                std::error_code ec;
+                std::filesystem::remove_all(dir, ec);
+            }
+        }
+    } guard{cfg, prevFont, needTempInit, tempCfgDir};
+
+    Microsoft::WRL::ComPtr<IDWriteFactory> dwrite;
+    ASSERT_TRUE(SUCCEEDED(DWriteCreateFactory(
+        DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), &dwrite)));
+
+    EXPECT_TRUE(tools3000::core::isLocalSourceHanFamily(L"Noto Sans SC"));
+    EXPECT_TRUE(tools3000::core::isLocalSourceHanFamily(L"Source Han Sans SC"));
+    EXPECT_TRUE(tools3000::core::isLocalSourceHanFamily(L"Source Han Sans CN"));
+    EXPECT_FALSE(tools3000::core::isLocalSourceHanFamily(L"Microsoft YaHei UI"));
+
+    // 1. 用户选择 "system" 时：简体中文界面必须跳过本地思源黑体，直接选用清晰微软雅黑 UI
+    tools3000::core::UiI18n::setLanguageOverrideForTest("zh-CN");
+    cfg.set("/general/fontFamily", std::string("system"));
+    EXPECT_TRUE(tools3000::core::isSystemUiFontPreferred());
+    const wchar_t* sysFont = tools3000::core::resolveInstalledUiFontFamily(dwrite.Get());
+    ASSERT_NE(sysFont, nullptr);
+    EXPECT_FALSE(tools3000::core::isLocalSourceHanFamily(sysFont));
+
+    // 2. 默认 "auto" 模式：如果返回的是本地思源黑体，则该族必然已通过原生 Medium (500+) 字重校验
+    cfg.set("/general/fontFamily", std::string("auto"));
+    EXPECT_FALSE(tools3000::core::isSystemUiFontPreferred());
+    const wchar_t* autoFont = tools3000::core::resolveInstalledUiFontFamily(dwrite.Get());
+    ASSERT_NE(autoFont, nullptr);
+    if (tools3000::core::isLocalSourceHanFamily(autoFont)) {
+        Microsoft::WRL::ComPtr<IDWriteFontCollection> col;
+        ASSERT_TRUE(SUCCEEDED(dwrite->GetSystemFontCollection(&col, FALSE)));
+        EXPECT_TRUE(tools3000::core::fontFamilyHasNativeMediumWeight(col.Get(), autoFont));
+    }
+}

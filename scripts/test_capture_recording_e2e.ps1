@@ -456,8 +456,8 @@ try {
     Start-Sleep -Milliseconds 120
 
     [CaptureE2EHarness]::DragClientMouse($overlayHwnd2, 340, 250, 660, 490, 10)
-    # 同步验证 UIA 工具栏动作派发通道：主栏索引 11 为 ToolbarCommand::PinWindow (贴图置顶)
-    [void][CaptureE2EHarness]::SendMessageW($overlayHwnd2, [CaptureE2EHarness]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]11, [IntPtr]::Zero)
+    # 同步验证 UIA 工具栏动作派发通道：主栏索引 13 为 ToolbarCommand::PinWindow (贴图置顶；索引 10=识字 / 11=原位翻译 / 12=扫码)
+    [void][CaptureE2EHarness]::SendMessageW($overlayHwnd2, [CaptureE2EHarness]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]13, [IntPtr]::Zero)
 
     $pinHwnd = Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_PinWindow" -TimeoutMs 4000
     if ($pinHwnd -eq [IntPtr]::Zero) {

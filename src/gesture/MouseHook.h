@@ -73,10 +73,17 @@ namespace GestureTriggerMask {
     static constexpr uint32_t EdgeTopLeft     = 1u << 13;
     static constexpr uint32_t EdgeLeftWheel   = 1u << 14;
     static constexpr uint32_t EdgeRightWheel  = 1u << 15;
+    static constexpr uint32_t EdgeTopMiddleClick    = 1u << 16;
+    static constexpr uint32_t EdgeBottomMiddleClick = 1u << 17;
+    static constexpr uint32_t EdgeLeftMiddleClick   = 1u << 18;
+    static constexpr uint32_t EdgeRightMiddleClick  = 1u << 19;
 
     static constexpr uint32_t AnyEdgeSlide = EdgeTopSlide | EdgeBottomSlide | EdgeLeftSlide | EdgeRightSlide;
     static constexpr uint32_t AnyEdgeWheel = EdgeTopWheel | EdgeBottomWheel | EdgeLeftWheel | EdgeRightWheel;
-    static constexpr uint32_t AnyEdge = AnyEdgeSlide | AnyEdgeWheel | EdgeTopRight | EdgeTopMiddle | EdgeTopLeft;
+    static constexpr uint32_t AnyEdgeMiddleClick =
+        EdgeTopMiddleClick | EdgeBottomMiddleClick | EdgeLeftMiddleClick | EdgeRightMiddleClick;
+    static constexpr uint32_t AnyEdge =
+        AnyEdgeSlide | AnyEdgeWheel | AnyEdgeMiddleClick | EdgeTopRight | EdgeTopMiddle | EdgeTopLeft;
     static constexpr uint32_t AllTriggers = 0xFFFFFFFFu;
 }
 

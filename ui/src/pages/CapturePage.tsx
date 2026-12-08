@@ -95,6 +95,7 @@ interface CaptureSettings {
   shortcutPin?: string;
   shortcutOcr?: string;
   shortcutTranslate?: string;
+  shortcutQrCode?: string;
   shortcutScrollCapture?: string;
   pinDoubleClickAction?: 'edit' | 'fold' | 'close';
   pinMiddleClickAction?: 'reset_scale' | 'close' | 'fold';
@@ -104,6 +105,7 @@ interface CaptureSettings {
   pinToolbarShowOcr?: boolean;
   pinToolbarShowTranslate?: boolean;
   pinShowBorder?: boolean;
+  pinBorderStyle?: 'soft_glow' | 'vivid_glow' | 'shadow_only';
   contextMenuPinImage?: boolean;
 }
 
@@ -232,6 +234,7 @@ export const CapturePage: FC = () => {
     pinToolbarShowOcr: true,
     pinToolbarShowTranslate: true,
     pinShowBorder: true,
+    pinBorderStyle: 'soft_glow',
     contextMenuPinImage: false,
   });
   const [recording, setRecording] = useState<RecordingSettings>({
@@ -400,6 +403,7 @@ export const CapturePage: FC = () => {
       ...(typeof payload.shortcutPin === 'string' ? { shortcutPin: payload.shortcutPin } : {}),
       ...(typeof payload.shortcutOcr === 'string' ? { shortcutOcr: payload.shortcutOcr } : {}),
       ...(typeof payload.shortcutTranslate === 'string' ? { shortcutTranslate: payload.shortcutTranslate } : {}),
+      ...(typeof payload.shortcutQrCode === 'string' ? { shortcutQrCode: payload.shortcutQrCode } : {}),
       ...(typeof payload.shortcutScrollCapture === 'string'
         ? { shortcutScrollCapture: payload.shortcutScrollCapture }
         : {}),
@@ -411,6 +415,7 @@ export const CapturePage: FC = () => {
     shortcutPin: capture.shortcutPin ?? DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutPin,
     shortcutOcr: capture.shortcutOcr ?? DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutOcr,
     shortcutTranslate: capture.shortcutTranslate ?? DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutTranslate,
+    shortcutQrCode: capture.shortcutQrCode ?? DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutQrCode,
     shortcutScrollCapture: capture.shortcutScrollCapture ?? DEFAULT_CAPTURE_ACTION_SHORTCUTS.shortcutScrollCapture,
   };
 
@@ -1265,6 +1270,35 @@ export const CapturePage: FC = () => {
               checked={capture.pinShowBorder ?? true}
               onChange={(v) => updateCapture('pinShowBorder', v)}
             />
+            {(capture.pinShowBorder ?? true) && (
+              <SettingRow
+                label={t('capture.pinBorderStyleTitle', 'Pin Border Appearance')}
+                description={t(
+                  'capture.pinBorderStyleDesc',
+                  'Choose how pinned images stand out from the background (all border & shadow layers remain automatically invisible to screenshots)',
+                )}
+              >
+                <Select
+                  id="capture-pin-border-style"
+                  value={capture.pinBorderStyle || 'soft_glow'}
+                  onChange={(v) => updateCapture('pinBorderStyle', v as 'soft_glow' | 'vivid_glow' | 'shadow_only')}
+                  options={[
+                    {
+                      value: 'soft_glow',
+                      label: t('capture.pinBorderStyleSoftGlow', 'Soft Shadow + Focus Glow (Recommended)'),
+                    },
+                    {
+                      value: 'vivid_glow',
+                      label: t('capture.pinBorderStyleVividGlow', 'Always-On Soft Accent Glow'),
+                    },
+                    {
+                      value: 'shadow_only',
+                      label: t('capture.pinBorderStyleShadowOnly', 'Pure 360° Elevation Shadow'),
+                    },
+                  ]}
+                />
+              </SettingRow>
+            )}
             <SettingRow
               label={t('capture.pinDoubleClickActionTitle', 'Double-Click Pin Action')}
               description={t('capture.pinDoubleClickActionDesc', 'Choose what happens when double-clicking a desktop pin (when set to Close or Fold, you can still drag-select OCR text with the left mouse button)')}

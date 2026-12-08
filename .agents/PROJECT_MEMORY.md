@@ -6,6 +6,32 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-09] 全链路界面字体防劫持 (#138)、独立原位 OCR 工作台 & 原地无痕译图解耦贴图 (#139/#118) 与 搜索透明化/Everything IPC 1.4 兼容桥 (#140) (`v1.6.40`)
+- **1. `#138` 全链路字体防劫持 + 「界面字体」一键切换 (`ui/src/index.css`, `ui/index.html`, `useAppearance.ts`, `GeneralPage.tsx`, `DWriteFontUtils.h`, `MessageBridge.cpp`, `SlintClipboardWindow.cpp`, `src/clipboard_ui/src/font_loader.rs`)**：
+  - **根因**：用户本机安装了残缺、仅含 Thin/ExtraLight 或无 Hinting CFF 版思源黑体时，前端 `@font-face` 中的 `local('Source Han Sans SC')` / `local('Noto Sans SC')` 与 Rust 剪贴板 `font_loader.rs` 本机字族复用分支会抢先命中坏字体，且 DirectWrite 原生浮层仅校验字族存在未校验真实原生 Medium(500) 面；
+  - **全端根治**：前端 `@font-face` 改用私有隔离字族名 `'Tools3000 Sans SC'`（移除全部 `local(...)` 抢占与吞加粗 `500 700` 区间，配齐 500/400），新增 `:root[data-ui-font="system"]` 切换 Windows 原生微软雅黑栈并由 `index.html` 首帧 pre-paint 零闪烁写入；复用后端既有 `/general/fontFamily` 并在变更时派发 `ThemeChangedEvent`；`DWriteFontUtils.h` 新增 `isSystemUiFontPreferred()` 与 `fontFamilyHasNativeMediumWeight()`（严格校验无模拟 `>= DWRITE_FONT_WEIGHT_MEDIUM`）；Rust `font_loader.rs` 移除本机未知思源黑体复用分支，始终从随附 TrueType 500 `woff2` 内存解码并补齐 SFNT 魔数回归测试。
+- **2. `#139` + `#118` 独立原位 OCR 工作台 & 原地无痕浮层彻底解耦贴图池 (`OcrPresentationPolicy.h`, `OcrPresentationCoordinator.h`, `OcrResultWindow.{h,cpp}`, `OcrResultWindowWorkbench.cpp`, `TransientResultOverlay.{h,cpp}`, `PinWindow.{h,cpp}`, `PinWindowTranslate.cpp`, `OcrPage.tsx`, `InPlaceTranslateCard.tsx`)**：
+  - **架构解耦**：通过严格 DIP 回调（`onPinToDesktop`、`onRequestTranslate`、`onOpenInWorkbench`）将 `OcrResultWindow` 与 `TransientResultOverlay` 完全隔离于 `PinWindow`（零编译期反向依赖、零 `PinWindow::s_instances` 污染）；默认策略升级为 OCR -> `workbench`（不自动贴图）、截图翻译 -> `ephemeral`（独立窗口类 `Tools3000_TransientResultOverlay`）；
+  - **能力闭环**：`OcrResultWindow` 升级三视图（`InPlace` 含底图 + 1:1 真实坐标 `CleanLayout` 纯净版面 / `Split` / `Text`）、自动表格 Excel 复制、窗内一键翻译（`Tab` 瞬切）与 0ms 升格常驻贴图（`PinWindow::injectPrecomputedTranslation` 零二次重算）；抽取统一翻译管线 `executeInPlaceTranslationPipeline(...)`；补齐 4 张真实 Direct2D 离屏渲染验图回归测试（肉眼复验并精修 `合并段落` 居中与底部自适应提示文案）。
+- **3. `#140` 搜索后端诚实透明、便携一键装系统 MFT 服务与 Everything 1.4 IPC 兼容桥 (`MftParser.h`, `src/service/main.cpp`, `SearchPlugin.cpp`, `EverythingIpcBridge.{h,cpp}`, `SearchPage.tsx`)**：
+  - **状态诚实与安全边界**：`Tools3000_Service` 新增 `serviceRunMode` / `indexBackend` (`mft_usn`/`directory_walk`/`mixed`) / `mftDriveCount` / `fallbackDriveCount` 与单卷 `backend`，`SearchPlugin` 新增只读 `queryScmInstallStateReadOnly()` 绝不唤醒服务；便携版支持 `search.installSystemService` 单次提权注册 LocalSystem `DEMAND_START` 服务（沿用 `installer.iss` `IU/AU` `SERVICE_START` SDDL 单一事实源），严守 Windows 安全模型绝不开放 SYSTEM 服务目录给标准用户写入；
+  - **Everything 1.4 IPC 兼容桥 (`/search/everythingIpcCompat`, 默认关闭)**：`EverythingIpcBridge` 完整兼容 `EVERYTHING_TASKBAR_NOTIFICATION`、`WM_USER` 状态查询与 `WM_COPYDATA` `QUERY1/2 (A/W)` -> `LIST1/2` 精确字节布局（6 项 `static_assert` 锁定跨 x64/ARM64 ABI + `ChangeWindowMessageFilterEx` 穿透 UIPI + 5s `SendMessageTimeoutW`），检测到非本进程原生 Everything 自动避让，且严格遵循 `DEMAND_START`（开桥与 `WM_USER` 绝不提前拉起搜索服务）。
+
+### [2026-12-08] 二维码引擎跃升 `ZXing-C++` 三层级联、工具栏图标重绘与多贴图外置工具栏移交 5 重物理锁 (`fix/qr-zxing-and-pin-toolbar-handoff` · `v1.6.38`)
+- **1. 工业级 `ZXing-C++ 2.3.0` 静态集成与三层级联二维码/条码管线 (`vcpkg.json`, `CMakeLists.txt`, `OcrEngine.cpp`, `CaptureInput.cpp`, `CaptureShortcutPolicy.h`, `CaptureInputKeyboard.cpp`)**：
+  - **痛点与根因**：实机日志（`Tools3000_20261208_214145_757.png`）证实 OpenCV `cv::QRCodeDetector` 对 Chrome 小恐龙圆点二维码（圆角定位框 + 独立圆点微缝 + 中心 Logo 遮挡）及 0 白边紧贴裁切极度脆弱（`366x367`/`367x367` 连点 7 次全挂、`719x1015` 整图全挂，仅 `368x368` 差 1px 偶发命中）；且超过 `1280px` 强缩 `1120px` 破坏小码；`Selecting` 态直按 `Ctrl+Q` 未响应。
+  - **世界级架构**：引入纯静态库 `nu-book-zxing-cpp:2.3.0`（Apache-2.0，0 新增 DLL，原生支持 x64 & ARM64），在 `OcrEngine::detectQrCodes` 构建截图自动扫 / 显式 `Ctrl+Q` / 贴图后台扫 100% 共享 SSOT 三层级联引擎：
+    - **L1（毫秒直出）**：长边放宽至 `2400px` 保留细节 -> 四边均值自适应填充亮/暗 Quiet Zone 静默边 -> `ZXing::ReadBarcodes` (`LocalAverage` + `tryHarder/tryRotate/tryInvert/tryDownscale` + `BarcodeFormat::Any`，格式名标准化兼容 `EAN_13`/`QR_CODE`)；
+    - **L2（艺术圆点/中心 Logo/低对比度/大图小码强化）**：仅 L1 为空时依次执行 `GlobalHistogram`、3x3 椭圆核形态学圆点桥接（亮底 `erode` / 暗底 `dilate` 桥接 1~3px 圆点微缝）、`3x3`/`5x5` 高斯柔化 + Otsu 全局二值化、0.5x 降采样轻桥接、5x5 桥接、CLAHE/2x 兜底及 `findQrCandidateRois` 局部 ROI 多尺度聚焦；
+    - **L3（最终兜底）**：仅前两层全空时回退 OpenCV `QRCodeDetector` + 紧凑条码直解，确保 0 历史样本回归。
+  - **实机真图硬核验证**：用户真实 Chrome 小恐龙原图 7 种变体 100% 一次命中——`719x1015` 原图 **21ms**、`296x296` 0px 紧贴 **5ms**、`294x294` 内切 1px **4ms**、`366x367` **6ms**、`367x367` **5ms**、`368x368` **5ms**、`360x508` 50% 缩放 **7ms**；同步支持 `Selecting` 自动探测态直按 `Ctrl+Q` 自动锁选探测窗并即时扫码。
+- **2. 截图工具栏二维码高定矢量图标实机精修与 Direct2D 像素级视觉验收铁律 (`CaptureVectorIcons.cpp`, `test_capture.inc` · `v1.6.39`)**：
+  - **视觉暗坑复盘**：`CaptureVectorIcons` 在 32px 按钮上的视口比例 `s = 0.84 * scale`、圆帽线宽 `stroke ≈ 2.12u`，若在右下 6×6 小象限内沿边放置带圆帽折臂，圆帽外扩 1.06u 会首尾贴合封成第 4 个空心方框，肉眼误判为「四宫格/应用网格」。
+  - **终局方案 A2 + 像素级验收红线**：改绘为 3 枚与相邻图标等高齐平的通透回字定位框（`[2.8..10.0]`/`[14.0..21.2]`，线宽 `0.84*stroke`，内嵌 `1.9u` 精致中心内核微方点，白环清晰通透）+ 右下 5 颗清晰分离的 X 形棋盘点阵；在 `test_capture.inc` 新增 `QrVectorIconA2HasDistinctFinderCoresAndXCheckerDataQuad` 真实 Direct2D 离屏像素断言（强制校验 3 枚定位框内核墨迹、白环通透亮度、及右下中心 `(17.5,17.5)` 实心墨迹，永久杜绝退化为空心四宫格），**确立铁律：凡手写 Direct2D 小尺寸矢量图标改动，交付前必须导出真实 D2D 浅/深 + 100%/150% DPI 并列相邻图标渲染图肉眼复验**。
+- **3. 多贴图切换时外置工具栏全部消失根治：5 重物理锁状态机 (`PinFloatingBarWindow.{h,cpp}`, `PinWindow.{h,cpp}`, `PinWindowInput.cpp`, `PinWindowRender.cpp`)**：
+  - **连环死锁根因**：① `PinA` 收到 `WM_MOUSELEAVE` 因拥有外置浮条保留 `m_isHovering=true`，随后 `PinB` 调用 `showOrUpdate` 直接覆写 `m_ownerHwnd` 未通知旧主，导致 `PinA->m_isHovering` 永久卡死 `true`；② `PinWindowRender` 仅判断 `m_hoverAlpha > 0.05f` 未要求 `m_isHovering`，使 `PinA` 150ms 淡出尾声反向抢回浮条并在最后一帧调用 `hideIfOwnedBy` 关掉两边的工具栏；③ `kTimerIdHoverBridge` 用 `PtInRect` 无视 Z-Order 叠放贴图遮挡，使底层 `PinA` 持续续期 `m_lastInsideSafeZoneTick` 并借 `shouldDeferHoverTakeover` 错杀上层 `PinB` 接管；④ 隐藏/超时瞬间无光标驻留接力唤醒；⑤ `WM_MOUSEMOVE` 无 `isVisibleFor(hwnd)` 自愈。
+  - **5 重物理锁闭环**：① `onOwnershipLost` 原子移交清理旧主（直接归零 `m_isHovering=false; m_hoverAlpha=0.0f; KillTimer`）+ `PinWindowRender` 强约束 `m_isHovering && m_hoverAlpha > 0.05f`；② `isCursorActuallyOverWindow` 真实 `WindowFromPoint` 顶层裁决 + 叠放贴图直通放行 + 独立 `m_lastOnOwnerOrBarTick`（防走廊空白无限续期）；③ `setCursorRestRescueCallback(&PinWindow::notifyCursorRestOnHwnd)` 在超时交接或隐藏瞬间唤醒光标下方的存活贴图；④ `WM_MOUSEMOVE` 基于 `isVisibleFor(hwnd)` 的自愈护栏；⑤ 跨 `Plugin_Capture.dll` 真实双贴图往返 + 叠放单测永久守护。
+
 ### [2026-12-08] 社区 3+1 高频需求落地：搜索窗口常驻秒开 (`#131`/`#116`)、Arke 官方双通道集成 + OneCommander 直取 (`#127`)、QuickLook 现代文件管理器适配与防吞空格 (`#129`) (`v1.6.36`)
 - **1. `#131` / `#116` 搜索窗口驻留策略（保留轻量化默认值 + 一键切换常驻秒开）**：
   - 配置项 `/search/keepWindowResident`（默认 `false`），挂载在「文件搜索 -> 服务与索引 -> 搜索服务内存策略」卡片；`SearchWindow` 抽离纯判定函数 `shouldScheduleIdleDestroy(keepWindowResident, idleDestroyMs)` 与 `syncIdleDestroyTimerFromConfig()`，覆盖 `finishSilentBackgroundWarmup`、`hide()` 与 `IDT_IDLE_DESTROY` 回调 3 处生命周期节点；
@@ -4572,3 +4598,27 @@
    - 新增 `/clipboard/listDensity`（`comfortable` `116px` / `standard` `68px` / `compact` `34px` 单页 20–24 条），Slint `ListView` 同构虚拟滚动支持 5,000 条 60–120 FPS、`PageUp`/`PageDown` 按密度自适应步长（5/8/14），面板工具条与设置页双向实时同步，严守 `12px` / `500 Medium` 字号字重底线、0 Emoji、RTL 与全 16 语种词典对齐。
 3. **根治桌面/资源管理器中文输入重命名按空格误弹 QuickLook (`#112`, `WinUtils.{h,cpp}`, `QuickLookSelectionProvider.cpp`)**:
    - 补齐 `< 0.02ms` 无跨进程阻塞四重编辑态守卫：`GetGUIThreadInfo(0)` 系统真实前台输入线程 + `hwndCaret != nullptr` / 菜单态拦截 + 桌面 `Progman`/`WorkerW -> SHELLDLL_DefView -> SysListView32` 与资源管理器可见行内 `Edit` 子窗检测 + IME 组字/候选窗类防护。
+
+
+---
+
+## 2026-12-08 v1.6.37 贴图双态外扩幽灵光环 + 六大社区 Issue (`#122`/`#133`/`#134`/`#135`/`#136`/`#137`) 全栈架构沉淀
+1. **贴图 Per-Pin 双态外扩幽灵光环（3 档可选）+ 小图右键菜单 Z-Order 物理根治 (`PinBorderChromeWindow.{h,cpp}`, `PinFloatingBarWindow.{h,cpp}`, `PinContextMenu.{h,cpp}`, `PinWindow*.cpp`, `CapturePage.tsx`)**:
+   - `PinBorderChromeWindow` 由全局单宿主单例重构为 Per-Pin 多实例托管（`m_entries` 按 `ownerHwnd` 独立维护），每张可见贴图静置即拥 360° 悬浮光学柔影 + 1px 淡微光（白底贴白底/黑底贴黑底同样清晰分离），聚焦/悬停点亮主题外发光；提供 `/capture/pinBorderStyle` 3 档配置（`soft_glow` 默认 / `vivid_glow` / `shadow_only`）；提交 `UpdateLayeredWindow` 后立即 `releaseLayerSurface` 零常驻 CPU 像素缓冲，并持续挂载 `WDA_EXCLUDEFROMCAPTURE`。
+   - **Z-Order 终局防盖菜单铁律**：废弃 `PinBorderChromeWindow` 与 `PinFloatingBarWindow` 中一切硬编码 `HWND_TOPMOST` 抢顶；`PinContextMenu::activeRootHwnd()` 暴露活动菜单底层根窗；`PinBorderChromeWindow::resolveInsertAfter` 永远将外扩边条严格锚定在 `ownerHwnd` 紧下方；`PinFloatingBarWindow::resolveInsertAfter` 在菜单打开时锚定在菜单根窗紧下方、无菜单时沿 `GW_HWNDPREV` 贴在 `ownerHwnd` 正上方绝不越过更高置顶窗。
+2. **截图工具栏显式「识别二维码」+ `Ctrl+Q` + 原生多码微晶结果浮窗 (`#135`, `CaptureState.h`, `CaptureShortcutPolicy.h`, `CaptureToolbarLayout.cpp`, `CaptureRendererHud.cpp`, `CaptureInput*.cpp`, `captureShortcuts.ts`)**:
+   - 在截图主工具栏新增 `ToolbarCommand::ScanQrCode` 与默认可自定义上下文快捷键 `shortcutQrCode = "Ctrl+Q"`（同步联动工具栏 Tooltip、UIA、左下角快捷键提示 HUD、截图页与快捷键一览页）；
+   - 点击或按 `Ctrl+Q` 走全分辨率原图 + 2x 双三次放大 + CLAHE 增强离线重扫并弹出原生 D2D `QrResultPopupState`（每条支持复制/安全 URL 打开，默认操作后退截屏、按住 `Ctrl` 保留继续标注；无码时轻量 Toast 不中断截图）。
+3. **屏幕四边缘中键单击手势 (`#133`, `MouseHook.{h,cpp}`, `GestureInputPolicy.h`, `GestureProfile.cpp`, `GestureEngine.cpp`, `gestureModel.ts`, `GestureDrawCanvas.tsx`, `GestureEditorModal.tsx`, `GesturePage.tsx`)**:
+   - 在 `GestureTriggerMask` 新增 4 个独立触发位 `Edge{Top,Bottom,Left,Right}MiddleClick`（出厂默认 `false` 防误触，保存/启用对应手势时自动联动开启），`hasEnabledMappingForButton` 显式排除边缘 `+Click` 编码杜绝误启全局中键；`endTracking` 未超阈值时精确匹配 `<Edge>Edge+[Mods+]Middle+Click`（不走形状兜底、未命中原样回放中键），与同边缘滑动/滚轮及任务栏中键保护完全无冲突共存。
+4. **反作弊免 `OpenProcess` 进程解析 + 无边框全屏游戏免打扰 + 全域黑名单联动 (`#134`, `WinUtils.{h,cpp}`, `main.cpp`, `HotkeyAppExclusionBar.tsx`, `GeneralPage.tsx`)**:
+   - `WinUtils::getProcessNameFromWindow` 在 `PROCESS_QUERY_LIMITED_INFORMATION` 被反作弊驱动（ACE/Vanguard）拦截 `ERROR_ACCESS_DENIED` 时，零阻塞回退 `NtQuerySystemInformation(SystemProcessIdInformation)`，彻底解决受保护游戏进程名读取为空的问题；
+   - `WinUtils::isWindowFullscreen` 针对无边框已知游戏类/进程不再因 `WS_MAXIMIZE` 误放行；在 `通用设置 -> 全屏免打扰` 直接复用与快捷键页同源的全局排除黑名单（支持 `.exe`/`.bin`），全域联动暂停快捷键、手势、键盘映射、WindowKit 与浮层。
+5. **键盘映射修饰键软释放引用计数与 6 处同源漏洞根治 (`#136`, `KeyboardHook.{h,cpp}`, `src/keyboard_remapper/rust_engine/src/lib.rs`, `KeyboardRemapper.{h,cpp}`)**:
+   - Rust 引擎新增 `REMAP_ACTION_FLAG_STRIP_SOURCE_MODS` / `REMAP_ACTION_FLAG_IS_REPEAT`（仅在带源修饰键映射为单键时剥离，单键/CapsLayer 原样透传保留组合语义），`RepeatableText` 持久化 `source_mods`；
+   - C++ 侧基于 `KeyboardHook::physicalModifierBits()` 8 位左右物理真态与 `StrippedModifierTracker` 引用计数实现差量软释放与安全复原（覆及右 Ctrl/Alt/Shift/Win、滚键防早复原、内置键合成命令全量白名单与异步键表竞态消除）。
+6. **WindowKit 全屏 `Alt+Tab` 原生切换器黏滞会话双保险 (`#137`, `src/window_kit/src/{core/constants.rs,core/win_utils.rs,features/quick_switch.rs,main.rs}`)**:
+   - 新增无锁 `HOOK_NATIVE_ALT_TAB_SESSION` 黏滞透传与系统原生任务切换器窗口类零堆分配守卫（`MultitaskingViewFrame`/`TaskSwitcherWnd`/`TaskSwitcherOverlayWnd`/`ForegroundStaging` 及可见 `explorer.exe` `XamlExplorerHostIslandWindow`），根治全屏游戏按 `Alt+Tab` 后继续按 `Tab` 导致 Quick Switch 中途接管与原生切换器重叠的问题，并具备 `Alt UP`/宏释放/锁屏/超时多路径自愈。
+7. **文件搜索子句级 `matchFullPath` 隔离与多词精确主干+扩展名排序升级 (`#122`, `SearchExpression.{h,cpp}`, `MftParserQuery.cpp`)**:
+   - 彻底移除 `SearchExpression::recomputePathRequirement` 中多词硬覆盖 `m_requiresFullPath = true` 的逻辑，改为子句级 `SearchClause::matchFullPath` 隔离（`matchPath=false` 下普通多词严格仅匹配文件名，仅显式 `matchPath=true`/路径分隔符/`path:`/`parent:`/跨路径通配符或单条否定排除词才查路径）；
+   - 升级 `calculateRank` 与 `MftParserQuery` 跨盘 `PathTier` 排序：将完整文件名（含扩展名）纳入多词评分，目录拼凑降级至 `tier 4`、`rank == 0` 精确全文件名命中提权并叠加 `exactStemMatch` 比较，确保 `chrome exe` / `chrome` 下 `chrome.exe` 稳居首位。

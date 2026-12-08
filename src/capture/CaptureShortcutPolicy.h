@@ -39,6 +39,7 @@ inline constexpr const char* kPin           = "Ctrl+T";
 inline constexpr const char* kOcr           = "Ctrl+O";
 inline constexpr const char* kTranslate     = "Ctrl+Shift+T";
 inline constexpr const char* kScrollCapture = "Ctrl+L";
+inline constexpr const char* kQrCode        = "Ctrl+Q";
 } // namespace CaptureActionShortcutDefaults
 
 /// 截图界面内单个动作快捷键（纯值结构，支持组合键或单键，vk == 0 表示已解绑）
@@ -265,12 +266,13 @@ inline std::string normalizeCaptureActionShortcut(std::string_view raw, bool& ou
     return outValid ? parsed.canonical : std::string{};
 }
 
-/// 截图界面内 4 大核心动作快捷键配置集合（贴图 / OCR / 原位翻译 / 长截图）
+/// 截图界面内 5 大核心动作快捷键配置集合（贴图 / OCR / 原位翻译 / 识别二维码 / 长截图）
 struct CaptureActionShortcuts {
     CaptureActionShortcut pin;
     CaptureActionShortcut ocr;
     CaptureActionShortcut translate;
     CaptureActionShortcut scrollCapture;
+    CaptureActionShortcut qrCode;
 
     static CaptureActionShortcuts defaults() {
         CaptureActionShortcuts s;
@@ -278,6 +280,7 @@ struct CaptureActionShortcuts {
         s.ocr           = parseCaptureActionShortcut(CaptureActionShortcutDefaults::kOcr);
         s.translate     = parseCaptureActionShortcut(CaptureActionShortcutDefaults::kTranslate);
         s.scrollCapture = parseCaptureActionShortcut(CaptureActionShortcutDefaults::kScrollCapture);
+        s.qrCode        = parseCaptureActionShortcut(CaptureActionShortcutDefaults::kQrCode);
         return s;
     }
 };
@@ -328,6 +331,7 @@ enum class CaptureShortcutAction {
     RedoMarkup,                  // Ctrl+Y / Ctrl+Shift+Z：重做
     ClearAllMarkup,              // Ctrl+Shift+Delete / Ctrl+Shift+Back：清空全部标注
     ExtractTextFromSelection,    // 可自定义（默认 Ctrl+O）：识别当前选区文字 (OCR)
+    ScanQrCodeSelection,         // 可自定义（默认 Ctrl+Q）：离线识别当前选区二维码 (Issue #135)
     PinSelection,                // 可自定义（默认 Ctrl+T）：贴图置顶
     TranslateSelection,          // 可自定义（默认 Ctrl+Shift+T）：原地贴图并原位翻译
     StartScrollCapture,          // 可自定义（默认 Ctrl+L）：开始长截图
@@ -558,6 +562,10 @@ public:
                 out.action = CaptureShortcutAction::TranslateSelection;
                 return out;
             }
+            if (actionShortcuts.qrCode.matches(vk, ctrl, shift, alt, win)) {
+                out.action = CaptureShortcutAction::ScanQrCodeSelection;
+                return out;
+            }
             if (!ctx.isLongImageMode && actionShortcuts.scrollCapture.matches(vk, ctrl, shift, alt, win)) {
                 out.action = CaptureShortcutAction::StartScrollCapture;
                 return out;
@@ -566,6 +574,16 @@ public:
             if (ctrl && shift && !alt && !win && vk == 'O' &&
                 actionShortcuts.ocr.canonical == CaptureActionShortcutDefaults::kOcr) {
                 out.action = CaptureShortcutAction::ExtractTextFromSelection;
+                return out;
+            }
+        }
+
+        // 4b. 自动探测态（Selecting 且未开始拖拽）直接按带修饰键/功能键的识别二维码快捷键（默认 Ctrl+Q），
+        //     自动锁定当前智能探测窗口并立即解码，彻底告别「悬停窗上按 Ctrl+Q 毫无反应」的割裂感。
+        if (!hasSelection && isScreenshotMode && ctx.overlayState == OverlayState::Selecting && !ctx.dragging) {
+            const bool isModifiedOrFunctionKey = ctrl || alt || win || (vk >= VK_F1 && vk <= VK_F24);
+            if (isModifiedOrFunctionKey && actionShortcuts.qrCode.matches(vk, ctrl, shift, alt, win)) {
+                out.action = CaptureShortcutAction::ScanQrCodeSelection;
                 return out;
             }
         }
@@ -700,6 +718,13 @@ public:
             // Enter 确认智能探测窗口截图
             if (!shift && vk == VK_RETURN) {
                 out.action = CaptureShortcutAction::ConfirmOrCommitUi;
+                return out;
+            }
+
+            // 无修饰单键二维码快捷键在 Selecting 态不与 WASD/C/K/I/Enter 冲突时同样支持一键直扫
+            if (isScreenshotMode && ctx.overlayState == OverlayState::Selecting && !ctx.dragging &&
+                actionShortcuts.qrCode.matches(vk, ctrl, shift, alt, win)) {
+                out.action = CaptureShortcutAction::ScanQrCodeSelection;
                 return out;
             }
 

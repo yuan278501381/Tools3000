@@ -92,6 +92,7 @@ struct PinFloatingBarShowRequest {
     std::function<void(int commandId, bool shiftHeld, POINT anchorScreenPt)> onCommand;
     std::function<void()> onHoverEnter;
     std::function<void()> onHoverLeave;
+    std::function<void()> onOwnershipLost;
     std::function<bool()> shouldPauseAutoHide;
 };
 
@@ -124,13 +125,23 @@ public:
     /// 多贴图紧邻防跨缝抢夺：当用户正从原宿主贴图沿安全走廊移往外置工具栏时，邻近贴图应礼貌让行不抢焦/不抢栏
     bool shouldDeferHoverTakeover(HWND candidatePinHwnd, POINT screenPt) const noexcept;
 
+    /// 纯 Z-Order 锚定策略：菜单打开时严格让位至菜单根窗紧下方，否则紧贴 ownerHwnd 之上绝不越过更高置顶窗
+    static HWND resolveInsertAfter(HWND barHwnd, HWND ownerHwnd, HWND activeMenuRootHwnd) noexcept;
+
     void showOrUpdate(const PinFloatingBarShowRequest& req);
     void syncOwnerPosition(HWND ownerHwnd, const RECT& pinScreenRect);
     void hideIfOwnedBy(HWND ownerHwnd) noexcept;
     void hide() noexcept;
     void shutdown() noexcept;
 
+    /// 注册光标驻留接力唤醒回调（遵循 DIP，隐藏或跨贴图交接超时后通知光标下方的另一张贴图立显工具栏）
+    void setCursorRestRescueCallback(std::function<void(HWND)> cb);
+
+    /// 纯静态/辅助 Z-Order 顶层命中裁决：判断屏幕坐标是否真实命中 targetHwnd（而非被更高贴图遮挡的底层矩形）
+    static bool isCursorActuallyOverWindow(HWND targetHwnd, POINT screenPt) noexcept;
+
     bool isVisible() const noexcept { return m_visible && m_hwnd && IsWindow(m_hwnd); }
+    bool isVisibleFor(HWND ownerHwnd) const noexcept { return isVisible() && ownerHwnd && m_ownerHwnd == ownerHwnd; }
     bool isSticky() const noexcept { return m_sticky; }
     HWND ownerHwnd() const noexcept { return m_ownerHwnd; }
     PinFloatingBarKind activeKind() const noexcept { return m_kind; }
@@ -150,7 +161,7 @@ private:
     static constexpr UINT_PTR kTimerIdHoverBridge = 71;
     static constexpr UINT kHoverPollIntervalMs = 30;
     static constexpr uint64_t kHoverLeaveGraceMs = 220;
-    static constexpr uint64_t kBridgeLockGraceMs = 240;
+    static constexpr uint64_t kBridgeLockGraceMs = 180;
     static constexpr float kShadowMarginDip = 8.0f;
     static constexpr float kDockGapDip = 6.0f;
     static constexpr float kBarHeightDip = 32.0f;
@@ -196,6 +207,7 @@ private:
     int m_pressedIndex = -1;
     uint64_t m_outsideSinceTick = 0;
     uint64_t m_lastInsideSafeZoneTick = 0;
+    uint64_t m_lastOnOwnerOrBarTick = 0;
     uint64_t m_renderCount = 0;
 
     std::vector<PinFloatingBarItem> m_items;
@@ -206,7 +218,9 @@ private:
     std::function<void(int commandId, bool shiftHeld, POINT anchorScreenPt)> m_onCommand;
     std::function<void()> m_onHoverEnter;
     std::function<void()> m_onHoverLeave;
+    std::function<void()> m_onOwnershipLost;
     std::function<bool()> m_shouldPauseAutoHide;
+    std::function<void(HWND)> m_onCursorRestRescue;
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_dcTarget;

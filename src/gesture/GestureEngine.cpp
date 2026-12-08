@@ -123,7 +123,7 @@ std::vector<ShapeMatchCandidate> collectShapeMatchCandidates(
                 (plusPos == std::string::npos) ? std::string{} : codeUpper.substr(0, plusPos + 1);
             const std::string bareUpper =
                 (plusPos == std::string::npos) ? codeUpper : codeUpper.substr(plusPos + 1);
-            if (bareUpper.empty() || bareUpper == "WHEELUP" || bareUpper == "WHEELDOWN") {
+            if (bareUpper.empty() || bareUpper == "WHEELUP" || bareUpper == "WHEELDOWN" || bareUpper == "CLICK") {
                 continue;
             }
             if (prefixUpper != reqPrefixUpper) {
@@ -169,7 +169,7 @@ ProfileRecognitionHints computeProfileRecognitionHints(
                 (plusPos == std::string::npos) ? std::string{} : codeUpper.substr(0, plusPos + 1);
             const std::string bareUpper =
                 (plusPos == std::string::npos) ? codeUpper : codeUpper.substr(plusPos + 1);
-            if (bareUpper.empty() || bareUpper == "WHEELUP" || bareUpper == "WHEELDOWN") {
+            if (bareUpper.empty() || bareUpper == "WHEELUP" || bareUpper == "WHEELDOWN" || bareUpper == "CLICK") {
                 continue;
             }
             if (prefixUpper != reqPrefixUpper && !(allowBareFallback && prefixUpper.empty())) {
@@ -412,6 +412,84 @@ bool isTriggerDisabledInProfile(
     }
     return fallback && profile->name() != "default" &&
            fallback->getTriggerState(key) == TriggerModeState::Disabled;
+}
+
+bool isProfileTriggerKeyEnabled(
+    const std::optional<GestureProfile>& profile,
+    const std::optional<GestureProfile>& fallback,
+    const char* key) {
+    if (!key || key[0] == '\0') {
+        return false;
+    }
+    if (profile) {
+        const TriggerModeState st = profile->getTriggerState(key);
+        if (st == TriggerModeState::Enabled) return true;
+        if (st == TriggerModeState::Disabled) return false;
+    }
+    if (fallback && (!profile || profile->name() != "default")) {
+        return fallback->getTriggerState(key) == TriggerModeState::Enabled;
+    }
+    return false;
+}
+
+bool isEdgeMiddleClickEnabledInProfile(
+    const std::optional<GestureProfile>& profile,
+    const std::optional<GestureProfile>& fallback,
+    ScreenEdgeZone edgeZone) {
+    return isProfileTriggerKeyEnabled(profile, fallback, edgeMiddleClickTriggerKeyForZone(edgeZone));
+}
+
+bool isEdgeMiddleSlideEnabledInProfile(
+    const std::optional<GestureProfile>& profile,
+    const std::optional<GestureProfile>& fallback,
+    ScreenEdgeZone edgeZone) {
+    if (edgeZone == ScreenEdgeZone::None) {
+        return false;
+    }
+    if (isProfileTriggerKeyEnabled(profile, fallback, edgeSlideTriggerKeyForZone(edgeZone))) {
+        return true;
+    }
+    if (edgeZone == ScreenEdgeZone::Top &&
+        isProfileTriggerKeyEnabled(profile, fallback, "edge_top_middle")) {
+        return true;
+    }
+    return false;
+}
+
+bool isEdgeMiddleClickOnlySession(
+    const std::optional<GestureProfile>& profile,
+    const std::optional<GestureProfile>& fallback,
+    MouseEventType triggerDown,
+    ScreenEdgeZone edgeZone) {
+    if (triggerDown != MouseEventType::MiddleDown || edgeZone == ScreenEdgeZone::None) {
+        return false;
+    }
+    if (profile || fallback) {
+        return isEdgeMiddleClickEnabledInProfile(profile, fallback, edgeZone) &&
+               !isEdgeMiddleSlideEnabledInProfile(profile, fallback, edgeZone);
+    }
+    const uint32_t mask = MouseHook::instance().activeTriggerMask();
+    return isEdgeMiddleClickAllowed(mask, edgeZone) && !isEdgeMiddleSlideAllowed(mask, edgeZone);
+}
+
+std::optional<GestureMapping> lookupExactEdgeClickMapping(
+    const std::optional<GestureProfile>& profile,
+    const std::optional<GestureProfile>& fallback,
+    const std::string& fullCode) {
+    if (fullCode.empty()) {
+        return std::nullopt;
+    }
+    if (profile) {
+        if (auto mapping = profile->findMapping(fullCode)) {
+            return mapping->enabled ? mapping : std::nullopt;
+        }
+    }
+    if (fallback && (!profile || profile->name() != "default")) {
+        if (auto mapping = fallback->findMapping(fullCode)) {
+            return mapping->enabled ? mapping : std::nullopt;
+        }
+    }
+    return std::nullopt;
 }
 
 bool matchesConfiguredExceptionRule(HWND target) {
@@ -681,6 +759,10 @@ void GestureEngine::refreshForegroundBypass(HWND fgHwnd) {
                 if (isDisabledKey("xbutton1")) bypassButtonMask |= GestureTriggerMask::X1;
                 if (isDisabledKey("xbutton2")) bypassButtonMask |= GestureTriggerMask::X2;
                 if (isDisabledKey("left"))     bypassButtonMask |= GestureTriggerMask::Left;
+                if (isDisabledKey("edge_top_middle_click"))    bypassButtonMask |= GestureTriggerMask::EdgeTopMiddleClick;
+                if (isDisabledKey("edge_bottom_middle_click")) bypassButtonMask |= GestureTriggerMask::EdgeBottomMiddleClick;
+                if (isDisabledKey("edge_left_middle_click"))   bypassButtonMask |= GestureTriggerMask::EdgeLeftMiddleClick;
+                if (isDisabledKey("edge_right_middle_click"))  bypassButtonMask |= GestureTriggerMask::EdgeRightMiddleClick;
             }
         }
     }
@@ -1742,6 +1824,15 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
         return;
     }
 
+    // 仅启用屏幕边缘中键单击（未启用该边缘滑动）时：不激活轨迹线也不走滑动识别；
+    // 若用户移动超过阈值，仅记录阈值已跨过并在松手时安全取消，绝不误触发单击。
+    if (isEdgeMiddleClickOnlySession(m_activeProfile, m_fallbackProfile, m_activeTriggerDown, m_gestureEdgeZone)) {
+        if (m_hasMovedBeyondThreshold) {
+            m_gestureConsumed = true;
+        }
+        return;
+    }
+
     m_recognizer.addPoint(event.position.x, event.position.y);
 
     TrailRenderCallback callback;
@@ -2180,6 +2271,79 @@ void GestureEngine::endTracking(const MouseEvent& event) {
     std::vector<CompiledShapeTemplate> compiledBareSnap = std::move(m_compiledBareShapes);
 
     clearTrackingSessionFields();
+
+    // 屏幕边缘中键单击独立精确匹配（仅当未超移动阈值、未涂抹取消、未执行滚轮/瞬发/停顿取消时触发；
+    // 绝不走形状模糊匹配，也绝不回退裸右键；未命中则优雅走下方原生中键点击回放）。
+    if (!exceededThreshold && !scribbleCanceled && !wasConsumed &&
+        triggerSnap == MouseEventType::MiddleDown && edgeZoneSnap != ScreenEdgeZone::None) {
+        if (profile && isEdgeMiddleClickEnabledInProfile(profile, fallback, edgeZoneSnap)) {
+            const std::string clickCode = formatFullGestureCode(
+                edgeZoneSnap, gestureModsSnap, MouseEventType::MiddleDown, "Click");
+            if (const auto matchedClick = lookupExactEdgeClickMapping(profile, fallback, clickCode)) {
+                const GestureAction& action = matchedClick->action;
+                LOG_INFO("Gesture edge middle-click executed: fullCode={}, action={}, profile={}",
+                         clickCode, action.name, profile->name());
+
+                const bool isLiveOsdClickCmd =
+                    action.type == ActionType::BuiltinCommand &&
+                    (action.builtinCmd == BuiltinCommand::BrightnessUp ||
+                     action.builtinCmd == BuiltinCommand::BrightnessDown ||
+                     action.builtinCmd == BuiltinCommand::AppVolumeUp ||
+                     action.builtinCmd == BuiltinCommand::AppVolumeDown ||
+                     action.builtinCmd == BuiltinCommand::AppVolumeMute ||
+                     action.builtinCmd == BuiltinCommand::DisableGesturesForCurrentApp);
+
+                const bool isScreenCaptureClickCmd =
+                    action.type == ActionType::BuiltinCommand &&
+                    (action.builtinCmd == BuiltinCommand::TakeScreenshot ||
+                     action.builtinCmd == BuiltinCommand::StartRecording);
+
+                if (hasOverlayVisuals()) {
+                    auto& trail = GestureTrailOverlay::instance();
+                    if (isScreenCaptureClickCmd) {
+                        if (overlayWasActivated) {
+                            trail.hideImmediateAndSync(80);
+                        }
+                    } else if (matchedClick->silentToast || isLiveOsdClickCmd) {
+                        if (overlayWasActivated) {
+                            trail.setLiveAction("");
+                            trail.endTrail("");
+                        }
+                    } else if (m_showActionHint.load(std::memory_order_acquire)) {
+                        if (!overlayWasActivated) {
+                            trail.beginTrail();
+                        }
+                        trail.setRecognized(true);
+                        trail.endTrail(action.name);
+                    } else if (overlayWasActivated) {
+                        trail.endTrail("");
+                    }
+                }
+
+                executeActionInternal(
+                    action,
+                    startWindow,
+                    previousForeground,
+                    startPt,
+                    endPt,
+                    true);
+                m_state = GestureState::Idle;
+                return;
+            }
+            LOG_DEBUG("Gesture edge middle-click unmatched; reinjecting native middle click: fullCode={}", clickCode);
+        }
+    }
+
+    // 该边缘仅启用中键单击（未启用边缘滑动）且移动已超阈值：按取消处理，绝不误触发单击或未开启的滑动手势
+    if (exceededThreshold && triggerSnap == MouseEventType::MiddleDown && edgeZoneSnap != ScreenEdgeZone::None &&
+        !isEdgeMiddleSlideEnabledInProfile(profile, fallback, edgeZoneSnap)) {
+        if (overlayWasActivated && hasOverlayVisuals()) {
+            GestureTrailOverlay::instance().hide();
+        }
+        m_state = GestureState::Idle;
+        LOG_DEBUG("Gesture edge middle-click canceled after moving beyond threshold without edge slide enabled");
+        return;
+    }
 
     const bool allowShapeOnlyFallback =
         !hasValidResult && exceededThreshold && !scribbleCanceled &&
@@ -3138,6 +3302,16 @@ uint32_t GestureEngine::computeTriggerMask() const {
             for (const auto& m : prof.getMappings()) {
                 if (!m.enabled) continue;
                 const std::string upper = toUpperAscii(m.gestureCode);
+                const bool hasEdgePrefix =
+                    upper.rfind("TOPEDGE+", 0) == 0 ||
+                    upper.rfind("BOTTOMEDGE+", 0) == 0 ||
+                    upper.rfind("LEFTEDGE+", 0) == 0 ||
+                    upper.rfind("RIGHTEDGE+", 0) == 0;
+                // 屏幕边缘规则（含边缘中键单击、边缘中键滑动与边缘滚轮）统一由各自边缘开关管控，
+                // 绝不允许反向开启全局 GestureTriggerMask::Middle / X1 / X2 污染桌面中央原生按键。
+                if (hasEdgePrefix) {
+                    continue;
+                }
                 if (upper.rfind(tokenUpper, 0) == 0 ||
                     upper.find(std::string("+") + std::string(tokenUpper)) != std::string::npos) {
                     return true;
@@ -3194,6 +3368,11 @@ uint32_t GestureEngine::computeTriggerMask() const {
     if (isTriggerEnabled("edge_bottom_wheel", false))   mask |= GestureTriggerMask::EdgeBottomWheel;
     if (isTriggerEnabled("edge_left_wheel", false))     mask |= GestureTriggerMask::EdgeLeftWheel;
     if (isTriggerEnabled("edge_right_wheel", false))    mask |= GestureTriggerMask::EdgeRightWheel;
+
+    if (isTriggerEnabled("edge_top_middle_click", false))    mask |= GestureTriggerMask::EdgeTopMiddleClick;
+    if (isTriggerEnabled("edge_bottom_middle_click", false)) mask |= GestureTriggerMask::EdgeBottomMiddleClick;
+    if (isTriggerEnabled("edge_left_middle_click", false))   mask |= GestureTriggerMask::EdgeLeftMiddleClick;
+    if (isTriggerEnabled("edge_right_middle_click", false))  mask |= GestureTriggerMask::EdgeRightMiddleClick;
 
     if (isTriggerEnabled("edge_top_right", false))      mask |= GestureTriggerMask::EdgeTopRight;
     if (isTriggerEnabled("edge_top_middle", false))     mask |= GestureTriggerMask::EdgeTopMiddle;

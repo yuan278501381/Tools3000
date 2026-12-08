@@ -101,6 +101,40 @@ void PinWindow::resetModuleShutdown() noexcept {
 
 void PinWindow::beginModuleShutdown() noexcept {
     s_ocrShuttingDown.store(true, std::memory_order_release);
+    PinFloatingBarWindow::instance().setCursorRestRescueCallback(nullptr);
+}
+
+void PinWindow::notifyCursorRestOnHwnd(HWND targetHwnd) {
+    if (!targetHwnd || !IsWindow(targetHwnd) || !IsWindowVisible(targetHwnd)) {
+        return;
+    }
+    std::shared_ptr<PinWindow> target;
+    for (const auto& pin : s_instances) {
+        if (pin && pin->isAlive() && pin->m_hwnd == targetHwnd) {
+            target = pin;
+            break;
+        }
+    }
+    if (!target || target->m_folded || target->m_clickThrough ||
+        target->m_isDragging || target->m_resizeDrag.active() ||
+        target->m_isSelectingText || target->m_editingTextReplaceIdx >= 0) {
+        return;
+    }
+    if (PinFloatingBarWindow::instance().isVisibleFor(targetHwnd)) {
+        return;
+    }
+    if (!target->m_trackingMouseLeave) {
+        TRACKMOUSEEVENT tme{sizeof(TRACKMOUSEEVENT), TME_LEAVE, targetHwnd, HOVER_DEFAULT};
+        if (TrackMouseEvent(&tme)) {
+            target->m_trackingMouseLeave = true;
+        }
+    }
+    target->m_isHovering = true;
+    target->m_hoverTime = GetTickCount64();
+    target->m_lastInteractionTick = target->m_hoverTime;
+    target->m_hoverAlpha = (std::max)(target->m_hoverAlpha, 0.25f);
+    SetTimer(targetHwnd, 1, 16, nullptr);
+    target->render();
 }
 
 uint32_t PinWindow::globalActiveOcrWorkerCount() noexcept {
@@ -601,6 +635,12 @@ bool PinWindow::isDragFirstInteractionMode() noexcept {
 
 bool PinWindow::isPinBorderEnabled() noexcept {
     return tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowBorder", true);
+}
+
+PinBorderStyle PinWindow::pinBorderStyle() noexcept {
+    const std::string raw = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/capture/pinBorderStyle", "soft_glow");
+    return parsePinBorderStyle(raw);
 }
 
 bool PinWindow::isHoverToolbarVisible() const noexcept {
@@ -2853,7 +2893,8 @@ bool PinWindow::initWindow(HINSTANCE hInstance, int x, int y, int w, int h) {
     if (!s_classRegistered) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
-        wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS | 0x00020000 /*CS_DROPSHADOW*/;
+        // 移除老旧单侧右下 CS_DROPSHADOW，由每张贴图独立的 360° 悬浮光学投影 + WDA_EXCLUDEFROMCAPTURE 统一接管
+        wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
         wc.lpfnWndProc = pinWndProc;
         wc.hInstance = hInstance;
         wc.hCursor = LoadCursor(nullptr, IDC_SIZEALL);
@@ -2881,6 +2922,7 @@ bool PinWindow::initWindow(HINSTANCE hInstance, int x, int y, int w, int h) {
     m_dpiScale = tools3000::core::dpi::scaleForWindow(m_hwnd);
     applySharpWindowCorners();
     syncImeState(true);
+    PinFloatingBarWindow::instance().setCursorRestRescueCallback(&PinWindow::notifyCursorRestOnHwnd);
 
     return true;
 }

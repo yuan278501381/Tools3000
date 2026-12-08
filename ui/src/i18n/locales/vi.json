@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Hiện nhật ký thay đổi sau khi cập nhật",
     "showChangelogOnUpdateDesc": "Tự động hiển thị các điểm nổi bật ngoại tuyến khi mở Cài đặt lần đầu sau khi nâng cấp (không bao giờ hiện khi cài mới)",
     "globalHotkeyExclusionsTitle": "Ứng dụng loại trừ toàn cục",
-    "globalHotkeyExclusionsDesc": "Tạm dừng toàn bộ phím tắt toàn cục của Tools3000 khi đang dùng ứng dụng trong danh sách và tự động khôi phục khi chuyển ra ngoài.",
+    "globalHotkeyExclusionsDesc": "Tạm dừng toàn bộ phím tắt toàn cục, cử chỉ chuột, ánh xạ phím, WindowKit và lớp phủ của Tools3000 khi dùng các tiến trình sau và tự động khôi phục khi chuyển đi (đồng bộ với Cài đặt chung).",
     "fileManagerTitle": "Trình quản lý tệp mặc định",
     "fileManagerDesc": "Chọn trình quản lý tệp để mở thư mục từ Tìm kiếm, QuickLook và Tools3000. Tự động tương thích với RustyFiles, Arke, Files, Directory Opus, Total Commander,... mà không gây lỗi hệ thống.",
     "fileManagerModeAuto": "Theo hệ thống (Thông minh)",
@@ -449,7 +449,15 @@
     "trayFeatureSearch": "Tìm kiếm nhanh",
     "trayFeatureTranslate": "Dịch nhanh",
     "trayFeaturePauseGesture": "Tạm dừng / Tiếp tục cử chỉ",
-    "shortcutQuickFullscreenRecord": "Quay toàn màn hình nhanh"
+    "shortcutQuickFullscreenRecord": "Quay toàn màn hình nhanh",
+    "dndProcessBlacklistTitle": "Danh sách tiến trình Không làm phiền toàn cục",
+    "dndProcessBlacklistDesc": "Tự động tạm dừng phím tắt toàn cục, cử chỉ chuột, ánh xạ phím, WindowKit và lớp phủ của Tools3000 khi tiến trình trong danh sách đang ở tiền cảnh. Dùng chung với trang Phím tắt; hỗ trợ tên .exe và .bin.",
+    "dndProcessBlacklistEmpty": "Chưa thêm tiến trình nào. Nhập ở trên hoặc chọn từ ứng dụng đang chạy (vd: League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Chọn tiến trình đang chạy cho chế độ Không làm phiền",
+    "uiFontTitle": "Phông chữ giao diện",
+    "uiFontDesc": "Sử dụng phông Noto Sans SC tích hợp sắc nét (tách biệt khỏi phông lỗi trên máy) hoặc chuyển sang phông hệ thống Windows.",
+    "uiFontBundled": "Noto Sans SC tích hợp (Khuyên dùng)",
+    "uiFontSystem": "Mặc định hệ thống (Windows)"
   },
   "plugins": {
     "capabilities": "Tính năng mô-đun",
@@ -851,7 +859,14 @@
     "pinToolbarShowOcrTitle": "Hiển thị nút \"Trích xuất văn bản (OCR)\"",
     "pinToolbarShowTranslateTitle": "Hiển thị nút \"Dịch tại chỗ\"",
     "contextMenuPinImageTitle": "Menu chuột phải Explorer \"Ghim ảnh lên màn hình\"",
-    "contextMenuPinImageDesc": "Thêm lệnh \"Ghim ảnh lên màn hình\" cho tệp ảnh trong Windows Explorer (HKCU theo người dùng, có hiệu lực ngay)"
+    "contextMenuPinImageDesc": "Thêm lệnh \"Ghim ảnh lên màn hình\" cho tệp ảnh trong Windows Explorer (HKCU theo người dùng, có hiệu lực ngay)",
+    "pinBorderStyleTitle": "Kiểu viền ghim ảnh",
+    "pinBorderStyleDesc": "Điều chỉnh cách hiển thị viền phát sáng bên ngoài khi nghỉ và khi lấy nét; luôn ẩn hoàn toàn khỏi ảnh chụp màn hình",
+    "pinBorderStyleSoftGlow": "Bóng nổi + Sáng khi chọn (Khuyên dùng)",
+    "pinBorderStyleVividGlow": "Viền sáng dịu luôn bật",
+    "pinBorderStyleShadowOnly": "Chỉ bóng nổi 3D",
+    "actionShortcutQrCode": "Quét mã QR",
+    "actionShortcutQrCodeDesc": "Nhận diện mã QR ngoại tuyến trong vùng chụp đang chọn và mở bảng kết quả"
   },
   "history": {
     "title": "Lịch sử chụp màn hình",
@@ -1190,7 +1205,13 @@
     "deepPackImpactNote": "Nếu không cài: dùng Windows OCR tích hợp (đủ cho văn bản rõ nét). Khi cài: tăng mạnh độ chính xác trong cảnh phức tạp, 100% ngoại tuyến.",
     "inpaintPackImpactNote": "Không cần cho tài liệu, bảng biểu hoặc nền đơn sắc; chỉ tùy chọn khi cần AI tự vá nền cho ảnh chụp và áp phích có họa tiết.",
     "inpaintAcceptableUseNotice": "Chỉ dùng cho dàn trang tài liệu hợp pháp, dịch Ảnh chụp màn hình và che thông tin nhạy cảm khi trình chiếu. Nghiêm cấm dùng để làm giả chứng từ tài chính, tin nhắn, giấy tờ hoặc xóa dấu bản quyền.",
-    "scriptModeLabel": "Chế độ nhận diện ngôn ngữ"
+    "scriptModeLabel": "Chế độ nhận diện ngôn ngữ",
+    "capturePresentationTitle": "Cách hiển thị sau khi nhận dạng OCR",
+    "capturePresentationDesc": "Hoàn toàn tách biệt khỏi ghim ảnh: mặc định mở bàn làm việc tại chỗ có dịch thuật và ghim màn hình bằng một cú nhấp.",
+    "presentationWorkbench": "Bàn làm việc tại chỗ (Khuyên dùng · Không tự ghim)",
+    "presentationEphemeral": "Lớp phủ tạm tại chỗ (Nhấn Esc để đóng)",
+    "presentationPin": "Ghim ảnh chụp tại chỗ (Chọn chữ trực tiếp cổ điển)",
+    "presentationSilentCopy": "Chỉ sao chép âm thầm (Không mở cửa sổ)"
   },
   "gesture": {
     "title": "Cài đặt Cử chỉ chuột",
@@ -1601,7 +1622,13 @@
     "resumePaused": "Tiếp tục",
     "volumeFeedbackSound": "Âm báo khi chỉnh âm lượng",
     "volumeFeedbackSoundDesc": "Phát âm thanh hệ thống nhẹ nhàng khi điều chỉnh âm lượng bằng cử chỉ, con lăn chuột hoặc phím tắt (im lặng khi tắt tiếng, có giới hạn tần suất)",
-    "shellCwdShortWindow": "Thư mục cửa sổ"
+    "shellCwdShortWindow": "Thư mục cửa sổ",
+    "triggerEdgeTopMiddleClick": "Cạnh trên màn hình + Nhấp giữa",
+    "triggerEdgeBottomMiddleClick": "Cạnh dưới màn hình + Nhấp giữa",
+    "triggerEdgeLeftMiddleClick": "Cạnh trái màn hình + Nhấp giữa",
+    "triggerEdgeRightMiddleClick": "Cạnh phải màn hình + Nhấp giữa",
+    "clickArrow": "Nhấp",
+    "presetEdgeMiddleClick": "Nhấp chuột giữa"
   },
   "hotcorner": {
     "title": "Góc kích hoạt màn hình",
@@ -2926,7 +2953,31 @@
     "windowResidencyAuto": "Tự giải phóng khi rảnh (Mặc định)",
     "windowResidencyResident": "Luôn thường trú (Mở tức thì)",
     "windowResidencyAutoDesc": "Mặc định: tự động giải phóng trình kết xuất cửa sổ tìm kiếm sau 5–20 phút nhàn rỗi để tiết kiệm RAM; mở lại sẽ mất khoảng 2 giây.",
-    "windowResidencyResidentDesc": "Chế độ tức thì: không tải trước khi khởi động; giữ sẵn cửa sổ sau lần mở đầu (tạm ngủ ~0% CPU khi ẩn) để mỗi lần nhấn Alt+Space mở trong ~30–80 ms (tốn thêm ~70–120 MB RAM)."
+    "windowResidencyResidentDesc": "Chế độ tức thì: không tải trước khi khởi động; giữ sẵn cửa sổ sau lần mở đầu (tạm ngủ ~0% CPU khi ẩn) để mỗi lần nhấn Alt+Space mở trong ~30–80 ms (tốn thêm ~70–120 MB RAM).",
+    "serviceRunningMft": "Đang chạy: Động cơ MFT + USN thời gian thực (Dịch vụ hệ thống)",
+    "serviceRunningFallback": "Đang chạy: Duyệt thư mục người dùng chuẩn (Chế độ di động · Không cần UAC)",
+    "serviceRunningMixed": "Đang chạy: Chế độ kết hợp (NTFS MFT + Duyệt thư mục)",
+    "serviceRunningFallbackDesc": "Đang lập chỉ mục không cần quyền quản trị bằng duyệt thư mục. Cài đặt dịch vụ hệ thống một lần để người dùng chuẩn dùng NTFS MFT + USN tức thì không cần UAC.",
+    "serviceStandbyScm": "Chờ theo yêu cầu (Dịch vụ MFT đã sẵn sàng · Đánh thức không cần UAC)",
+    "serviceStandbyPortableDesc": "Chưa đăng ký dịch vụ hệ thống (chế độ di động). Người dùng chuẩn sẽ dùng duyệt thư mục trừ khi bạn cài dịch vụ MFT một lần.",
+    "installSystemServiceBtn": "Cài dịch vụ MFT hệ thống (Chỉ hỏi UAC 1 lần)",
+    "installServiceSuccess": "Đã cài dịch vụ MFT hệ thống. Các lần tìm kiếm sau sẽ đánh thức NTFS MFT + USN ngay lập tức không cần UAC.",
+    "installServiceCancelled": "Đã hủy hộp thoại UAC; tiếp tục duy trì chế độ duyệt thư mục di động.",
+    "installServiceFailed": "Không thể cài đặt dịch vụ tìm kiếm hệ thống",
+    "indexTechFallbackDesc": "Duyệt thư mục dự phòng của người dùng chuẩn (không có quyền MFT / USN)",
+    "indexTechMixedDesc": "NTFS MFT + USN ({{mft}} phân vùng) & Duyệt thư mục ({{fb}} phân vùng)",
+    "daemonModeScmDesc": "Dịch vụ hệ thống Windows (LocalSystem · DEMAND_START · Đánh thức không UAC)",
+    "daemonModePortableDesc": "Tiến trình người dùng di động (Không cần UAC · Duyệt thư mục dự phòng)",
+    "everythingIpcGroupTitle": "Tích hợp trình quản lý tệp bên thứ ba (Cầu nối Everything IPC)",
+    "everythingIpcToggleTitle": "Bật cầu nối tương thích Everything 1.4 IPC",
+    "everythingIpcToggleDesc": "Cho phép Directory Opus, Total Commander và công cụ Everything SDK truy vấn trực tiếp Tools3000. Mặc định tắt; tự nhường nếu Everything gốc đang chạy và không đánh thức dịch vụ trước khi có truy vấn.",
+    "everythingIpcStatusTitle": "Trạng thái cầu nối",
+    "everythingIpcConflictDesc": "Phát hiện cửa sổ Everything gốc — cầu nối Tools3000 đã tự động nhường để tránh xung đột.",
+    "everythingIpcActiveDesc": "Đang lắng nghe EVERYTHING_TASKBAR_NOTIFICATION (giữ nguyên DEMAND_START · đã xử lý {{count}} truy vấn ngoài).",
+    "everythingIpcInactiveDesc": "Đang tắt. Bật công tắc phía trên để mở tìm kiếm Tools3000 cho các trình quản lý tệp tương thích.",
+    "everythingIpcBadgeYielded": "Đã nhường cho Everything gốc",
+    "everythingIpcBadgeActive": "Hoạt động · Chờ",
+    "everythingIpcBadgeOff": "Đã tắt"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3479,7 +3530,8 @@
     "readyTargetsCount": "Đã sẵn sàng {{count}} phạm vi mục tiêu",
     "scopePriorityHint": "Quy tắc riêng theo ứng dụng được ưu tiên hơn cử chỉ mặc định toàn cục",
     "catBrowserPreset": "Trình duyệt",
-    "app360Browser": "Trình duyệt 360 Extreme"
+    "app360Browser": "Trình duyệt 360 Extreme",
+    "canvasActiveEdgeMiddleHint": "Chế độ nhấp giữa ở cạnh ({{edge}}) · Nhấp chuột giữa trực tiếp, vuốt hoặc cuộn để gán"
   },
   "extGuide": {
     "residentDesc": "Tự động chạy nền cùng ứng dụng chính, tiêu tốn bộ nhớ < 1 MB",
@@ -3813,7 +3865,12 @@
     "modeFreeDualDesc": "Edge / Google tự động chuyển dự phòng. Nhanh và ổn định cho tra cứu thường xuyên",
     "modeCustomTitle": "API tùy chỉnh / Mô hình cục bộ",
     "modeCustomDesc": "Kết nối OpenAI, DeepSeek, Gemini, DeepL hoặc Ollama ngoại tuyến với khóa được mã hóa",
-    "presetDeepL": "API chính thức DeepL"
+    "presetDeepL": "API chính thức DeepL",
+    "capturePresentationTitle": "Cách hiển thị dịch ảnh chụp màn hình",
+    "capturePresentationDesc": "Mặc định tách khỏi ghim ảnh: hiển thị ảnh dịch tại chỗ không tạo ghim (Tab xem gốc, Esc đóng nhanh, hoặc ghim 1 chạm).",
+    "presentationEphemeral": "Lớp phủ tạm tại chỗ (Khuyên dùng · Không ghim)",
+    "presentationWorkbench": "Bàn làm việc tại chỗ (Kèm văn bản đối chiếu)",
+    "presentationPin": "Ghim ảnh chụp tại chỗ"
   },
   "searchExternal": {
     "groupTitle": "Giao diện CLI & Tác nhân AI (MCP)",
@@ -4481,7 +4538,7 @@
     "emptyPerHotkey": "Đang hoạt động trong mọi ứng dụng; thêm ứng dụng cần tắt phím tắt này.",
     "emptyGlobal": "Chưa có ứng dụng nào bị loại trừ toàn cục.",
     "removeAppAria": "Xóa {{app}}",
-    "inputPlaceholder": "vd: Code.exe, chrome.exe",
+    "inputPlaceholder": "VD: Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Thêm",
     "pickWindowBtn": "Chọn từ ứng dụng đang chạy",
     "pickerTitle": "Chọn ứng dụng để loại trừ",

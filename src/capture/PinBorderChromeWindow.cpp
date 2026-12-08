@@ -1,14 +1,17 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// PinBorderChromeWindow.cpp — 贴图单例外扩幽灵聚焦边框窗口实现
+// PinBorderChromeWindow.cpp — 每张贴图独立外扩幽灵光环与 360° 悬浮投影框架实现
 //
 // 版权声明: Copyright (c) 2026 Yy1 (yuan278501381). All rights reserved.
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/PinBorderChromeWindow.h"
+#include "capture/PinContextMenu.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace tools3000::capture {
 
@@ -38,20 +41,165 @@ inline bool sameColor(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) noexcept {
            std::abs(a.a - b.a) <= 0.004f;
 }
 
-inline float evalOuterRingAlpha(float distPx, float strokeWidthPx, float glowPx) noexcept {
-    if (distPx <= 0.0f) return 0.0f;
-    // 核心锐利外描边（外沿 0.85px 柔滑抗锯齿）
-    const float core = std::clamp((strokeWidthPx + 0.35f - distPx) / 0.85f, 0.0f, 1.0f);
-    // 克制柔和微光晕，增强在深/浅桌面上的悬浮立体辨识度
-    float glow = 0.0f;
-    if (glowPx > 0.5f && distPx > strokeWidthPx * 0.7f && distPx < strokeWidthPx + glowPx) {
-        const float t = std::clamp((distPx - strokeWidthPx * 0.7f) / (glowPx + strokeWidthPx * 0.3f), 0.0f, 1.0f);
-        const float inv = 1.0f - t;
-        glow = 0.24f * inv * inv;
-    }
-    return (std::max)(core, glow);
+inline bool isWindowTopmost(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
 }
+
+/// 检查窗口 candidate 是否在 Win32 Z-Order 上严格位于 target 之上
+inline bool isWindowAbove(HWND candidate, HWND target) noexcept {
+    if (!candidate || !target || candidate == target) return false;
+    HWND cur = GetWindow(candidate, GW_HWNDNEXT);
+    int guard = 0;
+    while (cur && guard++ < 512) {
+        if (cur == target) return true;
+        cur = GetWindow(cur, GW_HWNDNEXT);
+    }
+    return false;
+}
+
+inline float resolveEffectiveGlowPx(float reqGlowPx, float dpiScale) noexcept {
+    const float safeScale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    if (reqGlowPx >= 0.0f) {
+        return std::clamp(reqGlowPx, 0.0f, 14.0f * safeScale);
+    }
+    return std::clamp(4.5f * safeScale, 2.5f, 12.0f * safeScale);
+}
+
+inline float resolveEffectiveShadowRadiusPx(float reqShadowPx, float shadowIntensity, float dpiScale) noexcept {
+    if (shadowIntensity <= 0.002f) return 0.0f;
+    const float safeScale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    if (reqShadowPx >= 0.0f) {
+        return std::clamp(reqShadowPx, 0.0f, 16.0f * safeScale);
+    }
+    return std::clamp(8.5f * safeScale, 4.0f, 14.0f * safeScale);
+}
+
+inline float computeRequiredBandExtentPx(
+    float strokeWidthPx,
+    float glowPx,
+    float glowIntensity,
+    float shadowRadiusPx,
+    float shadowIntensity,
+    float dpiScale) noexcept {
+    const float safeScale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    const float safeStroke = std::clamp(strokeWidthPx, 0.0f, 6.0f * safeScale);
+    float extent = safeStroke + 1.0f;
+    if (glowIntensity > 0.002f && glowPx > 0.1f) {
+        extent = (std::max)(extent, safeStroke + glowPx);
+    }
+    if (shadowIntensity > 0.002f && shadowRadiusPx > 0.1f) {
+        const float gravOffset = 1.5f * safeScale;
+        extent = (std::max)(extent, shadowRadiusPx + gravOffset);
+    }
+    return std::clamp(extent, 4.0f, 20.0f * safeScale);
+}
+
+/// 三层光学合成（360° 悬浮柔影 -> 柔和外发光 -> 锐利抗锯齿核心描边），输出预乘 BGRA
+inline void writeOpticalChromePixel(
+    uint8_t* px,
+    float distPx,
+    float shadowDistPx,
+    float strokeWidthPx,
+    float glowPx,
+    float glowIntensity,
+    float shadowRadiusPx,
+    float shadowIntensity,
+    const D2D1_COLOR_F& col,
+    float opacityScale,
+    bool isDarkTheme) noexcept {
+    if (distPx <= 0.0f) {
+        px[0] = px[1] = px[2] = px[3] = 0;
+        return;
+    }
+
+    const float opMul = std::clamp(opacityScale, 0.1f, 1.0f);
+
+    // 1. 底层：360° 物理悬浮光学柔影（带极轻微自然下方重力偏置）
+    float dstR = 0.0f, dstG = 0.0f, dstB = 0.0f, dstA = 0.0f;
+    if (shadowIntensity > 0.002f && shadowRadiusPx > 0.5f && shadowDistPx < shadowRadiusPx) {
+        const float u = std::clamp(shadowDistPx / shadowRadiusPx, 0.0f, 1.0f);
+        const float inv = 1.0f - u;
+        // 双阶柔化曲线：贴近边沿略实，外沿顺滑羽化至 0，无任何硬截断边
+        const float falloff = inv * inv * (0.45f + 0.55f * inv);
+        const float sa = std::clamp(shadowIntensity * opMul * falloff, 0.0f, 0.85f);
+        if (sa > 0.001f) {
+            const float sr = isDarkTheme ? 0.015f : 0.045f;
+            const float sg = isDarkTheme ? 0.025f : 0.065f;
+            const float sb = isDarkTheme ? 0.050f : 0.120f;
+            dstR = sr * sa;
+            dstG = sg * sa;
+            dstB = sb * sa;
+            dstA = sa;
+        }
+    }
+
+    auto blendOver = [&](float sr, float sg, float sb, float sa) noexcept {
+        if (sa <= 0.001f) return;
+        const float invA = 1.0f - sa;
+        dstR = sr * sa + dstR * invA;
+        dstG = sg * sa + dstG * invA;
+        dstB = sb * sa + dstB * invA;
+        dstA = sa + dstA * invA;
+    };
+
+    // 2. 中层：柔和扩散主题/分组外发光 (Outer Glow)
+    if (glowIntensity > 0.002f && glowPx > 0.5f && col.a > 0.002f) {
+        const float glowStart = (std::max)(0.0f, strokeWidthPx * 0.55f);
+        const float glowEnd = strokeWidthPx + glowPx;
+        if (distPx > glowStart && distPx < glowEnd) {
+            const float t = std::clamp((distPx - glowStart) / (std::max)(0.5f, glowEnd - glowStart), 0.0f, 1.0f);
+            const float inv = 1.0f - t;
+            const float ga = std::clamp(glowIntensity * opMul * inv * inv, 0.0f, 0.90f);
+            blendOver(col.r, col.g, col.b, ga);
+        }
+    }
+
+    // 3. 顶层：紧贴图片外缘 0 侵占的抗锯齿核心描边（外沿 0.85px 柔滑羽化）
+    if (strokeWidthPx > 0.05f && col.a > 0.002f) {
+        const float core = std::clamp((strokeWidthPx + 0.35f - distPx) / 0.85f, 0.0f, 1.0f);
+        const float ca = std::clamp(col.a * opMul * core, 0.0f, 1.0f);
+        blendOver(col.r, col.g, col.b, ca);
+    }
+
+    if (dstA <= 0.002f) {
+        px[0] = px[1] = px[2] = px[3] = 0;
+    } else {
+        px[0] = toByte(dstB);
+        px[1] = toByte(dstG);
+        px[2] = toByte(dstR);
+        px[3] = toByte(dstA);
+    }
+}
+
 } // namespace
+
+PinBorderStyle parsePinBorderStyle(std::string_view raw) noexcept {
+    if (raw.empty()) return PinBorderStyle::SoftGlow;
+    std::string lower;
+    lower.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        if (!std::isspace(ch)) {
+            lower.push_back(static_cast<char>(std::tolower(ch)));
+        }
+    }
+    if (lower == "vivid_glow" || lower == "vivid" || lower == "glow") {
+        return PinBorderStyle::VividGlow;
+    }
+    if (lower == "shadow_only" || lower == "shadow" || lower == "minimal") {
+        return PinBorderStyle::ShadowOnly;
+    }
+    return PinBorderStyle::SoftGlow;
+}
+
+const char* pinBorderStyleToString(PinBorderStyle style) noexcept {
+    switch (style) {
+        case PinBorderStyle::VividGlow:  return "vivid_glow";
+        case PinBorderStyle::ShadowOnly: return "shadow_only";
+        case PinBorderStyle::SoftGlow:
+        default:                         return "soft_glow";
+    }
+}
 
 bool PinBorderChromeWindow::s_classRegistered = false;
 
@@ -67,12 +215,16 @@ PinBorderChromeWindow::~PinBorderChromeWindow() {
 PinBorderStripGeometry PinBorderChromeWindow::computeStripGeometry(
     const RECT& pinScreenRect,
     float strokeWidthPx,
-    float dpiScale) noexcept {
+    float dpiScale,
+    float extraExtentPx) noexcept {
     PinBorderStripGeometry out{};
     const float safeScale = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
-    const float safeStroke = std::clamp(strokeWidthPx, 1.0f, 6.0f);
-    const float glowPx = std::clamp(3.0f * safeScale, 2.0f, 10.0f);
-    const int band = (std::max)(2, static_cast<int>(std::ceil(safeStroke + glowPx)));
+    const float safeStroke = std::clamp(strokeWidthPx, 0.0f, 6.0f * safeScale);
+    const float glowPx = std::clamp(4.5f * safeScale, 2.5f, 12.0f * safeScale);
+    const float extent = (extraExtentPx > 0.0f)
+        ? std::clamp(extraExtentPx, 4.0f, 20.0f * safeScale)
+        : (std::max)(safeStroke + glowPx, 8.5f * safeScale + 1.5f * safeScale);
+    const int band = (std::max)(4, static_cast<int>(std::ceil(extent)));
     out.bandPx = band;
 
     // 4 条边严格位于 pinScreenRect 外部，且彼此 0 像素重叠：
@@ -105,6 +257,23 @@ PinBorderStripGeometry PinBorderChromeWindow::computeStripGeometry(
         pinScreenRect.bottom
     };
     return out;
+}
+
+HWND PinBorderChromeWindow::resolveInsertAfter(HWND ownerHwnd, HWND activeMenuRootHwnd) noexcept {
+    const bool menuValidTopmost = isWindowTopmost(activeMenuRootHwnd);
+    if (isWindowTopmost(ownerHwnd)) {
+        // 极端兜底：若宿主意外排在当前打开的菜单之上，则锚定到菜单根窗紧下方，绝不越过菜单
+        if (menuValidTopmost && isWindowAbove(ownerHwnd, activeMenuRootHwnd)) {
+            return activeMenuRootHwnd;
+        }
+        // 标准路径：严格紧锚在宿主贴图 ownerHwnd 紧下方（仍在 TOPMOST 帯内），
+        // 数学保证永不盖住右键菜单、级联子菜单、外置工具栏或贴图本体。
+        return ownerHwnd;
+    }
+    if (menuValidTopmost) {
+        return activeMenuRootHwnd;
+    }
+    return HWND_TOPMOST;
 }
 
 bool PinBorderChromeWindow::ensureClassRegistered() noexcept {
@@ -215,12 +384,49 @@ void PinBorderChromeWindow::destroySlot(LayerSlot& slot) noexcept {
     slot.hwnd = nullptr;
 }
 
+void PinBorderChromeWindow::hideEntry(PinChromeEntry& entry) noexcept {
+    entry.visible = false;
+    entry.pinScreenRect = {};
+    for (auto& slot : entry.strips) {
+        hideSlot(slot);
+    }
+    hideSlot(entry.roundedRing);
+}
+
+void PinBorderChromeWindow::destroyEntry(PinChromeEntry& entry) noexcept {
+    entry.visible = false;
+    entry.pinScreenRect = {};
+    for (auto& slot : entry.strips) {
+        destroySlot(slot);
+    }
+    destroySlot(entry.roundedRing);
+}
+
+void PinBorderChromeWindow::pruneDeadOwners() noexcept {
+    for (auto it = m_entries.begin(); it != m_entries.end(); ) {
+        if (!it->first || !IsWindow(it->first)) {
+            if (m_lastOwnerHwnd == it->first) {
+                m_lastOwnerHwnd = nullptr;
+            }
+            destroyEntry(it->second);
+            it = m_entries.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 void PinBorderChromeWindow::paintEdgePixelBand(
     LayerSlot& slot,
     const RECT& stripRect,
     const RECT& pinRect,
     float strokeWidthPx,
     float glowPx,
+    float glowIntensity,
+    float shadowRadiusPx,
+    float shadowIntensity,
+    float dpiScale,
+    bool isDarkTheme,
     const D2D1_COLOR_F& col) noexcept {
     const int W = stripRect.right - stripRect.left;
     const int H = stripRect.bottom - stripRect.top;
@@ -233,28 +439,24 @@ void PinBorderChromeWindow::paintEdgePixelBand(
     const float pinB = static_cast<float>(pinRect.bottom);
     const float baseL = static_cast<float>(stripRect.left);
     const float baseT = static_cast<float>(stripRect.top);
+    const float gravOffsetY = 1.5f * std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    const float shPinT = pinT + gravOffsetY;
+    const float shPinB = pinB + gravOffsetY;
 
     for (int y = 0; y < H; ++y) {
         const float sy = baseT + static_cast<float>(y) + 0.5f;
         const float dy = (std::max)(0.0f, (std::max)(pinT - sy, sy - pinB));
+        const float sdy = (std::max)(0.0f, (std::max)(shPinT - sy, sy - shPinB));
         uint8_t* row = dst + static_cast<size_t>(y) * static_cast<size_t>(W) * 4u;
         for (int x = 0; x < W; ++x) {
             const float sx = baseL + static_cast<float>(x) + 0.5f;
             const float dx = (std::max)(0.0f, (std::max)(pinL - sx, sx - pinR));
             const float dist = (dx > 0.0f && dy > 0.0f) ? std::hypot(dx, dy) : (dx + dy);
-            const float alpha = col.a * evalOuterRingAlpha(dist, strokeWidthPx, glowPx);
-            uint8_t* px = row + static_cast<size_t>(x) * 4u;
-            if (alpha <= 0.002f) {
-                px[0] = 0;
-                px[1] = 0;
-                px[2] = 0;
-                px[3] = 0;
-            } else {
-                px[0] = toByte(col.b * alpha);
-                px[1] = toByte(col.g * alpha);
-                px[2] = toByte(col.r * alpha);
-                px[3] = toByte(alpha);
-            }
+            const float shDist = (dx > 0.0f && sdy > 0.0f) ? std::hypot(dx, sdy) : (dx + sdy);
+            writeOpticalChromePixel(
+                row + static_cast<size_t>(x) * 4u,
+                dist, shDist, strokeWidthPx, glowPx, glowIntensity,
+                shadowRadiusPx, shadowIntensity, col, 1.0f, isDarkTheme);
         }
     }
 }
@@ -266,6 +468,11 @@ void PinBorderChromeWindow::paintRoundedRing(
     float cornerRadiusPx,
     float strokeWidthPx,
     float glowPx,
+    float glowIntensity,
+    float shadowRadiusPx,
+    float shadowIntensity,
+    float dpiScale,
+    bool isDarkTheme,
     const D2D1_COLOR_F& col) noexcept {
     const int W = ringRect.right - ringRect.left;
     const int H = ringRect.bottom - ringRect.top;
@@ -280,6 +487,8 @@ void PinBorderChromeWindow::paintRoundedRing(
     const float hh = pinH * 0.5f;
     const float cx = static_cast<float>(pinRect.left) + hw;
     const float cy = static_cast<float>(pinRect.top) + hh;
+    const float gravOffsetY = 1.5f * std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    const float shCy = cy + gravOffsetY;
     const float r = std::clamp(cornerRadiusPx, 1.0f, (std::min)(hw, hh));
     const float innerHw = (std::max)(0.0f, hw - r);
     const float innerHh = (std::max)(0.0f, hh - r);
@@ -289,6 +498,7 @@ void PinBorderChromeWindow::paintRoundedRing(
     for (int y = 0; y < H; ++y) {
         const float sy = baseT + static_cast<float>(y) + 0.5f;
         const float qy = std::abs(sy - cy) - innerHh;
+        const float sqy = std::abs(sy - shCy) - innerHh;
         uint8_t* row = dst + static_cast<size_t>(y) * static_cast<size_t>(W) * 4u;
         for (int x = 0; x < W; ++x) {
             const float sx = baseL + static_cast<float>(x) + 0.5f;
@@ -297,18 +507,18 @@ void PinBorderChromeWindow::paintRoundedRing(
             const float outY = (std::max)(qy, 0.0f);
             const float sd = std::hypot(outX, outY) + (std::min)((std::max)(qx, qy), 0.0f) - r;
             if (sd <= 0.0f) continue;
-            const float alpha = col.a * evalOuterRingAlpha(sd, strokeWidthPx, glowPx);
-            if (alpha <= 0.002f) continue;
-            uint8_t* px = row + static_cast<size_t>(x) * 4u;
-            px[0] = toByte(col.b * alpha);
-            px[1] = toByte(col.g * alpha);
-            px[2] = toByte(col.r * alpha);
-            px[3] = toByte(alpha);
+
+            const float shOutY = (std::max)(sqy, 0.0f);
+            const float shSd = (std::max)(0.0f, std::hypot(outX, shOutY) + (std::min)((std::max)(qx, sqy), 0.0f) - r);
+            writeOpticalChromePixel(
+                row + static_cast<size_t>(x) * 4u,
+                sd, shSd, strokeWidthPx, glowPx, glowIntensity,
+                shadowRadiusPx, shadowIntensity, col, 1.0f, isDarkTheme);
         }
     }
 }
 
-void PinBorderChromeWindow::presentSlot(LayerSlot& slot, const RECT& screenRect) noexcept {
+void PinBorderChromeWindow::presentSlot(LayerSlot& slot, HWND ownerHwnd, const RECT& screenRect) noexcept {
     if (!slot.hwnd || !IsWindow(slot.hwnd) || !slot.memDc || !slot.dib) return;
     slot.screenRect = screenRect;
     POINT ptSrc{0, 0};
@@ -319,44 +529,63 @@ void PinBorderChromeWindow::presentSlot(LayerSlot& slot, const RECT& screenRect)
     bf.SourceConstantAlpha = 255;
     bf.AlphaFormat = AC_SRC_ALPHA;
     UpdateLayeredWindow(slot.hwnd, nullptr, &ptDst, &wndSz, slot.memDc, &ptSrc, 0, &bf, ULW_ALPHA);
+
+    // 零常驻 CPU 像素缓冲：DWM 已托管分层表面纹理，立即释放 CPU 侧 DIB/DC，10 张贴图同时常驻 0 KB RAM
+    const int presentW = slot.w;
+    const int presentH = slot.h;
+    releaseLayerSurface(slot);
+
     if (!m_suspendedForCapture) {
-        SetWindowPos(slot.hwnd, HWND_TOPMOST,
-                     screenRect.left, screenRect.top, slot.w, slot.h,
+        const HWND insertAfter = resolveInsertAfter(ownerHwnd, PinContextMenu::instance().activeRootHwnd());
+        SetWindowPos(slot.hwnd, insertAfter,
+                     screenRect.left, screenRect.top, presentW, presentH,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }
 
-void PinBorderChromeWindow::renderStripMode(const PinBorderChromeRequest& req) {
-    hideSlot(m_roundedRing);
-    m_usingRoundedRing = false;
+void PinBorderChromeWindow::renderStripMode(PinChromeEntry& entry, const PinBorderChromeRequest& req) {
+    hideSlot(entry.roundedRing);
+    entry.usingRoundedRing = false;
 
     const float safeScale = std::clamp(req.dpiScale > 0.0f ? req.dpiScale : 1.0f, 1.0f, 4.0f);
-    const float safeStroke = std::clamp(req.strokeWidthPx, 1.0f, 6.0f);
-    const float glowPx = std::clamp(3.0f * safeScale, 2.0f, 10.0f);
-    const auto geom = computeStripGeometry(req.pinScreenRect, safeStroke, safeScale);
-    m_bandPx = geom.bandPx;
+    const float safeStroke = std::clamp(req.strokeWidthPx, 0.0f, 6.0f * safeScale);
+    const float effGlowPx = resolveEffectiveGlowPx(req.glowPx, safeScale);
+    const float effShadowPx = resolveEffectiveShadowRadiusPx(req.shadowRadiusPx, req.shadowIntensity, safeScale);
+    const float extent = computeRequiredBandExtentPx(
+        safeStroke, effGlowPx, req.glowIntensity, effShadowPx, req.shadowIntensity, safeScale);
+    const auto geom = computeStripGeometry(req.pinScreenRect, safeStroke, safeScale, extent);
+    entry.bandPx = geom.bandPx;
 
+    const float op = std::clamp(req.opacityScale, 0.1f, 1.0f);
     D2D1_COLOR_F effCol = req.color;
-    effCol.a = std::clamp(effCol.a * std::clamp(req.opacityScale, 0.1f, 1.0f), 0.0f, 1.0f);
+    effCol.a = std::clamp(effCol.a * op, 0.0f, 1.0f);
+    const float effGlowIntensity = std::clamp(req.glowIntensity * op, 0.0f, 1.0f);
+    const float effShadowIntensity = std::clamp(req.shadowIntensity * op, 0.0f, 1.0f);
 
-    for (size_t i = 0; i < m_strips.size(); ++i) {
-        if (!ensureLayerWindow(m_strips[i])) continue;
-        paintEdgePixelBand(m_strips[i], geom.strips[i], req.pinScreenRect, safeStroke, glowPx, effCol);
-        presentSlot(m_strips[i], geom.strips[i]);
+    for (size_t i = 0; i < entry.strips.size(); ++i) {
+        if (!ensureLayerWindow(entry.strips[i])) continue;
+        paintEdgePixelBand(
+            entry.strips[i], geom.strips[i], req.pinScreenRect,
+            safeStroke, effGlowPx, effGlowIntensity,
+            effShadowPx, effShadowIntensity, safeScale, req.isDarkTheme, effCol);
+        presentSlot(entry.strips[i], req.ownerHwnd, geom.strips[i]);
     }
 }
 
-void PinBorderChromeWindow::renderRoundedRingMode(const PinBorderChromeRequest& req) {
-    for (auto& slot : m_strips) {
+void PinBorderChromeWindow::renderRoundedRingMode(PinChromeEntry& entry, const PinBorderChromeRequest& req) {
+    for (auto& slot : entry.strips) {
         hideSlot(slot);
     }
-    m_usingRoundedRing = true;
+    entry.usingRoundedRing = true;
 
     const float safeScale = std::clamp(req.dpiScale > 0.0f ? req.dpiScale : 1.0f, 1.0f, 4.0f);
-    const float safeStroke = std::clamp(req.strokeWidthPx, 1.0f, 6.0f);
-    const float glowPx = std::clamp(3.0f * safeScale, 2.0f, 10.0f);
-    const int band = (std::max)(2, static_cast<int>(std::ceil(safeStroke + glowPx)));
-    m_bandPx = band;
+    const float safeStroke = std::clamp(req.strokeWidthPx, 0.0f, 6.0f * safeScale);
+    const float effGlowPx = resolveEffectiveGlowPx(req.glowPx, safeScale);
+    const float effShadowPx = resolveEffectiveShadowRadiusPx(req.shadowRadiusPx, req.shadowIntensity, safeScale);
+    const float extent = computeRequiredBandExtentPx(
+        safeStroke, effGlowPx, req.glowIntensity, effShadowPx, req.shadowIntensity, safeScale);
+    const int band = (std::max)(4, static_cast<int>(std::ceil(extent)));
+    entry.bandPx = band;
 
     const RECT ringRect{
         req.pinScreenRect.left - band,
@@ -364,17 +593,24 @@ void PinBorderChromeWindow::renderRoundedRingMode(const PinBorderChromeRequest& 
         req.pinScreenRect.right + band,
         req.pinScreenRect.bottom + band
     };
+    const float op = std::clamp(req.opacityScale, 0.1f, 1.0f);
     D2D1_COLOR_F effCol = req.color;
-    effCol.a = std::clamp(effCol.a * std::clamp(req.opacityScale, 0.1f, 1.0f), 0.0f, 1.0f);
+    effCol.a = std::clamp(effCol.a * op, 0.0f, 1.0f);
+    const float effGlowIntensity = std::clamp(req.glowIntensity * op, 0.0f, 1.0f);
+    const float effShadowIntensity = std::clamp(req.shadowIntensity * op, 0.0f, 1.0f);
 
-    if (ensureLayerWindow(m_roundedRing)) {
-        paintRoundedRing(m_roundedRing, ringRect, req.pinScreenRect,
-                         req.cornerRadiusPx, safeStroke, glowPx, effCol);
-        presentSlot(m_roundedRing, ringRect);
+    if (ensureLayerWindow(entry.roundedRing)) {
+        paintRoundedRing(
+            entry.roundedRing, ringRect, req.pinScreenRect,
+            req.cornerRadiusPx, safeStroke, effGlowPx, effGlowIntensity,
+            effShadowPx, effShadowIntensity, safeScale, req.isDarkTheme, effCol);
+        presentSlot(entry.roundedRing, req.ownerHwnd, ringRect);
     }
 }
 
 void PinBorderChromeWindow::showOrUpdate(const PinBorderChromeRequest& req) {
+    pruneDeadOwners();
+
     if (!req.ownerHwnd || !IsWindow(req.ownerHwnd) || !IsWindowVisible(req.ownerHwnd) ||
         req.pinScreenRect.right <= req.pinScreenRect.left ||
         req.pinScreenRect.bottom <= req.pinScreenRect.top) {
@@ -382,97 +618,118 @@ void PinBorderChromeWindow::showOrUpdate(const PinBorderChromeRequest& req) {
         return;
     }
 
+    auto& entry = m_entries[req.ownerHwnd];
+    entry.ownerHwnd = req.ownerHwnd;
+    m_lastOwnerHwnd = req.ownerHwnd;
+
     const int newW = req.pinScreenRect.right - req.pinScreenRect.left;
     const int newH = req.pinScreenRect.bottom - req.pinScreenRect.top;
-    const int oldW = m_pinScreenRect.right - m_pinScreenRect.left;
-    const int oldH = m_pinScreenRect.bottom - m_pinScreenRect.top;
+    const int oldW = entry.pinScreenRect.right - entry.pinScreenRect.left;
+    const int oldH = entry.pinScreenRect.bottom - entry.pinScreenRect.top;
     const bool wantRounded = (req.cornerRadiusPx > 0.5f && newW <= 1024 && newH <= 1024);
 
-    // 零重绘快路径：同宿主、同尺寸、同样式仅平移时，直接原子挪动窗口，144Hz 0 分配跟手
-    if (m_visible &&
-        m_ownerHwnd == req.ownerHwnd &&
-        m_usingRoundedRing == wantRounded &&
+    // 零重绘快路径：同宿主、同尺寸、同光学样式仅平移（或重复刷新）时，直接原子更新位置与安全相对 Z-Order
+    if (entry.visible &&
+        entry.usingRoundedRing == wantRounded &&
         newW == oldW && newH == oldH &&
-        std::abs(m_dpiScale - req.dpiScale) <= 0.005f &&
-        std::abs(m_strokeWidthPx - req.strokeWidthPx) <= 0.05f &&
-        std::abs(m_cornerRadiusPx - req.cornerRadiusPx) <= 0.25f &&
-        std::abs(m_opacityScale - req.opacityScale) <= 0.01f &&
-        sameColor(m_color, req.color)) {
+        std::abs(entry.dpiScale - req.dpiScale) <= 0.005f &&
+        std::abs(entry.strokeWidthPx - req.strokeWidthPx) <= 0.05f &&
+        std::abs(entry.cornerRadiusPx - req.cornerRadiusPx) <= 0.25f &&
+        std::abs(entry.opacityScale - req.opacityScale) <= 0.01f &&
+        std::abs(entry.glowPx - req.glowPx) <= 0.1f &&
+        std::abs(entry.glowIntensity - req.glowIntensity) <= 0.008f &&
+        std::abs(entry.shadowRadiusPx - req.shadowRadiusPx) <= 0.1f &&
+        std::abs(entry.shadowIntensity - req.shadowIntensity) <= 0.008f &&
+        entry.isDarkTheme == req.isDarkTheme &&
+        sameColor(entry.color, req.color)) {
         syncOwnerPosition(req.ownerHwnd, req.pinScreenRect);
         return;
     }
 
-    m_ownerHwnd = req.ownerHwnd;
-    m_pinScreenRect = req.pinScreenRect;
-    m_dpiScale = req.dpiScale;
-    m_strokeWidthPx = req.strokeWidthPx;
-    m_cornerRadiusPx = req.cornerRadiusPx;
-    m_opacityScale = req.opacityScale;
-    m_color = req.color;
-    m_visible = true;
+    entry.pinScreenRect = req.pinScreenRect;
+    entry.dpiScale = req.dpiScale;
+    entry.strokeWidthPx = req.strokeWidthPx;
+    entry.cornerRadiusPx = req.cornerRadiusPx;
+    entry.opacityScale = req.opacityScale;
+    entry.glowPx = req.glowPx;
+    entry.glowIntensity = req.glowIntensity;
+    entry.shadowRadiusPx = req.shadowRadiusPx;
+    entry.shadowIntensity = req.shadowIntensity;
+    entry.isDarkTheme = req.isDarkTheme;
+    entry.color = req.color;
+    entry.visible = true;
 
     if (wantRounded) {
-        renderRoundedRingMode(req);
+        renderRoundedRingMode(entry, req);
     } else {
-        renderStripMode(req);
+        renderStripMode(entry, req);
     }
 }
 
 void PinBorderChromeWindow::syncOwnerPosition(HWND ownerHwnd, const RECT& pinScreenRect) {
-    if (!m_visible || !ownerHwnd || m_ownerHwnd != ownerHwnd) {
+    auto it = m_entries.find(ownerHwnd);
+    if (it == m_entries.end() || !it->second.visible) {
         return;
     }
+    auto& entry = it->second;
     const int newW = pinScreenRect.right - pinScreenRect.left;
     const int newH = pinScreenRect.bottom - pinScreenRect.top;
-    const int oldW = m_pinScreenRect.right - m_pinScreenRect.left;
-    const int oldH = m_pinScreenRect.bottom - m_pinScreenRect.top;
+    const int oldW = entry.pinScreenRect.right - entry.pinScreenRect.left;
+    const int oldH = entry.pinScreenRect.bottom - entry.pinScreenRect.top;
 
     if (newW <= 0 || newH <= 0) {
-        hide();
+        hideEntry(entry);
         return;
     }
     if (newW != oldW || newH != oldH) {
         PinBorderChromeRequest req{};
         req.ownerHwnd = ownerHwnd;
         req.pinScreenRect = pinScreenRect;
-        req.dpiScale = m_dpiScale;
-        req.strokeWidthPx = m_strokeWidthPx;
-        req.cornerRadiusPx = m_cornerRadiusPx;
-        req.opacityScale = m_opacityScale;
-        req.color = m_color;
+        req.dpiScale = entry.dpiScale;
+        req.strokeWidthPx = entry.strokeWidthPx;
+        req.cornerRadiusPx = entry.cornerRadiusPx;
+        req.opacityScale = entry.opacityScale;
+        req.glowPx = entry.glowPx;
+        req.glowIntensity = entry.glowIntensity;
+        req.shadowRadiusPx = entry.shadowRadiusPx;
+        req.shadowIntensity = entry.shadowIntensity;
+        req.isDarkTheme = entry.isDarkTheme;
+        req.color = entry.color;
         showOrUpdate(req);
         return;
     }
 
-    m_pinScreenRect = pinScreenRect;
+    entry.pinScreenRect = pinScreenRect;
+    const HWND insertAfter = resolveInsertAfter(ownerHwnd, PinContextMenu::instance().activeRootHwnd());
     const UINT swpFlags = SWP_NOSIZE | SWP_NOACTIVATE | (m_suspendedForCapture ? 0u : SWP_SHOWWINDOW);
-    if (m_usingRoundedRing) {
-        if (m_roundedRing.hwnd && IsWindow(m_roundedRing.hwnd)) {
+    if (entry.usingRoundedRing) {
+        if (entry.roundedRing.hwnd && IsWindow(entry.roundedRing.hwnd)) {
             const RECT ringRect{
-                pinScreenRect.left - m_bandPx,
-                pinScreenRect.top - m_bandPx,
-                pinScreenRect.right + m_bandPx,
-                pinScreenRect.bottom + m_bandPx
+                pinScreenRect.left - entry.bandPx,
+                pinScreenRect.top - entry.bandPx,
+                pinScreenRect.right + entry.bandPx,
+                pinScreenRect.bottom + entry.bandPx
             };
-            m_roundedRing.screenRect = ringRect;
-            SetWindowPos(m_roundedRing.hwnd, HWND_TOPMOST,
+            entry.roundedRing.screenRect = ringRect;
+            SetWindowPos(entry.roundedRing.hwnd, insertAfter,
                          ringRect.left, ringRect.top, 0, 0, swpFlags);
         }
         return;
     }
 
-    const auto geom = computeStripGeometry(pinScreenRect, m_strokeWidthPx, m_dpiScale);
+    const auto geom = computeStripGeometry(
+        pinScreenRect, entry.strokeWidthPx, entry.dpiScale, static_cast<float>(entry.bandPx));
     HDWP hdwp = BeginDeferWindowPos(4);
-    for (size_t i = 0; i < m_strips.size(); ++i) {
-        m_strips[i].screenRect = geom.strips[i];
-        if (!m_strips[i].hwnd || !IsWindow(m_strips[i].hwnd)) continue;
+    for (size_t i = 0; i < entry.strips.size(); ++i) {
+        entry.strips[i].screenRect = geom.strips[i];
+        if (!entry.strips[i].hwnd || !IsWindow(entry.strips[i].hwnd)) continue;
         if (hdwp) {
             hdwp = DeferWindowPos(
-                hdwp, m_strips[i].hwnd, HWND_TOPMOST,
+                hdwp, entry.strips[i].hwnd, insertAfter,
                 geom.strips[i].left, geom.strips[i].top, 0, 0, swpFlags);
         } else {
             SetWindowPos(
-                m_strips[i].hwnd, HWND_TOPMOST,
+                entry.strips[i].hwnd, insertAfter,
                 geom.strips[i].left, geom.strips[i].top, 0, 0, swpFlags);
         }
     }
@@ -482,30 +739,57 @@ void PinBorderChromeWindow::syncOwnerPosition(HWND ownerHwnd, const RECT& pinScr
 }
 
 void PinBorderChromeWindow::hideIfOwnedBy(HWND ownerHwnd) noexcept {
-    if (m_ownerHwnd == ownerHwnd) {
-        hide();
+    if (!ownerHwnd) return;
+    auto it = m_entries.find(ownerHwnd);
+    if (it != m_entries.end()) {
+        hideEntry(it->second);
+    }
+    if (m_lastOwnerHwnd == ownerHwnd) {
+        m_lastOwnerHwnd = nullptr;
+        for (const auto& [h, e] : m_entries) {
+            if (e.visible) {
+                m_lastOwnerHwnd = h;
+                break;
+            }
+        }
+    }
+}
+
+void PinBorderChromeWindow::removeOwner(HWND ownerHwnd) noexcept {
+    if (!ownerHwnd) return;
+    auto it = m_entries.find(ownerHwnd);
+    if (it != m_entries.end()) {
+        destroyEntry(it->second);
+        m_entries.erase(it);
+    }
+    if (m_lastOwnerHwnd == ownerHwnd) {
+        m_lastOwnerHwnd = nullptr;
+        for (const auto& [h, e] : m_entries) {
+            if (e.visible) {
+                m_lastOwnerHwnd = h;
+                break;
+            }
+        }
     }
 }
 
 void PinBorderChromeWindow::hide() noexcept {
-    m_visible = false;
-    m_ownerHwnd = nullptr;
-    m_pinScreenRect = {};
+    m_lastOwnerHwnd = nullptr;
     m_suspendedForCapture = false;
-    for (auto& slot : m_strips) {
-        hideSlot(slot);
+    for (auto& [h, entry] : m_entries) {
+        (void)h;
+        hideEntry(entry);
     }
-    hideSlot(m_roundedRing);
 }
 
 void PinBorderChromeWindow::shutdown() noexcept {
-    m_visible = false;
-    m_ownerHwnd = nullptr;
+    m_lastOwnerHwnd = nullptr;
     m_suspendedForCapture = false;
-    for (auto& slot : m_strips) {
-        destroySlot(slot);
+    for (auto& [h, entry] : m_entries) {
+        (void)h;
+        destroyEntry(entry);
     }
-    destroySlot(m_roundedRing);
+    m_entries.clear();
     if (s_classRegistered) {
         UnregisterClassW(kBorderChromeWndClass, currentModuleInstance());
         s_classRegistered = false;
@@ -513,52 +797,127 @@ void PinBorderChromeWindow::shutdown() noexcept {
 }
 
 void PinBorderChromeWindow::suspendForCapture() noexcept {
-    if (!m_visible || m_captureExcluded || m_suspendedForCapture) {
+    if (m_captureExcluded || m_suspendedForCapture || !isVisible()) {
         return;
     }
     m_suspendedForCapture = true;
-    if (m_usingRoundedRing) {
-        if (m_roundedRing.hwnd && IsWindow(m_roundedRing.hwnd)) {
-            ShowWindow(m_roundedRing.hwnd, SW_HIDE);
-        }
-    } else {
-        for (auto& slot : m_strips) {
-            if (slot.hwnd && IsWindow(slot.hwnd)) {
-                ShowWindow(slot.hwnd, SW_HIDE);
+    for (auto& [h, entry] : m_entries) {
+        (void)h;
+        if (!entry.visible) continue;
+        if (entry.usingRoundedRing) {
+            if (entry.roundedRing.hwnd && IsWindow(entry.roundedRing.hwnd)) {
+                ShowWindow(entry.roundedRing.hwnd, SW_HIDE);
+            }
+        } else {
+            for (auto& slot : entry.strips) {
+                if (slot.hwnd && IsWindow(slot.hwnd)) {
+                    ShowWindow(slot.hwnd, SW_HIDE);
+                }
             }
         }
     }
 }
 
 void PinBorderChromeWindow::resumeAfterCapture() noexcept {
-    if (!m_suspendedForCapture) return;
+    if (!m_suspendedForCapture) {
+        return;
+    }
     m_suspendedForCapture = false;
-    if (!m_visible) return;
-    if (m_usingRoundedRing) {
-        if (m_roundedRing.hwnd && IsWindow(m_roundedRing.hwnd)) {
-            ShowWindow(m_roundedRing.hwnd, SW_SHOWNOACTIVATE);
+    const HWND activeMenuRoot = PinContextMenu::instance().activeRootHwnd();
+    for (auto& [ownerHwnd, entry] : m_entries) {
+        if (!entry.visible || !ownerHwnd || !IsWindow(ownerHwnd) || !IsWindowVisible(ownerHwnd)) {
+            continue;
         }
-    } else {
-        for (auto& slot : m_strips) {
-            if (slot.hwnd && IsWindow(slot.hwnd)) {
-                ShowWindow(slot.hwnd, SW_SHOWNOACTIVATE);
+        const HWND insertAfter = resolveInsertAfter(ownerHwnd, activeMenuRoot);
+        if (entry.usingRoundedRing) {
+            if (entry.roundedRing.hwnd && IsWindow(entry.roundedRing.hwnd)) {
+                SetWindowPos(entry.roundedRing.hwnd, insertAfter, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        } else {
+            for (auto& slot : entry.strips) {
+                if (slot.hwnd && IsWindow(slot.hwnd)) {
+                    SetWindowPos(slot.hwnd, insertAfter, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                }
             }
         }
     }
 }
 
+bool PinBorderChromeWindow::isVisible() const noexcept {
+    if (m_suspendedForCapture) return false;
+    for (const auto& [h, entry] : m_entries) {
+        (void)h;
+        if (entry.visible) return true;
+    }
+    return false;
+}
+
+bool PinBorderChromeWindow::isVisibleFor(HWND ownerHwnd) const noexcept {
+    if (m_suspendedForCapture || !ownerHwnd) return false;
+    auto it = m_entries.find(ownerHwnd);
+    return it != m_entries.end() && it->second.visible;
+}
+
+bool PinBorderChromeWindow::isUsingRoundedRing() const noexcept {
+    return isUsingRoundedRingFor(m_lastOwnerHwnd);
+}
+
+bool PinBorderChromeWindow::isUsingRoundedRingFor(HWND ownerHwnd) const noexcept {
+    if (!ownerHwnd) return false;
+    auto it = m_entries.find(ownerHwnd);
+    return it != m_entries.end() && it->second.usingRoundedRing;
+}
+
+bool PinBorderChromeWindow::isChromeWindow(HWND hwnd) const noexcept {
+    if (!hwnd) return false;
+    for (const auto& [h, entry] : m_entries) {
+        (void)h;
+        if (entry.roundedRing.hwnd == hwnd) return true;
+        for (const auto& slot : entry.strips) {
+            if (slot.hwnd == hwnd) return true;
+        }
+    }
+    return false;
+}
+
+size_t PinBorderChromeWindow::visibleOwnerCountForTest() const noexcept {
+    if (m_suspendedForCapture) return 0;
+    size_t count = 0;
+    for (const auto& [h, entry] : m_entries) {
+        (void)h;
+        if (entry.visible) ++count;
+    }
+    return count;
+}
+
 HWND PinBorderChromeWindow::activeWindowForTest(int stripIndex) const noexcept {
-    if (!m_visible) return nullptr;
-    if (m_usingRoundedRing) return m_roundedRing.hwnd;
-    if (stripIndex < 0 || stripIndex >= static_cast<int>(m_strips.size())) return nullptr;
-    return m_strips[static_cast<size_t>(stripIndex)].hwnd;
+    return activeWindowForOwnerForTest(m_lastOwnerHwnd, stripIndex);
+}
+
+HWND PinBorderChromeWindow::activeWindowForOwnerForTest(HWND ownerHwnd, int stripIndex) const noexcept {
+    if (!ownerHwnd) return nullptr;
+    auto it = m_entries.find(ownerHwnd);
+    if (it == m_entries.end() || !it->second.visible) return nullptr;
+    const auto& entry = it->second;
+    if (entry.usingRoundedRing) return entry.roundedRing.hwnd;
+    if (stripIndex < 0 || stripIndex >= 4) return nullptr;
+    return entry.strips[static_cast<size_t>(stripIndex)].hwnd;
 }
 
 RECT PinBorderChromeWindow::activeStripRectForTest(int stripIndex) const noexcept {
-    if (!m_visible) return RECT{};
-    if (m_usingRoundedRing) return m_roundedRing.screenRect;
-    if (stripIndex < 0 || stripIndex >= static_cast<int>(m_strips.size())) return RECT{};
-    return m_strips[static_cast<size_t>(stripIndex)].screenRect;
+    return activeStripRectForOwnerForTest(m_lastOwnerHwnd, stripIndex);
+}
+
+RECT PinBorderChromeWindow::activeStripRectForOwnerForTest(HWND ownerHwnd, int stripIndex) const noexcept {
+    if (!ownerHwnd) return {};
+    auto it = m_entries.find(ownerHwnd);
+    if (it == m_entries.end() || !it->second.visible) return {};
+    const auto& entry = it->second;
+    if (entry.usingRoundedRing) return entry.roundedRing.screenRect;
+    if (stripIndex < 0 || stripIndex >= 4) return {};
+    return entry.strips[static_cast<size_t>(stripIndex)].screenRect;
 }
 
 LRESULT CALLBACK PinBorderChromeWindow::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {

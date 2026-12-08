@@ -61,12 +61,14 @@ describe('captureShortcuts policy & contextual conflict detection', () => {
       shortcutPin: 'Alt+P',
       shortcutOcr: 'alt+p',
       shortcutTranslate: 'Ctrl+C',
+      shortcutQrCode: 'Ctrl+Q',
       shortcutScrollCapture: '',
     });
     expect(dup.shortcutPin?.kind).toBe('duplicate');
     expect(dup.shortcutPin?.conflictWithKeys).toEqual(['shortcutOcr']);
     expect(dup.shortcutOcr?.kind).toBe('duplicate');
     expect(dup.shortcutTranslate?.kind).toBe('reserved');
+    expect(dup.shortcutQrCode).toBeUndefined();
     expect(dup.shortcutScrollCapture).toBeUndefined();
   });
 });
@@ -105,6 +107,7 @@ describe('HotkeysPage & CapturePage contextual in-capture shortcuts', () => {
           shortcutPin: 'Alt+P',
           shortcutOcr: 'F4',
           shortcutTranslate: 'Ctrl+Shift+T',
+          shortcutQrCode: 'Ctrl+Q',
           shortcutScrollCapture: 'Ctrl+L',
         };
       }
@@ -131,12 +134,13 @@ describe('HotkeysPage & CapturePage contextual in-capture shortcuts', () => {
       expect(screen.getByText('In-Feature Contextual Shortcuts')).toBeTruthy();
     });
 
-    // 统计胶囊明确展示功能内 6 项（截图 5 项 + 搜索窗口内 1 项），且显示清晰的作用域隔离说明
-    expect(screen.getByText('In-Feature 6 items')).toBeTruthy();
+    // 统计胶囊明确展示功能内 7 项（截图 6 项 + 搜索窗口内 1 项），且显示清晰的作用域隔离说明
+    expect(screen.getByText('In-Feature 7 items')).toBeTruthy();
     expect(screen.getByText('Feature-Scoped')).toBeTruthy();
     expect(screen.getByText('In-Search Window')).toBeTruthy();
     expect(document.getElementById('hotkeys-page-capture-ctx-shortcutPin')?.textContent).toContain('Alt+P');
     expect(document.getElementById('hotkeys-page-capture-ctx-shortcutOcr')?.textContent).toContain('F4');
+    expect(document.getElementById('hotkeys-page-capture-ctx-shortcutQrCode')?.textContent).toContain('Ctrl+Q');
     expect(document.getElementById('hotkeys-page-capture-ctx-shortcutScrollCapture')?.textContent).toContain('Ctrl+L');
     expect(document.getElementById('hotkeys-page-search-preview-shortcut')?.textContent).toContain('Alt+P');
 

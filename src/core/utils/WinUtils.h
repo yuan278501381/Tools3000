@@ -104,10 +104,21 @@ public:
     /// 测试辅助：重置工作集修剪节流时间戳
     static void resetTrimThrottleForTesting();
 
-    /// 由 PID 取得进程可执行文件名 (仅文件名, 如 "chrome.exe")。
+    /// 从 NT 设备路径或常规 Win32 路径中纯内存提取可执行文件名
+    /// （如 "\Device\HarddiskVolume3\Games\Test\client.bin" -> "client.bin"）
+    static std::wstring extractProcessFileNameFromPath(std::wstring_view rawPath);
+
+    /// 通过免目标进程句柄的 NtQuerySystemInformation(SystemProcessIdInformation) 查询进程完整镜像路径
+    /// （适用于内核反作弊/PPL 拦截 OpenProcess 的进程，原生兼容 x64 与 ARM64）
+    static std::wstring queryProcessImagePathNoHandle(DWORD pid);
+
+    /// 由 PID 取得进程可执行文件名 (仅文件名, 如 "chrome.exe" / "game.bin")。
+    /// 优先走 OpenProcess + QueryFullProcessImageNameW，受反作弊拦截时自动无感回退至
+    /// NtQuerySystemInformation(SystemProcessIdInformation) 与 Toolhelp32 快照。
     static std::wstring processNameFromPid(DWORD pid);
 
     /// 由 PID 取得进程完整可执行文件路径 (如 "C:\\Program Files\\...\\dota2.exe")。
+    /// 受反作弊拦截时自动无感回退至免句柄 NtQuerySystemInformation(SystemProcessIdInformation)。
     static std::wstring processPathFromPid(DWORD pid);
 
     /// 获取前台窗口的进程名
@@ -252,6 +263,19 @@ public:
     /// 判断指定窗口是否处于全屏独占模式（如 3D 游戏、全屏播放等）
     /// 自动排除桌面、任务栏等系统特殊窗口
     static bool isWindowFullscreen(HWND hwnd);
+
+    /// 纯几何策略判定：无标题栏（非 WS_CAPTION）窗口是否处于全屏状态
+    /// （用于无边框全屏游戏与常规无边框最大化办公窗的精准区分，支持离线单测）
+    static bool evaluateBorderlessFullscreenGeometry(
+        const RECT& rcWindow,
+        const RECT& rcMonitor,
+        const RECT& rcWork,
+        bool isZoomed,
+        bool d3dExclusive,
+        LONG tolerancePx = 4) noexcept;
+
+    /// 判断指定窗口所属进程是否命中全域免打扰进程黑名单（复用 /hotkeys/globalExcludedApps 单一事实源，支持 .exe/.bin 等格式）
+    static bool isWindowGloballyExcluded(HWND hwnd);
 
     /// 判断窗口类名是否为生产力工具类（浏览器、资源管理器、IDE、CEF、Electron、Qt、UWP、Tools3000 UI 等）
     static bool isProductivityToolkitClassName(std::wstring_view cls) noexcept;

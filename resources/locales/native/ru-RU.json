@@ -1367,5 +1367,11 @@
   "高刷||Smooth": "Высокий FPS",
   "高精度||Medium": "Высокая точность",
   "默认||Default": "По умолчанию",
-  "鼠标自动运镜||Auto Zoom": "Автозум мыши"
+  "鼠标自动运镜||Auto Zoom": "Автозум мыши",
+  "No QR code found in selection": "В выделенной области QR-код не найден",
+  "{0} QR codes detected": "Найдено QR-кодов: {0}",
+  "QR Code Result": "Результат QR-кода",
+  "TXT": "ТЕКСТ",
+  "Scan QR Code": "Распознать QR-код",
+  "Scan QR code": "Распознать QR-код"
 }

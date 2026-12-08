@@ -14,10 +14,12 @@ import {
 export type Theme = 'light' | 'dark';
 export type ThemePreference = Theme | 'system';
 export type AccentColorId = 'blue' | 'cyan' | 'amber' | 'mint' | 'coral' | 'violet';
+export type UiFontPreference = 'auto' | 'system';
 
 export interface AppearancePayload {
   theme?: unknown;
   accentColor?: unknown;
+  fontFamily?: unknown;
   language?: unknown;
   systemLanguage?: unknown;
   rawSystemLanguage?: unknown;
@@ -39,6 +41,23 @@ export const isThemePreference = (val: unknown): val is ThemePreference =>
 
 export const isAccentColor = (val: unknown): val is AccentColorId =>
   typeof val === 'string' && VALID_ACCENT_COLORS.has(val);
+
+export const isUiFontPreference = (val: unknown): val is UiFontPreference =>
+  val === 'auto' || val === 'system' || val === 'noto-sans-sc' || val === 'yahei';
+
+export const normalizeUiFontPreference = (
+  val: unknown,
+  fallback: UiFontPreference = 'auto',
+): UiFontPreference => {
+  if (val === 'system' || val === 'yahei') return 'system';
+  if (val === 'auto' || val === 'noto-sans-sc' || val === 'harmony-sans' || val === 'pingfang') {
+    return 'auto';
+  }
+  return fallback;
+};
+
+export const toUiFontDomAttr = (pref: UiFontPreference): 'bundled' | 'system' =>
+  pref === 'system' ? 'system' : 'bundled';
 
 export const normalizeThemePreference = (
   val: unknown,
@@ -65,6 +84,25 @@ const applyTheme = (preference: ThemePreference) => {
 const applyAccent = (accent: string) => {
   const normalized = normalizeAccentColor(accent, 'blue');
   document.documentElement.setAttribute('data-accent', normalized);
+};
+
+const applyUiFont = (fontPref: unknown) => {
+  const normalized = normalizeUiFontPreference(fontPref, 'auto');
+  document.documentElement.setAttribute('data-ui-font', toUiFontDomAttr(normalized));
+};
+
+export const readStoredUiFont = (fallback: UiFontPreference = 'auto'): UiFontPreference => {
+  try {
+    const raw = localStorage.getItem('tools3000:ui-font');
+    if (raw) return normalizeUiFontPreference(raw, fallback);
+  } catch (e) {
+    void e;
+  }
+  const domVal = typeof document !== 'undefined'
+    ? document.documentElement.getAttribute('data-ui-font')
+    : null;
+  if (domVal === 'system') return 'system';
+  return fallback;
 };
 
 export const readStoredTheme = (fallback: ThemePreference = 'system'): ThemePreference => {
@@ -105,6 +143,13 @@ const persistSharedAppearance = (payload: AppearancePayload, forceBroadcast = fa
         changed = true;
       }
     }
+    if (isUiFontPreference(payload.fontFamily)) {
+      const normalizedFont = normalizeUiFontPreference(payload.fontFamily, 'auto');
+      if (localStorage.getItem('tools3000:ui-font') !== normalizedFont) {
+        localStorage.setItem('tools3000:ui-font', normalizedFont);
+        changed = true;
+      }
+    }
     if (typeof payload.language === 'string' && payload.language) {
       if (localStorage.getItem('tools3000:language') !== payload.language) {
         localStorage.setItem('tools3000:language', payload.language);
@@ -133,18 +178,22 @@ const persistSharedAppearance = (payload: AppearancePayload, forceBroadcast = fa
 };
 
 /**
- * 立即同步本地存储、DOM (data-theme / colorScheme / data-accent) 与跨组件/跨窗口事件。
+ * 立即同步本地存储、DOM (data-theme / colorScheme / data-accent / data-ui-font) 与跨组件/跨窗口事件。
  */
 export function applyLocalAppearance(
-  patch: { theme?: unknown; accentColor?: unknown },
+  patch: { theme?: unknown; accentColor?: unknown; fontFamily?: unknown },
   options: { dispatchEvents?: boolean } = {},
-): { theme: ThemePreference; accentColor: AccentColorId } {
+): { theme: ThemePreference; accentColor: AccentColorId; fontFamily: UiFontPreference } {
   const dispatchEvents = options.dispatchEvents ?? true;
   const hasValidTheme = isThemePreference(patch.theme);
   const hasValidAccent = isAccentColor(patch.accentColor);
+  const hasValidFont = isUiFontPreference(patch.fontFamily);
 
   const effectiveTheme = hasValidTheme ? (patch.theme as ThemePreference) : readStoredTheme('system');
   const effectiveAccent = hasValidAccent ? (patch.accentColor as AccentColorId) : readStoredAccent('blue');
+  const effectiveFont = hasValidFont
+    ? normalizeUiFontPreference(patch.fontFamily, 'auto')
+    : readStoredUiFont('auto');
 
   if (hasValidTheme) {
     applyTheme(effectiveTheme);
@@ -152,10 +201,14 @@ export function applyLocalAppearance(
   if (hasValidAccent) {
     applyAccent(effectiveAccent);
   }
+  if (hasValidFont) {
+    applyUiFont(effectiveFont);
+  }
 
   persistSharedAppearance({
     ...(hasValidTheme ? { theme: effectiveTheme } : {}),
     ...(hasValidAccent ? { accentColor: effectiveAccent } : {}),
+    ...(hasValidFont ? { fontFamily: effectiveFont } : {}),
   });
 
   if (dispatchEvents && typeof window !== 'undefined') {
@@ -165,9 +218,12 @@ export function applyLocalAppearance(
     if (hasValidAccent) {
       window.dispatchEvent(new CustomEvent('tools3000:accent-changed', { detail: effectiveAccent }));
     }
+    if (hasValidFont) {
+      window.dispatchEvent(new CustomEvent('tools3000:ui-font-changed', { detail: effectiveFont }));
+    }
   }
 
-  return { theme: effectiveTheme, accentColor: effectiveAccent };
+  return { theme: effectiveTheme, accentColor: effectiveAccent, fontFamily: effectiveFont };
 }
 
 /**
@@ -177,6 +233,7 @@ export function applyLocalAppearance(
 export async function persistAppearanceToBackend(patch: {
   theme?: unknown;
   accentColor?: unknown;
+  fontFamily?: unknown;
 }): Promise<AppearanceUpdateResult> {
   const theme = isThemePreference(patch.theme)
     ? patch.theme
@@ -184,11 +241,15 @@ export async function persistAppearanceToBackend(patch: {
   const accentColor = isAccentColor(patch.accentColor)
     ? patch.accentColor
     : readStoredAccent('blue');
-
-  return bridgeRequest<AppearanceUpdateResult>('general.updateSettings', {
+  const payload: Record<string, unknown> = {
     theme,
     accentColor,
-  });
+  };
+  if (isUiFontPreference(patch.fontFamily)) {
+    payload.fontFamily = normalizeUiFontPreference(patch.fontFamily, 'auto');
+  }
+
+  return bridgeRequest<AppearanceUpdateResult>('general.updateSettings', payload);
 }
 
 /** Keep auxiliary WebView surfaces aligned with the shared app appearance & typography. */
@@ -209,7 +270,8 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
       document.documentElement.getAttribute('data-accent'),
       'blue',
     );
-    lastAppliedSigRef.current = `${preferenceRef.current}|${currentAccent}|${langPrefRef.current}`;
+    const currentFont = readStoredUiFont('auto');
+    lastAppliedSigRef.current = `${preferenceRef.current}|${currentAccent}|${currentFont}|${langPrefRef.current}`;
   }, []);
 
   const syncLanguage = useCallback((lang?: unknown, systemLang?: unknown, forceRefresh = false) => {
@@ -233,16 +295,22 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
     const nextAccent = isAccentColor(payload.accentColor)
       ? payload.accentColor
       : currentAccent;
+    const currentFont = readStoredUiFont('auto');
+    const nextFont = isUiFontPreference(payload.fontFamily)
+      ? normalizeUiFontPreference(payload.fontFamily, 'auto')
+      : currentFont;
     const nextLang = (typeof payload.language === 'string' && payload.language)
       ? payload.language
       : langPrefRef.current;
-    const sig = `${nextTheme}|${nextAccent}|${nextLang}`;
+    const sig = `${nextTheme}|${nextAccent}|${nextFont}|${nextLang}`;
 
     const domThemeAttr = document.documentElement.getAttribute('data-theme');
     const domAccentAttr = document.documentElement.getAttribute('data-accent');
+    const domFontAttr = document.documentElement.getAttribute('data-ui-font');
     const domLangAttr = document.documentElement.getAttribute('lang');
     const domDirAttr = document.documentElement.getAttribute('dir');
     const expectedDomTheme = nextTheme === 'system' ? systemTheme() : nextTheme;
+    const expectedDomFont = toUiFontDomAttr(nextFont);
     const effectiveSystemLang =
       (typeof payload.rawSystemLanguage === 'string' && payload.rawSystemLanguage.trim())
         ? payload.rawSystemLanguage
@@ -253,6 +321,7 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
     const domOutOfSync =
       domThemeAttr !== expectedDomTheme ||
       domAccentAttr !== nextAccent ||
+      domFontAttr !== expectedDomFont ||
       (expectedLangDom !== null &&
         (domLangAttr !== expectedLangDom.htmlLang ||
           domDirAttr !== expectedLangDom.dir ||
@@ -264,6 +333,7 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
       }
       applyTheme(preferenceRef.current);
       applyAccent(nextAccent);
+      applyUiFont(nextFont);
       syncLanguage(nextLang || payload.language, effectiveSystemLang, Boolean(payload.customPacksReloaded));
       lastAppliedSigRef.current = sig;
     }
@@ -273,6 +343,7 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
       persistSharedAppearance({
         theme: nextTheme,
         accentColor: nextAccent,
+        fontFamily: nextFont,
         ...(nextLang ? { language: nextLang } : {}),
       });
     }
@@ -323,6 +394,7 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
 
     const syncFromLocalStorage = () => {
       let storedAccent: AccentColorId = 'blue';
+      let storedFont: UiFontPreference = 'auto';
       try {
         const storedTheme = localStorage.getItem('tools3000:theme');
         if (isThemePreference(storedTheme)) {
@@ -334,12 +406,14 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
         } else {
           storedAccent = readStoredAccent('blue');
         }
+        storedFont = readStoredUiFont('auto');
         const storedLang = localStorage.getItem('tools3000:language');
         if (storedLang) syncLanguage(storedLang);
       } catch (e) {
         void e;
       }
       applyAccent(storedAccent);
+      applyUiFont(storedFont);
       applyTheme(preferenceRef.current);
       refreshAppliedSignature();
     };
@@ -371,6 +445,10 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
         applyAccent(e.newValue);
         refreshAppliedSignature();
       }
+      if (e.key === 'tools3000:ui-font' && e.newValue) {
+        applyUiFont(e.newValue);
+        refreshAppliedSignature();
+      }
       if (e.key === 'tools3000:language' && e.newValue) {
         syncLanguage(e.newValue);
         refreshAppliedSignature();
@@ -398,6 +476,17 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
       }
     };
 
+    const onUiFontChanged = (e: Event) => {
+      const customEvent = e as CustomEvent<UiFontPreference>;
+      const candidate = customEvent.detail || localStorage.getItem('tools3000:ui-font');
+      if (isUiFontPreference(candidate)) {
+        const normalized = normalizeUiFontPreference(candidate, 'auto');
+        applyUiFont(normalized);
+        refreshAppliedSignature();
+        persistSharedAppearance({ fontFamily: normalized });
+      }
+    };
+
     const onLanguageChanged = (e: Event) => {
       const customEvent = e as CustomEvent<string>;
       const newLang = customEvent.detail || localStorage.getItem('tools3000:language');
@@ -421,6 +510,7 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
     window.addEventListener('storage', onStorage);
     window.addEventListener('tools3000:accent-changed', onAccentChanged);
     window.addEventListener('tools3000:theme-changed', onThemeChanged);
+    window.addEventListener('tools3000:ui-font-changed', onUiFontChanged);
     window.addEventListener('tools3000:language-changed', onLanguageChanged);
     window.addEventListener('focus', onSurfaceWake);
     document.addEventListener('visibilitychange', onSurfaceWake);
@@ -433,6 +523,7 @@ export function useAppearance(onSettingsHydrated?: (settings: AppearancePayload)
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('tools3000:accent-changed', onAccentChanged);
       window.removeEventListener('tools3000:theme-changed', onThemeChanged);
+      window.removeEventListener('tools3000:ui-font-changed', onUiFontChanged);
       window.removeEventListener('tools3000:language-changed', onLanguageChanged);
       window.removeEventListener('focus', onSurfaceWake);
       document.removeEventListener('visibilitychange', onSurfaceWake);

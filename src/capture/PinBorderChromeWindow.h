@@ -1,18 +1,20 @@
 #pragma once
 // ─────────────────────────────────────────────────────────────────────────────
-// PinBorderChromeWindow.h — 贴图单例外扩幽灵聚焦边框窗口 (WDA_EXCLUDEFROMCAPTURE)
+// PinBorderChromeWindow.h — 每张贴图独立外扩幽灵光环与 360° 悬浮投影框架
 //
 // 职责:
-//   将贴图聚焦/高亮边框从 PinWindow 主画布中彻底剥离，绘制在贴图外缘之外的透明鼠标穿透
-//   伴随层中，并挂载 Windows 10 2004+ / Windows 11 内核级 WDA_EXCLUDEFROMCAPTURE：
-//   - 日常屏幕查看：清晰呈现主题色聚焦框、分组宝石色框或柔和发光轮廓，且 0 像素侵占图片边缘
-//   - 任何截图/录屏（微信/QQ/飞书/系统截图/OBS/Tools3000）：DWM 硬件层自动隐身，截出 100%
-//     无边框污染的纯净原图
-//   - 极限轻量双模式：
-//       * 常规直角贴图：采用 4 条不重叠 8px 细边条窗口（4K 贴图内存 < 250KB），纯平移拖动时
-//         通过 BeginDeferWindowPos(4) 零重绘 144Hz 原子跟随
-//       * 圆角字签卡片（cornerRadius > 0.5px）：自动切换单窗精确圆角 SDF 外部轮廓环
-//   - 低于 Win10 2004 的极老系统提供 suspendForCapture() / resumeAfterCapture() 无感兜底
+//   将贴图边界辨识层（360° 悬浮光学投影 + 静止态淡发丝微光 + 聚焦/悬停主题外发光 +
+//   鼠标穿透青色科技边）从 PinWindow 主画布中物理剥离，绘制于每张贴图外缘之外且挂载
+//   Windows 10 2004+ / Windows 11 内核级 WDA_EXCLUDEFROMCAPTURE：
+//   - 日常多贴图静置查看：即使未聚焦且白底贴白底/黑底贴黑底，每张贴图也能一眼浮起识别；
+//   - 任何截屏/录屏工具（微信/QQ/飞书/系统截图/OBS/Tools3000）：DWM 硬件层自动隐身，
+//     截出 100% 无边框、无阴影污染的纯净原图；
+//   - 严格 Win32 Z-Order 相对锚定：所有边条永远锚定于宿主贴图 ownerHwnd 紧下方（TOPMOST 帯内），
+//     视觉 100% 完整且数学保证永远不可能盖住右键菜单、子菜单、外置工具栏或贴图本体；
+//   - 极致轻量双模式 + 零常驻 CPU 像素缓冲：
+//       * 常规直角贴图：4 条不重叠细边条，UpdateLayeredWindow 提交 DWM 后立刻释放 DIB/DC；
+//       * 平移拖动：BeginDeferWindowPos(4) 零重绘 144Hz 原子跟手；
+//       * 圆角字签卡片（cornerRadius > 0.5px）：自动切换单窗精确圆角 SDF 外部轮廓环。
 //
 // 版权声明: Copyright (c) 2026 Yy1 (yuan278501381). All rights reserved.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -29,8 +31,23 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
+#include <unordered_map>
 
 namespace tools3000::capture {
+
+/// 贴图外扩幽灵光环视觉风格（单一事实源）
+enum class PinBorderStyle : int {
+    /// 方案 A（推荐默认）：静止态 360° 悬浮柔影 + 1px 淡主题微光细边，聚焦/悬停点亮主题外发光
+    SoftGlow = 0,
+    /// 高辨识度常驻外发光：静止态即呈现清晰的柔和主题/分组外发光环，聚焦时进一步提亮加宽
+    VividGlow = 1,
+    /// 纯立体阴影：全态零彩色边，仅呈现干净的 360° 悬浮光学柔影，极简耐看
+    ShadowOnly = 2,
+};
+
+[[nodiscard]] PinBorderStyle parsePinBorderStyle(std::string_view raw) noexcept;
+[[nodiscard]] const char* pinBorderStyleToString(PinBorderStyle style) noexcept;
 
 struct PinBorderChromeRequest {
     HWND ownerHwnd = nullptr;
@@ -40,10 +57,20 @@ struct PinBorderChromeRequest {
     float cornerRadiusPx = 0.0f;
     float opacityScale = 1.0f;
     D2D1_COLOR_F color{0.23f, 0.51f, 0.96f, 0.95f};
+    /// 外发光扩散像素半径（< 0 时按 dpiScale 自动计算）
+    float glowPx = -1.0f;
+    /// 外发光峰值强度 (0.0 ~ 1.0)
+    float glowIntensity = 0.30f;
+    /// 360° 悬浮光学投影扩散像素半径（< 0 时按 dpiScale 自动计算）
+    float shadowRadiusPx = -1.0f;
+    /// 360° 悬浮光学投影峰值透明度 (0.0 ~ 1.0，0 表示无投影)
+    float shadowIntensity = 0.26f;
+    /// 深色/浅色主题自适应标记（控制投影层次与中性发丝衬边对比度）
+    bool isDarkTheme = true;
 };
 
 struct PinBorderStripGeometry {
-    int bandPx = 5;
+    int bandPx = 6;
     /// 索引约定：0 = Top, 1 = Bottom, 2 = Left, 3 = Right（严格不重叠、完全位于 pinScreenRect 外部）
     std::array<RECT, 4> strips{};
 };
@@ -56,11 +83,16 @@ public:
     static PinBorderStripGeometry computeStripGeometry(
         const RECT& pinScreenRect,
         float strokeWidthPx,
-        float dpiScale) noexcept;
+        float dpiScale,
+        float extraExtentPx = -1.0f) noexcept;
+
+    /// 纯 Z-Order 锚定策略：外扩边框永远紧锚在 ownerHwnd 紧下方且绝不高于活动菜单根窗
+    static HWND resolveInsertAfter(HWND ownerHwnd, HWND activeMenuRootHwnd) noexcept;
 
     void showOrUpdate(const PinBorderChromeRequest& req);
     void syncOwnerPosition(HWND ownerHwnd, const RECT& pinScreenRect);
     void hideIfOwnedBy(HWND ownerHwnd) noexcept;
+    void removeOwner(HWND ownerHwnd) noexcept;
     void hide() noexcept;
     void shutdown() noexcept;
 
@@ -69,12 +101,19 @@ public:
     void suspendForCapture() noexcept;
     void resumeAfterCapture() noexcept;
 
-    bool isVisible() const noexcept { return m_visible && !m_suspendedForCapture; }
-    HWND ownerHwnd() const noexcept { return m_ownerHwnd; }
+    bool isVisible() const noexcept;
+    bool isVisibleFor(HWND ownerHwnd) const noexcept;
+    HWND ownerHwnd() const noexcept { return m_lastOwnerHwnd; }
     bool isCaptureExcluded() const noexcept { return m_captureExcluded; }
-    bool isUsingRoundedRing() const noexcept { return m_usingRoundedRing; }
+    bool isUsingRoundedRing() const noexcept;
+    bool isUsingRoundedRingFor(HWND ownerHwnd) const noexcept;
+    bool isChromeWindow(HWND hwnd) const noexcept;
+
+    size_t visibleOwnerCountForTest() const noexcept;
     HWND activeWindowForTest(int stripIndex = 0) const noexcept;
+    HWND activeWindowForOwnerForTest(HWND ownerHwnd, int stripIndex = 0) const noexcept;
     RECT activeStripRectForTest(int stripIndex) const noexcept;
+    RECT activeStripRectForOwnerForTest(HWND ownerHwnd, int stripIndex) const noexcept;
 
 private:
     PinBorderChromeWindow() = default;
@@ -93,38 +132,55 @@ private:
         RECT screenRect{};
     };
 
+    struct PinChromeEntry {
+        std::array<LayerSlot, 4> strips{};
+        LayerSlot roundedRing{};
+        HWND ownerHwnd = nullptr;
+        RECT pinScreenRect{};
+        float dpiScale = 1.0f;
+        float strokeWidthPx = 2.0f;
+        float cornerRadiusPx = 0.0f;
+        float opacityScale = 1.0f;
+        float glowPx = -1.0f;
+        float glowIntensity = 0.30f;
+        float shadowRadiusPx = -1.0f;
+        float shadowIntensity = 0.26f;
+        bool isDarkTheme = true;
+        D2D1_COLOR_F color{0.23f, 0.51f, 0.96f, 0.95f};
+        int bandPx = 6;
+        bool usingRoundedRing = false;
+        bool visible = false;
+    };
+
     bool ensureClassRegistered() noexcept;
     bool ensureLayerWindow(LayerSlot& slot) noexcept;
     bool ensureLayerSurface(LayerSlot& slot, int w, int h) noexcept;
     void releaseLayerSurface(LayerSlot& slot) noexcept;
     void hideSlot(LayerSlot& slot) noexcept;
     void destroySlot(LayerSlot& slot) noexcept;
+    void hideEntry(PinChromeEntry& entry) noexcept;
+    void destroyEntry(PinChromeEntry& entry) noexcept;
     void applyCaptureExclusion(HWND hwnd) noexcept;
-    void renderStripMode(const PinBorderChromeRequest& req);
-    void renderRoundedRingMode(const PinBorderChromeRequest& req);
+    void renderStripMode(PinChromeEntry& entry, const PinBorderChromeRequest& req);
+    void renderRoundedRingMode(PinChromeEntry& entry, const PinBorderChromeRequest& req);
     void paintEdgePixelBand(LayerSlot& slot, const RECT& stripRect, const RECT& pinRect,
-                            float strokeWidthPx, float glowPx, const D2D1_COLOR_F& col) noexcept;
+                            float strokeWidthPx, float glowPx, float glowIntensity,
+                            float shadowRadiusPx, float shadowIntensity,
+                            float dpiScale, bool isDarkTheme,
+                            const D2D1_COLOR_F& col) noexcept;
     void paintRoundedRing(LayerSlot& slot, const RECT& ringRect, const RECT& pinRect,
                           float cornerRadiusPx, float strokeWidthPx, float glowPx,
+                          float glowIntensity, float shadowRadiusPx, float shadowIntensity,
+                          float dpiScale, bool isDarkTheme,
                           const D2D1_COLOR_F& col) noexcept;
-    void presentSlot(LayerSlot& slot, const RECT& screenRect) noexcept;
+    void presentSlot(LayerSlot& slot, HWND ownerHwnd, const RECT& screenRect) noexcept;
+    void pruneDeadOwners() noexcept;
 
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static bool s_classRegistered;
 
-    std::array<LayerSlot, 4> m_strips{};
-    LayerSlot m_roundedRing{};
-
-    HWND m_ownerHwnd = nullptr;
-    RECT m_pinScreenRect{};
-    float m_dpiScale = 1.0f;
-    float m_strokeWidthPx = 2.0f;
-    float m_cornerRadiusPx = 0.0f;
-    float m_opacityScale = 1.0f;
-    D2D1_COLOR_F m_color{0.23f, 0.51f, 0.96f, 0.95f};
-    int m_bandPx = 5;
-    bool m_visible = false;
-    bool m_usingRoundedRing = false;
+    std::unordered_map<HWND, PinChromeEntry> m_entries;
+    HWND m_lastOwnerHwnd = nullptr;
     bool m_captureExcluded = false;
     bool m_suspendedForCapture = false;
 };
