@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "在 Total Commander 檔案清單中按空白鍵快速預覽（關閉後恢復 TC 原生空白鍵選取）",
     "quickLookAdapterCoodesker": "酷呆桌面 (Coodesker)",
     "quickLookAdapterCoodeskerHint": "在酷呆桌面收納盒與對應資料夾中選取檔案按空白鍵快速預覽",
-    "toggleFailed": "切換模組狀態失敗"
+    "toggleFailed": "切換模組狀態失敗",
+    "quickLookAdapterOneCommander": "OneCommander 檔案管理器",
+    "quickLookAdapterOneCommanderHint": "在 OneCommander 中選取檔案按空白鍵快速預覽（重新命名或篩選輸入時自動放行空白鍵）",
+    "quickLookAdapterArke": "Arke 檔案管理員",
+    "quickLookAdapterArkeHint": "在 Arke 中選取檔案按空白鍵快速預覽（透過 Arke 官方整合介面，輸入狀態自動放行）"
   },
   "capture": {
     "title": "擷圖工具設定",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "快速預覽選中結果",
     "previewShortcutScopeBadge": "僅搜尋內生效",
     "previewShortcutDesc": "在搜尋視窗中一鍵快速預覽目前選中的檔案（再按一次或按 Esc 關閉；結果清單取得焦點時亦支援單按空白鍵預覽）。",
-    "previewShortcutReservedHint": "與搜尋視窗內建按鍵重疊（Enter / Ctrl+C / F5 / Esc）"
+    "previewShortcutReservedHint": "與搜尋視窗內建按鍵重疊（Enter / Ctrl+C / F5 / Esc）",
+    "windowResidencyTitle": "搜尋視窗駐留策略",
+    "windowResidencyAuto": "自動閒置回收（預設）",
+    "windowResidencyResident": "常駐秒開",
+    "windowResidencyAutoDesc": "預設模式：隱藏後超過硬體分級閒置時長（5–20 分鐘）自動銷毀視窗渲染器以歸還記憶體，下次開啟約需 2 秒冷啟動。",
+    "windowResidencyResidentDesc": "常駐模式：開機依然 0 預熱；首次開啟後保留熱實例（隱藏時自動輕量暫停，CPU 趨近 0%），後續每次 Alt+Space 約 30–80ms 秒開（額外佔用約 70–120 MB 記憶體）。"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "跨媒介防分頁、安全堆積緊縮與低磁碟寫入護欄",
     "itemHeapGuardDesc": "冷態僅緊縮本程序 UCRT 與預設堆積；機械硬碟自動屏蔽工作集強踢換頁（保護 pagefile.sys 零卡頓）；日誌啟用髒頁刷盤門控，統計每 {{statsSec}} 秒落盤，全程避開 1000Hz 鍵鼠熱路徑",
     "itemHeapGuardVal": "2.5~5.5秒 防抖 · 僅緊縮本程序堆積 · 髒頁日誌 / 統計 {{statsSec}}秒",
-    "itemHeapGuardValHdd": "HDD 防分頁已啟動 · 僅堆積緊縮不換頁 · 髒頁日誌 / 統計 {{statsSec}}秒"
+    "itemHeapGuardValHdd": "HDD 防分頁已啟動 · 僅堆積緊縮不換頁 · 髒頁日誌 / 統計 {{statsSec}}秒",
+    "itemSearchWndValResident": "開機 0 預熱 · {{suspendSec}}秒 暫停 · 常駐記憶體秒開（不銷毀）"
   },
   "changelog": {
     "upgradeTitle": "已更新至新版本",

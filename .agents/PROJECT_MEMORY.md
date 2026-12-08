@@ -6,6 +6,29 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-08] 社区 3+1 高频需求落地：搜索窗口常驻秒开 (`#131`/`#116`)、Arke 官方双通道集成 + OneCommander 直取 (`#127`)、QuickLook 现代文件管理器适配与防吞空格 (`#129`) (`v1.6.36`)
+- **1. `#131` / `#116` 搜索窗口驻留策略（保留轻量化默认值 + 一键切换常驻秒开）**：
+  - 配置项 `/search/keepWindowResident`（默认 `false`），挂载在「文件搜索 -> 服务与索引 -> 搜索服务内存策略」卡片；`SearchWindow` 抽离纯判定函数 `shouldScheduleIdleDestroy(keepWindowResident, idleDestroyMs)` 与 `syncIdleDestroyTimerFromConfig()`，覆盖 `finishSilentBackgroundWarmup`、`hide()` 与 `IDT_IDLE_DESTROY` 回调 3 处生命周期节点；
+  - `SearchPlugin` 持久化后经 `EventBus::publish(ConfigChangedEvent{"/search/keepWindowResident", ...})` 即时通知 `main.cpp` 热同步搜索窗口闲置定时器（无需重启），同时 `PerformancePage.tsx` 实时联动显示 `performancePage.itemSearchWndValResident` 并支持直达搜索设置页。
+- **2. `#127` Arke 官方 v1 双通道集成客户端与 OneCommander `CurrentPathGet` 直取**：
+  - 在 `Tools3000Core.dll` 新增导出类 `ArkeIntegrationClient`（`src/core/utils/ArkeIntegrationClient.{h,cpp}`），严格对齐 Arke 官方协议：优先访问命名管道 `\\.\pipe\arke.<SessionId>.<USERNAME>`（UTF-16LE `"api\0<json>\0"`，`GetNamedPipeServerProcessId` 同 PID 防劫持校验 + `380ms` OVERLAPPED 有界超时），不可用时无感回退至 `WM_COPYDATA`（`dwData = 0x454B5241`，并在临时回复窗显式调用 `ChangeWindowMessageFilterEx(WM_COPYDATA, MSGFLT_ALLOW)` 穿透管理员提权 UIPI 隔离）；
+  - 同时赋能 **对话框增强**（`FileManagerKind::Arke` 识别 `ArkeWindow` 并排除 `ArkeWindow.Popup`，完全复用用户自定义热键、全标签去重目录列表与 `open` 原地导航）、**手势命令行工作目录**（`WindowContextResolver`）与 **QuickLook 空格预览**；OneCommander 升级直查官方 UIA `AutomationId == "CurrentPathGet"`。
+- **3. `#129` QuickLook 新增 OneCommander & Arke OCP 策略适配器与 WPF 防误吞空格**：
+  - `QuickLookSelectionRegistry` 新增 `kOneCommander` / `kArke` 位掩码与对应策略适配器，`OneCommanderQuickLookProvider` 通过 `CurrentPathGet` + UIA 焦点/浅层容器/SelectionPattern 零剪贴板解析选中文件；
+  - 新增 `QuickLookResolveStatus::TextInputFocused` 与 `isUiaTextInputControl` 检测 WPF/现代自绘无独立 Win32 `Edit` HWND 的内联重命名/过滤输入框；在 `main.cpp` 空格钩子命中该状态时通过带 `LLKHF_INJECTED` 标识的 `SendInput(VK_SPACE)` 100% 归还空格按键，根治误吞空格；模块管理页 `quick_look` 卡片补齐两项独立开关，16 语种 UI 与 16 语种 C++ 原生词典全部对齐并通过 CAT-TIA 18/18（1,147 项 C++ 单测 + 406 项前端单测 + 8 重静态门禁）。
+
+### [2026-12-08] 贴图外置工具栏悬停走廊与跨窗状态机稳定性加固 (`fix/pin-floating-bar-hover-stability` · `v1.6.36`)
+- **1. 实机定位「鼠标从贴图移至上方外置工具栏偶发消失」及同类交互全部 6 大根因**：
+  1. **大宽图斜向移动两翼盲区**：旧版 `bridge` 仅为贴图顶边与浮条底边之间的扁平矩形缝隙，在 `1260x1260` 等大宽图上从左上/右上斜向直奔居中工具栏时极易提前穿入工具栏两翼空白区被误判离开；
+  2. **幽灵淡出倒计时竞态**：离开贴图瞬间擦边触发 `PinWindow` 的 150ms `Timer 1` 淡出后，鼠标虽在前 140ms 成功落上浮条，但浮条 `WM_MOUSEMOVE` 未反向取消宿主淡出，导致 `m_hoverAlpha <= 0.05f` 到点在鼠标正下方一刀斩杀工具栏；
+  3. **0ms 零宽容瞬杀**：浮条 90ms 巡检对短暂冲过头或擦边无宽限期，单帧出界立即 `hide()`；
+  4. **`TrackMouseEvent(TME_LEAVE)` 一次性消费泄漏**：经浮条桥梁放行 `WM_MOUSELEAVE` 后 `m_isHovering` 仍为 `true`，回贴图后跳过 `if (!m_isHovering)` 永不重注册 `TME_LEAVE`；
+  5. **Tooltip 气泡区未入安全区 + 多贴图跨缝抢夺 + 首帧 16ms 盲窗 / 拖完松手不重显 + 渲染热路径无条件重建浮条**。
+- **2. 世界级统一复合热区根治 (`PinFloatingBarWindow.{h,cpp}`, `PinWindow.{h,cpp}`, `PinWindowInput.cpp`, `PinWindowRender.cpp`)**：
+  - 抽象纯几何 SSOT `PinFloatingBarWindow::isPointInSafeHoverCorridor`：覆盖面板 10dp 安全外扩盒、Tooltip 气泡及小缝隙桥接、以及**四向全边到浮条外缘的安全梯形凸包走廊 (Safe Trapezoid)**（宽图任意角落斜冲工具栏 0 盲区，远离方向迅速脱出不粘滞）；
+  - 复合热区单一仲裁：当非 sticky 外置浮条活跃时，由浮条 `30ms` 轻巡检 + `220ms` 离开宽限期（`kHoverLeaveGraceMs`）统一裁决离开，配合菜单打开态 `shouldPauseAutoHide` 暂停计时、双向 `onHoverEnter()` 即时保活、`PinWindow::m_trackingMouseLeave` 独立状态位、首次悬停 `0.25f` 立显无 16ms 盲窗、拖动松手自动恢复显现；
+  - 新增 `shouldDeferHoverTakeover`（`240ms` 桥接保护窗防紧邻贴图跨 6dp 缝隙被动抢走工具栏）与 `isRequestVisuallyEquivalent` 内容指纹幂等去重（OCR 完成/动画帧期间 0 冗余重绘）；新增 2 组专项单测全绿守护。
+
 ### [2026-12-08] 贴图纯净画布 + 全尺寸统一外置工具栏 + 外扩幽灵边框 (`feat/pin-clean-chrome-separation`)
 - **1. 业务痛点与双轨差异化策略拍板（2026-12-08 负责人确认）**：
   - **痛点**：几乎所有截屏软件（微信/QQ/系统截图/Tools3000）采用 Freeze-First 架构（热键触发先冻屏，贴图未失焦、光标仍在贴图上），导致旧版绘制在 `PinWindow` 主画布内部的蓝色聚焦边框、左上角分组圆钮与右上角 9 键工具条全部被截入二次截图，且遮挡表格首行标题。

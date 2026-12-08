@@ -9,6 +9,8 @@
 #include "ExplorerTracker.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/logger/Logger.h"
+#include "core/utils/ArkeIntegrationClient.h"
+#include "core/utils/WindowContextResolver.h"
 #include "core/utils/WinUtils.h"
 #include <algorithm>
 #include <chrono>
@@ -582,12 +584,46 @@ void ExplorerTracker::refreshSnapshotOnStaThread(bool includeOnDemandUiaManagers
         }
     }
 
-    // 扫描已打开的主流第三方文件管理器（Total Commander / Directory Opus / XYplorer / Q-Dir / Files / OneCommander）
+    // 扫描已打开的主流第三方文件管理器（Arke / OneCommander / Total Commander / Directory Opus / XYplorer / Q-Dir / Files 等）
     const auto thirdPartyWindows = enumerateThirdPartyManagerWindows();
     for (const auto& [topHwnd, kind] : thirdPartyWindows) {
         if (!m_running.load(std::memory_order_acquire)) break;
+        if (kind == FileManagerKind::Arke) {
+            const auto arkeSnap = tools3000::core::ArkeIntegrationClient::queryWindowState(
+                topHwnd, /*includeSelection=*/false);
+            if (arkeSnap.valid) {
+                if (!arkeSnap.activeFolderUtf8.empty()) {
+                    const std::wstring activeW = tools3000::core::WinUtils::utf8ToWstring(arkeSnap.activeFolderUtf8);
+                    if (isDirectoryPathValidFast(activeW)) {
+                        recordPath(topHwnd, arkeSnap.activeFolderUtf8);
+                    }
+                }
+                for (const auto& tabDir : arkeSnap.allOpenFoldersUtf8) {
+                    const std::wstring tabW = tools3000::core::WinUtils::utf8ToWstring(tabDir);
+                    if (isDirectoryPathValidFast(tabW)) {
+                        recordPath(nullptr, tabDir);
+                    }
+                }
+            }
+            continue;
+        }
         std::string path;
-        if (kind == FileManagerKind::ModernThirdParty) {
+        if (kind == FileManagerKind::OneCommander) {
+            if (includeOnDemandUiaManagers) {
+                const std::wstring ocDir = tools3000::core::queryOneCommanderCurrentPathW(topHwnd);
+                if (!ocDir.empty() && isDirectoryPathValidFast(ocDir)) {
+                    path = tools3000::core::WinUtils::wstringToUtf8(ocDir);
+                } else {
+                    path = extractModernThirdPartyManagerFolderViaUia(topHwnd, kind);
+                }
+            } else {
+                const std::wstring title = readWindowTextBounded(topHwnd);
+                const std::wstring fromTitle = extractDirectoryFromFileManagerText(kind, title);
+                if (!fromTitle.empty() && isDirectoryPathValidFast(fromTitle)) {
+                    path = tools3000::core::WinUtils::wstringToUtf8(fromTitle);
+                }
+            }
+        } else if (kind == FileManagerKind::ModernThirdParty) {
             if (includeOnDemandUiaManagers) {
                 path = extractModernThirdPartyManagerFolderViaUia(topHwnd, kind);
             } else {
@@ -795,6 +831,22 @@ bool ExplorerTracker::navigateExplorerWindow(HWND explorerHwnd,
     }
 
     if (parentW.empty()) return false;
+
+    // Arke 主窗口原地导航：走官方 v1 WM_COPYDATA {"v":1,"cmd":"open","path":...,"select":[...]}，零新窗闪烁
+    if (explorerHwnd && tools3000::core::ArkeIntegrationClient::isArkeMainWindow(explorerHwnd)) {
+        const std::string parentUtf8 = tools3000::core::WinUtils::wstringToUtf8(parentW);
+        std::vector<std::string> selectNames;
+        if (!itemIsDirectory && !ctrlPressed) {
+            const std::wstring fileNameW = fsItem.filename().wstring();
+            if (!fileNameW.empty()) {
+                selectNames.push_back(tools3000::core::WinUtils::wstringToUtf8(fileNameW));
+            }
+        }
+        if (tools3000::core::ArkeIntegrationClient::openFolder(
+                explorerHwnd, parentUtf8, selectNames, /*newTab=*/false)) {
+            return true;
+        }
+    }
 
     ScopedComApartment comGuard;
     ComPtr<IShellBrowser> targetBrowser;

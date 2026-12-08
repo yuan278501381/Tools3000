@@ -753,6 +753,19 @@ void PinWindow::executeInteractiveButton(int btnId, int clientX, int clientY, bo
 // 窗口过程
 // ─────────────────────────────────────────────────────────────────────────────
 
+void PinWindow::onExternalFloatingBarHoverEnter() {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    KillTimer(m_hwnd, 1);
+    const bool needsSync = (!m_isHovering || m_hoverAlpha < 0.99f);
+    m_isHovering = true;
+    m_hoverAlpha = 1.0f;
+    m_hoverTime = GetTickCount64();
+    m_lastInteractionTick = m_hoverTime;
+    if (needsSync) {
+        render();
+    }
+}
+
 void PinWindow::onExternalFloatingBarHoverLeave() {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
     if (!m_isHovering) return;
@@ -1411,14 +1424,34 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
                 return 0;
             }
+            // 多贴图紧邻防跨缝抢夺：当用户正从另一张贴图穿过 6dp 缝隙移往其外置工具栏时，
+            // 路过紧邻贴图表面仅做被动让行，不抢焦点、不抢走单例工具栏（显式点击不受影响）
+            if (!self->m_isDragging && !self->m_isSelectingText &&
+                !self->m_isDraggingReplacePos && !self->m_isSelectingReplaceText) {
+                POINT curScreenPt{};
+                if (GetCursorPos(&curScreenPt) &&
+                    PinFloatingBarWindow::instance().shouldDeferHoverTakeover(hwnd, curScreenPt)) {
+                    return 0;
+                }
+            }
+            // 独立维护 Win32 TME_LEAVE 一次性追踪状态位（与 m_isHovering 彻底解耦）：
+            // 防止经过外置工具栏消费掉 WM_MOUSELEAVE 后，回到贴图永远不再重新注册 TME_LEAVE
+            if (!self->m_trackingMouseLeave) {
+                TRACKMOUSEEVENT tme = { sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, HOVER_DEFAULT };
+                if (TrackMouseEvent(&tme)) {
+                    self->m_trackingMouseLeave = true;
+                }
+            }
             if (!self->m_isHovering) {
                 self->m_isHovering = true;
                 self->m_hoverTime = GetTickCount64();
                 self->m_lastInteractionTick = self->m_hoverTime;
+                // 首帧直接跳过 16ms 淡入盲窗：立即将 m_hoverAlpha 拉至 0.25 并同步呈现外置工具栏
+                self->m_hoverAlpha = (std::max)(self->m_hoverAlpha, 0.25f);
                 SetTimer(hwnd, 1, 16, nullptr);
-                
-                TRACKMOUSEEVENT tme = { sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, HOVER_DEFAULT };
-                TrackMouseEvent(&tme);
+                if (!self->m_isDragging && !self->m_resizeDrag.active()) {
+                    self->render();
+                }
 
                 // 4K 巨图 / 多贴图按需懒触发升格：用户鼠标首次移上贴图时立即以 Interactive (P0) 队首优先级启动实景识文，
                 // 若该贴图此前正在队尾 SilentWarmup 排队，同样自动插队提权至队首秒级响应！
@@ -2106,12 +2139,21 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         case WM_MOUSELEAVE: {
             if (!self) break;
-            if (PinFloatingBarWindow::instance().isCursorInsideOrBridging(hwnd)) {
-                // 鼠标正在经由过渡走廊移入贴图外置无焦点浮条，保持悬停不闪烁
-                return 0;
-            }
-            self->m_isHovering = false;
-            self->m_hoverTime = GetTickCount64();
+            // Win32 契约：WM_MOUSELEAVE 触发瞬间 TME_LEAVE 已被消费注销，必须立刻清零以备下次重注册
+            self->m_trackingMouseLeave = false;
+
+            const bool hadCanvasHover =
+                self->m_hoverGroupBadge || self->m_hoverCardQuickCopy || self->m_hoverCardSelectText ||
+                self->m_hoverFold || self->m_hoverRotate || self->m_hoverInvert || self->m_hoverEdit ||
+                self->m_hoverText || self->m_hoverTranslate || self->m_hoverCopy || self->m_hoverSave ||
+                self->m_hoverClose || self->m_hoverTranslateStatus ||
+                self->m_hoverTranslateBarBtn != PinTranslateBarButton::None ||
+                self->m_hoverCopyFloating || self->m_hoverCopyTableFloating || self->m_hoverOpenPanelFloating ||
+                self->m_hoverHighlightFloating || self->m_hoverWavyFloating || self->m_hoverUnderlineFloating ||
+                self->m_hoverTextReplaceFloating || self->m_hoverTranslateFloating || self->m_hoverUndoFloating ||
+                self->m_hoveredTrBtnId != -1 || self->m_hoverReplaceDragHandle ||
+                self->m_hoveredColorDotIndex != -1 || self->m_hoveredQrBadgeIndex != -1 ||
+                self->m_hoveredBlockIndex != -1;
             self->m_hoverGroupBadge = false;
             self->m_hoverCardQuickCopy = false;
             self->m_hoverCardSelectText = false;
@@ -2140,6 +2182,20 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             self->m_hoveredColorDotIndex = -1;
             self->m_hoveredQrBadgeIndex = -1;
             self->m_hoveredBlockIndex = -1;
+
+            const auto& extBar = PinFloatingBarWindow::instance();
+            const bool ownsActiveAutoHideBar =
+                extBar.isVisible() && extBar.ownerHwnd() == hwnd && !extBar.isSticky();
+            if (extBar.isCursorInsideOrBridging(hwnd) || ownsActiveAutoHideBar) {
+                // 单一仲裁事实源：贴图与外置工具栏组成同一复合热区，交由 PinFloatingBarWindow
+                // 的 30ms 巡检 + 220ms 宽限期统一裁决，根治斜移擦边或 150ms 淡出定时器在鼠标下方误杀工具栏
+                if (hadCanvasHover) {
+                    self->render();
+                }
+                return 0;
+            }
+            self->m_isHovering = false;
+            self->m_hoverTime = GetTickCount64();
             SetTimer(hwnd, 1, 16, nullptr);
             return 0;
         }
@@ -2254,6 +2310,17 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     self->isInteractiveButtonHitWithSlop(pressedBtn, upX, upY, clickSlopPx)) {
                     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                     self->executeInteractiveButton(pressedBtn, upX, upY, shift);
+                } else if (wasDragging) {
+                    // 拖动贴图松手后若光标仍在贴图内，立即恢复外置伴随工具栏显现，无需二次晃动鼠标
+                    POINT curPt{};
+                    RECT winRc{};
+                    if (GetCursorPos(&curPt) && GetWindowRect(hwnd, &winRc) && PtInRect(&winRc, curPt)) {
+                        self->m_isHovering = true;
+                        self->m_hoverAlpha = (std::max)(self->m_hoverAlpha, 0.25f);
+                        self->m_hoverTime = GetTickCount64();
+                        SetTimer(hwnd, 1, 16, nullptr);
+                        self->render();
+                    }
                 }
             }
             return 0;

@@ -464,6 +464,7 @@ private:
     void applySharpWindowCorners();
     void updateWindowCornerRegion();
     void render();
+    void onExternalFloatingBarHoverEnter();
     void onExternalFloatingBarHoverLeave();
     bool hitTestOcrBlockAtClientPoint(int x, int y) const;
     void applyLayeredOpacity();  // 按 opacity × 穿透提示系数 应用分层透明度
@@ -527,6 +528,7 @@ private:
     
     // Hover Toolbar & Group Badge
     bool m_isHovering = false;
+    bool m_trackingMouseLeave = false;
     float m_hoverAlpha = 0.0f;
     uint64_t m_hoverTime = 0;
     D2D1_RECT_F m_btnGroupBadgeRect = {};

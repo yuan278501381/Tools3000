@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Leertaste in Total Commander für Vorschau nutzen (deaktivieren für native Markierung)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Leertaste für Dateien in Coodesker-Boxen und verknüpften Ordnern zur Vorschau nutzen",
-    "toggleFailed": "Modulstatus konnte nicht aktualisiert werden"
+    "toggleFailed": "Modulstatus konnte nicht aktualisiert werden",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "Dateien in OneCommander per Leertaste schnell vorschauen (gibt beim Umbenennen/Filtern automatisch frei)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Dateien in Arke per Leertaste über die native Arke-Integrations-API vorschauen"
   },
   "capture": {
     "title": "Screenshot-Einstellungen",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "QuickLook-Ergebnisvorschau",
     "previewShortcutScopeBadge": "Nur in Suche",
     "previewShortcutDesc": "Aktuell ausgewählte Datei direkt im Suchfenster vorschauen (erneut drücken oder Esc zum Schließen; bei fokussierter Ergebnisliste funktioniert auch die Leertaste).",
-    "previewShortcutReservedHint": "Überschneidet sich mit einer integrierten Taste des Suchfensters (Enter / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "Überschneidet sich mit einer integrierten Taste des Suchfensters (Enter / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "Suchfenster-Speicherrichtlinie",
+    "windowResidencyAuto": "Leerlauf-Freigabe (Standard)",
+    "windowResidencyResident": "Dauerhaft resident (Sofort)",
+    "windowResidencyAutoDesc": "Standard: Gibt den verborgenen Suchfenster-Renderer nach der Leerlaufzeit (5–20 Min.) frei, um RAM zu sparen; das erneute Öffnen dauert ca. 2 s.",
+    "windowResidencyResidentDesc": "Sofortmodus: Kein Vorladen beim Systemstart; hält das Suchfenster nach dem ersten Öffnen warm (im Hintergrund angehalten, ~0 % CPU), sodass Alt+Space in ca. 30–80 ms öffnet (+70–120 MB RAM)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "Medienübergreifender Anti-Paging-, Heap- & Low-I/O-Schutz",
     "itemHeapGuardDesc": "Komprimiert im Kaltpfad nur UCRT- & Standard-Prozess-Heap; HDD-Systeme umgehen erzwungene Auslagerung (kein Auslagerungsdatei-Thrashing); gepuffertes Log-Schreiben & {{statsSec}}s Statistik-Speicherung ohne 1000-Hz-Hooks",
     "itemHeapGuardVal": "2,5–5,5s Entprellung · Eigener Heap · Dirty-Log / {{statsSec}}s Statistik",
-    "itemHeapGuardValHdd": "HDD-Anti-Paging aktiv · Nur Heap-Komprimierung · Dirty-Log / {{statsSec}}s Statistik"
+    "itemHeapGuardValHdd": "HDD-Anti-Paging aktiv · Nur Heap-Komprimierung · Dirty-Log / {{statsSec}}s Statistik",
+    "itemSearchWndValResident": "0 Vorladen · {{suspendSec}} s Pause · Dauerhaft resident (Sofort)"
   },
   "changelog": {
     "upgradeTitle": "Neuigkeiten in Tools3000",

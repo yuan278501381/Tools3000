@@ -335,4 +335,35 @@ describe('PerformancePage (Hardware-Adaptive Memory Governance Matrix)', () => {
     expect(screen.getByText('performancePage.itemSettingsTitle')).toBeDefined();
     expect(screen.getByText('performancePage.itemWatermarkGuardTitle')).toBeDefined();
   });
+
+  it('reflects always-resident search window residency policy dynamically (#131/#116)', async () => {
+    bridgeSpy.mockImplementation(async (method: string) => {
+      if (method === 'perf.getResourceProfile') {
+        return HIGH_CAPACITY_SSD_PROFILE;
+      }
+      if (method === 'general.getSettings') {
+        return { autoReleaseSettingsMemory: true };
+      }
+      if (method === 'search.getSettings') {
+        return {
+          memoryMode: 'idle_trim',
+          idleTrimMinutes: 2,
+          idleStopMinutes: 30,
+          keepWindowResident: true,
+        };
+      }
+      if (method === 'windowManager.getSettings') {
+        return { enabled: false, running: false };
+      }
+      return {};
+    });
+
+    await act(async () => {
+      render(<PerformancePage />);
+    });
+
+    expect(
+      screen.getByText('performancePage.itemSearchWndValResident(suspendSec=25)'),
+    ).toBeDefined();
+  });
 });

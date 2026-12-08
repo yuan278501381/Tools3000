@@ -5,6 +5,7 @@
 #include "core/utils/QuickLookSelectionProvider.h"
 #include "core/config/ConfigManager.h"
 #include "core/logger/Logger.h"
+#include "core/utils/ArkeIntegrationClient.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/WindowContextResolver.h"
 
@@ -28,6 +29,8 @@ namespace {
 
 constexpr const char* kCfgAdapterTc = "/quickLook/adapters/totalCommander";
 constexpr const char* kCfgAdapterCoodesker = "/quickLook/adapters/coodesker";
+constexpr const char* kCfgAdapterOneCommander = "/quickLook/adapters/oneCommander";
+constexpr const char* kCfgAdapterArke = "/quickLook/adapters/arke";
 
 struct ScopedStaComGuard {
     HRESULT hr = E_FAIL;
@@ -132,10 +135,70 @@ struct FocusedUiaSnapshot {
     std::wstring name;
     std::wstring helpText;
     std::wstring value;
+    int controlType = 0;
+    bool isEditableTextInput = false;
+    std::vector<std::wstring> candidateLabels;
 };
 
-/// 仅查询当前唯一 UIA 焦点元素（零全树遍历，典型耗时 < 2ms）
-FocusedUiaSnapshot queryFocusedUiaElementSnapshot() {
+void pushUniqueLabel(std::vector<std::wstring>& out, const std::wstring& s) {
+    if (s.empty() || out.size() >= 16) return;
+    for (const auto& existing : out) {
+        if (existing == s) return;
+    }
+    out.push_back(s);
+}
+
+std::wstring grabBstrAndFree(BSTR b) {
+    if (!b) return {};
+    std::wstring s(b);
+    SysFreeString(b);
+    return s;
+}
+
+void collectElementCandidateLabels(IUIAutomation* uia, IUIAutomationElement* elem, std::vector<std::wstring>& out) {
+    if (!elem || out.size() >= 16) return;
+    BSTR bHelp = nullptr;
+    if (SUCCEEDED(elem->get_CurrentHelpText(&bHelp)) && bHelp) {
+        pushUniqueLabel(out, grabBstrAndFree(bHelp));
+    }
+    ComPtr<IUIAutomationValuePattern> valPat;
+    if (SUCCEEDED(elem->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&valPat))) && valPat) {
+        BSTR bVal = nullptr;
+        if (SUCCEEDED(valPat->get_CurrentValue(&bVal)) && bVal) {
+            pushUniqueLabel(out, grabBstrAndFree(bVal));
+        }
+    }
+    BSTR bName = nullptr;
+    if (SUCCEEDED(elem->get_CurrentName(&bName)) && bName) {
+        pushUniqueLabel(out, grabBstrAndFree(bName));
+    }
+    if (!uia || out.size() >= 16) return;
+
+    VARIANT varText;
+    VariantInit(&varText);
+    varText.vt = VT_I4;
+    varText.lVal = UIA_TextControlTypeId;
+    ComPtr<IUIAutomationCondition> textCond;
+    if (SUCCEEDED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, varText, &textCond)) && textCond) {
+        ComPtr<IUIAutomationElementArray> texts;
+        if (SUCCEEDED(elem->FindAll(TreeScope_Subtree, textCond.Get(), &texts)) && texts) {
+            int count = 0;
+            texts->get_Length(&count);
+            const int capped = (std::min)(count, 8);
+            for (int i = 0; i < capped && out.size() < 16; ++i) {
+                ComPtr<IUIAutomationElement> child;
+                if (FAILED(texts->GetElement(i, &child)) || !child) continue;
+                BSTR bChildName = nullptr;
+                if (SUCCEEDED(child->get_CurrentName(&bChildName)) && bChildName) {
+                    pushUniqueLabel(out, grabBstrAndFree(bChildName));
+                }
+            }
+        }
+    }
+}
+
+/// 仅查询当前唯一 UIA 焦点元素及其浅层容器/选中项（零全树遍历，典型耗时 < 3ms）
+FocusedUiaSnapshot queryFocusedUiaElementSnapshot(bool expandItemCandidates = false) {
     FocusedUiaSnapshot snap{};
     ScopedStaComGuard com;
     ComPtr<IUIAutomation> uia;
@@ -147,26 +210,76 @@ FocusedUiaSnapshot queryFocusedUiaElementSnapshot() {
         return snap;
     }
 
-    auto grabBstr = [](BSTR b) -> std::wstring {
-        if (!b) return {};
-        std::wstring s(b);
-        SysFreeString(b);
-        return s;
-    };
+    CONTROLTYPEID ct = 0;
+    if (SUCCEEDED(focused->get_CurrentControlType(&ct))) {
+        snap.controlType = static_cast<int>(ct);
+    }
+
+    bool hasEditableValue = false;
+    ComPtr<IUIAutomationValuePattern> valPat;
+    if (SUCCEEDED(focused->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&valPat))) && valPat) {
+        BOOL isReadOnly = TRUE;
+        if (SUCCEEDED(valPat->get_CurrentIsReadOnly(&isReadOnly)) && isReadOnly == FALSE) {
+            hasEditableValue = true;
+        }
+        BSTR bVal = nullptr;
+        if (SUCCEEDED(valPat->get_CurrentValue(&bVal)) && bVal) {
+            snap.value = grabBstrAndFree(bVal);
+        }
+    }
+    snap.isEditableTextInput = QuickLookSelectionRegistry::isUiaTextInputControl(snap.controlType, hasEditableValue);
 
     BSTR bName = nullptr;
     if (SUCCEEDED(focused->get_CurrentName(&bName)) && bName) {
-        snap.name = grabBstr(bName);
+        snap.name = grabBstrAndFree(bName);
     }
     BSTR bHelp = nullptr;
     if (SUCCEEDED(focused->get_CurrentHelpText(&bHelp)) && bHelp) {
-        snap.helpText = grabBstr(bHelp);
+        snap.helpText = grabBstrAndFree(bHelp);
     }
-    ComPtr<IUIAutomationValuePattern> valPat;
-    if (SUCCEEDED(focused->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&valPat))) && valPat) {
-        BSTR bVal = nullptr;
-        if (SUCCEEDED(valPat->get_CurrentValue(&bVal)) && bVal) {
-            snap.value = grabBstr(bVal);
+
+    if (!expandItemCandidates || snap.isEditableTextInput) {
+        return snap;
+    }
+
+    pushUniqueLabel(snap.candidateLabels, snap.helpText);
+    pushUniqueLabel(snap.candidateLabels, snap.value);
+    pushUniqueLabel(snap.candidateLabels, snap.name);
+
+    // 1. 若焦点是 ListItem / DataItem / TreeItem 或其内部 DataGridCell，提取当前节点与向上 2 层父项的浅层文本子元素
+    collectElementCandidateLabels(uia.Get(), focused.Get(), snap.candidateLabels);
+
+    ComPtr<IUIAutomationTreeWalker> walker;
+    if (SUCCEEDED(uia->get_ControlViewWalker(&walker)) && walker) {
+        ComPtr<IUIAutomationElement> cur = focused;
+        for (int depth = 0; depth < 2 && cur; ++depth) {
+            ComPtr<IUIAutomationElement> parent;
+            if (FAILED(walker->GetParentElement(cur.Get(), &parent)) || !parent) break;
+            CONTROLTYPEID parentCt = 0;
+            if (SUCCEEDED(parent->get_CurrentControlType(&parentCt)) &&
+                (parentCt == UIA_ListItemControlTypeId ||
+                 parentCt == UIA_DataItemControlTypeId ||
+                 parentCt == UIA_TreeItemControlTypeId)) {
+                collectElementCandidateLabels(uia.Get(), parent.Get(), snap.candidateLabels);
+                break;
+            }
+            cur = parent;
+        }
+    }
+
+    // 2. 若焦点停在 List / DataGrid / Tree 容器本身，尝试通过 SelectionPattern 取出当前选中首项
+    ComPtr<IUIAutomationSelectionPattern> selPat;
+    if (SUCCEEDED(focused->GetCurrentPatternAs(UIA_SelectionPatternId, IID_PPV_ARGS(&selPat))) && selPat) {
+        ComPtr<IUIAutomationElementArray> selItems;
+        if (SUCCEEDED(selPat->GetCurrentSelection(&selItems)) && selItems) {
+            int selCount = 0;
+            selItems->get_Length(&selCount);
+            if (selCount > 0) {
+                ComPtr<IUIAutomationElement> firstSel;
+                if (SUCCEEDED(selItems->GetElement(0, &firstSel)) && firstSel) {
+                    collectElementCandidateLabels(uia.Get(), firstSel.Get(), snap.candidateLabels);
+                }
+            }
         }
     }
     return snap;
@@ -415,6 +528,145 @@ public:
     }
 };
 
+// ── Provider 4: OneCommander (WPF CurrentPathGet + UIA 焦点零剪贴板解析) ──────
+
+class OneCommanderQuickLookProvider final : public IQuickLookSelectionProvider {
+public:
+    const char* id() const noexcept override { return "onecommander"; }
+    bool isEnabled(uint32_t mask) const noexcept override {
+        return (mask & QuickLookAdapterMask::kOneCommander) != 0;
+    }
+
+    bool canHandleFast(
+        HWND,
+        std::wstring_view,
+        std::wstring_view processNameLower,
+        HWND,
+        std::wstring_view focusClass,
+        bool hasCaret,
+        bool inMenuMode) const noexcept override {
+        if (!QuickLookSelectionRegistry::isOneCommanderWindow(processNameLower)) {
+            return false;
+        }
+        if (hasCaret || inMenuMode) return false;
+        if (!focusClass.empty() && QuickLookSelectionRegistry::isTextInputControlClass(focusClass)) {
+            return false;
+        }
+        return true;
+    }
+
+    std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
+        auto res = resolveSelectedFileEx(fgRoot);
+        if (res.status == QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
+            return res.filePath;
+        }
+        return std::nullopt;
+    }
+
+    QuickLookResolveResult resolveSelectedFileEx(HWND fgRoot) const override {
+        QuickLookResolveResult out{};
+        if (!fgRoot || !IsWindow(fgRoot)) return out;
+
+        const FocusedUiaSnapshot uia = queryFocusedUiaElementSnapshot(/*expandItemCandidates=*/true);
+        if (uia.isEditableTextInput) {
+            // WPF 重命名/搜索过滤/路径编辑框获焦：绝不预览并通知钩子层安全透传原始空格
+            out.status = QuickLookResolveStatus::TextInputFocused;
+            return out;
+        }
+
+        // 1. 先检查是否有直接暴露的完整绝对路径（Tooltip / Value / Name）
+        for (const auto& raw : uia.candidateLabels) {
+            if (auto direct = extractExistingFilePathFromRawText(raw); direct.has_value()) {
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = std::move(*direct);
+                return out;
+            }
+        }
+
+        // 2. 毫秒级直取 OneCommander 官方 AutomationId="CurrentPathGet" 当前激活面板目录
+        const std::wstring activeDir = queryOneCommanderCurrentPathW(fgRoot);
+        if (activeDir.empty()) {
+            return out;
+        }
+        const std::vector<std::wstring> dirs{activeDir};
+
+        // 3. 在候选 UIA 文本标签中逐个校验真实存在的文件/文件夹名（自动过滤大小/日期等非文件名列）
+        for (const auto& raw : uia.candidateLabels) {
+            const std::wstring itemName = QuickLookSelectionRegistry::parseOneCommanderItemName(raw);
+            if (itemName.empty()) continue;
+            if (auto hit = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(itemName, dirs);
+                hit.has_value()) {
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = std::move(*hit);
+                return out;
+            }
+        }
+        return out;
+    }
+};
+
+// ── Provider 5: Arke (官方 v1 命名管道 + WM_COPYDATA 原生选中项解析) ──────────
+
+class ArkeQuickLookProvider final : public IQuickLookSelectionProvider {
+public:
+    const char* id() const noexcept override { return "arke"; }
+    bool isEnabled(uint32_t mask) const noexcept override {
+        return (mask & QuickLookAdapterMask::kArke) != 0;
+    }
+
+    bool canHandleFast(
+        HWND,
+        std::wstring_view rootClass,
+        std::wstring_view processNameLower,
+        HWND,
+        std::wstring_view focusClass,
+        bool hasCaret,
+        bool inMenuMode) const noexcept override {
+        if (!QuickLookSelectionRegistry::isArkeWindow(rootClass, processNameLower)) {
+            return false;
+        }
+        if (hasCaret || inMenuMode) return false;
+        if (!focusClass.empty() && QuickLookSelectionRegistry::isTextInputControlClass(focusClass)) {
+            return false;
+        }
+        return true;
+    }
+
+    std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
+        auto res = resolveSelectedFileEx(fgRoot);
+        if (res.status == QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
+            return res.filePath;
+        }
+        return std::nullopt;
+    }
+
+    QuickLookResolveResult resolveSelectedFileEx(HWND fgRoot) const override {
+        QuickLookResolveResult out{};
+        if (!fgRoot || !IsWindow(fgRoot)) return out;
+
+        // 防止在 Arke 路径栏、命令面板或重命名输入框中误吞空格
+        const FocusedUiaSnapshot uia = queryFocusedUiaElementSnapshot(/*expandItemCandidates=*/false);
+        if (uia.isEditableTextInput) {
+            out.status = QuickLookResolveStatus::TextInputFocused;
+            return out;
+        }
+
+        const auto snap = ArkeIntegrationClient::queryWindowState(fgRoot, /*includeSelection=*/true);
+        if (!snap.valid || snap.activeSelectionPathsUtf8.empty()) {
+            return out;
+        }
+        for (const auto& selUtf8 : snap.activeSelectionPathsUtf8) {
+            const std::wstring pathW = WinUtils::utf8ToWstring(selUtf8);
+            if (!pathW.empty() && pathExistsFast(pathW)) {
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = pathW;
+                return out;
+            }
+        }
+        return out;
+    }
+};
+
 struct CollectedQuickLookFocus {
     HWND focusHwnd = nullptr;
     std::wstring focusClass;
@@ -506,6 +758,15 @@ CollectedQuickLookFocus collectQuickLookFocusContext(
 
 // ── QuickLookSelectionRegistry 实现 ──────────────────────────────────────────
 
+QuickLookResolveResult IQuickLookSelectionProvider::resolveSelectedFileEx(HWND fgRoot) const {
+    QuickLookResolveResult out{};
+    if (auto sel = resolveSelectedFile(fgRoot); sel.has_value() && !sel->empty()) {
+        out.status = QuickLookResolveStatus::MatchedFile;
+        out.filePath = std::move(*sel);
+    }
+    return out;
+}
+
 QuickLookSelectionRegistry& QuickLookSelectionRegistry::instance() {
     static QuickLookSelectionRegistry inst;
     return inst;
@@ -515,6 +776,8 @@ QuickLookSelectionRegistry::QuickLookSelectionRegistry() {
     m_providers.push_back(std::make_shared<ExplorerDesktopQuickLookProvider>());
     m_providers.push_back(std::make_shared<TotalCommanderQuickLookProvider>());
     m_providers.push_back(std::make_shared<CoodeskerQuickLookProvider>());
+    m_providers.push_back(std::make_shared<OneCommanderQuickLookProvider>());
+    m_providers.push_back(std::make_shared<ArkeQuickLookProvider>());
 }
 
 void QuickLookSelectionRegistry::registerProvider(std::shared_ptr<IQuickLookSelectionProvider> provider) {
@@ -528,6 +791,8 @@ void QuickLookSelectionRegistry::reloadFromConfig() {
     QuickLookAdapterSettings s{};
     s.totalCommander = cfg.get<bool>(kCfgAdapterTc, true);
     s.coodesker = cfg.get<bool>(kCfgAdapterCoodesker, true);
+    s.oneCommander = cfg.get<bool>(kCfgAdapterOneCommander, true);
+    s.arke = cfg.get<bool>(kCfgAdapterArke, true);
     setAdapterSettings(s);
 }
 
@@ -535,6 +800,8 @@ void QuickLookSelectionRegistry::setAdapterSettings(const QuickLookAdapterSettin
     uint32_t mask = 0;
     if (settings.totalCommander) mask |= QuickLookAdapterMask::kTotalCommander;
     if (settings.coodesker) mask |= QuickLookAdapterMask::kCoodesker;
+    if (settings.oneCommander) mask |= QuickLookAdapterMask::kOneCommander;
+    if (settings.arke) mask |= QuickLookAdapterMask::kArke;
     m_adapterMask.store(mask, std::memory_order_release);
 }
 
@@ -543,6 +810,8 @@ QuickLookAdapterSettings QuickLookSelectionRegistry::getAdapterSettings() const 
     QuickLookAdapterSettings s{};
     s.totalCommander = (mask & QuickLookAdapterMask::kTotalCommander) != 0;
     s.coodesker = (mask & QuickLookAdapterMask::kCoodesker) != 0;
+    s.oneCommander = (mask & QuickLookAdapterMask::kOneCommander) != 0;
+    s.arke = (mask & QuickLookAdapterMask::kArke) != 0;
     return s;
 }
 
@@ -552,6 +821,24 @@ uint32_t QuickLookSelectionRegistry::adapterMask() const noexcept {
 
 bool QuickLookSelectionRegistry::isTextInputControlClass(std::wstring_view focusClass) noexcept {
     return WinUtils::isQuickLookTextInputOrImeClass(focusClass);
+}
+
+bool QuickLookSelectionRegistry::isUiaTextInputControl(int controlTypeId, bool hasEditableValuePattern) noexcept {
+    if (controlTypeId == UIA_EditControlTypeId ||
+        controlTypeId == UIA_DocumentControlTypeId ||
+        controlTypeId == UIA_ComboBoxControlTypeId) {
+        return true;
+    }
+    if (hasEditableValuePattern &&
+        controlTypeId != UIA_ListItemControlTypeId &&
+        controlTypeId != UIA_DataItemControlTypeId &&
+        controlTypeId != UIA_TreeItemControlTypeId &&
+        controlTypeId != UIA_ListControlTypeId &&
+        controlTypeId != UIA_DataGridControlTypeId &&
+        controlTypeId != UIA_TreeControlTypeId) {
+        return true;
+    }
+    return false;
 }
 
 bool QuickLookSelectionRegistry::isTotalCommanderListClass(std::wstring_view focusClass) noexcept {
@@ -568,6 +855,38 @@ bool QuickLookSelectionRegistry::isCoodeskerWindow(
         return true;
     }
     return containsInsensitiveW(rootClass, L"Coodesker");
+}
+
+bool QuickLookSelectionRegistry::isOneCommanderWindow(std::wstring_view processNameLower) noexcept {
+    return processNameLower == L"onecommander.exe" || processNameLower == L"onecommanderv3.exe";
+}
+
+bool QuickLookSelectionRegistry::isArkeWindow(
+    std::wstring_view rootClass,
+    std::wstring_view processNameLower) noexcept {
+    if (rootClass == L"ArkeWindow.Popup") {
+        return false;
+    }
+    if (rootClass == L"ArkeWindow") {
+        return true;
+    }
+    return processNameLower == L"arke.exe";
+}
+
+std::wstring QuickLookSelectionRegistry::parseOneCommanderItemName(std::wstring_view rawItemText) {
+    if (rawItemText.empty()) return {};
+    size_t cut = rawItemText.find_first_of(L"\t\r\n");
+    std::wstring s(cut == std::wstring_view::npos ? rawItemText : rawItemText.substr(0, cut));
+    while (!s.empty() && std::iswspace(s.front())) s.erase(s.begin());
+    while (!s.empty() && std::iswspace(s.back())) s.pop_back();
+    if (s.empty() || s == L"." || s == L".." ||
+        s.find(L'\\') != std::wstring::npos || s.find(L'/') != std::wstring::npos ||
+        s.find(L':') != std::wstring::npos || s.find(L'*') != std::wstring::npos ||
+        s.find(L'?') != std::wstring::npos || s.find(L'<') != std::wstring::npos ||
+        s.find(L'>') != std::wstring::npos || s.find(L'|') != std::wstring::npos) {
+        return {};
+    }
+    return s;
 }
 
 std::wstring QuickLookSelectionRegistry::parseTotalCommanderItemName(std::wstring_view rawItemText) {
@@ -683,7 +1002,20 @@ std::optional<std::wstring> QuickLookSelectionRegistry::resolveSelectedFileForFo
 }
 
 std::optional<std::wstring> QuickLookSelectionRegistry::resolveSelectedFileForWindow(HWND fgHwnd) const {
-    if (!fgHwnd || !IsWindow(fgHwnd) || IsIconic(fgHwnd)) return std::nullopt;
+    auto res = resolveSelectedFileExForWindow(fgHwnd);
+    if (res.status == QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
+        return res.filePath;
+    }
+    return std::nullopt;
+}
+
+QuickLookResolveResult QuickLookSelectionRegistry::resolveSelectedFileExForForeground() const {
+    return resolveSelectedFileExForWindow(GetForegroundWindow());
+}
+
+QuickLookResolveResult QuickLookSelectionRegistry::resolveSelectedFileExForWindow(HWND fgHwnd) const {
+    QuickLookResolveResult out{};
+    if (!fgHwnd || !IsWindow(fgHwnd) || IsIconic(fgHwnd)) return out;
     HWND fgRoot = GetAncestor(fgHwnd, GA_ROOT);
     if (!fgRoot) fgRoot = fgHwnd;
 
@@ -698,7 +1030,7 @@ std::optional<std::wstring> QuickLookSelectionRegistry::resolveSelectedFileForWi
     const CollectedQuickLookFocus focus = collectQuickLookFocusContext(
         fgRoot, rootClass, /*checkGlobalForegroundThread=*/isCurrentForeground);
     if (focus.hasCaret || focus.inMenuMode || focus.blockedByInputOrForeignFocus) {
-        return std::nullopt;
+        return out;
     }
 
     const uint32_t mask = m_adapterMask.load(std::memory_order_acquire);
@@ -718,8 +1050,12 @@ std::optional<std::wstring> QuickLookSelectionRegistry::resolveSelectedFileForWi
 
     for (const auto& provider : matched) {
         try {
-            if (auto resolved = provider->resolveSelectedFile(fgRoot); resolved.has_value()) {
-                return resolved;
+            QuickLookResolveResult res = provider->resolveSelectedFileEx(fgRoot);
+            if (res.status == QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
+                return res;
+            }
+            if (res.status == QuickLookResolveStatus::TextInputFocused) {
+                return res;
             }
         } catch (const std::exception& ex) {
             LOG_WARN("QuickLookSelectionRegistry: provider {} threw exception: {}", provider->id(), ex.what());
@@ -727,7 +1063,7 @@ std::optional<std::wstring> QuickLookSelectionRegistry::resolveSelectedFileForWi
             LOG_WARN("QuickLookSelectionRegistry: provider {} threw unknown exception", provider->id());
         }
     }
-    return std::nullopt;
+    return out;
 }
 
 }  // namespace tools3000::core

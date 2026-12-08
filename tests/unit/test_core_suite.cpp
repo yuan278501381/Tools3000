@@ -51,6 +51,7 @@
 #include "core/commands/BuiltinCommandBus.h"
 #include "core/commands/SmartScrollController.h"
 #include "core/utils/ActiveFolderDetector.h"
+#include "core/utils/ArkeIntegrationClient.h"
 #include "core/utils/DiskAwareWarmupScheduler.h"
 #include "core/utils/DragCursorUtils.h"
 #include "core/utils/SystemResourceProfile.h"

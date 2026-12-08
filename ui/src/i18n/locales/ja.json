@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Total Commander のファイル一覧でスペースキーによるプレビューを有効化（無効で従来の選択動作を維持）",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Coodesker のデスクトップボックスやマップフォルダー内でスペースキーによるプレビューを有効化",
-    "toggleFailed": "モジュール状態の更新に失敗しました"
+    "toggleFailed": "モジュール状態の更新に失敗しました",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "OneCommanderでファイル選択時にSpaceキーでクイックプレビュー（名前変更・フィルタ入力時は自動回避）",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Arkeでファイル選択時にSpaceキーでクイックプレビュー（公式統合API経由）"
   },
   "capture": {
     "title": "キャプチャ設定",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "検索結果のクイックプレビュー",
     "previewShortcutScopeBadge": "検索内のみ",
     "previewShortcutDesc": "検索ウィンドウ内で選択中のファイルを即座にプレビューします（もう一度押すか Esc で閉じます。結果一覧フォーカス時は Space でもプレビュー可能）。",
-    "previewShortcutReservedHint": "検索ウィンドウの組み込みキーと重複しています（Enter / Ctrl+C / F5 / Esc）"
+    "previewShortcutReservedHint": "検索ウィンドウの組み込みキーと重複しています（Enter / Ctrl+C / F5 / Esc）",
+    "windowResidencyTitle": "検索ウィンドウ常駐ポリシー",
+    "windowResidencyAuto": "アイドル自動解放（既定）",
+    "windowResidencyResident": "常駐・即時表示",
+    "windowResidencyAutoDesc": "既定：非表示後にアイドル時間（5〜20分）が経過するとレンダラーを解放してメモリを節約します。解放後の再起動には約2秒かかります。",
+    "windowResidencyResidentDesc": "常駐モード：起動時プリロード0を維持しつつ、初回表示後にウィンドウを保持（非表示時は軽量サスペンドでCPU約0%）。以降のAlt+Spaceが約30〜80msで即時表示されます（追加メモリ約70〜120MB）。"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "クロス媒体ページング防止・安全ヒープ圧縮・低 I/O 保護",
     "itemHeapGuardDesc": "コールド時に自プロセス UCRT・既定ヒープのみ圧縮。HDD では強制ページアウトを抑止してカクつきを防止し、ダーティログ制御・{{statsSec}} 秒統計保存で 1000Hz 熱経路を完全回避します",
     "itemHeapGuardVal": "2.5〜5.5秒デバウンス・自ヒープ圧縮・遅延ログ / 統計 {{statsSec}}秒",
-    "itemHeapGuardValHdd": "HDD ページング防止有効・ヒープのみ圧縮・遅延ログ / 統計 {{statsSec}}秒"
+    "itemHeapGuardValHdd": "HDD ページング防止有効・ヒープのみ圧縮・遅延ログ / 統計 {{statsSec}}秒",
+    "itemSearchWndValResident": "起動時プリロード0 · {{suspendSec}}秒サスペンド · 常駐維持（解放なし）"
   },
   "changelog": {
     "upgradeTitle": "新バージョンへ更新されました",

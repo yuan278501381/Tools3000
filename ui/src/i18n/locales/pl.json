@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Spacja w Total Commanderze uruchamia podgląd (wyłącz, aby zachować natywne zaznaczanie)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Spacja na plikach w boksach i folderach Coodesker uruchamia podgląd",
-    "toggleFailed": "Nie udało się zaktualizować stanu modułu"
+    "toggleFailed": "Nie udało się zaktualizować stanu modułu",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "Naciśnij Spację na plikach w OneCommander dla szybkiego podglądu (automatycznie ustępuje przy zmianie nazwy/filtrowaniu)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Naciśnij Spację na plikach w Arke dla szybkiego podglądu przez natywne API Arke"
   },
   "capture": {
     "title": "Ustawienia zrzutów ekranu",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "Podgląd wyniku QuickLook",
     "previewShortcutScopeBadge": "Tylko w wyszukiwarce",
     "previewShortcutDesc": "Wyświetlaj podgląd zaznaczonego pliku bezpośrednio w oknie wyszukiwania (naciśnij ponownie lub Esc, aby zamknąć; działa również Spacja, gdy fokus jest na liście wyników).",
-    "previewShortcutReservedHint": "Koliduje z wbudowanym klawiszem okna wyszukiwania (Enter / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "Koliduje z wbudowanym klawiszem okna wyszukiwania (Enter / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "Utrzymywanie okna wyszukiwania",
+    "windowResidencyAuto": "Zwalnianie w bezczynności (Domyślne)",
+    "windowResidencyResident": "Zawsze w pamięci (Natychmiast)",
+    "windowResidencyAutoDesc": "Domyślnie: zwalnia renderer ukrytego okna po 5–20 min bezczynności, aby oszczędzać pamięć RAM; ponowne otwarcie trwa ok. 2 s.",
+    "windowResidencyResidentDesc": "Tryb natychmiastowy: brak wstępnego ładowania przy starcie; utrzymuje okno gotowe po pierwszym otwarciu (wstrzymane ~0% CPU), otwierając Alt+Space w ~30–80 ms (+70–120 MB RAM)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "Ochrona przed stronicowaniem, bezpieczne kompaktowanie sterty i niski zapis I/O",
     "itemHeapGuardDesc": "Kompaktuje wyłącznie stertę UCRT i domyślną stertę procesu na zimnej ścieżce; dyski HDD pomijają wymuszanie pliku stronicowania (zero mielenia pagefile); zapis dzienników bramkowany zmianami i zapis statystyk co {{statsSec}} s z całkowitym pominięciem haków 1000 Hz",
     "itemHeapGuardVal": "Odbicie 2,5–5,5 s · Własna sterta · Dziennik zmian / statystyki co {{statsSec}} s",
-    "itemHeapGuardValHdd": "Ochrona stronicowania HDD aktywna · Tylko sterta · Dziennik / statystyki {{statsSec}} s"
+    "itemHeapGuardValHdd": "Ochrona stronicowania HDD aktywna · Tylko sterta · Dziennik / statystyki {{statsSec}} s",
+    "itemSearchWndValResident": "0 preładowania · Wstrzymanie {{suspendSec}} s · Zawsze w pamięci (Natychmiast)"
   },
   "changelog": {
     "upgradeTitle": "Co nowego w Tools3000",
