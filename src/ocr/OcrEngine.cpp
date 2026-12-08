@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // OcrEngine.cpp — 双引擎高精度离线文字识别 (PP-OCRv4 OpenCV DNN + 增强版 Windows.Media.Ocr)
-//                 及 OpenCV quirc 二维码检测、字符级 charBoxes 切分与 XY-Cut 分栏重排
+//                 及 ZXing-C++ 三层级联二维码/条码引擎、字符级 charBoxes 切分与 XY-Cut 分栏重排
 //
 // 版权声明: Copyright (c) 2026 Yy1 (yuan278501381). All rights reserved.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -17,6 +17,8 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/objdetect.hpp>
 #include <opencv2/objdetect/barcode.hpp>
+
+#include <ZXing/ReadBarcode.h>
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -1698,41 +1700,97 @@ cv::Mat OcrEngine::enhanceImageForRecognition(const cv::Mat& image, bool* outInv
     return bgr;
 }
 
+namespace {
+
+std::string normalizeBarcodeFormatName(ZXing::BarcodeFormat fmt) {
+    switch (fmt) {
+        case ZXing::BarcodeFormat::QRCode: return "QR_CODE";
+        case ZXing::BarcodeFormat::MicroQRCode: return "MICRO_QR_CODE";
+        case ZXing::BarcodeFormat::RMQRCode: return "RMQR_CODE";
+        case ZXing::BarcodeFormat::EAN13: return "EAN_13";
+        case ZXing::BarcodeFormat::EAN8: return "EAN_8";
+        case ZXing::BarcodeFormat::UPCA: return "UPC_A";
+        case ZXing::BarcodeFormat::UPCE: return "UPC_E";
+        case ZXing::BarcodeFormat::DataMatrix: return "DATA_MATRIX";
+        case ZXing::BarcodeFormat::PDF417: return "PDF_417";
+        case ZXing::BarcodeFormat::Aztec: return "AZTEC";
+        default: {
+            std::string raw = ZXing::ToString(fmt);
+            std::replace(raw.begin(), raw.end(), '-', '_');
+            return raw.empty() ? std::string("BARCODE") : raw;
+        }
+    }
+}
+
+/// 采样灰度图四边外缘均值判断底色倾向，用于自动决定 Quiet Zone 静默边填充色（亮底补白、暗底补黑）
+uint8_t estimateQuietZoneFillValue(const cv::Mat& gray) noexcept {
+    if (gray.empty() || gray.cols < 4 || gray.rows < 4) return 255;
+    const int band = (std::min)(4, (std::min)(gray.cols, gray.rows) / 4);
+    const int safeBand = (std::max)(1, band);
+    const double topMean = cv::mean(gray.rowRange(0, safeBand))[0];
+    const double botMean = cv::mean(gray.rowRange(gray.rows - safeBand, gray.rows))[0];
+    const double leftMean = cv::mean(gray.colRange(0, safeBand))[0];
+    const double rightMean = cv::mean(gray.colRange(gray.cols - safeBand, gray.cols))[0];
+    const double edgeAvg = 0.25 * (topMean + botMean + leftMean + rightMean);
+    return (edgeAvg < 110.0) ? static_cast<uint8_t>(0) : static_cast<uint8_t>(255);
+}
+
+cv::Mat padQuietZone(const cv::Mat& gray, int padPx, uint8_t borderVal) {
+    if (padPx <= 0) {
+        return gray.isContinuous() ? gray : gray.clone();
+    }
+    cv::Mat out;
+    cv::copyMakeBorder(gray, out, padPx, padPx, padPx, padPx, cv::BORDER_CONSTANT, cv::Scalar(borderVal));
+    return out;
+}
+
+} // namespace
+
 std::vector<OcrQrResult> OcrEngine::detectQrCodes(const cv::Mat& image) {
     std::vector<OcrQrResult> qrResults;
     if (image.empty() || image.cols < 16 || image.rows < 16) {
         return qrResults;
     }
 
+    const auto scanStart = std::chrono::steady_clock::now();
+    const char* hitLayer = "none";
+
     try {
-        float invScale = 1.0f;
+        constexpr int kMaxBaseLongSide = 2400;
+        constexpr int kCompactSmallSide = 160;
+        constexpr int kQuietZoneMinPx = 16;
+        constexpr int kQuietZoneMaxPx = 36;
+        constexpr int kOpenCvFallbackMaxSide = 1280;
+
+        float baseInvScale = 1.0f;
         cv::Mat scaledSrc = image;
-        const int maxSide = (std::max)(image.cols, image.rows);
-        const int minSide = (std::min)(image.cols, image.rows);
-        if (maxSide > 1280) {
-            const float sc = 1120.0f / static_cast<float>(maxSide);
+        const int origMaxSide = (std::max)(image.cols, image.rows);
+        if (origMaxSide > kMaxBaseLongSide) {
+            const float sc = static_cast<float>(kMaxBaseLongSide) / static_cast<float>(origMaxSide);
             cv::resize(image, scaledSrc, cv::Size(), sc, sc, cv::INTER_AREA);
-            invScale = 1.0f / sc;
-        } else if (minSide < 140) {
-            cv::resize(image, scaledSrc, cv::Size(), 2.0, 2.0, cv::INTER_CUBIC);
-            invScale = 0.5f;
+            baseInvScale = 1.0f / sc;
         }
 
-        cv::Mat work;
+        cv::Mat baseGray;
         if (scaledSrc.channels() == 1) {
-            work = scaledSrc;
+            baseGray = scaledSrc.isContinuous() ? scaledSrc : scaledSrc.clone();
         } else if (scaledSrc.channels() == 3) {
-            cv::cvtColor(scaledSrc, work, cv::COLOR_BGR2GRAY);
+            cv::cvtColor(scaledSrc, baseGray, cv::COLOR_BGR2GRAY);
         } else if (scaledSrc.channels() == 4) {
-            cv::cvtColor(scaledSrc, work, cv::COLOR_BGRA2GRAY);
+            cv::cvtColor(scaledSrc, baseGray, cv::COLOR_BGRA2GRAY);
         } else {
             return qrResults;
         }
+        if (baseGray.type() != CV_8UC1) {
+            baseGray.convertTo(baseGray, CV_8UC1);
+        }
 
-        cv::QRCodeDetector detector;
-        auto appendDecoded = [&](const std::string& text, const cv::Mat& points, int rowIdx, float passInvScale,
-                                 const std::string& format = "QR_CODE",
-                                 cv::Point2f passOffset = {0.0f, 0.0f}) {
+        auto appendDecodedQuad = [&](const std::string& text,
+                                     const std::array<cv::Point2f, 4>& rawPts,
+                                     bool hasPts,
+                                     float passInvScale,
+                                     const std::string& format,
+                                     cv::Point2f passOffset = {0.0f, 0.0f}) {
             if (text.empty()) return;
             for (const auto& existing : qrResults) {
                 if (existing.text == text) return;
@@ -1744,23 +1802,12 @@ std::vector<OcrQrResult> OcrEngine::detectQrCodes(const cv::Mat& image) {
 
             float minX = FLT_MAX, minY = FLT_MAX, maxX = -FLT_MAX, maxY = -FLT_MAX;
             bool validPts = false;
-            if (rowIdx >= 0 && points.rows > rowIdx && points.cols == 4 && points.type() == CV_32FC2) {
-                const auto* rowPts = points.ptr<cv::Point2f>(rowIdx);
+            if (hasPts) {
                 for (size_t k = 0; k < 4; ++k) {
-                    const float px = std::clamp(rowPts[k].x * passInvScale + passOffset.x, 0.0f, static_cast<float>(image.cols));
-                    const float py = std::clamp(rowPts[k].y * passInvScale + passOffset.y, 0.0f, static_cast<float>(image.rows));
-                    item.corners[k] = {px, py};
-                    minX = (std::min)(minX, px);
-                    minY = (std::min)(minY, py);
-                    maxX = (std::max)(maxX, px);
-                    maxY = (std::max)(maxY, py);
-                }
-                validPts = (maxX > minX) && (maxY > minY);
-            } else if (points.total() == 4 && points.type() == CV_32FC2) {
-                const auto* rawPts = points.ptr<cv::Point2f>();
-                for (size_t k = 0; k < 4; ++k) {
-                    const float px = std::clamp(rawPts[k].x * passInvScale + passOffset.x, 0.0f, static_cast<float>(image.cols));
-                    const float py = std::clamp(rawPts[k].y * passInvScale + passOffset.y, 0.0f, static_cast<float>(image.rows));
+                    const float px = std::clamp(rawPts[k].x * passInvScale + passOffset.x,
+                                                0.0f, static_cast<float>(image.cols));
+                    const float py = std::clamp(rawPts[k].y * passInvScale + passOffset.y,
+                                                0.0f, static_cast<float>(image.rows));
                     item.corners[k] = {px, py};
                     minX = (std::min)(minX, px);
                     minY = (std::min)(minY, py);
@@ -1782,69 +1829,77 @@ std::vector<OcrQrResult> OcrEngine::detectQrCodes(const cv::Mat& image) {
             qrResults.push_back(std::move(item));
         };
 
-        auto collectPointBoxes = [](const cv::Mat& pts, int maxW, int maxH, std::vector<cv::Rect>& outBoxes) {
-            if (pts.empty() || pts.type() != CV_32FC2) return;
-            auto addQuad = [&](const cv::Point2f* q) {
-                float minX = FLT_MAX, minY = FLT_MAX, maxX = -FLT_MAX, maxY = -FLT_MAX;
-                for (int k = 0; k < 4; ++k) {
-                    minX = (std::min)(minX, q[k].x);
-                    minY = (std::min)(minY, q[k].y);
-                    maxX = (std::max)(maxX, q[k].x);
-                    maxY = (std::max)(maxY, q[k].y);
-                }
-                if (maxX > minX + 4.0f && maxY > minY + 4.0f) {
-                    const int x0 = std::clamp(static_cast<int>(std::floor(minX)), 0, maxW - 1);
-                    const int y0 = std::clamp(static_cast<int>(std::floor(minY)), 0, maxH - 1);
-                    const int x1 = std::clamp(static_cast<int>(std::ceil(maxX)), x0 + 1, maxW);
-                    const int y1 = std::clamp(static_cast<int>(std::ceil(maxY)), y0 + 1, maxH);
-                    outBoxes.emplace_back(x0, y0, x1 - x0, y1 - y0);
-                }
-            };
-            if (pts.cols == 4 && pts.rows >= 1) {
-                for (int r = 0; r < pts.rows; ++r) {
-                    addQuad(pts.ptr<cv::Point2f>(r));
-                }
-            } else if (pts.total() == 4) {
-                addQuad(pts.ptr<cv::Point2f>());
+        auto appendOpenCvDecoded = [&](const std::string& text, const cv::Mat& points, int rowIdx,
+                                       float passInvScale, const std::string& format = "QR_CODE",
+                                       cv::Point2f passOffset = {0.0f, 0.0f}) {
+            std::array<cv::Point2f, 4> quad{};
+            bool hasPts = false;
+            if (rowIdx >= 0 && points.rows > rowIdx && points.cols == 4 && points.type() == CV_32FC2) {
+                const auto* rowPts = points.ptr<cv::Point2f>(rowIdx);
+                for (size_t k = 0; k < 4; ++k) quad[k] = rowPts[k];
+                hasPts = true;
+            } else if (points.total() == 4 && points.type() == CV_32FC2) {
+                const auto* rawPts = points.ptr<cv::Point2f>();
+                for (size_t k = 0; k < 4; ++k) quad[k] = rawPts[k];
+                hasPts = true;
             }
+            appendDecodedQuad(text, quad, hasPts, passInvScale, format, passOffset);
         };
 
-        auto runPass = [&](const cv::Mat& passGray,
-                           float passInvScale,
-                           bool tryMulti,
-                           cv::Point2f passOffset = {0.0f, 0.0f},
-                           std::vector<cv::Rect>* outCandidateBoxes = nullptr) {
-            if (tryMulti) {
-                std::vector<std::string> decoded;
-                cv::Mat points;
-                try {
-                    (void)detector.detectAndDecodeMulti(passGray, decoded, points);
-                } catch (...) {
-                }
-                const int numCodes = static_cast<int>(decoded.size());
-                for (int i = 0; i < numCodes; ++i) {
-                    appendDecoded(decoded[static_cast<size_t>(i)], points, i, passInvScale, "QR_CODE", passOffset);
-                }
-                if (qrResults.empty() && outCandidateBoxes && !points.empty()) {
-                    collectPointBoxes(points, passGray.cols, passGray.rows, *outCandidateBoxes);
-                }
+        auto runZxingPass = [&](const cv::Mat& grayPass,
+                                float passInvScale,
+                                int padPx,
+                                cv::Point2f passOffset,
+                                ZXing::Binarizer binarizer,
+                                ZXing::BarcodeFormats formats,
+                                bool isPure = false) -> bool {
+            if (grayPass.empty() || grayPass.cols < 16 || grayPass.rows < 16) return false;
+            const cv::Mat continuous = grayPass.isContinuous() ? grayPass : grayPass.clone();
+
+            ZXing::ReaderOptions opts;
+            opts.setTryHarder(true);
+            opts.setTryRotate(true);
+            opts.setTryInvert(true);
+            opts.setTryDownscale(true);
+            opts.setBinarizer(binarizer);
+            opts.setTextMode(ZXing::TextMode::Plain);
+            opts.setFormats(formats);
+            opts.setIsPure(isPure);
+
+            const ZXing::ImageView view(
+                continuous.data,
+                continuous.cols,
+                continuous.rows,
+                ZXing::ImageFormat::Lum,
+                static_cast<int>(continuous.step));
+
+            const size_t beforeCount = qrResults.size();
+            const ZXing::Barcodes barcodes = ZXing::ReadBarcodes(view, opts);
+            for (const auto& b : barcodes) {
+                if (!b.isValid()) continue;
+                const std::string text = b.text();
+                if (text.empty()) continue;
+
+                const auto& pos = b.position();
+                const float fPad = static_cast<float>(padPx);
+                std::array<cv::Point2f, 4> quad = {
+                    cv::Point2f(static_cast<float>(pos.topLeft().x) - fPad,
+                                static_cast<float>(pos.topLeft().y) - fPad),
+                    cv::Point2f(static_cast<float>(pos.topRight().x) - fPad,
+                                static_cast<float>(pos.topRight().y) - fPad),
+                    cv::Point2f(static_cast<float>(pos.bottomRight().x) - fPad,
+                                static_cast<float>(pos.bottomRight().y) - fPad),
+                    cv::Point2f(static_cast<float>(pos.bottomLeft().x) - fPad,
+                                static_cast<float>(pos.bottomLeft().y) - fPad)
+                };
+                appendDecodedQuad(text, quad, true, passInvScale,
+                                  normalizeBarcodeFormatName(b.format()), passOffset);
             }
-            if (qrResults.empty()) {
-                cv::Mat singlePoints;
-                std::string singleDecoded;
-                try {
-                    singleDecoded = detector.detectAndDecode(passGray, singlePoints);
-                } catch (...) {
-                }
-                appendDecoded(singleDecoded, singlePoints, 0, passInvScale, "QR_CODE", passOffset);
-                if (qrResults.empty() && outCandidateBoxes && !singlePoints.empty()) {
-                    collectPointBoxes(singlePoints, passGray.cols, passGray.rows, *outCandidateBoxes);
-                }
-            }
+            return qrResults.size() > beforeCount;
         };
 
         // 轻量级 QR 回字形 Finder Pattern 嵌套方阵簇预筛器（~1.5ms）：
-        // 仅用于大尺寸图像在 1x 未命中时精准定位极小/倾斜 QR 候选局部 ROI，彻底消除无码纯文字大图 2x 全图放大长尾
+        // 用于大图在全图扫描未命中时精准定位角落小码 / 圆点艺术码局部 ROI，避免全图盲目放大
         auto findQrCandidateRois = [](const cv::Mat& grayImg) -> std::vector<cv::Rect> {
             std::vector<cv::Rect> rois;
             if (grayImg.empty() || grayImg.cols < 48 || grayImg.rows < 48) return rois;
@@ -1871,7 +1926,7 @@ std::vector<OcrQrResult> OcrEngine::detectQrCodes(const cv::Mat& image) {
                 const int firstChild = hierarchy[i][2];
                 if (firstChild < 0 || contours[i].size() < 4u) continue;
                 const cv::Rect r0 = cv::boundingRect(contours[i]);
-                if (r0.width < 9 || r0.height < 9 || r0.width > 160 || r0.height > 160) continue;
+                if (r0.width < 9 || r0.height < 9 || r0.width > 180 || r0.height > 180) continue;
                 const float aspect = static_cast<float>(r0.width) / static_cast<float>(r0.height);
                 if (aspect < 0.42f || aspect > 2.40f) continue;
 
@@ -1918,7 +1973,6 @@ std::vector<OcrQrResult> OcrEngine::detectQrCodes(const cv::Mat& image) {
 
             if (cands.size() < 2u) return rois;
 
-            // 将空间邻近且尺度相近的 Finder Pattern 聚类成 QR 码候选簇
             std::vector<uint8_t> visited(cands.size(), 0);
             struct ScoredRoi {
                 cv::Rect roi;
@@ -1955,7 +2009,6 @@ std::vector<OcrQrResult> OcrEngine::detectQrCodes(const cv::Mat& image) {
                 }
 
                 const int totalCnt = static_cast<int>(queue.size());
-                // 过滤偶发双层文字/UI 图标：需至少包含 2 个三层回字形，或 1 个三层 + 邻近二层，或 >=3 个同尺度嵌套方框
                 if (tripleCount >= 2 || (tripleCount >= 1 && totalCnt >= 2) || totalCnt >= 3) {
                     const int pad = (std::max)(
                         static_cast<int>(std::ceil(maxFinder * 2.5f)),
@@ -1967,8 +2020,8 @@ std::vector<OcrQrResult> OcrEngine::detectQrCodes(const cv::Mat& image) {
                     const cv::Rect roi(rx0, ry0, rx1 - rx0, ry1 - ry0);
                     const int64_t roiArea = static_cast<int64_t>(roi.width) * static_cast<int64_t>(roi.height);
                     if (roi.width >= 32 && roi.height >= 32 &&
-                        roi.width <= 640 && roi.height <= 640 &&
-                        roiArea * 100LL <= imgArea * 60LL) {
+                        roi.width <= 760 && roi.height <= 760 &&
+                        roiArea * 100LL <= imgArea * 70LL) {
                         scored.push_back({roi, tripleCount * 4 + totalCnt});
                     }
                 }
@@ -1982,7 +2035,7 @@ std::vector<OcrQrResult> OcrEngine::detectQrCodes(const cv::Mat& image) {
                 for (auto& existing : rois) {
                     if ((existing & s.roi).area() > 0) {
                         const cv::Rect u = existing | s.roi;
-                        if (u.width <= 640 && u.height <= 640) {
+                        if (u.width <= 760 && u.height <= 760) {
                             existing = u;
                             merged = true;
                             break;
@@ -1997,111 +2050,277 @@ std::vector<OcrQrResult> OcrEngine::detectQrCodes(const cv::Mat& image) {
             return rois;
         };
 
-        auto decodeCandidateRois = [&](const cv::Mat& baseGray,
-                                       const std::vector<cv::Rect>& candidateRois,
-                                       float baseInvScale,
-                                       bool try1xFirst) {
-            for (const auto& rawRoi : candidateRois) {
-                const cv::Rect roi = rawRoi & cv::Rect(0, 0, baseGray.cols, baseGray.rows);
-                if (roi.width < 24 || roi.height < 24) continue;
-                const cv::Mat patch = baseGray(roi);
-                const cv::Point2f offset(
-                    static_cast<float>(roi.x) * baseInvScale,
-                    static_cast<float>(roi.y) * baseInvScale);
-                if (try1xFirst) {
-                    runPass(patch, baseInvScale, /*tryMulti=*/false, offset);
-                    if (!qrResults.empty()) break;
-                }
-                cv::Mat patchUp2;
-                cv::resize(patch, patchUp2, cv::Size(), 2.0, 2.0, cv::INTER_CUBIC);
-                runPass(patchUp2, baseInvScale * 0.5f, /*tryMulti=*/false, offset);
-                if (!qrResults.empty()) break;
+        // ── 艺术/圆点/中心 Logo/低对比度多形态学强化解码器（仅在 L1 未命中时按需触发）──
+        auto runArtisticEnhancementPasses = [&](const cv::Mat& targetGray,
+                                                float passInvScale,
+                                                cv::Point2f passOffset) -> bool {
+            const int minDim = (std::min)(targetGray.cols, targetGray.rows);
+            const int padPx = std::clamp(minDim / 16, kQuietZoneMinPx, kQuietZoneMaxPx);
+            const uint8_t borderVal = estimateQuietZoneFillValue(targetGray);
+            const bool isDarkCanvas = (borderVal == 0);
+            const cv::Mat padded = padQuietZone(targetGray, padPx, borderVal);
+            const auto matrixFormats = ZXing::BarcodeFormat::MatrixCodes;
+
+            // L2.1: GlobalHistogram 二值化器（对纯白/纯黑 UI 弹窗截图比局部块阈值更抗空白漂移）
+            if (runZxingPass(padded, passInvScale, padPx, passOffset,
+                             ZXing::Binarizer::GlobalHistogram, ZXing::BarcodeFormat::Any)) {
+                hitLayer = "L2-global-hist";
+                return true;
             }
+
+            // L2.2: 形态学圆点桥接（Chrome 恐龙码 / 微信圆点液化码专属：用 3x3 椭圆核桥接相邻圆点 1~3px 微缝）
+            auto applyDotBridge = [&](const cv::Mat& src, int kernelSize, int morphShape) {
+                cv::Mat bridged;
+                const cv::Mat kernel = cv::getStructuringElement(morphShape, cv::Size(kernelSize, kernelSize));
+                if (isDarkCanvas) {
+                    cv::dilate(src, bridged, kernel);
+                } else {
+                    cv::erode(src, bridged, kernel);
+                }
+                return bridged;
+            };
+
+            {
+                const cv::Mat bridged3 = applyDotBridge(padded, 3, cv::MORPH_ELLIPSE);
+                if (runZxingPass(bridged3, passInvScale, padPx, passOffset,
+                                 ZXing::Binarizer::LocalAverage, matrixFormats) ||
+                    runZxingPass(bridged3, passInvScale, padPx, passOffset,
+                                 ZXing::Binarizer::GlobalHistogram, matrixFormats)) {
+                    hitLayer = "L2-dot-bridge-3x3";
+                    return true;
+                }
+            }
+
+            // L2.3: 高斯柔化 + Otsu 全局二值化（将分离圆点与圆角定位框柔化连通为规范等高线方块）
+            {
+                cv::Mat blurred, otsu;
+                cv::GaussianBlur(padded, blurred, cv::Size(3, 3), 0.0);
+                cv::threshold(blurred, otsu, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+                if (runZxingPass(otsu, passInvScale, padPx, passOffset,
+                                 ZXing::Binarizer::FixedThreshold, matrixFormats)) {
+                    hitLayer = "L2-blur-otsu-3x3";
+                    return true;
+                }
+                if (minDim >= 320) {
+                    cv::GaussianBlur(padded, blurred, cv::Size(5, 5), 0.0);
+                    cv::threshold(blurred, otsu, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+                    if (runZxingPass(otsu, passInvScale, padPx, passOffset,
+                                     ZXing::Binarizer::FixedThreshold, matrixFormats)) {
+                        hitLayer = "L2-blur-otsu-5x5";
+                        return true;
+                    }
+                }
+            }
+
+            // L2.4: 适度降采样 0.5x + 3x3 轻桥接（专克高清大尺寸圆点码：把 3~5px 粗点间隙压至 1~2px 后一拍即连）
+            if (minDim >= 260) {
+                cv::Mat halfGray;
+                cv::resize(targetGray, halfGray, cv::Size(), 0.5, 0.5, cv::INTER_AREA);
+                const int halfPad = std::clamp((std::min)(halfGray.cols, halfGray.rows) / 16,
+                                               kQuietZoneMinPx, kQuietZoneMaxPx);
+                const cv::Mat halfPadded = padQuietZone(halfGray, halfPad, borderVal);
+                const float halfInvScale = passInvScale * 2.0f;
+
+                if (runZxingPass(halfPadded, halfInvScale, halfPad, passOffset,
+                                 ZXing::Binarizer::LocalAverage, matrixFormats)) {
+                    hitLayer = "L2-half-scale";
+                    return true;
+                }
+                const cv::Mat halfBridged = applyDotBridge(halfPadded, 3, cv::MORPH_ELLIPSE);
+                if (runZxingPass(halfBridged, halfInvScale, halfPad, passOffset,
+                                 ZXing::Binarizer::LocalAverage, matrixFormats) ||
+                    runZxingPass(halfBridged, halfInvScale, halfPad, passOffset,
+                                 ZXing::Binarizer::GlobalHistogram, matrixFormats)) {
+                    hitLayer = "L2-half-dot-bridge";
+                    return true;
+                }
+            }
+
+            // L2.5: 强力 5x5 圆点桥接（仅在模块尺寸较大的中高清截选上启用）
+            if (minDim >= 360) {
+                const cv::Mat bridged5 = applyDotBridge(padded, 5, cv::MORPH_ELLIPSE);
+                if (runZxingPass(bridged5, passInvScale, padPx, passOffset,
+                                 ZXing::Binarizer::GlobalHistogram, matrixFormats)) {
+                    hitLayer = "L2-dot-bridge-5x5";
+                    return true;
+                }
+            }
+
+            // L2.6: 低对比度 / 灰底水印码 CLAHE 增强 + 2x 放大微码兜底
+            if ((std::max)(targetGray.cols, targetGray.rows) <= 1200) {
+                cv::Mat claheImg;
+                auto clahe = cv::createCLAHE(2.5, cv::Size(8, 8));
+                clahe->apply(padded, claheImg);
+                if (runZxingPass(claheImg, passInvScale, padPx, passOffset,
+                                 ZXing::Binarizer::LocalAverage, ZXing::BarcodeFormat::Any)) {
+                    hitLayer = "L2-clahe";
+                    return true;
+                }
+                if ((std::max)(targetGray.cols, targetGray.rows) <= 640) {
+                    cv::Mat up2;
+                    cv::resize(targetGray, up2, cv::Size(), 2.0, 2.0, cv::INTER_CUBIC);
+                    const int upPad = kQuietZoneMinPx * 2;
+                    const cv::Mat upPadded = padQuietZone(up2, upPad, borderVal);
+                    if (runZxingPass(upPadded, passInvScale * 0.5f, upPad, passOffset,
+                                     ZXing::Binarizer::LocalAverage, ZXing::BarcodeFormat::Any)) {
+                        hitLayer = "L2-upscale-2x";
+                        return true;
+                    }
+                }
+            }
+
+            // L2.7: 若边缘估测为暗底但其实是浅色弹窗嵌入深色桌面，补一次纯白 Quiet Zone 复核
+            if (isDarkCanvas) {
+                const cv::Mat whitePadded = padQuietZone(targetGray, padPx, 255);
+                if (runZxingPass(whitePadded, passInvScale, padPx, passOffset,
+                                 ZXing::Binarizer::LocalAverage, matrixFormats)) {
+                    hitLayer = "L2-white-border";
+                    return true;
+                }
+            }
+            return false;
         };
 
-        std::vector<cv::Rect> pass1DetectedBoxes;
-        runPass(work, invScale, /*tryMulti=*/true, {0.0f, 0.0f}, &pass1DetectedBoxes);
+        // ═════════════════════════════════════════════════════════════════════
+        // L1：ZXing-C++ 原生全格式极速直出（自动补齐 Quiet Zone 静默边）
+        // ═════════════════════════════════════════════════════════════════════
+        {
+            const int minBaseDim = (std::min)(baseGray.cols, baseGray.rows);
+            const int basePadPx = std::clamp(minBaseDim / 16, kQuietZoneMinPx, kQuietZoneMaxPx);
+            const uint8_t baseBorderVal = estimateQuietZoneFillValue(baseGray);
+            const cv::Mat basePadded = padQuietZone(baseGray, basePadPx, baseBorderVal);
 
-        const bool isCompactSmallImage = (work.cols <= 640 && work.rows <= 640);
-
-        // 若 1x 仅定位出候选方框但未能解码，优先对定位框局部扩边 2x 放大秒解（免整图放大开销）
-        if (qrResults.empty() && !pass1DetectedBoxes.empty()) {
-            std::vector<cv::Rect> expandedBoxes;
-            expandedBoxes.reserve((std::min<size_t>)(pass1DetectedBoxes.size(), 3u));
-            for (size_t bi = 0; bi < pass1DetectedBoxes.size() && expandedBoxes.size() < 3u; ++bi) {
-                const auto& b = pass1DetectedBoxes[bi];
-                const int pad = (std::max)(24, (std::max)(b.width, b.height) / 3);
-                expandedBoxes.emplace_back(b.x - pad, b.y - pad, b.width + pad * 2, b.height + pad * 2);
-            }
-            decodeCandidateRois(work, expandedBoxes, invScale, /*try1xFirst=*/false);
-        }
-
-        // 2x 放大补齐召回门控：
-        // - 先用超轻量回字形预筛器对局部小码 ROI 精准 2x 放大秒解；
-        // - 若工业实拍/倾斜脏污小码仍未检出（例如模块 < 2.5px 且嵌套轮廓粘连），在 <=1600x1600 尺寸上限内执行 2x 单码兜底
-        //   （detectQrCodes 与 GPU OCR 在 extractPage 中完全并行，不影响端到端延迟）。
-        if (qrResults.empty() && invScale >= 0.99f) {
-            if (!isCompactSmallImage) {
-                const auto candidateRois = findQrCandidateRois(work);
-                if (!candidateRois.empty()) {
-                    decodeCandidateRois(work, candidateRois, invScale, /*try1xFirst=*/false);
-                }
-            }
-            if (qrResults.empty() &&
-                static_cast<int64_t>(work.cols) * static_cast<int64_t>(work.rows) <= 1600LL * 1600LL) {
+            if (runZxingPass(basePadded, baseInvScale, basePadPx, {0.0f, 0.0f},
+                             ZXing::Binarizer::LocalAverage, ZXing::BarcodeFormat::Any)) {
+                hitLayer = "L1-zxing";
+            } else if (minBaseDim < kCompactSmallSide) {
                 cv::Mat up2;
-                cv::resize(work, up2, cv::Size(), 2.0, 2.0, cv::INTER_CUBIC);
-                runPass(up2, invScale * 0.5f, /*tryMulti=*/false);
-            }
-        }
-
-        if (qrResults.empty() && isDarkBackgroundImage(image)) {
-            cv::Mat invWork = 255 - work;
-            if (isCompactSmallImage) {
-                runPass(invWork, invScale, /*tryMulti=*/true);
-            } else {
-                // 大尺寸深色主题纯文字图（如 IDE / 终端）仅在反相预筛命中候选方阵簇时才局部解码，避免整图双遍无谓扫查
-                const auto darkRois = findQrCandidateRois(invWork);
-                if (!darkRois.empty()) {
-                    decodeCandidateRois(invWork, darkRois, invScale, /*try1xFirst=*/true);
+                cv::resize(baseGray, up2, cv::Size(), 2.0, 2.0, cv::INTER_CUBIC);
+                const int upPad = kQuietZoneMinPx * 2;
+                const cv::Mat upPadded = padQuietZone(up2, upPad, baseBorderVal);
+                if (runZxingPass(upPadded, baseInvScale * 0.5f, upPad, {0.0f, 0.0f},
+                                 ZXing::Binarizer::LocalAverage, ZXing::BarcodeFormat::Any)) {
+                    hitLayer = "L1-zxing-2x";
                 }
             }
         }
 
-        // 并联扫描一维商品/工业条形码 (OpenCV 4.12 原生 BarcodeDetector: EAN-13 / EAN-8 / UPC-A / UPC-E 等)
-        try {
-            cv::barcode::BarcodeDetector barcodeDetector;
-            std::vector<std::string> barInfos;
-            std::vector<std::string> barTypes;
-            cv::Mat barPoints;
-            bool barDecoded = barcodeDetector.detectAndDecodeWithType(work, barInfos, barTypes, barPoints);
-            if (!barDecoded && work.cols >= 80 && work.rows >= 32 &&
-                work.cols <= 960 && work.rows <= 640) {
-                // 紧贴条形码裁剪的小图缺乏周边大面积留白时，结构张量定位器易漏检，补一次 <1ms 整图直解兜底
-                cv::Mat wholePts(1, 4, CV_32FC2);
-                auto* wp = wholePts.ptr<cv::Point2f>(0);
-                wp[0] = cv::Point2f(0.0f, static_cast<float>(work.rows - 1));
-                wp[1] = cv::Point2f(0.0f, 0.0f);
-                wp[2] = cv::Point2f(static_cast<float>(work.cols - 1), 0.0f);
-                wp[3] = cv::Point2f(static_cast<float>(work.cols - 1), static_cast<float>(work.rows - 1));
-                barInfos.clear();
-                barTypes.clear();
-                if (barcodeDetector.decodeWithType(work, wholePts, barInfos, barTypes)) {
-                    barPoints = wholePts;
-                    barDecoded = true;
+        // ═════════════════════════════════════════════════════════════════════
+        // L2：艺术圆点/Logo 形态学增强 + 大图局部 ROI 聚焦解码
+        // ═════════════════════════════════════════════════════════════════════
+        if (qrResults.empty()) {
+            const bool enhancedHit = runArtisticEnhancementPasses(baseGray, baseInvScale, {0.0f, 0.0f});
+            if (!enhancedHit && (std::max)(baseGray.cols, baseGray.rows) > 640) {
+                std::vector<cv::Rect> candidateRois = findQrCandidateRois(baseGray);
+                if (candidateRois.empty() && isDarkBackgroundImage(image)) {
+                    cv::Mat invGray = 255 - baseGray;
+                    candidateRois = findQrCandidateRois(invGray);
+                }
+                for (const auto& rawRoi : candidateRois) {
+                    const cv::Rect roi = rawRoi & cv::Rect(0, 0, baseGray.cols, baseGray.rows);
+                    if (roi.width < 24 || roi.height < 24) continue;
+                    const cv::Mat patch = baseGray(roi).clone();
+                    const cv::Point2f offset(
+                        static_cast<float>(roi.x) * baseInvScale,
+                        static_cast<float>(roi.y) * baseInvScale);
+                    const int roiPad = std::clamp((std::min)(patch.cols, patch.rows) / 16,
+                                                  kQuietZoneMinPx, kQuietZoneMaxPx);
+                    const uint8_t roiBorder = estimateQuietZoneFillValue(patch);
+                    const cv::Mat roiPadded = padQuietZone(patch, roiPad, roiBorder);
+                    if (runZxingPass(roiPadded, baseInvScale, roiPad, offset,
+                                     ZXing::Binarizer::LocalAverage, ZXing::BarcodeFormat::MatrixCodes)) {
+                        hitLayer = "L2-roi-zxing";
+                        break;
+                    }
+                    if (runArtisticEnhancementPasses(patch, baseInvScale, offset)) {
+                        hitLayer = "L2-roi-artistic";
+                        break;
+                    }
                 }
             }
-            if (barDecoded) {
-                const size_t nBars = barInfos.size();
-                for (size_t bi = 0; bi < nBars; ++bi) {
-                    const std::string fmt = (bi < barTypes.size() && !barTypes[bi].empty())
-                        ? barTypes[bi]
-                        : std::string("BARCODE");
-                    appendDecoded(barInfos[bi], barPoints, static_cast<int>(bi), invScale, fmt);
-                }
-            }
-        } catch (...) {
         }
+
+        // ═════════════════════════════════════════════════════════════════════
+        // L3：OpenCV QRCodeDetector / BarcodeDetector 最终兜底（仅前两层全空时触发）
+        // ═════════════════════════════════════════════════════════════════════
+        if (qrResults.empty()) {
+            cv::Mat fbGray = baseGray;
+            float fbInvScale = baseInvScale;
+            const int fbMax = (std::max)(fbGray.cols, fbGray.rows);
+            if (fbMax > kOpenCvFallbackMaxSide) {
+                const float sc = static_cast<float>(kOpenCvFallbackMaxSide) / static_cast<float>(fbMax);
+                cv::resize(baseGray, fbGray, cv::Size(), sc, sc, cv::INTER_AREA);
+                fbInvScale = baseInvScale / sc;
+            }
+
+            const int fbPad = kQuietZoneMinPx;
+            const uint8_t fbBorder = estimateQuietZoneFillValue(fbGray);
+            const cv::Mat fbPadded = padQuietZone(fbGray, fbPad, fbBorder);
+            const cv::Point2f fbOffset(
+                -static_cast<float>(fbPad) * fbInvScale,
+                -static_cast<float>(fbPad) * fbInvScale);
+
+            cv::QRCodeDetector detector;
+            try {
+                std::vector<std::string> decoded;
+                cv::Mat points;
+                (void)detector.detectAndDecodeMulti(fbPadded, decoded, points);
+                for (int i = 0; i < static_cast<int>(decoded.size()); ++i) {
+                    appendOpenCvDecoded(decoded[static_cast<size_t>(i)], points, i, fbInvScale, "QR_CODE", fbOffset);
+                }
+                if (qrResults.empty()) {
+                    cv::Mat singlePoints;
+                    std::string singleDecoded = detector.detectAndDecode(fbPadded, singlePoints);
+                    appendOpenCvDecoded(singleDecoded, singlePoints, 0, fbInvScale, "QR_CODE", fbOffset);
+                }
+                if (!qrResults.empty()) {
+                    hitLayer = "L3-opencv-qr";
+                }
+            } catch (...) {
+            }
+
+            if (qrResults.empty()) {
+                try {
+                    cv::barcode::BarcodeDetector barcodeDetector;
+                    std::vector<std::string> barInfos;
+                    std::vector<std::string> barTypes;
+                    cv::Mat barPoints;
+                    bool barDecoded = barcodeDetector.detectAndDecodeWithType(fbGray, barInfos, barTypes, barPoints);
+                    if (!barDecoded && fbGray.cols >= 80 && fbGray.rows >= 32 &&
+                        fbGray.cols <= 960 && fbGray.rows <= 640) {
+                        cv::Mat wholePts(1, 4, CV_32FC2);
+                        auto* wp = wholePts.ptr<cv::Point2f>(0);
+                        wp[0] = cv::Point2f(0.0f, static_cast<float>(fbGray.rows - 1));
+                        wp[1] = cv::Point2f(0.0f, 0.0f);
+                        wp[2] = cv::Point2f(static_cast<float>(fbGray.cols - 1), 0.0f);
+                        wp[3] = cv::Point2f(static_cast<float>(fbGray.cols - 1), static_cast<float>(fbGray.rows - 1));
+                        barInfos.clear();
+                        barTypes.clear();
+                        if (barcodeDetector.decodeWithType(fbGray, wholePts, barInfos, barTypes)) {
+                            barPoints = wholePts;
+                            barDecoded = true;
+                        }
+                    }
+                    if (barDecoded) {
+                        for (size_t bi = 0; bi < barInfos.size(); ++bi) {
+                            const std::string fmt = (bi < barTypes.size() && !barTypes[bi].empty())
+                                ? barTypes[bi]
+                                : std::string("BARCODE");
+                            appendOpenCvDecoded(barInfos[bi], barPoints, static_cast<int>(bi), fbInvScale, fmt);
+                        }
+                        if (!qrResults.empty()) {
+                            hitLayer = "L3-opencv-barcode";
+                        }
+                    }
+                } catch (...) {
+                }
+            }
+        }
+
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - scanStart).count();
+        LOG_DEBUG("QR/Barcode scan done: {}x{}, layer={}, found={}, elapsed={}ms",
+                  image.cols, image.rows, hitLayer, qrResults.size(), elapsedMs);
     } catch (const std::exception& e) {
         LOG_WARN("QR detection skipped due to exception: {}", e.what());
     }

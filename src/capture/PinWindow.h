@@ -447,6 +447,9 @@ public:
         return s_instances.empty() ? nullptr : s_instances.back();
     }
 
+    /// 光标驻留接力唤醒入口：当外置浮条释放/交接时若光标正停在另一张贴图表面，立即唤醒其工具栏
+    static void notifyCursorRestOnHwnd(HWND targetHwnd);
+
     /// 模块级后台 OCR 线程停机门禁与安全排空（插件卸载前等待在途识别线程退出，杜绝 FreeLibrary 崩溃）
     static void resetModuleShutdown() noexcept;
     static void beginModuleShutdown() noexcept;
@@ -468,6 +471,7 @@ private:
     void render();
     void onExternalFloatingBarHoverEnter();
     void onExternalFloatingBarHoverLeave();
+    void onExternalFloatingBarOwnershipLost();
     bool hitTestOcrBlockAtClientPoint(int x, int y) const;
     void applyLayeredOpacity();  // 按 opacity × 穿透提示系数 应用分层透明度
     void handleMouseWheel(WPARAM wParam, LPARAM lParam);

@@ -101,6 +101,40 @@ void PinWindow::resetModuleShutdown() noexcept {
 
 void PinWindow::beginModuleShutdown() noexcept {
     s_ocrShuttingDown.store(true, std::memory_order_release);
+    PinFloatingBarWindow::instance().setCursorRestRescueCallback(nullptr);
+}
+
+void PinWindow::notifyCursorRestOnHwnd(HWND targetHwnd) {
+    if (!targetHwnd || !IsWindow(targetHwnd) || !IsWindowVisible(targetHwnd)) {
+        return;
+    }
+    std::shared_ptr<PinWindow> target;
+    for (const auto& pin : s_instances) {
+        if (pin && pin->isAlive() && pin->m_hwnd == targetHwnd) {
+            target = pin;
+            break;
+        }
+    }
+    if (!target || target->m_folded || target->m_clickThrough ||
+        target->m_isDragging || target->m_resizeDrag.active() ||
+        target->m_isSelectingText || target->m_editingTextReplaceIdx >= 0) {
+        return;
+    }
+    if (PinFloatingBarWindow::instance().isVisibleFor(targetHwnd)) {
+        return;
+    }
+    if (!target->m_trackingMouseLeave) {
+        TRACKMOUSEEVENT tme{sizeof(TRACKMOUSEEVENT), TME_LEAVE, targetHwnd, HOVER_DEFAULT};
+        if (TrackMouseEvent(&tme)) {
+            target->m_trackingMouseLeave = true;
+        }
+    }
+    target->m_isHovering = true;
+    target->m_hoverTime = GetTickCount64();
+    target->m_lastInteractionTick = target->m_hoverTime;
+    target->m_hoverAlpha = (std::max)(target->m_hoverAlpha, 0.25f);
+    SetTimer(targetHwnd, 1, 16, nullptr);
+    target->render();
 }
 
 uint32_t PinWindow::globalActiveOcrWorkerCount() noexcept {
@@ -2888,6 +2922,7 @@ bool PinWindow::initWindow(HINSTANCE hInstance, int x, int y, int w, int h) {
     m_dpiScale = tools3000::core::dpi::scaleForWindow(m_hwnd);
     applySharpWindowCorners();
     syncImeState(true);
+    PinFloatingBarWindow::instance().setCursorRestRescueCallback(&PinWindow::notifyCursorRestOnHwnd);
 
     return true;
 }

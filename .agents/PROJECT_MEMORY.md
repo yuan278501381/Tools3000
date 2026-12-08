@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-08] 二维码引擎跃升 `ZXing-C++` 三层级联、工具栏图标重绘与多贴图外置工具栏移交 5 重物理锁 (`fix/qr-zxing-and-pin-toolbar-handoff` · `v1.6.38`)
+- **1. 工业级 `ZXing-C++ 2.3.0` 静态集成与三层级联二维码/条码管线 (`vcpkg.json`, `CMakeLists.txt`, `OcrEngine.cpp`, `CaptureInput.cpp`, `CaptureShortcutPolicy.h`, `CaptureInputKeyboard.cpp`)**：
+  - **痛点与根因**：实机日志（`Tools3000_20261208_214145_757.png`）证实 OpenCV `cv::QRCodeDetector` 对 Chrome 小恐龙圆点二维码（圆角定位框 + 独立圆点微缝 + 中心 Logo 遮挡）及 0 白边紧贴裁切极度脆弱（`366x367`/`367x367` 连点 7 次全挂、`719x1015` 整图全挂，仅 `368x368` 差 1px 偶发命中）；且超过 `1280px` 强缩 `1120px` 破坏小码；`Selecting` 态直按 `Ctrl+Q` 未响应。
+  - **世界级架构**：引入纯静态库 `nu-book-zxing-cpp:2.3.0`（Apache-2.0，0 新增 DLL，原生支持 x64 & ARM64），在 `OcrEngine::detectQrCodes` 构建截图自动扫 / 显式 `Ctrl+Q` / 贴图后台扫 100% 共享 SSOT 三层级联引擎：
+    - **L1（毫秒直出）**：长边放宽至 `2400px` 保留细节 -> 四边均值自适应填充亮/暗 Quiet Zone 静默边 -> `ZXing::ReadBarcodes` (`LocalAverage` + `tryHarder/tryRotate/tryInvert/tryDownscale` + `BarcodeFormat::Any`，格式名标准化兼容 `EAN_13`/`QR_CODE`)；
+    - **L2（艺术圆点/中心 Logo/低对比度/大图小码强化）**：仅 L1 为空时依次执行 `GlobalHistogram`、3x3 椭圆核形态学圆点桥接（亮底 `erode` / 暗底 `dilate` 桥接 1~3px 圆点微缝）、`3x3`/`5x5` 高斯柔化 + Otsu 全局二值化、0.5x 降采样轻桥接、5x5 桥接、CLAHE/2x 兜底及 `findQrCandidateRois` 局部 ROI 多尺度聚焦；
+    - **L3（最终兜底）**：仅前两层全空时回退 OpenCV `QRCodeDetector` + 紧凑条码直解，确保 0 历史样本回归。
+  - **实机真图硬核验证**：用户真实 Chrome 小恐龙原图 7 种变体 100% 一次命中——`719x1015` 原图 **21ms**、`296x296` 0px 紧贴 **5ms**、`294x294` 内切 1px **4ms**、`366x367` **6ms**、`367x367` **5ms**、`368x368` **5ms**、`360x508` 50% 缩放 **7ms**；同步支持 `Selecting` 自动探测态直按 `Ctrl+Q` 自动锁选探测窗并即时扫码。
+- **2. 截图工具栏二维码高呼吸感矢量图标重绘 (`CaptureVectorIcons.cpp`)**：
+  - `CaptureIconId::PropQrCode` 在 24x24 光学栅格重绘为 3 枚通透圆角微晶镂空定位框（`3.6..9.8` / `14.2..20.4`，`0.14f` 轻底填 + `0.96f` 描边，移除 16px 下糊成黑坨的实心小块）+ 右下非对称现代点阵，与左邻 `ActionExtractText` 和右邻 `ActionTranslate` 笔触体量 100% 统一。
+- **3. 多贴图切换时外置工具栏全部消失根治：5 重物理锁状态机 (`PinFloatingBarWindow.{h,cpp}`, `PinWindow.{h,cpp}`, `PinWindowInput.cpp`, `PinWindowRender.cpp`)**：
+  - **连环死锁根因**：① `PinA` 收到 `WM_MOUSELEAVE` 因拥有外置浮条保留 `m_isHovering=true`，随后 `PinB` 调用 `showOrUpdate` 直接覆写 `m_ownerHwnd` 未通知旧主，导致 `PinA->m_isHovering` 永久卡死 `true`；② `PinWindowRender` 仅判断 `m_hoverAlpha > 0.05f` 未要求 `m_isHovering`，使 `PinA` 150ms 淡出尾声反向抢回浮条并在最后一帧调用 `hideIfOwnedBy` 关掉两边的工具栏；③ `kTimerIdHoverBridge` 用 `PtInRect` 无视 Z-Order 叠放贴图遮挡，使底层 `PinA` 持续续期 `m_lastInsideSafeZoneTick` 并借 `shouldDeferHoverTakeover` 错杀上层 `PinB` 接管；④ 隐藏/超时瞬间无光标驻留接力唤醒；⑤ `WM_MOUSEMOVE` 无 `isVisibleFor(hwnd)` 自愈。
+  - **5 重物理锁闭环**：① `onOwnershipLost` 原子移交清理旧主（直接归零 `m_isHovering=false; m_hoverAlpha=0.0f; KillTimer`）+ `PinWindowRender` 强约束 `m_isHovering && m_hoverAlpha > 0.05f`；② `isCursorActuallyOverWindow` 真实 `WindowFromPoint` 顶层裁决 + 叠放贴图直通放行 + 独立 `m_lastOnOwnerOrBarTick`（防走廊空白无限续期）；③ `setCursorRestRescueCallback(&PinWindow::notifyCursorRestOnHwnd)` 在超时交接或隐藏瞬间唤醒光标下方的存活贴图；④ `WM_MOUSEMOVE` 基于 `isVisibleFor(hwnd)` 的自愈护栏；⑤ 跨 `Plugin_Capture.dll` 真实双贴图往返 + 叠放单测永久守护。
+
 ### [2026-12-08] 社区 3+1 高频需求落地：搜索窗口常驻秒开 (`#131`/`#116`)、Arke 官方双通道集成 + OneCommander 直取 (`#127`)、QuickLook 现代文件管理器适配与防吞空格 (`#129`) (`v1.6.36`)
 - **1. `#131` / `#116` 搜索窗口驻留策略（保留轻量化默认值 + 一键切换常驻秒开）**：
   - 配置项 `/search/keepWindowResident`（默认 `false`），挂载在「文件搜索 -> 服务与索引 -> 搜索服务内存策略」卡片；`SearchWindow` 抽离纯判定函数 `shouldScheduleIdleDestroy(keepWindowResident, idleDestroyMs)` 与 `syncIdleDestroyTimerFromConfig()`，覆盖 `finishSilentBackgroundWarmup`、`hide()` 与 `IDT_IDLE_DESTROY` 回调 3 处生命周期节点；
