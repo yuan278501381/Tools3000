@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Änderungsprotokoll nach Updates anzeigen",
     "showChangelogOnUpdateDesc": "Zeigt beim ersten Öffnen der Einstellungen nach einem Upgrade automatisch Offline-Highlights an (niemals bei Neuinstallation)",
     "globalHotkeyExclusionsTitle": "Global ausgeschlossene Apps",
-    "globalHotkeyExclusionsDesc": "Pausiert alle globalen Tools3000-Tastenkürzel, solange eine der aufgeführten Apps aktiv ist, und stellt sie beim Wechsel automatisch wieder her.",
+    "globalHotkeyExclusionsDesc": "Pausiert alle globalen Tastenkürzel, Mausgesten, Tastenbelegungen, WindowKit und Overlays von Tools3000, solange ein gelisteter Prozess aktiv ist, und stellt sie beim Wechsel wieder her (synchron mit Allgemein).",
     "fileManagerTitle": "Standard-Dateimanager",
     "fileManagerDesc": "Legt fest, welcher Dateimanager Ordner aus Suche, QuickLook und Tools3000 öffnet. Passt sich automatisch an RustyFiles, Arke, Files, Directory Opus, Total Commander u. a. ohne Systemfehler-Popups an.",
     "fileManagerModeAuto": "Systemstandard (Intelligent)",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "Schnellsuche",
     "trayFeatureTranslate": "Schnellübersetzung",
     "trayFeaturePauseGesture": "Gesten pausieren / fortsetzen",
-    "shortcutQuickFullscreenRecord": "Schnelle Vollbildaufnahme"
+    "shortcutQuickFullscreenRecord": "Schnelle Vollbildaufnahme",
+    "dndProcessBlacklistTitle": "Globale Nicht-stören-Prozessliste",
+    "dndProcessBlacklistDesc": "Pausiert globale Tools3000-Tastenkürzel, Mausgesten, Tastenbelegungen, WindowKit und Overlays automatisch, wenn ein gelisteter Prozess im Vordergrund ist. Synchron mit Tastenkürzeln; unterstützt .exe und .bin.",
+    "dndProcessBlacklistEmpty": "Noch keine Prozesse hinzugefügt. Oben eingeben oder aus laufenden Apps wählen (z. B. League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Laufenden Prozess für Nicht stören auswählen"
   },
   "plugins": {
     "capabilities": "Modulfunktionen",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "Schaltfläche „Text extrahieren (OCR)“ anzeigen",
     "pinToolbarShowTranslateTitle": "Schaltfläche „Direkt übersetzen“ anzeigen",
     "contextMenuPinImageTitle": "Explorer-Rechtsklick „Bild auf Bildschirm anheften“",
-    "contextMenuPinImageDesc": "Fügt Bilddateien im Windows-Explorer den Kontextmenüeintrag „Bild auf Bildschirm anheften“ hinzu (pro Benutzer HKCU, sofort wirksam)"
+    "contextMenuPinImageDesc": "Fügt Bilddateien im Windows-Explorer den Kontextmenüeintrag „Bild auf Bildschirm anheften“ hinzu (pro Benutzer HKCU, sofort wirksam)",
+    "pinBorderStyleTitle": "Pin-Rahmenstil",
+    "pinBorderStyleDesc": "Steuert das Erscheinungsbild des äußeren Rahmens im Ruhezustand und Fokus; in Screenshots stets unsichtbar",
+    "pinBorderStyleSoftGlow": "Schwebeschatten + Fokusleuchten (Empfohlen)",
+    "pinBorderStyleVividGlow": "Dauerhaft sanftes Akzentleuchten",
+    "pinBorderStyleShadowOnly": "Nur schwebender Schatten",
+    "actionShortcutQrCode": "QR-Code scannen",
+    "actionShortcutQrCodeDesc": "QR-Codes im aktiven Auswahlbereich offline erkennen und Ergebnispanel anzeigen"
   },
   "history": {
     "title": "Screenshot-Verlauf",
@@ -1599,7 +1610,13 @@
     "resumePaused": "Fortsetzen",
     "volumeFeedbackSound": "Feedback-Ton bei Lautstärkeänderung",
     "volumeFeedbackSoundDesc": "Sanften Systemton abspielen, wenn die Lautstärke per Geste, Mausrad oder Tastenkürzel angepasst wird (bei Stummschaltung lautlos, frequenzbegrenzt)",
-    "shellCwdShortWindow": "Fensterordner"
+    "shellCwdShortWindow": "Fensterordner",
+    "triggerEdgeTopMiddleClick": "Oberer Bildschirmrand + Mittelklick",
+    "triggerEdgeBottomMiddleClick": "Unterer Bildschirmrand + Mittelklick",
+    "triggerEdgeLeftMiddleClick": "Linker Bildschirmrand + Mittelklick",
+    "triggerEdgeRightMiddleClick": "Rechter Bildschirmrand + Mittelklick",
+    "clickArrow": "Klick",
+    "presetEdgeMiddleClick": "Mittelklick"
   },
   "hotcorner": {
     "title": "Aktive Ecken",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "{{count}} Zielbereiche bereit",
     "scopePriorityHint": "App-spezifische Regeln haben Vorrang vor globalen Standardgesten",
     "catBrowserPreset": "Browser",
-    "app360Browser": "360 Extreme Browser"
+    "app360Browser": "360 Extreme Browser",
+    "canvasActiveEdgeMiddleHint": "Rand-Mittelklick-Modus ({{edge}}) · Direkt mittelklicken, wischen oder scrollen zum Zuweisen"
   },
   "extGuide": {
     "residentDesc": "Automatisch starten und Speicherbedarf < 1 MB halten",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "In allen Apps aktiv; fügen Sie Apps hinzu, in denen dieses Tastenkürzel deaktiviert sein soll.",
     "emptyGlobal": "Noch keine global ausgeschlossenen Apps.",
     "removeAppAria": "{{app}} entfernen",
-    "inputPlaceholder": "z. B. Code.exe, chrome.exe",
+    "inputPlaceholder": "z. B. Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Hinzufügen",
     "pickWindowBtn": "Laufende App wählen",
     "pickerTitle": "Auszuschließende App wählen",

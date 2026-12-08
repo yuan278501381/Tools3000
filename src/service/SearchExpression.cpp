@@ -909,8 +909,8 @@ bool isPositivePureExtensionClause(const SearchClause& clause) noexcept {
     return false;
 }
 
-bool isClauseSeparableForDir(const SearchClause& clause, bool requiresFullPath) noexcept {
-    if (clause.pattern.empty() || clause.hasWildcard || clause.hasPathSeparator) {
+bool isClauseSeparableForDir(const SearchClause& clause) noexcept {
+    if (!clause.matchFullPath || clause.pattern.empty() || clause.hasWildcard || clause.hasPathSeparator) {
         return false;
     }
     if (clause.rawPattern.find(L':') != std::wstring::npos) {
@@ -918,19 +918,18 @@ bool isClauseSeparableForDir(const SearchClause& clause, bool requiresFullPath) 
     }
     switch (clause.filterType) {
         case SearchFilterType::Path:
-            return true;
         case SearchFilterType::None:
         case SearchFilterType::NoPinyin:
         case SearchFilterType::CaseSensitive:
         case SearchFilterType::FileOnly:
         case SearchFilterType::FolderOnly:
-            return requiresFullPath;
+            return true;
         default:
             return false;
     }
 }
 
-bool isClauseRecordLocalOnly(const SearchClause& clause, bool requiresFullPath) noexcept {
+bool isClauseRecordLocalOnly(const SearchClause& clause) noexcept {
     switch (clause.filterType) {
         case SearchFilterType::Extension:
         case SearchFilterType::Drive:
@@ -938,16 +937,16 @@ bool isClauseRecordLocalOnly(const SearchClause& clause, bool requiresFullPath) 
         case SearchFilterType::Content:
             return true;
         case SearchFilterType::PinyinOnly:
-            return !clause.hasPathSeparator;
+            return !clause.matchFullPath && !clause.hasPathSeparator;
         case SearchFilterType::FileOnly:
         case SearchFilterType::FolderOnly:
-            return clause.pattern.empty() || !requiresFullPath || isPureSuffixWildcardPattern(clause.rawPattern);
+            return clause.pattern.empty() || !clause.matchFullPath || isPureSuffixWildcardPattern(clause.rawPattern);
         case SearchFilterType::None:
         case SearchFilterType::NoPinyin:
         case SearchFilterType::CaseSensitive:
-            return !requiresFullPath || isPureSuffixWildcardPattern(clause.rawPattern);
+            return !clause.matchFullPath || isPureSuffixWildcardPattern(clause.rawPattern);
         case SearchFilterType::Regex:
-            return !requiresFullPath;
+            return !clause.matchFullPath;
         default:
             return false;
     }
@@ -958,11 +957,10 @@ bool isClauseRecordLocalOnly(const SearchClause& clause, bool requiresFullPath) 
 void SearchExpression::recomputePathRequirement(const SearchParseOptions& options) {
     m_requiresFullPath = options.matchPath;
     m_hasRegexClause = false;
-    size_t nonContentNameGroupCount = 0;
 
     for (auto& group : m_orGroups) {
-        bool groupHasNonContentName = false;
         for (auto& clause : group.clauses) {
+            clause.matchFullPath = false;
             clause.hasSlashPreFilter = false;
             clause.slashAllowBranchA = false;
             clause.slashAllowBranchB = false;
@@ -976,45 +974,69 @@ void SearchExpression::recomputePathRequirement(const SearchParseOptions& option
 
             if (clause.filterType == SearchFilterType::Regex) {
                 m_hasRegexClause = true;
+                // 正则表达式中单个 '\' 多为转义符（如 \d、\.），仅连续 "\\" 或 '/' 视为路径分隔符
+                clause.hasPathSeparator =
+                    (clause.rawPattern.find(L"\\\\") != std::wstring::npos) ||
+                    (clause.rawPattern.find(L'/') != std::wstring::npos);
+            } else {
+                clause.hasPathSeparator =
+                    (clause.rawPattern.find(L'\\') != std::wstring::npos) ||
+                    (clause.rawPattern.find(L'/') != std::wstring::npos);
             }
-            clause.hasPathSeparator =
-                (clause.rawPattern.find(L'\\') != std::wstring::npos) ||
-                (clause.rawPattern.find(L'/') != std::wstring::npos);
             clause.isCaselessPattern =
                 !clause.hasWildcard && computeIsCaselessPattern(clause.pattern);
 
-            if (clause.filterType == SearchFilterType::Content) {
+            if (clause.filterType == SearchFilterType::Content ||
+                clause.filterType == SearchFilterType::Extension ||
+                clause.filterType == SearchFilterType::Drive ||
+                clause.filterType == SearchFilterType::Exact) {
+                continue;
+            }
+            if (clause.filterType == SearchFilterType::Size ||
+                clause.filterType == SearchFilterType::DateModified) {
+                // 磁盘属性过滤仅在元数据未水合时需要完整路径 stat，绝不污染其他普通词子的路径匹配语义
+                m_requiresFullPath = true;
                 continue;
             }
             if (clause.filterType == SearchFilterType::Path ||
-                clause.filterType == SearchFilterType::Parent ||
-                clause.filterType == SearchFilterType::Size ||
-                clause.filterType == SearchFilterType::DateModified) {
+                clause.filterType == SearchFilterType::Parent) {
+                clause.matchFullPath = true;
                 m_requiresFullPath = true;
                 continue;
             }
-            if (clause.filterType == SearchFilterType::Extension ||
-                clause.filterType == SearchFilterType::Drive) {
+            if (clause.filterType == SearchFilterType::PinyinOnly) {
+                if (clause.hasPathSeparator) {
+                    clause.matchFullPath = true;
+                    m_requiresFullPath = true;
+                }
                 continue;
             }
-            const bool pureSuffixWildcard = isPureSuffixWildcardPattern(clause.rawPattern);
-            if (clause.hasPathSeparator || (clause.hasWildcard && !pureSuffixWildcard)) {
-                m_requiresFullPath = true;
+            if (clause.filterType == SearchFilterType::Regex) {
+                if (options.matchPath || clause.hasPathSeparator ||
+                    (clause.isNegated && !clause.rawPattern.empty())) {
+                    clause.matchFullPath = true;
+                    m_requiresFullPath = true;
+                }
+                continue;
             }
-            if (clause.isNegated && !clause.pattern.empty()) {
-                m_requiresFullPath = true;
-            }
-            if (!clause.pattern.empty()) {
-                groupHasNonContentName = true;
-            }
-        }
-        if (groupHasNonContentName) {
-            ++nonContentNameGroupCount;
-        }
-    }
 
-    if (nonContentNameGroupCount >= 2) {
-        m_requiresFullPath = true;
+            const bool pureSuffixWildcard = isPureSuffixWildcardPattern(clause.rawPattern);
+            if (pureSuffixWildcard || clause.pattern.empty()) {
+                // 纯后缀通配符（如 *.exe、!*.log）或空过滤词（如裸 file:/folder:）仅作用于叶节点，不触发全路径匹配
+                continue;
+            }
+
+            // 严格遵守 options.matchPath（对齐 Everything 规范，彻底修复 #122）：
+            // 多词空格查询在 matchPath == false 时绝不强行提升为全路径匹配；
+            // 仅当显式开启 matchPath、含路径分隔符、含跨路径通配符或为取反排除词（仅作用于该子句自身）时开启。
+            if (options.matchPath ||
+                clause.hasPathSeparator ||
+                clause.hasWildcard ||
+                clause.isNegated) {
+                clause.matchFullPath = true;
+                m_requiresFullPath = true;
+            }
+        }
     }
 
     m_hasPureExtensionGroup = false;
@@ -1062,7 +1084,7 @@ void SearchExpression::recomputePathRequirement(const SearchParseOptions& option
         const uint64_t bit = (1ULL << g);
         if (group.clauses.size() == 1) {
             const auto& c = group.clauses[0];
-            if (isClauseSeparableForDir(c, m_requiresFullPath)) {
+            if (isClauseSeparableForDir(c)) {
                 if (c.isNegated) {
                     if (c.filterType == SearchFilterType::None ||
                         c.filterType == SearchFilterType::Path ||
@@ -1080,7 +1102,7 @@ void SearchExpression::recomputePathRequirement(const SearchParseOptions& option
                         m_dirFolderSatisfiedMask |= bit;
                     }
                 }
-            } else if (isClauseRecordLocalOnly(c, m_requiresFullPath)) {
+            } else if (isClauseRecordLocalOnly(c)) {
                 m_separableGroupMask |= bit;
             }
         } else {
@@ -1091,7 +1113,7 @@ void SearchExpression::recomputePathRequirement(const SearchParseOptions& option
                     allPositiveSeparableOrLocal = false;
                     break;
                 }
-                if (isClauseSeparableForDir(c, m_requiresFullPath)) {
+                if (isClauseSeparableForDir(c)) {
                     if (c.filterType == SearchFilterType::FolderOnly ||
                         c.filterType == SearchFilterType::FileOnly) {
                         // 多子句 OR 组共享单一 group bit，若包含仅限文件或仅限目录的路径子句，回退至逐子句精确匹配以防跨类型串位
@@ -1099,7 +1121,7 @@ void SearchExpression::recomputePathRequirement(const SearchParseOptions& option
                         break;
                     }
                     hasSeparable = true;
-                } else if (!isClauseRecordLocalOnly(c, m_requiresFullPath)) {
+                } else if (!isClauseRecordLocalOnly(c)) {
                     allPositiveSeparableOrLocal = false;
                     break;
                 }
@@ -2260,13 +2282,14 @@ inline bool canPossiblyMatchSlashClause(const SearchClause& clause,
 template <typename PathSupplier, typename AttrSupplier>
 static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& record,
                                   wchar_t driveLetter, PathSupplier&& getPath,
-                                  AttrSupplier&& getAttr, bool requiresFullPath,
+                                  AttrSupplier&& getAttr, bool allowFullPathFallback,
                                   bool pinyinEnabled, bool caseSensitive,
                                   bool hasPureExtensionGroup = false,
                                   uint64_t dirClauseMask = 0,
                                   bool hasDirMask = false,
                                   bool allowDirectorySize = false) {
     bool matched = false;
+    const bool allowFullPath = allowFullPathFallback && clause.matchFullPath;
     const bool stripExt = hasPureExtensionGroup && !record.isDirectory &&
                           !clause.hasWildcard && clause.pattern.find(L'.') == std::wstring::npos;
     const std::wstring_view effFileName   = stripExt ? stripLeafExtension(record.fileName) : record.fileName;
@@ -2312,7 +2335,7 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
                         : ((!effPyInit.empty() && containsIgnoreCase(effPyInit, pat)) ||
                            containsIgnoreCase(getEffPyFull(), pat));
                 }
-                if (!matched && requiresFullPath && !isPureSuffixWildcardPattern(clause.rawPattern) &&
+                if (!matched && allowFullPath && !isPureSuffixWildcardPattern(clause.rawPattern) &&
                     canPossiblyMatchSlashClause(clause, effFileName, effPyInit, rawEffPyFull, dirClauseMask, hasDirMask)) {
                     const std::wstring& fullP = getPath();
                     matched = matchPathSegment(
@@ -2336,7 +2359,7 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
                         : ((!record.pinyinInitials.empty() && containsIgnoreCase(record.pinyinInitials, pat)) ||
                            containsIgnoreCase(getRawPyFull(), pat));
                 }
-                if (!matched && requiresFullPath &&
+                if (!matched && allowFullPath &&
                     canPossiblyMatchSlashClause(clause, record.fileName, record.pinyinInitials, record.pinyinFull, dirClauseMask, hasDirMask)) {
                     matched = matchPathSegment(getPath(), clause, caseSensitive, pinyinEnabled && !caseSensitive);
                 }
@@ -2368,8 +2391,17 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
             break;
 
         case SearchFilterType::Path:
-            if (!requiresFullPath) {
+            if (!allowFullPath) {
                 matched = matchTextSegment(record.fileName, record.normalizedName, clause, caseSensitive);
+                if (!matched && pinyinEnabled && !caseSensitive && clause.isAsciiOnly &&
+                    recordSupportsPinyinFallback(record.fileName, record.pinyinInitials)) {
+                    const auto& pat = clause.pinyinPattern.empty() ? clause.pattern : clause.pinyinPattern;
+                    matched = clause.hasWildcard
+                        ? ((!record.pinyinInitials.empty() && SearchExpression::matchWildcard(pat, record.pinyinInitials)) ||
+                           SearchExpression::matchWildcard(pat, getRawPyFull()))
+                        : ((!record.pinyinInitials.empty() && containsIgnoreCase(record.pinyinInitials, pat)) ||
+                           containsIgnoreCase(getRawPyFull(), pat));
+                }
             } else if (canPossiblyMatchSlashClause(clause, record.fileName, record.pinyinInitials, record.pinyinFull, dirClauseMask, hasDirMask)) {
                 matched = matchPathSegment(getPath(), clause, caseSensitive, pinyinEnabled && !caseSensitive);
             }
@@ -2488,7 +2520,7 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
                     clause.linearRegex.get(),
                     reinterpret_cast<const uint16_t*>(record.fileName.data()),
                     record.fileName.size());
-                if (!matched && requiresFullPath) {
+                if (!matched && allowFullPath) {
                     const std::wstring slashPath = normalizePathSeparators(getPath());
                     matched = t3k_rs_regex_is_match(
                         clause.linearRegex.get(),
@@ -2499,7 +2531,7 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
                 try {
                     matched = std::regex_search(record.fileName.begin(), record.fileName.end(),
                                                 clause.regexObj.value());
-                    if (!matched && requiresFullPath) {
+                    if (!matched && allowFullPath) {
                         const std::wstring slashPath = normalizePathSeparators(getPath());
                         matched = std::regex_search(slashPath, clause.regexObj.value());
                     }
@@ -2513,7 +2545,7 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
 
         case SearchFilterType::CaseSensitive:
             matched = matchTextSegment(effFileName, effNormName, clause, true);
-            if (!matched && requiresFullPath &&
+            if (!matched && allowFullPath &&
                 canPossiblyMatchSlashClause(clause, effFileName, {}, {}, dirClauseMask, hasDirMask)) {
                 const std::wstring& fullP = getPath();
                 matched = matchPathSegment(stripExt ? stripLeafExtension(fullP) : std::wstring_view(fullP), clause, true, false);
@@ -2532,7 +2564,7 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
                                   containsIgnoreCase(getEffPyFull(), pat);
                     }
                 }
-            } else if (requiresFullPath &&
+            } else if (allowFullPath &&
                        canPossiblyMatchSlashClause(clause, effFileName, effPyInit, rawEffPyFull, dirClauseMask, hasDirMask)) {
                 const std::wstring& fullP = getPath();
                 matched = matchPathSegment(
@@ -2543,7 +2575,7 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
 
         case SearchFilterType::NoPinyin:
             matched = matchTextSegment(effFileName, effNormName, clause, caseSensitive);
-            if (!matched && requiresFullPath &&
+            if (!matched && allowFullPath &&
                 canPossiblyMatchSlashClause(clause, effFileName, {}, {}, dirClauseMask, hasDirMask)) {
                 const std::wstring& fullP = getPath();
                 matched = matchPathSegment(stripExt ? stripLeafExtension(fullP) : std::wstring_view(fullP), clause, caseSensitive, false);
@@ -2633,8 +2665,8 @@ static bool matchSingleClauseLazy(const SearchClause& clause, const FileRecord& 
                 }
             }
 
-            // 2. 仅当检索表达式需要全路径 (如开启 matchPath 偏好、包含多词组、斜杠或 path: 前缀) 且文件名未命中时，才兜底在路径中匹配
-            if (!matched && requiresFullPath && !isPureSuffixWildcardPattern(clause.rawPattern) &&
+            // 2. 仅当该子句自身启用全路径匹配（如开启 matchPath、含斜杠、跨路径通配、取反或 path: 前缀）且文件名未命中时，才兜底在路径中匹配
+            if (!matched && allowFullPath && !isPureSuffixWildcardPattern(clause.rawPattern) &&
                 canPossiblyMatchSlashClause(clause, effFileName, effPyInit, rawEffPyFull, dirClauseMask, hasDirMask)) {
                 const std::wstring& fullP = getPath();
                 matched = matchPathSegment(
@@ -2676,7 +2708,7 @@ uint64_t SearchExpression::computeDirectorySegmentMask(std::wstring_view dirSegm
             }
             const auto& group = m_orGroups[g];
             for (const auto& clause : group.clauses) {
-                if (!isClauseSeparableForDir(clause, m_requiresFullPath)) {
+                if (!isClauseSeparableForDir(clause)) {
                     continue;
                 }
                 const bool effCaseSensitive =
@@ -2847,7 +2879,7 @@ SearchExpression::InMemoryMatchStatus SearchExpression::evaluateInMemoryWithDirM
         bool groupPassed = false;
         for (const auto& clause : group.clauses) {
             if (matchSingleClauseLazy(clause, record, driveLetter, getOrFetchPath, getNoAttr,
-                                      m_requiresFullPath, m_pinyinEnabled, m_caseSensitive,
+                                      /*allowFullPathFallback=*/true, m_pinyinEnabled, m_caseSensitive,
                                       m_hasPureExtensionGroup, dirClauseMask, /*hasDirMask=*/true,
                                       m_hasFolderOnlyFilter)) {
                 groupPassed = true;
@@ -2882,7 +2914,7 @@ SearchExpression::InMemoryMatchStatus SearchExpression::evaluateInMemoryWithDirM
                 continue;
             }
             if (matchSingleClauseLazy(clause, record, driveLetter, getOrFetchPath, getNoAttr,
-                                      m_requiresFullPath, m_pinyinEnabled, m_caseSensitive,
+                                      /*allowFullPathFallback=*/true, m_pinyinEnabled, m_caseSensitive,
                                       m_hasPureExtensionGroup, dirClauseMask, /*hasDirMask=*/true,
                                       m_hasFolderOnlyFilter)) {
                 groupPassed = true;
@@ -2987,7 +3019,7 @@ bool SearchExpression::matchesWithDirMask(const FileRecord& record, wchar_t driv
         bool groupPassed = false;
         for (const auto& clause : group.clauses) {
             if (matchSingleClauseLazy(clause, record, driveLetter, getOrFetchPath, getOrFetchAttr,
-                                      m_requiresFullPath, m_pinyinEnabled, m_caseSensitive,
+                                      /*allowFullPathFallback=*/true, m_pinyinEnabled, m_caseSensitive,
                                       m_hasPureExtensionGroup, dirClauseMask, /*hasDirMask=*/true,
                                       m_hasFolderOnlyFilter)) {
                 groupPassed = true;
@@ -3003,7 +3035,7 @@ bool SearchExpression::matchesWithDirMask(const FileRecord& record, wchar_t driv
             bool groupPassed = false;
             for (const auto& clause : group.clauses) {
                 if (matchSingleClauseLazy(clause, record, driveLetter, getOrFetchPath, getOrFetchAttr,
-                                          m_requiresFullPath, m_pinyinEnabled, m_caseSensitive,
+                                          /*allowFullPathFallback=*/true, m_pinyinEnabled, m_caseSensitive,
                                           m_hasPureExtensionGroup, dirClauseMask, /*hasDirMask=*/true,
                                           m_hasFolderOnlyFilter)) {
                     groupPassed = true;
@@ -3069,7 +3101,7 @@ bool SearchExpression::matchesWithLazyPath(const FileRecord& record, wchar_t dri
         bool groupPassed = false;
         for (const auto& clause : group.clauses) {
             if (matchSingleClauseLazy(clause, record, driveLetter, getOrFetchPath, getOrFetchAttr,
-                                      m_requiresFullPath, m_pinyinEnabled, m_caseSensitive,
+                                      /*allowFullPathFallback=*/true, m_pinyinEnabled, m_caseSensitive,
                                       m_hasPureExtensionGroup, 0, false, m_hasFolderOnlyFilter)) {
                 groupPassed = true;
                 break;
@@ -3085,7 +3117,7 @@ bool SearchExpression::matchesWithLazyPath(const FileRecord& record, wchar_t dri
             bool groupPassed = false;
             for (const auto& clause : group.clauses) {
                 if (matchSingleClauseLazy(clause, record, driveLetter, getOrFetchPath, getOrFetchAttr,
-                                          m_requiresFullPath, m_pinyinEnabled, m_caseSensitive,
+                                          /*allowFullPathFallback=*/true, m_pinyinEnabled, m_caseSensitive,
                                           m_hasPureExtensionGroup, 0, false, m_hasFolderOnlyFilter)) {
                     groupPassed = true;
                     break;
@@ -3149,33 +3181,112 @@ int SearchExpression::calculateRank(const FileRecord& record) const {
 
     if (m_rankingTerms.size() >= 2) {
         if (equalsIgnoreCase(stem, targetQuery)) return 0;
-        if (startsWithIgnoreCase(stem, targetQuery)) return 1;
 
-        size_t stemMatchedCount = 0;
-        bool firstTermPrefix = false;
-        for (size_t i = 0; i < m_rankingTerms.size(); ++i) {
-            const auto& term = m_rankingTerms[i];
-            bool hit = containsIgnoreCase(stem, term);
-            if (!hit && allowRecordPinyinRank) {
-                hit = (!pyInitStem.empty() && containsIgnoreCase(pyInitStem, term)) ||
-                      containsIgnoreCase(getPyFullStem(), term);
+        // 提取文件扩展名（仅当查询中不含独立纯后缀过滤组如 *.log / ext:pdf 时，扩展名参与多词匹配打分）
+        const std::wstring_view ext =
+            (!record.isDirectory && !m_hasPureExtensionGroup &&
+             stem.size() + 1 < record.fileName.size() &&
+             record.fileName[stem.size()] == L'.')
+                ? record.fileName.substr(stem.size() + 1)
+                : std::wstring_view{};
+
+        auto matchesExtExact = [&](std::wstring_view term) noexcept -> bool {
+            if (ext.empty() || term.empty()) return false;
+            if (term.front() == L'.') {
+                term.remove_prefix(1);
+                if (term.empty()) return false;
             }
-            if (hit) {
-                ++stemMatchedCount;
-                if (i == 0 && (startsWithIgnoreCase(stem, term) ||
-                               (allowRecordPinyinRank && ((!pyInitStem.empty() && startsWithIgnoreCase(pyInitStem, term)) ||
-                                                          startsWithIgnoreCase(getPyFullStem(), term))))) {
-                    firstTermPrefix = true;
+            return equalsIgnoreCase(ext, term);
+        };
+
+        const size_t termCount = m_rankingTerms.size();
+
+        // 1. 精确「主干 + 扩展名」全匹配（如搜 "chrome exe" / "chrome .exe" / "exe chrome" / "wx exe" 命中 "chrome.exe" / "微信.exe"）
+        if (!ext.empty()) {
+            if (matchesExtExact(m_rankingTerms.back()) &&
+                targetQuery.size() > m_rankingTerms.back().size() + 1) {
+                const size_t prefixLen = targetQuery.size() - m_rankingTerms.back().size() - 1;
+                const std::wstring_view stemQuery(targetQuery.data(), prefixLen);
+                if (equalsIgnoreCase(stem, stemQuery) ||
+                    (allowRecordPinyinRank &&
+                     ((!pyInitStem.empty() && equalsIgnoreCase(pyInitStem, stemQuery)) ||
+                      equalsIgnoreCase(getPyFullStem(), stemQuery)))) {
+                    return 0;
+                }
+            }
+            if (termCount == 2 && matchesExtExact(m_rankingTerms[0])) {
+                const std::wstring_view stemQuery = m_rankingTerms[1];
+                if (equalsIgnoreCase(stem, stemQuery) ||
+                    (allowRecordPinyinRank &&
+                     ((!pyInitStem.empty() && equalsIgnoreCase(pyInitStem, stemQuery)) ||
+                      equalsIgnoreCase(getPyFullStem(), stemQuery)))) {
+                    return 0;
                 }
             }
         }
-        if (stemMatchedCount == m_rankingTerms.size()) {
-            return firstTermPrefix ? 1 : 2;
+
+        if (startsWithIgnoreCase(stem, targetQuery)) return 1;
+
+        size_t stemMatchedCount = 0;
+        size_t fileNameMatchedCount = 0;
+        bool hasStemPrefixMatch = false;
+        bool hasExactStemTerm = false;
+
+        for (size_t i = 0; i < termCount; ++i) {
+            const auto& term = m_rankingTerms[i];
+            const bool isExtExact = matchesExtExact(term);
+
+            bool hitStem = containsIgnoreCase(stem, term);
+            bool hitStemPinyin = false;
+            if (!hitStem && allowRecordPinyinRank) {
+                hitStemPinyin = (!pyInitStem.empty() && containsIgnoreCase(pyInitStem, term)) ||
+                                containsIgnoreCase(getPyFullStem(), term);
+                hitStem = hitStemPinyin;
+            }
+
+            bool hitFullName = hitStem;
+            if (!hitFullName && !record.isDirectory && !m_hasPureExtensionGroup) {
+                hitFullName = isExtExact || containsIgnoreCase(record.fileName, term);
+            }
+
+            if (hitStem) {
+                ++stemMatchedCount;
+                if (!hitStemPinyin && equalsIgnoreCase(stem, term)) {
+                    hasExactStemTerm = true;
+                }
+                if (i == 0 || (termCount == 2 && i == 1 && matchesExtExact(m_rankingTerms[0]))) {
+                    if (startsWithIgnoreCase(stem, term) ||
+                        (allowRecordPinyinRank &&
+                         ((!pyInitStem.empty() && startsWithIgnoreCase(pyInitStem, term)) ||
+                          startsWithIgnoreCase(getPyFullStem(), term)))) {
+                        hasStemPrefixMatch = true;
+                    }
+                }
+            }
+            if (hitFullName) {
+                ++fileNameMatchedCount;
+            }
         }
-        if (stemMatchedCount > 0) {
-            const size_t missing = m_rankingTerms.size() - stemMatchedCount;
-            return 3 + static_cast<int>(std::min<size_t>(missing, 3));
+
+        // 2. 全部关键词均命中完整文件名（含扩展名）：显著高于任何目录拼凑命中
+        if (fileNameMatchedCount == termCount) {
+            if (hasExactStemTerm || hasStemPrefixMatch) {
+                return 1;
+            }
+            return 2;
         }
+
+        // 3. 部分关键词命中文件名（多见于开启 matchPath 时的目录 + 文件名拼凑命中）
+        if (fileNameMatchedCount > 0) {
+            if (stemMatchedCount > 0) {
+                const size_t missing = termCount - fileNameMatchedCount;
+                return 3 + static_cast<int>(std::min<size_t>(missing, 2));
+            }
+            // 主干零命中、仅靠扩展名蹭中（如 Chrome\Application\elevation_service.exe 匹配 "chrome exe"）
+            return 6;
+        }
+
+        // 4. 文件名零命中，纯父目录路径命中
         return 7;
     }
 
@@ -3213,4 +3324,69 @@ int SearchExpression::calculateRank(const FileRecord& record) const {
         if (containsIgnoreCase(stem, targetQuery)) return 4;
     }
     return 7;
+}
+
+bool SearchExpression::isDirectoryFallbackRank(int rank) const noexcept {
+    if (m_hasContentFilter) {
+        return false;
+    }
+    if (m_rankingTerms.size() >= 2) {
+        return rank >= 3;
+    }
+    return rank >= 7;
+}
+
+bool SearchExpression::isExactStemMatch(const FileRecord& record) const noexcept {
+    if (m_hasContentFilter) {
+        return false;
+    }
+    const std::wstring& targetQuery = m_rankingQuery.empty() ? m_normalizedQuery : m_rankingQuery;
+    if (targetQuery.empty()) {
+        return false;
+    }
+    const std::wstring_view stem = record.isDirectory
+        ? record.fileName
+        : stripLeafExtension(record.fileName);
+    if (m_rankingTerms.size() == 1) {
+        return equalsIgnoreCase(stem, m_rankingTerms[0]) ||
+               equalsIgnoreCase(record.fileName, m_rankingTerms[0]);
+    }
+    if (m_rankingTerms.size() >= 2) {
+        if (equalsIgnoreCase(record.fileName, targetQuery) || equalsIgnoreCase(stem, targetQuery)) {
+            return true;
+        }
+        const std::wstring_view ext =
+            (!record.isDirectory && !m_hasPureExtensionGroup &&
+             stem.size() + 1 < record.fileName.size() &&
+             record.fileName[stem.size()] == L'.')
+                ? record.fileName.substr(stem.size() + 1)
+                : std::wstring_view{};
+        if (!ext.empty()) {
+            auto matchesExtExact = [&](std::wstring_view term) noexcept -> bool {
+                if (term.empty()) return false;
+                if (term.front() == L'.') {
+                    term.remove_prefix(1);
+                    if (term.empty()) return false;
+                }
+                return equalsIgnoreCase(ext, term);
+            };
+            if (matchesExtExact(m_rankingTerms.back()) &&
+                targetQuery.size() > m_rankingTerms.back().size() + 1) {
+                const size_t prefixLen = targetQuery.size() - m_rankingTerms.back().size() - 1;
+                if (equalsIgnoreCase(stem, std::wstring_view(targetQuery.data(), prefixLen))) {
+                    return true;
+                }
+            }
+            if (m_rankingTerms.size() == 2 && matchesExtExact(m_rankingTerms[0]) &&
+                equalsIgnoreCase(stem, m_rankingTerms[1])) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (!m_slashLeafRankHint.empty()) {
+        return equalsIgnoreCase(record.fileName, m_slashLeafRankHint) ||
+               equalsIgnoreCase(stem, m_slashLeafRankHint);
+    }
+    return equalsIgnoreCase(stem, targetQuery) || equalsIgnoreCase(record.fileName, targetQuery);
 }

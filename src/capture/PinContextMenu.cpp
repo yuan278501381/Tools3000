@@ -88,6 +88,14 @@ void PinContextMenu::dismiss() noexcept {
     dismissWithReason("api_dismiss");
 }
 
+HWND PinContextMenu::activeRootHwnd() const noexcept {
+    if (!isOpen() || !m_planes[0].visible) {
+        return nullptr;
+    }
+    HWND h = m_planes[0].hwnd;
+    return (h && IsWindow(h) && IsWindowVisible(h)) ? h : nullptr;
+}
+
 void PinContextMenu::shutdown() noexcept {
     dismiss();
     for (auto& p : m_planes) {

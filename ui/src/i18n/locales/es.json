@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Mostrar historial tras actualizar",
     "showChangelogOnUpdateDesc": "Muestra automáticamente las novedades offline la primera vez que abres Ajustes tras actualizar (nunca en instalaciones nuevas)",
     "globalHotkeyExclusionsTitle": "Aplicaciones excluidas (Global)",
-    "globalHotkeyExclusionsDesc": "Pausa todos los atajos globales de Tools3000 mientras usas cualquiera de estas apps y los restaura automáticamente al cambiar de ventana.",
+    "globalHotkeyExclusionsDesc": "Pausa todos los atajos globales, gestos del ratón, reasignación de teclas, WindowKit y superposiciones de Tools3000 mientras un proceso listado está activo y los restaura al salir (sincronizado con General).",
     "fileManagerTitle": "Gestor de Archivos Predeterminado",
     "fileManagerDesc": "Controla qué administrador de archivos abre carpetas desde la Búsqueda, QuickLook y Tools3000. Se adapta automáticamente a RustyFiles, Arke, Files, Directory Opus, Total Commander y más sin ventanas de error del sistema.",
     "fileManagerModeAuto": "Seguir al Sistema (Inteligente)",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "Búsqueda rápida",
     "trayFeatureTranslate": "Traducción rápida",
     "trayFeaturePauseGesture": "Pausar / Reanudar gestos",
-    "shortcutQuickFullscreenRecord": "Grabación rápida en pantalla completa"
+    "shortcutQuickFullscreenRecord": "Grabación rápida en pantalla completa",
+    "dndProcessBlacklistTitle": "Lista Global de Procesos No Molestar",
+    "dndProcessBlacklistDesc": "Pausa automáticamente atajos globales, gestos del ratón, reasignación de teclas, WindowKit y superposiciones de Tools3000 cuando un proceso listado está en primer plano. Compartida con Atajos; admite .exe y .bin.",
+    "dndProcessBlacklistEmpty": "Aún no hay procesos añadidos. Escribe arriba o elige entre los procesos en ejecución (p. ej., League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Seleccionar proceso en ejecución para No Molestar"
   },
   "plugins": {
     "capabilities": "Capacidades del módulo",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "Mostrar botón «Extraer texto (OCR)»",
     "pinToolbarShowTranslateTitle": "Mostrar botón «Traducir en el lugar»",
     "contextMenuPinImageTitle": "Menú contextual del Explorador «Fijar imagen en pantalla»",
-    "contextMenuPinImageDesc": "Añade la acción «Fijar imagen en pantalla» a archivos de imagen en el Explorador de Windows (HKCU por usuario, efecto inmediato)"
+    "contextMenuPinImageDesc": "Añade la acción «Fijar imagen en pantalla» a archivos de imagen en el Explorador de Windows (HKCU por usuario, efecto inmediato)",
+    "pinBorderStyleTitle": "Estilo Visual del Borde del Pin",
+    "pinBorderStyleDesc": "Controla cómo se muestra el halo externo en reposo y al enfocar; siempre oculto por hardware en capturas",
+    "pinBorderStyleSoftGlow": "Sombra Flotante + Brillo al Enfocar (Recomendado)",
+    "pinBorderStyleVividGlow": "Brillo de Acento Suave Permanente",
+    "pinBorderStyleShadowOnly": "Solo Sombra Flotante",
+    "actionShortcutQrCode": "Escanear código QR",
+    "actionShortcutQrCodeDesc": "Reconoce códigos QR sin conexión en la selección activa y muestra un panel de resultados"
   },
   "history": {
     "title": "Historial de capturas",
@@ -1599,7 +1610,13 @@
     "resumePaused": "Reanudar",
     "volumeFeedbackSound": "Sonido de confirmación al ajustar el volumen",
     "volumeFeedbackSoundDesc": "Reproduce un sonido suave del sistema al ajustar el volumen con gestos, rueda o atajos (silencioso si está silenciado y con límite de frecuencia)",
-    "shellCwdShortWindow": "Carpeta de ventana"
+    "shellCwdShortWindow": "Carpeta de ventana",
+    "triggerEdgeTopMiddleClick": "Borde Superior + Clic Central",
+    "triggerEdgeBottomMiddleClick": "Borde Inferior + Clic Central",
+    "triggerEdgeLeftMiddleClick": "Borde Izquierdo + Clic Central",
+    "triggerEdgeRightMiddleClick": "Borde Derecho + Clic Central",
+    "clickArrow": "Clic",
+    "presetEdgeMiddleClick": "Clic Central"
   },
   "hotcorner": {
     "title": "Esquinas activas",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "{{count}} alcances listos",
     "scopePriorityHint": "Las reglas por aplicación tienen prioridad sobre los gestos globales",
     "catBrowserPreset": "Navegador",
-    "app360Browser": "360 Extreme Browser"
+    "app360Browser": "360 Extreme Browser",
+    "canvasActiveEdgeMiddleHint": "Modo clic central de borde ({{edge}}) · Haz clic central, desliza o gira la rueda para vincular"
   },
   "extGuide": {
     "residentDesc": "Inicio automático en segundo plano con consumo < 1 MB",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "Activo en todas las apps; añade las aplicaciones donde desactivar este atajo.",
     "emptyGlobal": "No hay aplicaciones excluidas globalmente.",
     "removeAppAria": "Quitar {{app}}",
-    "inputPlaceholder": "p. ej., Code.exe, chrome.exe",
+    "inputPlaceholder": "Ej.: Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Añadir",
     "pickWindowBtn": "Elegir ventana abierta",
     "pickerTitle": "Elegir aplicación para excluir",

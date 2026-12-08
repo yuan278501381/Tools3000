@@ -58,6 +58,7 @@ import {
   type GestureFilterCategory,
   type GestureMapping,
   type GestureProfileData,
+  type ScreenEdge,
   type TriggerState,
 } from '../components/gestureModel';
 import { getLocalizedGestureName, getLocalizedGestureDesc } from '../utils/gestureI18n';
@@ -167,9 +168,49 @@ const DIRECTION_ALIAS_MAP: Record<string, Direction> = {
   RD: 'DR',
 };
 
+/** 屏幕边缘 + 中键单击专属 16x16 高保真矢量 SVG 图标（与 ScreenEdgeSvg 视觉同源，currentColor 适配明暗主题） */
+const EdgeMiddleClickSvg: FC<{ edge: Exclude<ScreenEdge, 'none'>; size?: number; className?: string }> = ({
+  edge,
+  size = 13,
+  className,
+}) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 16 16"
+    fill="none"
+    aria-hidden="true"
+    className={className}
+  >
+    <rect
+      x="1.8"
+      y="2.6"
+      width="12.4"
+      height="10.8"
+      rx="2.1"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeOpacity="0.4"
+    />
+    {edge === 'top' && (
+      <line x1="3" y1="2.6" x2="13" y2="2.6" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+    )}
+    {edge === 'bottom' && (
+      <line x1="3" y1="13.4" x2="13" y2="13.4" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+    )}
+    {edge === 'left' && (
+      <line x1="1.8" y1="4" x2="1.8" y2="12" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+    )}
+    {edge === 'right' && (
+      <line x1="14.2" y1="4" x2="14.2" y2="12" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+    )}
+    <rect x="6.8" y="5.7" width="2.4" height="4.6" rx="1.2" fill="currentColor" />
+  </svg>
+);
+
 function canonicalizeBareTrack(bareCode: string): string {
   const upper = bareCode.trim().toUpperCase();
-  if (!upper || upper === 'WHEELUP' || upper === 'WHEELDOWN') {
+  if (!upper || upper === 'WHEELUP' || upper === 'WHEELDOWN' || upper === 'CLICK') {
     return upper;
   }
   const rawSegments = upper.split('-').filter(Boolean);
@@ -1143,6 +1184,14 @@ export const GesturePage: FC = () => {
         right: t('gesture.edgeShortRight', 'Right'),
       } as const;
       const edgeLabel = edgeShortMap[parsed.edge];
+      if (parsed.isClick && parsed.triggerButton === 'middle') {
+        return (
+          <span className="gesture-trigger-mini-badge gesture-trigger-mini-badge--edge">
+            <EdgeMiddleClickSvg edge={parsed.edge} size={11} />
+            <span>{`${edgeLabel}·${t('gesture.middleClickShort', 'Middle')}`}</span>
+          </span>
+        );
+      }
       return (
         <span className="gesture-trigger-mini-badge gesture-trigger-mini-badge--edge">
           <ScreenEdgeSvg edge={parsed.edge} withWheel={isWheel} size={11} />
@@ -1426,7 +1475,7 @@ export const GesturePage: FC = () => {
                   </div>
                 ) : (
                   <>
-                    {/* ── 允许的触发方式 (极简单行药丸横向条，13 枚药丸单一事实源) ── */}
+                    {/* ── 允许的触发方式 (极简单行药丸横向条，17 枚药丸单一事实源) ── */}
                     <div className="trigger-strip-container">
                       <div className="trigger-strip-label">
                         <span className="trigger-strip-title">{t('gesture.triggerModeStrip', 'Trigger Method')}</span>
@@ -1452,7 +1501,17 @@ export const GesturePage: FC = () => {
                             (item.key === 'xbutton1' && (triggerButton === 'x1' || hasActiveButtonMapping)) ||
                             (item.key === 'xbutton2' && (triggerButton === 'x2' || hasActiveButtonMapping));
                           const isEffectiveEnabled = st === 'enabled' || (st === 'default' && isDefaultEnabled);
-                          const itemName = item.nameKey ? tr(item.nameKey) : item.name;
+                          const itemName = item.nameKey ? tr(item.nameKey, { defaultValue: item.name }) : item.name;
+                          const edgeMclickSide: Exclude<ScreenEdge, 'none'> | null =
+                            item.key === 'edge_top_middle_click'
+                              ? 'top'
+                              : item.key === 'edge_bottom_middle_click'
+                                ? 'bottom'
+                                : item.key === 'edge_left_middle_click'
+                                  ? 'left'
+                                  : item.key === 'edge_right_middle_click'
+                                    ? 'right'
+                                    : null;
 
                           return (
                             <button
@@ -1463,7 +1522,11 @@ export const GesturePage: FC = () => {
                               onClick={() => void handleSetTriggerState(item.key, isEffectiveEnabled ? 'disabled' : 'enabled')}
                             >
                               {isEffectiveEnabled ? <CheckCircle2 size={12} className="trigger-pill-icon" /> : null}
-                              <TriggerItemSvg triggerKey={item.key} size={13} />
+                              {edgeMclickSide ? (
+                                <EdgeMiddleClickSvg edge={edgeMclickSide} size={13} />
+                              ) : (
+                                <TriggerItemSvg triggerKey={item.key} size={13} />
+                              )}
                               <span>{itemName}</span>
                             </button>
                           );

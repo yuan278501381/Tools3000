@@ -127,6 +127,9 @@ pub const QS_REVEAL_DELAY_MS: u32 = 120;
 /// QuickSwitch Alt 释放防卡死看门狗最小宽限期（毫秒）与连续抬起确认帧数（4 帧 × 12ms ≈ 48ms）
 pub const QS_ALT_UP_WATCHDOG_MIN_ELAPSED_MS: u128 = 90;
 pub const QS_ALT_UP_WATCHDOG_TICKS: u8 = 4;
+/// 原生 Windows Alt+Tab 会话级黏滞透传标志的陈旧态安全自愈宽限窗（毫秒）：
+/// 仅当物理与异步 Alt 均已确认抬起（如 UAC/安全桌面吞掉 Alt UP）且超过该宽限窗时自动复位，杜绝会话永久卡死。
+pub const NATIVE_ALT_TAB_STALE_HEAL_MS: u32 = 120;
 /// 守护定时器检测到单调/系统时钟跳变超过该秒数时自动自愈重挂低级输入钩子
 pub const HOOK_WATCH_CLOCK_JUMP_SECS: u64 = 5;
 pub const SNAP_DRAG_POLL_INTERVAL_MS: u32 = 12;

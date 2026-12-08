@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Mostrar novidades após atualizações",
     "showChangelogOnUpdateDesc": "Exibir automaticamente os destaques offline ao abrir as Configurações após atualizar (nunca exibido em instalações novas)",
     "globalHotkeyExclusionsTitle": "Aplicativos excluídos (Global)",
-    "globalHotkeyExclusionsDesc": "Pausa todos os atalhos globais do Tools3000 enquanto usa qualquer aplicativo listado e restaura automaticamente ao sair.",
+    "globalHotkeyExclusionsDesc": "Pausa todos os atalhos globais, gestos do mouse, remapeamento de teclas, WindowKit e sobreposições do Tools3000 enquanto um processo listado estiver ativo, restaurando ao sair (sincronizado com Geral).",
     "fileManagerTitle": "Gerenciador de Arquivos Padrão",
     "fileManagerDesc": "Controla qual gerenciador de arquivos abre pastas na Busca, QuickLook e Tools3000. Adapta-se automaticamente a RustyFiles, Arke, Files, Directory Opus, Total Commander e outros sem pop-ups de erro do sistema.",
     "fileManagerModeAuto": "Seguir Sistema (Inteligente)",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "Busca Rápida",
     "trayFeatureTranslate": "Tradução Rápida",
     "trayFeaturePauseGesture": "Pausar / Retomar Gestos",
-    "shortcutQuickFullscreenRecord": "Gravação rápida em tela cheia"
+    "shortcutQuickFullscreenRecord": "Gravação rápida em tela cheia",
+    "dndProcessBlacklistTitle": "Lista Global de Processos Não Perturbe",
+    "dndProcessBlacklistDesc": "Pausa automaticamente atalhos globais, gestos do mouse, remapeamento de teclas, WindowKit e sobreposições do Tools3000 quando um processo listado estiver em primeiro plano. Sincronizada com Atalhos; aceita .exe e .bin.",
+    "dndProcessBlacklistEmpty": "Nenhum processo adicionado ainda. Digite acima ou escolha entre os apps em execução (ex.: League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Escolher processo em execução para Não Perturbe"
   },
   "plugins": {
     "capabilities": "Recursos do módulo",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "Mostrar botão \"Extrair texto (OCR)\"",
     "pinToolbarShowTranslateTitle": "Mostrar botão \"Traduzir no local\"",
     "contextMenuPinImageTitle": "Menu de contexto do Explorer \"Fixar imagem na tela\"",
-    "contextMenuPinImageDesc": "Adiciona a ação \"Fixar imagem na tela\" aos arquivos de imagem no Explorador de Arquivos do Windows (HKCU por usuário, efeito imediato)"
+    "contextMenuPinImageDesc": "Adiciona a ação \"Fixar imagem na tela\" aos arquivos de imagem no Explorador de Arquivos do Windows (HKCU por usuário, efeito imediato)",
+    "pinBorderStyleTitle": "Estilo Visual da Borda do Pin",
+    "pinBorderStyleDesc": "Controla como o halo externo aparece em repouso e em foco; sempre oculto por hardware nas capturas",
+    "pinBorderStyleSoftGlow": "Sombra Flutuante + Brilho ao Focar (Recomendado)",
+    "pinBorderStyleVividGlow": "Brilho Suave Sempre Ativo",
+    "pinBorderStyleShadowOnly": "Apenas Sombra Flutuante",
+    "actionShortcutQrCode": "Ler QR Code",
+    "actionShortcutQrCodeDesc": "Reconhece QR codes offline na seleção de captura ativa e exibe o painel de resultados"
   },
   "history": {
     "title": "Histórico de Capturas",
@@ -1599,7 +1610,13 @@
     "resumePaused": "Retomar",
     "volumeFeedbackSound": "Som de retorno ao ajustar o volume",
     "volumeFeedbackSoundDesc": "Reproduz um som suave do sistema ao ajustar o volume por gestos, roda do mouse ou atalhos (silencioso no mudo, com controle de frequência)",
-    "shellCwdShortWindow": "Pasta da Janela"
+    "shellCwdShortWindow": "Pasta da Janela",
+    "triggerEdgeTopMiddleClick": "Borda Superior + Clique do Meio",
+    "triggerEdgeBottomMiddleClick": "Borda Inferior + Clique do Meio",
+    "triggerEdgeLeftMiddleClick": "Borda Esquerda + Clique do Meio",
+    "triggerEdgeRightMiddleClick": "Borda Direita + Clique do Meio",
+    "clickArrow": "Clique",
+    "presetEdgeMiddleClick": "Clique do Meio"
   },
   "hotcorner": {
     "title": "Cantos Ativos",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "{{count}} escopos prontos",
     "scopePriorityHint": "Regras por aplicativo têm prioridade sobre os gestos globais padrão",
     "catBrowserPreset": "Navegador",
-    "app360Browser": "Navegador 360 Extreme"
+    "app360Browser": "Navegador 360 Extreme",
+    "canvasActiveEdgeMiddleHint": "Modo clique do meio na borda ({{edge}}) · Clique com o botão do meio, arraste ou role para vincular"
   },
   "extGuide": {
     "residentDesc": "Inicialização automática com consumo de memória < 1 MB",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "Ativo em todos os apps; adicione aplicativos onde este atalho deve ser desativado.",
     "emptyGlobal": "Nenhum aplicativo excluído globalmente.",
     "removeAppAria": "Remover {{app}}",
-    "inputPlaceholder": "ex.: Code.exe, chrome.exe",
+    "inputPlaceholder": "Ex.: Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Adicionar",
     "pickWindowBtn": "Escolher janela aberta",
     "pickerTitle": "Escolher aplicativo para excluir",

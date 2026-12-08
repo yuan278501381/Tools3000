@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Показывать список изменений после обновления",
     "showChangelogOnUpdateDesc": "Автоматически открывать офлайн-сводку новшеств при первом запуске настроек после обновления (не показывается при чистой установке)",
     "globalHotkeyExclusionsTitle": "Глобальные исключения приложений",
-    "globalHotkeyExclusionsDesc": "Приостанавливает все глобальные горячие клавиши Tools3000 при работе в указанных приложениях и сразу восстанавливает их при переключении.",
+    "globalHotkeyExclusionsDesc": "Приостанавливает все глобальные горячие клавиши, жесты мыши, переназначение клавиш, WindowKit и оверлеи Tools3000 при активности этих процессов и восстанавливает их при переключении (синхронизировано с Общими настройками).",
     "fileManagerTitle": "Файловый менеджер по умолчанию",
     "fileManagerDesc": "Определяет файловый менеджер для открытия папок из поиска, QuickLook и Tools3000. Автоматически поддерживает RustyFiles, Arke, Files, Directory Opus, Total Commander и другие инструменты без системных ошибок.",
     "fileManagerModeAuto": "Как в системе (умный режим)",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "Быстрый поиск",
     "trayFeatureTranslate": "Быстрый перевод",
     "trayFeaturePauseGesture": "Пауза / возобновление жестов",
-    "shortcutQuickFullscreenRecord": "Быстрая запись всего экрана"
+    "shortcutQuickFullscreenRecord": "Быстрая запись всего экрана",
+    "dndProcessBlacklistTitle": "Глобальный черный список процессов (Не беспокоить)",
+    "dndProcessBlacklistDesc": "Автоматически приостанавливает горячие клавиши, жесты мыши, переназначение клавиш, WindowKit и оверлеи Tools3000 при активности указанных процессов. Синхронизирован со страницей горячих клавиш; поддерживает .exe и .bin.",
+    "dndProcessBlacklistEmpty": "Процессы еще не добавлены. Введите имя выше или выберите из запущенных (например, League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Выбор запущенного процесса для режима «Не беспокоить»"
   },
   "plugins": {
     "capabilities": "Возможности модуля",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "Показывать кнопку «Извлечь текст (OCR)»",
     "pinToolbarShowTranslateTitle": "Показывать кнопку «Перевести на месте»",
     "contextMenuPinImageTitle": "Контекстное меню Проводника «Закрепить изображение на экране»",
-    "contextMenuPinImageDesc": "Добавляет пункт «Закрепить изображение на экране» для изображений в Проводнике Windows (HKCU для текущего пользователя, действует сразу)"
+    "contextMenuPinImageDesc": "Добавляет пункт «Закрепить изображение на экране» для изображений в Проводнике Windows (HKCU для текущего пользователя, действует сразу)",
+    "pinBorderStyleTitle": "Стиль рамки закрепления",
+    "pinBorderStyleDesc": "Управляет видом внешнего контура в покое и при фокусе; всегда аппаратно скрыт на скриншотах",
+    "pinBorderStyleSoftGlow": "Парящая тень + свечение фокуса (Рекомендуется)",
+    "pinBorderStyleVividGlow": "Постоянное мягкое свечение",
+    "pinBorderStyleShadowOnly": "Только объемная тень",
+    "actionShortcutQrCode": "Распознать QR-код",
+    "actionShortcutQrCodeDesc": "Офлайн-распознавание QR-кодов в выбранной области скриншота с панелью результатов"
   },
   "history": {
     "title": "История снимков",
@@ -1599,7 +1610,13 @@
     "resumePaused": "Возобновить",
     "volumeFeedbackSound": "Звуковой отклик при изменении громкости",
     "volumeFeedbackSoundDesc": "Воспроизводить мягкий системный звук при регулировке громкости жестами, колесом или клавишами (без звука при отключении звука, с ограничением частоты)",
-    "shellCwdShortWindow": "Папка окна"
+    "shellCwdShortWindow": "Папка окна",
+    "triggerEdgeTopMiddleClick": "Верхний край экрана + Средняя кнопка",
+    "triggerEdgeBottomMiddleClick": "Нижний край экрана + Средняя кнопка",
+    "triggerEdgeLeftMiddleClick": "Левый край экрана + Средняя кнопка",
+    "triggerEdgeRightMiddleClick": "Правый край экрана + Средняя кнопка",
+    "clickArrow": "Клик",
+    "presetEdgeMiddleClick": "Клик средней кнопкой"
   },
   "hotcorner": {
     "title": "Активные углы экрана",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "Готово областей: {{count}}",
     "scopePriorityHint": "Правила приложений имеют приоритет над глобальными жестами",
     "catBrowserPreset": "Браузер",
-    "app360Browser": "360 Extreme Browser"
+    "app360Browser": "360 Extreme Browser",
+    "canvasActiveEdgeMiddleHint": "Режим средней кнопки края ({{edge}}) · Нажмите среднюю кнопку, проведите или прокрутите колесо"
   },
   "extGuide": {
     "residentDesc": "Автозапуск с программой, потребление памяти < 1 МБ",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "Активно во всех приложениях; добавьте приложения, где клавишу нужно отключить.",
     "emptyGlobal": "Глобальные исключения не заданы.",
     "removeAppAria": "Удалить {{app}}",
-    "inputPlaceholder": "Имя процесса, напр. Code.exe, chrome.exe",
+    "inputPlaceholder": "Напр.: Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Добавить",
     "pickWindowBtn": "Выбрать открытое окно",
     "pickerTitle": "Выберите приложение для исключения",

@@ -1367,5 +1367,11 @@
   "高刷||Smooth": "고주사율",
   "高精度||Medium": "고정밀",
   "默认||Default": "기본값",
-  "鼠标自动运镜||Auto Zoom": "마우스 자동 줌"
+  "鼠标自动运镜||Auto Zoom": "마우스 자동 줌",
+  "No QR code found in selection": "선택 영역에서 QR 코드를 찾을 수 없습니다",
+  "{0} QR codes detected": "QR 코드 {0}개 인식됨",
+  "QR Code Result": "QR 코드 인식 결과",
+  "TXT": "텍스트",
+  "Scan QR Code": "QR 코드 인식",
+  "Scan QR code": "QR 코드 인식"
 }

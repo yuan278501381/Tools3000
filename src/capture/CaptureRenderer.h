@@ -69,6 +69,7 @@ private:
     void drawRecordModeDock(CaptureState& state);
     void drawSmartAlignmentGuides(const D2D1_RECT_F& selRect, CaptureState& state);
     void drawQrChip(const D2D1_RECT_F& selRect, CaptureState& state);
+    void drawQrResultPopup(const D2D1_RECT_F& selRect, CaptureState& state);
     void drawCrosshair(float x, float y, CaptureState* pState = nullptr);
     void drawVectorButtonIcon(const ToolbarButton& button, const D2D1_RECT_F& rect, ID2D1Brush* brush, float scale);
     void drawFloatingToast(const CaptureState& state);

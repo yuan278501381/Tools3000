@@ -482,6 +482,15 @@ void CaptureInput::updateHoverCursor(POINT point) {
                     const bool overInteractive = inR(lay.segmentTrackRect) || inR(lay.positionRowRect) || inR(lay.unitRowRect);
                     cur = LoadCursor(nullptr, overInteractive ? IDC_HAND : IDC_ARROW);
                 }
+            } else if (m_state->qrResultPopup.visible &&
+                       m_state->qrResultPopup.panelRect.right > m_state->qrResultPopup.panelRect.left &&
+                       point.x >= m_state->qrResultPopup.panelRect.left &&
+                       point.x <= m_state->qrResultPopup.panelRect.right &&
+                       point.y >= m_state->qrResultPopup.panelRect.top &&
+                       point.y <= m_state->qrResultPopup.panelRect.bottom) {
+                const auto& pop = m_state->qrResultPopup;
+                const bool overInteractive = pop.hoveredClose || (pop.hoveredRow >= 0);
+                cur = LoadCursor(nullptr, overInteractive ? IDC_HAND : IDC_ARROW);
             } else if (!m_state->detectedQrText.empty() && m_state->qrChipRect.right > m_state->qrChipRect.left) {
                 if (point.x >= m_state->qrChipRect.left && point.x <= m_state->qrChipRect.right &&
                     point.y >= m_state->qrChipRect.top && point.y <= m_state->qrChipRect.bottom) {
@@ -1916,8 +1925,101 @@ void CaptureInput::clearSelectionQrState() noexcept {
     m_state->isQrChipHovered = false;
     m_state->isQrOpenHovered = false;
     m_state->isQrCycleHovered = false;
+    m_state->qrResultPopup.reset();
     m_state->selectionQrCachedRect = {};
     ++m_state->selectionQrRequestSeq;
+}
+
+void CaptureInput::triggerExplicitQrScan() {
+    if (!m_state || !m_renderer || m_state->frozenScreen.empty()) return;
+    if (m_state->mode == OverlayMode::RecordRegion) return;
+
+    // 若多码浮窗已打开，再次点击工具栏按钮或快捷键优雅切换收起
+    if (m_state->qrResultPopup.visible) {
+        m_state->qrResultPopup.reset();
+        m_state->toolbarLayoutValid = false;
+        m_renderer->invalidate();
+        return;
+    }
+
+    const auto sel = currentSelectionRect();
+    const int rx = static_cast<int>(std::round(sel.left));
+    const int ry = static_cast<int>(std::round(sel.top));
+    const int rw = static_cast<int>(std::round(sel.right - sel.left));
+    const int rh = static_cast<int>(std::round(sel.bottom - sel.top));
+    const cv::Rect screenBounds(0, 0, m_state->frozenScreen.cols, m_state->frozenScreen.rows);
+    const cv::Rect clipped = cv::Rect(rx, ry, rw, rh) & screenBounds;
+    if (clipped.width < 16 || clipped.height < 16) return;
+
+    std::vector<std::string> foundTexts;
+    if (m_state->selectionQrCachedRect == clipped && !m_state->detectedQrItems.empty()) {
+        foundTexts = m_state->detectedQrItems;
+    } else {
+        cv::Mat cropImg = m_state->frozenScreen(clipped).clone();
+        auto appendUnique = [&](const std::vector<tools3000::ocr::OcrQrResult>& items) {
+            for (const auto& item : items) {
+                if (item.text.empty()) continue;
+                if (std::find(foundTexts.begin(), foundTexts.end(), item.text) == foundTexts.end()) {
+                    foundTexts.push_back(item.text);
+                }
+            }
+        };
+        try {
+            // 第一轮：原始全分辨率直接离线解码（绝不降采样小码）
+            appendUnique(tools3000::ocr::OcrEngine::detectQrCodes(cropImg));
+            // 第二轮兜底：针对较小或低对比度选区做 2x 双三次放大 + 轻量 CLAHE 局部对比度增强重扫
+            if (foundTexts.empty() && (std::max)(cropImg.cols, cropImg.rows) <= 1200) {
+                cv::Mat upscaled;
+                cv::resize(cropImg, upscaled, cv::Size(), 2.0, 2.0, cv::INTER_CUBIC);
+                appendUnique(tools3000::ocr::OcrEngine::detectQrCodes(upscaled));
+                if (foundTexts.empty()) {
+                    cv::Mat gray;
+                    if (upscaled.channels() == 4) cv::cvtColor(upscaled, gray, cv::COLOR_BGRA2GRAY);
+                    else if (upscaled.channels() == 3) cv::cvtColor(upscaled, gray, cv::COLOR_BGR2GRAY);
+                    else gray = upscaled;
+                    cv::Mat enhanced;
+                    auto clahe = cv::createCLAHE(2.5, cv::Size(8, 8));
+                    clahe->apply(gray, enhanced);
+                    appendUnique(tools3000::ocr::OcrEngine::detectQrCodes(enhanced));
+                }
+            }
+        } catch (const std::exception& e) {
+            LOG_WARN("CaptureInput: explicit QR scan failed: {}", e.what());
+        } catch (...) {
+            LOG_WARN("CaptureInput: explicit QR scan unknown exception");
+        }
+    }
+
+    const bool zh = tools3000::core::isUiLanguageChinese();
+    if (foundTexts.empty()) {
+        const std::wstring msg = tools3000::core::trWCstrFor(
+            zh, L"未在选区内识别到二维码", L"No QR code found in selection");
+        m_state->loupeToastMessage = msg;
+        m_state->loupeToastUntil = GetTickCount() + 2200;
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+        m_renderer->invalidate();
+        return;
+    }
+
+    closeAllCapturePopups(*m_state, false);
+    m_state->selectionQrCachedRect = clipped;
+    m_state->detectedQrItems = foundTexts;
+    m_state->activeQrIndex = 0;
+    m_state->detectedQrText = foundTexts.front();
+    m_state->detectedQrIsUrl = !extractSafeHttpUrl(m_state->detectedQrText).empty();
+
+    m_state->qrResultPopup.reset();
+    m_state->qrResultPopup.rows.reserve(foundTexts.size());
+    for (const auto& text : foundTexts) {
+        CaptureState::QrResultPopupRow row{};
+        row.text = text;
+        row.isUrl = !extractSafeHttpUrl(text).empty();
+        m_state->qrResultPopup.rows.push_back(std::move(row));
+    }
+    m_state->qrResultPopup.visible = true;
+    m_state->toolbarLayoutValid = false;
+    updateHoverCursor(m_state->currentCursor);
+    m_renderer->invalidate();
 }
 
 void CaptureInput::scheduleSelectionQrScan() {

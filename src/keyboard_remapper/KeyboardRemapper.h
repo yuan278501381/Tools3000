@@ -31,6 +31,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -47,6 +48,10 @@ inline constexpr uint8_t REMAP_MOD_CTRL = 0x01;
 inline constexpr uint8_t REMAP_MOD_ALT = 0x02;
 inline constexpr uint8_t REMAP_MOD_SHIFT = 0x04;
 inline constexpr uint8_t REMAP_MOD_WIN = 0x08;
+
+/// 输出动作标志位（与 Rust 引擎 REMAP_ACTION_FLAG_* 单一事实源对齐）
+inline constexpr uint8_t REMAP_ACTION_FLAG_STRIP_SOURCE_MODS = 0x01;
+inline constexpr uint8_t REMAP_ACTION_FLAG_IS_REPEAT = 0x02;
 
 /// 外部程序启动规范
 struct ProgramLaunchSpec {
@@ -117,6 +122,23 @@ public:
     /// 静默安全拉起外部程序核心实现（供后台工作线程与单元测试共用）
     static ProgramLaunchResult launchProgramSpec(const ProgramLaunchSpec& spec) noexcept;
 
+    /// 物理修饰键软释放引用计数状态机（按 8 个左/右物理修饰键槽位与触发 VK 精确配对，纯内存零 OS 依赖）
+    struct StrippedModifierTracker {
+        std::array<uint16_t, 8> slotHoldCount{};
+        std::unordered_map<uint32_t, uint8_t> heldBitsByTriggerVk;
+
+        /// 首次按下需剥离源修饰键时登记，返回本次从 0->1 需要新发 KEYUP 的 8 位物理位图
+        uint8_t acquireForKeyDown(uint32_t triggerVk, uint8_t strippedPhysBits) noexcept;
+        /// 抬起释放时递减引用计数，返回本次从 1->0 计数归零（候选复原）的 8 位物理位图
+        uint8_t releaseForKeyUp(uint32_t triggerVk) noexcept;
+        /// 查询指定触发键当前已登记的剥离物理位图（供长按连发续期软释放窗）
+        uint8_t heldBitsForTrigger(uint32_t triggerVk) const noexcept;
+        /// 返回当前所有引用计数大于 0 的 8 位物理修饰键位图
+        uint8_t activePhysBits() const noexcept;
+        /// 清空全部计数与登记表
+        void reset() noexcept;
+    };
+
     /// 键名 <-> Windows 虚拟键码转换辅助（供单元测试与配置校验复用）
     static uint32_t parseKeyNameToVk(const std::string& keyName);
     static bool parseComboString(const std::string& comboStr, uint8_t& outMods, uint32_t& outVk);
@@ -126,6 +148,25 @@ public:
     static nlohmann::json buildDefaultSettingsJson();
     static nlohmann::json buildPresetCapsRules(const std::string& presetId);
 
+    /// 纯策略：结合 4 位需释放修饰键掩码、钩子 8 位物理真态与异步逻辑键表，精确采集需软释放的左/右物理键位图
+    static uint8_t resolvePhysicalModBitsToRelease(
+        uint8_t modMask,
+        uint8_t hookPhysBits,
+        uint8_t asyncPhysBits) noexcept;
+
+    /// 纯策略：结合已软释放位图、最新物理真态与当前仍被持续剥离的位图，决定需要补回 DOWN 的物理键位图
+    static uint8_t resolvePhysicalModBitsToRestore(
+        uint8_t releasedPhysBits,
+        uint8_t hookPhysBitsNow,
+        bool hookPhysicalTrackingActive,
+        uint8_t activeStrippedPhysBits = 0) noexcept;
+
+    /// 纯策略：将 8 位物理修饰键位图展开为确定性顺序的左/右虚拟键码列表 (VK_LCONTROL..VK_RWIN)
+    static std::vector<uint32_t> expandPhysicalModBitsToVks(uint8_t physBits);
+
+    /// 纯策略：判断内置命令是否会直接/间接合成按键或受源修饰键串键干扰
+    static bool builtinCommandNeedsModifierStrip(tools3000::core::BuiltinCommand cmd) noexcept;
+
 private:
     KeyboardRemapper() = default;
     ~KeyboardRemapper();
@@ -134,10 +175,13 @@ private:
     KeyboardRemapper& operator=(const KeyboardRemapper&) = delete;
 
     struct AsyncInjectionTask {
-        uint8_t kind = 0;  // 3=SendCombo, 4=SendText, 5=TapToggleCaps, 6=TapEscape, 7=LaunchProgram, 8=ExecCommand
+        uint8_t kind = 0;  // 1=KeyDown(strip), 2=KeyUp(strip), 3=SendCombo, 4=SendText, 5=TapToggleCaps, 6=TapEscape, 7=LaunchProgram, 8=ExecCommand
         uint8_t targetMods = 0;
         uint8_t sourceMods = 0;
+        uint8_t flags = 0;
         uint32_t vk = 0;
+        uint32_t triggerVk = 0;
+        uint64_t generation = 0;
         std::wstring textW;
         ProgramLaunchSpec program;
         BuiltinCommandSpec builtinCommand;
@@ -154,11 +198,16 @@ private:
     void enqueueAsyncTask(AsyncInjectionTask task);
     void pushStateChangedEvents(bool enabled) const;
     bool isTriggerVkWatchedFast(uint32_t vk) const noexcept;
+    void executeAsyncTask(const AsyncInjectionTask& task) noexcept;
+    void restoreReleasedModifiersIfPhysicallyHeld(uint8_t releasedPhysBits) noexcept;
 
     static bool isExtendedVirtualKey(uint32_t vk) noexcept;
     static INPUT makeKeyboardInput(uint32_t vk, bool isKeyUp) noexcept;
     static void sendSingleKeyImmediate(uint32_t vk, bool isKeyUp) noexcept;
-    static void executeAsyncTask(const AsyncInjectionTask& task) noexcept;
+    static uint8_t queryAsyncPhysicalModBits() noexcept;
+    static uint8_t queryLiveLogicalModMask() noexcept;
+    static void emitModifierSuppressionPulses(uint8_t modMask) noexcept;
+    static void appendRestoreSuppressionPulses(std::vector<INPUT>& seq, uint8_t restoredModMask);
 
     mutable std::mutex m_stateMutex;
     nlohmann::json m_settings = nlohmann::json::object();
@@ -179,6 +228,8 @@ private:
     std::array<std::atomic<uint64_t>, 4> m_triggerVkBitmap{0, 0, 0, 0};
     std::atomic<bool> m_circuitBreakerTripped{false};
     std::atomic<uint32_t> m_consecutiveHookErrors{0};
+    std::atomic<uint8_t> m_activeStrippedPhysBits{0};
+    std::atomic<uint64_t> m_resetGeneration{0};
 
     std::mutex m_workerLifecycleMutex;
     std::thread m_injectorThread;
@@ -186,6 +237,7 @@ private:
     std::condition_variable m_taskCv;
     std::deque<AsyncInjectionTask> m_taskQueue;
     std::atomic<bool> m_workerRunning{false};
+    StrippedModifierTracker m_strippedTracker;
 };
 
 }  // namespace tools3000::keyboard_remapper

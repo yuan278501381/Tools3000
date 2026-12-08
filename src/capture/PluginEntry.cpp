@@ -1197,6 +1197,7 @@ public:
         m_configChangeId = tools3000::core::ConfigManager::instance().onChange([runOnUiThread, refreshCaptureAndOcrThemesOnUi](const std::string& key) {
             if (key == "*" || key.starts_with("/capture/pinGroups") ||
                 key == "/capture/pinShowBorder" ||
+                key == "/capture/pinBorderStyle" ||
                 key == "/capture/pinToolbarShowAnnotate" ||
                 key == "/capture/pinToolbarShowOcr" ||
                 key == "/capture/pinToolbarShowTranslate" ||
@@ -1430,6 +1431,7 @@ public:
                 {"shortcutPin", actionShortcuts.pin.canonical},
                 {"shortcutOcr", actionShortcuts.ocr.canonical},
                 {"shortcutTranslate", actionShortcuts.translate.canonical},
+                {"shortcutQrCode", actionShortcuts.qrCode.canonical},
                 {"shortcutScrollCapture", actionShortcuts.scrollCapture.canonical},
                 {"pinDoubleClickAction", PinWindow::doubleClickActionToString(
                     PinWindow::parseDoubleClickAction(
@@ -1451,6 +1453,8 @@ public:
                 {"pinToolbarShowOcr", config.get<bool>("/capture/pinToolbarShowOcr", true)},
                 {"pinToolbarShowTranslate", config.get<bool>("/capture/pinToolbarShowTranslate", true)},
                 {"pinShowBorder", config.get<bool>("/capture/pinShowBorder", true)},
+                {"pinBorderStyle", pinBorderStyleToString(parsePinBorderStyle(
+                    config.get<std::string>("/capture/pinBorderStyle", "soft_glow")))},
                 {"contextMenuPinImage", PinImageContextMenu::isExplorerContextMenuRegistered()}
             };
         });
@@ -1615,11 +1619,12 @@ public:
             static const std::unordered_set<std::string> sizeUnits = {"px", "dp"};
             static const std::unordered_set<std::string> regionKeys = {"", "R", "`", "F2", "F4"};
             static const std::unordered_set<std::string> captureActionShortcutKeys = {
-                "shortcutPin", "shortcutOcr", "shortcutTranslate", "shortcutScrollCapture"
+                "shortcutPin", "shortcutOcr", "shortcutTranslate", "shortcutQrCode", "shortcutScrollCapture"
             };
             static const std::unordered_set<std::string> pinDoubleClickActions = {"edit", "fold", "close"};
             static const std::unordered_set<std::string> pinMiddleClickActions = {"reset_scale", "close", "fold"};
             static const std::unordered_set<std::string> pinInteractionModes = {"text_first", "drag_first"};
+            static const std::unordered_set<std::string> pinBorderStyles = {"soft_glow", "vivid_glow", "shadow_only"};
             static const std::unordered_set<std::string> boolKeys = {
                 "saveToFile", "copyToClipboard", "includeCursor", "showCrosshair", "autoDetectWindow",
                 "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
@@ -1685,6 +1690,8 @@ public:
                     return {{"success", false}, {"error", "invalid pinMiddleClickAction"}};
                 if (key == "pinInteractionMode" && (!value.is_string() || !pinInteractionModes.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid pinInteractionMode"}};
+                if (key == "pinBorderStyle" && (!value.is_string() || !pinBorderStyles.contains(value.get<std::string>())))
+                    return {{"success", false}, {"error", "invalid pinBorderStyle"}};
                 if (boolKeys.contains(key) && !value.is_boolean())
                     return {{"success", false}, {"error", key + " must be boolean"}};
                 if (key != "format" && key != "quality" && key != "saveDirectory" &&
@@ -1694,7 +1701,7 @@ public:
                     key != "watermarkText" && key != "watermarkScale" && key != "watermarkOpacity" &&
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
                     key != "pinDoubleClickAction" && key != "pinMiddleClickAction" &&
-                    key != "pinInteractionMode" &&
+                    key != "pinInteractionMode" && key != "pinBorderStyle" &&
                     !captureActionShortcutKeys.contains(key) &&
                     !boolKeys.contains(key))
                     return {{"success", false}, {"error", "unsupported setting: " + key}};
@@ -1743,6 +1750,7 @@ public:
                     {"shortcutPin", curShortcuts.pin.canonical},
                     {"shortcutOcr", curShortcuts.ocr.canonical},
                     {"shortcutTranslate", curShortcuts.translate.canonical},
+                    {"shortcutQrCode", curShortcuts.qrCode.canonical},
                     {"shortcutScrollCapture", curShortcuts.scrollCapture.canonical},
                     {"regionHistoryKey", CaptureRegionHistory::normalizeCycleKeyName(
                         tools3000::core::ConfigManager::instance().get<std::string>("/capture/regionHistoryKey", "R"))}
@@ -3085,8 +3093,10 @@ public:
                 const bool hasExtInvertBtn = extBarActive && extBar.itemScreenRectByCommand(2 /*kPinBtnInvert*/, extInvertBtnRc);
                 const bool hasExtGroupBtn = extBarActive && extBar.itemScreenRectByCommand(9 /*kPinBtnGroupBadge*/, extGroupBtnRc);
                 const auto& borderChrome = tools3000::capture::PinBorderChromeWindow::instance();
-                const bool borderActiveForPin = borderChrome.isVisible() && borderChrome.ownerHwnd() == pin->hwnd();
-                const RECT borderTopStrip = borderActiveForPin ? borderChrome.activeStripRectForTest(0) : RECT{};
+                const bool borderActiveForPin = borderChrome.isVisibleFor(pin->hwnd());
+                const RECT borderTopStrip = borderActiveForPin
+                    ? borderChrome.activeStripRectForOwnerForTest(pin->hwnd(), 0)
+                    : RECT{};
                 const auto copyFloatingRect = pin->copyFloatingButtonRect();
                 const auto copyTblRect = pin->copyTableFloatingButtonRect();
                 const auto openPnlRect = pin->openPanelFloatingButtonRect();

@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Güncelleme sonrası değişiklik günlüğünü göster",
     "showChangelogOnUpdateDesc": "Yükseltmeden sonra Ayarlar ilk açıldığında çevrimdışı sürüm öne çıkanlarını otomatik olarak göster (temiz kurulumda asla gösterilmez)",
     "globalHotkeyExclusionsTitle": "Genel Hariç Tutulan Uygulamalar",
-    "globalHotkeyExclusionsDesc": "Listelenen uygulamalardan biri kullanılırken tüm Tools3000 genel kısayollarını duraklatın; başka uygulamaya geçildiğinde otomatik olarak geri yüklenir.",
+    "globalHotkeyExclusionsDesc": "Listelenen bir işlem ön plandayken tüm Tools3000 genel kısayollarını, fare hareketlerini, tuş eşlemeyi, WindowKit ve katmanları duraklatır ve çıkınca geri yükler (Genel ile eşzamanlı).",
     "fileManagerTitle": "Varsayılan Dosya Yöneticisi",
     "fileManagerDesc": "Arama, QuickLook ve Tools3000 üzerinden klasör açılırken hangi dosya yöneticisinin kullanılacağını belirler. RustyFiles, Arke, Files, Directory Opus, Total Commander ve daha fazlasına sistem hata penceresi çıkarmadan otomatik uyum sağlar.",
     "fileManagerModeAuto": "Sistemi takip et (Akıllı)",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "Hızlı Arama",
     "trayFeatureTranslate": "Hızlı Çeviri",
     "trayFeaturePauseGesture": "Hareketleri Duraklat / Devam Ettir",
-    "shortcutQuickFullscreenRecord": "Hızlı Tam Ekran Kaydı"
+    "shortcutQuickFullscreenRecord": "Hızlı Tam Ekran Kaydı",
+    "dndProcessBlacklistTitle": "Genel Rahatsız Etme İşlem Kara Listesi",
+    "dndProcessBlacklistDesc": "Listelenen bir işlem ön plandayken Tools3000 genel kısayollarını, fare hareketlerini, tuş eşlemeyi, WindowKit ve katmanları otomatik duraklatır. Kısayollar sayfasıyla ortaktır; .exe ve .bin adlarını destekler.",
+    "dndProcessBlacklistEmpty": "Henüz işlem eklenmedi. Yukarı yazın veya çalışan uygulamalardan seçin (örn. League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Rahatsız Etme için çalışan bir işlem seçin"
   },
   "plugins": {
     "capabilities": "Modül yetenekleri",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "\"Metin Çıkar (OCR)\" Düğmesini Göster",
     "pinToolbarShowTranslateTitle": "\"Yerinde Çevir\" Düğmesini Göster",
     "contextMenuPinImageTitle": "Gezgin Sağ Tık \"Görseli Ekrana Sabitle\"",
-    "contextMenuPinImageDesc": "Windows Dosya Gezgini'ndeki görsel dosyalarına \"Görseli Ekrana Sabitle\" eylemini ekler (kullanıcıya özel HKCU, anında etkilidir)"
+    "contextMenuPinImageDesc": "Windows Dosya Gezgini'ndeki görsel dosyalarına \"Görseli Ekrana Sabitle\" eylemini ekler (kullanıcıya özel HKCU, anında etkilidir)",
+    "pinBorderStyleTitle": "Sabitleme Kenarlığı Görünümü",
+    "pinBorderStyleDesc": "Dış çerçeve parlamasının bekleme ve odak durumundaki görünümünü belirler; ekran görüntülerinde her zaman gizlenir",
+    "pinBorderStyleSoftGlow": "Yüzen Gölge + Odak Parlaması (Önerilen)",
+    "pinBorderStyleVividGlow": "Sürekli Yumuşak Vurgu Parlaması",
+    "pinBorderStyleShadowOnly": "Yalnızca Yüzen Gölge",
+    "actionShortcutQrCode": "QR Kodu Tara",
+    "actionShortcutQrCodeDesc": "Etkin yakalama seçimindeki QR kodlarını çevrimdışı tarar ve sonuç panelini gösterir"
   },
   "history": {
     "title": "Yakalama Geçmişi",
@@ -1599,7 +1610,13 @@
     "resumePaused": "Sürdür",
     "volumeFeedbackSound": "Ses düzeyi ayarı geri bildirim sesi",
     "volumeFeedbackSoundDesc": "Hareketler, kaydırma tekerleği veya kısayollarla ses düzeyi ayarlanırken hafif bir sistem sesi çal (sessizdeyken çalmaz, hız sınırlı)",
-    "shellCwdShortWindow": "Pencere Klasörü"
+    "shellCwdShortWindow": "Pencere Klasörü",
+    "triggerEdgeTopMiddleClick": "Üst Ekran Kenarı + Orta Tık",
+    "triggerEdgeBottomMiddleClick": "Alt Ekran Kenarı + Orta Tık",
+    "triggerEdgeLeftMiddleClick": "Sol Ekran Kenarı + Orta Tık",
+    "triggerEdgeRightMiddleClick": "Sağ Ekran Kenarı + Orta Tık",
+    "clickArrow": "Tıkla",
+    "presetEdgeMiddleClick": "Orta Tık"
   },
   "hotcorner": {
     "title": "Etkin Köşeler",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "{{count}} hedef kapsam hazır",
     "scopePriorityHint": "Uygulamaya özel kurallar genel varsayılan hareketlerden önceliklidir",
     "catBrowserPreset": "Tarayıcı",
-    "app360Browser": "360 Extreme Browser"
+    "app360Browser": "360 Extreme Browser",
+    "canvasActiveEdgeMiddleHint": "Kenar orta tıklama modu ({{edge}}) · Bağlamak için orta tıklayın, kaydırın veya tekerleği çevirin"
   },
   "extGuide": {
     "residentDesc": "Otomatik başlat ve bellek kullanımını < 1 MB tut",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "Tüm uygulamalarda etkin; bu kısayolun devre dışı bırakılacağı uygulamaları ekleyin.",
     "emptyGlobal": "Henüz genel olarak hariç tutulan uygulama yok.",
     "removeAppAria": "{{app}} uygulamasını kaldır",
-    "inputPlaceholder": "ör. Code.exe, chrome.exe",
+    "inputPlaceholder": "Örn. Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Ekle",
     "pickWindowBtn": "Çalışan Uygulamadan Seç",
     "pickerTitle": "Hariç Tutulacak Uygulamayı Seç",

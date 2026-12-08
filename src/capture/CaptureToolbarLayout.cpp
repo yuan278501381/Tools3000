@@ -235,6 +235,7 @@ std::vector<ButtonSpec> primaryButtonSpecs(const CaptureState& state, bool zh) {
     // 系统能力（带前置分隔线）
     specs.push_back({ToolbarCommand::ExtractText, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, true});
     specs.push_back({ToolbarCommand::Translate, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
+    specs.push_back({ToolbarCommand::ScanQrCode, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, state.qrResultPopup.visible, false, false, false});
     specs.push_back({ToolbarCommand::PinWindow, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
     if (!state.isLongImageMode()) {
         specs.push_back({ToolbarCommand::ScrollCapture, MarkupTool::Rectangle, {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false});
@@ -1701,6 +1702,14 @@ std::wstring tooltipForButton(
             return chinese
                 ? (L"原位翻译 (" + key + L")")
                 : (L"Translate in-place (" + key + L")");
+        }
+        case ToolbarCommand::ScanQrCode: {
+            const auto key = loadCaptureActionShortcutsFromConfig().qrCode.toWString();
+            if (key.empty()) {
+                return tools3000::core::trWCstrFor(chinese, L"识别二维码", L"Scan QR code");
+            }
+            return std::wstring(tools3000::core::trWCstrFor(chinese, L"识别二维码", L"Scan QR code")) +
+                   L" (" + key + L")";
         }
         case ToolbarCommand::PinWindow: {
             const auto key = loadCaptureActionShortcutsFromConfig().pin.toWString();

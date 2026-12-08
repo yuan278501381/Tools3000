@@ -8,6 +8,8 @@ import {
   parseGesturePreview,
   matchesGestureCategory,
   resolveRequiredEdgeTriggerKey,
+  resolveRequiredTriggerKey,
+  TRIGGER_ITEM_DEFINITIONS,
   assembleGestureCode,
   GESTURE_CODE_PATTERN,
   isGesturePrefixConflict,
@@ -516,6 +518,121 @@ describe('parseDirectionSegments and parseGesturePreview (U-06 regression)', () 
         24,
       ),
     ).toBe('DL-DR');
+  });
+});
+
+describe('Screen Edge Middle-Click Gestures (Issue #133)', () => {
+  it('validates, parses, assembles and formats all four edge middle-click codes with optional modifiers while rejecting invalid bare Click forms', () => {
+    const validCodes = [
+      'TopEdge+Middle+Click',
+      'BottomEdge+Middle+Click',
+      'LeftEdge+Middle+Click',
+      'RightEdge+Middle+Click',
+      'TopEdge+Ctrl+Middle+Click',
+      'BottomEdge+Alt+Shift+Middle+Click',
+      'leftedge+middle+click',
+    ];
+    for (const code of validCodes) {
+      expect(GESTURE_CODE_PATTERN.test(code)).toBe(true);
+    }
+
+    // 严禁匹配无边缘裸 Click 或非中键 Click，避免破坏普通左/右键单击交互
+    const invalidCodes = [
+      'Click',
+      'Middle+Click',
+      'Ctrl+Middle+Click',
+      'TopEdge+Click',
+      'BottomEdge+Right+Click',
+      'LeftEdge+Left+Click',
+      'RightEdge+X1+Click',
+      'TopEdge+Middle+Right+Click',
+      'TopEdge+Middle+Click-D',
+    ];
+    for (const code of invalidCodes) {
+      expect(GESTURE_CODE_PATTERN.test(code)).toBe(false);
+    }
+
+    expect(parseGestureCode('TopEdge+Middle+Click')).toMatchObject({
+      edge: 'top',
+      triggerButton: 'middle',
+      hasExplicitTrigger: true,
+      isMiddle: true,
+      isClick: true,
+      wheelDirection: null,
+      bareCode: 'CLICK',
+    });
+    expect(parseGestureCode('BottomEdge+Ctrl+Middle+Click')).toMatchObject({
+      edge: 'bottom',
+      triggerButton: 'middle',
+      hasCtrl: true,
+      isClick: true,
+      bareCode: 'CLICK',
+    });
+    expect(parseGestureCode('TopEdge+Middle+D').isClick).toBe(false);
+
+    expect(assembleGestureCode({ edge: 'top', triggerButton: 'middle', bareCode: 'click' })).toBe(
+      'TopEdge+Middle+Click',
+    );
+    expect(
+      assembleGestureCode({ edge: 'right', triggerButton: 'middle', hasCtrl: true, bareCode: 'Click' }),
+    ).toBe('RightEdge+Ctrl+Middle+Click');
+
+    expect(parseDirectionSegments('CLICK')).toEqual([]);
+    expect(parseGesturePreview('LeftEdge+Middle+Click')).toMatchObject({
+      edge: 'left',
+      triggerButton: 'middle',
+      wheelDirection: null,
+      isClick: true,
+      segments: [],
+    });
+
+    const customZhT = (k: string) => {
+      if (k === 'gesture.prefixTopEdge') return '[上边缘] ';
+      if (k === 'gesture.prefixMiddleButton') return '[中键] ';
+      if (k === 'gesture.clickArrow') return '单击';
+      return '';
+    };
+    const customEnT = (k: string) => {
+      if (k === 'gesture.prefixTopEdge') return '[Top Edge] ';
+      if (k === 'gesture.prefixMiddleButton') return '[Middle] ';
+      if (k === 'gesture.clickArrow') return 'Click';
+      return '';
+    };
+    expect(codeToArrows('TopEdge+Middle+Click', customZhT)).toBe('[上边缘] [中键] 单击');
+    expect(codeToArrows('TopEdge+Middle+Click', customEnT)).toBe('[Top Edge] [Middle] Click');
+    expect(codeToArrows('TopEdge+Ctrl+Middle+Click', customEnT)).toBe('[Top Edge] Ctrl+[Middle] Click');
+  });
+
+  it('classifies edge middle-click under edge & middle categories, resolves independent edge_*_middle_click trigger keys, and never triggers prefix conflicts', () => {
+    expect(matchesGestureCategory('TopEdge+Middle+Click', 'all')).toBe(true);
+    expect(matchesGestureCategory('TopEdge+Middle+Click', 'edge')).toBe(true);
+    expect(matchesGestureCategory('TopEdge+Middle+Click', 'middle')).toBe(true);
+    expect(matchesGestureCategory('TopEdge+Middle+Click', 'right')).toBe(false);
+    expect(matchesGestureCategory('TopEdge+Middle+Click', 'side')).toBe(false);
+    expect(matchesGestureCategory('TopEdge+Middle+Click', 'wheel')).toBe(false);
+
+    expect(resolveRequiredEdgeTriggerKey('TopEdge+Middle+Click')).toBe('edge_top_middle_click');
+    expect(resolveRequiredEdgeTriggerKey('BottomEdge+Middle+Click')).toBe('edge_bottom_middle_click');
+    expect(resolveRequiredEdgeTriggerKey('LeftEdge+Ctrl+Middle+Click')).toBe('edge_left_middle_click');
+    expect(resolveRequiredEdgeTriggerKey('RightEdge+Middle+Click')).toBe('edge_right_middle_click');
+    // 同边缘中键滑动仍归属 edge_*_slide，不与 edge_*_middle_click 混淆
+    expect(resolveRequiredEdgeTriggerKey('TopEdge+Middle+D')).toBe('edge_top_slide');
+
+    // resolveRequiredTriggerKey 必须返回独立边缘中键单击键，绝不误开全局 'middle'
+    expect(resolveRequiredTriggerKey('TopEdge+Middle+Click')).toBe('edge_top_middle_click');
+    expect(resolveRequiredTriggerKey('BottomEdge+Middle+Click')).toBe('edge_bottom_middle_click');
+
+    // 同边缘 Click 与滑动手势互不报前缀冲突
+    expect(isGesturePrefixConflict('TopEdge+Middle+Click', 'TopEdge+Middle+D')).toBe(false);
+    expect(isGesturePrefixConflict('TopEdge+Middle+Click', 'TopEdge+Middle+D-R')).toBe(false);
+
+    const edgeMclickDefs = TRIGGER_ITEM_DEFINITIONS.filter((d) => d.iconType === 'edge_mclick');
+    expect(edgeMclickDefs.map((d) => d.key)).toEqual([
+      'edge_top_middle_click',
+      'edge_bottom_middle_click',
+      'edge_left_middle_click',
+      'edge_right_middle_click',
+    ]);
   });
 });
 

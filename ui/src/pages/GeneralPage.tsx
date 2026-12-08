@@ -22,6 +22,7 @@ import {
 import { CloudBackupCard } from '../components/business/CloudBackupCard';
 import { CustomLanguagePackPanel } from '../components/business/CustomLanguagePackPanel';
 import { FileManagerSettingsSection } from '../components/business/FileManagerSettingsSection';
+import { HotkeyAppExclusionBar } from '../components/business/HotkeyAppExclusionBar';
 import { PrivacyPingPreviewCard } from '../components/business/PrivacyPingPreviewCard';
 import type { NavId } from '../config/routes';
 import { bridgeRequest, useBridgeEvent } from '../hooks/useBridge';
@@ -167,8 +168,41 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
   const [customPacks, setCustomPacks] = useState<CustomLanguagePackSummary[]>([]);
   const [customPacksDir, setCustomPacksDir] = useState<string>('');
   const [loadingCustomPacks, setLoadingCustomPacks] = useState(false);
+  const [globalExcludedApps, setGlobalExcludedApps] = useState<string[]>([]);
 
   const { t } = useTranslation();
+
+  const refreshGlobalExcludedApps = useCallback(async () => {
+    try {
+      const exclusionData = await bridgeRequest<{ global?: string[] }>('hotkey.getExclusions');
+      if (exclusionData && Array.isArray(exclusionData.global)) {
+        setGlobalExcludedApps(exclusionData.global);
+      }
+    } catch {
+      // 静默兜底，避免影响初始化及单测环境
+    }
+  }, []);
+
+  const handleSaveGlobalExclusions = useCallback(async (nextApps: string[]) => {
+    const previous = globalExcludedApps;
+    setGlobalExcludedApps(nextApps);
+    try {
+      const res = await bridgeRequest<OperationResult & { apps?: string[] }>('hotkey.setGlobalExclusions', {
+        apps: nextApps,
+      });
+      if (res && res.success === false) {
+        throw new Error(res.error || t('hotkeyExclusion.saveFailed', 'Failed to save excluded apps'));
+      }
+      if (res && Array.isArray(res.apps)) {
+        setGlobalExcludedApps(res.apps);
+      }
+    } catch (error) {
+      setGlobalExcludedApps(previous);
+      toast.error(t('hotkeyExclusion.saveFailed', 'Failed to save excluded apps'), {
+        description: String(error),
+      });
+    }
+  }, [globalExcludedApps, t]);
 
   const refreshCustomPacks = useCallback(async (): Promise<CustomLanguagePackSummary[]> => {
     setLoadingCustomPacks(true);
@@ -228,9 +262,19 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     window.dispatchEvent(new CustomEvent('tools3000:language-changed', { detail: normalizedPref }));
   }, []);
 
-  // 初始化获取设置与已安装自定义语言包列表
+  // 初始化获取设置、全局免打扰进程黑名单与已安装自定义语言包列表
   useEffect(() => {
     let cancelled = false;
+    void bridgeRequest<{ global?: string[] }>('hotkey.getExclusions')
+      .then((exclusionData) => {
+        if (cancelled) return;
+        if (exclusionData && Array.isArray(exclusionData.global)) {
+          setGlobalExcludedApps(exclusionData.global);
+        }
+      })
+      .catch(() => {
+        // 静默兜底，避免影响 GeneralPage 初始化及单测环境
+      });
     void listCustomLanguagePacks()
       .then((packRes) => {
         if (cancelled || !packRes || !packRes.success) return;
@@ -289,6 +333,18 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
 
   useBridgeEvent('i18n:customPacksChanged', () => {
     void refreshCustomPacks();
+  });
+
+  useBridgeEvent('hotkeys:changed', (data: unknown) => {
+    if (
+      data &&
+      typeof data === 'object' &&
+      Array.isArray((data as { globalExcludedApps?: unknown }).globalExcludedApps)
+    ) {
+      setGlobalExcludedApps((data as { globalExcludedApps: string[] }).globalExcludedApps);
+      return;
+    }
+    void refreshGlobalExcludedApps();
   });
 
   useEffect(() => {
@@ -442,6 +498,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
       applyLanguagePreference(refreshed.language, refreshed.rawSystemLanguage || refreshed.systemLanguage);
       applyLocalAppearance({ theme: refreshed.theme, accentColor: refreshed.accentColor });
       void persistAppearanceToBackend({ theme: refreshed.theme, accentColor: refreshed.accentColor });
+      void refreshGlobalExcludedApps();
     } catch (e) {
       toast.error(t('general.importFailed'), { description: String(e) });
     }
@@ -461,6 +518,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
       applyLanguagePreference(res.language, res.rawSystemLanguage || res.systemLanguage);
       applyLocalAppearance({ theme: res.theme, accentColor: res.accentColor });
       void persistAppearanceToBackend({ theme: res.theme, accentColor: res.accentColor });
+      void refreshGlobalExcludedApps();
     } catch (e) {
       toast.error(t('general.resetFailed'), { description: String(e) });
     }
@@ -476,10 +534,11 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
       applyLanguagePreference(res.language, res.rawSystemLanguage || res.systemLanguage);
       applyLocalAppearance({ theme: res.theme, accentColor: res.accentColor });
       void persistAppearanceToBackend({ theme: res.theme, accentColor: res.accentColor });
+      void refreshGlobalExcludedApps();
     } catch {
       // 忽略静默刷新异常
     }
-  }, [applyLanguagePreference]);
+  }, [applyLanguagePreference, refreshGlobalExcludedApps]);
 
   const normalizedSelectedLanguage = normalizeLanguagePreference(settings.language);
 
@@ -578,6 +637,30 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
               ]}
             />
           </SettingRow>
+          <SubSettingGroup>
+            <SettingRow
+              layout="vertical"
+              label={t('general.dndProcessBlacklistTitle', 'Do Not Disturb Process Blacklist')}
+              description={t(
+                'general.dndProcessBlacklistDesc',
+                'Automatically pause global shortcuts, mouse gestures, key remapping, window management, and overlays while any listed app is active (supports .exe, .bin, etc.; synced with Global Excluded Apps).',
+              )}
+            >
+              <HotkeyAppExclusionBar
+                apps={globalExcludedApps}
+                compact
+                emptyText={t(
+                  'general.dndProcessBlacklistEmpty',
+                  'No Do Not Disturb apps yet. Add game or app processes (e.g. League of Legends.exe, game.bin) or pick a running window.',
+                )}
+                pickerTitle={t(
+                  'general.dndProcessBlacklistPickerTitle',
+                  'Pick App to Add to Do Not Disturb Blacklist',
+                )}
+                onChange={(nextApps) => void handleSaveGlobalExclusions(nextApps)}
+              />
+            </SettingRow>
+          </SubSettingGroup>
           <FileManagerSettingsSection />
         </Card>
       </SettingGroup>

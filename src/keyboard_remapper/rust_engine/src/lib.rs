@@ -38,6 +38,12 @@ pub const REMAP_MOD_WIN: u8 = 0x08;
 /// 单键规则附加标志位（通过 t3k_remap_add_rule 的 trigger_mods 字段在 rule_kind==0 时透传，零 ABI 破坏）
 pub const SINGLE_KEY_FLAG_ONLY_WITHOUT_MODIFIERS: u8 = 0x01;
 
+/// 输出动作标志位（复用 RemapOutputAction.flags 字段，零 FFI ABI 破坏）
+/// 0x01: 触发规则消耗了源修饰键（如快捷键映射 Ctrl+H -> Left），注入目标单键前需软释放源修饰键并在抬起后按物理真态复原
+pub const REMAP_ACTION_FLAG_STRIP_SOURCE_MODS: u8 = 0x01;
+/// 0x02: 硬件长按自动连发产生的重复 KeyDown，通知 C++ 端复用已建立的软释放计数，零抖动续发目标单键
+pub const REMAP_ACTION_FLAG_IS_REPEAT: u8 = 0x02;
+
 /// FFI 输出动作类型
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,13 +114,17 @@ pub enum RemapTarget {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HeldBehavior {
-    /// 目标单键：允许原生 KeyRepeat，抬起时发送对应 KeyUp
-    HoldKey(u32),
+    /// 目标单键：允许原生 KeyRepeat，抬起时发送对应 KeyUp；快捷键映射到单键时保留 source_mods 与剥离标志
+    HoldKey {
+        vk: u32,
+        source_mods: u8,
+        strip_source_mods: bool,
+    },
     /// 一次性动作（启动程序 / 禁用 / 快捷键改快捷键 / 非连发内置命令）：长按时持续消费但不重复触发，抬起时消费 KeyUp
     OneShotConsumed,
     /// 可连发宏（Caps 引导层内的组合键或文本）：长按允许继续连发，抬起时消费 KeyUp
     RepeatableCombo { target_mods: u8, source_mods: u8, vk: u32 },
-    RepeatableText(u32),
+    RepeatableText { text_idx: u32, source_mods: u8 },
     /// 可连发内置命令（音量/应用音量/屏幕亮度调节）：允许长按平滑步进，抬起时消费 KeyUp
     RepeatableCommand { index: u32, source_mods: u8 },
 }
@@ -394,17 +404,29 @@ impl RemapperEngine {
         source_mods: u8,
         target: RemapTarget,
         allow_combo_repeat: bool,
+        strip_source_mods: bool,
         out: &mut Vec<RemapOutputAction>,
     ) {
         match target {
             RemapTarget::Key(target_vk) => {
-                self.active_held_keys
-                    .insert(trigger_vk, HeldBehavior::HoldKey(target_vk));
+                let strip = strip_source_mods && source_mods != 0;
+                self.active_held_keys.insert(
+                    trigger_vk,
+                    HeldBehavior::HoldKey {
+                        vk: target_vk,
+                        source_mods,
+                        strip_source_mods: strip,
+                    },
+                );
                 out.push(RemapOutputAction {
                     kind: RemapActionKind::KeyDown as u8,
                     target_mods: 0,
                     source_mods,
-                    flags: 0,
+                    flags: if strip {
+                        REMAP_ACTION_FLAG_STRIP_SOURCE_MODS
+                    } else {
+                        0
+                    },
                     vk: target_vk,
                     payload_index: 0,
                 });
@@ -434,8 +456,13 @@ impl RemapperEngine {
             }
             RemapTarget::Text(text_idx) => {
                 if allow_combo_repeat {
-                    self.active_held_keys
-                        .insert(trigger_vk, HeldBehavior::RepeatableText(text_idx));
+                    self.active_held_keys.insert(
+                        trigger_vk,
+                        HeldBehavior::RepeatableText {
+                            text_idx,
+                            source_mods,
+                        },
+                    );
                 } else {
                     self.active_held_keys
                         .insert(trigger_vk, HeldBehavior::OneShotConsumed);
@@ -510,9 +537,20 @@ impl RemapperEngine {
         // 1. 优先处理已被接管按键的 KeyUp 配对与长按连发（即使期间切换窗口或先松开修饰键/CapsLock 也不卡键！）
         if !is_down {
             if let Some(held) = self.active_held_keys.remove(&vk) {
-                if let HeldBehavior::HoldKey(target_vk) = held {
+                if let HeldBehavior::HoldKey {
+                    vk: target_vk,
+                    source_mods,
+                    strip_source_mods,
+                } = held
+                {
                     out.push(RemapOutputAction {
                         kind: RemapActionKind::KeyUp as u8,
+                        source_mods,
+                        flags: if strip_source_mods {
+                            REMAP_ACTION_FLAG_STRIP_SOURCE_MODS
+                        } else {
+                            0
+                        },
                         vk: target_vk,
                         ..Default::default()
                     });
@@ -521,9 +559,20 @@ impl RemapperEngine {
             }
         } else if let Some(&held) = self.active_held_keys.get(&vk) {
             match held {
-                HeldBehavior::HoldKey(target_vk) => {
+                HeldBehavior::HoldKey {
+                    vk: target_vk,
+                    source_mods,
+                    strip_source_mods,
+                } => {
+                    let flags = (if strip_source_mods {
+                        REMAP_ACTION_FLAG_STRIP_SOURCE_MODS
+                    } else {
+                        0
+                    }) | REMAP_ACTION_FLAG_IS_REPEAT;
                     out.push(RemapOutputAction {
                         kind: RemapActionKind::KeyDown as u8,
+                        source_mods,
+                        flags,
                         vk: target_vk,
                         ..Default::default()
                     });
@@ -541,9 +590,13 @@ impl RemapperEngine {
                         ..Default::default()
                     });
                 }
-                HeldBehavior::RepeatableText(text_idx) => {
+                HeldBehavior::RepeatableText {
+                    text_idx,
+                    source_mods,
+                } => {
                     out.push(RemapOutputAction {
                         kind: RemapActionKind::SendTextIndex as u8,
+                        source_mods,
                         payload_index: text_idx,
                         ..Default::default()
                     });
@@ -623,7 +676,8 @@ impl RemapperEngine {
             if is_down {
                 if let Some(target) = self.lookup_caps_rule(&fg_lower, vk).cloned() {
                     self.caps_state = CapsLayerState::LayerActive;
-                    self.dispatch_target(vk, mods_mask, target, true, out);
+                    // Caps 引导层保持修饰键正向透传（如 Caps+Shift+H -> Shift+Left 选字），严禁置位剥离标志
+                    self.dispatch_target(vk, mods_mask, target, true, false, out);
                     return true;
                 }
             }
@@ -638,8 +692,9 @@ impl RemapperEngine {
         // 4. 快捷键映射 (Mods + Key -> Target)：优先于单键映射
         if mods_mask != 0 && !is_modifier_vk(vk) {
             if let Some(target) = self.lookup_shortcut_rule(&fg_lower, mods_mask, vk).cloned() {
-                // 快捷键触发组合键/文本/程序均采用单次触发（防按住 Ctrl+Q 连关 20 个标签页）
-                self.dispatch_target(vk, mods_mask, target, false, out);
+                // 快捷键触发组合键/文本/程序均采用单次触发（防按住 Ctrl+Q 连关 20 个标签页）；
+                // 快捷键映射到单键（如 Ctrl+H -> Left）已消耗源修饰键，必须置位 strip_source_mods=true 防止串键！
+                self.dispatch_target(vk, mods_mask, target, false, true, out);
                 return true;
             }
         }
@@ -653,13 +708,13 @@ impl RemapperEngine {
                 RemapTarget::Key(_) => {
                     // 单键 -> 单键默认支持透传当前物理修饰键（例如 Insert -> Delete 时，Shift+Insert 自动成为 Shift+Delete）；
                     // 若规则显式开启 only_without_modifiers，则上方已放行带任意修饰键的组合。
-                    self.dispatch_target(vk, mods_mask, rule.target, false, out);
+                    self.dispatch_target(vk, mods_mask, rule.target, false, false, out);
                     return true;
                 }
                 _ => {
                     // 单键 -> 组合键 / 启动程序 / 文本 / 禁用 仅在无修饰键按下时生效，避免误伤 Ctrl/Alt/Shift 组合
                     if mods_mask == 0 {
-                        self.dispatch_target(vk, 0, rule.target, false, out);
+                        self.dispatch_target(vk, 0, rule.target, false, false, out);
                         return true;
                     }
                 }
@@ -1383,5 +1438,179 @@ mod tests {
 
             t3k_remap_destroy(eng_ptr);
         }
+    }
+
+    #[test]
+    fn shortcut_to_single_key_emits_strip_source_mods_and_repeat_flags() {
+        const VK_LEFT: u32 = 0x25;
+        const VK_DOWN: u32 = 0x28;
+        const VK_HOME: u32 = 0x24;
+
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        // Issue #136 核心场景：Ctrl+H -> Left、Ctrl+J -> Down、Ctrl+Shift+H -> Home
+        eng.add_shortcut_rule("", REMAP_MOD_CTRL, 'H' as u32, RemapTarget::Key(VK_LEFT));
+        eng.add_shortcut_rule("", REMAP_MOD_CTRL, 'J' as u32, RemapTarget::Key(VK_DOWN));
+        eng.add_shortcut_rule(
+            "",
+            REMAP_MOD_CTRL | REMAP_MOD_SHIFT,
+            'H' as u32,
+            RemapTarget::Key(VK_HOME),
+        );
+
+        let mut acts = Vec::new();
+        // 1. 首次按下 Ctrl+H -> KeyDown(Left) 且带 STRIP 标志与 source_mods=CTRL，不带 REPEAT
+        assert!(eng.process_key('H' as u32, true, REMAP_MOD_CTRL, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_LEFT);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_CTRL);
+        assert_eq!(acts[0].flags, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS);
+
+        // 2. 硬件长按连发 Ctrl+H -> KeyDown(Left) 带 STRIP | IS_REPEAT 与 source_mods=CTRL
+        assert!(eng.process_key('H' as u32, true, REMAP_MOD_CTRL, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_LEFT);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_CTRL);
+        assert_eq!(
+            acts[0].flags,
+            REMAP_ACTION_FLAG_STRIP_SOURCE_MODS | REMAP_ACTION_FLAG_IS_REPEAT
+        );
+
+        // 3. 滚键：按住 Ctrl+H 期间再按 J -> KeyDown(Down) 带 STRIP 与 source_mods=CTRL
+        assert!(eng.process_key('J' as u32, true, REMAP_MOD_CTRL, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_DOWN);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_CTRL);
+        assert_eq!(acts[0].flags, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS);
+
+        // 4. 先松开 H（仍按 Ctrl）-> KeyUp(Left) 带 STRIP 与 source_mods=CTRL（不带 REPEAT）
+        assert!(eng.process_key('H' as u32, false, REMAP_MOD_CTRL, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, VK_LEFT);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_CTRL);
+        assert_eq!(acts[0].flags, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS);
+
+        // 5. 先松开物理 Ctrl（mods_mask=0）再松开 J -> KeyUp(Down) 仍携带原始 source_mods=CTRL 与 STRIP，供 C++ 精确归零计数
+        assert!(eng.process_key('J' as u32, false, 0, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, VK_DOWN);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_CTRL);
+        assert_eq!(acts[0].flags, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS);
+        assert!(!eng.has_active_state());
+
+        // 6. 多修饰键快捷键 Ctrl+Shift+H -> Key(Home) 完整携带双修饰键掩码
+        assert!(eng.process_key(
+            'H' as u32,
+            true,
+            REMAP_MOD_CTRL | REMAP_MOD_SHIFT,
+            "code.exe",
+            &mut acts
+        ));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_HOME);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_CTRL | REMAP_MOD_SHIFT);
+        assert_eq!(acts[0].flags, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS);
+        assert!(eng.process_key('H' as u32, false, 0, "code.exe", &mut acts));
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, VK_HOME);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_CTRL | REMAP_MOD_SHIFT);
+        assert_eq!(acts[0].flags, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS);
+    }
+
+    #[test]
+    fn single_key_and_caps_layer_keep_passthrough_without_strip_flag() {
+        const VK_LEFT: u32 = 0x25;
+
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        eng.set_caps_options(true, CapsTapAction::ToggleCaps, true);
+        // 单键映射：Insert -> Delete（必须透传 Shift+Insert -> Shift+Delete）
+        eng.add_key_rule("", VK_INSERT, RemapTarget::Key(VK_DELETE));
+        // Caps 引导层：Caps+H -> Left（必须透传 Caps+Shift+H -> Shift+Left 选字）
+        eng.add_caps_rule("", 'H' as u32, RemapTarget::Key(VK_LEFT));
+
+        let mut acts = Vec::new();
+        // 1. 单键映射 Shift+Insert：首次/连发/抬起均绝不设置 REMAP_ACTION_FLAG_STRIP_SOURCE_MODS
+        assert!(eng.process_key(VK_INSERT, true, REMAP_MOD_SHIFT, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_DELETE);
+        assert_eq!(acts[0].flags, 0);
+        assert_eq!(acts[0].flags & REMAP_ACTION_FLAG_STRIP_SOURCE_MODS, 0);
+
+        assert!(eng.process_key(VK_INSERT, true, REMAP_MOD_SHIFT, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_DELETE);
+        assert_eq!(acts[0].flags, REMAP_ACTION_FLAG_IS_REPEAT);
+        assert_eq!(acts[0].flags & REMAP_ACTION_FLAG_STRIP_SOURCE_MODS, 0);
+
+        assert!(eng.process_key(VK_INSERT, false, REMAP_MOD_SHIFT, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, VK_DELETE);
+        assert_eq!(acts[0].flags, 0);
+
+        // 2. Caps 引导层 Caps+Shift+H：首次/连发/抬起均绝不设置 REMAP_ACTION_FLAG_STRIP_SOURCE_MODS
+        assert!(eng.process_key(VK_CAPITAL, true, 0, "code.exe", &mut acts));
+        assert!(eng.process_key('H' as u32, true, REMAP_MOD_SHIFT, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_LEFT);
+        assert_eq!(acts[0].flags, 0);
+        assert_eq!(acts[0].flags & REMAP_ACTION_FLAG_STRIP_SOURCE_MODS, 0);
+
+        assert!(eng.process_key('H' as u32, true, REMAP_MOD_SHIFT, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyDown as u8);
+        assert_eq!(acts[0].vk, VK_LEFT);
+        assert_eq!(acts[0].flags, REMAP_ACTION_FLAG_IS_REPEAT);
+        assert_eq!(acts[0].flags & REMAP_ACTION_FLAG_STRIP_SOURCE_MODS, 0);
+
+        assert!(eng.process_key('H' as u32, false, REMAP_MOD_SHIFT, "code.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::KeyUp as u8);
+        assert_eq!(acts[0].vk, VK_LEFT);
+        assert_eq!(acts[0].flags, 0);
+
+        assert!(eng.process_key(VK_CAPITAL, false, 0, "code.exe", &mut acts));
+        assert!(!eng.has_active_state());
+    }
+
+    #[test]
+    fn repeatable_text_preserves_source_mods_on_repeat() {
+        let mut eng = RemapperEngine::new();
+        eng.set_enabled(true);
+        eng.set_caps_options(true, CapsTapAction::ToggleCaps, true);
+        let text_idx = eng.add_text("hello@tools3000.dev");
+        eng.add_caps_rule("", 'T' as u32, RemapTarget::Text(text_idx));
+
+        let mut acts = Vec::new();
+        assert!(eng.process_key(VK_CAPITAL, true, 0, "notepad.exe", &mut acts));
+
+        // 首次按下 Caps+Alt+T：SendTextIndex 携带 source_mods=ALT
+        assert!(eng.process_key('T' as u32, true, REMAP_MOD_ALT, "notepad.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::SendTextIndex as u8);
+        assert_eq!(acts[0].payload_index, text_idx);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_ALT);
+
+        // 长按连发 Caps+Alt+T：依然必须保留真实 source_mods=ALT，严禁丢失归零
+        assert!(eng.process_key('T' as u32, true, REMAP_MOD_ALT, "notepad.exe", &mut acts));
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, RemapActionKind::SendTextIndex as u8);
+        assert_eq!(acts[0].payload_index, text_idx);
+        assert_eq!(acts[0].source_mods, REMAP_MOD_ALT);
+
+        assert!(eng.process_key('T' as u32, false, REMAP_MOD_ALT, "notepad.exe", &mut acts));
+        assert!(acts.is_empty());
+        assert!(eng.process_key(VK_CAPITAL, false, 0, "notepad.exe", &mut acts));
+        assert!(!eng.has_active_state());
     }
 }

@@ -759,7 +759,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F desktop150 = D2D1::SizeF(2304.0f, 1440.0f);
     rebuildCaptureToolbar(screenshot, D2D1::RectF(180.0f, 120.0f, 1600.0f, 980.0f),
                           desktop150);
-    EXPECT_EQ(screenshot.toolbarButtons.size(), 20u);
+    EXPECT_EQ(screenshot.toolbarButtons.size(), 21u);
     EXPECT_EQ(screenshot.secondaryToolbarButtons.size(), 8u); // 方案二：4 形状 + 边框/填充独立属性色卡芯片 + 粗细 + 圆角
     EXPECT_EQ(screenshot.selectionSideButtons.size(), 4u);
     bool hasRecordBtn = false;
@@ -767,11 +767,13 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     bool hasQuickSaveBtn = false;
     bool hasMagnifierBtn = false;
     bool hasTranslateBtn = false;
+    bool hasScanQrBtn = false;
     for (const auto& btn : screenshot.toolbarButtons) {
         if (btn.command == ToolbarCommand::StartRecord) hasRecordBtn = true;
         if (btn.command == ToolbarCommand::Copy) hasCopyBtn = true;
         if (btn.command == ToolbarCommand::QuickSave) hasQuickSaveBtn = true;
         if (btn.command == ToolbarCommand::Translate) hasTranslateBtn = true;
+        if (btn.command == ToolbarCommand::ScanQrCode) hasScanQrBtn = true;
         if (btn.command == ToolbarCommand::SelectTool && btn.tool == MarkupTool::Magnifier) hasMagnifierBtn = true;
     }
     EXPECT_TRUE(hasRecordBtn);
@@ -779,6 +781,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     EXPECT_TRUE(hasQuickSaveBtn);
     EXPECT_TRUE(hasMagnifierBtn);
     EXPECT_TRUE(hasTranslateBtn);
+    EXPECT_TRUE(hasScanQrBtn);
     EXPECT_NEAR(screenshot.toolbarButtons.front().rect.bottom -
                 screenshot.toolbarButtons.front().rect.top, 48.0f, 0.01f);
     check_toolbar_inside_surface(screenshot, desktop150);
@@ -793,7 +796,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     wrapped.dpiScale = 2.0f;
     const D2D1_SIZE_F compact = D2D1::SizeF(1000.0f, 700.0f);
     rebuildCaptureToolbar(wrapped, D2D1::RectF(80.0f, 100.0f, 850.0f, 480.0f), compact);
-    EXPECT_EQ(wrapped.toolbarButtons.size(), 20u);
+    EXPECT_EQ(wrapped.toolbarButtons.size(), 21u);
     EXPECT_EQ(wrapped.secondaryToolbarButtons.size(), 8u); // 方案二：4 形状 + 边框/填充独立属性色卡芯片 + 粗细 + 圆角
     EXPECT_EQ(wrapped.selectionSideButtons.size(), 4u);
     check_toolbar_inside_surface(wrapped, compact);
@@ -835,7 +838,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const D2D1_SIZE_F desktop500 = D2D1::SizeF(7680.0f, 4320.0f);
     rebuildCaptureToolbar(extreme, D2D1::RectF(500.0f, 400.0f, 7000.0f, 3600.0f),
                           desktop500);
-    EXPECT_EQ(extreme.toolbarButtons.size(), 20u);
+    EXPECT_EQ(extreme.toolbarButtons.size(), 21u);
     check_toolbar_inside_surface(extreme, desktop500);
 }
 
@@ -8707,7 +8710,7 @@ TEST(CaptureMagnifierTest, FirstClassToolbarAndOffsetCalloutLoupe) {
     const D2D1_RECT_F sel = D2D1::RectF(160.0f, 120.0f, 1280.0f, 820.0f);
     rebuildCaptureToolbar(state, sel, surface);
 
-    ASSERT_EQ(state.toolbarButtons.size(), 20u);
+    ASSERT_EQ(state.toolbarButtons.size(), 21u);
     ASSERT_FALSE(state.secondaryToolbarButtons.empty());
 
     bool hasShapeToggle = false;
@@ -16920,7 +16923,7 @@ TEST(CaptureQuickSaveRegressionTest, ToolbarLayoutDpi100And150ContainsZeroOverla
         const D2D1_RECT_F narrowSel = D2D1::RectF(120.0f, 120.0f, 220.0f, 220.0f);
         rebuildCaptureToolbar(state, narrowSel, surface);
 
-        ASSERT_EQ(state.toolbarButtons.size(), 20u);
+        ASSERT_EQ(state.toolbarButtons.size(), 21u);
         check_toolbar_inside_surface(state, surface);
 
         int copyIdx = -1;
@@ -23419,4 +23422,160 @@ TEST(PinImageContextMenuTest, ShellCommandAndTempHkcuRoundTrip) {
 
     EXPECT_TRUE(PinImageContextMenu::syncExplorerContextMenu(false, {}, {}, kTestSubKey));
     EXPECT_FALSE(PinImageContextMenu::isExplorerContextMenuRegistered(kTestSubKey));
+}
+
+TEST(PinBorderChromeWindowTest, PerPinAmbientGlowStylesAndMenuZOrderAnchor) {
+    using namespace tools3000::capture;
+
+    // 1. 3 档光环样式枚举与持久化字符串双向解析（含未知值安全回退 soft_glow）
+    EXPECT_EQ(parsePinBorderStyle("soft_glow"), PinBorderStyle::SoftGlow);
+    EXPECT_EQ(parsePinBorderStyle("vivid_glow"), PinBorderStyle::VividGlow);
+    EXPECT_EQ(parsePinBorderStyle("shadow_only"), PinBorderStyle::ShadowOnly);
+    EXPECT_EQ(parsePinBorderStyle("unknown_style"), PinBorderStyle::SoftGlow);
+    EXPECT_STREQ(pinBorderStyleToString(PinBorderStyle::SoftGlow), "soft_glow");
+    EXPECT_STREQ(pinBorderStyleToString(PinBorderStyle::VividGlow), "vivid_glow");
+    EXPECT_STREQ(pinBorderStyleToString(PinBorderStyle::ShadowOnly), "shadow_only");
+
+    // 2. 真实 Win32 顶层贴图窗与右键菜单 Z-Order 验证（物理级防小图光环/工具栏盖住右键菜单）
+    WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Tools3000_PinZOrderUnitTestClass";
+    ASSERT_NE(RegisterClassExW(&wc), 0);
+
+    HWND pinA = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"PinA", WS_POPUP | WS_VISIBLE,
+        160, 160, 120, 90, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND pinB = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"PinB", WS_POPUP | WS_VISIBLE,
+        360, 160, 140, 100, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND menuHwnd = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"MenuRoot", WS_POPUP | WS_VISIBLE,
+        180, 180, 160, 220, nullptr, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(pinA, nullptr);
+    ASSERT_NE(pinB, nullptr);
+    ASSERT_NE(menuHwnd, nullptr);
+
+    // 保证菜单严格在两张贴图之上（真实右键弹出瞬间）
+    SetWindowPos(menuHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+    RECT rcA{}, rcB{};
+    ASSERT_TRUE(GetWindowRect(pinA, &rcA));
+    ASSERT_TRUE(GetWindowRect(pinB, &rcB));
+
+    auto& border = PinBorderChromeWindow::instance();
+    border.hide();
+
+    PinBorderChromeRequest reqA{};
+    reqA.ownerHwnd = pinA;
+    reqA.pinScreenRect = rcA;
+    reqA.dpiScale = 1.0f;
+    reqA.strokeWidthPx = 1.0f;
+    reqA.glowPx = 6.0f;
+    reqA.glowIntensity = 0.20f;
+    reqA.shadowRadiusPx = 10.0f;
+    reqA.shadowIntensity = 0.24f;
+    border.showOrUpdate(reqA);
+
+    PinBorderChromeRequest reqB = reqA;
+    reqB.ownerHwnd = pinB;
+    reqB.pinScreenRect = rcB;
+    reqB.strokeWidthPx = 2.0f;
+    reqB.glowPx = 10.0f;
+    reqB.glowIntensity = 0.45f;
+    border.showOrUpdate(reqB);
+
+    // Per-Pin 双窗独立共存：两张贴图同时保有各自可见外扩光环，互不抢占
+    EXPECT_TRUE(border.isVisibleFor(pinA));
+    EXPECT_TRUE(border.isVisibleFor(pinB));
+    EXPECT_GE(border.visibleOwnerCountForTest(), 2u);
+
+    // 纯 Z-Order 锚定策略：外扩边框恒锚于宿主贴图之下，外置工具栏在菜单开启时严格退让到菜单根窗紧下方
+    EXPECT_EQ(PinBorderChromeWindow::resolveInsertAfter(pinA, menuHwnd), pinA);
+    EXPECT_EQ(PinBorderChromeWindow::resolveInsertAfter(pinA, nullptr), pinA);
+    EXPECT_EQ(PinFloatingBarWindow::resolveInsertAfter(nullptr, pinA, menuHwnd), menuHwnd);
+
+    // 遍历真实 Win32 Z-Order 链验证 menuHwnd 严格高于 pinA 及其全部 4 条光环边条
+    auto isStrictlyAbove = [](HWND upper, HWND lower) -> bool {
+        if (!upper || !lower || upper == lower) return false;
+        for (HWND cur = GetWindow(upper, GW_HWNDNEXT); cur != nullptr; cur = GetWindow(cur, GW_HWNDNEXT)) {
+            if (cur == lower) return true;
+        }
+        return false;
+    };
+    EXPECT_TRUE(isStrictlyAbove(menuHwnd, pinA));
+    for (int i = 0; i < 4; ++i) {
+        HWND strip = border.activeWindowForOwnerForTest(pinA, i);
+        ASSERT_NE(strip, nullptr);
+        EXPECT_TRUE(border.isChromeWindow(strip));
+        EXPECT_TRUE(isStrictlyAbove(pinA, strip));
+        EXPECT_TRUE(isStrictlyAbove(menuHwnd, strip));
+    }
+
+    border.removeOwner(pinA);
+    EXPECT_FALSE(border.isVisibleFor(pinA));
+    EXPECT_TRUE(border.isVisibleFor(pinB));
+    border.removeOwner(pinB);
+    EXPECT_FALSE(border.isVisibleFor(pinB));
+
+    DestroyWindow(menuHwnd);
+    DestroyWindow(pinB);
+    DestroyWindow(pinA);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+}
+
+TEST(CaptureQrToolbarTest, ExplicitQrButtonShortcutAndResultPopupLifecycle) {
+    using namespace tools3000::capture;
+
+    // 1. 默认快捷键为 Ctrl+Q 且严格不冲突普通单键 Q（箭头标注）
+    const auto defaults = CaptureActionShortcuts::defaults();
+    EXPECT_EQ(defaults.qrCode.canonical, "Ctrl+Q");
+    EXPECT_EQ(defaults.qrCode.vk, static_cast<UINT>('Q'));
+    EXPECT_TRUE(defaults.qrCode.ctrl);
+
+    CaptureKeyContext ctx{};
+    ctx.mode = OverlayMode::Screenshot;
+    ctx.overlayState = OverlayState::Selected;
+
+    const auto qrDecision = CaptureShortcutPolicy::resolveKeyDown(ctx, 'Q', true, false, false, defaults, false);
+    EXPECT_EQ(qrDecision.action, CaptureShortcutAction::ScanQrCodeSelection);
+
+    const auto plainQDecision = CaptureShortcutPolicy::resolveKeyDown(ctx, 'Q', false, false, false, defaults, false);
+    EXPECT_EQ(plainQDecision.action, CaptureShortcutAction::ToggleMarkupTool);
+    EXPECT_EQ(plainQDecision.tool, MarkupTool::Arrow);
+
+    // 2. 主工具栏在普通截图选区下显式露出「识别二维码」按钮
+    CaptureState state{};
+    state.mode = OverlayMode::Screenshot;
+    state.state = OverlayState::Selected;
+    state.dpiScale = 1.0f;
+    rebuildCaptureToolbar(state, D2D1::RectF(180.0f, 120.0f, 1200.0f, 760.0f), D2D1::SizeF(1920.0f, 1080.0f));
+
+    const auto qrIt = std::find_if(
+        state.toolbarButtons.begin(), state.toolbarButtons.end(),
+        [](const ToolbarButton& btn) { return btn.command == ToolbarCommand::ScanQrCode; });
+    ASSERT_NE(qrIt, state.toolbarButtons.end());
+    EXPECT_FALSE(toolbarButtonAccessibleName(*qrIt).empty());
+
+    // 3. 多码结果浮窗纳入统一弹窗生命周期与双击防误退保护
+    EXPECT_FALSE(hasAnyCapturePopupOpen(state));
+    state.qrResultPopup.visible = true;
+    state.qrResultPopup.panelRect = D2D1::RectF(240.0f, 200.0f, 540.0f, 320.0f);
+    CaptureState::QrResultPopupRow row{};
+    row.text = "https://github.com/yuan278501381/Tools3000";
+    row.isUrl = true;
+    state.qrResultPopup.rows.push_back(row);
+    EXPECT_TRUE(hasAnyCapturePopupOpen(state));
+
+    const auto dblIntent = resolveDoubleClickIntent(
+        state, POINT{300, 260}, true, HitArea::Body, false, nullptr);
+    EXPECT_EQ(dblIntent, DoubleClickIntent::ConsumeNoOp);
+
+    closeAllCapturePopups(state, false);
+    EXPECT_FALSE(state.qrResultPopup.visible);
+    EXPECT_TRUE(state.qrResultPopup.rows.empty());
+    EXPECT_FALSE(hasAnyCapturePopupOpen(state));
 }

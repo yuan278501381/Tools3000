@@ -140,6 +140,13 @@ static HOOK_LAST_SHIFT_DOWN_TIME: AtomicU32 = AtomicU32::new(0);
 /// 钩子侧即刻感知的 Alt+Tab / Alt+` 会话激活态：
 /// 在首记 Alt+Tab 命中的 0.005ms 即置 true，彻底消除主线程开窗(提取图标 ~20ms)期间极速松开 Alt 漏发 ALT_RELEASED 导致面板卡开！
 static HOOK_QS_ALT_SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Issue #137 第一道硬锁：Windows 原生 Alt+Tab 会话级黏滞透传标志。
+/// 每当在 Alt 按住状态下因全屏静音、远控静音、或检测到系统原生切换器已弹出而将 Alt+Tab 放行给系统时立即置 true；
+/// 在物理 Alt 彻底松开或陈旧态安全自愈前，后续所有 Tab / Shift+Tab / Alt+` 无条件放行给 Windows 原生切换器，
+/// 彻底根治原生切换器弹出夺焦后 fullscreen_muted 被宿主异步切回 false 导致 Tools3000 速切器中途插队重叠。
+static HOOK_NATIVE_ALT_TAB_SESSION: AtomicBool = AtomicBool::new(false);
+/// 原生 Alt+Tab 黏滞会话最近活跃的钩子事件时间戳（毫秒，供 UAC/安全桌面丢 Alt UP 后的安全自愈）
+static HOOK_NATIVE_ALT_TAB_LAST_TIME: AtomicU32 = AtomicU32::new(0);
 /// 本轮物理 Alt 按住期间已通过低级钩子同步注入过 0xE8 菜单/KeyTips 抑制掩码（防重复发送，松开物理 Alt 清零）
 static HOOK_ALT_MENU_MASK_ARMED: AtomicBool = AtomicBool::new(false);
 /// 低级鼠标钩子消费了 Alt+Drag 或 Alt+滚轮，待物理 Alt UP 放行前零延迟补发 0xE8 掩码（防松手弹出 WinUI 3 KeyTips）
@@ -323,6 +330,7 @@ pub(crate) fn clear_stale_phys_alt_bits() {
     );
     HOOK_ALT_MENU_MASK_ARMED.store(false, Ordering::Release);
     HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(false, Ordering::Release);
+    reset_native_alt_tab_session();
 }
 
 /// 供主线程在 QuickSwitch 异常诊断日志中读取最近 N 条无锁键盘钩子轨迹
@@ -361,6 +369,7 @@ pub(crate) fn format_recent_hook_diag(max_items: usize) -> String {
             4 => "PAIR_UP",
             5 => "ALT_REL",
             6 => "MUTED",
+            7 => "NAT_TAB",
             _ => "?",
         };
         parts.push(format!(
@@ -741,6 +750,211 @@ fn should_trigger_alt_release_commit(
     (should_commit, phys_mods)
 }
 
+/// Issue #137：低级键盘钩子原生 Alt+Tab 黏滞会话状态快照（纯数据，便于 100% 离线全序列单元测试）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct NativeAltTabSessionState {
+    active: bool,
+    last_active_time_ms: u32,
+}
+
+/// 融合双保险原生会话锁与 QuickSwitch 裁决的单步输出
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HookDispatchOutcome {
+    decision: HookQsDecision,
+    native_session: NativeAltTabSessionState,
+    yielded_to_native_switcher: bool,
+}
+
+/// 纯函数：判定当前按键是否为常规 Alt+Tab / Alt+Shift+Tab 按下（排除 Ctrl+Alt+Tab 与 Win+Tab）
+#[inline]
+fn is_alt_tab_trigger_down(vk: u16, is_down: bool, mods: EffectiveMods) -> bool {
+    is_down && vk == VK_TAB.0 && mods.alt && !mods.ctrl && !mods.win
+}
+
+/// 纯函数：在单次低级键盘事件分发前，对原生 Alt+Tab 会话状态执行边沿自愈与陈旧态安全复位：
+/// 1. 新一轮物理 Alt 按下边沿（按下前物理位图无残留 Alt 位）-> 立即复位，防止此前 UAC/安全桌面吞掉 Alt UP 导致状态卡死；
+/// 2. 物理位图、异步键态与 LLKHF_ALTDOWN 均确认 Alt 已彻底抬起且超过宽限窗 -> 自动复位；
+/// 3. 若物理 Alt 仍处于按住态（含长按 Alt 键盘自动重复），100% 稳定维持会话锁定绝不误清。
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn reconcile_native_alt_tab_session_before_dispatch(
+    mut state: NativeAltTabSessionState,
+    vk: u16,
+    is_down: bool,
+    is_injected: bool,
+    prev_phys_mods: u32,
+    phys_mods: u32,
+    kb_flags: u32,
+    async_lalt: bool,
+    async_ralt: bool,
+    async_alt: bool,
+    now_ms: u32,
+) -> NativeAltTabSessionState {
+    if !state.active {
+        return state;
+    }
+    let is_alt_vk = vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0;
+    if !is_injected
+        && is_down
+        && is_alt_vk
+        && (prev_phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) == 0
+    {
+        state.active = false;
+        state.last_active_time_ms = 0;
+        return state;
+    }
+    let any_alt_down = (phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) != 0
+        || async_lalt
+        || async_ralt
+        || async_alt
+        || (kb_flags & LLKHF_ALTDOWN.0) != 0;
+    if !any_alt_down
+        && now_ms.wrapping_sub(state.last_active_time_ms) > NATIVE_ALT_TAB_STALE_HEAL_MS
+    {
+        state.active = false;
+        state.last_active_time_ms = 0;
+    }
+    state
+}
+
+/// 纯函数：判定 Alt 抬起事件是否应当立即复位原生 Alt+Tab 黏滞会话标志：
+/// - 物理 Alt 抬起且另一侧物理 Alt 也已松开 -> 立即复位；
+/// - 第三方合法改键/外设宏注入的 Alt UP（排除我方前台解锁掩码脉冲）且物理/异步 Alt 均未按住 -> 立即复位；
+/// - 若双侧 Alt 中仍有一侧按住 -> 保持会话锁定。
+#[inline]
+fn should_reset_native_alt_tab_session_on_alt_up(
+    vk: u16,
+    is_up: bool,
+    is_injected: bool,
+    extra_info: usize,
+    phys_mods: u32,
+    async_lalt: bool,
+    async_ralt: bool,
+) -> bool {
+    if !is_up || !(vk == VK_LMENU.0 || vk == VK_RMENU.0 || vk == VK_MENU.0) {
+        return false;
+    }
+    if is_own_synthetic_unlock_event(is_injected, extra_info) {
+        return false;
+    }
+    if is_injected {
+        return (phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) == 0 && !async_lalt && !async_ralt;
+    }
+    (phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) == 0
+}
+
+/// 纯函数：Issue #137 双保险钩子裁决主入口（串联第一道黏滞透传硬锁 + 第二道原生切换器窗口类守卫）：
+/// 1. 静音态（fullscreen_muted / remote_muted）下放行 Alt+Tab 给 Windows 时立即置位 `native_session.active = true`；
+/// 2. 只要 `native_session.active == true`（且我方 Quick Switch 未打开），即使宿主随后异步将 `fullscreen_muted`
+///    切回 `false`，后续所有 `Tab` / `Shift+Tab` / `Alt+\`` 均 100% 无条件放行给 Windows 原生切换器；
+/// 3. 在非静音态首次准备拦截 `Alt+Tab` / `Alt+\`` 启动 Quick Switch 的瞬间，惰性调用 `check_fg_native_switcher`
+///    检查当前前台是否为系统原生 Alt+Tab / 多任务视图窗口：一旦命中，立即置位 `native_session.active = true`
+///    并降级放行，彻底杜绝任何场景下 Tools3000 速切器与 Windows 原生切换器重叠。
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn evaluate_quick_switch_hook_step(
+    vk: u16,
+    is_down: bool,
+    is_up: bool,
+    mods: EffectiveMods,
+    muted_now: bool,
+    qs_enabled: bool,
+    same_app_enabled: bool,
+    jis_ime_grave_conflict: bool,
+    qs_open: bool,
+    qs_alt_session_active: bool,
+    has_query: bool,
+    mut native_session: NativeAltTabSessionState,
+    now_ms: u32,
+    check_fg_native_switcher: impl FnOnce() -> bool,
+) -> HookDispatchOutcome {
+    let active_qs = qs_open || qs_alt_session_active;
+
+    if muted_now {
+        if !active_qs && is_alt_tab_trigger_down(vk, is_down, mods) {
+            native_session.active = true;
+            native_session.last_active_time_ms = now_ms;
+            return HookDispatchOutcome {
+                decision: HookQsDecision::PassThrough,
+                native_session,
+                yielded_to_native_switcher: true,
+            };
+        }
+        return HookDispatchOutcome {
+            decision: HookQsDecision::PassThrough,
+            native_session,
+            yielded_to_native_switcher: false,
+        };
+    }
+
+    // 第一道硬锁：本次 Alt 会话已移交 Windows 原生切换器 -> 无条件透传全部后续切换键
+    if native_session.active && !active_qs {
+        let is_switcher_key = vk == VK_TAB.0 || vk == VK_OEM_3.0;
+        if is_down && is_switcher_key {
+            native_session.last_active_time_ms = now_ms;
+        }
+        return HookDispatchOutcome {
+            decision: HookQsDecision::PassThrough,
+            native_session,
+            yielded_to_native_switcher: is_switcher_key,
+        };
+    }
+
+    let decision = decide_quick_switch_hook_action(
+        vk,
+        is_down,
+        is_up,
+        mods,
+        qs_enabled,
+        same_app_enabled,
+        jis_ime_grave_conflict,
+        qs_open,
+        qs_alt_session_active,
+        has_query,
+    );
+
+    if !active_qs {
+        match decision {
+            HookQsDecision::AltTabStep { .. } => {
+                // 第二道硬锁：仅在首次准备接管 Alt+Tab / Alt+` 启动 Quick Switch 的瞬间执行微秒级前台类名探测
+                if check_fg_native_switcher() {
+                    native_session.active = true;
+                    native_session.last_active_time_ms = now_ms;
+                    return HookDispatchOutcome {
+                        decision: HookQsDecision::PassThrough,
+                        native_session,
+                        yielded_to_native_switcher: true,
+                    };
+                }
+            }
+            HookQsDecision::PassThrough if is_alt_tab_trigger_down(vk, is_down, mods) => {
+                // 例如仅启用同应用 Alt+`、未启用替换 Alt+Tab：Alt+Tab 放行给系统后同步锁定本次原生会话，
+                // 防止用户在原生切换器打开期间误触 Alt+` 叠出 Tools3000 窗口
+                native_session.active = true;
+                native_session.last_active_time_ms = now_ms;
+                return HookDispatchOutcome {
+                    decision: HookQsDecision::PassThrough,
+                    native_session,
+                    yielded_to_native_switcher: true,
+                };
+            }
+            _ => {}
+        }
+    }
+
+    HookDispatchOutcome {
+        decision,
+        native_session,
+        yielded_to_native_switcher: false,
+    }
+}
+
+#[inline]
+fn reset_native_alt_tab_session() {
+    HOOK_NATIVE_ALT_TAB_SESSION.store(false, Ordering::Release);
+    HOOK_NATIVE_ALT_TAB_LAST_TIME.store(0, Ordering::Release);
+}
+
 #[inline]
 fn clear_hook_phys_mods() {
     HOOK_PHYS_MODS.store(0, Ordering::Release);
@@ -752,6 +966,7 @@ fn clear_hook_phys_mods() {
     HOOK_LAST_WIN_DOWN_TIME.store(0, Ordering::Release);
     HOOK_LAST_SHIFT_DOWN_TIME.store(0, Ordering::Release);
     HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+    reset_native_alt_tab_session();
     HOOK_ALT_MENU_MASK_ARMED.store(false, Ordering::Release);
     HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(false, Ordering::Release);
     HOOK_SWALLOW_TAB_UP.store(false, Ordering::Release);
@@ -899,6 +1114,24 @@ unsafe extern "system" fn low_level_keyboard_proc(
             let qs_open_now = QUICK_SWITCH_IS_OPEN.load(Ordering::Acquire);
             let qs_enabled_now = HOOK_QUICK_SWITCH_ENABLED.load(Ordering::Acquire);
 
+            // Issue #137：读取并对账原生 Alt+Tab 会话级黏滞态（新 Alt 边沿复位 / UAC 丢键后陈旧态自愈）
+            let native_session_before = reconcile_native_alt_tab_session_before_dispatch(
+                NativeAltTabSessionState {
+                    active: HOOK_NATIVE_ALT_TAB_SESSION.load(Ordering::Acquire),
+                    last_active_time_ms: HOOK_NATIVE_ALT_TAB_LAST_TIME.load(Ordering::Acquire),
+                },
+                vk,
+                is_down,
+                is_injected,
+                prev_phys_mods,
+                phys_mods,
+                kb.flags.0,
+                async_lalt,
+                async_ralt,
+                async_alt,
+                kb.time,
+            );
+
             // 配对按键抬起吞噬（防止系统或后台软件收到孤立 Tab / ` / 1-9 / 字母抬起事件）
             if is_up {
                 if vk == VK_TAB.0 && HOOK_SWALLOW_TAB_UP.swap(false, Ordering::AcqRel) {
@@ -924,127 +1157,155 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 }
             }
 
-            if !muted_now {
-                let mods = resolve_effective_mods(
-                    phys_mods,
-                    kb.flags.0,
-                    msg,
-                    async_alt,
-                    async_lctrl,
-                    async_rctrl,
-                    async_shift,
-                    async_win,
-                );
-                let qs_open = qs_open_now;
-                let qs_alt_session = qs_alt_session_now;
-                let same_app_enabled_now = HOOK_SAME_APP_SWITCH_ENABLED.load(Ordering::Acquire);
-                // 仅在真正命中 Alt+VK_OEM_3(0xC0) 低频分支时查询前台线程键盘布局，零额外热路径开销：
-                // 避免在 JIS 键盘 / 101+日语 IME 下劫持系统 `Alt+半角/全角` 输入法切换热键。
-                let jis_ime_grave_conflict = if is_down
-                    && same_app_enabled_now
-                    && vk == VK_OEM_3.0
-                    && mods.alt
-                    && !mods.ctrl
-                    && !mods.win
-                {
-                    let fg = GetForegroundWindow();
-                    let fg_tid = if !fg.0.is_null() {
-                        GetWindowThreadProcessId(fg, None)
-                    } else {
-                        0
-                    };
-                    let hkl = GetKeyboardLayout(fg_tid);
-                    crate::features::quick_switch::is_jis_hankaku_zenkaku_conflict(
-                        vk,
-                        kb.scanCode,
-                        hkl.0 as isize,
-                    )
+            let mods = resolve_effective_mods(
+                phys_mods,
+                kb.flags.0,
+                msg,
+                async_alt,
+                async_lctrl,
+                async_rctrl,
+                async_shift,
+                async_win,
+            );
+            let qs_open = qs_open_now;
+            let qs_alt_session = qs_alt_session_now;
+            let same_app_enabled_now = HOOK_SAME_APP_SWITCH_ENABLED.load(Ordering::Acquire);
+            // 仅在非静音、非原生切换器会话且真正命中 Alt+VK_OEM_3(0xC0) 低频分支时查询前台线程键盘布局，零额外热路径开销：
+            // 避免在 JIS 键盘 / 101+日语 IME 下劫持系统 `Alt+半角/全角` 输入法切换热键。
+            let jis_ime_grave_conflict = if !muted_now
+                && !native_session_before.active
+                && is_down
+                && same_app_enabled_now
+                && vk == VK_OEM_3.0
+                && mods.alt
+                && !mods.ctrl
+                && !mods.win
+            {
+                let fg = GetForegroundWindow();
+                let fg_tid = if !fg.0.is_null() {
+                    GetWindowThreadProcessId(fg, None)
                 } else {
-                    false
+                    0
                 };
-                let decision = decide_quick_switch_hook_action(
+                let hkl = GetKeyboardLayout(fg_tid);
+                crate::features::quick_switch::is_jis_hankaku_zenkaku_conflict(
                     vk,
-                    is_down,
-                    is_up,
-                    mods,
-                    qs_enabled_now,
-                    same_app_enabled_now,
-                    jis_ime_grave_conflict,
-                    qs_open,
-                    qs_alt_session,
-                    QUICK_SWITCH_HAS_QUERY.load(Ordering::Acquire),
-                );
+                    kb.scanCode,
+                    hkl.0 as isize,
+                )
+            } else {
+                false
+            };
 
-                match decision {
-                    HookQsDecision::SwallowOnly => {
-                        record_hook_diag(
-                            vk, msg, kb.flags.0, phys_mods, async_lalt, async_ralt, async_lctrl,
-                            async_rctrl, async_shift, async_win, muted_now, qs_open,
-                            qs_alt_session, qs_enabled_now, 1, kb.time,
-                        );
-                        return LRESULT(1);
-                    }
-                    HookQsDecision::AltTabStep { reverse, same_app } => {
-                        HOOK_QS_ALT_SESSION_ACTIVE.store(true, Ordering::Release);
-                        // 0 延迟原子通知宿主：本次 Alt 已参与组合键，立即熔断 Double+Alt 并保护 QuickSwitch 活跃期
-                        crate::core::input_coherence::notify_alt_combo_consumed();
-                        crate::core::input_coherence::set_quick_switch_flags(true, false);
-                        // Issue #86: 首次吞噬 Tab/` 时由钩子线程同步零延迟发射 0xE8 菜单/WinUI 3 KeyTips 抑制掩码，
-                        // 同时覆盖物理键盘与第三方鼠标侧键/宏/改键器发起的 Alt+Tab，从物理时序上保证 0xE8 严格早于任何 Alt UP！
-                        if mods.alt && !HOOK_ALT_MENU_MASK_ARMED.swap(true, Ordering::AcqRel) {
-                            try_send_alt_menu_suppress_mask_for_current_fg();
-                        }
-                        if same_app {
-                            HOOK_SWALLOW_GRAVE_UP.store(true, Ordering::Release);
-                        } else {
-                            HOOK_SWALLOW_TAB_UP.store(true, Ordering::Release);
-                        }
-                        record_hook_diag(
-                            vk, msg, kb.flags.0, phys_mods, async_lalt, async_ralt, async_lctrl,
-                            async_rctrl, async_shift, async_win, muted_now, qs_open, true,
-                            qs_enabled_now, 2, kb.time,
-                        );
-                        let _ = PostMessageW(
-                            ctrl_hwnd,
-                            WM_WK_INTERNAL_ALT_TAB,
-                            WPARAM(if reverse { 1usize } else { 0usize }),
-                            LPARAM(if same_app { 1 } else { 0 }),
-                        );
-                        return LRESULT(1);
-                    }
-                    HookQsDecision::QuickSwitchKey {
-                        vk: target_vk,
-                        mod_mask,
-                    } => {
-                        if (mod_mask & 1) != 0 {
-                            crate::core::input_coherence::notify_alt_combo_consumed();
-                            if !HOOK_ALT_MENU_MASK_ARMED.swap(true, Ordering::AcqRel) {
-                                try_send_alt_menu_suppress_mask_for_current_fg();
-                            }
-                        }
-                        if target_vk == VK_TAB.0 {
-                            HOOK_SWALLOW_TAB_UP.store(true, Ordering::Release);
-                        } else {
-                            HOOK_SWALLOW_QS_UP_VK.store(target_vk as u32, Ordering::Release);
-                        }
-                        record_hook_diag(
-                            vk, msg, kb.flags.0, phys_mods, async_lalt, async_ralt, async_lctrl,
-                            async_rctrl, async_shift, async_win, muted_now, qs_open,
-                            qs_alt_session, qs_enabled_now, 3, kb.time,
-                        );
-                        let _ = PostMessageW(
-                            ctrl_hwnd,
-                            WM_WK_INTERNAL_QS_KEY,
-                            WPARAM(target_vk as usize),
-                            LPARAM(mod_mask),
-                        );
-                        return LRESULT(1);
-                    }
-                    HookQsDecision::PassThrough => {}
+            let step = evaluate_quick_switch_hook_step(
+                vk,
+                is_down,
+                is_up,
+                mods,
+                muted_now,
+                qs_enabled_now,
+                same_app_enabled_now,
+                jis_ime_grave_conflict,
+                qs_open,
+                qs_alt_session,
+                QUICK_SWITCH_HAS_QUERY.load(Ordering::Acquire),
+                native_session_before,
+                kb.time,
+                crate::core::win_utils::is_foreground_windows_native_task_switcher,
+            );
+            HOOK_NATIVE_ALT_TAB_SESSION.store(step.native_session.active, Ordering::Release);
+            HOOK_NATIVE_ALT_TAB_LAST_TIME
+                .store(step.native_session.last_active_time_ms, Ordering::Release);
+            // 若刚进入原生 Alt+Tab 黏滞会话且物理 Alt 位图因先前切静音清空而为空，按当前真实异步态回填，
+            // 防止持续按住 Alt 500ms 后键盘自动重复事件被误判为新一轮 Alt 按下边沿而提前清除锁定。
+            if step.native_session.active
+                && !native_session_before.active
+                && (phys_mods & (PHYS_MOD_LALT | PHYS_MOD_RALT)) == 0
+            {
+                let mut backfilled = phys_mods;
+                if async_lalt {
+                    backfilled |= PHYS_MOD_LALT;
+                    HOOK_LAST_LALT_DOWN_TIME.store(kb.time, Ordering::Release);
+                }
+                if async_ralt {
+                    backfilled |= PHYS_MOD_RALT;
+                    HOOK_LAST_RALT_DOWN_TIME.store(kb.time, Ordering::Release);
+                }
+                if backfilled != phys_mods {
+                    phys_mods = backfilled;
+                    HOOK_PHYS_MODS.store(phys_mods, Ordering::Release);
                 }
             }
 
-            // Alt 键全部抬起时通知 QuickSwitch 提交切换：
+            match step.decision {
+                HookQsDecision::SwallowOnly => {
+                    record_hook_diag(
+                        vk, msg, kb.flags.0, phys_mods, async_lalt, async_ralt, async_lctrl,
+                        async_rctrl, async_shift, async_win, muted_now, qs_open,
+                        qs_alt_session, qs_enabled_now, 1, kb.time,
+                    );
+                    return LRESULT(1);
+                }
+                HookQsDecision::AltTabStep { reverse, same_app } => {
+                    HOOK_QS_ALT_SESSION_ACTIVE.store(true, Ordering::Release);
+                    // 0 延迟原子通知宿主：本次 Alt 已参与组合键，立即熔断 Double+Alt 并保护 QuickSwitch 活跃期
+                    crate::core::input_coherence::notify_alt_combo_consumed();
+                    crate::core::input_coherence::set_quick_switch_flags(true, false);
+                    // Issue #86: 首次吞噬 Tab/` 时由钩子线程同步零延迟发射 0xE8 菜单/WinUI 3 KeyTips 抑制掩码，
+                    // 同时覆盖物理键盘与第三方鼠标侧键/宏/改键器发起的 Alt+Tab，从物理时序上保证 0xE8 严格早于任何 Alt UP！
+                    if mods.alt && !HOOK_ALT_MENU_MASK_ARMED.swap(true, Ordering::AcqRel) {
+                        try_send_alt_menu_suppress_mask_for_current_fg();
+                    }
+                    if same_app {
+                        HOOK_SWALLOW_GRAVE_UP.store(true, Ordering::Release);
+                    } else {
+                        HOOK_SWALLOW_TAB_UP.store(true, Ordering::Release);
+                    }
+                    record_hook_diag(
+                        vk, msg, kb.flags.0, phys_mods, async_lalt, async_ralt, async_lctrl,
+                        async_rctrl, async_shift, async_win, muted_now, qs_open, true,
+                        qs_enabled_now, 2, kb.time,
+                    );
+                    let _ = PostMessageW(
+                        ctrl_hwnd,
+                        WM_WK_INTERNAL_ALT_TAB,
+                        WPARAM(if reverse { 1usize } else { 0usize }),
+                        LPARAM(if same_app { 1 } else { 0 }),
+                    );
+                    return LRESULT(1);
+                }
+                HookQsDecision::QuickSwitchKey {
+                    vk: target_vk,
+                    mod_mask,
+                } => {
+                    if (mod_mask & 1) != 0 {
+                        crate::core::input_coherence::notify_alt_combo_consumed();
+                        if !HOOK_ALT_MENU_MASK_ARMED.swap(true, Ordering::AcqRel) {
+                            try_send_alt_menu_suppress_mask_for_current_fg();
+                        }
+                    }
+                    if target_vk == VK_TAB.0 {
+                        HOOK_SWALLOW_TAB_UP.store(true, Ordering::Release);
+                    } else {
+                        HOOK_SWALLOW_QS_UP_VK.store(target_vk as u32, Ordering::Release);
+                    }
+                    record_hook_diag(
+                        vk, msg, kb.flags.0, phys_mods, async_lalt, async_ralt, async_lctrl,
+                        async_rctrl, async_shift, async_win, muted_now, qs_open,
+                        qs_alt_session, qs_enabled_now, 3, kb.time,
+                    );
+                    let _ = PostMessageW(
+                        ctrl_hwnd,
+                        WM_WK_INTERNAL_QS_KEY,
+                        WPARAM(target_vk as usize),
+                        LPARAM(mod_mask),
+                    );
+                    return LRESULT(1);
+                }
+                HookQsDecision::PassThrough => {}
+            }
+
+            // Alt 键全部抬起时通知 QuickSwitch 提交切换，并立即复位原生 Alt+Tab 黏滞会话标志：
             // 严格过滤我方自身前台破锁掩码脉冲 (SYNTHETIC_FG_UNLOCK_EXTRA_TAG)，同时兼容第三方改键器/外设宏注入的合法 Alt UP，
             // 并借助 HOOK_QS_ALT_SESSION_ACTIVE 消除开窗未完期间极速松开 Alt 漏发提交事件的竞态。
             let qs_open_for_up = QUICK_SWITCH_IS_OPEN.load(Ordering::Acquire);
@@ -1063,6 +1324,17 @@ unsafe extern "system" fn low_level_keyboard_proc(
             if next_phys_mods != phys_mods {
                 phys_mods = next_phys_mods;
                 HOOK_PHYS_MODS.store(phys_mods, Ordering::Release);
+            }
+            if should_reset_native_alt_tab_session_on_alt_up(
+                vk,
+                is_up,
+                is_injected,
+                kb.dwExtraInfo,
+                phys_mods,
+                async_lalt,
+                async_ralt,
+            ) {
+                reset_native_alt_tab_session();
             }
             // 物理 Alt 全部抬起或合法第三方改键/外设宏 Alt+Tab 提交释放时清零掩码武装态；
             // 若存在鼠标钩子消费的 Alt+Drag/滚轮或尚未补掩码的速切提交，在 CallNextHookEx 放行 Alt UP 前零延迟补发 0xE8！
@@ -1095,10 +1367,17 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     LPARAM(0),
                 );
             } else {
+                let pass_dec = if step.yielded_to_native_switcher {
+                    7
+                } else if muted_now {
+                    6
+                } else {
+                    0
+                };
                 record_hook_diag(
                     vk, msg, kb.flags.0, phys_mods, async_lalt, async_ralt, async_lctrl,
                     async_rctrl, async_shift, async_win, muted_now, qs_open_for_up,
-                    qs_alt_session_for_up, qs_enabled_now, if muted_now { 6 } else { 0 }, kb.time,
+                    qs_alt_session_for_up, qs_enabled_now, pass_dec, kb.time,
                 );
             }
         }
@@ -1176,8 +1455,12 @@ unsafe extern "system" fn low_level_mouse_proc(
                 && (!HOOK_ALT_DRAG_REQUIRE_CTRL.load(Ordering::Acquire)
                     || async_key_down(VK_CONTROL.0));
 
-            // 2. Alt+左键 / Alt+右键（或 Ctrl+Alt）发起拖动或缩放（QuickSwitch 打开期间自动避让，防止劫持按住 Alt 点选切换行！）
-            if !qs_open_mouse && drag_mod_ok && HOOK_ALT_DRAG_ENABLED.load(Ordering::Acquire) {
+            // 2. Alt+左键 / Alt+右键（或 Ctrl+Alt）发起拖动或缩放（QuickSwitch 或 Windows 原生 Alt+Tab 会话期间自动避让，防止劫持按住 Alt 点选切换行！）
+            if !qs_open_mouse
+                && !HOOK_NATIVE_ALT_TAB_SESSION.load(Ordering::Acquire)
+                && drag_mod_ok
+                && HOOK_ALT_DRAG_ENABLED.load(Ordering::Acquire)
+            {
                 if msg == WM_LBUTTONDOWN {
                     crate::core::input_coherence::notify_alt_combo_consumed();
                     HOOK_ALT_MENU_MASK_MOUSE_PENDING.store(true, Ordering::Release);
@@ -1955,7 +2238,11 @@ impl ManagedRuntime {
         let muted = self.is_muted();
         HOOK_MUTED.store(muted, Ordering::Release);
         if muted {
-            clear_hook_phys_mods();
+            // 仅在刚切入静音态且不处于原生 Alt+Tab 黏滞会话时清空物理修饰键，
+            // 避免全屏与远控掩码切换期间误抹正在进行中的原生 Alt+Tab 黏滞锁定。
+            if !was_muted && !HOOK_NATIVE_ALT_TAB_SESSION.load(Ordering::Acquire) {
+                clear_hook_phys_mods();
+            }
             HOOK_ALT_DRAG_ACTIVE.store(0, Ordering::Release);
             self.alt_drag.end();
             self.focus_border.hide();
@@ -2801,6 +3088,13 @@ impl ManagedRuntime {
             | EVENT_SYSTEM_MINIMIZESTART
             | EVENT_SYSTEM_MINIMIZEEND => {
                 if event == EVENT_SYSTEM_FOREGROUND && self.config.features.quick_switch {
+                    if HOOK_NATIVE_ALT_TAB_SESSION.load(Ordering::Acquire)
+                        && !async_key_down(VK_MENU.0)
+                        && !async_key_down(VK_LMENU.0)
+                        && !async_key_down(VK_RMENU.0)
+                    {
+                        reset_native_alt_tab_session();
+                    }
                     self.quick_switch.record_foreground_hwnd(hwnd);
                     if self.quick_switch.is_visible() {
                         let trace_fg = next_trace_id("qs");
@@ -3058,32 +3352,43 @@ unsafe extern "system" fn control_wnd_proc(
             }
             WM_QUERYENDSESSION => true,
             WM_WK_INTERNAL_ALT_TAB => {
-                let trace = next_trace_id("qs");
-                let reverse = wparam.0 != 0;
-                let same_app = lparam.0 != 0;
-                rt.cancel_slint_idle_purge();
-                if same_app {
-                    rt.quick_switch
-                        .on_same_app_step(reverse, &rt.config, rt.gfx.as_ref(), &trace);
-                } else {
-                    let tray_list = rt.multi_monitor.list_tray_windows();
-                    rt.quick_switch.on_alt_tab_step(
-                        reverse,
-                        &tray_list,
-                        &rt.config,
-                        rt.gfx.as_ref(),
-                        &trace,
-                    );
-                }
-                if rt.quick_switch.is_pending_reveal() {
-                    let _ = SetTimer(hwnd, TIMER_QS_REVEAL, QS_REVEAL_DELAY_MS, None);
-                } else {
+                if rt.is_muted() || HOOK_NATIVE_ALT_TAB_SESSION.load(Ordering::Acquire) {
                     let _ = KillTimer(hwnd, TIMER_QS_REVEAL);
-                    if !rt.quick_switch.is_open() {
-                        HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+                    HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+                    if rt.quick_switch.is_open() {
+                        let trace = next_trace_id("qs");
+                        rt.quick_switch.close_and_release(&trace);
+                        rt.schedule_cold_path_trim();
+                        rt.ensure_animation_timer();
                     }
+                } else {
+                    let trace = next_trace_id("qs");
+                    let reverse = wparam.0 != 0;
+                    let same_app = lparam.0 != 0;
+                    rt.cancel_slint_idle_purge();
+                    if same_app {
+                        rt.quick_switch
+                            .on_same_app_step(reverse, &rt.config, rt.gfx.as_ref(), &trace);
+                    } else {
+                        let tray_list = rt.multi_monitor.list_tray_windows();
+                        rt.quick_switch.on_alt_tab_step(
+                            reverse,
+                            &tray_list,
+                            &rt.config,
+                            rt.gfx.as_ref(),
+                            &trace,
+                        );
+                    }
+                    if rt.quick_switch.is_pending_reveal() {
+                        let _ = SetTimer(hwnd, TIMER_QS_REVEAL, QS_REVEAL_DELAY_MS, None);
+                    } else {
+                        let _ = KillTimer(hwnd, TIMER_QS_REVEAL);
+                        if !rt.quick_switch.is_open() {
+                            HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+                        }
+                    }
+                    rt.ensure_animation_timer();
                 }
-                rt.ensure_animation_timer();
                 true
             }
             WM_WK_INTERNAL_ALT_RELEASED => {
@@ -3639,6 +3944,13 @@ unsafe extern "system" fn control_wnd_proc(
                             let trace = next_trace_id("watch");
                             rt.reinstall_input_hooks("clock_jump", &trace);
                         }
+                        if HOOK_NATIVE_ALT_TAB_SESSION.load(Ordering::Acquire)
+                            && !async_key_down(VK_MENU.0)
+                            && !async_key_down(VK_LMENU.0)
+                            && !async_key_down(VK_RMENU.0)
+                        {
+                            clear_stale_phys_alt_bits();
+                        }
                         rt.check_parent_alive();
                         rt.multi_monitor.prune_closed_tray_windows();
                     }
@@ -3667,28 +3979,35 @@ unsafe extern "system" fn control_wnd_proc(
                         let _ = KillTimer(hwnd, TIMER_QS_REVEAL);
                         if rt.quick_switch.is_pending_reveal() {
                             let trace = next_trace_id("qs");
-                            let alt_still_down = async_key_down(VK_MENU.0)
-                                || (HOOK_PHYS_MODS.load(Ordering::Acquire)
-                                    & (PHYS_MOD_LALT | PHYS_MOD_RALT))
-                                    != 0;
-                            if alt_still_down {
-                                let _ = rt.quick_switch.reveal_pending_card(&rt.config, &trace);
+                            if rt.is_muted() || HOOK_NATIVE_ALT_TAB_SESSION.load(Ordering::Acquire) {
+                                rt.quick_switch.close_and_release(&trace);
+                                HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+                                rt.schedule_cold_path_trim();
                                 rt.ensure_animation_timer();
                             } else {
-                                // 物理 Alt 已在 120ms 内抬起但释放事件未先达 -> 立即无闪直切兜底
-                                match rt.quick_switch.on_alt_released(&trace) {
-                                    QuickSwitchDelegatedAction::Closed => {
-                                        HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
-                                        rt.schedule_cold_path_trim();
+                                let alt_still_down = async_key_down(VK_MENU.0)
+                                    || (HOOK_PHYS_MODS.load(Ordering::Acquire)
+                                        & (PHYS_MOD_LALT | PHYS_MOD_RALT))
+                                        != 0;
+                                if alt_still_down {
+                                    let _ = rt.quick_switch.reveal_pending_card(&rt.config, &trace);
+                                    rt.ensure_animation_timer();
+                                } else {
+                                    // 物理 Alt 已在 120ms 内抬起但释放事件未先达 -> 立即无闪直切兜底
+                                    match rt.quick_switch.on_alt_released(&trace) {
+                                        QuickSwitchDelegatedAction::Closed => {
+                                            HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+                                            rt.schedule_cold_path_trim();
+                                        }
+                                        QuickSwitchDelegatedAction::RestoreTrayWindowAndClose(raw) => {
+                                            HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
+                                            let _ = rt
+                                                .multi_monitor
+                                                .restore_by_hwnd(HWND(raw as *mut c_void), &trace);
+                                            rt.schedule_cold_path_trim();
+                                        }
+                                        _ => {}
                                     }
-                                    QuickSwitchDelegatedAction::RestoreTrayWindowAndClose(raw) => {
-                                        HOOK_QS_ALT_SESSION_ACTIVE.store(false, Ordering::Release);
-                                        let _ = rt
-                                            .multi_monitor
-                                            .restore_by_hwnd(HWND(raw as *mut c_void), &trace);
-                                        rt.schedule_cold_path_trim();
-                                    }
-                                    _ => {}
                                 }
                             }
                         }
@@ -4785,5 +5104,535 @@ mod tests {
         assert!(should_send_alt_up_fallback_mask(false, false, true));
         //    - 用户正常单敲 Alt 唤出应用菜单（三者均 false）-> 绝不拦截，保留原生菜单能力
         assert!(!should_send_alt_up_fallback_mask(false, false, false));
+    }
+
+    #[test]
+    fn issue137_fullscreen_muted_sticky_native_alt_tab_never_mid_hijacks_and_resets_on_alt_up() {
+        use std::cell::Cell;
+
+        let mut phys_mods = 0u32;
+        let mut t_lc = 0u32;
+        let mut s_lc = 0u32;
+        let mut native_session = NativeAltTabSessionState::default();
+
+        // 1. Alt 按下前全屏静音 (fullscreen_muted=true) 已生效 -> 按下 LAlt 放行
+        let prev = phys_mods;
+        (phys_mods, t_lc, s_lc) =
+            update_phys_mods_state(phys_mods, t_lc, s_lc, VK_LMENU.0, 0x38, 0, 1000, true, false);
+        native_session = reconcile_native_alt_tab_session_before_dispatch(
+            native_session,
+            VK_LMENU.0,
+            true,
+            false,
+            prev,
+            phys_mods,
+            LLKHF_ALTDOWN.0,
+            true,
+            false,
+            true,
+            1000,
+        );
+        let eff_alt_down = resolve_effective_mods(
+            phys_mods,
+            LLKHF_ALTDOWN.0,
+            WM_SYSKEYDOWN,
+            true,
+            false,
+            false,
+            false,
+            false,
+        );
+        let step_alt = evaluate_quick_switch_hook_step(
+            VK_LMENU.0,
+            true,
+            false,
+            eff_alt_down,
+            true,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            native_session,
+            1000,
+            || false,
+        );
+        assert_eq!(step_alt.decision, HookQsDecision::PassThrough);
+        assert!(!step_alt.native_session.active);
+        native_session = step_alt.native_session;
+
+        // 2. 全屏静音下按第 1 次 Alt+Tab -> 放行给 Windows 原生切换器，并立即锁定 native_session
+        let step_tab1 = evaluate_quick_switch_hook_step(
+            VK_TAB.0,
+            true,
+            false,
+            eff_alt_down,
+            true,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            native_session,
+            1020,
+            || false,
+        );
+        assert_eq!(step_tab1.decision, HookQsDecision::PassThrough);
+        assert!(step_tab1.yielded_to_native_switcher);
+        assert!(step_tab1.native_session.active);
+        assert_eq!(step_tab1.native_session.last_active_time_ms, 1020);
+        native_session = step_tab1.native_session;
+
+        // 3. 系统原生切换器弹出夺焦 -> 宿主异步把 fullscreen_muted 切回 false；
+        //    按住 Alt 敲第 2 次 Tab：即便前景守卫返回 false，第一道黏滞硬锁仍 100% 无条件放行且 0 次触发前台查询！
+        let probe_calls = Cell::new(0u32);
+        let step_tab2 = evaluate_quick_switch_hook_step(
+            VK_TAB.0,
+            true,
+            false,
+            eff_alt_down,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            native_session,
+            1100,
+            || {
+                probe_calls.set(probe_calls.get() + 1);
+                false
+            },
+        );
+        assert_eq!(step_tab2.decision, HookQsDecision::PassThrough);
+        assert!(step_tab2.yielded_to_native_switcher);
+        assert!(step_tab2.native_session.active);
+        assert_eq!(probe_calls.get(), 0);
+        native_session = step_tab2.native_session;
+
+        // 4. 持续按住 Alt 超过 500ms 产生键盘自动重复 WM_SYSKEYDOWN(LAlt) -> 绝不得误清锁定态
+        let prev_rep = phys_mods;
+        (phys_mods, t_lc, s_lc) =
+            update_phys_mods_state(phys_mods, t_lc, s_lc, VK_LMENU.0, 0x38, 0, 1650, true, false);
+        native_session = reconcile_native_alt_tab_session_before_dispatch(
+            native_session,
+            VK_LMENU.0,
+            true,
+            false,
+            prev_rep,
+            phys_mods,
+            LLKHF_ALTDOWN.0,
+            true,
+            false,
+            true,
+            1650,
+        );
+        assert!(native_session.active);
+
+        // 5. 第 3 次按 Shift+Tab 反向切窗与误触 Alt+` -> 全程继续无条件放行给原生切换器
+        let eff_shift_alt = resolve_effective_mods(
+            phys_mods | PHYS_MOD_LSHIFT,
+            LLKHF_ALTDOWN.0,
+            WM_SYSKEYDOWN,
+            true,
+            false,
+            false,
+            true,
+            false,
+        );
+        let step_tab3 = evaluate_quick_switch_hook_step(
+            VK_TAB.0,
+            true,
+            false,
+            eff_shift_alt,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            native_session,
+            1720,
+            || false,
+        );
+        assert_eq!(step_tab3.decision, HookQsDecision::PassThrough);
+        assert!(step_tab3.yielded_to_native_switcher);
+        assert!(step_tab3.native_session.active);
+        native_session = step_tab3.native_session;
+
+        let step_grave = evaluate_quick_switch_hook_step(
+            VK_OEM_3.0,
+            true,
+            false,
+            eff_alt_down,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            native_session,
+            1760,
+            || false,
+        );
+        assert_eq!(step_grave.decision, HookQsDecision::PassThrough);
+        assert!(step_grave.yielded_to_native_switcher);
+        assert!(step_grave.native_session.active);
+        native_session = step_grave.native_session;
+
+        // 6. 双侧 Alt 同时按住时，仅松开 LAlt 但 RAlt 仍按住 -> 不得提前复位，再按 Tab 仍保持透传；直到两侧 Alt 彻底松开才复位
+        (phys_mods, t_lc, s_lc) = update_phys_mods_state(
+            phys_mods,
+            t_lc,
+            s_lc,
+            VK_RMENU.0,
+            0x38,
+            LLKHF_EXTENDED.0,
+            1780,
+            true,
+            false,
+        );
+        (phys_mods, t_lc, s_lc) =
+            update_phys_mods_state(phys_mods, t_lc, s_lc, VK_LMENU.0, 0x38, 0, 1790, false, true);
+        assert!(!should_reset_native_alt_tab_session_on_alt_up(
+            VK_LMENU.0, true, false, 0, phys_mods, false, true,
+        ));
+        let eff_ralt_only = resolve_effective_mods(
+            phys_mods,
+            LLKHF_ALTDOWN.0,
+            WM_SYSKEYDOWN,
+            true,
+            false,
+            false,
+            false,
+            false,
+        );
+        let step_tab_ralt_held = evaluate_quick_switch_hook_step(
+            VK_TAB.0,
+            true,
+            false,
+            eff_ralt_only,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            native_session,
+            1800,
+            || false,
+        );
+        assert_eq!(step_tab_ralt_held.decision, HookQsDecision::PassThrough);
+        assert!(step_tab_ralt_held.native_session.active);
+        (phys_mods, t_lc, s_lc) = update_phys_mods_state(
+            phys_mods,
+            t_lc,
+            s_lc,
+            VK_RMENU.0,
+            0x38,
+            LLKHF_EXTENDED.0,
+            1820,
+            false,
+            true,
+        );
+        assert!(should_reset_native_alt_tab_session_on_alt_up(
+            VK_RMENU.0, true, false, 0, phys_mods, false, false,
+        ));
+        native_session = NativeAltTabSessionState::default();
+
+        // 7. 下一次在非全屏普通桌面按 Alt+Tab -> Tools3000 Quick Switch 正常接管！
+        (phys_mods, _, _) =
+            update_phys_mods_state(phys_mods, t_lc, s_lc, VK_LMENU.0, 0x38, 0, 2500, true, false);
+        let eff_desktop = resolve_effective_mods(
+            phys_mods,
+            LLKHF_ALTDOWN.0,
+            WM_SYSKEYDOWN,
+            true,
+            false,
+            false,
+            false,
+            false,
+        );
+        let step_desktop = evaluate_quick_switch_hook_step(
+            VK_TAB.0,
+            true,
+            false,
+            eff_desktop,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            native_session,
+            2520,
+            || false,
+        );
+        assert_eq!(
+            step_desktop.decision,
+            HookQsDecision::AltTabStep {
+                reverse: false,
+                same_app: false,
+            }
+        );
+        assert!(!step_desktop.native_session.active);
+        assert!(!step_desktop.yielded_to_native_switcher);
+    }
+
+    #[test]
+    fn issue137_native_task_switcher_foreground_guard_blocks_takeover_and_locks_session() {
+        use std::cell::Cell;
+
+        let eff_alt = EffectiveMods {
+            alt: true,
+            ctrl: false,
+            shift: false,
+            win: false,
+        };
+
+        // 1. 非静音态下，只要当前前台命中任意 Windows 原生切换器类名（含 Win11 XamlExplorerHostIslandWindow），
+        //    立刻拒绝接管并锁定本次 Alt 会话；后续连按 Tab 直接由第一道硬锁透传（不再重复查前台）
+        for (cls, proc_opt) in [
+            ("MultitaskingViewFrame", Some("explorer.exe")),
+            ("TaskSwitcherWnd", Some("explorer.exe")),
+            ("TaskSwitcherOverlayWnd", None),
+            ("ForegroundStaging", Some("explorer.exe")),
+            ("XamlExplorerHostIslandWindow", Some("explorer.exe")),
+        ] {
+            let step1 = evaluate_quick_switch_hook_step(
+                VK_TAB.0,
+                true,
+                false,
+                eff_alt,
+                false,
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+                NativeAltTabSessionState::default(),
+                3000,
+                || crate::core::win_utils::is_windows_native_task_switcher_window(cls, proc_opt),
+            );
+            assert_eq!(
+                step1.decision,
+                HookQsDecision::PassThrough,
+                "class '{cls}' must block Quick Switch takeover"
+            );
+            assert!(step1.yielded_to_native_switcher);
+            assert!(step1.native_session.active);
+
+            let second_probe = Cell::new(0u32);
+            let step2 = evaluate_quick_switch_hook_step(
+                VK_TAB.0,
+                true,
+                false,
+                eff_alt,
+                false,
+                true,
+                true,
+                false,
+                false,
+                false,
+                false,
+                step1.native_session,
+                3080,
+                || {
+                    second_probe.set(second_probe.get() + 1);
+                    false
+                },
+            );
+            assert_eq!(step2.decision, HookQsDecision::PassThrough);
+            assert!(step2.native_session.active);
+            assert_eq!(second_probe.get(), 0);
+        }
+
+        // 2. 同应用切窗 Alt+` 在前台为原生切换器时同样拒绝接管并锁定会话
+        let step_same_app = evaluate_quick_switch_hook_step(
+            VK_OEM_3.0,
+            true,
+            false,
+            eff_alt,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            NativeAltTabSessionState::default(),
+            3200,
+            || {
+                crate::core::win_utils::is_windows_native_task_switcher_window(
+                    "XamlExplorerHostIslandWindow",
+                    Some("explorer.exe"),
+                )
+            },
+        );
+        assert_eq!(step_same_app.decision, HookQsDecision::PassThrough);
+        assert!(step_same_app.native_session.active);
+
+        // 3. 普通按键与 QuickSwitch 已激活态下的连按 Tab 绝不触发前台窗口探测（零热路径开销）
+        let hot_probe_calls = Cell::new(0u32);
+        let eff_plain = EffectiveMods {
+            alt: false,
+            ctrl: false,
+            shift: false,
+            win: false,
+        };
+        let _ = evaluate_quick_switch_hook_step(
+            0x41, // 'A'
+            true,
+            false,
+            eff_plain,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            NativeAltTabSessionState::default(),
+            3300,
+            || {
+                hot_probe_calls.set(hot_probe_calls.get() + 1);
+                true
+            },
+        );
+        let step_qs_active = evaluate_quick_switch_hook_step(
+            VK_TAB.0,
+            true,
+            false,
+            eff_alt,
+            false,
+            true,
+            true,
+            false,
+            true,
+            true,
+            false,
+            NativeAltTabSessionState::default(),
+            3320,
+            || {
+                hot_probe_calls.set(hot_probe_calls.get() + 1);
+                true
+            },
+        );
+        assert_eq!(
+            step_qs_active.decision,
+            HookQsDecision::AltTabStep {
+                reverse: false,
+                same_app: false,
+            }
+        );
+        assert_eq!(hot_probe_calls.get(), 0);
+    }
+
+    #[test]
+    fn issue137_native_alt_tab_session_self_heals_after_lost_alt_up_and_supports_macro_release() {
+        let locked = NativeAltTabSessionState {
+            active: true,
+            last_active_time_ms: 4000,
+        };
+
+        // 1. 宽限窗内（<= NATIVE_ALT_TAB_STALE_HEAL_MS）不误清陈旧态；超过宽限窗且全部 Alt 已抬起则自动自愈复位
+        let kept_within_grace = reconcile_native_alt_tab_session_before_dispatch(
+            locked,
+            0x41,
+            true,
+            false,
+            0,
+            0,
+            0,
+            false,
+            false,
+            false,
+            4000 + NATIVE_ALT_TAB_STALE_HEAL_MS,
+        );
+        assert!(kept_within_grace.active);
+
+        let healed_stale = reconcile_native_alt_tab_session_before_dispatch(
+            locked,
+            0x41,
+            true,
+            false,
+            0,
+            0,
+            0,
+            false,
+            false,
+            false,
+            4000 + NATIVE_ALT_TAB_STALE_HEAL_MS + 1,
+        );
+        assert!(!healed_stale.active);
+
+        // 2. 新一轮物理 Alt 按下边沿（prev_phys_mods 无 Alt 位）立即自愈复位
+        let healed_new_alt_edge = reconcile_native_alt_tab_session_before_dispatch(
+            locked,
+            VK_LMENU.0,
+            true,
+            false,
+            0,
+            PHYS_MOD_LALT,
+            LLKHF_ALTDOWN.0,
+            true,
+            false,
+            true,
+            4050,
+        );
+        assert!(!healed_new_alt_edge.active);
+
+        // 3. 第三方改键/宏注入的 Alt UP（物理/异步 Alt 均已抬起）正常复位；我方合成解锁脉冲绝不误复位
+        assert!(should_reset_native_alt_tab_session_on_alt_up(
+            VK_LMENU.0, true, true, 0, 0, false, false,
+        ));
+        assert!(!should_reset_native_alt_tab_session_on_alt_up(
+            VK_LMENU.0,
+            true,
+            true,
+            SYNTHETIC_FG_UNLOCK_EXTRA_TAG,
+            0,
+            false,
+            false,
+        ));
+        assert!(!should_reset_native_alt_tab_session_on_alt_up(
+            VK_LMENU.0,
+            true,
+            true,
+            0,
+            PHYS_MOD_LALT,
+            true,
+            false,
+        ));
+
+        // 4. 诊断环形缓冲正确输出 NAT_TAB 决策标记
+        record_hook_diag(
+            VK_TAB.0,
+            WM_SYSKEYDOWN,
+            LLKHF_ALTDOWN.0,
+            PHYS_MOD_LALT,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            7,
+            45678,
+        );
+        let diag = format_recent_hook_diag(4);
+        assert!(diag.contains("-> NAT_TAB"), "unexpected diag: {diag}");
     }
 }

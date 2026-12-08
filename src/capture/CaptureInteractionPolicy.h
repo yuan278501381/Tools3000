@@ -196,7 +196,10 @@ inline DoubleClickIntent resolveDoubleClickIntent(
     bool hitAnyMarkupElement,
     const ToolbarButton* hitButton) noexcept {
 
-    // 1. 弹出式滑块、尺寸单位菜单、微晶下拉菜单优先响应连续点击
+    // 1. 弹出式滑块、尺寸单位菜单、二维码结果浮窗、微晶下拉菜单优先响应连续点击
+    if (state.qrResultPopup.visible && isPointInsideRectF(pt, state.qrResultPopup.panelRect)) {
+        return DoubleClickIntent::ConsumeNoOp;
+    }
     if (state.sliderPopup.type != SliderPopupType::None && isPointInsideRectF(pt, state.sliderPopup.popupRect)) {
         return DoubleClickIntent::ForwardPointerDown;
     }

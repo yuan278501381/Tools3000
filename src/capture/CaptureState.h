@@ -98,6 +98,7 @@ enum class ToolbarCommand {
     SideInvertSelection,     // 侧边反选/选区翻转
     SideResetSelection,      // 侧边重置选区直角
     SideCycleAspectRatio,    // 侧边快速锁定/切换选区固定比例 (自由/16:9/4:3/1:1/黄金比例)
+    ScanQrCode,              // 主动识别选区内二维码（Ctrl+Q 可自定义，弹出多码微晶结果浮窗）
 };
 
 enum class AspectRatioPreset {
@@ -740,6 +741,35 @@ public:
     bool isQrCycleHovered = false;
     cv::Rect selectionQrCachedRect{};
     uint64_t selectionQrRequestSeq = 0;
+
+    // 主动识别二维码多码微晶结果浮窗状态（工具栏二维码按钮 / Ctrl+Q 触发，Issue #135）
+    struct QrResultPopupRow {
+        std::string text;
+        bool isUrl = false;
+        D2D1_RECT_F rowRect{};
+        D2D1_RECT_F copyRect{};
+        D2D1_RECT_F openRect{};
+    };
+    struct QrResultPopupState {
+        bool visible = false;
+        D2D1_RECT_F panelRect{};
+        D2D1_RECT_F closeRect{};
+        std::vector<QrResultPopupRow> rows;
+        bool hoveredClose = false;
+        int hoveredRow = -1;
+        int hoveredAction = 0; // 0 = 无, 1 = 复制, 2 = 打开链接
+
+        void reset() noexcept {
+            visible = false;
+            panelRect = {};
+            closeRect = {};
+            rows.clear();
+            hoveredClose = false;
+            hoveredRow = -1;
+            hoveredAction = 0;
+        }
+    };
+    QrResultPopupState qrResultPopup;
 
     SelectionCallback callback;
     RecordSelectionCallback recordCallback;

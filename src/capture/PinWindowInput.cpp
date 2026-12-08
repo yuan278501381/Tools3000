@@ -1150,7 +1150,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (self) {
                 self->m_focused = false;
                 self->endResizeDrag();
-                if (!self->m_isHovering && !self->m_clickThrough) {
+                if (!PinWindow::isPinBorderEnabled() && !self->m_clickThrough) {
                     PinBorderChromeWindow::instance().hideIfOwnedBy(hwnd);
                 }
                 if (self->m_zoomAnimating || self->m_zoomStageActive) {
@@ -2527,7 +2527,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_NCDESTROY: {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             PinFloatingBarWindow::instance().hideIfOwnedBy(hwnd);
-            PinBorderChromeWindow::instance().hideIfOwnedBy(hwnd);
+            PinBorderChromeWindow::instance().removeOwner(hwnd);
             if (self) {
                 self->stopZoomAnimation(false);
                 if (self->m_hwnd == hwnd) {

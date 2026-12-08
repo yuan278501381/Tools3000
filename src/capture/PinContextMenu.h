@@ -67,6 +67,9 @@ public:
     /// 查询贴图右键/分组复合菜单当前是否处于打开或初始化激活态（供贴图悬停抢焦门禁防闪退使用）
     bool isOpen() const noexcept { return m_running || m_opening; }
 
+    /// 当前菜单打开且可见时返回根菜单窗口句柄（菜单族最底层平面），供边框/外置工具栏作 Z-Order 天花板防遮挡
+    [[nodiscard]] HWND activeRootHwnd() const noexcept;
+
     /// 获取根菜单窗口句柄（供防回退单元测试验证焦点与点击消息流）
     HWND rootHwndForTest() const noexcept { return m_planes[0].hwnd; }
 

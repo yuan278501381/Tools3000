@@ -42,6 +42,7 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, boo
         case ToolbarCommand::SideResetSelection: return tools3000::core::trWCstrFor(zh, L"重置直角与自由比例", L"Reset Corner Radius and Aspect Ratio");
         case ToolbarCommand::ExtractText: return tools3000::core::trWCstrFor(zh, L"提取文本", L"Extract Text (OCR)");
         case ToolbarCommand::Translate: return tools3000::core::trWCstrFor(zh, L"原位翻译", L"Translate In-Place");
+        case ToolbarCommand::ScanQrCode: return tools3000::core::trWCstrFor(zh, L"识别二维码", L"Scan QR Code");
         case ToolbarCommand::PinWindow: return tools3000::core::trWCstrFor(zh, L"置顶到屏幕", L"Pin to Screen");
         case ToolbarCommand::ScrollCapture: return tools3000::core::trWCstrFor(zh, L"开始长截图", L"Scrolling Capture");
         case ToolbarCommand::StartRecord: return tools3000::core::trWCstrFor(zh, L"区域录屏", L"Record Region");
@@ -168,6 +169,7 @@ inline std::wstring toolbarButtonKeyboardShortcut(const ToolbarButton& button) {
         case ToolbarCommand::PinWindow: return loadCaptureActionShortcutsFromConfig().pin.toWString();
         case ToolbarCommand::ExtractText: return loadCaptureActionShortcutsFromConfig().ocr.toWString();
         case ToolbarCommand::Translate: return loadCaptureActionShortcutsFromConfig().translate.toWString();
+        case ToolbarCommand::ScanQrCode: return loadCaptureActionShortcutsFromConfig().qrCode.toWString();
         case ToolbarCommand::ScrollCapture: return loadCaptureActionShortcutsFromConfig().scrollCapture.toWString();
         case ToolbarCommand::Undo: return L"Ctrl+Z";
         case ToolbarCommand::Redo: return L"Ctrl+Y";

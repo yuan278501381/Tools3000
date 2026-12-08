@@ -32,6 +32,10 @@ export const TRIGGER_ITEM_DEFINITIONS: TriggerItemDef[] = [
   { key: 'edge_bottom_wheel', name: 'Bottom Screen Edge + Wheel', nameKey: 'gesture.triggerEdgeBottomWheel', category: 'edge', iconType: 'edge_wheel' },
   { key: 'edge_left_wheel', name: 'Left Screen Edge + Wheel', nameKey: 'gesture.triggerEdgeLeftWheel', category: 'edge', iconType: 'edge_wheel' },
   { key: 'edge_right_wheel', name: 'Right Screen Edge + Wheel', nameKey: 'gesture.triggerEdgeRightWheel', category: 'edge', iconType: 'edge_wheel' },
+  { key: 'edge_top_middle_click', name: 'Top Screen Edge + Middle Click', nameKey: 'gesture.triggerEdgeTopMiddleClick', category: 'edge', iconType: 'edge_mclick' },
+  { key: 'edge_bottom_middle_click', name: 'Bottom Screen Edge + Middle Click', nameKey: 'gesture.triggerEdgeBottomMiddleClick', category: 'edge', iconType: 'edge_mclick' },
+  { key: 'edge_left_middle_click', name: 'Left Screen Edge + Middle Click', nameKey: 'gesture.triggerEdgeLeftMiddleClick', category: 'edge', iconType: 'edge_mclick' },
+  { key: 'edge_right_middle_click', name: 'Right Screen Edge + Middle Click', nameKey: 'gesture.triggerEdgeRightMiddleClick', category: 'edge', iconType: 'edge_mclick' },
 ];
 
 export type ProgramRunMode = 'activate_or_run' | 'toggle_or_run' | 'always_new';
@@ -123,6 +127,7 @@ export interface ParsedGestureCode {
   hasAlt: boolean;
   hasShift: boolean;
   wheelDirection?: 'up' | 'down' | null;
+  isClick?: boolean;
   bareCode: string;
 }
 
@@ -196,6 +201,7 @@ export function parseGestureCode(code: string): ParsedGestureCode {
 
   const wheelDirection: 'up' | 'down' | null =
     upper === 'WHEELUP' ? 'up' : upper === 'WHEELDOWN' ? 'down' : null;
+  const isClick = upper === 'CLICK';
 
   return {
     edge,
@@ -210,6 +216,7 @@ export function parseGestureCode(code: string): ParsedGestureCode {
     hasAlt,
     hasShift,
     wheelDirection,
+    isClick,
     bareCode: upper,
   };
 }
@@ -250,6 +257,7 @@ export function assembleGestureCode(params: {
   if (!bare) return '';
   if (bare.toUpperCase() === 'WHEELUP') return prefix + 'WheelUp';
   if (bare.toUpperCase() === 'WHEELDOWN') return prefix + 'WheelDown';
+  if (bare.toUpperCase() === 'CLICK') return prefix + 'Click';
   return prefix + bare.toUpperCase();
 }
 
@@ -291,6 +299,9 @@ export function codeToArrows(code: string, customTranslator?: (key: string) => s
   if (bareCode === 'WHEELDOWN') {
     return prefix + tr('gesture.wheelDownArrow', 'Wheel Down');
   }
+  if (bareCode === 'CLICK') {
+    return prefix + tr('gesture.clickArrow', 'Click');
+  }
 
   if (bareCode.includes('-')) {
     return prefix + bareCode.split('-').map((seg) => CODE_TO_ARROWS[seg] ?? seg).join(' ');
@@ -320,16 +331,17 @@ export interface ParsedGesturePreview {
   hasAlt: boolean;
   hasShift: boolean;
   wheelDirection: 'up' | 'down' | null;
+  isClick?: boolean;
   segments: ValidStrokeToken[];
 }
 
 /**
  * 严格从裸编码中提取合法方向笔画序列。
- * 滚轮或任何未知 token 绝不拆字母，更绝不 fallback 为向右折线。
+ * 滚轮、单击或任何未知 token 绝不拆字母，更绝不 fallback 为向右折线。
  */
 export function parseDirectionSegments(bareCode: string): ValidStrokeToken[] {
   const clean = (bareCode || '').trim().toUpperCase();
-  if (!clean || clean === 'WHEELUP' || clean === 'WHEELDOWN') {
+  if (!clean || clean === 'WHEELUP' || clean === 'WHEELDOWN' || clean === 'CLICK') {
     return [];
   }
 
@@ -374,6 +386,7 @@ export function parseGesturePreview(
     hasAlt: parsed.hasAlt,
     hasShift: parsed.hasShift,
     wheelDirection: parsed.wheelDirection ?? null,
+    isClick: Boolean(parsed.isClick),
     segments: parseDirectionSegments(parsed.bareCode),
   };
 }
@@ -408,7 +421,10 @@ export function matchesGestureCategory(code: string, category: GestureFilterCate
   }
 }
 
-export const GESTURE_CODE_PATTERN = /^((TopEdge|BottomEdge|LeftEdge|RightEdge|Right|RButton|Middle|X1|X2|Side1|Side2|XButton1|XButton2|Left|Ctrl|Alt|Shift)\+)*([UDLR]{1,3}(-[UDLR]{1,3})*|WheelUp|WheelDown)$/i;
+// 合法手势编码正则：支持标准方向笔画、滚轮滚动，以及「屏幕边缘 +（可选修饰键）+ Middle+Click」专属边缘中键单击形态
+// （严禁匹配无边缘裸 Click 或非中键 Click，避免破坏普通左/右键单击交互）
+export const GESTURE_CODE_PATTERN =
+  /^(?:(?:(?:TopEdge|BottomEdge|LeftEdge|RightEdge|Right|RButton|Middle|X1|X2|Side1|Side2|XButton1|XButton2|Left|Ctrl|Alt|Shift)\+)*(?:[UDLR]{1,3}(?:-[UDLR]{1,3})*|WheelUp|WheelDown)|(?=(?:[^+]*\+)*(?:TopEdge|BottomEdge|LeftEdge|RightEdge)\+)(?=(?:[^+]*\+)*Middle\+)(?:(?:TopEdge|BottomEdge|LeftEdge|RightEdge|Middle|Ctrl|Alt|Shift)\+)+Click)$/i;
 
 export function normalizeGestureCode(code: string): string {
   return code.trim().toUpperCase();
@@ -1585,13 +1601,16 @@ export function isGesturePrefixConflict(codeA: string, codeB: string): boolean {
 }
 
 /**
- * 解析屏幕边缘手势所依赖的触发方式 key（如 LeftEdge+WheelUp -> edge_left_wheel）。
+ * 解析屏幕边缘手势所依赖的触发方式 key（如 LeftEdge+WheelUp -> edge_left_wheel、TopEdge+Middle+Click -> edge_top_middle_click）。
  * 非边缘手势返回 null。
  */
 export function resolveRequiredEdgeTriggerKey(gestureCode: string): string | null {
   const parsed = parseGestureCode(gestureCode);
   if (parsed.edge === 'none') {
     return null;
+  }
+  if (parsed.isClick && parsed.triggerButton === 'middle') {
+    return `edge_${parsed.edge}_middle_click`;
   }
   const suffix = parsed.wheelDirection ? 'wheel' : 'slide';
   return `edge_${parsed.edge}_${suffix}`;

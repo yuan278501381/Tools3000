@@ -170,7 +170,9 @@ ScreenEdgeZone MouseHook::getActiveScreenEdgeZone(POINT pt, MouseEventType type)
                     ? ScreenEdgeZone::Top : ScreenEdgeZone::None;
             }
             if (type == MouseEventType::MiddleDown) {
-                return ((mask & GestureTriggerMask::EdgeTopSlide) || (mask & GestureTriggerMask::EdgeTopMiddle))
+                return ((mask & GestureTriggerMask::EdgeTopSlide) ||
+                        (mask & GestureTriggerMask::EdgeTopMiddle) ||
+                        (mask & GestureTriggerMask::EdgeTopMiddleClick))
                     ? ScreenEdgeZone::Top : ScreenEdgeZone::None;
             }
             if (type == MouseEventType::LeftDown) {
@@ -179,34 +181,52 @@ ScreenEdgeZone MouseHook::getActiveScreenEdgeZone(POINT pt, MouseEventType type)
             }
             const uint32_t topMask = GestureTriggerMask::EdgeTopSlide | GestureTriggerMask::EdgeTopWheel |
                                      GestureTriggerMask::EdgeTopRight | GestureTriggerMask::EdgeTopMiddle |
-                                     GestureTriggerMask::EdgeTopLeft;
+                                     GestureTriggerMask::EdgeTopLeft | GestureTriggerMask::EdgeTopMiddleClick;
             return (mask & topMask) ? ScreenEdgeZone::Top : ScreenEdgeZone::None;
         }
         case ScreenEdgeZone::Bottom: {
             if (isWheel) {
                 return (mask & GestureTriggerMask::EdgeBottomWheel) ? ScreenEdgeZone::Bottom : ScreenEdgeZone::None;
             }
+            if (type == MouseEventType::MiddleDown) {
+                return (mask & (GestureTriggerMask::EdgeBottomSlide | GestureTriggerMask::EdgeBottomMiddleClick))
+                    ? ScreenEdgeZone::Bottom : ScreenEdgeZone::None;
+            }
             const uint32_t bottomMask = (type == MouseEventType::LeftDown)
                 ? (GestureTriggerMask::EdgeBottomSlide | GestureTriggerMask::Left)
-                : GestureTriggerMask::EdgeBottomSlide;
+                : (type == MouseEventType::Move
+                    ? (GestureTriggerMask::EdgeBottomSlide | GestureTriggerMask::EdgeBottomMiddleClick)
+                    : GestureTriggerMask::EdgeBottomSlide);
             return (mask & bottomMask) ? ScreenEdgeZone::Bottom : ScreenEdgeZone::None;
         }
         case ScreenEdgeZone::Left: {
             if (isWheel) {
                 return (mask & GestureTriggerMask::EdgeLeftWheel) ? ScreenEdgeZone::Left : ScreenEdgeZone::None;
             }
+            if (type == MouseEventType::MiddleDown) {
+                return (mask & (GestureTriggerMask::EdgeLeftSlide | GestureTriggerMask::EdgeLeftMiddleClick))
+                    ? ScreenEdgeZone::Left : ScreenEdgeZone::None;
+            }
             const uint32_t leftMask = (type == MouseEventType::LeftDown)
                 ? (GestureTriggerMask::EdgeLeftSlide | GestureTriggerMask::Left)
-                : (GestureTriggerMask::EdgeLeftSlide | GestureTriggerMask::EdgeLeftWheel);
+                : (type == MouseEventType::Move
+                    ? (GestureTriggerMask::EdgeLeftSlide | GestureTriggerMask::EdgeLeftWheel | GestureTriggerMask::EdgeLeftMiddleClick)
+                    : GestureTriggerMask::EdgeLeftSlide);
             return (mask & leftMask) ? ScreenEdgeZone::Left : ScreenEdgeZone::None;
         }
         case ScreenEdgeZone::Right: {
             if (isWheel) {
                 return (mask & GestureTriggerMask::EdgeRightWheel) ? ScreenEdgeZone::Right : ScreenEdgeZone::None;
             }
+            if (type == MouseEventType::MiddleDown) {
+                return (mask & (GestureTriggerMask::EdgeRightSlide | GestureTriggerMask::EdgeRightMiddleClick))
+                    ? ScreenEdgeZone::Right : ScreenEdgeZone::None;
+            }
             const uint32_t rightMask = (type == MouseEventType::LeftDown)
                 ? (GestureTriggerMask::EdgeRightSlide | GestureTriggerMask::Left)
-                : (GestureTriggerMask::EdgeRightSlide | GestureTriggerMask::EdgeRightWheel);
+                : (type == MouseEventType::Move
+                    ? (GestureTriggerMask::EdgeRightSlide | GestureTriggerMask::EdgeRightWheel | GestureTriggerMask::EdgeRightMiddleClick)
+                    : GestureTriggerMask::EdgeRightSlide);
             return (mask & rightMask) ? ScreenEdgeZone::Right : ScreenEdgeZone::None;
         }
         default:
@@ -284,7 +304,22 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
             const MouseEventType wheelType = (delta > 0) ? MouseEventType::WheelUp : MouseEventType::WheelDown;
             allowRemoteEdgeWheel = (getActiveScreenEdgeZone(data.pt, wheelType) != ScreenEdgeZone::None);
         }
-        if (!allowRemoteEdgeWheel) {
+        // 非全量绕行（例如全局禁用普通中键或专业 CAD 软件仅绕行视口中键）时，
+        // 只要当前光标落在已启用且未在当前前台禁用的屏幕极边中键单击区，依然放行边缘中键单击进入追踪。
+        bool allowEdgeMiddleClick = false;
+        if (!m_bypassHook.load(std::memory_order_acquire) && wParam == WM_MBUTTONDOWN) {
+            const uint32_t mask = m_activeTriggerMask.load(std::memory_order_relaxed);
+            if ((mask & GestureTriggerMask::AnyEdgeMiddleClick) != 0) {
+                const ScreenEdgeZone zone = getActiveScreenEdgeZone(data.pt, MouseEventType::MiddleDown);
+                const uint32_t edgeBit = edgeMiddleClickMaskForZone(zone);
+                if (edgeBit != GestureTriggerMask::None &&
+                    (mask & edgeBit) != 0 &&
+                    (m_bypassButtonMask.load(std::memory_order_acquire) & edgeBit) == 0) {
+                    allowEdgeMiddleClick = true;
+                }
+            }
+        }
+        if (!allowRemoteEdgeWheel && !allowEdgeMiddleClick) {
             return false;
         }
     }
@@ -327,11 +362,19 @@ bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRU
         case WM_MBUTTONDOWN: {
             const auto mode = m_configuredTriggerMode.load(std::memory_order_relaxed);
             const uint32_t mask = m_activeTriggerMask.load(std::memory_order_relaxed);
+            const ScreenEdgeZone edgeZone =
+                ((mask & GestureTriggerMask::AnyEdge) != 0)
+                    ? getActiveScreenEdgeZone(data.pt, MouseEventType::MiddleDown)
+                    : ScreenEdgeZone::None;
+            const bool edgeMiddleAllowed =
+                isEdgeMiddleClickAllowed(mask, edgeZone) ||
+                isEdgeMiddleSlideAllowed(mask, edgeZone);
             const bool middleAllowed =
                 ((mask & GestureTriggerMask::Middle) != 0) ||
-                (((mask & GestureTriggerMask::AnyEdge) != 0) &&
-                 getActiveScreenEdgeZone(data.pt, MouseEventType::MiddleDown) != ScreenEdgeZone::None);
-            const bool modeAllowed = (mode == TriggerMode::MiddleOnly || mode == TriggerMode::Both || mode == TriggerMode::All);
+                (edgeZone != ScreenEdgeZone::None);
+            const bool modeAllowed =
+                edgeMiddleAllowed ||
+                (mode == TriggerMode::MiddleOnly || mode == TriggerMode::Both || mode == TriggerMode::All);
             if (gestureEnabled && !m_triggerButtonDown.load(std::memory_order_relaxed) && middleAllowed && modeAllowed) {
                 m_activeTriggerDown.store(MouseEventType::MiddleDown, std::memory_order_relaxed);
                 m_triggerButtonDown.store(true, std::memory_order_relaxed);
