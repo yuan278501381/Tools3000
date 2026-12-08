@@ -16,6 +16,7 @@
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinBorderChromeWindow.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
 #include "core/config/ConfigManager.h"
@@ -1136,6 +1137,9 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (self) {
                 self->m_focused = false;
                 self->endResizeDrag();
+                if (!self->m_isHovering && !self->m_clickThrough) {
+                    PinBorderChromeWindow::instance().hideIfOwnedBy(hwnd);
+                }
                 if (self->m_zoomAnimating || self->m_zoomStageActive) {
                     self->stopZoomAnimation(true);
                 } else {
@@ -2441,6 +2445,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 RECT wr{};
                 if (GetWindowRect(hwnd, &wr)) {
                     PinFloatingBarWindow::instance().syncOwnerPosition(hwnd, wr);
+                    PinBorderChromeWindow::instance().syncOwnerPosition(hwnd, wr);
                 }
             }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -2455,6 +2460,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_NCDESTROY: {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             PinFloatingBarWindow::instance().hideIfOwnedBy(hwnd);
+            PinBorderChromeWindow::instance().hideIfOwnedBy(hwnd);
             if (self) {
                 self->stopZoomAnimation(false);
                 if (self->m_hwnd == hwnd) {
