@@ -1,4 +1,5 @@
 #include "capture/CaptureOverlay.h"
+#include "capture/PinBorderChromeWindow.h"
 #include "core/i18n/UiI18n.h"
 #include "capture/AudioCapture.h"
 #include "capture/CaptureBackend.h"
@@ -1170,6 +1171,8 @@ bool CaptureOverlay::freezeScreen() {
         return false;
     }
 
+    // 老版本 Windows (< Win10 2004) 兜底：若系统不支持 WDA_EXCLUDEFROMCAPTURE，抓屏前临时净空外扩幽灵边框
+    PinBorderChromeWindow::instance().suspendForCapture();
     HGDIOBJ previous = SelectObject(hdcMem, bitmap);
     BOOL copied = BitBlt(
         hdcMem, 0, 0, w, h, hdcScreen, x, y, SRCCOPY | CAPTUREBLT);
@@ -1177,6 +1180,7 @@ bool CaptureOverlay::freezeScreen() {
         // 第一重降级：在受限沙箱或无分层窗口权限环境尝试不带 CAPTUREBLT
         copied = BitBlt(hdcMem, 0, 0, w, h, hdcScreen, x, y, SRCCOPY);
     }
+    PinBorderChromeWindow::instance().resumeAfterCapture();
     if (copied) {
         // cv::Mat 直接引用 DIBSection 的像素；m_frozenBitmap 持有该存储，
         // 因此在覆盖层关闭前引用始终有效。这里仍包含 BitBlt 的屏幕复制。

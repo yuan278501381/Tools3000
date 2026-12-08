@@ -354,9 +354,7 @@ public:
     bool isFocused() const { return m_focused; }
     bool isDragging() const noexcept { return m_isDragging; }
     int pressedToolbarBtn() const noexcept { return m_pressedToolbarBtn; }
-    bool isHoverToolbarVisible() const noexcept {
-        return m_hoverAlpha > 0.01f && m_toolbarRect.right > m_toolbarRect.left && m_toolbarRect.bottom > m_toolbarRect.top;
-    }
+    bool isHoverToolbarVisible() const noexcept;
     D2D1_RECT_F hoverToolbarRect() const noexcept { return m_toolbarRect; }
     D2D1_RECT_F textButtonRect() const noexcept { return m_btnTextRect; }
     D2D1_RECT_F invertButtonRect() const noexcept { return m_btnInvertRect; }
@@ -661,7 +659,6 @@ private:
     void setTranslateStageText(std::wstring text);
     void syncBusySpinnerTimer();
     void updateHoverAnimation();
-    void drawHoverToolbar();
     void clearHoverToolbarRects() noexcept;
     void clearTranslateBarState() noexcept;
     void handleTranslateBarButtonClick(PinTranslateBarButton btn);
