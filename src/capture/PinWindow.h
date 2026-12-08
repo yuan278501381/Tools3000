@@ -204,6 +204,15 @@ public:
     /// 清除过期译图并取消在途翻译请求
     void clearTranslationState();
 
+    /// 直接注入已完成计算的译图与译文段落（供原地无痕浮层 / 独立工作台 0ms 升格为常驻贴图复用，零二次重译）
+    void injectPrecomputedTranslation(cv::Mat translatedImage,
+                                      std::vector<TranslationParagraph> paragraphs,
+                                      std::string targetLang = {},
+                                      std::string providerUsed = {},
+                                      std::wstring providerShort = {},
+                                      std::wstring providerDetail = {},
+                                      bool showImmediately = true);
+
     bool isShowingTranslation() const noexcept {
         return m_showingTranslation && (!m_translatedImage.empty() || !m_translatedVault.empty());
     }

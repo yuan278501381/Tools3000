@@ -11,6 +11,7 @@
 #include "core/utils/WinUtils.h"
 #include "search/ServiceStartupPolicy.h"
 #include "search/BrowserBookmarkIndex.h"
+#include "search/EverythingIpcBridge.h"
 #include "search/InstalledAppIndex.h"
 #include "search/SearchInteractionHandlers.h"
 #include "search/SearchPropertyExtractor.h"
@@ -1309,6 +1310,198 @@ static nlohmann::json buildLocalFusedResultsShared(
     return pinned;
 }
 
+struct ScmInstallState {
+    bool installed = false;
+    bool running = false;
+    bool binaryPathMatches = false;
+};
+
+/// 只读探测 Tools3000_SearchService SCM 注册状态（严格绝不调用 StartServiceW，100% 遵守 DEMAND_START）
+ScmInstallState queryScmInstallStateReadOnly() {
+    ScmInstallState st{};
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!scm) return st;
+    SC_HANDLE svc = OpenServiceW(scm, L"Tools3000_SearchService", SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
+    if (svc) {
+        st.installed = true;
+        SERVICE_STATUS_PROCESS ssp{};
+        DWORD bytesNeeded = 0;
+        if (QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp),
+                                 sizeof(ssp), &bytesNeeded)) {
+            st.running = (ssp.dwCurrentState == SERVICE_RUNNING);
+        }
+        DWORD cfgBytes = 0;
+        QueryServiceConfigW(svc, nullptr, 0, &cfgBytes);
+        if (cfgBytes > 0) {
+            std::vector<BYTE> buf(cfgBytes);
+            auto* cfg = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(buf.data());
+            if (QueryServiceConfigW(svc, cfg, cfgBytes, &cfgBytes) && cfg->lpBinaryPathName) {
+                std::wstring registered = cfg->lpBinaryPathName;
+                if (!registered.empty() && registered.front() == L'"') {
+                    const size_t q = registered.find(L'"', 1);
+                    if (q != std::wstring::npos) registered = registered.substr(1, q - 1);
+                }
+                const auto expected = (tools3000::core::WinUtils::getExeDirectory() / L"Tools3000_Service.exe").lexically_normal();
+                const auto actual = std::filesystem::path(registered).lexically_normal();
+                st.binaryPathMatches = (_wcsicmp(expected.c_str(), actual.c_str()) == 0);
+            }
+        }
+        CloseServiceHandle(svc);
+    }
+    CloseServiceHandle(scm);
+    return st;
+}
+
+/// 便携版一键安装/修复系统级 LocalSystem MFT 搜索服务（仅需一次 UAC，授权标准用户零 UAC 按需启动）
+nlohmann::json installSystemSearchServiceOnce() {
+    const std::filesystem::path serviceExe =
+        (tools3000::core::WinUtils::getExeDirectory() / L"Tools3000_Service.exe").lexically_normal();
+    std::error_code ec;
+    if (!std::filesystem::exists(serviceExe, ec)) {
+        return {{"success", false}, {"error", "Tools3000_Service.exe not found"}};
+    }
+
+    // 与 installer.iss:770 保持单一事实源 SDDL：仅授予标准用户 SERVICE_START/QUERY 权，不开放服务修改权
+    const std::wstring exePathEscaped = serviceExe.wstring();
+    const std::wstring psScript =
+        L"$ErrorActionPreference='Stop'; "
+        L"$svc='Tools3000_SearchService'; "
+        L"$bin='\"' + '" + exePathEscaped + L"' + '\"'; "
+        L"$sddl='D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPLOCRRC;;;IU)(A;;CCLCSWRPLOCRRC;;;AU)(A;;CCLCSWRPLOCRRC;;;SU)'; "
+        L"$exists = (Get-Service -Name $svc -ErrorAction SilentlyContinue) -ne $null; "
+        L"if ($exists) { "
+        L"  & sc.exe stop $svc | Out-Null; Start-Sleep -Milliseconds 300; "
+        L"  & sc.exe config $svc binPath= $bin start= demand obj= LocalSystem DisplayName= 'Tools3000 Search Indexing Service' | Out-Null "
+        L"} else { "
+        L"  & sc.exe create $svc binPath= $bin start= demand obj= LocalSystem DisplayName= 'Tools3000 Search Indexing Service' | Out-Null "
+        L"}; "
+        L"if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; "
+        L"& sc.exe sdset $svc $sddl | Out-Null; "
+        L"exit $LASTEXITCODE";
+
+    const std::wstring params = L"-NoProfile -NonInteractive -WindowStyle Hidden -Command \"" + psScript + L"\"";
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = tools3000::core::WinUtils::isCurrentProcessElevated() ? L"open" : L"runas";
+    sei.lpFile = L"powershell.exe";
+    sei.lpParameters = params.c_str();
+    sei.nShow = SW_HIDE;
+
+    if (!ShellExecuteExW(&sei)) {
+        const DWORD err = GetLastError();
+        return {
+            {"success", false},
+            {"cancelled", err == ERROR_CANCELLED},
+            {"errorCode", err},
+            {"error", err == ERROR_CANCELLED ? "UAC elevation cancelled" : "failed to launch elevated installer"}
+        };
+    }
+    DWORD exitCode = 1;
+    if (sei.hProcess) {
+        WaitForSingleObject(sei.hProcess, 30000);
+        GetExitCodeProcess(sei.hProcess, &exitCode);
+        CloseHandle(sei.hProcess);
+    }
+    if (exitCode != 0) {
+        return {{"success", false}, {"errorCode", exitCode}, {"error", "sc.exe service registration failed"}};
+    }
+
+    // 若之前正在跑无权便携回退进程，优雅停掉它以便下次搜索直接无缝唤醒新的 LocalSystem 真 MFT 服务
+    if (!g_searchPipe.empty() && isAnySearchPipeReady(1)) {
+        DWORD stopErr = ERROR_SUCCESS;
+        (void)querySearchService(R"({"action":"shutdown","saveSnapshot":true})", stopErr, /*autoStart=*/false, 3000);
+        closeAllPooledPipes();
+        g_serviceConfirmedReady.store(false, std::memory_order_release);
+        g_serviceSpawnedByUs.store(false, std::memory_order_release);
+        g_memoryPolicySynced.store(false, std::memory_order_release);
+    }
+
+    const auto verifyState = queryScmInstallStateReadOnly();
+    return {
+        {"success", verifyState.installed},
+        {"scmServiceInstalled", verifyState.installed},
+        {"scmBinaryMatches", verifyState.binaryPathMatches}
+    };
+}
+
+/// 将外部 Everything IPC 查询翻译为 Tools3000 搜索管道请求（仅外部发来查询时才按需唤醒服务）
+tools3000::search::EverythingIpcQueryReply handleExternalEverythingQuery(
+    const tools3000::search::EverythingIpcQuery& query) {
+    tools3000::search::EverythingIpcQueryReply reply{};
+    if (g_searchPluginShuttingDown.load(std::memory_order_acquire)) return reply;
+
+    const std::string utf8Query = tools3000::core::WinUtils::wstringToUtf8(query.searchString);
+    if (utf8Query.empty()) return reply;
+
+    using namespace tools3000::search::EverythingIpcConstants;
+    const uint32_t maxWant = (query.maxResults == 0 || query.maxResults == 0xFFFFFFFFu)
+        ? 500u
+        : (std::min)(query.maxResults, 2000u);
+    const uint32_t fetchLimit = (std::min)(query.offset + maxWant, 2500u);
+
+    std::string finalQuery = utf8Query;
+    if ((query.searchFlags & kFlagRegex) != 0 &&
+        finalQuery.rfind("regex:", 0) != 0 && finalQuery.rfind("r:", 0) != 0) {
+        finalQuery = "regex:" + finalQuery;
+    }
+
+    nlohmann::json req = {
+        {"query", finalQuery},
+        {"limit", fetchLimit},
+        {"caseSensitive", (query.searchFlags & kFlagMatchCase) != 0},
+        {"matchPath", (query.searchFlags & kFlagMatchPath) != 0},
+        {"pinyinEnabled", false}
+    };
+
+    DWORD pipeErr = ERROR_SUCCESS;
+    auto resp = querySearchService(req.dump(), pipeErr, /*autoStart=*/true, 8000);
+    if (!resp || resp->empty()) return reply;
+
+    try {
+        const auto parsed = nlohmann::json::parse(*resp);
+        const auto it = parsed.find("results");
+        if (it == parsed.end() || !it->is_array()) return reply;
+        reply.items.reserve(it->size());
+        for (const auto& entry : *it) {
+            if (!entry.is_object()) continue;
+            tools3000::search::EverythingIpcResultItem item{};
+            const std::string pathUtf8 = entry.value("path", std::string{});
+            const std::string nameUtf8 = entry.value("name", std::string{});
+            item.fullPath = tools3000::core::WinUtils::utf8ToWstring(pathUtf8);
+            item.fileName = tools3000::core::WinUtils::utf8ToWstring(nameUtf8);
+            tools3000::search::EverythingIpcBridge::splitFullPath(item.fullPath, item.path, item.fileName);
+            item.isDirectory = entry.value("isDirectory", false);
+            item.fileSize = entry.value("size", uint64_t{0});
+            item.dateCreated = entry.value("creationTime", uint64_t{0});
+            item.dateModified = entry.value("lastWriteTime", uint64_t{0});
+            item.dateAccessed = entry.value("lastAccessTime", uint64_t{0});
+            item.fileAttributes = entry.value("attributes", uint32_t{0});
+            if (item.isDirectory) ++reply.totalFolders;
+            else ++reply.totalFiles;
+            reply.items.push_back(std::move(item));
+        }
+        reply.totalItems = static_cast<uint32_t>(reply.items.size());
+    } catch (...) {
+    }
+    return reply;
+}
+
+void syncEverythingIpcBridgeFromConfig() {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool enabled = cfg.get<bool>("/search/everythingIpcCompat", false);
+    if (enabled) {
+        tools3000::search::EverythingIpcBridge::instance().start(
+            handleExternalEverythingQuery,
+            []() {
+                const auto scm = queryScmInstallStateReadOnly();
+                return scm.installed || tools3000::core::WinUtils::isCurrentProcessElevated();
+            });
+    } else {
+        tools3000::search::EverythingIpcBridge::instance().stop();
+    }
+}
+
 }  // namespace
 
 namespace tools3000::search {
@@ -1339,6 +1532,7 @@ public:
             }
             syncSearchPreviewShortcutToHook(effectivePreview);
         }
+        syncEverythingIpcBridgeFromConfig();
 
         auto& mb = tools3000::core::MessageBridge::instance();
         
@@ -1759,6 +1953,19 @@ public:
         // 只报告状态与实时内存观测，绝不拉起服务（100% DEMAND_START + autoStart=false）。
         mb.registerHandler("search.getServiceStatus", [](const nlohmann::json&) -> nlohmann::json {
             const auto policy = readMemoryPolicyFromConfig();
+            const auto scmState = queryScmInstallStateReadOnly();
+            const auto ipcStatus = tools3000::search::EverythingIpcBridge::instance().status();
+            const bool ipcConfigEnabled = tools3000::core::ConfigManager::instance().get<bool>("/search/everythingIpcCompat", false);
+            const bool isPortable = tools3000::core::WinUtils::isPortableMode();
+            const bool isElevated = tools3000::core::WinUtils::isCurrentProcessElevated();
+            nlohmann::json ipcJson = {
+                {"enabled", ipcConfigEnabled},
+                {"active", ipcStatus.active},
+                {"conflictWithNativeEverything", ipcStatus.conflictWithNativeEverything ||
+                    (ipcConfigEnabled && !ipcStatus.active &&
+                     tools3000::search::EverythingIpcBridge::isExternalEverythingRunning())},
+                {"handledQueries", ipcStatus.handledQueries}
+            };
             nlohmann::json offlineResp = {
                 {"available", false},
                 {"running", false},
@@ -1768,7 +1975,16 @@ public:
                 {"idleTrimMinutes", policy.idleTrimMinutes},
                 {"idleStopMinutes", policy.idleStopMinutes},
                 {"idleSeconds", 0u},
-                {"lastTrimmedAt", 0u}
+                {"lastTrimmedAt", 0u},
+                {"serviceRunMode", scmState.installed ? "scm_system" : "portable_process"},
+                {"indexBackend", "standby"},
+                {"mftDriveCount", 0u},
+                {"fallbackDriveCount", 0u},
+                {"scmServiceInstalled", scmState.installed},
+                {"scmBinaryMatches", scmState.binaryPathMatches},
+                {"isPortableMode", isPortable},
+                {"isElevated", isElevated},
+                {"everythingIpc", ipcJson}
             };
             if (g_searchPipe.empty() || !isAnySearchPipeReady(1)) {
                 return offlineResp;
@@ -1790,10 +2006,18 @@ public:
                 onlineResp["idleStopMinutes"] = clampIdleStopMinutesValue(stats.value("idleStopMinutes", policy.idleStopMinutes));
                 onlineResp["idleSeconds"] = stats.value("idleSeconds", uint64_t{0});
                 onlineResp["lastTrimmedAt"] = stats.value("lastTrimmedAt", uint64_t{0});
+                onlineResp["serviceRunMode"] = stats.value("serviceRunMode", scmState.installed ? std::string("scm_system") : std::string("portable_process"));
+                onlineResp["indexBackend"] = stats.value("indexBackend", std::string("mft_usn"));
+                onlineResp["mftDriveCount"] = stats.value("mftDriveCount", uint32_t{0});
+                onlineResp["fallbackDriveCount"] = stats.value("fallbackDriveCount", uint32_t{0});
                 return onlineResp;
             } catch (...) {
                 return offlineResp;
             }
+        });
+
+        mb.registerHandler("search.installSystemService", [](const nlohmann::json&) -> nlohmann::json {
+            return installSystemSearchServiceOnce();
         });
 
         // 手动触发搜索服务内存释放（仅对已在线服务生效，autoStart=false，USN 监听保持存活）。
@@ -1991,6 +2215,7 @@ public:
             const auto memPolicy = readMemoryPolicyFromConfig();
             const auto portableAppDirs = readPortableAppDirsFromConfig();
             bool externalApiEnabled = cfg.get<bool>("/search/externalApiEnabled", false);
+            bool everythingIpcCompat = cfg.get<bool>("/search/everythingIpcCompat", false);
             std::string externalApiExcludePaths = cfg.get<std::string>("/search/externalApiExcludePaths", "");
             std::string externalApiAllowedRoots = cfg.get<std::string>("/search/externalApiAllowedRoots", "");
 
@@ -2067,6 +2292,7 @@ public:
                 {"iconStyle", iconStyle},
                 {"includeBookmarks", includeBookmarks},
                 {"externalApiEnabled", externalApiEnabled},
+                {"everythingIpcCompat", everythingIpcCompat},
                 {"externalApiExcludePaths", externalApiExcludePaths},
                 {"externalApiAllowedRoots", externalApiAllowedRoots},
                 {"contentCategory_doc", catDoc},
@@ -2289,8 +2515,13 @@ public:
                 }
                 hasPortableDirsUpdate = true;
             }
+            bool hasEverythingIpcUpdate = false;
             if (params.contains("externalApiEnabled") && params["externalApiEnabled"].is_boolean()) {
                 searchPatch["externalApiEnabled"] = params["externalApiEnabled"].get<bool>();
+            }
+            if (params.contains("everythingIpcCompat") && params["everythingIpcCompat"].is_boolean()) {
+                searchPatch["everythingIpcCompat"] = params["everythingIpcCompat"].get<bool>();
+                hasEverythingIpcUpdate = true;
             }
             if (params.contains("externalApiExcludePaths") && params["externalApiExcludePaths"].is_string()) {
                 searchPatch["externalApiExcludePaths"] = params["externalApiExcludePaths"].get<std::string>();
@@ -2394,6 +2625,9 @@ public:
                 }
             }
 
+            if (hasEverythingIpcUpdate) {
+                syncEverythingIpcBridgeFromConfig();
+            }
             if (hasPreviewShortcutUpdate) {
                 syncSearchPreviewShortcutToHook(updatedPreviewShortcut);
                 tools3000::core::MessageBridge::instance().pushEvent("search:settingsChanged", {
@@ -2643,6 +2877,7 @@ public:
                  "search.sync",
                  "search.rebuildIndex",
                  "search.getServiceStatus",
+                 "search.installSystemService",
                  "search.trimMemory",
                  "search.stopService",
                  "search.getSearchHistory",
@@ -2685,6 +2920,7 @@ public:
             (void)querySearchService(R"({"action":"trimMemory","manual":false})", trimErr, /*autoStart=*/false, 800);
         }
         g_searchPluginShuttingDown.store(true, std::memory_order_release);
+        tools3000::search::EverythingIpcBridge::instance().stop();
         g_memoryPolicySynced.store(false, std::memory_order_release);
         closeAllPooledPipes();
         tools3000::search::BrowserBookmarkIndex::instance().clearCache();

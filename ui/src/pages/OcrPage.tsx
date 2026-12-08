@@ -60,6 +60,9 @@ interface OcrSettings {
   showResultWindow: boolean;
   liveTextOnPin: boolean;
   pinLiveTextOnCapture: boolean;
+  capturePresentation?: 'workbench' | 'ephemeral' | 'pin' | 'silent_copy';
+  resultViewMode?: 'inplace' | 'split' | 'text';
+  inPlaceCanvasStyle?: 'overlay' | 'clean';
 }
 
 interface DeepOcrScriptPackStatus {
@@ -220,7 +223,10 @@ export const OcrPage: FC = () => {
     copyResult: true,
     showResultWindow: true,
     liveTextOnPin: true,
-    pinLiveTextOnCapture: true,
+    pinLiveTextOnCapture: false,
+    capturePresentation: 'workbench',
+    resultViewMode: 'inplace',
+    inPlaceCanvasStyle: 'overlay',
   });
   const [loading, setLoading] = useState(true);
   const [available, setAvailable] = useState(false);
@@ -1007,6 +1013,26 @@ export const OcrPage: FC = () => {
             icon={<Sparkles size={18} strokeWidth={2.2} />}
           >
             <Card>
+              <SettingRow
+                label={t('ocr.capturePresentationTitle', 'After Capture OCR Presentation')}
+                description={t(
+                  'ocr.capturePresentationDesc',
+                  'Choose how recognition results appear — completely independent from desktop pinned screenshots. In-Place Workbench and Ephemeral Overlay still support one-click Pin to Desktop.',
+                )}
+              >
+                <Select
+                  id="ocr-capture-presentation"
+                  value={settings.capturePresentation || 'workbench'}
+                  onChange={(val) => updateSetting('capturePresentation', val as OcrSettings['capturePresentation'])}
+                  options={[
+                    { value: 'workbench', label: t('ocr.presentationWorkbench', 'In-Place Workbench (Recommended · No Auto-Pin)') },
+                    { value: 'ephemeral', label: t('ocr.presentationEphemeral', 'In-Place Ephemeral Overlay (Esc to Dismiss)') },
+                    { value: 'pin', label: t('ocr.presentationPin', 'Pin Screenshot in Place (Classic Live Text)') },
+                    { value: 'silent_copy', label: t('ocr.presentationSilentCopy', 'Copy Silently Only (No Window)') },
+                  ]}
+                />
+              </SettingRow>
+
               <Toggle
                 id="copyResult"
                 label={t('ocr.copyToClipboard')}
@@ -1016,27 +1042,11 @@ export const OcrPage: FC = () => {
               />
 
               <Toggle
-                id="showResultWindow"
-                label={t('ocr.showResultWindow')}
-                description={t('ocr.showResultWindowDesc')}
-                checked={settings.showResultWindow}
-                onChange={(v) => updateSetting('showResultWindow', v)}
-              />
-
-              <Toggle
                 id="liveTextOnPin"
                 label={t('ocr.liveTextOnPin')}
                 description={t('ocr.liveTextOnPinDesc')}
                 checked={settings.liveTextOnPin}
                 onChange={(v) => updateSetting('liveTextOnPin', v)}
-              />
-
-              <Toggle
-                id="pinLiveTextOnCapture"
-                label={t('ocr.pinLiveTextOnCapture')}
-                description={t('ocr.pinLiveTextOnCaptureDesc')}
-                checked={settings.pinLiveTextOnCapture}
-                onChange={(v) => updateSetting('pinLiveTextOnCapture', v)}
               />
             </Card>
           </SettingGroup>

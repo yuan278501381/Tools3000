@@ -453,7 +453,11 @@
     "dndProcessBlacklistTitle": "Global Do-Not-Disturb Process Blacklist",
     "dndProcessBlacklistDesc": "Automatically pauses Tools3000 global hotkeys, mouse gestures, keyboard remapping, WindowKit, and overlays while any listed process is in the foreground. Shared with the Hotkeys page blacklist; supports .exe and .bin names.",
     "dndProcessBlacklistEmpty": "No Do-Not-Disturb processes added yet. Type above or pick from running apps (e.g. League of Legends.exe, game.bin).",
-    "dndProcessBlacklistPickerTitle": "Pick a running process for Do-Not-Disturb"
+    "dndProcessBlacklistPickerTitle": "Pick a running process for Do-Not-Disturb",
+    "uiFontTitle": "Interface Font",
+    "uiFontDesc": "Uses the built-in crisp Noto Sans SC (isolated from broken local fonts) or switches to native Windows system fonts (Microsoft YaHei UI / Segoe UI).",
+    "uiFontBundled": "Built-in Noto Sans SC (Recommended)",
+    "uiFontSystem": "System Default (Microsoft YaHei UI)"
   },
   "plugins": {
     "capabilities": "Module capabilities",
@@ -1199,7 +1203,13 @@
     "deepPackImpactNote": "Without it: uses built-in Windows OCR (clean text). Installed: major accuracy boost across complex scenes, 100% offline.",
     "inpaintPackImpactNote": "Not needed for documents, tables, or solid backgrounds; optional for textured photos and posters.",
     "inpaintAcceptableUseNotice": "For legitimate document layout, screenshot translation, and demo privacy redaction only. Do not use to forge financial records, chats, official documents, or remove copyright watermarks.",
-    "scriptModeLabel": "Language Detection Mode"
+    "scriptModeLabel": "Language Detection Mode",
+    "capturePresentationTitle": "After Capture OCR Presentation",
+    "capturePresentationDesc": "Completely independent from desktop pins: opens in the In-Place Workbench by default (overlay selection, spatial layout, split view, and translation), with one-click Pin when needed.",
+    "presentationWorkbench": "In-Place Workbench (Recommended · No Auto-Pin)",
+    "presentationEphemeral": "In-Place Ephemeral Overlay (Esc to Dismiss)",
+    "presentationPin": "Pin Screenshot in Place (Classic Live Text)",
+    "presentationSilentCopy": "Copy Silently Only (No Window)"
   },
   "gesture": {
     "title": "Mouse Gesture Settings",
@@ -2941,7 +2951,31 @@
     "windowResidencyAuto": "Idle Reclaim (Default)",
     "windowResidencyResident": "Always Resident (Instant)",
     "windowResidencyAutoDesc": "Default: automatically reclaim the hidden search window renderer after hardware-tiered idle time (5-20 min) to save memory; reopening after reclamation takes ~2s.",
-    "windowResidencyResidentDesc": "Instant mode: zero startup preload; keeps the search window warm after first open (suspended at ~0% CPU when hidden) so every Alt+Space opens in ~30-80ms (~70-120 MB extra memory)."
+    "windowResidencyResidentDesc": "Instant mode: zero startup preload; keeps the search window warm after first open (suspended at ~0% CPU when hidden) so every Alt+Space opens in ~30-80ms (~70-120 MB extra memory).",
+    "serviceRunningMft": "Running: MFT + USN Real-Time Engine (System Service · Built-in)",
+    "serviceRunningFallback": "Running: Standard User Directory Walk (Portable Fallback)",
+    "serviceRunningMixed": "Running: Hybrid Mode (NTFS MFT + Directory Walk)",
+    "serviceRunningFallbackDesc": "Running without administrator privileges using directory traversal. Install the system service once to unlock millisecond NTFS MFT + USN real-time indexing for standard users.",
+    "serviceStandbyScm": "On-Demand Standby (System MFT Service Ready · Zero-UAC Wake)",
+    "serviceStandbyPortableDesc": "System service not registered yet (portable mode). Standard users will fall back to directory traversal unless you install the system MFT service once.",
+    "installSystemServiceBtn": "Install System MFT Service (One-Time UAC)",
+    "installServiceSuccess": "System MFT search service installed. Future searches will wake NTFS MFT + USN directly with zero UAC.",
+    "installServiceCancelled": "UAC prompt cancelled; portable directory-walk mode remains active.",
+    "installServiceFailed": "Failed to install system search service",
+    "indexTechFallbackDesc": "Standard-user directory traversal fallback (no MFT / USN access)",
+    "indexTechMixedDesc": "NTFS MFT + USN ({{mft}} volume(s)) & Directory Walk ({{fb}} volume(s))",
+    "daemonModeScmDesc": "Windows System Service (LocalSystem · DEMAND_START · Standard-user zero-UAC wake)",
+    "daemonModePortableDesc": "Portable User Process (No UAC required · Directory traversal fallback)",
+    "everythingIpcGroupTitle": "Third-Party File Manager Integration (Everything IPC)",
+    "everythingIpcToggleTitle": "Enable Everything 1.4 IPC Compatibility Bridge",
+    "everythingIpcToggleDesc": "Allows Directory Opus, Total Commander, and Everything SDK tools to query Tools3000 search directly. Off by default; yields automatically if native Everything is running, and never wakes the index service until an external query arrives.",
+    "everythingIpcStatusTitle": "Bridge Runtime Status",
+    "everythingIpcConflictDesc": "Native Everything window detected — Tools3000 bridge yielded automatically to avoid any conflict.",
+    "everythingIpcActiveDesc": "Listening on EVERYTHING_TASKBAR_NOTIFICATION (DEMAND_START preserved · {{count}} external query(s) handled).",
+    "everythingIpcInactiveDesc": "Disabled. Enable the toggle above to expose Tools3000 search to compatible third-party file managers.",
+    "everythingIpcBadgeYielded": "Yielded to Native Everything",
+    "everythingIpcBadgeActive": "Active · Standby",
+    "everythingIpcBadgeOff": "Disabled"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3829,7 +3863,12 @@
     "modeFreeDualDesc": "Free Edge / Google with automatic fallback. Fast and steady for frequent lookups",
     "modeCustomTitle": "Custom API / Local Model",
     "modeCustomDesc": "Connect OpenAI, DeepSeek, Gemini, DeepL, or offline Ollama with encrypted keys",
-    "presetDeepL": "DeepL Official API"
+    "presetDeepL": "DeepL Official API",
+    "capturePresentationTitle": "Screenshot Translation Presentation",
+    "capturePresentationDesc": "Decoupled from desktop pins by default: Ephemeral Overlay shows translated image in place without adding a pin (Tab to toggle original, Esc to dismiss, or one-click Pin).",
+    "presentationEphemeral": "In-Place Ephemeral Overlay (Recommended · No Pin)",
+    "presentationWorkbench": "In-Place Workbench (With Side-by-Side Text)",
+    "presentationPin": "Pin Screenshot in Place"
   },
   "searchExternal": {
     "groupTitle": "CLI & AI Agent (MCP) Interface",

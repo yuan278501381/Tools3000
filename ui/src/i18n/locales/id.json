@@ -453,7 +453,11 @@
     "dndProcessBlacklistTitle": "Daftar Proses Jangan Ganggu Global",
     "dndProcessBlacklistDesc": "Menjeda otomatis pintasan global, gestur tetikus, pemetaan tombol, WindowKit, dan overlay Tools3000 saat proses terdaftar berada di latar depan. Berbagi konfigurasi dengan halaman Pintasan; mendukung .exe dan .bin.",
     "dndProcessBlacklistEmpty": "Belum ada proses ditambahkan. Ketik di atas atau pilih dari aplikasi yang berjalan (mis. League of Legends.exe, game.bin).",
-    "dndProcessBlacklistPickerTitle": "Pilih proses berjalan untuk Jangan Ganggu"
+    "dndProcessBlacklistPickerTitle": "Pilih proses berjalan untuk Jangan Ganggu",
+    "uiFontTitle": "Font Antarmuka",
+    "uiFontDesc": "Menggunakan font bawaan Noto Sans SC yang tajam (terisolasi dari font lokal rusak) atau beralih ke font sistem Windows.",
+    "uiFontBundled": "Noto Sans SC Bawaan (Disarankan)",
+    "uiFontSystem": "Default Sistem (Windows)"
   },
   "plugins": {
     "capabilities": "Kemampuan modul",
@@ -1199,7 +1203,13 @@
     "deepPackImpactNote": "Tanpa paket ini: memakai OCR Windows bawaan (teks bersih). Jika terpasang: akurasi jauh lebih tinggi di skenario kompleks, 100% offline.",
     "inpaintPackImpactNote": "Tidak diperlukan untuk dokumen, tabel, atau latar polos; opsional untuk foto dan poster bertekstur.",
     "inpaintAcceptableUseNotice": "Hanya untuk tata letak dokumen sah, terjemahan tangkapan layar, dan penyamaran privasi demo. Dilarang digunakan untuk memalsukan catatan keuangan, obrolan, dokumen resmi, atau menghapus tanda air hak cipta.",
-    "scriptModeLabel": "Mode Deteksi Bahasa"
+    "scriptModeLabel": "Mode Deteksi Bahasa",
+    "capturePresentationTitle": "Tampilan Hasil OCR Tangkapan",
+    "capturePresentationDesc": "Sepenuhnya terpisah dari pin: default membuka meja kerja di tempat dengan terjemahan dan pin satu klik.",
+    "presentationWorkbench": "Meja Kerja di Tempat (Disarankan · Tanpa Pin Otomatis)",
+    "presentationEphemeral": "Hamparan Sementara di Tempat (Esc untuk Menutup)",
+    "presentationPin": "Sematkan Tangkapan di Tempat (Live Text Klasik)",
+    "presentationSilentCopy": "Salin Diam-Diam Saja (Tanpa Jendela)"
   },
   "gesture": {
     "title": "Pengaturan Gestur Tetikus",
@@ -2941,7 +2951,31 @@
     "windowResidencyAuto": "Bebaskan Saat Diam (Bawaan)",
     "windowResidencyResident": "Selalu Residen (Instan)",
     "windowResidencyAutoDesc": "Bawaan: secara otomatis melepaskan renderer jendela pencarian setelah 5–20 menit diam untuk menghemat RAM; membuka kembali butuh ~2 dtk.",
-    "windowResidencyResidentDesc": "Mode instan: nol pramuat saat mulai; mempertahankan jendela tetap siap setelah dibuka pertama kali (ditangguhkan ~0% CPU saat tersembunyi), Alt+Space terbuka dalam ~30–80 md (+70–120 MB RAM)."
+    "windowResidencyResidentDesc": "Mode instan: nol pramuat saat mulai; mempertahankan jendela tetap siap setelah dibuka pertama kali (ditangguhkan ~0% CPU saat tersembunyi), Alt+Space terbuka dalam ~30–80 md (+70–120 MB RAM).",
+    "serviceRunningMft": "Berjalan: Mesin MFT + USN Waktu Nyata (Layanan Sistem · Bawaan)",
+    "serviceRunningFallback": "Berjalan: Penelusuran Direktori Pengguna Standar (Mode Portabel · Tanpa UAC)",
+    "serviceRunningMixed": "Berjalan: Mode Hibrida (NTFS MFT + Penelusuran Direktori)",
+    "serviceRunningFallbackDesc": "Berjalan tanpa hak administrator menggunakan penelusuran direktori. Pasang layanan sistem sekali agar pengguna standar dapat menikmati NTFS MFT + USN tanpa UAC.",
+    "serviceStandbyScm": "Siaga Sesuai Permintaan (Layanan MFT Siap · Aktif Tanpa UAC)",
+    "serviceStandbyPortableDesc": "Layanan sistem belum terdaftar (mode portabel). Pengguna standar akan menggunakan penelusuran direktori kecuali Anda memasang layanan MFT sekali.",
+    "installSystemServiceBtn": "Pasang Layanan MFT Sistem (UAC Sekali Saja)",
+    "installServiceSuccess": "Layanan pencarian MFT sistem terpasang. Pencarian berikutnya akan langsung mengaktifkan NTFS MFT + USN tanpa UAC.",
+    "installServiceCancelled": "Permintaan UAC dibatalkan; mode penelusuran portabel tetap aktif.",
+    "installServiceFailed": "Gagal memasang layanan pencarian sistem",
+    "indexTechFallbackDesc": "Cadangan penelusuran direktori pengguna standar (tanpa akses MFT / USN)",
+    "indexTechMixedDesc": "NTFS MFT + USN ({{mft}} volume) & Penelusuran Direktori ({{fb}} volume)",
+    "daemonModeScmDesc": "Layanan Sistem Windows (LocalSystem · DEMAND_START · Aktif Tanpa UAC)",
+    "daemonModePortableDesc": "Proses Pengguna Portabel (Tanpa UAC · Penelusuran Direktori)",
+    "everythingIpcGroupTitle": "Integrasi Pengelola File Pihak Ketiga (Jembatan Everything IPC)",
+    "everythingIpcToggleTitle": "Aktifkan Jembatan Kompatibilitas Everything 1.4 IPC",
+    "everythingIpcToggleDesc": "Memungkinkan Directory Opus, Total Commander, dan alat Everything SDK memanggil pencarian Tools3000 secara langsung. Nonaktif secara default; otomatis mengalah jika Everything asli berjalan dan tidak membangunkan layanan sebelum kueri masuk.",
+    "everythingIpcStatusTitle": "Status Jembatan",
+    "everythingIpcConflictDesc": "Jendela Everything asli terdeteksi — jembatan Tools3000 otomatis mengalah untuk mencegah konflik.",
+    "everythingIpcActiveDesc": "Mendengarkan EVERYTHING_TASKBAR_NOTIFICATION (DEMAND_START terjaga · {{count}} kueri eksternal ditangani).",
+    "everythingIpcInactiveDesc": "Nonaktif. Aktifkan sakelar di atas untuk membuka pencarian Tools3000 bagi pengelola file yang kompatibel.",
+    "everythingIpcBadgeYielded": "Mengalah ke Everything Asli",
+    "everythingIpcBadgeActive": "Aktif · Siaga",
+    "everythingIpcBadgeOff": "Nonaktif"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3829,7 +3863,12 @@
     "modeFreeDualDesc": "Edge / Google gratis dengan cadangan otomatis. Cepat dan stabil untuk pencarian rutin",
     "modeCustomTitle": "API Kustom / Model Lokal",
     "modeCustomDesc": "Hubungkan OpenAI, DeepSeek, Gemini, DeepL, atau Ollama luring dengan kunci terenkripsi",
-    "presetDeepL": "API Resmi DeepL"
+    "presetDeepL": "API Resmi DeepL",
+    "capturePresentationTitle": "Tampilan Terjemahan Tangkapan Layar",
+    "capturePresentationDesc": "Terpisah dari pin secara default: menampilkan terjemahan di tempat tanpa membuat pin (Tab asli, Esc tutup, atau pin satu klik).",
+    "presentationEphemeral": "Hamparan Sementara di Tempat (Disarankan · Tanpa Pin)",
+    "presentationWorkbench": "Meja Kerja di Tempat (Dengan Teks Berdampingan)",
+    "presentationPin": "Sematkan Tangkapan di Tempat"
   },
   "searchExternal": {
     "groupTitle": "Antarmuka CLI & Agen AI (MCP)",

@@ -7295,3 +7295,197 @@ TEST(SearchExpressionTest, Issue122RespectsMatchPathToggleAndPrioritizesFullFile
         EXPECT_LT(idxChromeExe, idxChromeDriver);
     }
 }
+
+#include "search/EverythingIpcBridge.h"
+
+TEST(EverythingIpcBridgeTest, BinaryProtocolQuery1Query2SortAndLiveHwndRoundtrip) {
+    using namespace tools3000::search;
+    using namespace EverythingIpcConstants;
+
+    // 1. 验证 MftParser::isFallbackDirectoryWalk() 状态导出接口
+    MftParser parser;
+    EXPECT_FALSE(parser.isFallbackDirectoryWalk());
+
+    // 2. 验证 splitFullPath 对根目录与子目录的准确切分
+    {
+        std::wstring parent, name;
+        EverythingIpcBridge::splitFullPath(L"C:\\Users\\Alice\\report.pdf", parent, name);
+        EXPECT_EQ(parent, L"C:\\Users\\Alice");
+        EXPECT_EQ(name, L"report.pdf");
+
+        EverythingIpcBridge::splitFullPath(L"D:\\readme.txt", parent, name);
+        EXPECT_EQ(parent, L"D:\\");
+        EXPECT_EQ(name, L"readme.txt");
+    }
+
+    // 3. 验证 QUERY2W 二进制解码与 LIST2 升序字段序列化
+    {
+        std::vector<uint8_t> pkt(28, 0u);
+        uint32_t hdr[7] = {
+            0x1234u, 77u, kFlagMatchCase | kFlagMatchPath,
+            0u, 10u,
+            kReqFileName | kReqPath | kReqFullPathAndFileName | kReqExtension | kReqSize | kReqDateModified | kReqAttributes,
+            kSortSizeDesc
+        };
+        std::memcpy(pkt.data(), hdr, sizeof(hdr));
+        const std::wstring qStr = L"*.pdf";
+        const auto* rawW = reinterpret_cast<const uint8_t*>(qStr.c_str());
+        pkt.insert(pkt.end(), rawW, rawW + (qStr.size() + 1) * sizeof(wchar_t));
+
+        COPYDATASTRUCT cds{};
+        cds.dwData = kCopyDataQuery2W;
+        cds.cbData = static_cast<DWORD>(pkt.size());
+        cds.lpData = pkt.data();
+
+        EverythingIpcQuery parsed{};
+        ASSERT_TRUE(EverythingIpcBridge::parseCopyDataQuery(cds, parsed));
+        EXPECT_TRUE(parsed.isVersion2);
+        EXPECT_TRUE(parsed.isUnicode);
+        EXPECT_EQ(parsed.replyHwndRaw, 0x1234u);
+        EXPECT_EQ(parsed.replyCopyDataMessage, 77u);
+        EXPECT_EQ(parsed.searchString, L"*.pdf");
+        EXPECT_EQ(parsed.sortType, kSortSizeDesc);
+
+        EverythingIpcQueryReply reply{};
+        reply.totalItems = 2;
+        reply.totalFolders = 1;
+        reply.totalFiles = 1;
+        reply.items = {
+            {L"small.pdf", L"C:\\Docs", L"C:\\Docs\\small.pdf", false, 512, 1000, 2000, 3000, FILE_ATTRIBUTE_ARCHIVE},
+            {L"BigDir", L"C:\\Docs", L"C:\\Docs\\BigDir", true, 0, 1000, 5000, 3000, FILE_ATTRIBUTE_DIRECTORY},
+        };
+        EverythingIpcBridge::sortResultItems(reply.items, kSortSizeDesc);
+        EXPECT_EQ(reply.items[0].fileName, L"small.pdf");
+
+        const auto bin = EverythingIpcBridge::serializeList2Response(parsed, reply);
+        ASSERT_GT(bin.size(), 20u + 16u);
+        uint32_t outHdr[5]{};
+        std::memcpy(outHdr, bin.data(), sizeof(outHdr));
+        EXPECT_EQ(outHdr[0], 2u); // totitems
+        EXPECT_EQ(outHdr[1], 2u); // numitems
+        EXPECT_EQ(outHdr[3], parsed.requestFlags);
+
+        // 解读第 0 条目的 dataOffset 并校验 FILE_NAME + SIZE 字段
+        uint32_t item0[2]{};
+        std::memcpy(item0, bin.data() + 20u, sizeof(item0));
+        EXPECT_EQ(item0[0], 0u); // file (not folder)
+        size_t pos = item0[1];
+        auto readCountedW = [&]() -> std::wstring {
+            uint32_t len = 0;
+            std::memcpy(&len, bin.data() + pos, 4);
+            pos += 4;
+            std::wstring s(reinterpret_cast<const wchar_t*>(bin.data() + pos), len);
+            pos += (len + 1) * sizeof(wchar_t);
+            return s;
+        };
+        EXPECT_EQ(readCountedW(), L"small.pdf");
+        EXPECT_EQ(readCountedW(), L"C:\\Docs");
+        EXPECT_EQ(readCountedW(), L"C:\\Docs\\small.pdf");
+        EXPECT_EQ(readCountedW(), L"pdf");
+        uint64_t outSize = 0;
+        std::memcpy(&outSize, bin.data() + pos, 8);
+        EXPECT_EQ(outSize, 512u);
+    }
+
+    // 4. 真实 HWND 回环实测：验证 WM_USER 版本/DB 健康检查绝不提前触发查询 (严守 DEMAND_START) + WM_COPYDATA 双向通信
+    const std::wstring testClass = L"TOOLS3000_EVERYTHING_IPC_TEST_" + std::to_wstring(GetCurrentProcessId());
+    EverythingIpcBridge bridge;
+    std::atomic<int> queryInvocations{0};
+
+    ASSERT_TRUE(bridge.start(
+        [&](const EverythingIpcQuery& q) -> EverythingIpcQueryReply {
+            queryInvocations.fetch_add(1, std::memory_order_acq_rel);
+            EverythingIpcQueryReply r{};
+            r.totalFiles = 1;
+            r.totalItems = 1;
+            r.items.push_back({
+                L"matched_" + q.searchString + L".txt",
+                L"D:\\Work",
+                L"D:\\Work\\matched_" + q.searchString + L".txt",
+                false, 4096, 100, 200, 300, FILE_ATTRIBUTE_ARCHIVE
+            });
+            return r;
+        },
+        []() { return true; },
+        testClass.c_str()));
+
+    ASSERT_TRUE(bridge.status().active);
+    ASSERT_NE(bridge.hwnd(), nullptr);
+
+    // WM_USER 版本与 DB 状态探测绝不触发后端查询回调（100% DEMAND_START 守卫）
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdGetMajorVersion, 0), kCompatMajorVersion);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdGetMinorVersion, 0), kCompatMinorVersion);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsDbLoaded, 0), 1);
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_USER, kCmdIsAdmin, 0), 1);
+    EXPECT_EQ(queryInvocations.load(), 0) << "Starting bridge or probing WM_USER must NEVER wake search backend";
+
+    // 创建临时接收窗接收异步/同步 WM_COPYDATA 回包
+    struct ReplyReceiver {
+        bool received = false;
+        ULONG_PTR replyTag = 0;
+        std::vector<uint8_t> bytes;
+        static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+            auto* self = reinterpret_cast<ReplyReceiver*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+            if (m == WM_NCCREATE) {
+                self = static_cast<ReplyReceiver*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
+                SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            }
+            if (m == WM_COPYDATA && self) {
+                const auto* rcds = reinterpret_cast<const COPYDATASTRUCT*>(l);
+                if (rcds && rcds->lpData && rcds->cbData > 0) {
+                    self->received = true;
+                    self->replyTag = rcds->dwData;
+                    const auto* p = static_cast<const uint8_t*>(rcds->lpData);
+                    self->bytes.assign(p, p + rcds->cbData);
+                }
+                return TRUE;
+            }
+            return DefWindowProcW(h, m, w, l);
+        }
+    } receiver;
+
+    const std::wstring recvClass = L"TOOLS3000_EVERYTHING_RECV_" + std::to_wstring(GetCurrentProcessId());
+    WNDCLASSEXW rwc{sizeof(rwc)};
+    rwc.lpfnWndProc = ReplyReceiver::proc;
+    rwc.hInstance = GetModuleHandleW(nullptr);
+    rwc.lpszClassName = recvClass.c_str();
+    RegisterClassExW(&rwc);
+    HWND recvHwnd = CreateWindowExW(0, recvClass.c_str(), L"Recv", WS_POPUP, 0, 0, 0, 0,
+                                    nullptr, nullptr, rwc.hInstance, &receiver);
+    ASSERT_NE(recvHwnd, nullptr);
+
+    std::vector<uint8_t> q2pkt(28, 0u);
+    uint32_t q2hdr[7] = {
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(recvHwnd)),
+        999u, 0u, 0u, 20u,
+        kReqFileName | kReqFullPathAndFileName | kReqSize,
+        kSortNameAsc
+    };
+    std::memcpy(q2pkt.data(), q2hdr, sizeof(q2hdr));
+    const std::wstring kw = L"demo";
+    const auto* kwBytes = reinterpret_cast<const uint8_t*>(kw.c_str());
+    q2pkt.insert(q2pkt.end(), kwBytes, kwBytes + (kw.size() + 1) * sizeof(wchar_t));
+
+    COPYDATASTRUCT sendCds{};
+    sendCds.dwData = kCopyDataQuery2W;
+    sendCds.cbData = static_cast<DWORD>(q2pkt.size());
+    sendCds.lpData = q2pkt.data();
+
+    EXPECT_EQ(SendMessageW(bridge.hwnd(), WM_COPYDATA, reinterpret_cast<WPARAM>(recvHwnd),
+                           reinterpret_cast<LPARAM>(&sendCds)), TRUE);
+    EXPECT_EQ(queryInvocations.load(), 1);
+    EXPECT_TRUE(receiver.received);
+    EXPECT_EQ(receiver.replyTag, 999u);
+    ASSERT_GE(receiver.bytes.size(), 28u);
+    uint32_t outTot = 0, outNum = 0;
+    std::memcpy(&outTot, receiver.bytes.data(), 4);
+    std::memcpy(&outNum, receiver.bytes.data() + 4, 4);
+    EXPECT_EQ(outTot, 1u);
+    EXPECT_EQ(outNum, 1u);
+    EXPECT_EQ(bridge.status().handledQueries, 1u);
+
+    DestroyWindow(recvHwnd);
+    UnregisterClassW(recvClass.c_str(), rwc.hInstance);
+    bridge.stop();
+    EXPECT_FALSE(bridge.status().active);
+}

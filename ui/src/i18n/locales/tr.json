@@ -453,7 +453,11 @@
     "dndProcessBlacklistTitle": "Genel Rahatsız Etme İşlem Kara Listesi",
     "dndProcessBlacklistDesc": "Listelenen bir işlem ön plandayken Tools3000 genel kısayollarını, fare hareketlerini, tuş eşlemeyi, WindowKit ve katmanları otomatik duraklatır. Kısayollar sayfasıyla ortaktır; .exe ve .bin adlarını destekler.",
     "dndProcessBlacklistEmpty": "Henüz işlem eklenmedi. Yukarı yazın veya çalışan uygulamalardan seçin (örn. League of Legends.exe, game.bin).",
-    "dndProcessBlacklistPickerTitle": "Rahatsız Etme için çalışan bir işlem seçin"
+    "dndProcessBlacklistPickerTitle": "Rahatsız Etme için çalışan bir işlem seçin",
+    "uiFontTitle": "Arayüz Yazı Tipi",
+    "uiFontDesc": "Yerel bozuk yazı tiplerinden yalıtılmış yerleşik Noto Sans SC veya yerel Windows sistem yazı tiplerini kullanır.",
+    "uiFontBundled": "Yerleşik Noto Sans SC (Önerilen)",
+    "uiFontSystem": "Sistem Varsayılanı (Windows)"
   },
   "plugins": {
     "capabilities": "Modül yetenekleri",
@@ -1199,7 +1203,13 @@
     "deepPackImpactNote": "Olmadan: yerleşik Windows OCR kullanır (temiz metin). Yüklendiğinde: karmaşık sahnelerde büyük doğruluk artışı sağlar, %100 çevrimdışıdır.",
     "inpaintPackImpactNote": "Belgeler, tablolar veya düz arka planlar için gerekmez; dokulu fotoğraflar ve posterler için isteğe bağlıdır.",
     "inpaintAcceptableUseNotice": "Yalnızca yasal belge düzenleme, ekran görüntüsü çevirisi ve demo gizlilik sansürleme içindir. Mali kayıtları, sohbetleri, resmi belgeleri tahrif etmek veya telif hakkı filigranlarını kaldırmak için kullanmayın.",
-    "scriptModeLabel": "Dil Algılama Modu"
+    "scriptModeLabel": "Dil Algılama Modu",
+    "capturePresentationTitle": "Yakalama Sonrası OCR Görünümü",
+    "capturePresentationDesc": "Sabitlenmiş görsellerden tamamen bağımsız: Varsayılan olarak yerinde çalışma alanında açılır, tek tıkla sabitlenebilir.",
+    "presentationWorkbench": "Yerinde Çalışma Alanı (Önerilen · Oto Sabitleme Yok)",
+    "presentationEphemeral": "Yerinde Geçici Katman (Kapatmak için Esc)",
+    "presentationPin": "Görüntüyü Yerinde Sabitle (Klasik Canlı Metin)",
+    "presentationSilentCopy": "Yalnızca Sessiz Kopyala (Penceresiz)"
   },
   "gesture": {
     "title": "Fare Hareketi Ayarları",
@@ -2941,7 +2951,31 @@
     "windowResidencyAuto": "Boşta Serbest Bırak (Varsayılan)",
     "windowResidencyResident": "Her Zaman Hazır (Anında)",
     "windowResidencyAutoDesc": "Varsayılan: Bellek tasarrufu için gizli arama penceresini 5–20 dk boşta kaldıktan sonra serbest bırakır; yeniden açılması ~2 sn sürer.",
-    "windowResidencyResidentDesc": "Anında mod: Açılışta ön yükleme yapmaz; ilk açılıştan sonra pencereyi hazır tutar (gizliyken ~%0 CPU ile askıda), sonraki Alt+Space ~30–80 ms sürer (+70–120 MB RAM)."
+    "windowResidencyResidentDesc": "Anında mod: Açılışta ön yükleme yapmaz; ilk açılıştan sonra pencereyi hazır tutar (gizliyken ~%0 CPU ile askıda), sonraki Alt+Space ~30–80 ms sürer (+70–120 MB RAM).",
+    "serviceRunningMft": "Çalışıyor: MFT + USN Gerçek Zamanlı Motor (Sistem Hizmeti · Yerleşik)",
+    "serviceRunningFallback": "Çalışıyor: Standart Kullanıcı Dizin Taraması (Taşınabilir Yedek · UAC Yok)",
+    "serviceRunningMixed": "Çalışıyor: Hibrit Mod (NTFS MFT + Dizin Taraması)",
+    "serviceRunningFallbackDesc": "Yönetici izni olmadan dizin taramasıyla çalışıyor. Standart kullanıcıların UAC olmadan milisaniyelik NTFS MFT + USN kullanması için sistem hizmetini bir kez kurun.",
+    "serviceStandbyScm": "İsteğe Bağlı Bekleme (Sistem MFT Hizmeti Hazır · UAC Olmadan Uyanır)",
+    "serviceStandbyPortableDesc": "Sistem hizmeti henüz kayıtlı değil (taşınabilir mod). Standart kullanıcılar dizin taramasına düşer; MFT hizmetini bir kez kurabilirsiniz.",
+    "installSystemServiceBtn": "Sistem MFT Hizmetini Kur (Tek Seferlik UAC)",
+    "installServiceSuccess": "Sistem MFT arama hizmeti kuruldu. Gelecek aramalar UAC olmadan doğrudan NTFS MFT + USN motorunu uyandıracak.",
+    "installServiceCancelled": "UAC istemi iptal edildi; taşınabilir dizin tarama modu etkin kalır.",
+    "installServiceFailed": "Sistem arama hizmeti kurulamadı",
+    "indexTechFallbackDesc": "Standart kullanıcı dizin taraması yedeği (MFT / USN erişimi yok)",
+    "indexTechMixedDesc": "NTFS MFT + USN ({{mft}} birim) ve Dizin Taraması ({{fb}} birim)",
+    "daemonModeScmDesc": "Windows Sistem Hizmeti (LocalSystem · DEMAND_START · UAC Olmadan Uyanma)",
+    "daemonModePortableDesc": "Taşınabilir Kullanıcı İşlemi (UAC Gerekmez · Dizin Taraması)",
+    "everythingIpcGroupTitle": "Üçüncü Taraf Dosya Yöneticisi Entegrasyonu (Everything IPC)",
+    "everythingIpcToggleTitle": "Everything 1.4 IPC Uyumluluk Köprüsünü Etkinleştir",
+    "everythingIpcToggleDesc": "Directory Opus, Total Commander ve Everything SDK araçlarının Tools3000 aramasını doğrudan sorgulamasını sağlar. Varsayılan kapalıdır; yerel Everything çalışıyorsa otomatik çekilir ve harici sorgu gelmeden hizmeti uyandırmaz.",
+    "everythingIpcStatusTitle": "Köprü Çalışma Durumu",
+    "everythingIpcConflictDesc": "Yerel Everything penceresi algılandı — çakışmayı önlemek için Tools3000 köprüsü otomatik olarak çekildi.",
+    "everythingIpcActiveDesc": "EVERYTHING_TASKBAR_NOTIFICATION dinleniyor (DEMAND_START korundu · {{count}} harici sorgu işlendi).",
+    "everythingIpcInactiveDesc": "Devre dışı. Uyumlu üçüncü taraf dosya yöneticilerine Tools3000 aramasını açmak için yukarıdaki anahtarı etkinleştirin.",
+    "everythingIpcBadgeYielded": "Yerel Everything’e Bırakıldı",
+    "everythingIpcBadgeActive": "Etkin · Beklemede",
+    "everythingIpcBadgeOff": "Devre dışı"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3829,7 +3863,12 @@
     "modeFreeDualDesc": "Otomatik yedeklemeli ücretsiz Edge / Google. Sık aramalar için hızlı ve kararlı",
     "modeCustomTitle": "Özel API / Yerel Model",
     "modeCustomDesc": "Şifreli anahtarlarla OpenAI, DeepSeek, Gemini, DeepL veya çevrimdışı Ollama bağlayın",
-    "presetDeepL": "DeepL Resmi API"
+    "presetDeepL": "DeepL Resmi API",
+    "capturePresentationTitle": "Ekran Görüntüsü Çeviri Görünümü",
+    "capturePresentationDesc": "Varsayılan olarak sabitlemelerden bağımsız: Çeviriyi yerinde geçici katmanda gösterir (Tab: orijinal, Esc: kapat, tek tıkla sabitle).",
+    "presentationEphemeral": "Yerinde Geçici Katman (Önerilen · Sabitlemesiz)",
+    "presentationWorkbench": "Yerinde Çalışma Alanı (Yan Yana Metinli)",
+    "presentationPin": "Görüntüyü Yerinde Sabitle"
   },
   "searchExternal": {
     "groupTitle": "CLI ve Yapay Zeka Aracı (MCP) Arayüzü",

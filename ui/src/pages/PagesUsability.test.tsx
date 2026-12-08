@@ -428,6 +428,73 @@ describe('Pages Usability & Regression Suite', () => {
 
     expect(bridgeSpy).toHaveBeenCalledWith('search.windowShown');
     expect(bridgeSpy).toHaveBeenCalledWith('search.warmup');
-    expect(screen.getByText('Indexing Engine Running (Local Named Pipe)')).toBeDefined();
+    expect(screen.getByText('Running: MFT + USN Real-Time Engine (System Service · Built-in)')).toBeDefined();
+  });
+
+  it('SearchPage honestly distinguishes directory_walk portable fallback, exposes one-time UAC service install, and toggles Everything IPC bridge (#140)', async () => {
+    let ipcEnabled = false;
+    bridgeSpy.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'search.getSettings') {
+        return { hotkey: 'Alt+Space', maxResults: 50, defaultCategory: 'all', everythingIpcCompat: ipcEnabled };
+      }
+      if (method === 'hotkey.getAll') {
+        return [];
+      }
+      if (method === 'search.getServiceStatus') {
+        return {
+          available: true,
+          scmServiceInstalled: false,
+          serviceRunMode: 'portable_user',
+          indexBackend: 'directory_walk',
+          mftDriveCount: 0,
+          fallbackDriveCount: 2,
+          pipeName: '\\\\.\\pipe\\Tools3000SearchPipe',
+          everythingIpc: {
+            enabled: ipcEnabled,
+            active: ipcEnabled,
+            conflictWithNativeEverything: false,
+            handledQueries: 3,
+          },
+        };
+      }
+      if (method === 'search.saveSettings') {
+        if (typeof params?.everythingIpcCompat === 'boolean') {
+          ipcEnabled = params.everythingIpcCompat;
+        }
+        return { success: true };
+      }
+      if (method === 'search.installSystemService') {
+        return { success: true, scmServiceInstalled: true };
+      }
+      return {};
+    });
+
+    await act(async () => {
+      render(<SearchPage />);
+    });
+
+    // 1. 服务与索引标签：必须诚实标示标准用户目录遍历回退并提供单次提权安装系统服务按钮
+    await act(async () => {
+      fireEvent.click(screen.getByText('Service & Index'));
+    });
+    expect(screen.getByText('Running: Standard User Directory Walk (Portable Fallback)')).toBeDefined();
+    const installBtn = screen.getByText('Install System MFT Service (One-Time UAC)');
+    await act(async () => {
+      fireEvent.click(installBtn);
+    });
+    expect(bridgeSpy).toHaveBeenCalledWith('search.installSystemService');
+
+    // 2. CLI & 外部接口标签：Everything 1.4 IPC 兼容桥默认关闭，可开关且不唤醒索引服务
+    await act(async () => {
+      fireEvent.click(screen.getByText('CLI & AI Agent (MCP)'));
+    });
+    const ipcToggle = document.getElementById('search-everything-ipc-toggle') as HTMLInputElement;
+    expect(ipcToggle).not.toBeNull();
+    expect(ipcToggle.checked).toBe(false);
+    await act(async () => {
+      fireEvent.click(ipcToggle);
+    });
+    expect(bridgeSpy).toHaveBeenCalledWith('search.saveSettings', expect.objectContaining({ everythingIpcCompat: true }));
+    expect(bridgeSpy).not.toHaveBeenCalledWith('search.warmup');
   });
 });

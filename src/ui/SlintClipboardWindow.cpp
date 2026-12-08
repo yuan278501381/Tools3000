@@ -556,6 +556,8 @@ void SlintClipboardWindow::pushAppearanceNow() {
     const bool dark = tools3000::core::NativeThemePalette::isEffectiveDarkMode();
     const std::string accent =
         tools3000::core::ConfigManager::instance().get<std::string>("/general/accentColor", "blue");
+    const std::string fontFamily =
+        tools3000::core::ConfigManager::instance().get<std::string>("/general/fontFamily", "auto");
     const std::string langTag = tools3000::core::UiI18n::getEffectiveLanguageTag();
     const bool isRtl = tools3000::core::UiI18n::isEffectiveLanguageRtl();
 
@@ -594,6 +596,7 @@ void SlintClipboardWindow::pushAppearanceNow() {
     json payload = {
         {"dark", dark},
         {"accentColor", accent},
+        {"fontFamily", fontFamily},
         {"languageTag", langTag},
         {"isRtl", isRtl},
         {"customOverrides", customOverrides},

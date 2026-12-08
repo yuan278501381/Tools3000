@@ -58,6 +58,7 @@ std::mutex            g_ServiceStatusMutex;
 HANDLE                g_ServiceStopEvent = INVALID_HANDLE_VALUE;
 std::atomic<bool>     g_IsRunning{false};
 std::atomic<bool>     g_ShutdownSnapshotFlushed{false};
+std::atomic<bool>     g_RunningAsWindowsService{false};
 
 std::shared_mutex g_ParsersMutex;
 std::vector<std::shared_ptr<MftParser>> g_MftParsers;
@@ -1590,6 +1591,20 @@ nlohmann::json ProcessSearchQuery(
                         ? ((nowTick - lastTick) / 1000ULL)
                         : 0ULL;
                     const auto mode = static_cast<ServiceMemoryMode>(g_MemoryMode.load(std::memory_order_acquire));
+
+                    uint32_t mftDriveCount = 0;
+                    uint32_t fallbackDriveCount = 0;
+                    for (const auto& p : snapshotParsers()) {
+                        if (!p) continue;
+                        if (p->isFallbackDirectoryWalk()) ++fallbackDriveCount;
+                        else ++mftDriveCount;
+                    }
+                    const bool isScm = g_RunningAsWindowsService.load(std::memory_order_acquire);
+                    const char* indexBackend = "initializing";
+                    if (mftDriveCount > 0 && fallbackDriveCount == 0) indexBackend = "mft_usn";
+                    else if (mftDriveCount == 0 && fallbackDriveCount > 0) indexBackend = "directory_walk";
+                    else if (mftDriveCount > 0 && fallbackDriveCount > 0) indexBackend = "mixed";
+
                     return {
                         {"success", true},
                         {"running", true},
@@ -1599,7 +1614,11 @@ nlohmann::json ProcessSearchQuery(
                         {"idleTrimMinutes", g_IdleTrimMinutes.load(std::memory_order_acquire)},
                         {"idleStopMinutes", g_IdleStopMinutes.load(std::memory_order_acquire)},
                         {"idleSeconds", idleSeconds},
-                        {"lastTrimmedAt", g_LastTrimmedAtMs.load(std::memory_order_acquire)}
+                        {"lastTrimmedAt", g_LastTrimmedAtMs.load(std::memory_order_acquire)},
+                        {"serviceRunMode", isScm ? "scm_system" : "portable_process"},
+                        {"indexBackend", indexBackend},
+                        {"mftDriveCount", mftDriveCount},
+                        {"fallbackDriveCount", fallbackDriveCount}
                     };
                 }
                 if (act == "updateMemoryPolicy") {
@@ -1799,6 +1818,8 @@ nlohmann::json ProcessSearchQuery(
                     double weightedVolumeProgressSum = 0.0;
                     nlohmann::json volumesJson = nlohmann::json::array();
 
+                    uint32_t mftDriveCount = 0;
+                    uint32_t fallbackDriveCount = 0;
                     const auto parsers = snapshotParsers();
                     totalVolumes = static_cast<uint32_t>(parsers.size());
                     for (const auto& p : parsers) {
@@ -1808,6 +1829,9 @@ nlohmann::json ProcessSearchQuery(
                         const uint64_t scanned = p->getScannedRecords();
                         const uint64_t estimated = p->getEstimatedRecords();
                         const bool done = p->isInitialScanDone();
+                        const bool isFallback = p->isFallbackDirectoryWalk();
+                        if (isFallback) ++fallbackDriveCount;
+                        else ++mftDriveCount;
                         const std::string driveStr(1, p->getDriveLetter());
                         const std::string labelUtf8 = WStringToString(p->getVolumeLabel());
 
@@ -1838,7 +1862,8 @@ nlohmann::json ProcessSearchQuery(
                             {"records", recCount},
                             {"scanned", scanned},
                             {"estimated", estimated},
-                            {"done", done}
+                            {"done", done},
+                            {"backend", isFallback ? "directory_walk" : "mft_usn"}
                         });
                     }
 
@@ -1896,6 +1921,14 @@ nlohmann::json ProcessSearchQuery(
                         {"dynamicWorkers", dynamicWorkers},
                         {"rebuildInProgress", rebuildInProgress},
                         {"snapshotInProgress", snapshotInProgress},
+                        {"serviceRunMode", g_RunningAsWindowsService.load(std::memory_order_acquire) ? "scm_system" : "portable_process"},
+                        {"indexBackend", (mftDriveCount > 0 && fallbackDriveCount == 0)
+                            ? "mft_usn"
+                            : ((mftDriveCount == 0 && fallbackDriveCount > 0)
+                                ? "directory_walk"
+                                : ((mftDriveCount > 0 && fallbackDriveCount > 0) ? "mixed" : "initializing"))},
+                        {"mftDriveCount", mftDriveCount},
+                        {"fallbackDriveCount", fallbackDriveCount},
                         {"runHistoryCount", tools3000::service::db::RunHistoryManager::instance().size()},
                         {"searchHistoryCount", tools3000::service::db::SearchHistoryManager::instance().size()}
                     };
@@ -3478,6 +3511,7 @@ DWORD WINAPI ServiceCtrlHandlerEx(DWORD dwControl, DWORD dwEventType, LPVOID lpE
 }
 
 void WINAPI ServiceMain(DWORD argc, LPTSTR *argv) {
+    g_RunningAsWindowsService.store(true, std::memory_order_release);
     g_StatusHandle = RegisterServiceCtrlHandlerExW(SERVICE_NAME, ServiceCtrlHandlerEx, nullptr);
     if (!g_StatusHandle) return;
 
