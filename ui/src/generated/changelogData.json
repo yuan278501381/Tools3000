@@ -1,13 +1,202 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 80,
+  "totalKnownReleases": 81,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.37",
+      "tag": "v1.6.37",
+      "kind": "patch",
+      "publishedAt": "2026-12-08T21:21:00+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.37**（以已正式发布的 **v1.6.36** 为对比基线）。本版本为屏幕贴图带来了全新双态外扩幽灵光环与菜单层级根治，并在截图工具栏新增显式二维码识别，同时集中落地了 6 项来自社区的高频需求与痛点修复：",
+        "counts": {
+          "feature": 1,
+          "improvement": 3,
+          "fix": 3,
+          "total": 7
+        },
+        "sections": [
+          {
+            "title": "屏幕贴图全新双态外扩幽灵光环（3 档样式可选）与小图右键菜单零遮挡",
+            "category": "improvement",
+            "items": [
+              "**每张贴图独立清晰边界，截屏始终 100% 隐身**：升级为每张可见贴图独立常驻外扩幽灵光环——静置查看时呈现细腻的 360° 悬浮光学柔影与 1px 淡微光（白底贴白底、黑底贴黑底也能一眼分辨），悬停或聚焦时平滑点亮主题/分组外发光；全程启用硬件级截屏隐身，任何截图/录屏工具截取贴图本体依旧 100% 纯净无边框、无阴影污染。",
+              "**3 档视觉风格自由切换**：在 `截图录屏 -> 贴图与区域 -> 贴图边框视觉风格` 中可随时切换 **悬浮柔影 + 聚焦发光（推荐）**、**常驻柔和主题外发光**、**纯立体悬浮阴影**，修改即时生效。",
+              "**彻底解决小图右键菜单被遮挡**：重构外扩光环与外置工具栏的窗口层级锚定，无论贴图缩得多小，右键菜单与子菜单永远稳居最上层，彻底告别被发光边框或工具栏盖住的问题。"
+            ]
+          },
+          {
+            "title": "截图工具栏新增「识别二维码」显式按钮、快捷键 `Ctrl+Q` 与多码结果浮窗",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 135,
+              "label": "感谢 @ghoustghoust #135 反馈"
+            },
+            "items": [
+              "在截图主工具栏（`提取文字` 与 `原位翻译` 旁）新增独立显式 **「识别二维码」** 按钮，并配备默认快捷键 **`Ctrl+Q`**（同步显示于截图左上角快捷键提示面板，支持在 `截图录屏 -> 截图界面操作快捷键` 与 `快捷键一览` 中自由修改或解绑）。",
+              "点击按钮或按下 `Ctrl+Q` 后离线高清解码当前选区内全部二维码（对小尺寸或低对比度二维码自动增强重扫），并弹出原生多码微晶结果浮窗：逐条提供一键 **「复制」** 与网页安全链接一键 **「打开」**；默认操作后自动退出截图，按住 `Ctrl` 点击则可保留截图框继续标注或贴图。若当前选区未检出二维码，则弹出轻量提示且绝不打断截图。"
+            ]
+          },
+          {
+            "title": "鼠标手势新增「屏幕四边缘中键单击」触发方式",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 133,
+              "label": "感谢 @Paulwww47 #133 反馈"
+            },
+            "items": [
+              "新增 **屏幕上边缘 / 屏幕底边缘 / 屏幕左边缘 / 屏幕右边缘 + 中键单击** 四项独立触发方式，支持自由组合 `Ctrl`、`Alt`、`Shift`、`Win` 修饰键，在手势编辑器与画布中支持贴边轻点中键直接录制或一键选用「中键单击」预设。",
+              "四条边缘中键单击默认关闭以防日常误触，可在 `鼠标手势 -> 触发方式` 按需独立开启；新建或启用对应手势时会自动联动启用对应边缘开关。与边缘滑动、边缘滚轮完全兼容共存零串台，并继续保护任务栏原生中键行为。"
+            ]
+          },
+          {
+            "title": "全屏/无边框游戏免打扰深度加固，通用设置新增全域免打扰进程黑名单",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 134,
+              "label": "感谢 @zhujun3912 #134 反馈"
+            },
+            "items": [
+              "升级全屏与无边框游戏检测引擎，妥善兼容无边框全屏窗口及受反作弊保护的游戏进程（如《英雄联盟 League of Legends》等），修复游戏内免打扰失效导致热键或手势误触发的问题。",
+              "在 `通用设置 -> 全屏免打扰` 直接新增 **「全域免打扰进程黑名单」**（与 `快捷键一览` 的全局黑名单共用同一份配置、双向实时同步），支持 `.exe`、`.bin` 进程名与「从运行中选取」一键加入；命中黑名单的进程处于前台时，自动统一暂停全局快捷键、鼠标手势、键盘映射、窗口增强与全局浮层，切回桌面立即自动恢复。"
+            ]
+          },
+          {
+            "title": "键盘映射修复「快捷键映射为单键」时修饰键残留串键问题",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 136,
+              "label": "感谢 @GH-HYL #136 反馈"
+            },
+            "items": [
+              "彻底修复将组合快捷键映射为纯单键（如 `Ctrl+H -> Left`）时目标窗口仍收到 `Ctrl+Left` 的问题：按住 `Ctrl` 单按或长按连发 `H`/`J`/`K`/`L` 均输出纯净的方向键，松键后精准恢复物理修饰键状态，杜绝卡键与连发失效。",
+              "同步根治同源修饰键边界问题：覆盖右侧修饰键（右 Ctrl/Alt/Shift/Win）精准释放、长按连发文本输出、以及映射至「关闭窗口 / 关闭或恢复标签页 / 切换虚拟桌面 / 媒体音量 / 删除退格 / 快捷搜索翻译」等内置命令时的修饰键隔离。"
+            ]
+          },
+          {
+            "title": "窗口管理修复全屏游戏下 `Alt+Tab` 切换中途与系统原生切换器重叠",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 137,
+              "label": "感谢 @agm129134-bit #137 反馈"
+            },
+            "items": [
+              "修复在全屏游戏免打扰期间按 `Alt+Tab` 呼出 Windows 原生任务切换器后，继续按住 `Alt` 再按 `Tab` 挑选窗口时，Tools3000 快速窗口切换器在中途接管并与系统切换器重叠的问题。",
+              "现在由系统接管的单次 `Alt+Tab` 会话会完整透传直至松开 `Alt`，回到普通桌面窗口后快速切换功能立即无缝恢复。"
+            ]
+          },
+          {
+            "title": "文件搜索修复关闭「默认匹配完整路径」后多词查询仍匹配目录名，并强化文件名优先排序",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 122,
+              "label": "感谢 @FanNengHu #122 反馈"
+            },
+            "items": [
+              "修复关闭 `默认匹配完整路径` 时，搜索空格分隔多词（如 `chrome exe`）仍会匹配父目录名称的问题——现在多词查询严格仅在文件名内匹配，仅当显式开启完整路径匹配或主动输入路径分隔符、`path:`/`parent:` 修饰符时才跨目录匹配。",
+              "同步优化多词与单词文件名匹配排序：即便开启「默认匹配完整路径」，搜索 `chrome exe` 或 `chrome` 时，`chrome.exe` 等精确或全词命中文件名的目标都会稳定置顶，不再被仅靠父目录名拼凑命中的文件挤到后面。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.37** (compared against **v1.6.36**). This release introduces dual-state floating borders with 3 selectable visual styles for Screen Pins, fixes small-pin context-menu overlap at the OS Z-Order level, adds explicit QR code scanning in the screenshot toolbar, and resolves six high-impact community requests and bug reports:",
+        "counts": {
+          "feature": 2,
+          "improvement": 2,
+          "fix": 3,
+          "total": 7
+        },
+        "sections": [
+          {
+            "title": "Screen Pins: Dual-State External Floating Border (3 Styles) & Zero Context-Menu Overlap",
+            "category": "improvement",
+            "items": [
+              "Every visible pin now carries its own external ghost frame that remains **100% hardware-hidden** from all screenshot and recording tools (`WDA_EXCLUDEFROMCAPTURE`): at rest, a subtle 360-degree floating shadow and fine hairline make white-on-white or dark-on-dark pins effortless to distinguish; on hover or focus, a refined accent/group outer glow smoothly illuminates.",
+              "Added **Pin Border Visual Style** under `Capture & Recording -> Pin & Region` with 3 instant-preview options: **Floating Shadow + Focus Glow (Recommended)**, **Always-On Soft Accent Glow**, and **Pure Floating Shadow**.",
+              "Permanently eliminated the Z-Order overlap issue where small pins' borders or external toolbars could cover their own right-click context menu or submenus."
+            ]
+          },
+          {
+            "title": "**Screenshot Toolbar: Explicit \"Scan QR Code\" Button, `Ctrl+Q` Shortcut & Multi-Code Result Panel**",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 135,
+              "label": "Thanks @ghoustghoust #135"
+            },
+            "items": [
+              "Added a dedicated **Scan QR Code** button right next to OCR and In-Place Translate on the main screenshot toolbar, paired with a customizable default shortcut **`Ctrl+Q`** (shown in the top-left shortcut hints and customizable under both `Capture & Recording` and `Keyboard Shortcuts`).",
+              "Clicking the button or pressing `Ctrl+Q` scans the active selection offline at full resolution (with automatic upscaling and contrast enhancement fallback for tiny or low-contrast codes) and opens a crisp multi-code result panel with per-code **Copy** and safe URL **Open** buttons (closes the overlay automatically after an action, or hold `Ctrl` while clicking to keep annotating). When no QR code is found, a lightweight toast appears without interrupting your screenshot."
+            ]
+          },
+          {
+            "title": "**Mouse Gestures: Screen-Edge Middle-Click Trigger (4 Edges + Modifiers)**",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 133,
+              "label": "Thanks @Paulwww47 #133"
+            },
+            "items": [
+              "Added **Middle Click** triggers along all four screen edges (**Top / Bottom / Left / Right Screen Edge + Middle Click**), with optional `Ctrl`/`Alt`/`Shift`/`Win` modifiers and quick presets in the gesture editor.",
+              "Each edge middle-click switch defaults to **Off** to avoid accidental triggers, automatically enables when you create or enable a matching gesture, coexists cleanly with edge swipes and edge wheel scrolling, and respects taskbar middle-click protection."
+            ]
+          },
+          {
+            "title": "**Fullscreen & Borderless Game Do-Not-Disturb Overhaul + Global DND Process Blacklist**",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 134,
+              "label": "Thanks @zhujun3912 #134"
+            },
+            "items": [
+              "Hardened fullscreen and borderless-window detection so anti-cheat-protected and borderless fullscreen games (such as *League of Legends*) reliably trigger Do-Not-Disturb without being blocked by process handle restrictions.",
+              "Surfaced the **Global Do-Not-Disturb Process Blacklist** directly inside `General -> Fullscreen Do-Not-Disturb` (shared and live-synced with the `Keyboard Shortcuts` exclusion list), supporting `.exe` and `.bin` process names as well as picking from running apps. Any listed foreground process automatically pauses Tools3000 global hotkeys, mouse gestures, keyboard remapping, WindowKit, and global overlays, and restores them the moment you switch away."
+            ]
+          },
+          {
+            "title": "**Keyboard Remapper: Clean Single-Key Output When Remapping Modifier Shortcuts**",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 136,
+              "label": "Thanks @GH-HYL #136"
+            },
+            "items": [
+              "Fixed an issue where remapping a modifier shortcut to a plain single key (such as `Ctrl+H -> Left`) leaked the held source modifier into the target app (producing `Ctrl+Left` instead of `Left`). Holding `Ctrl` and tapping or repeating `H`/`J`/`K`/`L` now delivers pure single keys with zero stuck modifiers.",
+              "Also resolved six related modifier edge cases across right-side modifiers (`Right Ctrl/Alt/Shift/Win`), repeatable text output, and built-in commands (such as closing tabs/windows, switching virtual desktops, media/volume keys, delete/backspace, and quick search/translate)."
+            ]
+          },
+          {
+            "title": "**WindowKit: Prevent Quick Switch Overlap During Fullscreen Game `Alt+Tab`**",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 137,
+              "label": "Thanks @agm129134-bit #137"
+            },
+            "items": [
+              "Fixed a race condition where pressing `Alt+Tab` inside a fullscreen game opened the native Windows task switcher, and pressing `Tab` again while keeping `Alt` held caused Tools3000 Quick Switch to appear mid-switch on top of the system switcher. Native `Alt+Tab` sessions now pass through smoothly until `Alt` is released, while normal desktop switching continues seamlessly afterward."
+            ]
+          },
+          {
+            "title": "**File Search: Strictly Honor \"Match Full Path\" for Multi-Word Queries & Smarter Filename Ranking**",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 122,
+              "label": "Thanks @FanNengHu #122"
+            },
+            "items": [
+              "Fixed an issue where turning **Match Full Path by Default** off still matched parent folder names on multi-word space-separated queries (such as `chrome exe`). Multi-word queries now match filenames strictly unless **Match Full Path** is enabled or you explicitly use a path separator, `path:`, or `parent:`.",
+              "Upgraded multi-word and single-word filename ranking so exact and full-filename hits (such as `chrome.exe` when searching `chrome exe` or `chrome`) consistently rise to the top even when full-path matching is enabled."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.36",
       "tag": "v1.6.36",
       "kind": "patch",
-      "publishedAt": "2026-12-08T19:01:06+08:00",
+      "publishedAt": "2026-12-08T19:09:27+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.36**（以已正式发布的 **v1.6.35** 为对比基线）。本版本重点带来了三项高频社区需求落地，并对屏幕贴图外置工具栏的悬停稳定性完成了深度加固：",
         "counts": {
@@ -4979,96 +5168,6 @@
             "items": [
               "Enhanced offline OCR to recover full text from small, tilted, color-cast dark status/error bars photographed from monitors without regressing clean digital screenshots or benchmark speed.",
               "Updated the **About -> Tech Stack** matrix across all 8 languages to accurately reflect the current architecture (Rust CLI & MCP Server, Rust Clipboard Kernel, MI-GAN 512, WinHTTP/DPAPI gateway, `i18next`, `Vite 8.3`, and system read-only `WinSQLite3`)."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.4.14",
-      "tag": "v1.4.14",
-      "kind": "patch",
-      "publishedAt": "2026-11-26T01:18:46+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.4.14**。本版本以已正式发布的 **v1.4.13** 为对比基线，重点解决 Bilibili Index-Translate 翻译技术文档长图报错问题、全面增强 AI 原位翻译容错能力，并完成「内存策略」页面的全库命名与多语言一致性打磨：",
-        "counts": {
-          "feature": 0,
-          "improvement": 3,
-          "fix": 1,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "修复 Bilibili Index-Translate 翻译报错并全面加固 AI 翻译链路",
-            "category": "fix",
-            "items": [
-              "**彻底修复技术文档/长图触发上游拦截报错**：修复使用内置免密钥 **Bilibili Index-Translate** 翻译整页英文技术文档或含查询代码截图时偶发响应异常的问题。",
-              "**按模型档位自适应分批与超时保护**：针对 `Index-Translate-2B / 9B / 35B`、本机 Ollama/vLLM（自动单路防显存排队超时）及通用云端 OpenAI 兼容接口自动匹配最优批次大小与超时下限，整页多段翻译更稳更快。",
-              "**瞬态自动重试 + 异常二分自愈**：遇到临时超时、限流、网关波动或模型回复截断时，自动执行可瞬时取消的重试与自动二分拆批补译；即使单条离群内容仍被上游拒绝，也仅原样保留该条而不影响整页其他段落的翻译结果，彻底杜绝半页留白。",
-              "**连通性测试真实穿透**：在设置页点击「测试连通性」时始终发起真实网络探测，不再因命中本地会话缓存而出现换密钥或断网后的假通过。"
-            ]
-          },
-          {
-            "title": "技术文档截图原位翻译自动保护纯 SQL 语句",
-            "category": "improvement",
-            "items": [
-              "在翻译技术文档、运维手册或数据库故障排查截图时，自动识别并原样保留可执行 SQL 查询语句及跨行条件续行，既避免代码被翻坏，又减少无效请求；同时确保普通英文句子正常翻译不被误拦。"
-            ]
-          },
-          {
-            "title": "翻译失败提示更准确（8 国语言全覆盖）",
-            "category": "improvement",
-            "items": [
-              "细化免密钥通道临时异常、频率限制与 API 密钥鉴权失败三类提示文案；使用免密钥引擎遇到临时波动时不再误提示「检查密钥额度」，而是清晰引导稍后重试或切换其他翻译引擎。"
-            ]
-          },
-          {
-            "title": "「内存策略」全库命名、图标与 8 语种一致性收口",
-            "category": "improvement",
-            "items": [
-              "配合上个版本已精简为只读回收时间表的页面定位，将侧边栏菜单、页面主副标题、「关于 / 通用设置」快捷入口、设置全文搜索及 8 套语言包和 README 文档统一对齐为 **「内存策略」** 与内存条图标，同步清理冗余旧文案并补齐多语种入口翻译。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.4.14** (compared against **v1.4.13**). This maintenance release hardens in-place AI screenshot translation across technical documents and large pages, fixes the Bilibili Index-Translate rejection on SQL-heavy pages, and aligns the streamlined Memory Policy UI and documentation across all 8 languages:",
-        "counts": {
-          "feature": 0,
-          "improvement": 3,
-          "fix": 1,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "Fixed Bilibili Index-Translate Rejection & End-to-End AI Translation Hardening",
-            "category": "fix",
-            "items": [
-              "Resolved the issue where translating long or technical screenshots with the built-in keyless **Bilibili Index-Translate** preset could fail with an upstream request rejection.",
-              "Added model-aware batch sizing, smarter timeout floors, and safe concurrency across `Index-Translate-2B / 9B / 35B`, local Ollama/vLLM servers (single-stream protection against GPU queue timeouts), and cloud OpenAI-compatible APIs.",
-              "Added automatic one-time retry on transient network/gateway errors and automatic split-batch recovery: if a large page hits a timeout, content filter, or truncated reply, Tools3000 automatically splits and retries smaller chunks — isolating any single rejected line verbatim instead of failing the entire page.",
-              "Prevented partial or malformed AI responses from silently leaving blank translated regions, and ensured **Test Connection** in Settings always performs a live probe rather than reusing cached results."
-            ]
-          },
-          {
-            "title": "Preserve Raw SQL Queries in Technical Document Screenshots",
-            "category": "improvement",
-            "items": [
-              "Pure SQL queries (`SELECT / UPDATE / DELETE / INSERT` and wrapped multi-line `WHERE / AND` clauses) inside technical notes or database screenshots are now kept verbatim during in-place translation so runnable statements stay intact, while normal English sentences (such as `\"Select an item from the list.\"`) continue translating naturally."
-            ]
-          },
-          {
-            "title": "Clearer Translation Error Messages (8 Languages)",
-            "category": "improvement",
-            "items": [
-              "Keyless engines (Bilibili Index-Translate, Edge, Google) and rate-limited requests now show accurate retry/switch-engine guidance instead of misleadingly asking you to check API key quota."
-            ]
-          },
-          {
-            "title": "Aligned \"Memory Policy\" Naming, Iconography & 8-Language Polish",
-            "category": "improvement",
-            "items": [
-              "Renamed the streamlined read-only schedule page from **Performance & Memory** to **Memory Policy** with a dedicated memory icon across the sidebar, page header, **About** / **General** shortcuts, settings search, and all 8 language packs and README guides."
             ]
           }
         ]
