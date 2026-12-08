@@ -453,7 +453,11 @@
     "dndProcessBlacklistTitle": "Lista Globale Processi Non Disturbare",
     "dndProcessBlacklistDesc": "Sospende automaticamente scorciatoie globali, gesti del mouse, rimappatura tasti, WindowKit e overlay di Tools3000 quando un processo elencato è in primo piano. Condivisa con Scorciatoie; supporta .exe e .bin.",
     "dndProcessBlacklistEmpty": "Nessun processo aggiunto. Digita sopra o scegli tra le app in esecuzione (es. League of Legends.exe, game.bin).",
-    "dndProcessBlacklistPickerTitle": "Scegli un processo attivo per Non Disturbare"
+    "dndProcessBlacklistPickerTitle": "Scegli un processo attivo per Non Disturbare",
+    "uiFontTitle": "Carattere interfaccia",
+    "uiFontDesc": "Usa il font integrato Noto Sans SC (isolato da font locali danneggiati) oppure passa ai font nativi di Windows.",
+    "uiFontBundled": "Noto Sans SC integrato (Consigliato)",
+    "uiFontSystem": "Predefinito di sistema (Windows)"
   },
   "plugins": {
     "capabilities": "Funzionalità del modulo",
@@ -1199,7 +1203,13 @@
     "deepPackImpactNote": "Senza: usa l'OCR integrato di Windows (testo pulito). Installato: netto salto di precisione in scene complesse, 100% offline.",
     "inpaintPackImpactNote": "Non necessario per documenti, tabelle o sfondi uniformi; opzionale per foto e locandine con texture.",
     "inpaintAcceptableUseNotice": "Solo per impaginazione legittima, traduzione di Screenshot e oscuramento privacy dimostrativo. Non usare per falsificare documenti finanziari, chat, atti ufficiali o rimuovere filigrane.",
-    "scriptModeLabel": "Modalità rilevamento lingua"
+    "scriptModeLabel": "Modalità rilevamento lingua",
+    "capturePresentationTitle": "Visualizzazione dopo OCR da cattura",
+    "capturePresentationDesc": "Completamente indipendente dai pin: apre il pannello in posizione per impostazione predefinita, con traduzione e pin in un clic.",
+    "presentationWorkbench": "Pannello in posizione (Consigliato · Nessun pin auto)",
+    "presentationEphemeral": "Overlay temporaneo in posizione (Esc per chiudere)",
+    "presentationPin": "Fissa cattura in posizione (Live Text classico)",
+    "presentationSilentCopy": "Copia solo in silenzio (Nessuna finestra)"
   },
   "gesture": {
     "title": "Impostazioni Gesti del mouse",
@@ -2941,7 +2951,31 @@
     "windowResidencyAuto": "Rilascio inattivo (Predefinito)",
     "windowResidencyResident": "Sempre residente (Istantaneo)",
     "windowResidencyAutoDesc": "Predefinito: rilascia il renderer della finestra nascosta dopo 5–20 min di inattività per risparmiare RAM; la riapertura richiede ~2 s.",
-    "windowResidencyResidentDesc": "Modalità istantanea: nessun precaricamento all’avvio; mantiene la finestra pronta dopo la prima apertura (sospesa a ~0% CPU) aprendo Alt+Space in ~30–80 ms (~70–120 MB extra)."
+    "windowResidencyResidentDesc": "Modalità istantanea: nessun precaricamento all’avvio; mantiene la finestra pronta dopo la prima apertura (sospesa a ~0% CPU) aprendo Alt+Space in ~30–80 ms (~70–120 MB extra).",
+    "serviceRunningMft": "Attivo: Motore MFT + USN in tempo reale (Servizio di sistema)",
+    "serviceRunningFallback": "Attivo: Scansione directory utente standard (Modalità portatile senza UAC)",
+    "serviceRunningMixed": "Attivo: Modalità ibrida (NTFS MFT + Scansione directory)",
+    "serviceRunningFallbackDesc": "Indicizzazione senza privilegi amministrativi tramite scansione cartelle. Installa il servizio di sistema una volta per sbloccare NTFS MFT + USN senza UAC.",
+    "serviceStandbyScm": "Standby su richiesta (Servizio MFT pronto · Avvio senza UAC)",
+    "serviceStandbyPortableDesc": "Servizio di sistema non ancora registrato (modalità portatile). Installa una volta il servizio MFT per sbloccare l’indicizzazione NTFS istantanea.",
+    "installSystemServiceBtn": "Installa servizio MFT di sistema (UAC una tantum)",
+    "installServiceSuccess": "Servizio MFT di sistema installato. Le ricerche future attiveranno NTFS MFT + USN senza UAC.",
+    "installServiceCancelled": "Richiesta UAC annullata; la modalità portatile rimane attiva.",
+    "installServiceFailed": "Installazione del servizio di ricerca di sistema non riuscita",
+    "indexTechFallbackDesc": "Fallback scansione directory utente standard (nessun accesso MFT / USN)",
+    "indexTechMixedDesc": "NTFS MFT + USN ({{mft}} volume/i) e Scansione ({{fb}} volume/i)",
+    "daemonModeScmDesc": "Servizio di sistema Windows (LocalSystem · DEMAND_START · Avvio senza UAC)",
+    "daemonModePortableDesc": "Processo utente portatile (Nessun UAC · Scansione directory)",
+    "everythingIpcGroupTitle": "Integrazione file manager di terze parti (Bridge Everything IPC)",
+    "everythingIpcToggleTitle": "Abilita bridge di compatibilità Everything 1.4 IPC",
+    "everythingIpcToggleDesc": "Consente a Directory Opus, Total Commander e strumenti Everything SDK di interrogare Tools3000. Disattivato di default; cede automaticamente a Everything nativo e non avvia il servizio fino a una richiesta esterna.",
+    "everythingIpcStatusTitle": "Stato del bridge",
+    "everythingIpcConflictDesc": "Finestra nativa di Everything rilevata — il bridge Tools3000 ha ceduto automaticamente per evitare conflitti.",
+    "everythingIpcActiveDesc": "In ascolto su EVERYTHING_TASKBAR_NOTIFICATION (DEMAND_START preservato · {{count}} query esterne gestite).",
+    "everythingIpcInactiveDesc": "Disattivato. Attiva l’interruttore sopra per esporre la ricerca Tools3000 ai file manager compatibili.",
+    "everythingIpcBadgeYielded": "Ceduto a Everything nativo",
+    "everythingIpcBadgeActive": "Attivo · In attesa",
+    "everythingIpcBadgeOff": "Disattivato"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3829,7 +3863,12 @@
     "modeFreeDualDesc": "Edge / Google gratuiti con fallback automatico. Veloce e stabile per consultazioni frequenti",
     "modeCustomTitle": "API personalizzata / Modello locale",
     "modeCustomDesc": "Collega OpenAI, DeepSeek, Gemini, DeepL o Ollama offline con chiavi crittografate",
-    "presetDeepL": "API ufficiale DeepL"
+    "presetDeepL": "API ufficiale DeepL",
+    "capturePresentationTitle": "Visualizzazione traduzione screenshot",
+    "capturePresentationDesc": "Indipendente dai pin per default: mostra la traduzione sul posto senza creare un pin (Tab per originale, Esc per chiudere, pin in un clic).",
+    "presentationEphemeral": "Overlay temporaneo in posizione (Consigliato · Senza pin)",
+    "presentationWorkbench": "Pannello in posizione (Con testo affiancato)",
+    "presentationPin": "Fissa cattura in posizione"
   },
   "searchExternal": {
     "groupTitle": "Interfaccia CLI e agenti IA (MCP)",

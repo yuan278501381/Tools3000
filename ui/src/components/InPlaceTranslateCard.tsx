@@ -41,6 +41,7 @@ interface TranslateSettingsPayload {
   hasDeeplApiKey: boolean;
   deeplApiKeyMasked: string;
   timeoutSec: number;
+  capturePresentation: 'ephemeral' | 'workbench' | 'pin';
 }
 
 interface TranslateUpdateResponse {
@@ -115,6 +116,7 @@ const DEFAULT_TRANSLATE_SETTINGS: TranslateSettingsPayload = {
   hasDeeplApiKey: false,
   deeplApiKeyMasked: '',
   timeoutSec: 15,
+  capturePresentation: 'ephemeral',
 };
 
 function isBilibiliIndexUrl(url: string): boolean {
@@ -156,6 +158,10 @@ export const InPlaceTranslateCard: FC = () => {
       provider: (data.provider === 'free_auto' || data.provider === 'deepl') ? data.provider : 'openai',
       freePrimary: data.freePrimary === 'google' ? 'google' : 'edge',
       timeoutSec: typeof data.timeoutSec === 'number' ? data.timeoutSec : 15,
+      capturePresentation:
+        (data.capturePresentation === 'workbench' || data.capturePresentation === 'pin')
+          ? data.capturePresentation
+          : 'ephemeral',
     };
     setSettings(merged);
     const derived = deriveChannelMode(merged.provider, merged.openaiBaseUrl);
@@ -422,6 +428,25 @@ export const InPlaceTranslateCard: FC = () => {
               onChange={(val) => void patchSettings({ secondaryTargetLang: val })}
               maxHeight={340}
               options={languageOptions}
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={t('translate.capturePresentationTitle', 'Screenshot Translation Presentation')}
+            description={t(
+              'translate.capturePresentationDesc',
+              'Decoupled from desktop pins by default: Ephemeral Overlay shows translated image in place without adding a pin (press Esc to dismiss or click Pin when needed).',
+            )}
+          >
+            <Select
+              id="translate-capture-presentation"
+              value={settings.capturePresentation}
+              onChange={(val) => void patchSettings({ capturePresentation: val })}
+              options={[
+                { value: 'ephemeral', label: t('translate.presentationEphemeral', 'In-Place Ephemeral Overlay (Recommended · No Pin)') },
+                { value: 'workbench', label: t('translate.presentationWorkbench', 'In-Place Workbench (With Side-by-Side Text)') },
+                { value: 'pin', label: t('translate.presentationPin', 'Pin Screenshot in Place') },
+              ]}
             />
           </SettingRow>
         </Card>

@@ -453,7 +453,11 @@
     "dndProcessBlacklistTitle": "전역 방해 금지 프로세스 차단 목록",
     "dndProcessBlacklistDesc": "목록의 프로세스가 포그라운드에 있는 동안 Tools3000 전역 단축키, 마우스 제스처, 키 리매핑, 창 도구 및 오버레이를 자동 일시 중지합니다. 단축키 페이지 목록과 공유되며 .exe 및 .bin 이름을 지원합니다.",
     "dndProcessBlacklistEmpty": "추가된 프로세스가 없습니다. 위 입력란이나 실행 중 목록에서 추가하세요(예: League of Legends.exe, game.bin).",
-    "dndProcessBlacklistPickerTitle": "방해 금지로 지정할 실행 중 프로세스 선택"
+    "dndProcessBlacklistPickerTitle": "방해 금지로 지정할 실행 중 프로세스 선택",
+    "uiFontTitle": "인터페이스 글꼴",
+    "uiFontDesc": "로컬 손상 글꼴과 격리된 내장 Noto Sans SC를 사용하거나 Windows 기본 시스템 글꼴로 전환합니다.",
+    "uiFontBundled": "내장 Noto Sans SC (권장)",
+    "uiFontSystem": "시스템 기본 글꼴 (Windows 기본)"
   },
   "plugins": {
     "capabilities": "모듈 기능",
@@ -1199,7 +1203,13 @@
     "deepPackImpactNote": "미설치 시 시스템 기본 OCR 사용. 설치 시 다양한 화면과 사진에서 정확도가 크게 향상됩니다.",
     "inpaintPackImpactNote": "일반 문서·단색·표 수정에는 불필요. 복잡한 사진/포스터 배경 복원 시에만 선택 설치.",
     "inpaintAcceptableUseNotice": "합법적인 문서 정리, 스크린샷 번역 및 데모 개인정보 가림 용도로만 사용하세요. 금융 기록, 대화 내역, 공문서 위조 또는 타인의 저작권 워터마크 제거에 사용하지 마세요.",
-    "scriptModeLabel": "언어 인식 모드"
+    "scriptModeLabel": "언어 인식 모드",
+    "capturePresentationTitle": "캡처 OCR 결과 표시 방식",
+    "capturePresentationDesc": "화면 고정(핀)과 완전히 분리됨: 기본으로 원위치 워크벤치에서 열리며 필요할 때 클릭 한 번으로 화면 고정할 수 있습니다.",
+    "presentationWorkbench": "원위치 워크벤치 (권장 · 자동 고정 안 함)",
+    "presentationEphemeral": "원위치 임시 오버레이 (Esc로 즉시 닫기)",
+    "presentationPin": "그 자리에서 화면 고정 (기존 실사 텍스트 선택)",
+    "presentationSilentCopy": "조용히 클립보드에 복사만 (창 없음)"
   },
   "gesture": {
     "title": "마우스 제스처 설정",
@@ -2941,7 +2951,31 @@
     "windowResidencyAuto": "유휴 자동 해제 (기본값)",
     "windowResidencyResident": "항상 상주 (즉시 열기)",
     "windowResidencyAutoDesc": "기본값: 창을 숨긴 뒤 유휴 시간(5~20분)이 지나면 렌더러를 해제해 메모리를 절약합니다. 해제 후 다시 열 때 약 2초가 걸립니다.",
-    "windowResidencyResidentDesc": "상주 모드: 부팅 시 사전 로드는 0으로 유지하되 첫 실행 후 창을 유지합니다(숨김 시 경량 일시 중지, CPU ~0%). 이후 Alt+Space가 약 30~80ms 만에 즉시 열립니다(추가 메모리 약 70~120MB)."
+    "windowResidencyResidentDesc": "상주 모드: 부팅 시 사전 로드는 0으로 유지하되 첫 실행 후 창을 유지합니다(숨김 시 경량 일시 중지, CPU ~0%). 이후 Alt+Space가 약 30~80ms 만에 즉시 열립니다(추가 메모리 약 70~120MB).",
+    "serviceRunningMft": "실행 중: MFT + USN 실시간 엔진 (시스템 서비스 · 자체 개발)",
+    "serviceRunningFallback": "실행 중: 표준 사용자 디렉터리 탐색 모드 (포터블 대체 · 권한 불필요)",
+    "serviceRunningMixed": "실행 중: 하이브리드 모드 (NTFS MFT + 디렉터리 탐색)",
+    "serviceRunningFallbackDesc": "현재 관리자 권한 없이 디렉터리 탐색으로 인덱싱 중입니다. 시스템 서비스를 한 번만 설치하면 이후 표준 사용자도 UAC 없이 밀리초급 NTFS MFT + USN 실시간 검색을 이용할 수 있습니다.",
+    "serviceStandbyScm": "온디맨드 대기 중 (시스템 MFT 서비스 준비 완료 · 첫 검색 시 UAC 없이 즉시 기동)",
+    "serviceStandbyPortableDesc": "시스템 서비스가 아직 등록되지 않았습니다(포터블 모드). 표준 사용자는 디렉터리 탐색으로 동작하며, 원클릭으로 시스템 MFT 서비스를 설치할 수 있습니다.",
+    "installSystemServiceBtn": "시스템 MFT 서비스 설치 (1회 UAC)",
+    "installServiceSuccess": "시스템 MFT 검색 서비스가 설치되었습니다. 앞으로의 검색은 UAC 없이 NTFS MFT + USN을 바로 깨웁니다.",
+    "installServiceCancelled": "UAC 권한 승인이 취소되었습니다. 포터블 탐색 모드가 유지됩니다.",
+    "installServiceFailed": "시스템 검색 서비스 설치에 실패했습니다",
+    "indexTechFallbackDesc": "표준 사용자 디렉터리 탐색 대체 (MFT / USN 권한 없음)",
+    "indexTechMixedDesc": "NTFS MFT + USN ({{mft}}개 볼륨) 및 디렉터리 탐색 ({{fb}}개 볼륨)",
+    "daemonModeScmDesc": "Windows 시스템 서비스 (LocalSystem · DEMAND_START · 표준 사용자 UAC 없이 기동)",
+    "daemonModePortableDesc": "포터블 사용자 프로세스 (UAC 불필요 · 디렉터리 탐색 대체)",
+    "everythingIpcGroupTitle": "타사 파일 관리자 연동 (Everything IPC 호환 브리지)",
+    "everythingIpcToggleTitle": "Everything 1.4 IPC 호환 브리지 활성화",
+    "everythingIpcToggleDesc": "Directory Opus, Total Commander 등에서 Tools3000 검색을 직접 호출할 수 있습니다. 기본 비활성화이며 기본 Everything 실행 시 자동 양보하고 외부 쿼리 전까지 서비스를 깨우지 않습니다.",
+    "everythingIpcStatusTitle": "브리지 실행 상태",
+    "everythingIpcConflictDesc": "네이티브 Everything 창이 감지되어 충돌 방지를 위해 Tools3000 브리지가 자동으로 양보했습니다.",
+    "everythingIpcActiveDesc": "EVERYTHING_TASKBAR_NOTIFICATION 수신 대기 중 (DEMAND_START 유지 · 외부 쿼리 {{count}}건 처리됨).",
+    "everythingIpcInactiveDesc": "비활성화됨. 위 스위치를 켜면 호환되는 타사 파일 관리자에 Tools3000 검색을 제공합니다.",
+    "everythingIpcBadgeYielded": "네이티브 Everything에 자동 양보",
+    "everythingIpcBadgeActive": "활성 · 대기 중",
+    "everythingIpcBadgeOff": "비활성화됨"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3829,7 +3863,12 @@
     "modeFreeDualDesc": "Edge / Google 자동 전환. 빠르고 안정적이어서 잦은 단어 검색에 적합",
     "modeCustomTitle": "사용자 API / 로컬 모델",
     "modeCustomDesc": "OpenAI, DeepSeek, Gemini, DeepL 또는 로컬 Ollama 연결(키 암호화 저장)",
-    "presetDeepL": "DeepL 공식 API"
+    "presetDeepL": "DeepL 공식 API",
+    "capturePresentationTitle": "스크린샷 번역 표시 방식",
+    "capturePresentationDesc": "기본적으로 화면 고정과 분리됨: 임시 오버레이로 원위치 번역 표시 (Tab 원문 전환, Esc 닫기, 원클릭 고정).",
+    "presentationEphemeral": "원위치 임시 오버레이 (권장 · 고정 안 함)",
+    "presentationWorkbench": "원위치 워크벤치 (대조 텍스트 포함)",
+    "presentationPin": "그 자리에서 화면 고정 후 번역"
   },
   "searchExternal": {
     "groupTitle": "CLI 및 AI 에이전트 (MCP) 인터페이스",

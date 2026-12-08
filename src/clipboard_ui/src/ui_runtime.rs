@@ -636,6 +636,7 @@ struct UiControllerState {
     locale: LocaleBundle,
     dark: bool,
     accent_color: String,
+    font_family_pref: String,
     settings: SettingsPayload,
     window_state: WindowStatePayload,
     groups: Vec<GroupDto>,
@@ -670,6 +671,7 @@ impl UiControllerState {
             locale: LocaleBundle::default(),
             dark: false,
             accent_color: "blue".to_string(),
+            font_family_pref: "auto".to_string(),
             settings: SettingsPayload {
                 auto_paste: true,
                 hide_on_blur: true,
@@ -764,10 +766,15 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
     let (dark, accent_col, font_family, is_rtl, locale, total_count, settings, queue, sel_cnt) =
         match with_state(|st| {
             let accent_col = resolve_accent_color(&st.accent_color, st.dark);
+            let bundled_noto = if font_loader::is_system_font_preferred(&st.font_family_pref) {
+                None
+            } else {
+                font_loader::cached_noto_sc_family()
+            };
             let font_family = st
                 .locale
                 .lang
-                .primary_font_family(font_loader::cached_noto_sc_family())
+                .primary_font_family(bundled_noto)
                 .to_string();
             (
                 st.dark,
@@ -3475,6 +3482,9 @@ pub fn set_appearance(payload: AppearancePayload) {
             st.dark = payload.dark;
             if !payload.accent_color.is_empty() {
                 st.accent_color = payload.accent_color;
+            }
+            if !payload.font_family.is_empty() {
+                st.font_family_pref = payload.font_family;
             }
             let locale = LocaleBundle::new(
                 &payload.language_tag,

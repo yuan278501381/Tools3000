@@ -453,7 +453,11 @@
     "dndProcessBlacklistTitle": "Globalna lista procesów Nie przeszkadzać",
     "dndProcessBlacklistDesc": "Automatycznie wstrzymuje globalne skróty, gesty myszy, mapowanie klawiszy, WindowKit i nakładki Tools3000, gdy proces z listy jest na pierwszym planie. Wspólna ze stroną Skróty; obsługuje .exe i .bin.",
     "dndProcessBlacklistEmpty": "Nie dodano jeszcze procesów. Wpisz powyżej lub wybierz z uruchomionych aplikacji (np. League of Legends.exe, game.bin).",
-    "dndProcessBlacklistPickerTitle": "Wybierz uruchomiony proces dla trybu Nie przeszkadzać"
+    "dndProcessBlacklistPickerTitle": "Wybierz uruchomiony proces dla trybu Nie przeszkadzać",
+    "uiFontTitle": "Czcionka interfejsu",
+    "uiFontDesc": "Używa wbudowanej czcionki Noto Sans SC (odizolowanej od uszkodzonych czcionek lokalnych) lub natywnych czcionek systemu Windows.",
+    "uiFontBundled": "Wbudowana Noto Sans SC (Zalecana)",
+    "uiFontSystem": "Domyślna systemowa (Windows)"
   },
   "plugins": {
     "capabilities": "Możliwości modułu",
@@ -1199,7 +1203,13 @@
     "deepPackImpactNote": "Bez pakietu: wbudowany OCR systemu Windows (czysty tekst). Po instalacji: znacznie wyższa skuteczność w złożonych scenach, w 100% offline.",
     "inpaintPackImpactNote": "Zbędny przy dokumentach, tabelach i jednolitym tle; opcjonalny przy zdjęciach i plakatach ze złożoną teksturą.",
     "inpaintAcceptableUseNotice": "Wyłącznie do legalnego składu dokumentów, tłumaczenia zrzutów ekranu i ukrywania danych wrażliwych w materiałach demonstracyjnych. Zabrania się używania do fałszowania dokumentów finansowych, rozmów, pism urzędowych lub usuwania znaków wodnych.",
-    "scriptModeLabel": "Tryb wykrywania języka"
+    "scriptModeLabel": "Tryb wykrywania języka",
+    "capturePresentationTitle": "Sposób wyświetlania wyników OCR",
+    "capturePresentationDesc": "Całkowicie niezależne od przypięć: domyślnie otwiera panel w miejscu z tłumaczeniem i przypięciem jednym kliknięciem.",
+    "presentationWorkbench": "Panel w miejscu (Zalecane · Bez auto-przypinania)",
+    "presentationEphemeral": "Tymczasowa nakładka w miejscu (Esc zamyka)",
+    "presentationPin": "Przypnij zrzut w miejscu (Klasyczny Live Text)",
+    "presentationSilentCopy": "Tylko ciche kopiowanie (Bez okna)"
   },
   "gesture": {
     "title": "Ustawienia gestów myszy",
@@ -2941,7 +2951,31 @@
     "windowResidencyAuto": "Zwalnianie w bezczynności (Domyślne)",
     "windowResidencyResident": "Zawsze w pamięci (Natychmiast)",
     "windowResidencyAutoDesc": "Domyślnie: zwalnia renderer ukrytego okna po 5–20 min bezczynności, aby oszczędzać pamięć RAM; ponowne otwarcie trwa ok. 2 s.",
-    "windowResidencyResidentDesc": "Tryb natychmiastowy: brak wstępnego ładowania przy starcie; utrzymuje okno gotowe po pierwszym otwarciu (wstrzymane ~0% CPU), otwierając Alt+Space w ~30–80 ms (+70–120 MB RAM)."
+    "windowResidencyResidentDesc": "Tryb natychmiastowy: brak wstępnego ładowania przy starcie; utrzymuje okno gotowe po pierwszym otwarciu (wstrzymane ~0% CPU), otwierając Alt+Space w ~30–80 ms (+70–120 MB RAM).",
+    "serviceRunningMft": "Działa: Silnik MFT + USN w czasie rzeczywistym (Usługa systemowa)",
+    "serviceRunningFallback": "Działa: Skanowanie katalogów użytkownika (Tryb przenośny bez UAC)",
+    "serviceRunningMixed": "Działa: Tryb hybrydowy (NTFS MFT + Skanowanie katalogów)",
+    "serviceRunningFallbackDesc": "Indeksowanie działa bez uprawnień administratora przez skanowanie folderów. Zainstaluj usługę systemową raz, aby odblokować szybki NTFS MFT + USN bez UAC.",
+    "serviceStandbyScm": "Gotowość na żądanie (Usługa MFT gotowa · Uruchamianie bez UAC)",
+    "serviceStandbyPortableDesc": "Usługa systemowa nie jest jeszcze zarejestrowana (tryb przenośny). Zainstaluj raz usługę MFT, aby odblokować natychmiastowe indeksowanie NTFS.",
+    "installSystemServiceBtn": "Zainstaluj usługę systemową MFT (Jednorazowe UAC)",
+    "installServiceSuccess": "Usługa systemowa MFT została zainstalowana. Przyszłe wyszukiwania uruchomią NTFS MFT + USN bez UAC.",
+    "installServiceCancelled": "Anulowano monit UAC; tryb przenośny pozostaje aktywny.",
+    "installServiceFailed": "Nie udało się zainstalować systemowej usługi wyszukiwania",
+    "indexTechFallbackDesc": "Zapasowe skanowanie katalogów użytkownika (bez dostępu MFT / USN)",
+    "indexTechMixedDesc": "NTFS MFT + USN ({{mft}} wolumin(y)) i Skanowanie ({{fb}} wolumin(y))",
+    "daemonModeScmDesc": "Usługa systemowa Windows (LocalSystem · DEMAND_START · Start bez UAC)",
+    "daemonModePortableDesc": "Przenośny proces użytkownika (Bez UAC · Skanowanie katalogów)",
+    "everythingIpcGroupTitle": "Integracja z menedżerami plików (Mostek Everything IPC)",
+    "everythingIpcToggleTitle": "Włącz mostek zgodności Everything 1.4 IPC",
+    "everythingIpcToggleDesc": "Umożliwia Directory Opus, Total Commander i narzędziom Everything SDK bezpośrednie odpytywanie Tools3000. Domyślnie wyłączone; automatycznie ustępuje natywnemu Everything i nie budzi usługi przed zapytaniem.",
+    "everythingIpcStatusTitle": "Status mostka",
+    "everythingIpcConflictDesc": "Wykryto natywne okno Everything — mostek Tools3000 automatycznie ustąpił, aby uniknąć konfliktu.",
+    "everythingIpcActiveDesc": "Nasłuchiwanie EVERYTHING_TASKBAR_NOTIFICATION (DEMAND_START zachowane · obsłużono {{count}} zapytań).",
+    "everythingIpcInactiveDesc": "Wyłączone. Włącz przełącznik powyżej, aby udostępnić wyszukiwanie Tools3000 zgodnym menedżerom plików.",
+    "everythingIpcBadgeYielded": "Ustąpiono natywnemu Everything",
+    "everythingIpcBadgeActive": "Aktywny · Gotowy",
+    "everythingIpcBadgeOff": "Wyłączone"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3829,7 +3863,12 @@
     "modeFreeDualDesc": "Darmowe Edge / Google z automatycznym przełączaniem zapasowym. Szybkie i stabilne przy częstym sprawdzaniu",
     "modeCustomTitle": "Własne API / Model lokalny",
     "modeCustomDesc": "Połącz z OpenAI, DeepSeek, Gemini, DeepL lub lokalną Ollama z szyfrowanymi kluczami",
-    "presetDeepL": "Oficjalne API DeepL"
+    "presetDeepL": "Oficjalne API DeepL",
+    "capturePresentationTitle": "Wyświetlanie tłumaczenia zrzutu",
+    "capturePresentationDesc": "Domyślnie niezależne od przypięć: nakładka wyświetla tłumaczenie w miejscu (Tab — oryginał, Esc — zamknij, przypięcie jednym kliknięciem).",
+    "presentationEphemeral": "Tymczasowa nakładka w miejscu (Zalecane · Bez przypięcia)",
+    "presentationWorkbench": "Panel w miejscu (Z tekstem obok siebie)",
+    "presentationPin": "Przypnij zrzut w miejscu"
   },
   "searchExternal": {
     "groupTitle": "Interfejs CLI i agenta AI (MCP)",

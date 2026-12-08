@@ -289,4 +289,28 @@ describe('InPlaceTranslateCard', () => {
       );
     });
   });
+
+  it('defaults screenshot translation presentation to ephemeral overlay decoupled from pins and saves user selection (#118/#139)', async () => {
+    render(<InPlaceTranslateCard />);
+
+    const selectTrigger = await waitFor(() => {
+      const el = document.getElementById('translate-capture-presentation');
+      expect(el).not.toBeNull();
+      return el as HTMLButtonElement;
+    });
+    expect(selectTrigger.textContent).toContain('translate.presentationEphemeral');
+
+    fireEvent.click(selectTrigger);
+    const workbenchOpt = await screen.findByText('translate.presentationWorkbench');
+    fireEvent.click(workbenchOpt);
+
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith(
+        'translate.updateSettings',
+        expect.objectContaining({
+          capturePresentation: 'workbench',
+        }),
+      );
+    });
+  });
 });

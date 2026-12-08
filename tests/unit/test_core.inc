@@ -12938,3 +12938,62 @@ TEST(KeyboardRemapperIssue136Test, StrippedModifierTrackerPhysicalBitResolutionA
     EXPECT_EQ(kbHook.physicalModifierBits(), 0u);
     (void)kbHook.effectiveModifierMask();
 }
+
+#include "core/utils/DWriteFontUtils.h"
+#include <dwrite.h>
+
+TEST(DWriteFontProtectionTest, RespectsSystemPreferenceAndValidatesMediumWeight) {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool needTempInit = cfg.configFilePath().empty();
+    std::filesystem::path tempCfgDir;
+    if (needTempInit) {
+        tempCfgDir = std::filesystem::temp_directory_path() / "tools3000_dwrite_font_guard_test";
+        std::error_code ec;
+        std::filesystem::create_directories(tempCfgDir, ec);
+        ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    }
+    const std::string prevFont = cfg.get<std::string>("/general/fontFamily", "auto");
+    struct RestoreGuard {
+        tools3000::core::ConfigManager& c;
+        std::string font;
+        bool cleanTemp;
+        std::filesystem::path dir;
+        ~RestoreGuard() {
+            c.set("/general/fontFamily", font);
+            tools3000::core::UiI18n::setLanguageOverrideForTest("");
+            if (cleanTemp && !dir.empty()) {
+                c.shutdown();
+                std::error_code ec;
+                std::filesystem::remove_all(dir, ec);
+            }
+        }
+    } guard{cfg, prevFont, needTempInit, tempCfgDir};
+
+    Microsoft::WRL::ComPtr<IDWriteFactory> dwrite;
+    ASSERT_TRUE(SUCCEEDED(DWriteCreateFactory(
+        DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), &dwrite)));
+
+    EXPECT_TRUE(tools3000::core::isLocalSourceHanFamily(L"Noto Sans SC"));
+    EXPECT_TRUE(tools3000::core::isLocalSourceHanFamily(L"Source Han Sans SC"));
+    EXPECT_TRUE(tools3000::core::isLocalSourceHanFamily(L"Source Han Sans CN"));
+    EXPECT_FALSE(tools3000::core::isLocalSourceHanFamily(L"Microsoft YaHei UI"));
+
+    // 1. 用户选择 "system" 时：简体中文界面必须跳过本地思源黑体，直接选用清晰微软雅黑 UI
+    tools3000::core::UiI18n::setLanguageOverrideForTest("zh-CN");
+    cfg.set("/general/fontFamily", std::string("system"));
+    EXPECT_TRUE(tools3000::core::isSystemUiFontPreferred());
+    const wchar_t* sysFont = tools3000::core::resolveInstalledUiFontFamily(dwrite.Get());
+    ASSERT_NE(sysFont, nullptr);
+    EXPECT_FALSE(tools3000::core::isLocalSourceHanFamily(sysFont));
+
+    // 2. 默认 "auto" 模式：如果返回的是本地思源黑体，则该族必然已通过原生 Medium (500+) 字重校验
+    cfg.set("/general/fontFamily", std::string("auto"));
+    EXPECT_FALSE(tools3000::core::isSystemUiFontPreferred());
+    const wchar_t* autoFont = tools3000::core::resolveInstalledUiFontFamily(dwrite.Get());
+    ASSERT_NE(autoFont, nullptr);
+    if (tools3000::core::isLocalSourceHanFamily(autoFont)) {
+        Microsoft::WRL::ComPtr<IDWriteFontCollection> col;
+        ASSERT_TRUE(SUCCEEDED(dwrite->GetSystemFontCollection(&col, FALSE)));
+        EXPECT_TRUE(tools3000::core::fontFamilyHasNativeMediumWeight(col.Get(), autoFont));
+    }
+}

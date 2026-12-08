@@ -21539,11 +21539,18 @@ TEST(ClipboardAndPinPastePerfTest, CaptureHistoryPrecomputesFingerprintForZeroDe
     PinPasteCoordinator::instance().reset();
     std::unordered_set<uint64_t> visibleOnDesktop{meta0->contentFingerprint};
     const POINT cursor{100, 100};
-    // 清空外部剪贴板中无关图片，确保仅测试历史槽位跳过逻辑
-    if (OpenClipboard(nullptr)) {
-        EmptyClipboard();
-        CloseClipboard();
+    // 清空外部剪贴板中无关图片，确保仅测试历史槽位跳过逻辑（带短重试抵御宿主机剪贴板监听器短暂争抢）
+    bool clipboardOpened = false;
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            clipboardOpened = true;
+            break;
+        }
+        Sleep(15);
     }
+    ASSERT_TRUE(clipboardOpened);
+    EmptyClipboard();
+    CloseClipboard();
     const auto decision = PinPasteCoordinator::instance().stepNext(&cursor, &visibleOnDesktop);
     ASSERT_TRUE(decision.has_value());
     EXPECT_EQ(decision->candidate.contentFingerprint, meta1->contentFingerprint);
@@ -21561,7 +21568,15 @@ TEST(ClipboardAndPinPastePerfTest, StepNextPreservesDirectWriteTextCardBlocks) {
     PinPasteCoordinator::instance().reset();
 
     const std::wstring sampleText = L"Token: 0O1lI-9981\nTools3000 F3 Text Card";
-    ASSERT_TRUE(OpenClipboard(nullptr));
+    bool clipboardOpened = false;
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            clipboardOpened = true;
+            break;
+        }
+        Sleep(15);
+    }
+    ASSERT_TRUE(clipboardOpened);
     EmptyClipboard();
     const size_t bytes = (sampleText.size() + 1) * sizeof(wchar_t);
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
@@ -24044,4 +24059,194 @@ TEST(CaptureQrToolbarTest, QrVectorIconA2HasDistinctFinderCoresAndXCheckerDataQu
     SelectObject(memDc, oldBmp);
     DeleteObject(hBmp);
     DeleteDC(memDc);
+}
+
+#include "capture/OcrPresentationPolicy.h"
+#include "capture/TransientResultOverlay.h"
+#include "ocr/OcrResultWindow.h"
+
+TEST(OcrPresentationPolicyTest, DefaultsDecoupleOcrAndTranslateFromPinAndSupportMigration) {
+    using namespace tools3000::capture;
+
+    // 枚举双向转换闭环
+    EXPECT_EQ(parseOcrCapturePresentation("workbench"), OcrCapturePresentation::Workbench);
+    EXPECT_EQ(parseOcrCapturePresentation("ephemeral"), OcrCapturePresentation::Ephemeral);
+    EXPECT_EQ(parseOcrCapturePresentation("pin"), OcrCapturePresentation::Pin);
+    EXPECT_EQ(parseOcrCapturePresentation("silent_copy"), OcrCapturePresentation::SilentCopy);
+    EXPECT_EQ(parseOcrCapturePresentation("unknown_val"), OcrCapturePresentation::Workbench);
+    EXPECT_STREQ(ocrCapturePresentationToString(OcrCapturePresentation::Workbench), "workbench");
+    EXPECT_STREQ(ocrCapturePresentationToString(OcrCapturePresentation::Ephemeral), "ephemeral");
+
+    EXPECT_EQ(parseTranslateCapturePresentation("ephemeral"), TranslateCapturePresentation::Ephemeral);
+    EXPECT_EQ(parseTranslateCapturePresentation("workbench"), TranslateCapturePresentation::Workbench);
+    EXPECT_EQ(parseTranslateCapturePresentation("pin"), TranslateCapturePresentation::Pin);
+    EXPECT_EQ(parseTranslateCapturePresentation("unknown_val"), TranslateCapturePresentation::Ephemeral);
+    EXPECT_STREQ(translateCapturePresentationToString(TranslateCapturePresentation::Ephemeral), "ephemeral");
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool hadOcrPres = cfg.has(kOcrPresentationConfigKey);
+    const std::string prevOcrPres = cfg.get<std::string>(kOcrPresentationConfigKey, "workbench");
+    const bool hadTransPres = cfg.has(kTranslatePresentationConfigKey);
+    const std::string prevTransPres = cfg.get<std::string>(kTranslatePresentationConfigKey, "ephemeral");
+    struct RestoreGuard {
+        tools3000::core::ConfigManager& c;
+        bool ho, ht;
+        std::string po, pt;
+        ~RestoreGuard() {
+            if (ho) c.set(kOcrPresentationConfigKey, po);
+            if (ht) c.set(kTranslatePresentationConfigKey, pt);
+        }
+    } guard{cfg, hadOcrPres, hadTransPres, prevOcrPres, prevTransPres};
+
+    cfg.set(kOcrPresentationConfigKey, std::string("workbench"));
+    EXPECT_EQ(loadOcrCapturePresentation(cfg), OcrCapturePresentation::Workbench);
+    cfg.set(kTranslatePresentationConfigKey, std::string("ephemeral"));
+    EXPECT_EQ(loadTranslateCapturePresentation(cfg), TranslateCapturePresentation::Ephemeral);
+}
+
+TEST(OcrWorkbenchAndEphemeralOverlayTest, IndependentWorkbenchThreeViewsCleanLayoutAndTransientOverlay) {
+    using namespace tools3000::ocr;
+    using namespace tools3000::capture;
+
+    // 构造清晰逼真的 640x360 合成文档截图，用于真实 Direct2D 离屏渲染与视觉验图
+    cv::Mat sampleDoc(360, 640, CV_8UC4, cv::Scalar(248, 250, 252, 255));
+    cv::rectangle(sampleDoc, cv::Rect(24, 24, 592, 54), cv::Scalar(241, 245, 249, 255), -1);
+    cv::rectangle(sampleDoc, cv::Rect(24, 96, 592, 160), cv::Scalar(255, 255, 255, 255), -1);
+    cv::rectangle(sampleDoc, cv::Rect(24, 96, 592, 160), cv::Scalar(203, 213, 225, 255), 1);
+    cv::putText(sampleDoc, "Tools3000 v1.6.40 Release Checklist", cv::Point(40, 58),
+                cv::FONT_HERSHEY_SIMPLEX, 0.78, cv::Scalar(30, 41, 59, 255), 2, cv::LINE_AA);
+    cv::putText(sampleDoc, "Module          Status      Owner", cv::Point(44, 134),
+                cv::FONT_HERSHEY_SIMPLEX, 0.62, cv::Scalar(51, 65, 85, 255), 1, cv::LINE_AA);
+    cv::putText(sampleDoc, "Font Guard      Passed      Core", cv::Point(44, 180),
+                cv::FONT_HERSHEY_SIMPLEX, 0.60, cv::Scalar(15, 23, 42, 255), 1, cv::LINE_AA);
+    cv::putText(sampleDoc, "OCR Workbench   Passed      Capture", cv::Point(44, 226),
+                cv::FONT_HERSHEY_SIMPLEX, 0.60, cv::Scalar(15, 23, 42, 255), 1, cv::LINE_AA);
+
+    std::vector<OcrResult> lines = {
+        {"Tools3000 v1.6.40 Release Checklist", 0.99f, cv::Rect(36, 32, 480, 34), {}, 0, 0},
+        {"Module", 0.98f, cv::Rect(40, 112, 110, 28), {}, 1, 1},
+        {"Status", 0.98f, cv::Rect(210, 112, 100, 28), {}, 1, 1},
+        {"Owner", 0.98f, cv::Rect(360, 112, 100, 28), {}, 1, 1},
+        {"Font Guard", 0.97f, cv::Rect(40, 158, 135, 28), {}, 1, 2},
+        {"Passed", 0.99f, cv::Rect(210, 158, 100, 28), {}, 1, 2},
+        {"Core", 0.97f, cv::Rect(360, 158, 90, 28), {}, 1, 2},
+        {"OCR Workbench", 0.98f, cv::Rect(40, 204, 155, 28), {}, 1, 3},
+        {"Passed", 0.99f, cv::Rect(210, 204, 100, 28), {}, 1, 3},
+        {"Capture", 0.98f, cv::Rect(360, 204, 105, 28), {}, 1, 3},
+    };
+
+    cv::Mat fakeTranslated = sampleDoc.clone();
+    cv::rectangle(fakeTranslated, cv::Rect(24, 24, 592, 54), cv::Scalar(224, 242, 254, 255), -1);
+    cv::putText(fakeTranslated, "[Translated] Tools3000 v1.6.40", cv::Point(40, 58),
+                cv::FONT_HERSHEY_SIMPLEX, 0.78, cv::Scalar(3, 105, 161, 255), 2, cv::LINE_AA);
+
+    bool pinCallbackCalled = false;
+    bool translateCallbackCalled = false;
+    OcrWorkbenchPayload payload{};
+    payload.sourceImage = sampleDoc;
+    payload.lines = lines;
+    payload.statusBadge = L"PP-OCRv6 · 28ms";
+    payload.statusDetail = L"PP-OCRv6 Mobile (CPU) · 28ms";
+    payload.onPinToDesktop = [&](const RECT&, const OcrWorkbenchTranslation* tr) -> bool {
+        pinCallbackCalled = true;
+        return tr != nullptr && !tr->translatedImage.empty();
+    };
+    payload.onRequestTranslate = [&](uint64_t, const std::string&,
+                                     OcrWorkbenchPayload::TranslateDeliverFn deliver) {
+        translateCallbackCalled = true;
+        OcrWorkbenchTranslation tr{};
+        tr.translatedImage = fakeTranslated.clone();
+        tr.translatedText = "Tools3000 v1.6.40 翻译结果";
+        tr.providerBadge = L"AI Free";
+        deliver(true, std::move(tr), {});
+    };
+
+    auto& wb = OcrResultWindow::instance();
+    RECT anchor{120, 120, 760, 480};
+    wb.showWorkbenchResult(payload, &anchor);
+    ASSERT_TRUE(wb.hasWorkbenchImage());
+    EXPECT_EQ(wb.workbenchLineCount(), lines.size());
+    EXPECT_TRUE(wb.hasDetectedTable());
+
+    // 选区与三视图 + 纯净版面坐标还原切换
+    wb.selectInPlaceLine(0, false);
+    EXPECT_EQ(wb.selectedInPlaceTextUtf8(), "Tools3000 v1.6.40 Release Checklist");
+
+    wb.setViewMode(OcrViewMode::InPlace, false);
+    wb.setInPlaceStyle(OcrInPlaceStyle::Overlay, false);
+    cv::Mat pngOverlay = wb.renderToBgraForTest(760, 500);
+    ASSERT_FALSE(pngOverlay.empty());
+
+    wb.setInPlaceStyle(OcrInPlaceStyle::CleanLayout, false);
+    cv::Mat pngClean = wb.renderToBgraForTest(760, 500);
+    ASSERT_FALSE(pngClean.empty());
+
+    wb.setViewMode(OcrViewMode::Split, false);
+    wb.setInPlaceStyle(OcrInPlaceStyle::Overlay, false);
+    cv::Mat pngSplit = wb.renderToBgraForTest(960, 580);
+    ASSERT_FALSE(pngSplit.empty());
+
+    // 窗内翻译回调 -> 0ms 切换 -> 0ms 升格贴图回调
+    EXPECT_TRUE(wb.triggerInWindowTranslate());
+    EXPECT_TRUE(translateCallbackCalled);
+    tools3000::core::MainThreadDispatcher::instance().drain();
+    EXPECT_TRUE(wb.hasTranslation());
+    EXPECT_TRUE(wb.isShowingTranslated());
+    EXPECT_TRUE(wb.toggleShowTranslated());
+    EXPECT_FALSE(wb.isShowingTranslated());
+    EXPECT_TRUE(wb.toggleShowTranslated());
+    EXPECT_TRUE(wb.triggerPinToDesktop());
+    EXPECT_TRUE(pinCallbackCalled);
+    wb.cleanup();
+
+    // 验证 TransientResultOverlay 使用独立窗口类且 100% 脱离 PinWindow 贴图池（零 PinWindow 符号依赖）
+    bool overlayPinned = false;
+    TransientResultOverlay::Callbacks cbs{};
+    cbs.onPinToDesktop = [&](const TransientResultOverlay::PromotionSnapshot& snap) -> bool {
+        overlayPinned = !snap.sourceImage.empty() && !snap.translatedImage.empty();
+        return overlayPinned;
+    };
+    cbs.onOpenInWorkbench = [](const TransientResultOverlay::PromotionSnapshot&) -> bool { return true; };
+
+    auto ephemeral = TransientResultOverlay::create(
+        sampleDoc, anchor, TransientResultOverlay::Mode::Translate, cbs, /*startAsyncWork=*/false);
+    ASSERT_NE(ephemeral, nullptr);
+    EXPECT_EQ(TransientResultOverlay::activeCount(), 1u);
+    EXPECT_NE(FindWindowW(L"Tools3000_TransientResultOverlay", nullptr), nullptr);
+
+    ephemeral->injectTranslationForTest(fakeTranslated, "Translated text");
+    EXPECT_TRUE(ephemeral->isShowingTranslation());
+    ephemeral->toggleTranslationView();
+    EXPECT_FALSE(ephemeral->isShowingTranslation());
+    ephemeral->toggleTranslationView();
+    EXPECT_TRUE(ephemeral->isShowingTranslation());
+
+    cv::Mat pngEphemeral = ephemeral->renderToBgraForTest(700, 440);
+    ASSERT_FALSE(pngEphemeral.empty());
+
+    // 按需导出视觉验收图供肉眼复核
+    wchar_t dumpDirBuf[1024]{};
+    const DWORD dumpLen = GetEnvironmentVariableW(
+        L"TOOLS3000_DUMP_WORKBENCH_PREVIEW_DIR", dumpDirBuf, static_cast<DWORD>(std::size(dumpDirBuf)));
+    if (dumpLen > 0 && dumpLen < std::size(dumpDirBuf)) {
+        const std::filesystem::path dir(dumpDirBuf);
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        auto saveBgra = [&](const wchar_t* name, const cv::Mat& img) {
+            std::vector<uchar> bytes;
+            if (cv::imencode(".png", img, bytes)) {
+                std::ofstream ofs(dir / name, std::ios::binary | std::ios::trunc);
+                ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            }
+        };
+        saveBgra(L"workbench_inplace_overlay.png", pngOverlay);
+        saveBgra(L"workbench_inplace_clean.png", pngClean);
+        saveBgra(L"workbench_split.png", pngSplit);
+        saveBgra(L"ephemeral_translate.png", pngEphemeral);
+    }
+
+    EXPECT_TRUE(ephemeral->promoteToPin());
+    EXPECT_TRUE(overlayPinned);
+    EXPECT_EQ(TransientResultOverlay::activeCount(), 0u);
+    TransientResultOverlay::closeAll();
 }
