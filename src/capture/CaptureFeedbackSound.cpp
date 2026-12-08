@@ -20,13 +20,17 @@ namespace {
 /// 全局唯一的音效文件名（所有场景共用）
 constexpr wchar_t kSoundFileName[] = L"screenshot.wav";
 
+/// 开关位掩码（原子存储，便于配置热更新与播放路径无锁读取）
+constexpr uint64_t kBitEnabled = 1ULL << 0;
+constexpr uint64_t kBitPaste = 1ULL << 1;
+constexpr uint64_t kBitCopy = 1ULL << 2;
+constexpr uint64_t kBitSave = 1ULL << 3;
+constexpr uint64_t kBitQuickSave = 1ULL << 4;
+
 /// 音效开关状态缓存（配置变更时热更新）
 struct FeedbackSoundState {
-    std::atomic<bool> enabled{false};
-    std::atomic<bool> pasteEnabled{false};
-    std::atomic<bool> copyEnabled{false};
-    std::atomic<bool> saveEnabled{false};
-    std::atomic<bool> quickSaveEnabled{false};
+    /// 开关位掩码（默认全开）
+    std::atomic<uint64_t> switchMask{kBitEnabled | kBitPaste | kBitCopy | kBitSave | kBitQuickSave};
     /// 同一音效的最小重复间隔，避免快速连续操作时叠加爆音
     std::atomic<uint64_t> lastTickMs{0};
     std::mutex pathMutex;
@@ -38,7 +42,25 @@ FeedbackSoundState& state() {
     return instance;
 }
 
-constexpr uint64_t kMinIntervalMs = 120;
+uint64_t encodeSwitches(const CaptureFeedbackSoundSwitches& switches) {
+    uint64_t mask = 0;
+    if (switches.enabled) mask |= kBitEnabled;
+    if (switches.paste) mask |= kBitPaste;
+    if (switches.copy) mask |= kBitCopy;
+    if (switches.save) mask |= kBitSave;
+    if (switches.quickSave) mask |= kBitQuickSave;
+    return mask;
+}
+
+CaptureFeedbackSoundSwitches decodeSwitches(uint64_t mask) {
+    CaptureFeedbackSoundSwitches switches;
+    switches.enabled = (mask & kBitEnabled) != 0;
+    switches.paste = (mask & kBitPaste) != 0;
+    switches.copy = (mask & kBitCopy) != 0;
+    switches.save = (mask & kBitSave) != 0;
+    switches.quickSave = (mask & kBitQuickSave) != 0;
+    return switches;
+}
 
 bool readBool(const char* key, bool fallback) {
     try {
@@ -48,13 +70,8 @@ bool readBool(const char* key, bool fallback) {
     }
 }
 
-void refreshState() {
-    auto& st = state();
-    st.enabled.store(readBool("/capture/feedbackSoundEnabled", true), std::memory_order_release);
-    st.pasteEnabled.store(readBool("/capture/feedbackSoundPaste", true), std::memory_order_release);
-    st.copyEnabled.store(readBool("/capture/feedbackSoundCopy", true), std::memory_order_release);
-    st.saveEnabled.store(readBool("/capture/feedbackSoundSave", true), std::memory_order_release);
-    st.quickSaveEnabled.store(readBool("/capture/feedbackSoundQuickSave", true), std::memory_order_release);
+CaptureFeedbackSoundSwitches currentSwitches() {
+    return decodeSwitches(state().switchMask.load(std::memory_order_acquire));
 }
 
 /// 解析音效文件所在目录（与 i18n 的资源定位策略保持一致）
@@ -90,25 +107,53 @@ std::wstring resolveSoundPath() {
     return {};
 }
 
-bool cueEnabled(CaptureFeedbackCue cue) {
-    auto& st = state();
+} // namespace
+
+bool captureFeedbackCueEnabled(CaptureFeedbackCue cue, const CaptureFeedbackSoundSwitches& switches) {
+    if (!switches.enabled) {
+        return false;
+    }
     switch (cue) {
     case CaptureFeedbackCue::Paste:
-        return st.pasteEnabled.load(std::memory_order_acquire);
+        return switches.paste;
     case CaptureFeedbackCue::Copy:
-        return st.copyEnabled.load(std::memory_order_acquire);
+        return switches.copy;
     case CaptureFeedbackCue::QuickSave:
-        return st.quickSaveEnabled.load(std::memory_order_acquire);
+        return switches.quickSave;
     case CaptureFeedbackCue::Save:
     default:
-        return st.saveEnabled.load(std::memory_order_acquire);
+        return switches.save;
     }
 }
 
-} // namespace
+bool captureFeedbackShouldPlay(CaptureFeedbackCue cue,
+                               const CaptureFeedbackSoundSwitches& switches,
+                               uint64_t nowMs,
+                               uint64_t lastPlayMs) {
+    if (!captureFeedbackCueEnabled(cue, switches)) {
+        return false;
+    }
+    // 从未播放过时不受节流限制
+    if (lastPlayMs == 0) {
+        return true;
+    }
+    const uint64_t elapsedMs = nowMs >= lastPlayMs ? nowMs - lastPlayMs : 0;
+    return elapsedMs >= kCaptureFeedbackMinIntervalMs;
+}
+
+CaptureFeedbackSoundSwitches loadCaptureFeedbackSoundSwitches() {
+    CaptureFeedbackSoundSwitches switches;
+    switches.enabled = readBool(capture_feedback_sound_keys::kEnabled, true);
+    switches.paste = readBool(capture_feedback_sound_keys::kPaste, true);
+    switches.copy = readBool(capture_feedback_sound_keys::kCopy, true);
+    switches.save = readBool(capture_feedback_sound_keys::kSave, true);
+    switches.quickSave = readBool(capture_feedback_sound_keys::kQuickSave, true);
+    return switches;
+}
 
 void reloadCaptureFeedbackSoundConfig() {
-    refreshState();
+    const auto switches = loadCaptureFeedbackSoundSwitches();
+    state().switchMask.store(encodeSwitches(switches), std::memory_order_release);
     // 资源目录可能被重新部署，清空缓存以便下次重新探测
     auto& st = state();
     std::lock_guard lock(st.pathMutex);
@@ -118,18 +163,13 @@ void reloadCaptureFeedbackSoundConfig() {
 void playCaptureFeedbackSound(CaptureFeedbackCue cue) {
     try {
         auto& st = state();
-        if (!st.enabled.load(std::memory_order_acquire)) {
-            return;
-        }
-        if (!cueEnabled(cue)) {
-            return;
-        }
+        const auto switches = currentSwitches();
 
         // 节流：快速连按时不叠加播放
         const uint64_t nowMs = GetTickCount64();
         uint64_t prevMs = st.lastTickMs.load(std::memory_order_acquire);
         while (true) {
-            if (nowMs - prevMs < kMinIntervalMs) {
+            if (!captureFeedbackShouldPlay(cue, switches, nowMs, prevMs)) {
                 return;
             }
             if (st.lastTickMs.compare_exchange_weak(
