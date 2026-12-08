@@ -24,6 +24,7 @@
 #include "capture/PinWindow.h"
 #include "capture/PinContextMenu.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinBorderChromeWindow.h"
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinImageContextMenu.h"
 #include "capture/CaptureOverlay.h"
@@ -3069,6 +3070,23 @@ public:
                 const auto tbRect = pin->hoverToolbarRect();
                 const auto txtRect = pin->textButtonRect();
                 const auto invRect = pin->invertButtonRect();
+                const auto& extBar = tools3000::capture::PinFloatingBarWindow::instance();
+                const bool extBarActive = extBar.isVisible() && extBar.ownerHwnd() == pin->hwnd();
+                const RECT extPanelRc = extBarActive ? extBar.panelScreenRect() : RECT{};
+                const double effectiveToolbarW = (tbRect.right > tbRect.left)
+                    ? static_cast<double>(tbRect.right - tbRect.left)
+                    : static_cast<double>((std::max)(0L, extPanelRc.right - extPanelRc.left));
+                const double effectiveToolbarH = (tbRect.bottom > tbRect.top)
+                    ? static_cast<double>(tbRect.bottom - tbRect.top)
+                    : static_cast<double>((std::max)(0L, extPanelRc.bottom - extPanelRc.top));
+                const bool effectiveToolbarIsDark = extBarActive ? extBar.lastRenderedIsDark() : pin->lastToolbarIsDark();
+                RECT extTextBtnRc{}, extInvertBtnRc{}, extGroupBtnRc{};
+                const bool hasExtTextBtn = extBarActive && extBar.itemScreenRectByCommand(4 /*kPinBtnText*/, extTextBtnRc);
+                const bool hasExtInvertBtn = extBarActive && extBar.itemScreenRectByCommand(2 /*kPinBtnInvert*/, extInvertBtnRc);
+                const bool hasExtGroupBtn = extBarActive && extBar.itemScreenRectByCommand(9 /*kPinBtnGroupBadge*/, extGroupBtnRc);
+                const auto& borderChrome = tools3000::capture::PinBorderChromeWindow::instance();
+                const bool borderActiveForPin = borderChrome.isVisible() && borderChrome.ownerHwnd() == pin->hwnd();
+                const RECT borderTopStrip = borderActiveForPin ? borderChrome.activeStripRectForTest(0) : RECT{};
                 const auto copyFloatingRect = pin->copyFloatingButtonRect();
                 const auto copyTblRect = pin->copyTableFloatingButtonRect();
                 const auto openPnlRect = pin->openPanelFloatingButtonRect();
@@ -3137,12 +3155,29 @@ public:
                     {"groupId", pin->groupId()},
                     {"pinnedSourceText", tools3000::core::WinUtils::wstringToUtf8(pin->pinnedSourceText())},
                     {"hoverToolbarVisible", pin->isHoverToolbarVisible()},
-                    {"toolbarWidth", static_cast<double>(tbRect.right - tbRect.left)},
-                    {"toolbarHeight", static_cast<double>(tbRect.bottom - tbRect.top)},
+                    {"inCanvasToolbarVisible", tbRect.right > tbRect.left && tbRect.bottom > tbRect.top},
+                    {"externalToolbarVisible", extBarActive},
+                    {"toolbarExternalHwnd", static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(extBarActive ? extBar.hwnd() : nullptr))},
+                    {"toolbarDockSide", extBarActive ? static_cast<int>(extBar.activeDockSide()) : -1},
+                    {"toolbarPanelLeft", static_cast<int>(extPanelRc.left)},
+                    {"toolbarPanelTop", static_cast<int>(extPanelRc.top)},
+                    {"toolbarPanelRight", static_cast<int>(extPanelRc.right)},
+                    {"toolbarPanelBottom", static_cast<int>(extPanelRc.bottom)},
+                    {"toolbarWidth", effectiveToolbarW},
+                    {"toolbarHeight", effectiveToolbarH},
                     {"textBtnCenterX", static_cast<int>(std::lround((txtRect.left + txtRect.right) * 0.5f))},
                     {"textBtnCenterY", static_cast<int>(std::lround((txtRect.top + txtRect.bottom) * 0.5f))},
                     {"invertBtnCenterX", static_cast<int>(std::lround((invRect.left + invRect.right) * 0.5f))},
                     {"invertBtnCenterY", static_cast<int>(std::lround((invRect.top + invRect.bottom) * 0.5f))},
+                    {"extTextBtnScreenX", hasExtTextBtn ? static_cast<int>((extTextBtnRc.left + extTextBtnRc.right) / 2) : 0},
+                    {"extTextBtnScreenY", hasExtTextBtn ? static_cast<int>((extTextBtnRc.top + extTextBtnRc.bottom) / 2) : 0},
+                    {"extInvertBtnScreenX", hasExtInvertBtn ? static_cast<int>((extInvertBtnRc.left + extInvertBtnRc.right) / 2) : 0},
+                    {"extInvertBtnScreenY", hasExtInvertBtn ? static_cast<int>((extInvertBtnRc.top + extInvertBtnRc.bottom) / 2) : 0},
+                    {"extGroupBtnScreenX", hasExtGroupBtn ? static_cast<int>((extGroupBtnRc.left + extGroupBtnRc.right) / 2) : 0},
+                    {"extGroupBtnScreenY", hasExtGroupBtn ? static_cast<int>((extGroupBtnRc.top + extGroupBtnRc.bottom) / 2) : 0},
+                    {"borderChromeVisible", borderActiveForPin},
+                    {"borderChromeCaptureExcluded", borderActiveForPin && borderChrome.isCaptureExcluded()},
+                    {"borderChromeTopStripBottom", static_cast<int>(borderTopStrip.bottom)},
                     {"copyFloatingCenterX", static_cast<int>(std::lround((copyFloatingRect.left + copyFloatingRect.right) * 0.5f))},
                     {"copyFloatingCenterY", static_cast<int>(std::lround((copyFloatingRect.top + copyFloatingRect.bottom) * 0.5f))},
                     {"pressedToolbarBtn", pin->pressedToolbarBtn()},
@@ -3151,7 +3186,7 @@ public:
                     {"isFolded", pin->isFolded()},
                     {"opacity", pin->opacity()},
                     {"lastChromeIsDark", pin->lastChromeIsDark()},
-                    {"lastToolbarIsDark", pin->lastToolbarIsDark()},
+                    {"lastToolbarIsDark", effectiveToolbarIsDark},
                     {"lastRenderedPixelGrid", pin->lastRenderedPixelGrid()},
                     {"lastRenderedOcrBadge", pin->lastRenderedOcrBadge()},
                     {"activeHudBadgeText", tools3000::core::WinUtils::wstringToUtf8(pin->activeHudBadgeText())}
@@ -3498,6 +3533,7 @@ public:
         tools3000::core::MainThreadDispatcher::instance().drain();
         ScrollCaptureOverlay::instance().hide();
         PinFloatingBarWindow::instance().shutdown();
+        PinBorderChromeWindow::instance().shutdown();
         PinContextMenu::instance().shutdown();
         PinGroupBarOverlay::instance().shutdown();
         RecordingIndicator::instance().onPause(nullptr);

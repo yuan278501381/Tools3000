@@ -1,14 +1,17 @@
 #pragma once
 // ─────────────────────────────────────────────────────────────────────────────
-// PinFloatingBarWindow.h — 小尺寸贴图外置无焦点微晶浮条宿主窗口
+// PinFloatingBarWindow.h — 贴图全尺寸统一外置无焦点微晶浮条宿主窗口
 //
 // 职责:
-//   当贴图客户区过小或过扁（如单行文字条 120x28px），无法在不裁切/不遮挡正文的前提下
-//   于贴图内部容纳「悬停工具栏」「选中文字工坊」或「原位改字精调条」时，自动弹出贴靠于
-//   贴图外沿（正上方/正下方，并智能钳制在当前显示器工作区内）的独立无焦点微晶分层浮窗：
+//   将贴图的「悬停快捷工具栏（含分组入口）」「选中文字工坊」与「原位改字精调条」统一渲染于
+//   贴图外沿的独立无焦点微晶分层浮窗中，彻底杜绝控件压住贴图首行文字或被日常纯图截屏污染：
+//   - 四向智能外侧避让停靠：Above（首选上方）-> Below（下方）-> RightOutside / LeftOutside
+//     （超长竖图上下顶满工作区时自动靠两侧外沿）-> InsideTop（仅真·全屏巨图兜底）
+//   - 明确不挂载 WDA_EXCLUDEFROMCAPTURE：框选贴图本体天然 0 控件污染，而制作功能演示或问题反馈
+//     截图时拉大框选即可完整截出工具栏（由项目负责人 2026-12-08 明确拍板）
 //   - WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED，绝不抢夺焦点
-//   - 懒加载按需创建，隐藏即释放 DIB/DC，零常驻内存开销
-//   - 贴图与浮条间内置安全悬停走廊桥接（Hover Bridge），鼠标跨缝移上浮条零闪烁
+//   - 懒加载按需创建，隐藏即释放 DIB/DC，全系统仅 1 份单例，零常驻内存开销
+//   - 内置四向安全悬停走廊桥接（Hover Bridge）与不偏移主面板的微晶 Tooltip 渲染
 //   - 遵循依赖倒置（DIP）：仅通过强类型回调与 PinWindow 通信，零双向头文件耦合
 //
 // 版权声明: Copyright (c) 2026 Yy1 (yuan278501381). All rights reserved.
@@ -42,10 +45,19 @@ enum class PinFloatingBarKind : int {
     TextReplaceControls = 3,
 };
 
+enum class PinFloatingBarDockSide : int {
+    Above = 0,
+    Below = 1,
+    RightOutside = 2,
+    LeftOutside = 3,
+    InsideTop = 4,
+};
+
 struct PinFloatingBarItem {
     int commandId = -1;
     CaptureIconId icon = CaptureIconId::None;
     std::wstring label;
+    std::wstring tooltip;
     bool hasIcon = true;
     bool isDivider = false;
     bool isActive = false;
@@ -53,7 +65,9 @@ struct PinFloatingBarItem {
     bool isPrimary = false;
     bool isColorDot = false;
     bool isStaticLabel = false;
+    bool hasLeadingDot = false;
     D2D1_COLOR_F dotColor{1.0f, 1.0f, 1.0f, 1.0f};
+    D2D1_COLOR_F leadingDotColor{1.0f, 1.0f, 1.0f, 1.0f};
     D2D1_COLOR_F customAccent{0.0f, 0.0f, 0.0f, 0.0f};
     bool hasCustomAccent = false;
     float fixedWidthDip = 0.0f;
@@ -64,6 +78,7 @@ struct PinFloatingBarPlacement {
     SIZE windowSize{0, 0};
     D2D1_RECT_F panelRect{};
     bool placedBelow = false;
+    PinFloatingBarDockSide dockSide = PinFloatingBarDockSide::Above;
 };
 
 struct PinFloatingBarShowRequest {
@@ -74,7 +89,7 @@ struct PinFloatingBarShowRequest {
     bool sticky = false; // true = 选字工坊/原位改字态，不因鼠标离开贴图自动收起
     bool preferAbove = true;
     std::vector<PinFloatingBarItem> items;
-    std::function<void(int commandId, bool shiftHeld)> onCommand;
+    std::function<void(int commandId, bool shiftHeld, POINT anchorScreenPt)> onCommand;
     std::function<void()> onHoverLeave;
 };
 
@@ -82,7 +97,7 @@ class PinFloatingBarWindow {
 public:
     static PinFloatingBarWindow& instance();
 
-    /// 纯几何停靠布局计算（无 Win32 窗口副作用，供主流程与单元测试共用 SSOT）
+    /// 纯几何四向停靠布局计算（无 Win32 窗口副作用，供主流程与单元测试共用 SSOT）
     static PinFloatingBarPlacement computeDockedPlacement(
         const RECT& pinScreenRect,
         float panelWidthPx,
@@ -104,7 +119,11 @@ public:
     bool isVisible() const noexcept { return m_visible && m_hwnd && IsWindow(m_hwnd); }
     HWND ownerHwnd() const noexcept { return m_ownerHwnd; }
     PinFloatingBarKind activeKind() const noexcept { return m_kind; }
+    PinFloatingBarDockSide activeDockSide() const noexcept { return m_dockSide; }
     HWND hwnd() const noexcept { return m_hwnd; }
+    bool lastRenderedIsDark() const noexcept { return m_lastRenderedIsDark; }
+    RECT panelScreenRect() const noexcept;
+    bool itemScreenRectByCommand(int commandId, RECT& outRect) const noexcept;
 
 private:
     PinFloatingBarWindow() = default;
@@ -126,6 +145,7 @@ private:
     bool ensureGraphicsResources(float dpiScale);
     void releaseSurface() noexcept;
     float measureTextWidth(const std::wstring& text) const;
+    float measureTooltipWidth(const std::wstring& text) const;
     void rebuildLayoutAndRender();
     int hitTestItem(float localX, float localY) const noexcept;
 
@@ -136,13 +156,16 @@ private:
     HWND m_ownerHwnd = nullptr;
     RECT m_pinScreenRect{};
     RECT m_windowScreenRect{};
+    RECT m_panelScreenRect{};
     float m_dpiScale = 1.0f;
     PinFloatingBarKind m_kind = PinFloatingBarKind::Hidden;
+    PinFloatingBarDockSide m_dockSide = PinFloatingBarDockSide::Above;
     bool m_sticky = false;
     bool m_preferAbove = true;
     bool m_visible = false;
     bool m_trackingMouse = false;
     bool m_placedBelow = false;
+    bool m_lastRenderedIsDark = true;
     int m_hoveredIndex = -1;
     int m_pressedIndex = -1;
 
@@ -151,7 +174,7 @@ private:
     D2D1_RECT_F m_panelRect{};
     SIZE m_windowSize{0, 0};
 
-    std::function<void(int commandId, bool shiftHeld)> m_onCommand;
+    std::function<void(int commandId, bool shiftHeld, POINT anchorScreenPt)> m_onCommand;
     std::function<void()> m_onHoverLeave;
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
@@ -159,6 +182,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_labelFmt;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_centerFmt;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_tooltipFmt;
     float m_cachedFontScale = 0.0f;
     int m_cachedLangId = -1;
 

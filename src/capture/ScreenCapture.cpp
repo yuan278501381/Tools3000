@@ -30,6 +30,7 @@
 #include "capture/ScrollCaptureOverlay.h"
 #include "capture/ScrollCaptureEditorOverlay.h"
 #include "capture/PinWindow.h"
+#include "capture/PinBorderChromeWindow.h"
 #include "capture/CaptureHistory.h"
 #include <commdlg.h>
 #include <array>
@@ -735,6 +736,10 @@ CaptureResult ScreenCapture::captureRegion(const CaptureRegion& region, const Ca
 // ─────────────────────────────────────────────────────────────────────────────
 
 std::unique_ptr<cv::Mat> ScreenCapture::captureScreen(const CaptureRegion& region) {
+    struct ScopedBorderSuspend {
+        ScopedBorderSuspend() noexcept { PinBorderChromeWindow::instance().suspendForCapture(); }
+        ~ScopedBorderSuspend() noexcept { PinBorderChromeWindow::instance().resumeAfterCapture(); }
+    } borderGuard;
     auto backend = createCaptureBackend();
     std::string backendError;
     if (backend && backend->initialize(region, backendError)) {

@@ -30,6 +30,7 @@
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinContextMenu.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinBorderChromeWindow.h"
 #include "core/events/EventBus.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/ipc/MessageBridge.h"
@@ -241,6 +242,7 @@ bool PinWindow::compressCpuImagesToCold() {
 void PinWindow::enterHiddenDormantState() {
     if (m_hwnd) {
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+        PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     }
     stopZoomAnimation(false);
     m_bitmap.Reset();
@@ -447,6 +449,7 @@ void PinWindow::close() {
     PinContextMenu::instance().dismiss();
     if (m_hwnd) {
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+        PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     }
     clearTranslationState();
     releaseGraphicsResources();
@@ -489,6 +492,7 @@ void PinWindow::close() {
 void PinWindow::closeAll() {
     PinContextMenu::instance().dismiss();
     PinFloatingBarWindow::instance().hide();
+    PinBorderChromeWindow::instance().hide();
     std::vector<std::shared_ptr<PinWindow>> targets = std::move(s_instances);
     s_instances.clear();
     for (auto& pin : targets) {
@@ -521,6 +525,7 @@ void PinWindow::closeAll() {
     PinGroupBarOverlay::instance().shutdown();
     if (s_ocrShuttingDown.load(std::memory_order_acquire)) {
         PinFloatingBarWindow::instance().shutdown();
+        PinBorderChromeWindow::instance().shutdown();
         PinZoomStage::unregisterWindowClass();
         UnregisterClassW(PIN_CLASS, GetModuleHandleW(nullptr));
         s_classRegistered = false;
@@ -597,6 +602,17 @@ bool PinWindow::isPinBorderEnabled() noexcept {
     return tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowBorder", true);
 }
 
+bool PinWindow::isHoverToolbarVisible() const noexcept {
+    if (m_hoverAlpha > 0.01f &&
+        m_toolbarRect.right > m_toolbarRect.left &&
+        m_toolbarRect.bottom > m_toolbarRect.top) {
+        return true;
+    }
+    const auto& bar = PinFloatingBarWindow::instance();
+    return m_hwnd && bar.isVisible() && bar.ownerHwnd() == m_hwnd &&
+           bar.activeKind() == PinFloatingBarKind::HoverToolbar;
+}
+
 void PinWindow::toggleHideAll() {
     const bool zh = tools3000::core::isUiLanguageChinese();
     size_t aliveCount = 0;
@@ -631,6 +647,7 @@ void PinWindow::toggleHideAll() {
 
     if (!show) {
         PinFloatingBarWindow::instance().hide();
+        PinBorderChromeWindow::instance().hide();
     }
 
     size_t affectedCount = 0;
@@ -1685,8 +1702,10 @@ bool PinWindow::startOrUpdateZoomStage(const RECT& currentPinRect, double initia
         return false;
     }
 
-    // 舞台首帧已提交并置顶显现：立即将原 PinWindow 视觉隐身但完整保留焦点与可见标志
+    // 舞台首帧已提交并置顶显现：立即将原 PinWindow 视觉隐身但完整保留焦点与可见标志，同时隐藏外置装饰防缩放期间静止残留
     m_zoomStageActive = true;
+    PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     SetLayeredWindowAttributes(m_hwnd, 0, 0, LWA_ALPHA);
     return true;
 }
@@ -2381,6 +2400,7 @@ void PinWindow::toggleFold() {
     m_dpiScale = dpiScale;
     if (!m_folded) {
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+        PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
         GetWindowRect(m_hwnd, &m_unfoldedRect);
         m_folded = true;
         clearTranslateBarState();
