@@ -197,6 +197,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/WatermarkRenderer.cpp
     src/capture/TextReplaceEngine.cpp
     src/capture/InPlaceTranslateEngine.cpp
+    src/capture/TransientResultOverlay.cpp
     src/capture/MarkupEngine.cpp
     src/capture/MarkupEngineEffects.cpp
     src/capture/MarkupEngineShapes.cpp
@@ -429,6 +430,7 @@ set(OCR_OBJECT_SOURCES
     src/ocr/OcrWorkerHost.cpp
     src/ocr/OcrTableReconstructor.cpp
     src/ocr/OcrResultWindow.cpp
+    src/ocr/OcrResultWindowWorkbench.cpp
 )
 add_library(ocr_objects OBJECT ${OCR_OBJECT_SOURCES})
 target_include_directories(ocr_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
@@ -447,6 +449,7 @@ set(SEARCH_OBJECT_SOURCES
     src/search/BrowserBookmarkIndex.cpp
     src/search/SystemCommandCatalog.cpp
     src/search/InstalledAppIndex.cpp
+    src/search/EverythingIpcBridge.cpp
 )
 add_library(search_objects OBJECT ${SEARCH_OBJECT_SOURCES})
 target_include_directories(search_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
@@ -1015,11 +1018,17 @@ if(BUILD_TESTING)
     add_executable(Tools3000NativeOverlayPreview EXCLUDE_FROM_ALL
         tests/visual/native_overlay_preview.cpp
         src/keycast/KeycastOverlay.cpp
+        src/ocr/OcrTableReconstructor.cpp
         src/ocr/OcrResultWindow.cpp
+        src/ocr/OcrResultWindowWorkbench.cpp
         src/ui/ToastOverlay.cpp
     )
     target_include_directories(Tools3000NativeOverlayPreview PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(OpenCV_FOUND)
+        target_include_directories(Tools3000NativeOverlayPreview PRIVATE ${OpenCV_INCLUDE_DIRS})
+    endif()
     target_link_libraries(Tools3000NativeOverlayPreview PRIVATE Tools3000Core
+        opencv_core opencv_imgproc
         d2d1 dwrite shcore user32 gdi32 dwmapi msimg32)
 
     # Cross-process IFileDialog integration gate. It is intentionally

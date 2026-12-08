@@ -488,4 +488,30 @@ describe('V-01 GeneralPage Theme & Accent Broadcast Synchronization', () => {
     expect(localStorage.getItem('tools3000:accent-color')).toBe('violet');
     expect(document.documentElement.getAttribute('data-accent')).toBe('violet');
   });
+
+  it('switches interface font between isolated bundled Noto Sans SC and native Windows system font (#138)', async () => {
+    await act(async () => {
+      render(<GeneralPage />);
+    });
+
+    expect(document.documentElement.getAttribute('data-ui-font')).toBe('bundled');
+
+    const systemFontBtn = screen.getByRole('radio', { name: 'System Default (Microsoft YaHei UI)' });
+    await act(async () => {
+      fireEvent.click(systemFontBtn);
+    });
+
+    expect(document.documentElement.getAttribute('data-ui-font')).toBe('system');
+    expect(localStorage.getItem('tools3000:ui-font')).toBe('system');
+    expect(bridgeSpy).toHaveBeenCalledWith('general.updateSettings', { fontFamily: 'system' });
+
+    const bundledFontBtn = screen.getByRole('radio', { name: 'Built-in Noto Sans SC (Recommended)' });
+    await act(async () => {
+      fireEvent.click(bundledFontBtn);
+    });
+
+    expect(document.documentElement.getAttribute('data-ui-font')).toBe('bundled');
+    expect(localStorage.getItem('tools3000:ui-font')).toBe('auto');
+    expect(bridgeSpy).toHaveBeenCalledWith('general.updateSettings', { fontFamily: 'auto' });
+  });
 });

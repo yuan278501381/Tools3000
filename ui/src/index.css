@@ -1,16 +1,25 @@
 /* ─────────────────────────────────────────────────────────────────────────────
  * Tools3000 设计系统 — 全局 CSS 变量 & 基础样式
  *
- * 采用方案 B: 单字重极简无损思源黑体架构 (1.10 MB 单文件 · 0 碎片 · 浑然一体现代字面)
+ * 采用方案 B (隔离命名版): 单字重无损 TrueType 思源黑体 500 (1.10 MB 单文件 · 0 碎片)
+ * 使用私有字族名 'Tools3000 Sans SC' 并移除模糊 local(...) 匹配，彻底杜绝用户本机
+ * 安装的极细 (Thin/ExtraLight) 或无 96dpi Hinting 的 CFF 思源黑体劫持渲染 (#138)。
  * ───────────────────────────────────────────────────────────────────────────── */
 
 @font-face {
-  font-family: 'Noto Sans SC';
+  font-family: 'Tools3000 Sans SC';
   font-style: normal;
   font-display: swap;
-  font-weight: 500 700;
-  src: local('Source Han Sans SC'), local('Noto Sans SC'), local('Source Han Sans CN'),
-       url('./assets/fonts/noto-sans-sc-500.woff2') format('woff2');
+  font-weight: 500;
+  src: url('./assets/fonts/noto-sans-sc-500.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Tools3000 Sans SC';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url('./assets/fonts/noto-sans-sc-500.woff2') format('woff2');
 }
 
 /* ── CSS 变量 (暗色主题 = 默认 · 曜石工坊 Obsidian Atelier) ──────────────── */
@@ -118,8 +127,8 @@
   --z-toast: 10500;
   --z-resize-handles: 99999;
 
-  /* 字体栈: 方案 B 单字重无损思源黑体优先 (Noto Sans SC · 饱满现代几何大中宫) */
-  --font-sans: "Noto Sans SC", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  /* 字体栈: 方案 B 隔离单字重无损思源黑体优先 (杜绝本机残缺/极细思源黑体劫持) */
+  --font-sans: "Tools3000 Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-mono: "Cascadia Code", "Cascadia Mono", "Segoe UI Mono", "Consolas", "PingFang SC", "Microsoft YaHei UI", monospace;
 
   /* ── 世界级排版令牌系统 (World-Class Typography Token System) ───────────── */
@@ -169,7 +178,7 @@
 
 /* 多语言原生字体栈回退（0 安装包膨胀，确保繁中/日/韩/俄/拉丁语系原生清晰渲染） */
 :root:lang(zh-TW) {
-  --font-sans: "Microsoft JhengHei UI", "PingFang TC", "Noto Sans TC", "Noto Sans SC", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --font-sans: "Microsoft JhengHei UI", "PingFang TC", "Noto Sans TC", "Tools3000 Sans SC", "Segoe UI Variable Text", "Segoe UI", sans-serif;
 }
 :root:lang(ja) {
   --font-sans: "Yu Gothic UI", "Meiryo UI", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Segoe UI Variable Text", "Segoe UI", sans-serif;
@@ -188,12 +197,19 @@
 :root:lang(it),
 :root:lang(id),
 :root:lang(en) {
-  --font-sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", "Noto Sans SC", "Microsoft YaHei UI", sans-serif;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", "Tools3000 Sans SC", "Microsoft YaHei UI", sans-serif;
 }
 :root:lang(ar) {
   --font-sans: "Segoe UI", "Tahoma", "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, sans-serif;
   --leading-normal: 1.65;
   --leading-relaxed: 1.75;
+}
+
+/* 用户显式选择「系统默认字体」时：使用 Windows 原生 ClearType 锐利字族（简中优先微软雅黑 UI） */
+:root[data-ui-font="system"],
+:root[data-ui-font="system"]:lang(zh-CN),
+:root[data-ui-font="system"]:lang(en) {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 /* 阿拉伯语连笔保护：负字距会切断阿拉伯语字母连接，必须在阿拉伯语/RTL 下强制归零 */

@@ -453,7 +453,11 @@
     "dndProcessBlacklistTitle": "Liste Globale des Processus Ne Pas Déranger",
     "dndProcessBlacklistDesc": "Met automatiquement en pause les raccourcis globaux, gestes souris, remappages clavier, WindowKit et incrustations Tools3000 lorsqu'un processus listé est au premier plan. Synchronisée avec Raccourcis ; prend en charge .exe et .bin.",
     "dndProcessBlacklistEmpty": "Aucun processus ajouté. Saisissez un nom ci-dessus ou choisissez parmi les applications actives (ex. League of Legends.exe, game.bin).",
-    "dndProcessBlacklistPickerTitle": "Choisir un processus actif pour Ne Pas Déranger"
+    "dndProcessBlacklistPickerTitle": "Choisir un processus actif pour Ne Pas Déranger",
+    "uiFontTitle": "Police de l’interface",
+    "uiFontDesc": "Utilise la police intégrée Noto Sans SC (isolée des polices locales défectueuses) ou bascule sur les polices système Windows.",
+    "uiFontBundled": "Noto Sans SC intégrée (Recommandé)",
+    "uiFontSystem": "Police système par défaut (Windows)"
   },
   "plugins": {
     "capabilities": "Capacités du module",
@@ -1199,7 +1203,13 @@
     "deepPackImpactNote": "Sans ce pack : utilise l'OCR intégré de Windows (texte net). Installé : gain majeur de précision sur les scènes complexes, 100 % hors ligne.",
     "inpaintPackImpactNote": "Inutile pour les documents, tableaux ou fonds unis ; facultatif pour les photos texturées et affiches.",
     "inpaintAcceptableUseNotice": "Réservé à la mise en page légitime de documents, à la traduction de captures d'écran et à l'anonymisation de démonstrations. Ne pas utiliser pour falsifier des relevés financiers, discussions, documents officiels ou supprimer des filigranes de droits d'auteur.",
-    "scriptModeLabel": "Mode de détection de langue"
+    "scriptModeLabel": "Mode de détection de langue",
+    "capturePresentationTitle": "Affichage après OCR de capture",
+    "capturePresentationDesc": "Totalement indépendant des épingles : ouvre l’atelier sur place par défaut, avec traduction et épinglage en un clic.",
+    "presentationWorkbench": "Atelier sur place (Recommandé · Sans épinglage auto)",
+    "presentationEphemeral": "Superposition éphémère sur place (Échap pour fermer)",
+    "presentationPin": "Épingler la capture sur place (Texte en direct classique)",
+    "presentationSilentCopy": "Copier silencieusement uniquement (Sans fenêtre)"
   },
   "gesture": {
     "title": "Paramètres des gestes de souris",
@@ -2941,7 +2951,31 @@
     "windowResidencyAuto": "Libération auto (Par défaut)",
     "windowResidencyResident": "Toujours résidente (Instantané)",
     "windowResidencyAutoDesc": "Par défaut : libère le moteur de rendu de la fenêtre de recherche après 5 à 20 min d’inactivité pour économiser la mémoire ; la réouverture prend ~2 s.",
-    "windowResidencyResidentDesc": "Mode instantané : aucun préchargement au démarrage ; garde la fenêtre chaude après la première ouverture (suspendue à ~0 % CPU), ouvrant Alt+Space en ~30–80 ms (+70–120 Mo de RAM)."
+    "windowResidencyResidentDesc": "Mode instantané : aucun préchargement au démarrage ; garde la fenêtre chaude après la première ouverture (suspendue à ~0 % CPU), ouvrant Alt+Space en ~30–80 ms (+70–120 Mo de RAM).",
+    "serviceRunningMft": "Actif : Moteur MFT + USN temps réel (Service système · Natif)",
+    "serviceRunningFallback": "Actif : Parcours de répertoires standard (Mode portable sans élévation)",
+    "serviceRunningMixed": "Actif : Mode hybride (NTFS MFT + Parcours de répertoires)",
+    "serviceRunningFallbackDesc": "Indexation actuelle sans droits administrateur par parcours de dossiers. Installez le service système une fois pour activer NTFS MFT + USN sans UAC.",
+    "serviceStandbyScm": "Veille à la demande (Service MFT prêt · Réveil sans UAC)",
+    "serviceStandbyPortableDesc": "Service système non encore enregistré (mode portable). Installez le service MFT une fois pour activer l’indexation NTFS instantanée.",
+    "installSystemServiceBtn": "Installer le service MFT système (UAC unique)",
+    "installServiceSuccess": "Service MFT système installé. Les recherches suivantes réveilleront NTFS MFT + USN sans UAC.",
+    "installServiceCancelled": "Élévation UAC annulée ; le mode portable reste actif.",
+    "installServiceFailed": "Échec de l’installation du service de recherche système",
+    "indexTechFallbackDesc": "Parcours de répertoires de secours (sans accès MFT / USN)",
+    "indexTechMixedDesc": "NTFS MFT + USN ({{mft}} volume(s)) et Parcours ({{fb}} volume(s))",
+    "daemonModeScmDesc": "Service système Windows (LocalSystem · DEMAND_START · Réveil sans UAC)",
+    "daemonModePortableDesc": "Processus utilisateur portable (Sans UAC · Parcours de répertoires)",
+    "everythingIpcGroupTitle": "Intégration aux gestionnaires de fichiers (Pont Everything IPC)",
+    "everythingIpcToggleTitle": "Activer le pont de compatibilité Everything 1.4 IPC",
+    "everythingIpcToggleDesc": "Permet à Directory Opus, Total Commander et aux outils Everything SDK d’interroger Tools3000 directement. Désactivé par défaut ; s’efface devant Everything natif et ne réveille le service qu’à la réception d’une requête.",
+    "everythingIpcStatusTitle": "État du pont",
+    "everythingIpcConflictDesc": "Fenêtre Everything native détectée — le pont Tools3000 s’est effacé automatiquement pour éviter tout conflit.",
+    "everythingIpcActiveDesc": "En écoute sur EVERYTHING_TASKBAR_NOTIFICATION (DEMAND_START préservé · {{count}} requête(s) externe(s) traitée(s)).",
+    "everythingIpcInactiveDesc": "Désactivé. Activez l’interrupteur ci-dessus pour exposer la recherche Tools3000 aux gestionnaires compatibles.",
+    "everythingIpcBadgeYielded": "Cédé à Everything natif",
+    "everythingIpcBadgeActive": "Actif · En veille",
+    "everythingIpcBadgeOff": "Désactivé"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3829,7 +3863,12 @@
     "modeFreeDualDesc": "Edge / Google gratuit avec basculement automatique. Rapide et stable pour les recherches fréquentes",
     "modeCustomTitle": "API personnalisée / Modèle local",
     "modeCustomDesc": "Connectez OpenAI, DeepSeek, Gemini, DeepL ou Ollama hors ligne avec clés chiffrées",
-    "presetDeepL": "API officielle DeepL"
+    "presetDeepL": "API officielle DeepL",
+    "capturePresentationTitle": "Affichage de la traduction de capture",
+    "capturePresentationDesc": "Indépendant des épingles par défaut : affiche la traduction sur place sans épingler (Tab pour l’original, Échap pour fermer, ou épinglage en un clic).",
+    "presentationEphemeral": "Superposition éphémère sur place (Recommandé · Sans pin)",
+    "presentationWorkbench": "Atelier sur place (Avec texte côte à côte)",
+    "presentationPin": "Épingler la capture sur place"
   },
   "searchExternal": {
     "groupTitle": "Interface CLI et agent IA (MCP)",

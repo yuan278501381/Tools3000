@@ -82,8 +82,16 @@ interface SearchSettings {
   autoScopeActiveFolder?: boolean;
   customExcludedPaths?: string[];
   externalApiEnabled?: boolean;
+  everythingIpcCompat?: boolean;
   externalApiExcludePaths?: string;
   externalApiAllowedRoots?: string;
+}
+
+interface EverythingIpcStatusDto {
+  enabled: boolean;
+  active: boolean;
+  conflictWithNativeEverything: boolean;
+  handledQueries: number;
 }
 
 interface ServiceStatus {
@@ -98,6 +106,15 @@ interface ServiceStatus {
   keepWindowResident?: boolean;
   idleSeconds?: number;
   lastTrimmedAt?: number;
+  serviceRunMode?: 'scm_system' | 'portable_process' | 'standby';
+  indexBackend?: 'mft_usn' | 'directory_walk' | 'mixed' | 'initializing' | 'standby';
+  mftDriveCount?: number;
+  fallbackDriveCount?: number;
+  scmServiceInstalled?: boolean;
+  scmBinaryMatches?: boolean;
+  isPortableMode?: boolean;
+  isElevated?: boolean;
+  everythingIpc?: EverythingIpcStatusDto;
 }
 
 interface PluginListItem {
@@ -162,6 +179,7 @@ export const SearchPage: FC = () => {
     autoScopeActiveFolder: false,
     customExcludedPaths: [],
     externalApiEnabled: false,
+    everythingIpcCompat: false,
     externalApiExcludePaths: '',
     externalApiAllowedRoots: '',
   });
@@ -185,6 +203,7 @@ export const SearchPage: FC = () => {
   const [waking, setWaking] = useState(false);
   const [trimming, setTrimming] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [installingService, setInstallingService] = useState(false);
 
   const getHotkey = (name: string) => hotkeys.find((h) => h.name === name);
 
@@ -434,6 +453,42 @@ export const SearchPage: FC = () => {
       }
     } catch {
       // 错误已由 bridgeRequest 自动提示失败
+    }
+  };
+
+  const installSystemService = async () => {
+    if (installingService) return;
+    setInstallingService(true);
+    try {
+      const res = await bridgeRequest<{
+        success?: boolean;
+        cancelled?: boolean;
+        error?: string;
+      }>('search.installSystemService');
+      if (res?.success) {
+        toast.success(
+          t(
+            'searchPage.installServiceSuccess',
+            'System MFT search service installed. Future searches will wake NTFS MFT + USN directly with zero UAC.',
+          ),
+        );
+        const refreshed = await bridgeRequest<ServiceStatus>('search.getServiceStatus').catch(() => null);
+        if (refreshed && typeof refreshed === 'object') {
+          setServiceStatus((prev) => ({ ...prev, ...refreshed, running: refreshed.running ?? refreshed.available }));
+        }
+      } else if (res?.cancelled) {
+        toast.info(t('searchPage.installServiceCancelled', 'UAC prompt cancelled; portable directory-walk mode remains active.'));
+      } else {
+        toast.error(t('searchPage.installServiceFailed', 'Failed to install system search service'), {
+          description: res?.error,
+        });
+      }
+    } catch (error) {
+      toast.error(t('searchPage.installServiceFailed', 'Failed to install system search service'), {
+        description: String(error),
+      });
+    } finally {
+      setInstallingService(false);
     }
   };
 
@@ -1005,16 +1060,46 @@ export const SearchPage: FC = () => {
                 <div className="status-info">
                   <h3 className="status-title">
                     {isServiceRunning
-                      ? t('searchPage.serviceRunning', 'Indexing Engine Running (Local Named Pipe)')
-                      : t('searchPage.serviceStandby', 'On-Demand Standby (Instant Wake on First Search)')}
+                      ? serviceStatus.indexBackend === 'directory_walk'
+                        ? t('searchPage.serviceRunningFallback', 'Running: Standard User Directory Walk (Portable Fallback)')
+                        : serviceStatus.indexBackend === 'mixed'
+                          ? t('searchPage.serviceRunningMixed', 'Running: Hybrid Mode (NTFS MFT + Directory Walk)')
+                          : t('searchPage.serviceRunningMft', 'Running: MFT + USN Real-Time Engine (System Service · Built-in)')
+                      : serviceStatus.scmServiceInstalled
+                        ? t('searchPage.serviceStandbyScm', 'On-Demand Standby (System MFT Service Ready · Zero-UAC Wake)')
+                        : t('searchPage.serviceStandby', 'On-Demand Standby (Instant Wake on First Search)')}
                   </h3>
                   <p className="status-desc">
                     {isServiceRunning
-                      ? t('searchPage.serviceRunningDesc', 'NTFS MFT tree and USN journal monitoring are mounted and ready')
-                      : t('searchPage.serviceStandbyDesc', 'Follows zero-boot-overhead DEMAND_START policy; wakes automatically on first search or click Wake Engine Now.')}
+                      ? serviceStatus.indexBackend === 'directory_walk'
+                        ? t(
+                            'searchPage.serviceRunningFallbackDesc',
+                            'Running without administrator privileges using directory traversal. Install the system service once to unlock millisecond NTFS MFT + USN real-time indexing for standard users.',
+                          )
+                        : t('searchPage.serviceRunningDesc', 'NTFS MFT tree and USN journal monitoring are mounted and ready')
+                      : serviceStatus.scmServiceInstalled
+                        ? t('searchPage.serviceStandbyDesc', 'Follows zero-boot-overhead DEMAND_START policy; wakes automatically on first search or click Wake Engine Now.')
+                        : t(
+                            'searchPage.serviceStandbyPortableDesc',
+                            'System service not registered yet (portable mode). Standard users will fall back to directory traversal unless you install the system MFT service once.',
+                          )}
                   </p>
                 </div>
                 <div className="service-status-actions">
+                  {(!serviceStatus.scmServiceInstalled || serviceStatus.indexBackend === 'directory_walk') && (
+                    <Button
+                      variant="secondary"
+                      onClick={() => void installSystemService()}
+                      disabled={installingService || waking || checking || stopping}
+                    >
+                      {installingService ? (
+                        <RotateCw size={14} className="uikit-spin-icon" aria-hidden="true" />
+                      ) : (
+                        <ShieldCheck size={14} aria-hidden="true" />
+                      )}
+                      {t('searchPage.installSystemServiceBtn', 'Install System MFT Service (One-Time UAC)')}
+                    </Button>
+                  )}
                   {!isServiceRunning && (
                     <Button variant="primary" onClick={() => void wakeService()} disabled={waking || checking || stopping}>
                       {waking ? (
@@ -1047,11 +1132,24 @@ export const SearchPage: FC = () => {
                 </div>
                 <div className="detail-item">
                   <span className="detail-label">{t('searchPage.indexTech', 'Indexing Architecture')}</span>
-                  <span className="detail-value">{t('searchPage.indexTechDesc', 'NTFS MFT memory tree + USN Journal incremental monitoring')}</span>
+                  <span className="detail-value">
+                    {serviceStatus.indexBackend === 'directory_walk'
+                      ? t('searchPage.indexTechFallbackDesc', 'Standard-user directory traversal fallback (no MFT / USN access)')
+                      : serviceStatus.indexBackend === 'mixed'
+                        ? t('searchPage.indexTechMixedDesc', 'NTFS MFT + USN ({{mft}} volume(s)) & Directory Walk ({{fb}} volume(s))', {
+                            mft: serviceStatus.mftDriveCount ?? 0,
+                            fb: serviceStatus.fallbackDriveCount ?? 0,
+                          })
+                        : t('searchPage.indexTechDesc', 'NTFS MFT memory tree + USN Journal incremental monitoring')}
+                  </span>
                 </div>
                 <div className="detail-item">
                   <span className="detail-label">{t('searchPage.daemonMode', 'Daemon Mode')}</span>
-                  <span className="detail-value">{t('searchPage.daemonModeDesc', 'Dual-mode adaptive (Windows Service / Standalone Windowless Daemon)')}</span>
+                  <span className="detail-value">
+                    {serviceStatus.serviceRunMode === 'scm_system' || serviceStatus.scmServiceInstalled
+                      ? t('searchPage.daemonModeScmDesc', 'Windows System Service (LocalSystem · DEMAND_START · Standard-user zero-UAC wake)')
+                      : t('searchPage.daemonModePortableDesc', 'Portable User Process (No UAC required · Directory traversal fallback)')}
+                  </span>
                 </div>
               </div>
             </div>
@@ -1224,6 +1322,58 @@ export const SearchPage: FC = () => {
               }
             }}
           />
+
+          <SettingGroup
+            title={t('searchPage.everythingIpcGroupTitle', 'Third-Party File Manager Integration (Everything IPC)')}
+            icon={<FolderSearch size={18} />}
+          >
+            <Card>
+              <Toggle
+                id="search-everything-ipc-toggle"
+                label={t('searchPage.everythingIpcToggleTitle', 'Enable Everything 1.4 IPC Compatibility Bridge')}
+                description={t(
+                  'searchPage.everythingIpcToggleDesc',
+                  'Allows Directory Opus, Total Commander, and Everything SDK tools to query Tools3000 search directly. Off by default; yields automatically if native Everything is running, and never wakes the index service until an external query arrives.',
+                )}
+                checked={settings.everythingIpcCompat ?? false}
+                onChange={async (checked) => {
+                  await saveSetting('everythingIpcCompat', checked);
+                  const refreshed = await bridgeRequest<ServiceStatus>('search.getServiceStatus').catch(() => null);
+                  if (refreshed && typeof refreshed === 'object') {
+                    setServiceStatus((prev) => ({ ...prev, ...refreshed }));
+                  }
+                }}
+              />
+              <SettingRow
+                label={t('searchPage.everythingIpcStatusTitle', 'Bridge Runtime Status')}
+                description={
+                  serviceStatus.everythingIpc?.conflictWithNativeEverything
+                    ? t(
+                        'searchPage.everythingIpcConflictDesc',
+                        'Native Everything window detected — Tools3000 bridge yielded automatically to avoid any conflict.',
+                      )
+                    : serviceStatus.everythingIpc?.active
+                      ? t(
+                          'searchPage.everythingIpcActiveDesc',
+                          'Listening on EVERYTHING_TASKBAR_NOTIFICATION (DEMAND_START preserved · {{count}} external query(s) handled).',
+                          { count: serviceStatus.everythingIpc.handledQueries ?? 0 },
+                        )
+                      : t(
+                          'searchPage.everythingIpcInactiveDesc',
+                          'Disabled. Enable the toggle above to expose Tools3000 search to compatible third-party file managers.',
+                        )
+                }
+              >
+                <CodeBadge>
+                  {serviceStatus.everythingIpc?.conflictWithNativeEverything
+                    ? t('searchPage.everythingIpcBadgeYielded', 'Yielded to Native Everything')
+                    : serviceStatus.everythingIpc?.active
+                      ? t('searchPage.everythingIpcBadgeActive', 'Active · Standby')
+                      : t('searchPage.everythingIpcBadgeOff', 'Disabled')}
+                </CodeBadge>
+              </SettingRow>
+            </Card>
+          </SettingGroup>
         </div>
       )}
 

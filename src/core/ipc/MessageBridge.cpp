@@ -3793,7 +3793,8 @@ void MessageBridge::registerBuiltinHandlers() {
         if (sanitizedPatch.contains("logRetentionDays")) {
             Logger::setRetentionDays(sanitizedPatch["logRetentionDays"].get<uint32_t>());
         }
-        if (sanitizedPatch.contains("theme") || sanitizedPatch.contains("accentColor") || sanitizedPatch.contains("trayIconTheme")) {
+        if (sanitizedPatch.contains("theme") || sanitizedPatch.contains("accentColor") ||
+            sanitizedPatch.contains("trayIconTheme") || sanitizedPatch.contains("fontFamily")) {
             const std::string effectiveTheme = config.get<std::string>("/general/theme", "system");
             WinUtils::applyNativeMenuTheme(effectiveTheme);
             EventBus::instance().publish(ThemeChangedEvent{

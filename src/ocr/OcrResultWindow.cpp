@@ -234,6 +234,18 @@ void OcrResultWindow::cleanup() {
     m_text.clear();
     m_wideText.clear();
     m_editUndoStack.clear();
+    releaseWorkbenchBitmaps();
+    m_sourceImageBgra.release();
+    m_translatedImageBgra.release();
+    m_ocrLines.clear();
+    m_ocrQrCodes.clear();
+    m_detectedTable = {};
+    m_translation = {};
+    m_showingTranslated = false;
+    m_translatingInFlight = false;
+    m_selectedCanvasLines.clear();
+    m_onPinToDesktop = {};
+    m_onRequestTranslate = {};
     clearSelection();
 }
 
@@ -343,6 +355,8 @@ void OcrResultWindow::resetColorBrushes() {
 
 void OcrResultWindow::reloadTheme() {
     resetColorBrushes();
+    createTextResources(m_scale);
+    rebuildTextLayout();
     if (m_hwnd && IsWindowVisible(m_hwnd)) {
         render();
     }
@@ -350,6 +364,7 @@ void OcrResultWindow::reloadTheme() {
 
 void OcrResultWindow::discardDeviceResources() {
     resetColorBrushes();
+    releaseWorkbenchBitmaps();
     for (auto& item : m_lines) item.layout.Reset();
     m_textLayout.Reset();
     m_textFormat.Reset();
@@ -437,33 +452,65 @@ void OcrResultWindow::updatePlacement() {
         1, static_cast<int>(workArea.right - workArea.left) - margin * 2);
     const int availableHeight = (std::max)(
         1, static_cast<int>(workArea.bottom - workArea.top) - margin * 2);
-    size.cx = (std::min)(size.cx, static_cast<LONG>(availableWidth));
-    size.cy = (std::min)(size.cy, static_cast<LONG>(availableHeight));
+
+    const OcrViewMode effMode = effectiveViewMode();
+    if (hasWorkbenchImage() && effMode == OcrViewMode::InPlace) {
+        const float padX = (OcrResultStyle::BasePadding * 2.0f + 20.0f) * scale;
+        const float padY = (OcrResultStyle::BaseHeaderHeight + OcrResultStyle::BaseFooterHeight + 20.0f) * scale;
+        const int minW = tools3000::core::dpi::scaleMetric(580, scale);
+        const int minH = tools3000::core::dpi::scaleMetric(400, scale);
+        const int maxW = (std::min)(availableWidth, tools3000::core::dpi::scaleMetric(1080, scale));
+        const int maxH = (std::min)(availableHeight, tools3000::core::dpi::scaleMetric(760, scale));
+        const int desiredW = static_cast<int>(std::ceil(static_cast<float>(m_sourceImageBgra.cols) + padX));
+        const int desiredH = static_cast<int>(std::ceil(static_cast<float>(m_sourceImageBgra.rows) + padY));
+        size.cx = std::clamp(desiredW, (std::min)(minW, maxW), (std::max)(1, maxW));
+        size.cy = std::clamp(desiredH, (std::min)(minH, maxH), (std::max)(1, maxH));
+    } else if (hasWorkbenchImage() && effMode == OcrViewMode::Split) {
+        const int targetW = tools3000::core::dpi::scaleMetric(920, scale);
+        const int targetH = tools3000::core::dpi::scaleMetric(580, scale);
+        size.cx = (std::min)(availableWidth, targetW);
+        size.cy = (std::min)(availableHeight, targetH);
+    } else {
+        size.cx = (std::min)(size.cx, static_cast<LONG>(availableWidth));
+        size.cy = (std::min)(size.cy, static_cast<LONG>(availableHeight));
+    }
 
     int x = workArea.left + (workArea.right - workArea.left - size.cx) / 2;
     int y = workArea.top + (workArea.bottom - workArea.top - size.cy) / 2;
 
     if (m_hasAnchorRect && m_anchorRect.right > m_anchorRect.left && m_anchorRect.bottom > m_anchorRect.top) {
-        const int gap = tools3000::core::dpi::scaleMetric(14, scale);
-        const int rightSpace = workArea.right - margin - m_anchorRect.right;
-        const int leftSpace = m_anchorRect.left - (workArea.left + margin);
-        if (rightSpace >= size.cx + gap) {
-            x = m_anchorRect.right + gap;
-            y = std::clamp(static_cast<int>(m_anchorRect.top),
-                           static_cast<int>(workArea.top + margin),
-                           static_cast<int>((std::max)(workArea.top + margin, workArea.bottom - margin - size.cy)));
-        } else if (leftSpace >= size.cx + gap) {
-            x = m_anchorRect.left - gap - size.cx;
-            y = std::clamp(static_cast<int>(m_anchorRect.top),
-                           static_cast<int>(workArea.top + margin),
-                           static_cast<int>((std::max)(workArea.top + margin, workArea.bottom - margin - size.cy)));
+        if (hasWorkbenchImage() && effMode != OcrViewMode::Text) {
+            // 原位工作台默认以截图选区中心就地展开并严守工作区边界，贴近原位视觉心智
+            const int anchorCx = (m_anchorRect.left + m_anchorRect.right) / 2;
+            const int anchorCy = (m_anchorRect.top + m_anchorRect.bottom) / 2;
+            const int minX = workArea.left + margin;
+            const int maxX = (std::max)(minX, static_cast<int>(workArea.right - margin - size.cx));
+            const int minY = workArea.top + margin;
+            const int maxY = (std::max)(minY, static_cast<int>(workArea.bottom - margin - size.cy));
+            x = std::clamp(anchorCx - static_cast<int>(size.cx) / 2, minX, maxX);
+            y = std::clamp(anchorCy - static_cast<int>(size.cy) / 2, minY, maxY);
         } else {
-            // 原图较宽时停靠在右侧工作区边缘，最大限度露出左侧原图区域便于双栏对照
-            x = (std::max)(static_cast<int>(workArea.left + margin),
-                           static_cast<int>(workArea.right - margin - size.cx));
-            y = std::clamp(static_cast<int>(m_anchorRect.top + gap),
-                           static_cast<int>(workArea.top + margin),
-                           static_cast<int>((std::max)(workArea.top + margin, workArea.bottom - margin - size.cy)));
+            const int gap = tools3000::core::dpi::scaleMetric(14, scale);
+            const int rightSpace = workArea.right - margin - m_anchorRect.right;
+            const int leftSpace = m_anchorRect.left - (workArea.left + margin);
+            if (rightSpace >= size.cx + gap) {
+                x = m_anchorRect.right + gap;
+                y = std::clamp(static_cast<int>(m_anchorRect.top),
+                               static_cast<int>(workArea.top + margin),
+                               static_cast<int>((std::max)(workArea.top + margin, workArea.bottom - margin - size.cy)));
+            } else if (leftSpace >= size.cx + gap) {
+                x = m_anchorRect.left - gap - size.cx;
+                y = std::clamp(static_cast<int>(m_anchorRect.top),
+                               static_cast<int>(workArea.top + margin),
+                               static_cast<int>((std::max)(workArea.top + margin, workArea.bottom - margin - size.cy)));
+            } else {
+                // 原图较宽时停靠在右侧工作区边缘，最大限度露出左侧原图区域便于双栏对照
+                x = (std::max)(static_cast<int>(workArea.left + margin),
+                               static_cast<int>(workArea.right - margin - size.cx));
+                y = std::clamp(static_cast<int>(m_anchorRect.top + gap),
+                               static_cast<int>(workArea.top + margin),
+                               static_cast<int>((std::max)(workArea.top + margin, workArea.bottom - margin - size.cy)));
+            }
         }
     }
 
@@ -485,19 +532,26 @@ void OcrResultWindow::rebuildTextLayout() {
 
     RECT client{};
     GetClientRect(m_hwnd, &client);
-    const float width = static_cast<float>(client.right - client.left);
-    const float height = static_cast<float>(client.bottom - client.top);
-    const float padding = OcrResultStyle::BasePadding * m_scale;
-    const float header = OcrResultStyle::BaseHeaderHeight * m_scale;
-    const float footer = OcrResultStyle::BaseFooterHeight * m_scale;
+    const int clientW = client.right - client.left;
+    const int clientH = client.bottom - client.top;
+    D2D1_RECT_F canvasPane{};
+    D2D1_RECT_F textPane{};
+    computePaneRects(clientW, clientH, canvasPane, textPane);
+    const float paneW = (textPane.right > textPane.left)
+        ? (textPane.right - textPane.left)
+        : (std::max)(1.0f, static_cast<float>(clientW) - OcrResultStyle::BasePadding * m_scale * 2.0f);
+    const float paneH = (textPane.bottom > textPane.top)
+        ? (textPane.bottom - textPane.top)
+        : (std::max)(1.0f, static_cast<float>(clientH) -
+                           (OcrResultStyle::BaseHeaderHeight + OcrResultStyle::BaseFooterHeight) * m_scale);
     const float indexColWidth = BaseIndexColWidth * m_scale;
     const float rowPadX = BaseRowPadX * m_scale;
     const float rowPadY = BaseRowPadY * m_scale;
     const float rowGap = BaseRowGap * m_scale;
     const float rightReserved = (BaseCopyIconAreaWidth + BaseScrollbarReserveWidth) * m_scale;
     const float contentWidth = (std::max)(
-        1.0f, width - padding * 2.0f - indexColWidth - rowPadX - rightReserved);
-    const float viewportHeight = (std::max)(1.0f, height - header - footer);
+        1.0f, paneW - indexColWidth - rowPadX - rightReserved);
+    const float viewportHeight = (std::max)(1.0f, paneH);
 
     // 按行切分并为每一行创建独立 IDWriteTextLayout，同时支持字符级拖选与原地微调编辑
     size_t start = 0;
@@ -891,6 +945,23 @@ void OcrResultWindow::clearSelection() {
 }
 
 void OcrResultWindow::copySelectionOrAll() {
+    if (isShowingTranslated() && !m_translation.translatedText.empty()) {
+        copyTranslatedText();
+        return;
+    }
+    if (effectiveViewMode() == OcrViewMode::InPlace && !m_selectedCanvasLines.empty()) {
+        const std::string selUtf8 = selectedInPlaceTextUtf8();
+        if (!selUtf8.empty()) {
+            m_copySucceeded = tools3000::core::WinUtils::copyToClipboard(selUtf8);
+            m_copiedLineIndex = -1;
+            m_copiedSelection = true;
+            m_copiedWord = false;
+            m_copiedTime = GetTickCount64();
+            if (m_hwnd) SetTimer(m_hwnd, CopyStateTimerId, CopyStateDurationMs, nullptr);
+            render();
+            return;
+        }
+    }
     if (hasSelection()) {
         const std::string selUtf8 = selectedTextUtf8();
         if (selUtf8.empty()) return;
@@ -935,16 +1006,17 @@ bool OcrResultWindow::isFooterHintSingleLine(float clientWidth) const {
 bool OcrResultWindow::computeScrollbarMetrics(
     int clientWidth, int clientHeight,
     D2D1_RECT_F& outTrackRect, D2D1_RECT_F& outThumbRect) const {
+    if (effectiveViewMode() == OcrViewMode::InPlace) return false;
     if (m_maxScroll <= 0.5f || m_totalContentHeight <= 1.0f) return false;
-    const float padding = OcrResultStyle::BasePadding * m_scale;
-    const float header = OcrResultStyle::BaseHeaderHeight * m_scale;
-    const float footer = OcrResultStyle::BaseFooterHeight * m_scale;
-    const float vpTop = header;
-    const float vpBottom = static_cast<float>(clientHeight) - footer;
+    D2D1_RECT_F canvasPane{};
+    D2D1_RECT_F textPane{};
+    computePaneRects(clientWidth, clientHeight, canvasPane, textPane);
+    const float vpTop = textPane.top;
+    const float vpBottom = textPane.bottom;
     const float vpH = vpBottom - vpTop;
-    if (vpH <= 8.0f) return false;
+    if (vpH <= 8.0f || textPane.right <= textPane.left) return false;
 
-    const float rightEdge = static_cast<float>(clientWidth) - padding;
+    const float rightEdge = textPane.right;
     outTrackRect = D2D1::RectF(rightEdge - 10.0f * m_scale, vpTop, rightEdge + 4.0f * m_scale, vpBottom);
     const float thumbH = std::clamp(vpH * (vpH / m_totalContentHeight), 24.0f * m_scale, vpH);
     const float ratio = std::clamp(m_scrollY / m_maxScroll, 0.0f, 1.0f);
@@ -956,9 +1028,13 @@ bool OcrResultWindow::computeScrollbarMetrics(
 
 D2D1_RECT_F OcrResultWindow::computeLineCopyButtonRect(int lineIndex, int clientWidth) const {
     if (lineIndex < 0 || lineIndex >= static_cast<int>(m_lines.size())) return {};
-    const float padding = OcrResultStyle::BasePadding * m_scale;
-    const float header = OcrResultStyle::BaseHeaderHeight * m_scale;
-    const float rowRight = static_cast<float>(clientWidth) - padding -
+    RECT client{};
+    if (m_hwnd) GetClientRect(m_hwnd, &client);
+    D2D1_RECT_F canvasPane{};
+    D2D1_RECT_F textPane{};
+    computePaneRects(clientWidth, (std::max)(1, static_cast<int>(client.bottom - client.top)), canvasPane, textPane);
+    const float header = textPane.top;
+    const float rowRight = textPane.right -
                            (m_maxScroll > 0.5f ? BaseScrollbarReserveWidth * m_scale : 0.0f);
     const float btnSize = 22.0f * m_scale;
     const float rowTop = header + m_lines[lineIndex].topY - m_scrollY;
@@ -970,12 +1046,18 @@ D2D1_RECT_F OcrResultWindow::computeLineCopyButtonRect(int lineIndex, int client
 OcrResultWindow::TextPosition OcrResultWindow::hitTestTextPosition(POINT clientPt) const {
     if (m_lines.empty()) return {};
 
-    const float padding = OcrResultStyle::BasePadding * m_scale;
-    const float header = OcrResultStyle::BaseHeaderHeight * m_scale;
+    RECT client{};
+    if (m_hwnd) GetClientRect(m_hwnd, &client);
+    D2D1_RECT_F canvasPane{};
+    D2D1_RECT_F textPane{};
+    computePaneRects((std::max)(1, static_cast<int>(client.right - client.left)),
+                     (std::max)(1, static_cast<int>(client.bottom - client.top)),
+                     canvasPane, textPane);
+    const float header = textPane.top;
     const float indexColWidth = BaseIndexColWidth * m_scale;
     const float rowPadX = BaseRowPadX * m_scale;
     const float rowPadY = BaseRowPadY * m_scale;
-    const float textOriginX = padding + indexColWidth + rowPadX * 0.5f;
+    const float textOriginX = textPane.left + indexColWidth + rowPadX * 0.5f;
     const float relY = static_cast<float>(clientPt.y) - header + m_scrollY;
 
     int lineIdx = 0;
@@ -1042,6 +1124,24 @@ void OcrResultWindow::showResult(const std::string& text, const RECT* anchorRect
         m_hasAnchorRect = false;
         m_anchorRect = {};
     }
+
+    // 纯文本入口清空旧工作台图像与回调，保证向后兼容 Text 模式
+    releaseWorkbenchBitmaps();
+    m_sourceImageBgra.release();
+    m_translatedImageBgra.release();
+    m_ocrLines.clear();
+    m_ocrQrCodes.clear();
+    m_detectedTable = {};
+    m_translation = {};
+    m_showingTranslated = false;
+    m_translatingInFlight = false;
+    m_selectedCanvasLines.clear();
+    m_hoverCanvasLine = -1;
+    m_hoverCanvasQr = -1;
+    m_onPinToDesktop = {};
+    m_onRequestTranslate = {};
+    m_transientNotice.clear();
+    m_transientNoticeUntil = 0;
 
     m_rawUnmergedText = text;
     m_rawUnmergedWide = tools3000::core::WinUtils::utf8ToWstring(text);
@@ -1181,6 +1281,26 @@ void OcrResultWindow::hide() {
     m_wideText.shrink_to_fit();
     m_editUndoStack.clear();
     m_editUndoStack.shrink_to_fit();
+    releaseWorkbenchBitmaps();
+    m_sourceImageBgra.release();
+    m_translatedImageBgra.release();
+    m_ocrLines.clear();
+    m_ocrLines.shrink_to_fit();
+    m_ocrQrCodes.clear();
+    m_ocrQrCodes.shrink_to_fit();
+    m_detectedTable = {};
+    m_translation = {};
+    m_showingTranslated = false;
+    m_translatingInFlight = false;
+    m_translateRequestId++;
+    m_selectedCanvasLines.clear();
+    m_hoverCanvasLine = -1;
+    m_hoverCanvasQr = -1;
+    m_isMarqueeSelecting = false;
+    m_onPinToDesktop = {};
+    m_onRequestTranslate = {};
+    m_transientNotice.clear();
+    m_transientNoticeUntil = 0;
     clearSelection();
     m_draggingScrollbar = false;
     tools3000::core::WinUtils::trimWorkingSet();
@@ -1188,7 +1308,18 @@ void OcrResultWindow::hide() {
 
 void OcrResultWindow::updateHover(POINT point) {
     const bool hoverTopClose = contains(m_btnTopCloseRect, point);
-    const bool hoverMerge = contains(m_btnMergeRect, point);
+    const bool hoverMerge = (m_btnMergeRect.right > m_btnMergeRect.left) && contains(m_btnMergeRect, point);
+    const bool hoverPin = (m_btnPinRect.right > m_btnPinRect.left) && contains(m_btnPinRect, point);
+    const bool hoverTranslate = (m_btnTranslateRect.right > m_btnTranslateRect.left) && contains(m_btnTranslateRect, point);
+    const bool hoverCanvasStyle = (m_btnCanvasStyleRect.right > m_btnCanvasStyleRect.left) && contains(m_btnCanvasStyleRect, point);
+    int hoverViewTab = -1;
+    for (int i = 0; i < 3; ++i) {
+        if (m_btnViewTabRects[i].right > m_btnViewTabRects[i].left && contains(m_btnViewTabRects[i], point)) {
+            hoverViewTab = i;
+            break;
+        }
+    }
+    const bool hoverCopyTable = (m_btnCopyTableRect.right > m_btnCopyTableRect.left) && contains(m_btnCopyTableRect, point);
     const bool hoverCopy = contains(m_btnCopyRect, point);
     const bool hoverClose = contains(m_btnCloseRect, point);
     const bool hoverStatusBadge = (!m_isLoadingState && !m_statusDetail.empty() &&
@@ -1199,11 +1330,11 @@ void OcrResultWindow::updateHover(POINT point) {
     GetClientRect(m_hwnd, &client);
     const int clientW = client.right - client.left;
     const int clientH = client.bottom - client.top;
-    const float width = static_cast<float>(clientW);
-    const float height = static_cast<float>(clientH);
-    const float padding = OcrResultStyle::BasePadding * m_scale;
     const float header = OcrResultStyle::BaseHeaderHeight * m_scale;
-    const float footer = OcrResultStyle::BaseFooterHeight * m_scale;
+
+    D2D1_RECT_F canvasPane{};
+    D2D1_RECT_F textPane{};
+    computePaneRects(clientW, clientH, canvasPane, textPane);
 
     D2D1_RECT_F trackRect{};
     D2D1_RECT_F thumbRect{};
@@ -1211,16 +1342,26 @@ void OcrResultWindow::updateHover(POINT point) {
         computeScrollbarMetrics(clientW, clientH, trackRect, thumbRect) &&
         contains(trackRect, point);
 
+    int hoverCanvasLine = -1;
+    int hoverCanvasQr = -1;
+    if (canvasPane.right > canvasPane.left && !m_isLoadingState) {
+        hoverCanvasQr = hitTestCanvasQrCode(point, canvasPane);
+        if (hoverCanvasQr < 0) {
+            hoverCanvasLine = hitTestCanvasOcrLine(point, canvasPane);
+        }
+    }
+
     int hoverLine = -1;
     int hoverCopyBtn = -1;
     bool inTextViewport = false;
     bool overLineIndex = false;
     if (!hoverScrollbar &&
-        point.x >= padding && point.x <= width - padding &&
-        point.y >= header && point.y <= height - footer) {
+        textPane.right > textPane.left &&
+        point.x >= textPane.left && point.x <= textPane.right &&
+        point.y >= textPane.top && point.y <= textPane.bottom) {
         inTextViewport = true;
-        overLineIndex = (point.x < padding + BaseIndexColWidth * m_scale);
-        const float relY = static_cast<float>(point.y) - header + m_scrollY;
+        overLineIndex = (point.x < textPane.left + BaseIndexColWidth * m_scale);
+        const float relY = static_cast<float>(point.y) - textPane.top + m_scrollY;
         for (int i = 0; i < static_cast<int>(m_lines.size()); ++i) {
             if (relY >= m_lines[i].topY && relY <= m_lines[i].topY + m_lines[i].height) {
                 hoverLine = i;
@@ -1232,32 +1373,50 @@ void OcrResultWindow::updateHover(POINT point) {
         }
     }
 
-    const bool inDragHeader = (point.y >= 0 && point.y < header && !hoverMerge && !hoverTopClose);
+    const bool anyTopBtn = hoverTopClose || hoverMerge || hoverPin || hoverTranslate ||
+                           hoverCanvasStyle || hoverViewTab >= 0;
+    const bool inDragHeader = (point.y >= 0 && point.y < header && !anyTopBtn);
     const LPCWSTR cursorId =
-        (hoverTopClose || hoverMerge || hoverCopy || hoverClose || hoverScrollbar || hoverCopyBtn >= 0 ||
-         (overLineIndex && hoverLine >= 0))
+        (anyTopBtn || hoverCopyTable || hoverCopy || hoverClose || hoverScrollbar || hoverCopyBtn >= 0 ||
+         hoverCanvasQr >= 0 || (overLineIndex && hoverLine >= 0))
             ? IDC_HAND
-            : (inTextViewport && !m_lines.empty() ? IDC_IBEAM : (inDragHeader ? IDC_SIZEALL : IDC_ARROW));
+            : ((hoverCanvasLine >= 0 || (inTextViewport && !m_lines.empty()))
+                ? IDC_IBEAM
+                : (inDragHeader ? IDC_SIZEALL : IDC_ARROW));
     SetCursor(LoadCursorW(nullptr, cursorId));
 
     if (hoverTopClose == m_hoverTopClose &&
         hoverMerge == m_hoverMerge &&
+        hoverPin == m_hoverPin &&
+        hoverTranslate == m_hoverTranslate &&
+        hoverCanvasStyle == m_hoverCanvasStyle &&
+        hoverViewTab == m_hoverViewTab &&
+        hoverCopyTable == m_hoverCopyTable &&
         hoverCopy == m_hoverCopy &&
         hoverClose == m_hoverClose &&
         hoverStatusBadge == m_hoverStatusBadge &&
         hoverScrollbar == m_hoverScrollbar &&
         hoverLine == m_hoverLineIndex &&
-        hoverCopyBtn == m_hoverLineCopyBtn) {
+        hoverCopyBtn == m_hoverLineCopyBtn &&
+        hoverCanvasLine == m_hoverCanvasLine &&
+        hoverCanvasQr == m_hoverCanvasQr) {
         return;
     }
     m_hoverTopClose = hoverTopClose;
     m_hoverMerge = hoverMerge;
+    m_hoverPin = hoverPin;
+    m_hoverTranslate = hoverTranslate;
+    m_hoverCanvasStyle = hoverCanvasStyle;
+    m_hoverViewTab = hoverViewTab;
+    m_hoverCopyTable = hoverCopyTable;
     m_hoverCopy = hoverCopy;
     m_hoverClose = hoverClose;
     m_hoverStatusBadge = hoverStatusBadge;
     m_hoverScrollbar = hoverScrollbar;
     m_hoverLineIndex = hoverLine;
     m_hoverLineCopyBtn = hoverCopyBtn;
+    m_hoverCanvasLine = hoverCanvasLine;
+    m_hoverCanvasQr = hoverCanvasQr;
     render();
 }
 
@@ -1274,6 +1433,30 @@ void OcrResultWindow::render(int retryDepth) {
 
     RECT bindRect{0, 0, width, height};
     if (FAILED(m_renderTarget->BindDC(m_memoryDc, &bindRect))) return;
+
+    renderToBoundTarget(width, height);
+
+    const HRESULT endResult = m_renderTarget->EndDraw();
+    if (endResult == D2DERR_RECREATE_TARGET) {
+        discardDeviceResources();
+        if (retryDepth < 1 && createResources()) {
+            rebuildTextLayout();
+            render(retryDepth + 1);
+        }
+        return;
+    }
+    if (FAILED(endResult)) return;
+
+    POINT source{0, 0};
+    SIZE size{width, height};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0,
+                        static_cast<BYTE>(std::clamp(m_currentAlpha, 0.0f, 255.0f)),
+                        AC_SRC_ALPHA};
+    UpdateLayeredWindow(m_hwnd, m_screenDc, nullptr, &size, m_memoryDc,
+                        &source, 0, &blend, ULW_ALPHA);
+}
+
+void OcrResultWindow::renderToBoundTarget(int width, int height) {
     if (!m_brushBg) {
         const auto pal = resolveOcrThemePalette();
         m_isDarkTheme = pal.isDark;
@@ -1294,6 +1477,7 @@ void OcrResultWindow::render(int retryDepth) {
             !brush(D2D1::ColorF(0xEF4444, 0.88f), m_brushError) ||
             !brush(pal.selection, m_brushSelection)) {
             resetColorBrushes();
+            m_renderTarget->BeginDraw();
             return;
         }
     }
@@ -1310,18 +1494,61 @@ void OcrResultWindow::render(int retryDepth) {
     const float closeWidth = OcrResultStyle::BaseCloseButtonWidth * scale;
     const float buttonGap = OcrResultStyle::BaseButtonGap * scale;
     const bool chinese = tools3000::core::isUiLanguageChinese();
+    const bool hasImg = hasWorkbenchImage();
+    const OcrViewMode effMode = effectiveViewMode();
 
     const float topCloseSz = 26.0f * scale;
-    const float mergeBtnW = (chinese ? 94.0f : 104.0f) * scale;
-    const float mergeBtnH = 26.0f * scale;
-    const float mergeBtnTop = shadowInset + (std::max)(4.0f * scale, (header - shadowInset - mergeBtnH) * 0.5f);
+    const float pillH = 26.0f * scale;
+    const float pillTop = shadowInset + (std::max)(4.0f * scale, (header - shadowInset - pillH) * 0.5f);
+    const float topGap = 7.0f * scale;
+
     m_btnTopCloseRect = D2D1::RectF(
-        width - padding - topCloseSz, mergeBtnTop,
-        width - padding, mergeBtnTop + topCloseSz);
-    const float topGap = 8.0f * scale;
-    m_btnMergeRect = D2D1::RectF(
-        m_btnTopCloseRect.left - topGap - mergeBtnW, mergeBtnTop,
-        m_btnTopCloseRect.left - topGap, mergeBtnTop + mergeBtnH);
+        width - padding - topCloseSz, pillTop,
+        width - padding, pillTop + topCloseSz);
+    float rightCursor = m_btnTopCloseRect.left - topGap;
+
+    m_btnPinRect = {};
+    if (hasImg && m_onPinToDesktop) {
+        const float pinW = (chinese ? 76.0f : 64.0f) * scale;
+        m_btnPinRect = D2D1::RectF(rightCursor - pinW, pillTop, rightCursor, pillTop + pillH);
+        rightCursor = m_btnPinRect.left - topGap;
+    }
+
+    m_btnTranslateRect = {};
+    if (hasImg && (m_onRequestTranslate || hasTranslation())) {
+        const float trW = (chinese ? 66.0f : 78.0f) * scale;
+        m_btnTranslateRect = D2D1::RectF(rightCursor - trW, pillTop, rightCursor, pillTop + pillH);
+        rightCursor = m_btnTranslateRect.left - topGap;
+    }
+
+    m_btnMergeRect = {};
+    if (effMode != OcrViewMode::InPlace) {
+        const float mergeBtnW = (chinese ? 88.0f : 98.0f) * scale;
+        m_btnMergeRect = D2D1::RectF(rightCursor - mergeBtnW, pillTop, rightCursor, pillTop + pillH);
+        rightCursor = m_btnMergeRect.left - topGap;
+    }
+
+    // 左侧分段视图切换胶囊 ([原位] | [对照] | [文本]) 与 [底图/版面] 风格按钮
+    for (int i = 0; i < 3; ++i) m_btnViewTabRects[i] = {};
+    m_btnCanvasStyleRect = {};
+    float leftCursor = padding;
+    if (hasImg) {
+        const float tabW = (chinese ? 46.0f : 54.0f) * scale;
+        const float segPad = 2.5f * scale;
+        const float segLeft = padding;
+        for (int i = 0; i < 3; ++i) {
+            const float x0 = segLeft + segPad + static_cast<float>(i) * tabW;
+            m_btnViewTabRects[i] = D2D1::RectF(x0, pillTop + 2.0f * scale, x0 + tabW, pillTop + pillH - 2.0f * scale);
+        }
+        leftCursor = m_btnViewTabRects[2].right + segPad + topGap;
+        if (effMode != OcrViewMode::Text && !isShowingTranslated()) {
+            const float styleW = (chinese ? 54.0f : 62.0f) * scale;
+            if (leftCursor + styleW + 8.0f * scale < rightCursor) {
+                m_btnCanvasStyleRect = D2D1::RectF(leftCursor, pillTop, leftCursor + styleW, pillTop + pillH);
+                leftCursor = m_btnCanvasStyleRect.right + topGap;
+            }
+        }
+    }
 
     m_btnCloseRect = D2D1::RectF(
         width - padding - closeWidth, height - padding - buttonHeight,
@@ -1330,6 +1557,15 @@ void OcrResultWindow::render(int retryDepth) {
         m_btnCloseRect.left - buttonGap - copyWidth,
         m_btnCloseRect.top, m_btnCloseRect.left - buttonGap,
         m_btnCloseRect.bottom);
+    m_btnCopyTableRect = {};
+    if (hasDetectedTable() && !isShowingTranslated() && !m_isLoadingState) {
+        const float tableW = (chinese ? 88.0f : 96.0f) * scale;
+        m_btnCopyTableRect = D2D1::RectF(
+            m_btnCopyRect.left - buttonGap - tableW,
+            m_btnCopyRect.top,
+            m_btnCopyRect.left - buttonGap,
+            m_btnCopyRect.bottom);
+    }
 
     m_renderTarget->BeginDraw();
     m_renderTarget->Clear(D2D1::ColorF(0, 0.0f));
@@ -1383,130 +1619,256 @@ void OcrResultWindow::render(int retryDepth) {
     }
     m_renderTarget->DrawRoundedRectangle(&card, m_brushBorder.Get(), border);
 
-    // 3. 顶栏标题、低噪微署名引擎来源与“合并段落”切换胶囊按钮
+    // 3. 顶栏分段切换胶囊 / 标题 / 引擎微署名 / 操作胶囊
     m_statusBadgeRect = {};
-    bool showingCopyNotice = false;
-    std::wstring title;
-    if (m_isLoadingState) {
-        title = chinese ? L"正在文字识别" : L"Recognizing Text";
-        if (!m_statusBadge.empty()) {
-            title += L"  ·  " + m_statusBadge;
+    const uint64_t nowTick = GetTickCount64();
+    const bool hasTransient = !m_transientNotice.empty() && nowTick <= m_transientNoticeUntil;
+
+    if (hasImg) {
+        // 3a. 视图模式分段胶囊 ([原位] | [对照] | [文本])
+        const D2D1_RECT_F segTrack = D2D1::RectF(
+            m_btnViewTabRects[0].left - 2.5f * scale, pillTop,
+            m_btnViewTabRects[2].right + 2.5f * scale, pillTop + pillH);
+        const auto trackRr = D2D1::RoundedRect(segTrack, pillH * 0.5f, pillH * 0.5f);
+        if (m_brushBtn) m_renderTarget->FillRoundedRectangle(&trackRr, m_brushBtn.Get());
+
+        static constexpr const wchar_t* kTabZh[3] = {L"原位", L"对照", L"文本"};
+        static constexpr const wchar_t* kTabEn[3] = {L"In-Place", L"Split", L"Text"};
+        for (int i = 0; i < 3; ++i) {
+            const bool active = (static_cast<int>(effMode) == i);
+            const bool hov = (m_hoverViewTab == i);
+            const auto tabRr = D2D1::RoundedRect(m_btnViewTabRects[i], (pillH - 4.0f * scale) * 0.5f, (pillH - 4.0f * scale) * 0.5f);
+            if (active && m_brushAccentSubtle) {
+                m_renderTarget->FillRoundedRectangle(&tabRr, m_brushAccentSubtle.Get());
+                if (m_brushAccent) m_renderTarget->DrawRoundedRectangle(&tabRr, m_brushAccent.Get(), 1.0f * scale);
+            } else if (hov && m_brushBtnHover) {
+                m_renderTarget->FillRoundedRectangle(&tabRr, m_brushBtnHover.Get());
+            }
+            const wchar_t* label = chinese ? kTabZh[i] : kTabEn[i];
+            ID2D1SolidColorBrush* fg = active
+                ? (m_isDarkTheme ? m_brushText.Get() : m_brushAccent.Get())
+                : (hov ? m_brushText.Get() : m_brushMuted.Get());
+            if (m_buttonFormat && fg) {
+                m_renderTarget->DrawTextW(
+                    label, static_cast<UINT32>(wcslen(label)),
+                    m_buttonFormat.Get(), m_btnViewTabRects[i], fg, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+
+        // 3b. [底图 / 版面] 原位风格切换胶囊
+        if (m_btnCanvasStyleRect.right > m_btnCanvasStyleRect.left) {
+            const bool isClean = (m_inPlaceStyle == OcrInPlaceStyle::CleanLayout);
+            const auto styleRr = D2D1::RoundedRect(m_btnCanvasStyleRect, pillH * 0.5f, pillH * 0.5f);
+            ID2D1SolidColorBrush* sBg = isClean
+                ? m_brushAccentSubtle.Get()
+                : (m_hoverCanvasStyle ? m_brushBtnHover.Get() : m_brushBtn.Get());
+            if (sBg) m_renderTarget->FillRoundedRectangle(&styleRr, sBg);
+            if (isClean && m_brushAccent) {
+                m_renderTarget->DrawRoundedRectangle(&styleRr, m_brushAccent.Get(), 1.0f * scale);
+            }
+            const wchar_t* sLabel = isClean
+                ? (chinese ? L"版面" : L"Layout")
+                : (chinese ? L"底图" : L"Image");
+            ID2D1SolidColorBrush* sFg = isClean
+                ? (m_isDarkTheme ? m_brushText.Get() : m_brushAccent.Get())
+                : (m_hoverCanvasStyle ? m_brushText.Get() : m_brushMuted.Get());
+            if (m_buttonFormat && sFg) {
+                m_renderTarget->DrawTextW(
+                    sLabel, static_cast<UINT32>(wcslen(sLabel)),
+                    m_buttonFormat.Get(), m_btnCanvasStyleRect, sFg, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+
+        // 3c. 中间状态/引擎微署名（仅在剩余空间充足时渲染，零重叠）
+        const float midAvail = rightCursor - leftCursor - 6.0f * scale;
+        if (midAvail >= 68.0f * scale && m_hintFormat) {
+            std::wstring midText;
+            if (hasTransient) {
+                midText = m_transientNotice;
+            } else if (!m_isLoadingState && !m_statusBadge.empty()) {
+                midText = L"·  " + m_statusBadge;
+            }
+            if (!midText.empty()) {
+                const D2D1_RECT_F midRc = D2D1::RectF(leftCursor, pillTop, rightCursor - 4.0f * scale, pillTop + pillH);
+                if (!hasTransient && !m_statusDetail.empty()) {
+                    m_statusBadgeRect = midRc;
+                }
+                ID2D1SolidColorBrush* midFg = hasTransient
+                    ? (m_isDarkTheme ? m_brushText.Get() : m_brushAccent.Get())
+                    : ((m_hoverStatusBadge && m_brushText) ? m_brushText.Get() : m_brushMuted.Get());
+                m_renderTarget->DrawTextW(
+                    midText.c_str(), static_cast<UINT32>(midText.size()),
+                    m_hintFormat.Get(), midRc, midFg, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
         }
     } else {
-        title = chinese
-            ? (L"文字识别结果 (" + std::to_wstring(m_lines.size()) + L" 行)")
-            : (L"Recognized Text (" + std::to_wstring(m_lines.size()) + L" lines)");
-        if (m_copiedTime && m_copySucceeded) {
-            if (m_copiedWord) {
-                title += chinese ? L"  ·  已复制词块" : L"  ·  Copied word";
-                showingCopyNotice = true;
-            } else if (m_copiedLineIndex >= 0) {
-                title += chinese
-                    ? (L"  ·  已复制第 " + std::to_wstring(m_copiedLineIndex + 1) + L" 行")
-                    : (L"  ·  Copied line " + std::to_wstring(m_copiedLineIndex + 1));
-                showingCopyNotice = true;
-            } else if (m_copiedSelection) {
-                title += chinese ? L"  ·  已复制选中文字" : L"  ·  Copied selection";
-                showingCopyNotice = true;
+        bool showingCopyNotice = false;
+        std::wstring title;
+        if (m_isLoadingState) {
+            title = chinese ? L"正在文字识别" : L"Recognizing Text";
+            if (!m_statusBadge.empty()) {
+                title += L"  ·  " + m_statusBadge;
             }
-        }
-    }
-    const float titleRight = (std::max)(padding, m_btnMergeRect.left - 8.0f * scale);
-    float titleMeasuredW = 0.0f;
-    if (m_dwriteFactory && m_titleFormat) {
-        Microsoft::WRL::ComPtr<IDWriteTextLayout> titleLayout;
-        if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                title.c_str(), static_cast<UINT32>(title.size()),
-                m_titleFormat.Get(), (std::max)(40.0f, titleRight - padding), header - shadowInset,
-                &titleLayout)) && titleLayout) {
-            DWRITE_TEXT_METRICS tm{};
-            if (SUCCEEDED(titleLayout->GetMetrics(&tm))) {
-                titleMeasuredW = tm.widthIncludingTrailingWhitespace;
-            }
-        }
-    }
-    m_renderTarget->DrawTextW(
-        title.c_str(), static_cast<UINT32>(title.size()), m_titleFormat.Get(),
-        D2D1::RectF(padding, shadowInset, titleRight, header),
-        m_brushText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-
-    // 非加载态、非复制反馈时：紧随主标题右侧绘制克制的次级低噪引擎微署名（常态柔灰，悬停提亮并展示明细）
-    if (!m_isLoadingState && !showingCopyNotice && !m_statusBadge.empty() && m_hintFormat && m_brushMuted) {
-        const float badgeLeft = padding + titleMeasuredW + 8.0f * scale;
-        const float badgeMaxW = titleRight - badgeLeft;
-        if (badgeMaxW >= 42.0f * scale) {
-            const std::wstring badgeText = L"·  " + m_statusBadge;
-            float badgeW = badgeMaxW;
-            if (m_dwriteFactory) {
-                Microsoft::WRL::ComPtr<IDWriteTextLayout> badgeLayout;
-                if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                        badgeText.c_str(), static_cast<UINT32>(badgeText.size()),
-                        m_hintFormat.Get(), badgeMaxW, header - shadowInset,
-                        &badgeLayout)) && badgeLayout) {
-                    DWRITE_TEXT_METRICS bm{};
-                    if (SUCCEEDED(badgeLayout->GetMetrics(&bm))) {
-                        badgeW = (std::min)(badgeMaxW, std::ceil(bm.widthIncludingTrailingWhitespace) + 8.0f * scale);
-                    }
+        } else {
+            title = chinese
+                ? (L"文字识别结果 (" + std::to_wstring(m_lines.size()) + L" 行)")
+                : (L"Recognized Text (" + std::to_wstring(m_lines.size()) + L" lines)");
+            if (m_copiedTime && m_copySucceeded) {
+                if (m_copiedWord) {
+                    title += chinese ? L"  ·  已复制词块" : L"  ·  Copied word";
+                    showingCopyNotice = true;
+                } else if (m_copiedLineIndex >= 0) {
+                    title += chinese
+                        ? (L"  ·  已复制第 " + std::to_wstring(m_copiedLineIndex + 1) + L" 行")
+                        : (L"  ·  Copied line " + std::to_wstring(m_copiedLineIndex + 1));
+                    showingCopyNotice = true;
+                } else if (m_copiedSelection) {
+                    title += chinese ? L"  ·  已复制选中文字" : L"  ·  Copied selection";
+                    showingCopyNotice = true;
                 }
             }
-            const float badgeTop = shadowInset + (header - shadowInset - 22.0f * scale) * 0.5f;
-            const D2D1_RECT_F badgeRc = D2D1::RectF(
-                badgeLeft, badgeTop,
-                (std::min)(titleRight, badgeLeft + badgeW), badgeTop + 22.0f * scale);
-            m_statusBadgeRect = badgeRc;
-            if (m_hoverStatusBadge && m_brushBtn) {
-                const auto hovPill = D2D1::RoundedRect(
-                    D2D1::RectF(badgeRc.left - 3.0f * scale, badgeRc.top, badgeRc.right + 2.0f * scale, badgeRc.bottom),
-                    5.0f * scale, 5.0f * scale);
-                m_renderTarget->FillRoundedRectangle(&hovPill, m_brushBtn.Get());
+        }
+        const float titleRight = (std::max)(padding, rightCursor - 4.0f * scale);
+        float titleMeasuredW = 0.0f;
+        if (m_dwriteFactory && m_titleFormat) {
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> titleLayout;
+            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                    title.c_str(), static_cast<UINT32>(title.size()),
+                    m_titleFormat.Get(), (std::max)(40.0f, titleRight - padding), header - shadowInset,
+                    &titleLayout)) && titleLayout) {
+                DWRITE_TEXT_METRICS tm{};
+                if (SUCCEEDED(titleLayout->GetMetrics(&tm))) {
+                    titleMeasuredW = tm.widthIncludingTrailingWhitespace;
+                }
             }
-            ID2D1SolidColorBrush* badgeBrush = (m_hoverStatusBadge && m_brushText) ? m_brushText.Get() : m_brushMuted.Get();
-            const float prevOpacity = badgeBrush->GetOpacity();
-            badgeBrush->SetOpacity(m_hoverStatusBadge ? 0.96f : 0.72f);
-            m_renderTarget->DrawTextW(
-                badgeText.c_str(), static_cast<UINT32>(badgeText.size()), m_hintFormat.Get(),
-                badgeRc, badgeBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            badgeBrush->SetOpacity(prevOpacity);
+        }
+        m_renderTarget->DrawTextW(
+            title.c_str(), static_cast<UINT32>(title.size()), m_titleFormat.Get(),
+            D2D1::RectF(padding, shadowInset, titleRight, header),
+            m_brushText.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+
+        if (!m_isLoadingState && !showingCopyNotice && !m_statusBadge.empty() && m_hintFormat && m_brushMuted) {
+            const float badgeLeft = padding + titleMeasuredW + 8.0f * scale;
+            const float badgeMaxW = titleRight - badgeLeft;
+            if (badgeMaxW >= 42.0f * scale) {
+                const std::wstring badgeText = L"·  " + m_statusBadge;
+                float badgeW = badgeMaxW;
+                if (m_dwriteFactory) {
+                    Microsoft::WRL::ComPtr<IDWriteTextLayout> badgeLayout;
+                    if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                            badgeText.c_str(), static_cast<UINT32>(badgeText.size()),
+                            m_hintFormat.Get(), badgeMaxW, header - shadowInset,
+                            &badgeLayout)) && badgeLayout) {
+                        DWRITE_TEXT_METRICS bm{};
+                        if (SUCCEEDED(badgeLayout->GetMetrics(&bm))) {
+                            badgeW = (std::min)(badgeMaxW, std::ceil(bm.widthIncludingTrailingWhitespace) + 8.0f * scale);
+                        }
+                    }
+                }
+                const float badgeTop = shadowInset + (header - shadowInset - 22.0f * scale) * 0.5f;
+                const D2D1_RECT_F badgeRc = D2D1::RectF(
+                    badgeLeft, badgeTop,
+                    (std::min)(titleRight, badgeLeft + badgeW), badgeTop + 22.0f * scale);
+                m_statusBadgeRect = badgeRc;
+                if (m_hoverStatusBadge && m_brushBtn) {
+                    const auto hovPill = D2D1::RoundedRect(
+                        D2D1::RectF(badgeRc.left - 3.0f * scale, badgeRc.top, badgeRc.right + 2.0f * scale, badgeRc.bottom),
+                        5.0f * scale, 5.0f * scale);
+                    m_renderTarget->FillRoundedRectangle(&hovPill, m_brushBtn.Get());
+                }
+                ID2D1SolidColorBrush* badgeBrush = (m_hoverStatusBadge && m_brushText) ? m_brushText.Get() : m_brushMuted.Get();
+                const float prevOpacity = badgeBrush->GetOpacity();
+                badgeBrush->SetOpacity(m_hoverStatusBadge ? 0.96f : 0.72f);
+                m_renderTarget->DrawTextW(
+                    badgeText.c_str(), static_cast<UINT32>(badgeText.size()), m_hintFormat.Get(),
+                    badgeRc, badgeBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                badgeBrush->SetOpacity(prevOpacity);
+            }
         }
     }
 
+    // 3d. 顶栏右侧操作胶囊：[合并段落] / [翻译] / [转为贴图] / [×]
     {
-        const float pillR = mergeBtnH * 0.5f;
-        const auto mergePill = D2D1::RoundedRect(m_btnMergeRect, pillR, pillR);
-        ID2D1SolidColorBrush* pillBg = m_mergeParagraphs
-            ? m_brushAccentSubtle.Get()
-            : (m_hoverMerge ? m_brushBtnHover.Get() : m_brushBtn.Get());
-        if (pillBg) m_renderTarget->FillRoundedRectangle(&mergePill, pillBg);
-        if (m_mergeParagraphs && m_brushAccent) {
-            m_renderTarget->DrawRoundedRectangle(&mergePill, m_brushAccent.Get(), 1.1f * scale);
+        const float pillR = pillH * 0.5f;
+        if (m_btnMergeRect.right > m_btnMergeRect.left) {
+            const auto mergePill = D2D1::RoundedRect(m_btnMergeRect, pillR, pillR);
+            ID2D1SolidColorBrush* pillBg = m_mergeParagraphs
+                ? m_brushAccentSubtle.Get()
+                : (m_hoverMerge ? m_brushBtnHover.Get() : m_brushBtn.Get());
+            if (pillBg) m_renderTarget->FillRoundedRectangle(&mergePill, pillBg);
+            if (m_mergeParagraphs && m_brushAccent) {
+                m_renderTarget->DrawRoundedRectangle(&mergePill, m_brushAccent.Get(), 1.1f * scale);
+            }
+            float labelLeft = m_btnMergeRect.left;
+            if (m_mergeParagraphs && m_brushAccent) {
+                const float ckX = m_btnMergeRect.left + 11.5f * scale;
+                const float ckY = (m_btnMergeRect.top + m_btnMergeRect.bottom) * 0.5f;
+                m_renderTarget->DrawLine(
+                    D2D1::Point2F(ckX - 3.2f * scale, ckY + 0.2f * scale),
+                    D2D1::Point2F(ckX - 0.8f * scale, ckY + 2.8f * scale),
+                    m_brushAccent.Get(), 1.6f * scale);
+                m_renderTarget->DrawLine(
+                    D2D1::Point2F(ckX - 0.8f * scale, ckY + 2.8f * scale),
+                    D2D1::Point2F(ckX + 4.0f * scale, ckY - 2.6f * scale),
+                    m_brushAccent.Get(), 1.6f * scale);
+                labelLeft += 14.0f * scale;
+            }
+            const std::wstring mergeLabel = chinese ? L"合并段落" : L"Merge Lines";
+            ID2D1SolidColorBrush* mergeFg = m_mergeParagraphs
+                ? (m_isDarkTheme ? m_brushText.Get() : m_brushAccent.Get())
+                : (m_hoverMerge ? m_brushText.Get() : m_brushMuted.Get());
+            if (m_buttonFormat && mergeFg) {
+                const D2D1_RECT_F textBox = m_mergeParagraphs
+                    ? D2D1::RectF(labelLeft + 2.0f * scale, m_btnMergeRect.top,
+                                  m_btnMergeRect.right - 4.0f * scale, m_btnMergeRect.bottom)
+                    : m_btnMergeRect;
+                m_renderTarget->DrawTextW(
+                    mergeLabel.c_str(), static_cast<UINT32>(mergeLabel.size()),
+                    m_buttonFormat.Get(), textBox, mergeFg, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
         }
-        float labelLeft = m_btnMergeRect.left;
-        if (m_mergeParagraphs && m_brushAccent) {
-            // 纯矢量勾选标记
-            const float ckX = m_btnMergeRect.left + 11.5f * scale;
-            const float ckY = (m_btnMergeRect.top + m_btnMergeRect.bottom) * 0.5f;
-            m_renderTarget->DrawLine(
-                D2D1::Point2F(ckX - 3.2f * scale, ckY + 0.2f * scale),
-                D2D1::Point2F(ckX - 0.8f * scale, ckY + 2.8f * scale),
-                m_brushAccent.Get(), 1.6f * scale);
-            m_renderTarget->DrawLine(
-                D2D1::Point2F(ckX - 0.8f * scale, ckY + 2.8f * scale),
-                D2D1::Point2F(ckX + 4.0f * scale, ckY - 2.6f * scale),
-                m_brushAccent.Get(), 1.6f * scale);
-            labelLeft += 14.0f * scale;
-        }
-        const std::wstring mergeLabel = chinese ? L"合并段落" : L"Merge Lines";
-        ID2D1SolidColorBrush* mergeFg = m_mergeParagraphs
-            ? (m_isDarkTheme ? m_brushText.Get() : m_brushAccent.Get())
-            : (m_hoverMerge ? m_brushText.Get() : m_brushMuted.Get());
-        m_renderTarget->DrawTextW(
-            mergeLabel.c_str(), static_cast<UINT32>(mergeLabel.size()),
-            m_hintFormat.Get(),
-            D2D1::RectF(labelLeft + (m_mergeParagraphs ? 4.0f * scale : 10.0f * scale),
-                        m_btnMergeRect.top, m_btnMergeRect.right - 6.0f * scale, m_btnMergeRect.bottom),
-            mergeFg, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
-        // 右上角标准微晶矢量关闭按钮 (×)：悬停呈现柔和珊瑚绯红微光底与锐利高反差交叉线
+        if (m_btnTranslateRect.right > m_btnTranslateRect.left) {
+            const bool active = isShowingTranslated() || m_translatingInFlight;
+            const auto trPill = D2D1::RoundedRect(m_btnTranslateRect, pillR, pillR);
+            ID2D1SolidColorBrush* trBg = active
+                ? m_brushAccentSubtle.Get()
+                : (m_hoverTranslate ? m_brushBtnHover.Get() : m_brushBtn.Get());
+            if (trBg) m_renderTarget->FillRoundedRectangle(&trPill, trBg);
+            if (active && m_brushAccent) {
+                m_renderTarget->DrawRoundedRectangle(&trPill, m_brushAccent.Get(), 1.1f * scale);
+            }
+            const wchar_t* trLabel = m_translatingInFlight
+                ? (chinese ? L"翻译中" : L"...")
+                : (isShowingTranslated()
+                    ? (chinese ? L"看原文" : L"Original")
+                    : (hasTranslation()
+                        ? (chinese ? L"看译图" : L"Translated")
+                        : (chinese ? L"翻译" : L"Translate")));
+            ID2D1SolidColorBrush* trFg = active
+                ? (m_isDarkTheme ? m_brushText.Get() : m_brushAccent.Get())
+                : (m_hoverTranslate ? m_brushText.Get() : m_brushMuted.Get());
+            if (m_buttonFormat && trFg) {
+                m_renderTarget->DrawTextW(
+                    trLabel, static_cast<UINT32>(wcslen(trLabel)),
+                    m_buttonFormat.Get(), m_btnTranslateRect, trFg, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+
+        if (m_btnPinRect.right > m_btnPinRect.left) {
+            const auto pinPill = D2D1::RoundedRect(m_btnPinRect, pillR, pillR);
+            ID2D1SolidColorBrush* pinBg = m_hoverPin ? m_brushBtnHover.Get() : m_brushBtn.Get();
+            if (pinBg) m_renderTarget->FillRoundedRectangle(&pinPill, pinBg);
+            const wchar_t* pinLabel = chinese ? L"转为贴图" : L"Pin";
+            ID2D1SolidColorBrush* pinFg = m_hoverPin ? m_brushText.Get() : m_brushMuted.Get();
+            if (m_buttonFormat && pinFg) {
+                m_renderTarget->DrawTextW(
+                    pinLabel, static_cast<UINT32>(wcslen(pinLabel)),
+                    m_buttonFormat.Get(), m_btnPinRect, pinFg, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+
+        // 右上角标准微晶矢量关闭按钮 (×)
         const float closeR = 7.0f * scale;
         const auto closePill = D2D1::RoundedRect(m_btnTopCloseRect, closeR, closeR);
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> closeHoverBg, closeHoverFg;
@@ -1536,7 +1898,15 @@ void OcrResultWindow::render(int retryDepth) {
         }
     }
 
-    if (m_isLoadingState) {
+    D2D1_RECT_F canvasPane{};
+    D2D1_RECT_F textPane{};
+    computePaneRects(width, height, canvasPane, textPane);
+
+    if (canvasPane.right > canvasPane.left) {
+        renderCanvasPane(canvasPane, chinese);
+    }
+
+    if (m_isLoadingState && !(canvasPane.right > canvasPane.left)) {
         // 深度识别/长耗时加载态：纯矢量双环旋转指示器 + 实时阶段主文案 + 温和副提示（0 Emoji，全 DPI 清晰）
         const D2D1_RECT_F viewport = D2D1::RectF(
             padding, header, width - padding, height - footer);
@@ -1613,17 +1983,16 @@ void OcrResultWindow::render(int retryDepth) {
         }
 
         m_renderTarget->PopAxisAlignedClip();
-    } else if (!m_lines.empty()) {
-        const D2D1_RECT_F viewport = D2D1::RectF(
-            padding, header, width - padding, height - footer);
+    } else if (!m_isLoadingState && textPane.right > textPane.left && !m_lines.empty()) {
+        const D2D1_RECT_F viewport = textPane;
         m_renderTarget->PushAxisAlignedClip(
             viewport, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
         const float indexColWidth = BaseIndexColWidth * scale;
         const float rowPadX = BaseRowPadX * scale;
         const float rowPadY = BaseRowPadY * scale;
-        const float rowRight = width - padding - (m_maxScroll > 0.5f ? BaseScrollbarReserveWidth * scale : 0.0f);
-        const float textOriginX = padding + indexColWidth + rowPadX * 0.5f;
+        const float rowRight = textPane.right - (m_maxScroll > 0.5f ? BaseScrollbarReserveWidth * scale : 0.0f);
+        const float textOriginX = textPane.left + indexColWidth + rowPadX * 0.5f;
 
         const bool activeSelection = hasSelection();
         const TextPosition selStart = (m_selAnchor < m_selCaret) ? m_selAnchor : m_selCaret;
@@ -1632,17 +2001,23 @@ void OcrResultWindow::render(int retryDepth) {
 
         for (int i = 0; i < static_cast<int>(m_lines.size()); ++i) {
             const auto& item = m_lines[i];
-            const float rowTop = header + item.topY - m_scrollY;
+            const float rowTop = textPane.top + item.topY - m_scrollY;
             const float rowBottom = rowTop + item.height;
             if (rowBottom < viewport.top || rowTop > viewport.bottom) continue;
 
-            const D2D1_RECT_F rowRect = D2D1::RectF(padding, rowTop, rowRight, rowBottom);
+            const D2D1_RECT_F rowRect = D2D1::RectF(textPane.left, rowTop, rowRight, rowBottom);
             const auto roundedRow = D2D1::RoundedRect(rowRect, 6.0f * scale, 6.0f * scale);
+            const bool linkedHighlight =
+                (effMode == OcrViewMode::Split &&
+                 (m_hoverCanvasLine == i ||
+                  std::find(m_selectedCanvasLines.begin(), m_selectedCanvasLines.end(), i) != m_selectedCanvasLines.end()));
 
             if (m_copiedTime && m_copiedLineIndex == i && m_copySucceeded) {
                 m_brushSuccess->SetOpacity(0.24f);
                 m_renderTarget->FillRoundedRectangle(&roundedRow, m_brushSuccess.Get());
                 m_brushSuccess->SetOpacity(0.88f);
+            } else if (linkedHighlight && m_brushAccentSubtle) {
+                m_renderTarget->FillRoundedRectangle(&roundedRow, m_brushAccentSubtle.Get());
             } else if (m_hoverLineIndex == i && !m_isSelectingText) {
                 m_renderTarget->FillRoundedRectangle(&roundedRow, m_brushBtn.Get());
             } else if (i % 2 == 1) {
@@ -1657,8 +2032,8 @@ void OcrResultWindow::render(int retryDepth) {
             swprintf_s(idxBuf, L"%02d", i + 1);
             m_renderTarget->DrawTextW(
                 idxBuf, static_cast<UINT32>(wcslen(idxBuf)), m_hintFormat.Get(),
-                D2D1::RectF(padding + 6.0f * scale, rowTop,
-                            padding + indexColWidth, rowTop + rowPadY * 2.0f + OcrResultStyle::BaseBodyFont * scale * 1.5f),
+                D2D1::RectF(textPane.left + 6.0f * scale, rowTop,
+                            textPane.left + indexColWidth, rowTop + rowPadY * 2.0f + OcrResultStyle::BaseBodyFont * scale * 1.5f),
                 m_brushMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
             const float textOriginY = rowTop + rowPadY;
@@ -1762,11 +2137,14 @@ void OcrResultWindow::render(int retryDepth) {
     }
 
     const float buttonRadius = 7.0f * scale;
-    const bool hasSel = hasSelection();
+    const bool hasSel = hasSelection() ||
+                        (effMode == OcrViewMode::InPlace && !m_selectedCanvasLines.empty());
     ID2D1SolidColorBrush* copyBrush = m_hoverCopy ? m_brushBtnHover.Get() : m_brushAccentSubtle.Get();
-    std::wstring copyLabel = hasSel
-        ? (chinese ? L"复制选区" : L"Copy Selected")
-        : (chinese ? L"复制全文" : L"Copy All");
+    std::wstring copyLabel = isShowingTranslated()
+        ? (chinese ? L"复制译文" : L"Copy Trans.")
+        : (hasSel
+            ? (chinese ? L"复制选区" : L"Copy Selected")
+            : (chinese ? L"复制全文" : L"Copy All"));
     bool isCopyFeedback = false;
     if (m_copiedTime && m_copiedLineIndex < 0 && !m_copiedWord) {
         isCopyFeedback = true;
@@ -1774,11 +2152,21 @@ void OcrResultWindow::render(int retryDepth) {
             copyBrush = m_brushSuccess.Get();
             copyLabel = m_copiedSelection
                 ? (chinese ? L"已复制选区" : L"Copied")
-                : (chinese ? L"已复制全文" : L"Copied All");
+                : (chinese ? L"已复制" : L"Copied");
         } else {
             copyBrush = m_brushError.Get();
             copyLabel = chinese ? L"复制失败" : L"Copy Failed";
         }
+    }
+    if (m_btnCopyTableRect.right > m_btnCopyTableRect.left) {
+        const auto tableBtn = D2D1::RoundedRect(m_btnCopyTableRect, buttonRadius, buttonRadius);
+        m_renderTarget->FillRoundedRectangle(
+            &tableBtn, m_hoverCopyTable ? m_brushBtnHover.Get() : m_brushBtn.Get());
+        const wchar_t* tblLabel = chinese ? L"复制表格" : L"Copy Table";
+        m_renderTarget->DrawTextW(
+            tblLabel, static_cast<UINT32>(wcslen(tblLabel)),
+            m_buttonFormat.Get(), m_btnCopyTableRect, m_brushText.Get(),
+            D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
     const auto copyButton = D2D1::RoundedRect(
         m_btnCopyRect, buttonRadius, buttonRadius);
@@ -1809,17 +2197,41 @@ void OcrResultWindow::render(int retryDepth) {
         D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
     const float hintLeft = padding;
-    const float hintRight = (std::max)(hintLeft + 10.0f, m_btnCopyRect.left - buttonGap);
+    const float hintAnchorLeft = (m_btnCopyTableRect.right > m_btnCopyTableRect.left)
+        ? m_btnCopyTableRect.left
+        : m_btnCopyRect.left;
+    const float hintRight = (std::max)(hintLeft + 10.0f, hintAnchorLeft - buttonGap);
     const float hintAvailW = hintRight - hintLeft;
-    const wchar_t* hint = footerHintText(chinese, false);
-    if (m_dwriteFactory && m_hintFormat) {
-        Microsoft::WRL::ComPtr<IDWriteTextLayout> hintLayout;
-        if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                hint, static_cast<UINT32>(wcslen(hint)),
-                m_hintFormat.Get(), 4000.0f, buttonHeight, &hintLayout)) && hintLayout) {
-            DWRITE_TEXT_METRICS hm{};
-            if (SUCCEEDED(hintLayout->GetMetrics(&hm)) && hm.width > hintAvailW) {
-                hint = footerHintText(chinese, true);
+    const wchar_t* hint = nullptr;
+    if (effMode == OcrViewMode::InPlace) {
+        hint = chinese
+            ? (hasTranslation() ? L"框选/双击复制 · 滚轮缩放 · Tab 切译图 · Esc" : L"点击/框选/双击复制 · 滚轮缩放 · Esc")
+            : (hasTranslation() ? L"Drag/Dbl-click copy · Wheel zoom · Tab · Esc" : L"Click/Drag/Dbl-click copy · Wheel zoom · Esc");
+        const wchar_t* compactHint = chinese
+            ? (hasTranslation() ? L"框选复制 · Tab 切译图" : L"点击/框选复制 · 滚轮缩放")
+            : (hasTranslation() ? L"Drag copy · Tab toggle" : L"Click/Drag copy · Zoom");
+        if (m_dwriteFactory && m_hintFormat) {
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> hintLayout;
+            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                    hint, static_cast<UINT32>(wcslen(hint)),
+                    m_hintFormat.Get(), 4000.0f, buttonHeight, &hintLayout)) && hintLayout) {
+                DWRITE_TEXT_METRICS hm{};
+                if (SUCCEEDED(hintLayout->GetMetrics(&hm)) && hm.width > hintAvailW) {
+                    hint = compactHint;
+                }
+            }
+        }
+    } else {
+        hint = footerHintText(chinese, false);
+        if (m_dwriteFactory && m_hintFormat) {
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> hintLayout;
+            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                    hint, static_cast<UINT32>(wcslen(hint)),
+                    m_hintFormat.Get(), 4000.0f, buttonHeight, &hintLayout)) && hintLayout) {
+                DWRITE_TEXT_METRICS hm{};
+                if (SUCCEEDED(hintLayout->GetMetrics(&hm)) && hm.width > hintAvailW) {
+                    hint = footerHintText(chinese, true);
+                }
             }
         }
     }
@@ -1860,25 +2272,6 @@ void OcrResultWindow::render(int retryDepth) {
             }
         }
     }
-
-    const HRESULT endResult = m_renderTarget->EndDraw();
-    if (endResult == D2DERR_RECREATE_TARGET) {
-        discardDeviceResources();
-        if (retryDepth < 1 && createResources()) {
-            rebuildTextLayout();
-            render(retryDepth + 1);
-        }
-        return;
-    }
-    if (FAILED(endResult)) return;
-
-    POINT source{0, 0};
-    SIZE size{width, height};
-    BLENDFUNCTION blend{AC_SRC_OVER, 0,
-                        static_cast<BYTE>(std::clamp(m_currentAlpha, 0.0f, 255.0f)),
-                        AC_SRC_ALPHA};
-    UpdateLayeredWindow(m_hwnd, m_screenDc, nullptr, &size, m_memoryDc,
-                        &source, 0, &blend, ULW_ALPHA);
 }
 
 LRESULT CALLBACK OcrResultWindow::wndProc(
@@ -1914,8 +2307,21 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             ScreenToClient(hwnd, &point);
 
             // 交互按钮与顶栏微署名悬停区最高优先级放行，绝不被窗口边缘缩放热区或标题栏拖拽拦截
-            if (contains(self->m_btnTopCloseRect, point) ||
-                contains(self->m_btnMergeRect, point) ||
+            bool overTab = false;
+            for (int i = 0; i < 3; ++i) {
+                if (self->m_btnViewTabRects[i].right > self->m_btnViewTabRects[i].left &&
+                    contains(self->m_btnViewTabRects[i], point)) {
+                    overTab = true;
+                    break;
+                }
+            }
+            if (overTab ||
+                contains(self->m_btnTopCloseRect, point) ||
+                (self->m_btnMergeRect.right > self->m_btnMergeRect.left && contains(self->m_btnMergeRect, point)) ||
+                (self->m_btnPinRect.right > self->m_btnPinRect.left && contains(self->m_btnPinRect, point)) ||
+                (self->m_btnTranslateRect.right > self->m_btnTranslateRect.left && contains(self->m_btnTranslateRect, point)) ||
+                (self->m_btnCanvasStyleRect.right > self->m_btnCanvasStyleRect.left && contains(self->m_btnCanvasStyleRect, point)) ||
+                (self->m_btnCopyTableRect.right > self->m_btnCopyTableRect.left && contains(self->m_btnCopyTableRect, point)) ||
                 contains(self->m_btnCopyRect, point) ||
                 contains(self->m_btnCloseRect, point) ||
                 (!self->m_isLoadingState && !self->m_statusDetail.empty() &&
@@ -1979,16 +2385,47 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             GetClientRect(hwnd, &client);
             const int clientW = client.right - client.left;
             const int clientH = client.bottom - client.top;
-            const float padding = OcrResultStyle::BasePadding * self->m_scale;
-            const float header = OcrResultStyle::BaseHeaderHeight * self->m_scale;
-            const float footer = OcrResultStyle::BaseFooterHeight * self->m_scale;
-            if (point.x >= padding + BaseIndexColWidth * self->m_scale &&
-                point.x <= clientW - padding &&
-                point.y >= header && point.y <= clientH - footer &&
+            D2D1_RECT_F canvasPane{};
+            D2D1_RECT_F textPane{};
+            self->computePaneRects(clientW, clientH, canvasPane, textPane);
+            if (canvasPane.right > canvasPane.left && !self->m_isLoadingState) {
+                const int hitLine = self->hitTestCanvasOcrLine(point, canvasPane);
+                if (hitLine >= 0 && hitLine < static_cast<int>(self->m_ocrLines.size())) {
+                    self->selectInPlaceLine(hitLine, false);
+                    const std::string& lineText = self->m_ocrLines[hitLine].text;
+                    if (!lineText.empty()) {
+                        self->m_copySucceeded = tools3000::core::WinUtils::copyToClipboard(lineText);
+                        self->m_copiedLineIndex = hitLine;
+                        self->m_copiedSelection = false;
+                        self->m_copiedWord = false;
+                        self->m_copiedTime = GetTickCount64();
+                        const bool zh = tools3000::core::isUiLanguageChinese();
+                        self->m_transientNotice = zh ? L"已复制该行" : L"Line copied";
+                        self->m_transientNoticeUntil = GetTickCount64() + CopyStateDurationMs;
+                        SetTimer(hwnd, CopyStateTimerId, CopyStateDurationMs, nullptr);
+                        self->render();
+                    }
+                    return 0;
+                }
+            }
+            if (textPane.right > textPane.left &&
+                point.x >= textPane.left + BaseIndexColWidth * self->m_scale &&
+                point.x <= textPane.right &&
+                point.y >= textPane.top && point.y <= textPane.bottom &&
                 !self->m_lines.empty()) {
                 const TextPosition hitPos = self->hitTestTextPosition(point);
                 self->selectAndCopyWordAt(hitPos);
                 return 0;
+            }
+            return 0;
+        }
+        case WM_MBUTTONDOWN: {
+            // 中键复位原位画布缩放
+            if (self->hasWorkbenchImage() && self->effectiveViewMode() != OcrViewMode::Text) {
+                self->m_canvasZoom = 1.0f;
+                self->m_canvasPanX = 0.0f;
+                self->m_canvasPanY = 0.0f;
+                self->render();
             }
             return 0;
         }
@@ -2000,19 +2437,46 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             const int clientW = client.right - client.left;
             const int clientH = client.bottom - client.top;
 
-            // 0. 顶栏关闭按钮 (×) 与“合并段落”切换胶囊按钮
+            // 0. 顶栏分段切换 / 风格 / 翻译 / 转贴图 / 合并段落 / 关闭按钮
+            for (int i = 0; i < 3; ++i) {
+                if (self->m_btnViewTabRects[i].right > self->m_btnViewTabRects[i].left &&
+                    contains(self->m_btnViewTabRects[i], point)) {
+                    self->m_pressedViewTab = i;
+                    SetCapture(hwnd);
+                    return 0;
+                }
+            }
+            if (self->m_btnCanvasStyleRect.right > self->m_btnCanvasStyleRect.left &&
+                contains(self->m_btnCanvasStyleRect, point)) {
+                self->m_pressedCanvasStyleBtn = true;
+                SetCapture(hwnd);
+                return 0;
+            }
+            if (self->m_btnTranslateRect.right > self->m_btnTranslateRect.left &&
+                contains(self->m_btnTranslateRect, point)) {
+                self->m_pressedTranslateBtn = true;
+                SetCapture(hwnd);
+                return 0;
+            }
+            if (self->m_btnPinRect.right > self->m_btnPinRect.left &&
+                contains(self->m_btnPinRect, point)) {
+                self->m_pressedPinBtn = true;
+                SetCapture(hwnd);
+                return 0;
+            }
             if (contains(self->m_btnTopCloseRect, point)) {
                 self->m_pressedTopCloseBtn = true;
                 SetCapture(hwnd);
                 return 0;
             }
-            if (contains(self->m_btnMergeRect, point)) {
+            if (self->m_btnMergeRect.right > self->m_btnMergeRect.left &&
+                contains(self->m_btnMergeRect, point)) {
                 self->m_pressedMergeBtn = true;
                 SetCapture(hwnd);
                 return 0;
             }
 
-            // 1. 优先命中右侧滚动条轨道/滑块：彻底隔离滚动条交互，防止误触行复制
+            // 1. 优先命中右侧滚动条轨道/滑块
             D2D1_RECT_F trackRect{};
             D2D1_RECT_F thumbRect{};
             if (self->computeScrollbarMetrics(clientW, clientH, trackRect, thumbRect) &&
@@ -2035,7 +2499,13 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 return 0;
             }
 
-            // 2. 底部复制与关闭按钮
+            // 2. 底部复制表格 / 复制 / 关闭按钮
+            if (self->m_btnCopyTableRect.right > self->m_btnCopyTableRect.left &&
+                contains(self->m_btnCopyTableRect, point)) {
+                self->m_pressedCopyTableBtn = true;
+                SetCapture(hwnd);
+                return 0;
+            }
             if (contains(self->m_btnCopyRect, point)) {
                 self->m_pressedCopyBtn = true;
                 SetCapture(hwnd);
@@ -2047,19 +2517,47 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 return 0;
             }
 
-            // 3. 行右侧单行复制小图标按钮或左侧行号快捷复制
-            const float padding = OcrResultStyle::BasePadding * self->m_scale;
+            D2D1_RECT_F canvasPane{};
+            D2D1_RECT_F textPane{};
+            self->computePaneRects(clientW, clientH, canvasPane, textPane);
+
+            // 2.5 原位画布交互：二维码秒复制 / 单行点选 / 拖拽框选多行
+            if (canvasPane.right > canvasPane.left && !self->m_isLoadingState &&
+                point.x >= canvasPane.left && point.x <= canvasPane.right &&
+                point.y >= canvasPane.top && point.y <= canvasPane.bottom) {
+                const int qrIdx = self->hitTestCanvasQrCode(point, canvasPane);
+                if (qrIdx >= 0) {
+                    self->copyQrCode(qrIdx);
+                    return 0;
+                }
+                if (!self->isShowingTranslated()) {
+                    const int hitLine = self->hitTestCanvasOcrLine(point, canvasPane);
+                    if (hitLine >= 0) {
+                        self->selectInPlaceLine(hitLine, (wParam & MK_CONTROL) != 0);
+                    } else {
+                        self->m_selectedCanvasLines.clear();
+                    }
+                    self->m_isMarqueeSelecting = true;
+                    self->m_marqueeStartPt = point;
+                    self->m_marqueeCurPt = point;
+                    SetCapture(hwnd);
+                    self->render();
+                    return 0;
+                }
+            }
+
+            // 3. 文本窗格：行右侧单行复制小图标按钮或左侧行号快捷复制
             const float header = OcrResultStyle::BaseHeaderHeight * self->m_scale;
-            const float footer = OcrResultStyle::BaseFooterHeight * self->m_scale;
-            if (point.x >= padding && point.x <= clientW - padding &&
-                point.y >= header && point.y <= clientH - footer &&
+            if (textPane.right > textPane.left &&
+                point.x >= textPane.left && point.x <= textPane.right &&
+                point.y >= textPane.top && point.y <= textPane.bottom &&
                 !self->m_lines.empty()) {
-                const float relY = static_cast<float>(point.y) - header + self->m_scrollY;
+                const float relY = static_cast<float>(point.y) - textPane.top + self->m_scrollY;
                 for (int i = 0; i < static_cast<int>(self->m_lines.size()); ++i) {
                     if (relY >= self->m_lines[i].topY &&
                         relY <= self->m_lines[i].topY + self->m_lines[i].height) {
                         if (contains(self->computeLineCopyButtonRect(i, clientW), point) ||
-                            point.x < padding + BaseIndexColWidth * self->m_scale) {
+                            point.x < textPane.left + BaseIndexColWidth * self->m_scale) {
                             self->m_pressedLineCopyBtn = i;
                             SetCapture(hwnd);
                             return 0;
@@ -2140,6 +2638,21 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 return 0;
             }
 
+            if (self->m_isMarqueeSelecting) {
+                self->m_marqueeCurPt = point;
+                const int dx = std::abs(point.x - self->m_marqueeStartPt.x);
+                const int dy = std::abs(point.y - self->m_marqueeStartPt.y);
+                if (dx >= 4 || dy >= 4) {
+                    RECT client{};
+                    GetClientRect(hwnd, &client);
+                    D2D1_RECT_F canvasPane{}, textPane{};
+                    self->computePaneRects(client.right - client.left, client.bottom - client.top, canvasPane, textPane);
+                    self->updateMarqueeCanvasSelection(canvasPane);
+                }
+                self->render();
+                return 0;
+            }
+
             if (self->m_isSelectingText) {
                 RECT client{};
                 GetClientRect(hwnd, &client);
@@ -2168,12 +2681,19 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             self->m_trackingMouse = false;
             self->m_hoverTopClose = false;
             self->m_hoverMerge = false;
+            self->m_hoverPin = false;
+            self->m_hoverTranslate = false;
+            self->m_hoverCanvasStyle = false;
+            self->m_hoverViewTab = -1;
+            self->m_hoverCopyTable = false;
             self->m_hoverCopy = false;
             self->m_hoverClose = false;
             self->m_hoverStatusBadge = false;
             self->m_hoverScrollbar = false;
             self->m_hoverLineCopyBtn = -1;
             self->m_hoverLineIndex = -1;
+            self->m_hoverCanvasLine = -1;
+            self->m_hoverCanvasQr = -1;
             self->render();
             return 0;
         case WM_LBUTTONUP: {
@@ -2181,6 +2701,12 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             // 因此必须在释放捕获之前先行快照按压状态，否则按钮点击 100% 被吞噬失效！
             const bool wasDraggingWindow = self->m_draggingWindow;
             const bool wasDraggingScrollbar = self->m_draggingScrollbar;
+            const bool wasMarquee = self->m_isMarqueeSelecting;
+            const int wasPressedViewTab = self->m_pressedViewTab;
+            const bool wasPressedCanvasStyle = self->m_pressedCanvasStyleBtn;
+            const bool wasPressedTranslate = self->m_pressedTranslateBtn;
+            const bool wasPressedPin = self->m_pressedPinBtn;
+            const bool wasPressedCopyTable = self->m_pressedCopyTableBtn;
             const bool wasPressedTopClose = self->m_pressedTopCloseBtn;
             const bool wasPressedMerge = self->m_pressedMergeBtn;
             const bool wasPressedCopy = self->m_pressedCopyBtn;
@@ -2190,6 +2716,12 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
 
             self->m_draggingWindow = false;
             self->m_draggingScrollbar = false;
+            self->m_isMarqueeSelecting = false;
+            self->m_pressedViewTab = -1;
+            self->m_pressedCanvasStyleBtn = false;
+            self->m_pressedTranslateBtn = false;
+            self->m_pressedPinBtn = false;
+            self->m_pressedCopyTableBtn = false;
             self->m_pressedTopCloseBtn = false;
             self->m_pressedMergeBtn = false;
             self->m_pressedCopyBtn = false;
@@ -2212,6 +2744,46 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 return 0;
             }
 
+            if (wasMarquee) {
+                self->updateHover(point);
+                self->render();
+                return 0;
+            }
+
+            if (wasPressedViewTab >= 0 && wasPressedViewTab < 3) {
+                if (containsExpanded(self->m_btnViewTabRects[wasPressedViewTab], point, clickSlop)) {
+                    self->setViewMode(static_cast<OcrViewMode>(wasPressedViewTab), true);
+                }
+                return 0;
+            }
+            if (wasPressedCanvasStyle) {
+                if (containsExpanded(self->m_btnCanvasStyleRect, point, clickSlop)) {
+                    self->setInPlaceStyle(
+                        self->m_inPlaceStyle == OcrInPlaceStyle::Overlay
+                            ? OcrInPlaceStyle::CleanLayout
+                            : OcrInPlaceStyle::Overlay,
+                        true);
+                }
+                return 0;
+            }
+            if (wasPressedTranslate) {
+                if (containsExpanded(self->m_btnTranslateRect, point, clickSlop)) {
+                    self->triggerInWindowTranslate();
+                }
+                return 0;
+            }
+            if (wasPressedPin) {
+                if (containsExpanded(self->m_btnPinRect, point, clickSlop)) {
+                    self->triggerPinToDesktop();
+                }
+                return 0;
+            }
+            if (wasPressedCopyTable) {
+                if (containsExpanded(self->m_btnCopyTableRect, point, clickSlop)) {
+                    self->copyTableIfAvailable();
+                }
+                return 0;
+            }
             if (wasPressedTopClose) {
                 if (containsExpanded(self->m_btnTopCloseRect, point, clickSlop)) {
                     self->hide();
@@ -2235,9 +2807,10 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             if (wasPressedLineCopy >= 0) {
                 RECT client{};
                 GetClientRect(hwnd, &client);
-                const float padding = OcrResultStyle::BasePadding * self->m_scale;
+                D2D1_RECT_F canvasPane{}, textPane{};
+                self->computePaneRects(client.right - client.left, client.bottom - client.top, canvasPane, textPane);
                 if (contains(self->computeLineCopyButtonRect(wasPressedLineCopy, client.right - client.left), point) ||
-                    point.x < padding + BaseIndexColWidth * self->m_scale) {
+                    point.x < textPane.left + BaseIndexColWidth * self->m_scale) {
                     self->copyLine(wasPressedLineCopy);
                 }
                 return 0;
@@ -2254,7 +2827,13 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
         case WM_CAPTURECHANGED:
             self->m_draggingWindow = false;
             self->m_draggingScrollbar = false;
+            self->m_isMarqueeSelecting = false;
             self->m_isSelectingText = false;
+            self->m_pressedViewTab = -1;
+            self->m_pressedCanvasStyleBtn = false;
+            self->m_pressedTranslateBtn = false;
+            self->m_pressedPinBtn = false;
+            self->m_pressedCopyTableBtn = false;
             self->m_pressedTopCloseBtn = false;
             self->m_pressedMergeBtn = false;
             self->m_pressedCopyBtn = false;
@@ -2263,6 +2842,20 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             return 0;
         case WM_MOUSEWHEEL: {
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            ScreenToClient(hwnd, &pt);
+            RECT client{};
+            GetClientRect(hwnd, &client);
+            D2D1_RECT_F canvasPane{}, textPane{};
+            self->computePaneRects(client.right - client.left, client.bottom - client.top, canvasPane, textPane);
+            if (canvasPane.right > canvasPane.left &&
+                pt.x >= canvasPane.left && pt.x <= canvasPane.right &&
+                pt.y >= canvasPane.top && pt.y <= canvasPane.bottom) {
+                const float factor = (delta > 0) ? 1.12f : (1.0f / 1.12f);
+                self->m_canvasZoom = std::clamp(self->m_canvasZoom * factor, 0.5f, 4.0f);
+                self->render();
+                return 0;
+            }
             const float amount = OcrResultStyle::BaseLineScroll * self->m_scale;
             self->m_scrollY = std::clamp(
                 self->m_scrollY - (static_cast<float>(delta) / WHEEL_DELTA) * amount,
@@ -2283,13 +2876,17 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             const bool control = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             if (wParam == VK_ESCAPE) {
-                // 若存在显式拖选高亮，首次 Esc 一步清除选区与光标；无选区时（即便曾点过正文）单次 Esc 立即关闭窗口
-                if (self->hasSelection()) {
+                if (!self->m_selectedCanvasLines.empty()) {
+                    self->m_selectedCanvasLines.clear();
+                    self->render();
+                } else if (self->hasSelection()) {
                     self->clearSelection();
                     self->render();
                 } else {
                     self->hide();
                 }
+            } else if (wParam == VK_TAB && self->hasTranslation()) {
+                self->toggleShowTranslated();
             } else if (control && wParam == 'W') {
                 self->hide();
             } else if (control && wParam == 'C') {
@@ -2309,7 +2906,15 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             } else if (control && wParam == 'M') {
                 self->setMergeParagraphs(!self->isMergeParagraphsEnabled());
             } else if (control && wParam == 'A') {
-                self->selectAll();
+                if (self->effectiveViewMode() == OcrViewMode::InPlace && !self->m_ocrLines.empty()) {
+                    self->m_selectedCanvasLines.clear();
+                    for (int i = 0; i < static_cast<int>(self->m_ocrLines.size()); ++i) {
+                        self->m_selectedCanvasLines.push_back(i);
+                    }
+                    self->render();
+                } else {
+                    self->selectAll();
+                }
             } else if (!control && wParam == VK_BACK && (self->m_hasCaret || self->hasSelection())) {
                 self->deleteBackwardAtCaret();
             } else if (!control && wParam == VK_DELETE && (self->m_hasCaret || self->hasSelection())) {
@@ -2380,9 +2985,12 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             } else if (wParam == CopyStateTimerId) {
                 KillTimer(hwnd, CopyStateTimerId);
                 self->m_copiedTime = 0;
+                if (GetTickCount64() >= self->m_transientNoticeUntil) {
+                    self->m_transientNotice.clear();
+                }
                 self->render();
             } else if (wParam == LoadingAnimTimerId) {
-                if (self->m_isLoadingState && IsWindowVisible(hwnd)) {
+                if ((self->m_isLoadingState || self->m_translatingInFlight) && IsWindowVisible(hwnd)) {
                     self->m_loadingSpinAngle += 0.24f;
                     if (self->m_loadingSpinAngle > 6.2831853f) {
                         self->m_loadingSpinAngle -= 6.2831853f;

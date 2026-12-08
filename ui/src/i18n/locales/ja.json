@@ -453,7 +453,11 @@
     "dndProcessBlacklistTitle": "グローバルおやすみモード対象プロセス",
     "dndProcessBlacklistDesc": "リスト内のプロセスが前面にある間、Tools3000のグローバルホットキー、マウスジェスチャー、キー再割り当て、ウィンドウ機能、オーバーレイを自動停止します。ホットキーページの除外リストと同期され、.exe / .bin 名に対応します。",
     "dndProcessBlacklistEmpty": "まだプロセスが追加されていません。上の入力欄または「実行中から選択」から追加できます（例: League of Legends.exe、game.bin）",
-    "dndProcessBlacklistPickerTitle": "おやすみモードにする実行中プロセスを選択"
+    "dndProcessBlacklistPickerTitle": "おやすみモードにする実行中プロセスを選択",
+    "uiFontTitle": "インターフェースフォント",
+    "uiFontDesc": "ローカルの破損フォントから隔離された内蔵 Noto Sans SC を使用するか、Windows 標準システムフォントに切り替えます。",
+    "uiFontBundled": "内蔵 Noto Sans SC（推奨）",
+    "uiFontSystem": "システム標準（Windows ネイティブ）"
   },
   "plugins": {
     "capabilities": "モジュール機能",
@@ -1199,7 +1203,13 @@
     "deepPackImpactNote": "未導入時はシステム OCR を使用。導入後は幅広いシーンで認識精度が大きく向上します。",
     "inpaintPackImpactNote": "単色・文書・表の修正には不要。複雑な写真やポスターの背景復元時のみ任意導入。",
     "inpaintAcceptableUseNotice": "ドキュメント作成・翻訳・デモ用プライバシー保護等の正当な用途専用です。領収書・チャット履歴・公文書の改ざんや著作権表示の除去には使用しないでください。",
-    "scriptModeLabel": "言語判定モード"
+    "scriptModeLabel": "言語判定モード",
+    "capturePresentationTitle": "OCR 認識後の表示方式",
+    "capturePresentationDesc": "ピン留め画像から完全に独立：既定では原位置ワークベンチで開き、必要に応じてワンクリックでピン留めへ昇格できます。",
+    "presentationWorkbench": "原位置ワークベンチ（推奨・自動ピン留めなし）",
+    "presentationEphemeral": "原位置オーバーレイ（Esc で即座に閉じる）",
+    "presentationPin": "その場にピン留め（従来の実景テキスト選択）",
+    "presentationSilentCopy": "サイレントコピーのみ（ウィンドウ非表示）"
   },
   "gesture": {
     "title": "マウスジェスチャー設定",
@@ -2941,7 +2951,31 @@
     "windowResidencyAuto": "アイドル自動解放（既定）",
     "windowResidencyResident": "常駐・即時表示",
     "windowResidencyAutoDesc": "既定：非表示後にアイドル時間（5〜20分）が経過するとレンダラーを解放してメモリを節約します。解放後の再起動には約2秒かかります。",
-    "windowResidencyResidentDesc": "常駐モード：起動時プリロード0を維持しつつ、初回表示後にウィンドウを保持（非表示時は軽量サスペンドでCPU約0%）。以降のAlt+Spaceが約30〜80msで即時表示されます（追加メモリ約70〜120MB）。"
+    "windowResidencyResidentDesc": "常駐モード：起動時プリロード0を維持しつつ、初回表示後にウィンドウを保持（非表示時は軽量サスペンドでCPU約0%）。以降のAlt+Spaceが約30〜80msで即時表示されます（追加メモリ約70〜120MB）。",
+    "serviceRunningMft": "稼働中：MFT + USN リアルタイムエンジン（システムサービス・独自実装）",
+    "serviceRunningFallback": "稼働中：標準ユーザーディレクトリ走査モード（ポータブル代替・権限昇格不要）",
+    "serviceRunningMixed": "稼働中：ハイブリッドモード（NTFS MFT + ディレクトリ走査）",
+    "serviceRunningFallbackDesc": "現在管理者権限なしでディレクトリ走査によりインデックスを構築しています。システムサービスを一度登録すると、以降標準ユーザーでも UAC なしでミリ秒単位の NTFS MFT + USN 検索が使えます。",
+    "serviceStandbyScm": "オンデマンド待機中（システム MFT サービス準備完了・初回検索で UAC なし起動）",
+    "serviceStandbyPortableDesc": "システムサービスは未登録（ポータブルモード）です。標準ユーザーはディレクトリ走査へフォールバックします。システム MFT サービスを一度登録してアップグレードできます。",
+    "installSystemServiceBtn": "システム MFT サービスをインストール（初回のみ UAC）",
+    "installServiceSuccess": "システム MFT 検索サービスを登録しました。以降の検索は UAC なしで NTFS MFT + USN を即時起動します。",
+    "installServiceCancelled": "管理者承認がキャンセルされました。ポータブル走査モードを維持します。",
+    "installServiceFailed": "システム検索サービスのインストールに失敗しました",
+    "indexTechFallbackDesc": "標準ユーザーディレクトリ走査フォールバック（MFT / USN アクセスなし）",
+    "indexTechMixedDesc": "NTFS MFT + USN（{{mft}} ボリューム）およびディレクトリ走査（{{fb}} ボリューム）",
+    "daemonModeScmDesc": "Windows システムサービス（LocalSystem・オンデマンド起動・標準ユーザー UAC なし）",
+    "daemonModePortableDesc": "ポータブルユーザープロセス（UAC 不要・ディレクトリ走査フォールバック）",
+    "everythingIpcGroupTitle": "サードパーティファイラー連携（Everything IPC 互換ブリッジ）",
+    "everythingIpcToggleTitle": "Everything 1.4 IPC 互換ブリッジを有効にする",
+    "everythingIpcToggleDesc": "Directory Opus や Total Commander などから Tools3000 検索を直接利用できます。既定でオフ、ネイティブの Everything を検知すると自動回避し、外部クエリ到着まで索引サービスを起動しません。",
+    "everythingIpcStatusTitle": "ブリッジ稼働状態",
+    "everythingIpcConflictDesc": "ネイティブの Everything を検出しました。競合を避けるため Tools3000 ブリッジは自動待機しています。",
+    "everythingIpcActiveDesc": "EVERYTHING_TASKBAR_NOTIFICATION で待機中（オンデマンド維持・外部クエリ {{count}} 件処理済み）。",
+    "everythingIpcInactiveDesc": "現在無効です。上のスイッチを有効にすると対応ファイラーから Tools3000 検索を利用できます。",
+    "everythingIpcBadgeYielded": "ネイティブ Everything へ自動譲歩",
+    "everythingIpcBadgeActive": "稼働中・待機",
+    "everythingIpcBadgeOff": "無効"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3829,7 +3863,12 @@
     "modeFreeDualDesc": "Edge / Google を自動切替。高速かつ安定しており頻繁な調べ物に最適",
     "modeCustomTitle": "独自 API / ローカルモデル",
     "modeCustomDesc": "OpenAI・DeepSeek・Gemini・DeepL・ローカル Ollama に対応（キー暗号化保存）",
-    "presetDeepL": "DeepL 公式 API"
+    "presetDeepL": "DeepL 公式 API",
+    "capturePresentationTitle": "スクリーンショット翻訳の表示方式",
+    "capturePresentationDesc": "既定でピン留めから独立：原位置オーバーレイで訳文画像を表示（Tab で原文切替、Esc で即閉じ、ワンクリックでピン留め可能）。",
+    "presentationEphemeral": "原位置オーバーレイ（推奨・ピン留めなし）",
+    "presentationWorkbench": "原位置ワークベンチ（対照テキスト付き）",
+    "presentationPin": "その場にピン留めして翻訳"
   },
   "searchExternal": {
     "groupTitle": "CLI・AI エージェント (MCP) インターフェース",
