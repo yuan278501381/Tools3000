@@ -30,9 +30,13 @@ import {
   applyLocalAppearance,
   isAccentColor,
   isThemePreference,
+  isUiFontPreference,
+  normalizeUiFontPreference,
   persistAppearanceToBackend,
   readStoredAccent,
   readStoredTheme,
+  readStoredUiFont,
+  type UiFontPreference,
 } from '../hooks/useAppearance';
 import {
   SUPPORTED_LANGUAGES,
@@ -120,6 +124,7 @@ interface GeneralSettings {
   logRetentionDays?: number;
   theme: string;
   accentColor?: string;
+  fontFamily?: UiFontPreference;
   trayIconTheme?: string;
   trayLeftClickAction?: TrayLeftClickAction;
   trayLeftClickFeature?: TrayLeftClickFeature;
@@ -158,6 +163,7 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     logRetentionDays: 7,
     theme: readStoredTheme('dark'),
     accentColor: readStoredAccent('blue'),
+    fontFamily: readStoredUiFont('auto'),
     trayIconTheme: 'system',
     trayLeftClickAction: 'double_click',
     trayLeftClickFeature: 'screenshot',
@@ -289,12 +295,20 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     bridgeRequest<GeneralSettings>('general.getSettings')
       .then((res) => {
         if (cancelled) return;
-        setSettings(prev => ({ ...prev, ...res }));
+        setSettings(prev => ({
+          ...prev,
+          ...res,
+          fontFamily: normalizeUiFontPreference(res.fontFamily, 'auto'),
+        }));
         if (isAccentColor(res.accentColor)) {
           setAccent(res.accentColor);
         }
         applyLocalAppearance(
-          { theme: res.theme, accentColor: res.accentColor },
+          {
+            theme: res.theme,
+            accentColor: res.accentColor,
+            fontFamily: normalizeUiFontPreference(res.fontFamily, 'auto'),
+          },
           { dispatchEvents: false },
         );
         const osSystemLang = res.rawSystemLanguage || res.systemLanguage;
@@ -321,13 +335,19 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
   // 监听后端 appearance:changed 事件与自定义语言包变更事件，保持页面双向数据同步
   useBridgeEvent('appearance:changed', (data: unknown) => {
     if (!data || typeof data !== 'object') return;
-    const payload = data as { theme?: unknown; accentColor?: unknown };
+    const payload = data as { theme?: unknown; accentColor?: unknown; fontFamily?: unknown };
     if (isThemePreference(payload.theme)) {
       setSettings(prev => ({ ...prev, theme: payload.theme as string }));
     }
     if (isAccentColor(payload.accentColor)) {
       setAccent(payload.accentColor);
       setSettings(prev => ({ ...prev, accentColor: payload.accentColor as string }));
+    }
+    if (isUiFontPreference(payload.fontFamily)) {
+      setSettings(prev => ({
+        ...prev,
+        fontFamily: normalizeUiFontPreference(payload.fontFamily, 'auto'),
+      }));
     }
   });
 
@@ -404,6 +424,8 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
         await applyLanguagePreference(String(localValue));
       } else if (key === 'theme') {
         applyLocalAppearance({ theme: localValue });
+      } else if (key === 'fontFamily') {
+        applyLocalAppearance({ fontFamily: localValue });
       }
     };
     await applyLocalValue(value);
@@ -496,8 +518,8 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
         setAccent(refreshed.accentColor);
       }
       applyLanguagePreference(refreshed.language, refreshed.rawSystemLanguage || refreshed.systemLanguage);
-      applyLocalAppearance({ theme: refreshed.theme, accentColor: refreshed.accentColor });
-      void persistAppearanceToBackend({ theme: refreshed.theme, accentColor: refreshed.accentColor });
+      applyLocalAppearance({ theme: refreshed.theme, accentColor: refreshed.accentColor, fontFamily: refreshed.fontFamily });
+      void persistAppearanceToBackend({ theme: refreshed.theme, accentColor: refreshed.accentColor, fontFamily: refreshed.fontFamily });
       void refreshGlobalExcludedApps();
     } catch (e) {
       toast.error(t('general.importFailed'), { description: String(e) });
@@ -516,8 +538,8 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
         setAccent(res.accentColor);
       }
       applyLanguagePreference(res.language, res.rawSystemLanguage || res.systemLanguage);
-      applyLocalAppearance({ theme: res.theme, accentColor: res.accentColor });
-      void persistAppearanceToBackend({ theme: res.theme, accentColor: res.accentColor });
+      applyLocalAppearance({ theme: res.theme, accentColor: res.accentColor, fontFamily: res.fontFamily });
+      void persistAppearanceToBackend({ theme: res.theme, accentColor: res.accentColor, fontFamily: res.fontFamily });
       void refreshGlobalExcludedApps();
     } catch (e) {
       toast.error(t('general.resetFailed'), { description: String(e) });
@@ -532,8 +554,8 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
         setAccent(res.accentColor);
       }
       applyLanguagePreference(res.language, res.rawSystemLanguage || res.systemLanguage);
-      applyLocalAppearance({ theme: res.theme, accentColor: res.accentColor });
-      void persistAppearanceToBackend({ theme: res.theme, accentColor: res.accentColor });
+      applyLocalAppearance({ theme: res.theme, accentColor: res.accentColor, fontFamily: res.fontFamily });
+      void persistAppearanceToBackend({ theme: res.theme, accentColor: res.accentColor, fontFamily: res.fontFamily });
       void refreshGlobalExcludedApps();
     } catch {
       // 忽略静默刷新异常
@@ -770,6 +792,37 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
                       {isSelected && <Check size={13} strokeWidth={2.9} className="general-accent-check" aria-hidden="true" />}
                     </span>
                     <span className="general-accent-label">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            label={t('general.uiFontTitle', 'Interface Font')}
+            description={t(
+              'general.uiFontDesc',
+              'Use the built-in crisp Noto Sans SC (isolated from broken local fonts) or switch to native Windows system fonts (Microsoft YaHei UI / Segoe UI).',
+            )}
+            layout="vertical"
+          >
+            <div id="uiFontFamily" className="general-segmented" role="radiogroup" aria-label={t('general.uiFontTitle', 'Interface Font')}>
+              {([
+                { value: 'auto', label: t('general.uiFontBundled', 'Built-in Noto Sans SC (Recommended)') },
+                { value: 'system', label: t('general.uiFontSystem', 'System Default (Microsoft YaHei UI)') },
+              ] as const).map((opt) => {
+                const activeFont = normalizeUiFontPreference(settings.fontFamily, 'auto');
+                const isSelected = activeFont === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    className={`general-segmented__btn ${isSelected ? 'is-active' : ''}`}
+                    onClick={() => updateSetting('fontFamily', opt.value)}
+                  >
+                    {opt.label}
                   </button>
                 );
               })}

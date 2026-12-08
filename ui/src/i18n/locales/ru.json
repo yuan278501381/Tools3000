@@ -453,7 +453,11 @@
     "dndProcessBlacklistTitle": "Глобальный черный список процессов (Не беспокоить)",
     "dndProcessBlacklistDesc": "Автоматически приостанавливает горячие клавиши, жесты мыши, переназначение клавиш, WindowKit и оверлеи Tools3000 при активности указанных процессов. Синхронизирован со страницей горячих клавиш; поддерживает .exe и .bin.",
     "dndProcessBlacklistEmpty": "Процессы еще не добавлены. Введите имя выше или выберите из запущенных (например, League of Legends.exe, game.bin).",
-    "dndProcessBlacklistPickerTitle": "Выбор запущенного процесса для режима «Не беспокоить»"
+    "dndProcessBlacklistPickerTitle": "Выбор запущенного процесса для режима «Не беспокоить»",
+    "uiFontTitle": "Шрифт интерфейса",
+    "uiFontDesc": "Использует встроенный чёткий Noto Sans SC (изолированный от повреждённых локальных шрифтов) или системные шрифты Windows.",
+    "uiFontBundled": "Встроенный Noto Sans SC (рекомендуется)",
+    "uiFontSystem": "Системный шрифт по умолчанию"
   },
   "plugins": {
     "capabilities": "Возможности модуля",
@@ -1199,7 +1203,13 @@
     "deepPackImpactNote": "Без пакета используется системный OCR; после установки точность заметно выше во всех сценариях, 100% офлайн.",
     "inpaintPackImpactNote": "Не нужен для документов и однотонного фона; только для сложных фото и постеров.",
     "inpaintAcceptableUseNotice": "Только для законной документации, перевода скриншотов и скрытия приватных данных в демо. Запрещено использовать для подделки чеков, переписок, официальных документов или удаления чужих водяных знаков.",
-    "scriptModeLabel": "Режим определения языка"
+    "scriptModeLabel": "Режим определения языка",
+    "capturePresentationTitle": "Отображение результатов OCR",
+    "capturePresentationDesc": "Полностью независимо от закреплений: по умолчанию открывается рабочая область на месте с переводом и закреплением в один клик.",
+    "presentationWorkbench": "Рабочая область на месте (рекомендуется · без авто-пина)",
+    "presentationEphemeral": "Временный оверлей на месте (закрыть по Esc)",
+    "presentationPin": "Закрепить скриншот на месте (классический Live Text)",
+    "presentationSilentCopy": "Только тихое копирование (без окна)"
   },
   "gesture": {
     "title": "Настройки жестов мышью",
@@ -2941,7 +2951,31 @@
     "windowResidencyAuto": "Освобождение при простое (По умолч.)",
     "windowResidencyResident": "Всегда в памяти (Мгновенно)",
     "windowResidencyAutoDesc": "По умолчанию: скрытое окно поиска выгружается через 5–20 мин простоя для экономии ОЗУ; повторный запуск занимает ~2 с.",
-    "windowResidencyResidentDesc": "Мгновенный режим: без предзагрузки при старте; после первого открытия окно остаётся в памяти (в фоне приостановлено, ~0% ЦП), открываясь по Alt+Space за ~30–80 мс (+70–120 МБ ОЗУ)."
+    "windowResidencyResidentDesc": "Мгновенный режим: без предзагрузки при старте; после первого открытия окно остаётся в памяти (в фоне приостановлено, ~0% ЦП), открываясь по Alt+Space за ~30–80 мс (+70–120 МБ ОЗУ).",
+    "serviceRunningMft": "Работает: движок MFT + USN в реальном времени (системная служба)",
+    "serviceRunningFallback": "Работает: обход каталогов обычного пользователя (портативный режим)",
+    "serviceRunningMixed": "Работает: гибридный режим (NTFS MFT + обход каталогов)",
+    "serviceRunningFallbackDesc": "Сейчас индексация выполняется обходом каталогов без прав администратора. Установите системную службу один раз, чтобы открыть мгновенный NTFS MFT + USN для обычных пользователей без UAC.",
+    "serviceStandbyScm": "Ожидание по требованию (служба MFT готова · запуск без UAC при первом поиске)",
+    "serviceStandbyPortableDesc": "Системная служба ещё не зарегистрирована (портативный режим). Вы можете один раз установить службу MFT для мгновенного поиска.",
+    "installSystemServiceBtn": "Установить системную службу MFT (UAC один раз)",
+    "installServiceSuccess": "Системная служба MFT установлена. Последующие поиски будут запускать NTFS MFT + USN без запросов UAC.",
+    "installServiceCancelled": "Запрос UAC отменён; остаётся портативный режим обхода каталогов.",
+    "installServiceFailed": "Не удалось установить системную службу поиска",
+    "indexTechFallbackDesc": "Резервный обход каталогов обычного пользователя (без доступа к MFT / USN)",
+    "indexTechMixedDesc": "NTFS MFT + USN ({{mft}} том(ов)) и обход каталогов ({{fb}} том(ов))",
+    "daemonModeScmDesc": "Системная служба Windows (LocalSystem · DEMAND_START · запуск без UAC)",
+    "daemonModePortableDesc": "Портативный пользовательский процесс (без UAC · обход каталогов)",
+    "everythingIpcGroupTitle": "Интеграция с файловыми менеджерами (мост Everything IPC)",
+    "everythingIpcToggleTitle": "Включить мост совместимости Everything 1.4 IPC",
+    "everythingIpcToggleDesc": "Позволяет Directory Opus, Total Commander и инструментам Everything SDK напрямую обращаться к поиску Tools3000. Выключено по умолчанию; автоматически уступает нативному Everything и не будит службу до реального запроса.",
+    "everythingIpcStatusTitle": "Состояние моста",
+    "everythingIpcConflictDesc": "Обнаружено окно нативного Everything — мост Tools3000 автоматически уступил во избежание конфликта.",
+    "everythingIpcActiveDesc": "Прослушивание EVERYTHING_TASKBAR_NOTIFICATION (DEMAND_START соблюдён · обработано запросов: {{count}}).",
+    "everythingIpcInactiveDesc": "Отключено. Включите переключатель выше, чтобы открыть поиск Tools3000 для совместимых файловых менеджеров.",
+    "everythingIpcBadgeYielded": "Уступил нативному Everything",
+    "everythingIpcBadgeActive": "Активен · Ожидание",
+    "everythingIpcBadgeOff": "Отключено"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3829,7 +3863,12 @@
     "modeFreeDualDesc": "Бесплатные Edge / Google с резервированием — быстро и стабильно",
     "modeCustomTitle": "Свой API / локальная модель",
     "modeCustomDesc": "OpenAI, DeepSeek, Gemini, DeepL или локальный Ollama с шифрованием ключа",
-    "presetDeepL": "Официальный DeepL API"
+    "presetDeepL": "Официальный DeepL API",
+    "capturePresentationTitle": "Отображение перевода скриншота",
+    "capturePresentationDesc": "По умолчанию независимо от закреплений: временный оверлей показывает перевод на месте (Tab — оригинал, Esc — закрыть, пин в один клик).",
+    "presentationEphemeral": "Временный оверлей на месте (рекомендуется · без пина)",
+    "presentationWorkbench": "Рабочая область на месте (с текстом рядом)",
+    "presentationPin": "Закрепить скриншот на месте"
   },
   "searchExternal": {
     "groupTitle": "Интерфейс CLI и ИИ-агентов (MCP)",

@@ -130,6 +130,39 @@ void PinWindow::clearTranslationState() {
     }
 }
 
+void PinWindow::injectPrecomputedTranslation(cv::Mat translatedImage,
+                                             std::vector<TranslationParagraph> paragraphs,
+                                             std::string targetLang,
+                                             std::string providerUsed,
+                                             std::wstring providerShort,
+                                             std::wstring providerDetail,
+                                             bool showImmediately) {
+    if (!isAlive() || translatedImage.empty()) return;
+    {
+        std::lock_guard<std::mutex> vLock(m_imageVaultMutex);
+        m_translatedVault.clear();
+        m_translatedImage = std::move(translatedImage);
+    }
+    enforceGlobalPinMemoryBudget(this);
+    m_translatedParagraphs = std::move(paragraphs);
+    m_translatedTargetLang = std::move(targetLang);
+    m_translatedProviderUsed = std::move(providerUsed);
+    m_translatedProviderShort = std::move(providerShort);
+    m_translatedProviderDetail = std::move(providerDetail);
+    m_showingTranslation = showImmediately;
+    m_translationInFlight.store(false, std::memory_order_release);
+    setTranslateStageText({});
+    syncBusySpinnerTimer();
+    m_translatePillUntilTick =
+        GetTickCount64() + static_cast<uint64_t>(PinInteractionConstants::kTranslatePillTransientMs);
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        SetTimer(m_hwnd, kTimerIdTranslatePillHide,
+                 PinInteractionConstants::kTranslatePillTransientMs + 30u, nullptr);
+    }
+    createRenderResources(activeDisplayImage());
+    render();
+}
+
 void PinWindow::toggleTranslationOverlay() {
     if (m_folded || !m_hwnd || !IsWindow(m_hwnd)) return;
     ensureImagesMaterialized();

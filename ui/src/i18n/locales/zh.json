@@ -453,7 +453,11 @@
     "dndProcessBlacklistTitle": "全域免打扰进程黑名单",
     "dndProcessBlacklistDesc": "以下进程位于前台时自动暂停 Tools3000 全局快捷键、鼠标手势、键盘映射、窗口增强与全局浮层，切出后自动恢复。与快捷键页黑名单共用同一份配置，支持 .exe 与 .bin 进程名。",
     "dndProcessBlacklistEmpty": "尚未添加免打扰进程，点击上方输入框或「从运行中选取」添加（如 League of Legends.exe、game.bin）",
-    "dndProcessBlacklistPickerTitle": "选择需免打扰的运行中进程"
+    "dndProcessBlacklistPickerTitle": "选择需免打扰的运行中进程",
+    "uiFontTitle": "界面字体",
+    "uiFontDesc": "默认使用与本机损坏字体完全隔离的内置无损思源黑体，也可切换为系统原生微软雅黑 / Segoe UI",
+    "uiFontBundled": "内置思源黑体（推荐）",
+    "uiFontSystem": "系统默认字体（微软雅黑）"
   },
   "plugins": {
     "capabilities": "模块能力",
@@ -1199,7 +1203,13 @@
     "deepPackImpactNote": "不装时使用系统自带引擎（清晰文档够用）；安装后全场景识别率大幅提升，且零额外运行时依赖。",
     "inpaintPackImpactNote": "常规文档/纯色/表格编辑无需安装；仅复杂照片或海报底图自动补全背景纹理时按需下载。",
     "inpaintAcceptableUseNotice": "仅限合法文档排版、截图翻译与演示隐私脱敏使用，严禁用于伪造金融凭证、聊天记录、公文证件或去除他人版权标识。",
-    "scriptModeLabel": "语种识别策略"
+    "scriptModeLabel": "语种识别策略",
+    "capturePresentationTitle": "识文后默认呈现方式",
+    "capturePresentationDesc": "完全独立于贴图：默认在独立原位工作台打开（支持原位划字、纯净版面坐标还原、左右对照与一键翻译），需要时再一键转为贴图",
+    "presentationWorkbench": "独立原位工作台（推荐 · 不自动贴图）",
+    "presentationEphemeral": "原地无痕浮层（Esc 即散 · 不入贴图池）",
+    "presentationPin": "原地生成常驻贴图（经典实景选字）",
+    "presentationSilentCopy": "仅静默复制到剪贴板（不弹窗不贴图）"
   },
   "gesture": {
     "title": "鼠标手势设置",
@@ -2941,7 +2951,31 @@
     "windowResidencyAuto": "自动闲置回收（默认）",
     "windowResidencyResident": "常驻秒开",
     "windowResidencyAutoDesc": "默认模式：隐藏后超过硬件分级闲置时长（5–20 分钟）自动销毁窗口渲染器以归还内存，下次打开需约 2 秒冷启动。",
-    "windowResidencyResidentDesc": "常驻模式：开机依然 0 预热；首次打开后保留热实例（隐藏时自动轻量挂起，CPU 接近 0%），后续每次 Alt+Space 约 30–80ms 秒开（额外占用约 70–120 MB 内存）。"
+    "windowResidencyResidentDesc": "常驻模式：开机依然 0 预热；首次打开后保留热实例（隐藏时自动轻量挂起，CPU 接近 0%），后续每次 Alt+Space 约 30–80ms 秒开（额外占用约 70–120 MB 内存）。",
+    "serviceRunningMft": "运行中：MFT + USN 实时引擎（系统服务 · 独立自研）",
+    "serviceRunningFallback": "运行中：标准用户目录遍历模式（便携回退 · 免提权）",
+    "serviceRunningMixed": "运行中：混合索引模式（部分卷 MFT + 部分卷目录遍历）",
+    "serviceRunningFallbackDesc": "当前以普通用户权限通过目录遍历建立索引。点击右侧按钮仅需提权一次注册系统服务，此后标准用户即可零弹窗畅享毫秒级 NTFS MFT + USN 实时索引。",
+    "serviceStandbyScm": "按需待机中（系统 MFT 服务已就绪 · 首次搜索零 UAC 秒唤醒）",
+    "serviceStandbyPortableDesc": "当前尚未注册系统搜索服务（便携模式）。标准用户首次搜索将自动回退目录遍历；也可点击右侧按钮仅提权一次安装系统 MFT 服务。",
+    "installSystemServiceBtn": "安装系统 MFT 搜索服务（仅需提权一次）",
+    "installServiceSuccess": "系统 MFT 搜索服务已注册成功！此后标准用户每次搜索将零 UAC 直接启用 NTFS MFT + USN 实时引擎。",
+    "installServiceCancelled": "已取消管理员授权，当前继续保持免提权便携目录遍历模式。",
+    "installServiceFailed": "安装系统 MFT 搜索服务失败",
+    "indexTechFallbackDesc": "标准用户目录遍历回退（无原始 MFT 卷句柄与 USN 监听权限）",
+    "indexTechMixedDesc": "NTFS MFT + USN（{{mft}} 个卷）与目录遍历（{{fb}} 个卷）",
+    "daemonModeScmDesc": "Windows 系统服务（LocalSystem · 按需启动 · 标准用户零 UAC 唤醒）",
+    "daemonModePortableDesc": "便携用户级守护进程（免提权启动 · 目录遍历回退模式）",
+    "everythingIpcGroupTitle": "第三方文件管理器集成（Everything IPC 兼容桥）",
+    "everythingIpcToggleTitle": "启用 Everything 1.4 IPC 兼容接口",
+    "everythingIpcToggleDesc": "开启后允许 Directory Opus、Total Commander 等工具直接调用 Tools3000 搜索引擎。默认关闭；检测到原生 Everything 运行时自动避让，且严守按需启动，收到外部查询前绝不唤醒索引服务。",
+    "everythingIpcStatusTitle": "兼容桥运行状态",
+    "everythingIpcConflictDesc": "检测到原生 Everything 正在运行——Tools3000 兼容桥已自动礼貌避让，绝不抢占冲突。",
+    "everythingIpcActiveDesc": "正在监听 EVERYTHING_TASKBAR_NOTIFICATION（严守按需待机 · 已响应 {{count}} 次外部查询）。",
+    "everythingIpcInactiveDesc": "当前未启用。开启上方开关后，即可向支持的第三方文件管理器开放 Tools3000 实时搜索接口。",
+    "everythingIpcBadgeYielded": "已自动避让原生 Everything",
+    "everythingIpcBadgeActive": "桥接就绪 · 按需待机",
+    "everythingIpcBadgeOff": "未启用"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3829,7 +3863,12 @@
     "modeFreeDualDesc": "Edge / Google 主备切换，响应快、稳定抗限流，适合高频查词",
     "modeCustomTitle": "自有 API / 本地模型",
     "modeCustomDesc": "接入 OpenAI、DeepSeek、Gemini、DeepL 或本地 Ollama（密钥本机加密）",
-    "presetDeepL": "DeepL 官方 API"
+    "presetDeepL": "DeepL 官方 API",
+    "capturePresentationTitle": "截图翻译默认呈现方式",
+    "capturePresentationDesc": "默认脱离贴图池：以原地无痕浮层展示译图（按 Tab 瞬切原文、Esc 秒关，需要长期对照时一键转为贴图）",
+    "presentationEphemeral": "原地无痕浮层（推荐 · 独立于贴图）",
+    "presentationWorkbench": "独立原位工作台（含对照文本）",
+    "presentationPin": "原地生成常驻贴图并翻译"
   },
   "searchExternal": {
     "groupTitle": "命令行 (CLI) 与 AI 智能体 (MCP) 接口",

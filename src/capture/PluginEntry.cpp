@@ -29,6 +29,7 @@
 #include "capture/PinImageContextMenu.h"
 #include "capture/CaptureOverlay.h"
 #include "capture/CaptureHistory.h"
+#include "capture/OcrPresentationCoordinator.h"
 #include "capture/CaptureRegionHistory.h"
 #include "capture/CaptureActionShortcutsConfig.h"
 #include "capture/TextReplaceEngine.h"
@@ -830,9 +831,33 @@ static void startMemoryOcrTask(const cv::Mat& capturedImage, const CaptureRegion
         ? RECT{capturedRegion->x, capturedRegion->y, capturedRegion->x + capturedRegion->width, capturedRegion->y + capturedRegion->height}
         : RECT{};
 
-    const bool showResultWindow = tools3000::core::ConfigManager::instance().get<bool>(
-        "/ocr/showResultWindow", true);
-    if (showResultWindow) {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const OcrCapturePresentation presentation = loadOcrCapturePresentation(cfg);
+
+    if (presentation == OcrCapturePresentation::Ephemeral) {
+        g_ocrRunning.store(false, std::memory_order_release);
+        cv::Mat imgCopy = capturedImage.clone();
+        tools3000::core::MainThreadDispatcher::instance().post([imgCopy = std::move(imgCopy), anchorRc]() {
+            TransientResultOverlay::create(
+                imgCopy, anchorRc, TransientResultOverlay::Mode::Ocr,
+                buildTransientOverlayCallbacks(), /*startAsyncWork=*/true);
+        });
+        return;
+    }
+
+    const bool useWorkbench = (presentation == OcrCapturePresentation::Workbench);
+    const bool usePin = (presentation == OcrCapturePresentation::Pin);
+    const bool showResultWindow = useWorkbench ||
+        (usePin && cfg.get<bool>("/ocr/showResultWindow", true));
+
+    cv::Mat img = capturedImage.clone();
+    if (useWorkbench) {
+        cv::Mat preview = img.clone();
+        tools3000::core::MainThreadDispatcher::instance().post([preview = std::move(preview), hasAnchor, anchorRc]() {
+            tools3000::ocr::OcrResultWindow::instance().showWorkbenchLoading(
+                preview, hasAnchor ? &anchorRc : nullptr);
+        });
+    } else if (showResultWindow) {
         tools3000::core::MainThreadDispatcher::instance().post([isZh, hasAnchor, anchorRc]() {
             tools3000::ocr::OcrResultWindow::instance().showResult(
                 tools3000::core::trUtf8CstrFor(isZh, "正在识别...", "Recognizing..."),
@@ -843,9 +868,9 @@ static void startMemoryOcrTask(const cv::Mat& capturedImage, const CaptureRegion
             tools3000::core::trWCstrFor(isZh, L"正在识别...", L"Recognizing...")});
     }
 
-    cv::Mat img = capturedImage.clone();
     std::jthread prevWorker = std::move(g_ocrWorker);
-    g_ocrWorker = std::jthread([prev = std::move(prevWorker), img = std::move(img), myGen, hasAnchor, anchorRc]() mutable {
+    g_ocrWorker = std::jthread([prev = std::move(prevWorker), img = std::move(img), myGen,
+                                hasAnchor, anchorRc, useWorkbench, usePin, showResultWindow]() mutable {
         if (prev.joinable()) {
             prev.join();
         }
@@ -859,17 +884,13 @@ static void startMemoryOcrTask(const cv::Mat& capturedImage, const CaptureRegion
             }
         } stageGuard;
         tools3000::ocr::DeepOcrEngine::instance().setStageCallback(
-            [myGen, zh](tools3000::ocr::OcrRecognitionStage stage, uint32_t count, const std::string& detail) {
+            [myGen, zh, showResultWindow](tools3000::ocr::OcrRecognitionStage stage, uint32_t count, const std::string& detail) {
                 if (g_ocrTaskGeneration.load(std::memory_order_acquire) != myGen) return;
                 std::wstring msgW;
                 std::wstring badgeW;
                 tools3000::ocr::formatOcrStageFeedback(stage, count, detail, zh, msgW, badgeW);
-                if (msgW.empty()) {
-                    return;
-                }
-                const bool showWin = tools3000::core::ConfigManager::instance().get<bool>(
-                    "/ocr/showResultWindow", true);
-                if (showWin) {
+                if (msgW.empty()) return;
+                if (showResultWindow) {
                     const std::string msgUtf8 = tools3000::core::WinUtils::wstringToUtf8(msgW);
                     tools3000::core::MainThreadDispatcher::instance().post([msgUtf8, badgeW]() {
                         tools3000::ocr::OcrResultWindow::instance().updateLoadingStatus(msgUtf8, badgeW);
@@ -879,54 +900,81 @@ static void startMemoryOcrTask(const cv::Mat& capturedImage, const CaptureRegion
                 }
             });
         try {
-            auto results = tools3000::ocr::OcrEngine::instance().extractText(img);
+            auto page = tools3000::ocr::OcrEngine::instance().extractPage(img);
             if (g_ocrTaskGeneration.load(std::memory_order_acquire) != myGen) {
                 return;
             }
-            long long ocrElapsedMs = 0;
-            const auto ocrSources = tools3000::ocr::OcrEngine::instance().lastEngineSources(&ocrElapsedMs);
             std::wstring resultBadge;
             std::wstring resultDetail;
             tools3000::ocr::OcrEngine::formatEngineProvenance(
-                ocrSources, ocrElapsedMs, zh, resultBadge, resultDetail);
+                page.engineSources, page.elapsedMs, zh, resultBadge, resultDetail);
             std::string fullText;
-            for (const auto& r : results) {
+            for (const auto& r : page.lines) {
                 fullText += r.text + "\r\n";
             }
-            if (fullText.empty()) {
-                if (tools3000::core::ConfigManager::instance().get<bool>("/ocr/showResultWindow", true)) {
-                    tools3000::core::MainThreadDispatcher::instance().post(
-                        [zh, hasAnchor, anchorRc, resultBadge, resultDetail]() {
+            if (fullText.empty() && !page.qrCodes.empty()) {
+                for (const auto& q : page.qrCodes) fullText += q.text + "\r\n";
+            }
+            const bool copy = tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true);
+            if (!fullText.empty() && copy) {
+                tools3000::core::WinUtils::copyToClipboard(fullText);
+            }
+
+            if (useWorkbench) {
+                std::string textToShow = fullText.empty()
+                    ? std::string(tools3000::core::trUtf8CstrFor(zh, "未识别到文字", "No text recognized"))
+                    : std::move(fullText);
+                tools3000::core::MainThreadDispatcher::instance().post(
+                    [img = std::move(img), page = std::move(page), textToShow = std::move(textToShow),
+                     hasAnchor, anchorRc, resultBadge = std::move(resultBadge),
+                     resultDetail = std::move(resultDetail)]() mutable {
+                        auto payload = buildOcrWorkbenchPayload(
+                            img, std::move(page), std::move(textToShow),
+                            std::move(resultBadge), std::move(resultDetail));
+                        tools3000::ocr::OcrResultWindow::instance().showWorkbenchResult(
+                            payload, hasAnchor ? &anchorRc : nullptr);
+                    });
+            } else if (usePin) {
+                tools3000::core::MainThreadDispatcher::instance().post(
+                    [img = std::move(img), page = std::move(page), fullText = std::move(fullText),
+                     hasAnchor, anchorRc, resultBadge, resultDetail, showResultWindow, zh]() mutable {
+                        RECT currentAnchor = anchorRc;
+                        if (!page.lines.empty() || !page.qrCodes.empty()) {
+                            CaptureRegion reg{};
+                            if (hasAnchor) {
+                                reg = {anchorRc.left, anchorRc.top, anchorRc.right - anchorRc.left, anchorRc.bottom - anchorRc.top};
+                            }
+                            const POINT spawnPos = PinWindow::calculateSmartSpawnPosition(
+                                img.cols, img.rows, nullptr, hasAnchor ? &reg : nullptr, 0, 0);
+                            auto pin = PinWindow::create(img, spawnPos.x, spawnPos.y, 0.0f, {}, {}, {}, false);
+                            if (pin) {
+                                pin->injectRecognizedPage(std::move(page.lines), std::move(page.qrCodes),
+                                                          std::move(page.engineSources), page.elapsedMs);
+                                if (pin->hwnd() && IsWindow(pin->hwnd())) {
+                                    GetWindowRect(pin->hwnd(), &currentAnchor);
+                                }
+                            }
+                        }
+                        if (showResultWindow) {
                             tools3000::ocr::OcrResultWindow::instance().showResult(
-                                tools3000::core::trUtf8CstrFor(zh, "未识别到文字", "No text recognized"),
-                                hasAnchor ? &anchorRc : nullptr, resultBadge, resultDetail);
-                        });
-                } else {
-                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-                        tools3000::core::trWCstrFor(zh, L"未识别到文字", L"No text recognized")});
-                }
+                                fullText.empty()
+                                    ? std::string(tools3000::core::trUtf8CstrFor(zh, "未识别到文字", "No text recognized"))
+                                    : fullText,
+                                hasAnchor ? &currentAnchor : nullptr, resultBadge, resultDetail);
+                        }
+                    });
             } else {
-                const bool copy = tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true);
-                const bool showResult = tools3000::core::ConfigManager::instance().get<bool>("/ocr/showResultWindow", true);
-                if (copy) {
-                    tools3000::core::WinUtils::copyToClipboard(fullText);
-                }
-                if (showResult) {
-                    tools3000::core::MainThreadDispatcher::instance().post(
-                        [text = std::move(fullText), hasAnchor, anchorRc, resultBadge, resultDetail]() {
-                            tools3000::ocr::OcrResultWindow::instance().showResult(
-                                text, hasAnchor ? &anchorRc : nullptr, resultBadge, resultDetail);
-                        });
+                std::wstring toastMsg;
+                if (fullText.empty()) {
+                    toastMsg = tools3000::core::trWCstrFor(zh, L"未识别到文字", L"No text recognized");
                 } else {
-                    std::wstring toastMsg = copy
+                    toastMsg = copy
                         ? std::wstring(tools3000::core::trWCstrFor(zh, L"文字已复制到剪贴板", L"Text copied to clipboard"))
                         : std::wstring(tools3000::core::trWCstrFor(zh, L"文字识别完成", L"Text recognition completed"));
-                    if (!resultBadge.empty()) {
-                        toastMsg += L" (" + resultBadge + L")";
-                    }
-                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{toastMsg});
-                    releaseOcrTransientMemory();
+                    if (!resultBadge.empty()) toastMsg += L" (" + resultBadge + L")";
                 }
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{toastMsg});
+                releaseOcrTransientMemory();
             }
         } catch (const std::exception& e) {
             LOG_ERROR("OCR 后台线程异常: {}", e.what());
@@ -2231,6 +2279,7 @@ public:
 
         mb.registerHandler("ocr.getSettings", [](const nlohmann::json&) -> nlohmann::json {
             auto& config = tools3000::core::ConfigManager::instance();
+            const auto pres = loadOcrCapturePresentation(config);
             return {
                 {"engine", config.get<std::string>("/ocr/engine", "auto")},
                 {"modelTier", config.get<std::string>("/ocr/modelTier", "mobile")},
@@ -2239,17 +2288,39 @@ public:
                 {"copyResult", config.get<bool>("/ocr/copyResult", true)},
                 {"showResultWindow", config.get<bool>("/ocr/showResultWindow", true)},
                 {"liveTextOnPin", config.get<bool>("/ocr/liveTextOnPin", true)},
-                {"pinLiveTextOnCapture", config.get<bool>("/ocr/pinLiveTextOnCapture", true)}
+                {"pinLiveTextOnCapture", pres == OcrCapturePresentation::Pin},
+                {"capturePresentation", ocrCapturePresentationToString(pres)},
+                {"resultViewMode", config.get<std::string>("/ocr/resultViewMode", "inplace")},
+                {"inPlaceCanvasStyle", config.get<std::string>("/ocr/inPlaceCanvasStyle", "overlay")}
             };
         });
 
         mb.registerHandler("ocr.updateSettings", [](const nlohmann::json& params) -> nlohmann::json {
             if (!params.is_object() || params.empty()) return {{"success", false}, {"error", "no settings supplied"}};
+            nlohmann::json normalized = params;
             for (const auto& [key, value] : params.items()) {
                 if (key == "copyResult" || key == "showResultWindow" ||
                     key == "liveTextOnPin" || key == "pinLiveTextOnCapture") {
                     if (!value.is_boolean())
                         return {{"success", false}, {"error", "invalid boolean OCR setting: " + key}};
+                } else if (key == "capturePresentation") {
+                    if (!value.is_string() || !isValidOcrPresentationString(value.get<std::string>()))
+                        return {{"success", false}, {"error", "unsupported OCR capturePresentation"}};
+                    const std::string p = value.get<std::string>();
+                    normalized["pinLiveTextOnCapture"] = (p == "pin");
+                    normalized["showResultWindow"] = (p != "silent_copy");
+                } else if (key == "resultViewMode") {
+                    if (!value.is_string())
+                        return {{"success", false}, {"error", "invalid OCR resultViewMode"}};
+                    const std::string vm = value.get<std::string>();
+                    if (vm != "inplace" && vm != "split" && vm != "text")
+                        return {{"success", false}, {"error", "unsupported OCR resultViewMode: " + vm}};
+                } else if (key == "inPlaceCanvasStyle") {
+                    if (!value.is_string())
+                        return {{"success", false}, {"error", "invalid OCR inPlaceCanvasStyle"}};
+                    const std::string st = value.get<std::string>();
+                    if (st != "overlay" && st != "clean")
+                        return {{"success", false}, {"error", "unsupported OCR inPlaceCanvasStyle: " + st}};
                 } else if (key == "language") {
                     if (!value.is_string() || value.get<std::string>().empty())
                         return {{"success", false}, {"error", "invalid OCR language"}};
@@ -2277,10 +2348,18 @@ public:
                     return {{"success", false}, {"error", "unsupported OCR setting: " + key}};
                 }
             }
+            // 向后兼容旧客户端仅更新 pinLiveTextOnCapture / showResultWindow 的场景
+            if (!params.contains("capturePresentation")) {
+                if (params.contains("pinLiveTextOnCapture")) {
+                    normalized["capturePresentation"] = params["pinLiveTextOnCapture"].get<bool>()
+                        ? "pin" : "workbench";
+                } else if (params.contains("showResultWindow") && !params["showResultWindow"].get<bool>()) {
+                    normalized["capturePresentation"] = "silent_copy";
+                }
+            }
             const bool saved = tools3000::core::ConfigManager::instance().mergePatch(
-                {{"ocr", params}}, "/ocr");
+                {{"ocr", normalized}}, "/ocr");
             if (saved && params.contains("modelTier")) {
-                // 切换识别档位时先清理已驻留会话，下次识别立即按新档位按需懒加载，避免空占显存
                 tools3000::ocr::DeepOcrEngine::instance().releaseLoadedModels();
             }
             return {{"success", saved}, {"error", saved ? "" : "failed to persist settings"}};
@@ -2324,7 +2403,9 @@ public:
                 {"deeplEndpoint", s.deeplBaseUrl},
                 {"hasDeeplApiKey", !s.deeplApiKey.empty()},
                 {"deeplApiKeyMasked", TranslationService::maskApiKeyForUi(s.deeplApiKey)},
-                {"timeoutSec", timeoutSec}
+                {"timeoutSec", timeoutSec},
+                {"capturePresentation", translateCapturePresentationToString(
+                    loadTranslateCapturePresentation(tools3000::core::ConfigManager::instance()))}
             };
         };
 
@@ -2396,6 +2477,11 @@ public:
                 } else if (key == "timeoutSec") {
                     if (!value.is_number_integer()) { outError = "invalid timeoutSec"; return false; }
                     dst.timeoutMs = std::clamp(value.get<int>(), 3, 60) * 1000;
+                } else if (key == "capturePresentation") {
+                    if (!value.is_string() || !isValidTranslatePresentationString(value.get<std::string>())) {
+                        outError = "invalid translate capturePresentation";
+                        return false;
+                    }
                 } else {
                     outError = "unsupported translate setting: " + key;
                     return false;
@@ -2417,7 +2503,11 @@ public:
             if (!applyTranslateParams(next, params, err)) {
                 return {{"success", false}, {"error", err}};
             }
-            const bool saved = tools3000::core::translate::TranslationService::instance().saveSettings(next);
+            bool saved = tools3000::core::translate::TranslationService::instance().saveSettings(next);
+            if (saved && params.contains("capturePresentation") && params["capturePresentation"].is_string()) {
+                saved = tools3000::core::ConfigManager::instance().set(
+                    kTranslatePresentationConfigKey, params["capturePresentation"].get<std::string>());
+            }
             return {
                 {"success", saved},
                 {"error", saved ? "" : "failed to persist translation settings"},
@@ -3536,6 +3626,7 @@ public:
         ScreenRecorder::instance().setStateCallback(nullptr);
         ScreenCapture::instance().shutdown();
         ScreenCapture::instance().setCallback(nullptr);
+        TransientResultOverlay::shutdownAll();
         PinWindow::closeAll();
         PinWindow::waitForPendingOcrWorkers(5000);
 

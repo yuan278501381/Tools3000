@@ -453,7 +453,11 @@
     "dndProcessBlacklistTitle": "قائمة عمليات عدم الإزعاج الشاملة",
     "dndProcessBlacklistDesc": "يوقف مؤقتا اختصارات Tools3000 العامة وإيماءات الفأرة وإعادة تعيين المفاتيح وWindowKit والطبقات العائمة تلقائيا عندما تكون العملية في المقدمة. مشتركة مع صفحة الاختصارات وتدعم .exe و.bin.",
     "dndProcessBlacklistEmpty": "لم تتم إضافة عمليات بعد. اكتب أعلاه أو اختر من التطبيقات قيد التشغيل (مثل League of Legends.exe وgame.bin).",
-    "dndProcessBlacklistPickerTitle": "اختر عملية قيد التشغيل لوضع عدم الإزعاج"
+    "dndProcessBlacklistPickerTitle": "اختر عملية قيد التشغيل لوضع عدم الإزعاج",
+    "uiFontTitle": "خط الواجهة",
+    "uiFontDesc": "استخدم خط Noto Sans SC المدمج والواضح (المعزول عن الخطوط المحلية التالفة) أو انتقل إلى خطوط نظام Windows الأصلية.",
+    "uiFontBundled": "Noto Sans SC المدمج (موصى به)",
+    "uiFontSystem": "الخط الافتراضي للنظام (Windows)"
   },
   "plugins": {
     "capabilities": "قدرات الوحدة",
@@ -1199,7 +1203,13 @@
     "deepPackImpactNote": "بدونه: يستخدم محرك Windows OCR المدمج (للنصوص الواضحة). عند التثبيت: قفزة كبيرة في الدقة عبر المشاهد المعقّدة، دون اتصال 100%.",
     "inpaintPackImpactNote": "غير مطلوب للمستندات أو الجداول أو الخلفيات الصلبة؛ اختياري للصور ذات النسيج المعقّد والملصقات.",
     "inpaintAcceptableUseNotice": "مخصّص فقط لتنسيق المستندات المشروع وترجمة لقطات الشاشة وإخفاء البيانات الحساسة في العروض التوضيحية. يُحظر استخدامه لتزوير السجلات المالية أو المحادثات أو الوثائق الرسمية أو إزالة العلامات المائية لحقوق النشر.",
-    "scriptModeLabel": "وضع اكتشاف اللغة"
+    "scriptModeLabel": "وضع اكتشاف اللغة",
+    "capturePresentationTitle": "طريقة عرض نتائج التعرف على النص",
+    "capturePresentationDesc": "مستقل تماماً عن التثبيت: يفتح افتراضياً في مساحة العمل الموضعية مع إمكانية الترجمة والتثبيت بنقرة واحدة.",
+    "presentationWorkbench": "مساحة عمل موضعية (موصى به · بدون تثبيت تلقائي)",
+    "presentationEphemeral": "طبقة مؤقتة موضعية (Esc للإغلاق)",
+    "presentationPin": "تثبيت اللقطة في مكانها (النص الحي الكلاسيكي)",
+    "presentationSilentCopy": "نسخ صامت فقط (بدون نافذة)"
   },
   "gesture": {
     "title": "إعدادات إيماءات الماوس",
@@ -2941,7 +2951,31 @@
     "windowResidencyAuto": "تحرير تلقائي عند الخمول (افتراضي)",
     "windowResidencyResident": "بقاء دائم (فتح فوري)",
     "windowResidencyAutoDesc": "الوضع الافتراضي: تحرير عارض نافذة البحث المخفية تلقائياً بعد 5–20 دقيقة من الخمول لتوفير الذاكرة؛ تستغرق إعادة الفتح ~2 ثانية.",
-    "windowResidencyResidentDesc": "الوضع الفوري: بدون تحميل مسبق عند التشغيل؛ يحتفظ بالنافذة جاهزة بعد أول فتح (معلّقة باستهلاك ~0% للمعالج) لتفتح عبر Alt+Space خلال ~30–80 مللي ثانية (~70–120 ميجابايت إضافية)."
+    "windowResidencyResidentDesc": "الوضع الفوري: بدون تحميل مسبق عند التشغيل؛ يحتفظ بالنافذة جاهزة بعد أول فتح (معلّقة باستهلاك ~0% للمعالج) لتفتح عبر Alt+Space خلال ~30–80 مللي ثانية (~70–120 ميجابايت إضافية).",
+    "serviceRunningMft": "قيد التشغيل: محرك MFT + USN الفوري (خدمة النظام · مدمج)",
+    "serviceRunningFallback": "قيد التشغيل: مسح مجلدات المستخدم القياسي (الوضع المحمول · بدون رفع صلاحيات)",
+    "serviceRunningMixed": "قيد التشغيل: الوضع الهجين (NTFS MFT + مسح المجلدات)",
+    "serviceRunningFallbackDesc": "يعمل حالياً بدون صلاحيات المسؤول عبر مسح المجلدات. ثبّت خدمة النظام مرة واحدة لتفعيل فهرسة NTFS MFT + USN الفورية للمستخدمين القياسيين بدون UAC.",
+    "serviceStandbyScm": "وضع الاستعداد عند الطلب (خدمة MFT جاهزة · تشغيل فوري بدون UAC)",
+    "serviceStandbyPortableDesc": "لم يتم تسجيل خدمة النظام بعد (الوضع المحمول). سيلجأ المستخدمون القياسيون لمسح المجلدات ما لم تقم بتثبيت خدمة MFT مرة واحدة.",
+    "installSystemServiceBtn": "تثبيت خدمة MFT للنظام (رفع صلاحيات مرة واحدة)",
+    "installServiceSuccess": "تم تثبيت خدمة البحث MFT للنظام. عمليات البحث القادمة ستشغّل NTFS MFT + USN مباشرة بدون UAC.",
+    "installServiceCancelled": "تم إلغاء مطالبة UAC؛ سيستمر وضع المسح المحمول.",
+    "installServiceFailed": "فشل تثبيت خدمة البحث للنظام",
+    "indexTechFallbackDesc": "مسح مجلدات بديل للمستخدم القياسي (بدون وصول إلى MFT / USN)",
+    "indexTechMixedDesc": "NTFS MFT + USN ({{mft}} وحدة تخزين) ومسح المجلدات ({{fb}} وحدة تخزين)",
+    "daemonModeScmDesc": "خدمة نظام Windows (LocalSystem · DEMAND_START · تشغيل بدون UAC)",
+    "daemonModePortableDesc": "عملية مستخدم محمولة (بدون UAC · مسح مجلدات بديل)",
+    "everythingIpcGroupTitle": "التكامل مع مديري الملفات (جسر Everything IPC)",
+    "everythingIpcToggleTitle": "تفعيل جسر التوافق Everything 1.4 IPC",
+    "everythingIpcToggleDesc": "يتيح لـ Directory Opus و Total Commander وأدوات Everything SDK الاستعلام مباشرة من بحث Tools3000. معطّل افتراضياً؛ يتنحى تلقائياً عند تشغيل Everything الأصلي ولا يوقظ الخدمة قبل وصول استعلام خارجي.",
+    "everythingIpcStatusTitle": "حالة الجسر",
+    "everythingIpcConflictDesc": "تم اكتشاف نافذة Everything الأصلية — تنحى جسر Tools3000 تلقائياً لتجنب أي تعارض.",
+    "everythingIpcActiveDesc": "قيد الاستماع على EVERYTHING_TASKBAR_NOTIFICATION (الحفاظ على DEMAND_START · تمت معالجة {{count}} استعلام خارجي).",
+    "everythingIpcInactiveDesc": "معطّل. فعّل المفتاح أعلاه لإتاحة بحث Tools3000 لمديري الملفات المتوافقين.",
+    "everythingIpcBadgeYielded": "متنحٍ لـ Everything الأصلي",
+    "everythingIpcBadgeActive": "نشط · استعداد",
+    "everythingIpcBadgeOff": "معطّل"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3829,7 +3863,12 @@
     "modeFreeDualDesc": "Edge / Google المجاني مع تبديل تلقائي احتياطي. سريع ومستقر للاستعلامات المتكررة",
     "modeCustomTitle": "API مخصّص / نموذج محلي",
     "modeCustomDesc": "اتصل بـ OpenAI أو DeepSeek أو Gemini أو DeepL أو Ollama دون اتصال مع مفاتيح مشفّرة",
-    "presetDeepL": "واجهة DeepL الرسمية"
+    "presetDeepL": "واجهة DeepL الرسمية",
+    "capturePresentationTitle": "طريقة عرض ترجمة لقطة الشاشة",
+    "capturePresentationDesc": "منفصل عن التثبيت افتراضياً: تعرض الطبقة المؤقتة الترجمة في مكانها (Tab للأصل، Esc للإغلاق، أو التثبيت بنقرة واحدة).",
+    "presentationEphemeral": "طبقة مؤقتة موضعية (موصى به · بدون تثبيت)",
+    "presentationWorkbench": "مساحة العمل الموضعية (مع نص مقابل)",
+    "presentationPin": "تثبيت اللقطة في مكانها"
   },
   "searchExternal": {
     "groupTitle": "واجهة CLI ووكيل الذكاء الاصطناعي (MCP)",

@@ -6,6 +6,17 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-09] 全链路界面字体防劫持 (#138)、独立原位 OCR 工作台 & 原地无痕译图解耦贴图 (#139/#118) 与 搜索透明化/Everything IPC 1.4 兼容桥 (#140) (`v1.6.40`)
+- **1. `#138` 全链路字体防劫持 + 「界面字体」一键切换 (`ui/src/index.css`, `ui/index.html`, `useAppearance.ts`, `GeneralPage.tsx`, `DWriteFontUtils.h`, `MessageBridge.cpp`, `SlintClipboardWindow.cpp`, `src/clipboard_ui/src/font_loader.rs`)**：
+  - **根因**：用户本机安装了残缺、仅含 Thin/ExtraLight 或无 Hinting CFF 版思源黑体时，前端 `@font-face` 中的 `local('Source Han Sans SC')` / `local('Noto Sans SC')` 与 Rust 剪贴板 `font_loader.rs` 本机字族复用分支会抢先命中坏字体，且 DirectWrite 原生浮层仅校验字族存在未校验真实原生 Medium(500) 面；
+  - **全端根治**：前端 `@font-face` 改用私有隔离字族名 `'Tools3000 Sans SC'`（移除全部 `local(...)` 抢占与吞加粗 `500 700` 区间，配齐 500/400），新增 `:root[data-ui-font="system"]` 切换 Windows 原生微软雅黑栈并由 `index.html` 首帧 pre-paint 零闪烁写入；复用后端既有 `/general/fontFamily` 并在变更时派发 `ThemeChangedEvent`；`DWriteFontUtils.h` 新增 `isSystemUiFontPreferred()` 与 `fontFamilyHasNativeMediumWeight()`（严格校验无模拟 `>= DWRITE_FONT_WEIGHT_MEDIUM`）；Rust `font_loader.rs` 移除本机未知思源黑体复用分支，始终从随附 TrueType 500 `woff2` 内存解码并补齐 SFNT 魔数回归测试。
+- **2. `#139` + `#118` 独立原位 OCR 工作台 & 原地无痕浮层彻底解耦贴图池 (`OcrPresentationPolicy.h`, `OcrPresentationCoordinator.h`, `OcrResultWindow.{h,cpp}`, `OcrResultWindowWorkbench.cpp`, `TransientResultOverlay.{h,cpp}`, `PinWindow.{h,cpp}`, `PinWindowTranslate.cpp`, `OcrPage.tsx`, `InPlaceTranslateCard.tsx`)**：
+  - **架构解耦**：通过严格 DIP 回调（`onPinToDesktop`、`onRequestTranslate`、`onOpenInWorkbench`）将 `OcrResultWindow` 与 `TransientResultOverlay` 完全隔离于 `PinWindow`（零编译期反向依赖、零 `PinWindow::s_instances` 污染）；默认策略升级为 OCR -> `workbench`（不自动贴图）、截图翻译 -> `ephemeral`（独立窗口类 `Tools3000_TransientResultOverlay`）；
+  - **能力闭环**：`OcrResultWindow` 升级三视图（`InPlace` 含底图 + 1:1 真实坐标 `CleanLayout` 纯净版面 / `Split` / `Text`）、自动表格 Excel 复制、窗内一键翻译（`Tab` 瞬切）与 0ms 升格常驻贴图（`PinWindow::injectPrecomputedTranslation` 零二次重算）；抽取统一翻译管线 `executeInPlaceTranslationPipeline(...)`；补齐 4 张真实 Direct2D 离屏渲染验图回归测试（肉眼复验并精修 `合并段落` 居中与底部自适应提示文案）。
+- **3. `#140` 搜索后端诚实透明、便携一键装系统 MFT 服务与 Everything 1.4 IPC 兼容桥 (`MftParser.h`, `src/service/main.cpp`, `SearchPlugin.cpp`, `EverythingIpcBridge.{h,cpp}`, `SearchPage.tsx`)**：
+  - **状态诚实与安全边界**：`Tools3000_Service` 新增 `serviceRunMode` / `indexBackend` (`mft_usn`/`directory_walk`/`mixed`) / `mftDriveCount` / `fallbackDriveCount` 与单卷 `backend`，`SearchPlugin` 新增只读 `queryScmInstallStateReadOnly()` 绝不唤醒服务；便携版支持 `search.installSystemService` 单次提权注册 LocalSystem `DEMAND_START` 服务（沿用 `installer.iss` `IU/AU` `SERVICE_START` SDDL 单一事实源），严守 Windows 安全模型绝不开放 SYSTEM 服务目录给标准用户写入；
+  - **Everything 1.4 IPC 兼容桥 (`/search/everythingIpcCompat`, 默认关闭)**：`EverythingIpcBridge` 完整兼容 `EVERYTHING_TASKBAR_NOTIFICATION`、`WM_USER` 状态查询与 `WM_COPYDATA` `QUERY1/2 (A/W)` -> `LIST1/2` 精确字节布局（6 项 `static_assert` 锁定跨 x64/ARM64 ABI + `ChangeWindowMessageFilterEx` 穿透 UIPI + 5s `SendMessageTimeoutW`），检测到非本进程原生 Everything 自动避让，且严格遵循 `DEMAND_START`（开桥与 `WM_USER` 绝不提前拉起搜索服务）。
+
 ### [2026-12-08] 二维码引擎跃升 `ZXing-C++` 三层级联、工具栏图标重绘与多贴图外置工具栏移交 5 重物理锁 (`fix/qr-zxing-and-pin-toolbar-handoff` · `v1.6.38`)
 - **1. 工业级 `ZXing-C++ 2.3.0` 静态集成与三层级联二维码/条码管线 (`vcpkg.json`, `CMakeLists.txt`, `OcrEngine.cpp`, `CaptureInput.cpp`, `CaptureShortcutPolicy.h`, `CaptureInputKeyboard.cpp`)**：
   - **痛点与根因**：实机日志（`Tools3000_20261208_214145_757.png`）证实 OpenCV `cv::QRCodeDetector` 对 Chrome 小恐龙圆点二维码（圆角定位框 + 独立圆点微缝 + 中心 Logo 遮挡）及 0 白边紧贴裁切极度脆弱（`366x367`/`367x367` 连点 7 次全挂、`719x1015` 整图全挂，仅 `368x368` 差 1px 偶发命中）；且超过 `1280px` 强缩 `1120px` 破坏小码；`Selecting` 态直按 `Ctrl+Q` 未响应。

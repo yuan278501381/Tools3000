@@ -453,7 +453,11 @@
     "dndProcessBlacklistTitle": "Globale Nicht-stören-Prozessliste",
     "dndProcessBlacklistDesc": "Pausiert globale Tools3000-Tastenkürzel, Mausgesten, Tastenbelegungen, WindowKit und Overlays automatisch, wenn ein gelisteter Prozess im Vordergrund ist. Synchron mit Tastenkürzeln; unterstützt .exe und .bin.",
     "dndProcessBlacklistEmpty": "Noch keine Prozesse hinzugefügt. Oben eingeben oder aus laufenden Apps wählen (z. B. League of Legends.exe, game.bin).",
-    "dndProcessBlacklistPickerTitle": "Laufenden Prozess für Nicht stören auswählen"
+    "dndProcessBlacklistPickerTitle": "Laufenden Prozess für Nicht stören auswählen",
+    "uiFontTitle": "Oberflächenschrift",
+    "uiFontDesc": "Verwendet die integrierte scharfe Noto Sans SC (isoliert von fehlerhaften lokalen Schriften) oder native Windows-Systemschriften.",
+    "uiFontBundled": "Integrierte Noto Sans SC (Empfohlen)",
+    "uiFontSystem": "Systemstandard (Windows)"
   },
   "plugins": {
     "capabilities": "Modulfunktionen",
@@ -1199,7 +1203,13 @@
     "deepPackImpactNote": "Ohne Paket: nutzt integriertes Windows-OCR (klarer Text). Installiert: deutlich höhere Genauigkeit in komplexen Szenen, 100 % offline.",
     "inpaintPackImpactNote": "Für Dokumente, Tabellen oder einfarbige Hintergründe nicht nötig; optional für strukturierte Fotos und Poster.",
     "inpaintAcceptableUseNotice": "Nur für legitimes Dokumentlayout, Screenshot-Übersetzungen und Datenschutz-Schwärzung in Demos. Nicht zum Fälschen von Finanzbelegen, Chats, amtlichen Dokumenten oder Entfernen von Urheberrechtswasserzeichen verwenden.",
-    "scriptModeLabel": "Spracherkennungsmodus"
+    "scriptModeLabel": "Spracherkennungsmodus",
+    "capturePresentationTitle": "Darstellung nach Screenshot-OCR",
+    "capturePresentationDesc": "Vollständig unabhängig von Pins: Öffnet standardmäßig die In-Place-Werkbank mit Übersetzung und Ein-Klick-Anheften.",
+    "presentationWorkbench": "In-Place-Werkbank (Empfohlen · Kein Auto-Pin)",
+    "presentationEphemeral": "Temporäres In-Place-Overlay (Esc zum Schließen)",
+    "presentationPin": "Screenshot direkt anheften (Klassischer Live-Text)",
+    "presentationSilentCopy": "Nur still kopieren (Kein Fenster)"
   },
   "gesture": {
     "title": "Mausgesten-Einstellungen",
@@ -2941,7 +2951,31 @@
     "windowResidencyAuto": "Leerlauf-Freigabe (Standard)",
     "windowResidencyResident": "Dauerhaft resident (Sofort)",
     "windowResidencyAutoDesc": "Standard: Gibt den verborgenen Suchfenster-Renderer nach der Leerlaufzeit (5–20 Min.) frei, um RAM zu sparen; das erneute Öffnen dauert ca. 2 s.",
-    "windowResidencyResidentDesc": "Sofortmodus: Kein Vorladen beim Systemstart; hält das Suchfenster nach dem ersten Öffnen warm (im Hintergrund angehalten, ~0 % CPU), sodass Alt+Space in ca. 30–80 ms öffnet (+70–120 MB RAM)."
+    "windowResidencyResidentDesc": "Sofortmodus: Kein Vorladen beim Systemstart; hält das Suchfenster nach dem ersten Öffnen warm (im Hintergrund angehalten, ~0 % CPU), sodass Alt+Space in ca. 30–80 ms öffnet (+70–120 MB RAM).",
+    "serviceRunningMft": "Aktiv: MFT + USN Echtzeit-Engine (Systemdienst · Eigenentwicklung)",
+    "serviceRunningFallback": "Aktiv: Standardbenutzer-Verzeichnisscan (Portabler Fallback ohne UAC)",
+    "serviceRunningMixed": "Aktiv: Hybridmodus (NTFS MFT + Verzeichnisscan)",
+    "serviceRunningFallbackDesc": "Indizierung läuft ohne Administratorrechte per Verzeichnisscan. Installieren Sie den Systemdienst einmalig für blitzschnelles NTFS MFT + USN ohne UAC.",
+    "serviceStandbyScm": "Bedarfs-Standby (System-MFT-Dienst bereit · Start ohne UAC)",
+    "serviceStandbyPortableDesc": "Systemdienst noch nicht registriert (Portabler Modus). Standardbenutzer nutzen den Verzeichnisscan, bis der MFT-Dienst einmalig installiert wird.",
+    "installSystemServiceBtn": "System-MFT-Dienst installieren (Einmaliges UAC)",
+    "installServiceSuccess": "System-MFT-Dienst installiert. Künftige Suchen starten NTFS MFT + USN direkt ohne UAC.",
+    "installServiceCancelled": "UAC-Abfrage abgebrochen; portabler Verzeichnismodus bleibt aktiv.",
+    "installServiceFailed": "Installation des System-Suchdienstes fehlgeschlagen",
+    "indexTechFallbackDesc": "Standardbenutzer-Verzeichnisscan-Fallback (kein MFT-/USN-Zugriff)",
+    "indexTechMixedDesc": "NTFS MFT + USN ({{mft}} Volume(s)) & Verzeichnisscan ({{fb}} Volume(s))",
+    "daemonModeScmDesc": "Windows-Systemdienst (LocalSystem · DEMAND_START · Start ohne UAC)",
+    "daemonModePortableDesc": "Portabler Benutzerprozess (Kein UAC · Verzeichnisscan-Fallback)",
+    "everythingIpcGroupTitle": "Dateimanager-Integration (Everything-IPC-Brücke)",
+    "everythingIpcToggleTitle": "Everything 1.4 IPC-Kompatibilitätsbrücke aktivieren",
+    "everythingIpcToggleDesc": "Ermöglicht Directory Opus, Total Commander und Everything-SDK-Tools direkte Abfragen an Tools3000. Standardmäßig aus; weicht nativem Everything automatisch aus und weckt den Dienst erst bei externen Anfragen.",
+    "everythingIpcStatusTitle": "Brücken-Status",
+    "everythingIpcConflictDesc": "Natives Everything-Fenster erkannt — die Tools3000-Brücke ist automatisch ausgewichen, um Konflikte zu vermeiden.",
+    "everythingIpcActiveDesc": "Lauscht auf EVERYTHING_TASKBAR_NOTIFICATION (DEMAND_START gewahrt · {{count}} externe Anfrage(n) bearbeitet).",
+    "everythingIpcInactiveDesc": "Deaktiviert. Aktivieren Sie den Schalter oben, um die Tools3000-Suche für kompatible Dateimanager freizugeben.",
+    "everythingIpcBadgeYielded": "An natives Everything gewichen",
+    "everythingIpcBadgeActive": "Aktiv · Standby",
+    "everythingIpcBadgeOff": "Deaktiviert"
   },
   "tray": {
     "brandName": "Tools3000",
@@ -3829,7 +3863,12 @@
     "modeFreeDualDesc": "Kostenloses Edge / Google mit automatischem Fallback. Schnell und stabil für häufiges Nachschlagen",
     "modeCustomTitle": "Eigene API / Lokales Modell",
     "modeCustomDesc": "OpenAI, DeepSeek, Gemini, DeepL oder lokales Offline-Ollama mit verschlüsselten Schlüsseln verbinden",
-    "presetDeepL": "Offizielle DeepL-API"
+    "presetDeepL": "Offizielle DeepL-API",
+    "capturePresentationTitle": "Darstellung der Screenshot-Übersetzung",
+    "capturePresentationDesc": "Standardmäßig unabhängig von Pins: Zeigt Übersetzung direkt am Ort ohne Pin (Tab für Original, Esc zum Schließen, Ein-Klick-Pin).",
+    "presentationEphemeral": "Temporäres In-Place-Overlay (Empfohlen · Kein Pin)",
+    "presentationWorkbench": "In-Place-Werkbank (Mit parallelem Text)",
+    "presentationPin": "Screenshot direkt anheften"
   },
   "searchExternal": {
     "groupTitle": "CLI- & KI-Agenten-Schnittstelle (MCP)",
