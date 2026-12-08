@@ -1653,6 +1653,11 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                     return 0;
                 }
 
+                case CaptureShortcutAction::ScanQrCodeSelection: {
+                    triggerExplicitQrScan();
+                    return 0;
+                }
+
                 case CaptureShortcutAction::StartScrollCapture: {
                     ToolbarButton scrollBtn;
                     scrollBtn.command = ToolbarCommand::ScrollCapture;

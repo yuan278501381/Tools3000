@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Mostra note di rilascio dopo gli aggiornamenti",
     "showChangelogOnUpdateDesc": "Mostra automaticamente le novità principali offline alla prima apertura delle Impostazioni dopo un aggiornamento (mai alla prima installazione)",
     "globalHotkeyExclusionsTitle": "App escluse globalmente",
-    "globalHotkeyExclusionsDesc": "Sospende tutte le scorciatoie globali di Tools3000 durante l'uso delle app elencate e le ripristina automaticamente quando passi a un'altra finestra.",
+    "globalHotkeyExclusionsDesc": "Sospende tutte le scorciatoie globali, i gesti del mouse, la rimappatura tasti, WindowKit e gli overlay di Tools3000 mentre un processo elencato è attivo e li ripristina al cambio finestra (sincronizzato con Generali).",
     "fileManagerTitle": "Gestore file predefinito",
     "fileManagerDesc": "Controlla quale gestore file apre le cartelle da Ricerca, QuickLook e Tools3000. Si adatta automaticamente a RustyFiles, Arke, Files, Directory Opus, Total Commander e altri senza errori di sistema.",
     "fileManagerModeAuto": "Segui il sistema (Intelligente)",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "Ricerca rapida",
     "trayFeatureTranslate": "Traduzione rapida",
     "trayFeaturePauseGesture": "Metti in pausa / Riprendi gesti",
-    "shortcutQuickFullscreenRecord": "Registrazione rapida schermo intero"
+    "shortcutQuickFullscreenRecord": "Registrazione rapida schermo intero",
+    "dndProcessBlacklistTitle": "Lista Globale Processi Non Disturbare",
+    "dndProcessBlacklistDesc": "Sospende automaticamente scorciatoie globali, gesti del mouse, rimappatura tasti, WindowKit e overlay di Tools3000 quando un processo elencato è in primo piano. Condivisa con Scorciatoie; supporta .exe e .bin.",
+    "dndProcessBlacklistEmpty": "Nessun processo aggiunto. Digita sopra o scegli tra le app in esecuzione (es. League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Scegli un processo attivo per Non Disturbare"
   },
   "plugins": {
     "capabilities": "Funzionalità del modulo",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "Mostra pulsante «Estrai testo (OCR)»",
     "pinToolbarShowTranslateTitle": "Mostra pulsante «Traduci sul posto»",
     "contextMenuPinImageTitle": "Menu contestuale Esplora file «Fissa immagine sullo schermo»",
-    "contextMenuPinImageDesc": "Aggiunge l'azione «Fissa immagine sullo schermo» ai file immagine in Esplora file di Windows (HKCU utente corrente, effetto immediato)"
+    "contextMenuPinImageDesc": "Aggiunge l'azione «Fissa immagine sullo schermo» ai file immagine in Esplora file di Windows (HKCU utente corrente, effetto immediato)",
+    "pinBorderStyleTitle": "Stile Visivo Bordo Pin",
+    "pinBorderStyleDesc": "Controlla l'aspetto del bordo esterno a riposo e attivo; sempre nascosto via hardware negli screenshot",
+    "pinBorderStyleSoftGlow": "Ombra Fluttuante + Bagliore al Focus (Consigliato)",
+    "pinBorderStyleVividGlow": "Bagliore Morbido Sempre Attivo",
+    "pinBorderStyleShadowOnly": "Solo Ombra Fluttuante",
+    "actionShortcutQrCode": "Scansiona codice QR",
+    "actionShortcutQrCodeDesc": "Riconosce i codici QR offline nella selezione attiva e apre il pannello dei risultati"
   },
   "history": {
     "title": "Cronologia catture",
@@ -1599,7 +1610,13 @@
     "resumePaused": "Riprendi",
     "volumeFeedbackSound": "Suono di conferma regolazione volume",
     "volumeFeedbackSoundDesc": "Riproduce un delicato suono di sistema quando si regola il volume tramite gesti, rotellina o scorciatoie (silenzioso se disattivato, con limitazione frequenza)",
-    "shellCwdShortWindow": "Cartella finestra"
+    "shellCwdShortWindow": "Cartella finestra",
+    "triggerEdgeTopMiddleClick": "Bordo Superiore + Clic Centrale",
+    "triggerEdgeBottomMiddleClick": "Bordo Inferiore + Clic Centrale",
+    "triggerEdgeLeftMiddleClick": "Bordo Sinistro + Clic Centrale",
+    "triggerEdgeRightMiddleClick": "Bordo Destro + Clic Centrale",
+    "clickArrow": "Clic",
+    "presetEdgeMiddleClick": "Clic Centrale"
   },
   "hotcorner": {
     "title": "Angoli attivi",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "{{count}} ambiti di destinazione pronti",
     "scopePriorityHint": "Le regole specifiche per app hanno la precedenza sui gesti predefiniti globali",
     "catBrowserPreset": "Browser",
-    "app360Browser": "360 Extreme Browser"
+    "app360Browser": "360 Extreme Browser",
+    "canvasActiveEdgeMiddleHint": "Modalità clic centrale sul bordo ({{edge}}) · Fai clic centrale, trascina o scorri per associare"
   },
   "extGuide": {
     "residentDesc": "Avvio automatico con consumo di memoria < 1 MB",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "Attiva in tutte le app; aggiungi le app in cui disabilitare questa scorciatoia.",
     "emptyGlobal": "Nessuna app esclusa globalmente.",
     "removeAppAria": "Rimuovi {{app}}",
-    "inputPlaceholder": "es. Code.exe, chrome.exe",
+    "inputPlaceholder": "Es. Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Aggiungi",
     "pickWindowBtn": "Seleziona app in esecuzione",
     "pickerTitle": "Seleziona app da escludere",

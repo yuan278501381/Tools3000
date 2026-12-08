@@ -89,6 +89,8 @@ export const HotkeysPage: FC = () => {
       shortcutOcr: typeof capData.shortcutOcr === 'string' ? capData.shortcutOcr : prev.shortcutOcr,
       shortcutTranslate:
         typeof capData.shortcutTranslate === 'string' ? capData.shortcutTranslate : prev.shortcutTranslate,
+      shortcutQrCode:
+        typeof capData.shortcutQrCode === 'string' ? capData.shortcutQrCode : prev.shortcutQrCode,
       shortcutScrollCapture:
         typeof capData.shortcutScrollCapture === 'string'
           ? capData.shortcutScrollCapture

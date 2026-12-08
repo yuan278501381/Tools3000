@@ -603,6 +603,12 @@ bool PinWindow::isPinBorderEnabled() noexcept {
     return tools3000::core::ConfigManager::instance().get<bool>("/capture/pinShowBorder", true);
 }
 
+PinBorderStyle PinWindow::pinBorderStyle() noexcept {
+    const std::string raw = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/capture/pinBorderStyle", "soft_glow");
+    return parsePinBorderStyle(raw);
+}
+
 bool PinWindow::isHoverToolbarVisible() const noexcept {
     if (m_hoverAlpha > 0.01f &&
         m_toolbarRect.right > m_toolbarRect.left &&
@@ -2853,7 +2859,8 @@ bool PinWindow::initWindow(HINSTANCE hInstance, int x, int y, int w, int h) {
     if (!s_classRegistered) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
-        wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS | 0x00020000 /*CS_DROPSHADOW*/;
+        // 移除老旧单侧右下 CS_DROPSHADOW，由每张贴图独立的 360° 悬浮光学投影 + WDA_EXCLUDEFROMCAPTURE 统一接管
+        wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
         wc.lpfnWndProc = pinWndProc;
         wc.hInstance = hInstance;
         wc.hCursor = LoadCursor(nullptr, IDC_SIZEALL);

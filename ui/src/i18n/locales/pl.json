@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Pokaż listę zmian po aktualizacji",
     "showChangelogOnUpdateDesc": "Automatycznie wyświetlaj podsumowanie nowości offline przy pierwszym otwarciu Ustawień po aktualizacji (nigdy przy czystej instalacji)",
     "globalHotkeyExclusionsTitle": "Globalnie wykluczone aplikacje",
-    "globalHotkeyExclusionsDesc": "Wstrzymuj wszystkie globalne skróty klawiszowe Tools3000 podczas korzystania z poniższych aplikacji i wznawiaj je automatycznie po przełączeniu na inne okno.",
+    "globalHotkeyExclusionsDesc": "Wstrzymuje wszystkie globalne skróty, gesty myszy, mapowanie klawiszy, WindowKit i nakładki Tools3000 podczas używania procesu z listy i przywraca je po przełączeniu (zsynchronizowane z Ogólnymi).",
     "fileManagerTitle": "Domyślny menedżer plików",
     "fileManagerDesc": "Określa, który menedżer plików otwiera foldery z Wyszukiwania, QuickLook i Tools3000. Automatycznie dopasowuje się do RustyFiles, Arke, Files, Directory Opus, Total Commander i innych bez komunikatów błędów systemu.",
     "fileManagerModeAuto": "Zgodnie z systemem (inteligentny)",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "Szybkie wyszukiwanie",
     "trayFeatureTranslate": "Szybkie tłumaczenie",
     "trayFeaturePauseGesture": "Wstrzymaj / Wznów gesty",
-    "shortcutQuickFullscreenRecord": "Szybkie nagrywanie pełnego ekranu"
+    "shortcutQuickFullscreenRecord": "Szybkie nagrywanie pełnego ekranu",
+    "dndProcessBlacklistTitle": "Globalna lista procesów Nie przeszkadzać",
+    "dndProcessBlacklistDesc": "Automatycznie wstrzymuje globalne skróty, gesty myszy, mapowanie klawiszy, WindowKit i nakładki Tools3000, gdy proces z listy jest na pierwszym planie. Wspólna ze stroną Skróty; obsługuje .exe i .bin.",
+    "dndProcessBlacklistEmpty": "Nie dodano jeszcze procesów. Wpisz powyżej lub wybierz z uruchomionych aplikacji (np. League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Wybierz uruchomiony proces dla trybu Nie przeszkadzać"
   },
   "plugins": {
     "capabilities": "Możliwości modułu",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "Pokaż przycisk „Wyodrębnij tekst (OCR)”",
     "pinToolbarShowTranslateTitle": "Pokaż przycisk „Przetłumacz w miejscu”",
     "contextMenuPinImageTitle": "Menu kontekstowe Eksploratora „Przypnij obraz do ekranu”",
-    "contextMenuPinImageDesc": "Dodaje akcję „Przypnij obraz do ekranu” do plików obrazów w Eksploratorze plików Windows (HKCU bieżącego użytkownika, działa natychmiast)"
+    "contextMenuPinImageDesc": "Dodaje akcję „Przypnij obraz do ekranu” do plików obrazów w Eksploratorze plików Windows (HKCU bieżącego użytkownika, działa natychmiast)",
+    "pinBorderStyleTitle": "Styl obramowania przypięcia",
+    "pinBorderStyleDesc": "Określa wygląd zewnętrznej obwódki w spoczynku i przy fokusie; zawsze sprzętowo ukryta na zrzutach",
+    "pinBorderStyleSoftGlow": "Unoszący cień + poświata fokusu (Zalecane)",
+    "pinBorderStyleVividGlow": "Stała delikatna poświata akcentu",
+    "pinBorderStyleShadowOnly": "Tylko unoszący cień",
+    "actionShortcutQrCode": "Skanuj kod QR",
+    "actionShortcutQrCodeDesc": "Rozpoznaje kody QR offline w aktywnym zaznaczeniu zrzutu i otwiera panel wyników"
   },
   "history": {
     "title": "Historia zrzutów",
@@ -1599,7 +1610,13 @@
     "resumePaused": "Wznów",
     "volumeFeedbackSound": "Dźwięk potwierdzenia zmiany głośności",
     "volumeFeedbackSoundDesc": "Odtwarzaj cichy dźwięk systemowy podczas regulacji głośności gestami, kółkiem lub skrótami klawiszowymi (bez dźwięku przy wyciszeniu, z ograniczeniem częstotliwości)",
-    "shellCwdShortWindow": "Folder okna"
+    "shellCwdShortWindow": "Folder okna",
+    "triggerEdgeTopMiddleClick": "Górna krawędź ekranu + Środkowy klik",
+    "triggerEdgeBottomMiddleClick": "Dolna krawędź ekranu + Środkowy klik",
+    "triggerEdgeLeftMiddleClick": "Lewa krawędź ekranu + Środkowy klik",
+    "triggerEdgeRightMiddleClick": "Prawa krawędź ekranu + Środkowy klik",
+    "clickArrow": "Klik",
+    "presetEdgeMiddleClick": "Środkowy klik"
   },
   "hotcorner": {
     "title": "Aktywne narożniki",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "Gotowe zakresy docelowe: {{count}}",
     "scopePriorityHint": "Reguły dla aplikacji mają pierwszeństwo przed globalnymi gestami domyślnymi",
     "catBrowserPreset": "Przeglądarka",
-    "app360Browser": "Przeglądarka 360 Extreme"
+    "app360Browser": "Przeglądarka 360 Extreme",
+    "canvasActiveEdgeMiddleHint": "Tryb środkowego kliknięcia krawędzi ({{edge}}) · Kliknij środkowym przyciskiem, przesuń lub przewiń, aby przypisać"
   },
   "extGuide": {
     "residentDesc": "Autouruchamianie i zużycie pamięci < 1 MB",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "Aktywny we wszystkich aplikacjach; dodaj aplikacje, w których ten skrót klawiszowy ma być wyłączony.",
     "emptyGlobal": "Brak globalnie wykluczonych aplikacji.",
     "removeAppAria": "Usuń {{app}}",
-    "inputPlaceholder": "np. Code.exe, chrome.exe",
+    "inputPlaceholder": "np. Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Dodaj",
     "pickWindowBtn": "Wybierz z działających",
     "pickerTitle": "Wybierz aplikację do wykluczenia",

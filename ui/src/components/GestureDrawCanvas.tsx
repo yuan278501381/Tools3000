@@ -131,6 +131,7 @@ const SIDE2_PRESET_GESTURES: PresetGestureItem[] = [
 ];
 
 const TOPEDGE_PRESET_GESTURES: PresetGestureItem[] = [
+  { code: 'TopEdge+Middle+Click', labelKey: 'gesture.presetEdgeMiddleClick', defaultLabel: 'Middle Click' },
   { code: 'TopEdge+D', labelKey: 'gesture.actions.taskView.name', defaultLabel: 'Task View / Desktop' },
   { code: 'TopEdge+L', labelKey: 'gesture.actions.prevVirtualDesktop.name', defaultLabel: 'Previous Virtual Desktop' },
   { code: 'TopEdge+R', labelKey: 'gesture.actions.nextVirtualDesktop.name', defaultLabel: 'Next Virtual Desktop' },
@@ -139,6 +140,7 @@ const TOPEDGE_PRESET_GESTURES: PresetGestureItem[] = [
 ];
 
 const BOTTOMEDGE_PRESET_GESTURES: PresetGestureItem[] = [
+  { code: 'BottomEdge+Middle+Click', labelKey: 'gesture.presetEdgeMiddleClick', defaultLabel: 'Middle Click' },
   { code: 'BottomEdge+U', labelKey: 'gesture.actions.taskView.name', defaultLabel: 'Task View' },
   { code: 'BottomEdge+L', labelKey: 'gesture.actions.prevVirtualDesktop.name', defaultLabel: 'Previous Virtual Desktop' },
   { code: 'BottomEdge+R', labelKey: 'gesture.actions.nextVirtualDesktop.name', defaultLabel: 'Next Virtual Desktop' },
@@ -147,6 +149,7 @@ const BOTTOMEDGE_PRESET_GESTURES: PresetGestureItem[] = [
 ];
 
 const LEFTEDGE_PRESET_GESTURES: PresetGestureItem[] = [
+  { code: 'LeftEdge+Middle+Click', labelKey: 'gesture.presetEdgeMiddleClick', defaultLabel: 'Middle Click' },
   { code: 'LeftEdge+R', labelKey: 'gesture.actions.back.name', defaultLabel: 'Back' },
   { code: 'LeftEdge+U', labelKey: 'gesture.actions.volumeUp.name', defaultLabel: 'Volume Up' },
   { code: 'LeftEdge+D', labelKey: 'gesture.actions.volumeDown.name', defaultLabel: 'Volume Down' },
@@ -155,6 +158,7 @@ const LEFTEDGE_PRESET_GESTURES: PresetGestureItem[] = [
 ];
 
 const RIGHTEDGE_PRESET_GESTURES: PresetGestureItem[] = [
+  { code: 'RightEdge+Middle+Click', labelKey: 'gesture.presetEdgeMiddleClick', defaultLabel: 'Middle Click' },
   { code: 'RightEdge+L', labelKey: 'gesture.actions.appVolumeMute.name', defaultLabel: 'Mute Active App' },
   { code: 'RightEdge+U', labelKey: 'gesture.actions.volumeUp.name', defaultLabel: 'Volume Up' },
   { code: 'RightEdge+D', labelKey: 'gesture.actions.volumeDown.name', defaultLabel: 'Volume Down' },
@@ -344,6 +348,10 @@ export const GestureDrawCanvas: FC<Props> = ({
     setEdgeMode(nextEdge);
     onScreenEdgeChange?.(nextEdge);
     if (parsed.bareCode) {
+      if (parsed.isClick && nextEdge === 'none') {
+        onChange('');
+        return;
+      }
       const full = assembleGestureCode({
         edge: nextEdge,
         triggerButton: currentTrigger,
@@ -354,12 +362,16 @@ export const GestureDrawCanvas: FC<Props> = ({
       });
       onChange(full);
     }
-  }, [currentAlt, currentCtrl, currentShift, currentTrigger, onChange, onScreenEdgeChange, parsed.bareCode]);
+  }, [currentAlt, currentCtrl, currentShift, currentTrigger, onChange, onScreenEdgeChange, parsed.bareCode, parsed.isClick]);
 
   const handleSelectTrigger = useCallback((nextTrigger: TriggerButton) => {
     setTriggerMode(nextTrigger);
     onTriggerButtonChange?.(nextTrigger);
     if (parsed.bareCode) {
+      if (parsed.isClick && nextTrigger !== 'middle') {
+        onChange('');
+        return;
+      }
       const full = assembleGestureCode({
         edge: currentEdge,
         triggerButton: nextTrigger,
@@ -370,7 +382,7 @@ export const GestureDrawCanvas: FC<Props> = ({
       });
       onChange(full);
     }
-  }, [currentAlt, currentCtrl, currentEdge, currentShift, onChange, onTriggerButtonChange, parsed.bareCode]);
+  }, [currentAlt, currentCtrl, currentEdge, currentShift, onChange, onTriggerButtonChange, parsed.bareCode, parsed.isClick]);
 
   const resolvePointerTrigger = useCallback((mouseButton: number): TriggerButton => {
     if (mouseButton === 1) return 'middle';
@@ -475,6 +487,19 @@ export const GestureDrawCanvas: FC<Props> = ({
         bareCode: bare,
       });
       onChange(full);
+    } else if (currentEdge !== 'none' && effectiveTrigger === 'middle') {
+      // 选定屏幕边缘且使用中键原地轻点（无拖拽位移）：直接录制成 <Edge>Edge+[Mods+]Middle+Click
+      pointsRef.current = [];
+      setPoints([]);
+      const full = assembleGestureCode({
+        edge: currentEdge,
+        triggerButton: 'middle',
+        hasCtrl: e.ctrlKey || liveKeys.ctrl || parsed.hasCtrl,
+        hasShift: e.shiftKey || liveKeys.shift || parsed.hasShift,
+        hasAlt: e.altKey || liveKeys.alt || parsed.hasAlt,
+        bareCode: 'Click',
+      });
+      onChange(full);
     } else {
       // 原地单击或位移不足以形成有效方向段：立即清空画板，不残留孤立起始圆点
       pointsRef.current = [];
@@ -527,10 +552,10 @@ export const GestureDrawCanvas: FC<Props> = ({
     onChange('');
   };
 
-  const currentSegments = parsed.wheelDirection ? [] : parseDirectionSegments(parsed.bareCode);
+  const currentSegments = parsed.wheelDirection || parsed.isClick ? [] : parseDirectionSegments(parsed.bareCode);
 
   const handleAppendManualDirection = useCallback((dir: Direction) => {
-    const existing = parsed.wheelDirection ? [] : parseDirectionSegments(parsed.bareCode);
+    const existing = parsed.wheelDirection || parsed.isClick ? [] : parseDirectionSegments(parsed.bareCode);
     if (existing.length >= 8) return;
     if (existing.length > 0 && existing[existing.length - 1] === dir) return;
     const nextBare = [...existing, dir].join('-');
@@ -546,10 +571,10 @@ export const GestureDrawCanvas: FC<Props> = ({
       bareCode: nextBare,
     });
     onChange(full);
-  }, [currentAlt, currentCtrl, currentEdge, currentShift, currentTrigger, onChange, parsed.bareCode, parsed.wheelDirection]);
+  }, [currentAlt, currentCtrl, currentEdge, currentShift, currentTrigger, onChange, parsed.bareCode, parsed.isClick, parsed.wheelDirection]);
 
   const handlePopManualDirection = useCallback(() => {
-    const existing = parsed.wheelDirection ? [] : parseDirectionSegments(parsed.bareCode);
+    const existing = parsed.wheelDirection || parsed.isClick ? [] : parseDirectionSegments(parsed.bareCode);
     if (existing.length === 0) {
       if (value) {
         pointsRef.current = [];
@@ -575,7 +600,7 @@ export const GestureDrawCanvas: FC<Props> = ({
       bareCode: nextSegs.join('-'),
     });
     onChange(full);
-  }, [currentAlt, currentCtrl, currentEdge, currentShift, currentTrigger, onChange, parsed.bareCode, parsed.wheelDirection, value]);
+  }, [currentAlt, currentCtrl, currentEdge, currentShift, currentTrigger, onChange, parsed.bareCode, parsed.isClick, parsed.wheelDirection, value]);
 
   const handleSelectPreset = (presetCode: string) => {
     const presetParsed = parseGestureCode(presetCode);
@@ -756,6 +781,9 @@ export const GestureDrawCanvas: FC<Props> = ({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
         onWheel={handleWheel}
+        onMouseDown={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
         onContextMenu={(e) => e.preventDefault()}
         onAuxClick={(e) => e.preventDefault()}
       >
@@ -783,9 +811,15 @@ export const GestureDrawCanvas: FC<Props> = ({
             <div className="gesture-draw-watermark-text">
               {currentEdge === 'none'
                 ? t('gesture.canvasDrawTip', 'Swipe anywhere on canvas to record · Choose trigger zone above')
-                : t('components.canvasActiveEdgeHint', 'Edge mode active ({{edge}}) · Swipe or scroll on canvas to bind edge gesture', {
-                    edge: activeZoneLabel,
-                  })}
+                : currentTrigger === 'middle'
+                  ? t(
+                      'components.canvasActiveEdgeMiddleHint' as never,
+                      'Edge middle-click mode ({{edge}}) · Middle-click directly, swipe, or scroll to bind',
+                      { edge: activeZoneLabel },
+                    )
+                  : t('components.canvasActiveEdgeHint', 'Edge mode active ({{edge}}) · Swipe or scroll on canvas to bind edge gesture', {
+                      edge: activeZoneLabel,
+                    })}
             </div>
             <div className="gesture-draw-watermark-hint">
               {t('gesture.canvasEdgeTip', 'Global mode records anywhere as global · Switch to an Edge mode above for screen-edge gestures')}
@@ -882,7 +916,8 @@ export const GestureDrawCanvas: FC<Props> = ({
               <button
                 key={preset.code}
                 type="button"
-                className={`gesture-preset-chip ${value === preset.code ? 'active' : ''}`}
+                data-preset-code={preset.code}
+                className={`gesture-preset-chip ${value.trim().toUpperCase() === preset.code.toUpperCase() ? 'active' : ''}`}
                 onClick={() => handleSelectPreset(preset.code)}
                 title={labelText}
               >

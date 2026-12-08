@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "更新後自動顯示更新日誌",
     "showChangelogOnUpdateDesc": "升級至新版本後首次開啟設定時，自動展示跨版亮點摘要（全新安裝絕不彈出）",
     "globalHotkeyExclusionsTitle": "全域排除應用",
-    "globalHotkeyExclusionsDesc": "使用以下軟體時暫停所有 Tools3000 全域快速鍵，切換離開後自動恢復。",
+    "globalHotkeyExclusionsDesc": "使用以下處理程序時自動暫停全部 Tools3000 全域快捷鍵、滑鼠手勢、鍵盤映射、視窗增強與全域浮層，切出後自動恢復（與一般設定免打擾黑名單同步）。",
     "fileManagerTitle": "預設檔案管理員",
     "fileManagerDesc": "控制檔案搜尋、QuickLook 預覽及 Tools3000 開啟資料夾時呼叫的檔案管理器，智慧相容 RustyFiles、Arke、Files、Directory Opus、Total Commander 等第三方工具並徹底杜絕「沒有註冊類別」錯誤彈窗。",
     "fileManagerModeAuto": "跟隨系統（智慧相容）",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "全域秒搜",
     "trayFeatureTranslate": "劃詞與剪貼簿翻譯",
     "trayFeaturePauseGesture": "暫停 / 恢復滑鼠手勢",
-    "shortcutQuickFullscreenRecord": "一鍵全螢幕錄影"
+    "shortcutQuickFullscreenRecord": "一鍵全螢幕錄影",
+    "dndProcessBlacklistTitle": "全域免打擾處理程序黑名單",
+    "dndProcessBlacklistDesc": "以下處理程序位於前景時自動暫停 Tools3000 全域快捷鍵、滑鼠手勢、鍵盤映射、視窗增強與全域浮層，切出後自動恢復。與快捷鍵頁黑名單共用同一份設定，支援 .exe 與 .bin 處理程序名。",
+    "dndProcessBlacklistEmpty": "尚未新增免打擾處理程序，點擊上方輸入框或「從執行中選取」新增（如 League of Legends.exe、game.bin）",
+    "dndProcessBlacklistPickerTitle": "選擇需免打擾的執行中處理程序"
   },
   "plugins": {
     "capabilities": "模組能力",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "顯示「文字辨識 (OCR)」按鈕",
     "pinToolbarShowTranslateTitle": "顯示「原位翻譯」按鈕",
     "contextMenuPinImageTitle": "圖片右鍵選單「貼圖到螢幕」",
-    "contextMenuPinImageDesc": "在 Windows 檔案總管中右鍵任意圖片檔案時顯示「貼圖到螢幕」（僅寫入目前使用者登錄檔，免重啟生效）"
+    "contextMenuPinImageDesc": "在 Windows 檔案總管中右鍵任意圖片檔案時顯示「貼圖到螢幕」（僅寫入目前使用者登錄檔，免重啟生效）",
+    "pinBorderStyleTitle": "貼圖邊框視覺風格",
+    "pinBorderStyleDesc": "控制外擴幽靈光環在靜置與聚焦狀態下的呈現方式，截圖時始終硬體隱身不留痕跡",
+    "pinBorderStyleSoftGlow": "懸浮柔影 + 聚焦發光（推薦）",
+    "pinBorderStyleVividGlow": "常駐柔和主題外發光",
+    "pinBorderStyleShadowOnly": "純立體懸浮陰影",
+    "actionShortcutQrCode": "辨識二維碼",
+    "actionShortcutQrCodeDesc": "離線辨識目前截圖選區內的二維碼並彈出多碼結果浮窗"
   },
   "history": {
     "title": "擷圖歷史",
@@ -1599,7 +1610,13 @@
     "resumePaused": "恢復執行",
     "volumeFeedbackSound": "調整音量提示音",
     "volumeFeedbackSoundDesc": "透過手勢、滾輪或快捷鍵調整音量時播放輕柔系統提示音（靜音時不發聲，內建節流防連發）",
-    "shellCwdShortWindow": "跟隨視窗目錄"
+    "shellCwdShortWindow": "跟隨視窗目錄",
+    "triggerEdgeTopMiddleClick": "螢幕上邊緣 + 中鍵單擊",
+    "triggerEdgeBottomMiddleClick": "螢幕底邊緣 + 中鍵單擊",
+    "triggerEdgeLeftMiddleClick": "螢幕左邊緣 + 中鍵單擊",
+    "triggerEdgeRightMiddleClick": "螢幕右邊緣 + 中鍵單擊",
+    "clickArrow": "單擊",
+    "presetEdgeMiddleClick": "中鍵單擊"
   },
   "hotcorner": {
     "title": "螢幕觸發角",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "已就緒 {{count}} 個目標作用域",
     "scopePriorityHint": "專屬設定將優先於全域預設手勢生效",
     "catBrowserPreset": "瀏覽器",
-    "app360Browser": "360 極速瀏覽器"
+    "app360Browser": "360 極速瀏覽器",
+    "canvasActiveEdgeMiddleHint": "目前處於「{{edge}}」中鍵模式 · 輕點中鍵即可綁定，也可滑動或捲動滾輪"
   },
   "extGuide": {
     "residentDesc": "隨主程式背景常駐與極速喚醒，記憶體佔用 < 1 MB",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "目前在所有軟體中生效，可新增需要停用的軟體。",
     "emptyGlobal": "尚未設定全域排除應用。",
     "removeAppAria": "移除 {{app}}",
-    "inputPlaceholder": "輸入處理程序名稱，如 Code.exe、chrome.exe",
+    "inputPlaceholder": "輸入處理程序名，如 Code.exe、League of Legends.exe、game.bin",
     "addBtn": "新增",
     "pickWindowBtn": "從執行中視窗選取",
     "pickerTitle": "選擇要排除的軟體",

@@ -18,6 +18,7 @@
 #include "capture/PinInputController.h"
 #include "capture/PinMemoryGovernor.h"
 #include "capture/PinOcrTypes.h"
+#include "capture/PinBorderChromeWindow.h"
 #include "capture/MarkupEngine.h"
 #include "capture/InPlaceTranslateEngine.h"
 #include "core/utils/WindowImeGuard.h"
@@ -436,6 +437,7 @@ public:
     static PinHoverToolbarOptions configuredHoverToolbarOptions() noexcept;
     static bool isDragFirstInteractionMode() noexcept;
     static bool isPinBorderEnabled() noexcept;
+    static PinBorderStyle pinBorderStyle() noexcept;
 
     /// 当前贴图数量
     static size_t count() { return s_instances.size(); }
