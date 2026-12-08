@@ -33,12 +33,27 @@ namespace tools3000::core {
 struct QuickLookAdapterMask {
     static constexpr uint32_t kTotalCommander = 1u << 0;
     static constexpr uint32_t kCoodesker      = 1u << 1;
-    static constexpr uint32_t kDefaultAll     = kTotalCommander | kCoodesker;
+    static constexpr uint32_t kOneCommander   = 1u << 2;
+    static constexpr uint32_t kArke           = 1u << 3;
+    static constexpr uint32_t kDefaultAll     = kTotalCommander | kCoodesker | kOneCommander | kArke;
 };
 
 struct QuickLookAdapterSettings {
     bool totalCommander = true;
     bool coodesker = true;
+    bool oneCommander = true;
+    bool arke = true;
+};
+
+enum class QuickLookResolveStatus : uint8_t {
+    NoSelection = 0,       // 未命中可预览文件
+    MatchedFile = 1,       // 成功命中本地文件/目录
+    TextInputFocused = 2,  // UIA 焦点处于 WPF/现代输入框（重命名/搜索过滤/路径栏），应安全透传空格
+};
+
+struct QuickLookResolveResult {
+    QuickLookResolveStatus status = QuickLookResolveStatus::NoSelection;
+    std::wstring filePath;
 };
 
 /// 空格快速预览文件选中策略抽象接口
@@ -64,6 +79,9 @@ public:
 
     /// 慢路径精确解析选中文件/目录绝对路径（运行于非钩子线程）
     virtual std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const = 0;
+
+    /// 慢路径结构化解析（可区分「命中文件」「未选中」「现代 UIA 输入框获焦应透传空格」）
+    virtual QuickLookResolveResult resolveSelectedFileEx(HWND fgRoot) const;
 };
 
 /// 空格快速预览策略分发注册表单例（驻留 Tools3000Core.dll，杜绝跨 DLL 双单例）
@@ -86,11 +104,16 @@ public:
     /// 慢路径入口：按匹配策略解析前台窗口当前选中的文件/目录真实路径
     std::optional<std::wstring> resolveSelectedFileForForeground() const;
     std::optional<std::wstring> resolveSelectedFileForWindow(HWND fgHwnd) const;
+    QuickLookResolveResult resolveSelectedFileExForForeground() const;
+    QuickLookResolveResult resolveSelectedFileExForWindow(HWND fgHwnd) const;
 
     // ── 纯静态判定与文本解析辅助（100% 离线可测，零 HWND 依赖） ─────────────
 
     /// 判断焦点控件类名是否属于文本输入/搜索/重命名/编辑控件（必须放行空格键）
     static bool isTextInputControlClass(std::wstring_view focusClass) noexcept;
+
+    /// 判断 UIA ControlType / 可编辑 ValuePattern 是否代表文本输入焦点（覆盖 WPF/现代自绘重命名与过滤框）
+    static bool isUiaTextInputControl(int controlTypeId, bool hasEditableValuePattern) noexcept;
 
     /// 判断焦点控件类名是否属于 Total Commander 文件列表控件
     static bool isTotalCommanderListClass(std::wstring_view focusClass) noexcept;
@@ -98,8 +121,17 @@ public:
     /// 判断窗口类名与进程名是否属于 Coodesker（酷呆桌面）
     static bool isCoodeskerWindow(std::wstring_view rootClass, std::wstring_view processNameLower) noexcept;
 
+    /// 判断进程名是否属于 OneCommander 文件管理器
+    static bool isOneCommanderWindow(std::wstring_view processNameLower) noexcept;
+
+    /// 判断窗口类名与进程名是否属于 Arke 文件管理器主窗口（排除弹窗）
+    static bool isArkeWindow(std::wstring_view rootClass, std::wstring_view processNameLower) noexcept;
+
     /// 清洗 Total Commander 列表项显示文本（剥离多列 Tab、目录方括号，拒绝 ".." / "."）
     static std::wstring parseTotalCommanderItemName(std::wstring_view rawItemText);
+
+    /// 清洗 OneCommander 列表/网格项显示文本（剥离列分隔、前后空白，拒绝 "." / ".."）
+    static std::wstring parseOneCommanderItemName(std::wstring_view rawItemText);
 
     /// 根据选中项名称在候选目录列表中解析真实存在的本地文件路径（支持隐藏扩展名及 .lnk/.url 匹配）
     static std::optional<std::wstring> resolveItemInCandidateDirectories(

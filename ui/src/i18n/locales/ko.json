@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Total Commander 파일 목록에서 스페이스바로 빠른 미리보기 (끄면 기본 선택 동작 유지)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Coodesker 바탕화면 박스 및 연결 폴더에서 스페이스바로 빠른 미리보기",
-    "toggleFailed": "모듈 상태 변경 실패"
+    "toggleFailed": "모듈 상태 변경 실패",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "OneCommander에서 선택한 파일에 Space 키로 빠른 미리 보기 (이름 바꾸기/필터 입력 시 자동 양보)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Arke에서 선택한 파일에 Space 키로 빠른 미리 보기 (Arke 공식 통합 API 사용)"
   },
   "capture": {
     "title": "스크린샷 설정",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "검색 결과 빠른 미리보기",
     "previewShortcutScopeBadge": "검색 창 전용",
     "previewShortcutDesc": "검색 창에서 현재 선택한 파일을 바로 미리봅니다(다시 누르거나 Esc로 닫기, 결과 목록 포커스 시 Space도 지원).",
-    "previewShortcutReservedHint": "검색 창 기본 단축키와 겹칩니다 (Enter / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "검색 창 기본 단축키와 겹칩니다 (Enter / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "검색 창 상주 정책",
+    "windowResidencyAuto": "유휴 자동 해제 (기본값)",
+    "windowResidencyResident": "항상 상주 (즉시 열기)",
+    "windowResidencyAutoDesc": "기본값: 창을 숨긴 뒤 유휴 시간(5~20분)이 지나면 렌더러를 해제해 메모리를 절약합니다. 해제 후 다시 열 때 약 2초가 걸립니다.",
+    "windowResidencyResidentDesc": "상주 모드: 부팅 시 사전 로드는 0으로 유지하되 첫 실행 후 창을 유지합니다(숨김 시 경량 일시 중지, CPU ~0%). 이후 Alt+Space가 약 30~80ms 만에 즉시 열립니다(추가 메모리 약 70~120MB)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "매체별 페이징 방지, 안전 힙 압축 및 저 I/O 가드",
     "itemHeapGuardDesc": "유휴 시 자체 프로세스 UCRT·기본 힙만 압축하며 HDD에서는 강제 페이지파일 이동을 차단합니다. 더티 게이트 로그 플러시와 {{statsSec}}초 통계 저장으로 1000Hz 핫패스를 완전히 격리합니다",
     "itemHeapGuardVal": "2.5~5.5초 디바운스 · 자체 힙 압축 · 더티 로그 / 통계 {{statsSec}}초",
-    "itemHeapGuardValHdd": "HDD 페이징 방지 활성 · 힙 전용 압축 · 더티 로그 / 통계 {{statsSec}}초"
+    "itemHeapGuardValHdd": "HDD 페이징 방지 활성 · 힙 전용 압축 · 더티 로그 / 통계 {{statsSec}}초",
+    "itemSearchWndValResident": "사전 로드 0 · {{suspendSec}}초 일시 중지 · 항상 상주 (즉시 열기)"
   },
   "changelog": {
     "upgradeTitle": "새 버전으로 업데이트되었습니다",

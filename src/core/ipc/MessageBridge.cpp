@@ -3821,11 +3821,15 @@ void MessageBridge::registerBuiltinHandlers() {
         auto& cfg = ConfigManager::instance();
         const bool tc = cfg.get<bool>("/quickLook/adapters/totalCommander", true);
         const bool coodesker = cfg.get<bool>("/quickLook/adapters/coodesker", true);
+        const bool oneCommander = cfg.get<bool>("/quickLook/adapters/oneCommander", true);
+        const bool arke = cfg.get<bool>("/quickLook/adapters/arke", true);
         return {
             {"success", true},
             {"adapters", {
                 {"totalCommander", tc},
                 {"coodesker", coodesker},
+                {"oneCommander", oneCommander},
+                {"arke", arke},
             }}
         };
     });
@@ -3852,12 +3856,28 @@ void MessageBridge::registerBuiltinHandlers() {
             next.coodesker = src["coodesker"].get<bool>();
             cfg.set<bool>("/quickLook/adapters/coodesker", next.coodesker);
         }
+        if (src.contains("oneCommander")) {
+            if (!src["oneCommander"].is_boolean()) {
+                return {{"success", false}, {"error", "oneCommander must be boolean"}};
+            }
+            next.oneCommander = src["oneCommander"].get<bool>();
+            cfg.set<bool>("/quickLook/adapters/oneCommander", next.oneCommander);
+        }
+        if (src.contains("arke")) {
+            if (!src["arke"].is_boolean()) {
+                return {{"success", false}, {"error", "arke must be boolean"}};
+            }
+            next.arke = src["arke"].get<bool>();
+            cfg.set<bool>("/quickLook/adapters/arke", next.arke);
+        }
         QuickLookSelectionRegistry::instance().setAdapterSettings(next);
         return {
             {"success", true},
             {"adapters", {
                 {"totalCommander", next.totalCommander},
                 {"coodesker", next.coodesker},
+                {"oneCommander", next.oneCommander},
+                {"arke", next.arke},
             }}
         };
     });

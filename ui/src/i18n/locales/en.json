@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Press Space in Total Commander file lists to preview (disable to keep native Space selection)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Press Space on files inside Coodesker desktop boxes and mapped folders to preview",
-    "toggleFailed": "Failed to update module state"
+    "toggleFailed": "Failed to update module state",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "Press Space on selected files in OneCommander to preview (automatically yields while renaming or filtering)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Press Space on selected files in Arke to preview via the native Arke integration API"
   },
   "capture": {
     "title": "Screen Capture Settings",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "QuickLook Result Preview",
     "previewShortcutScopeBadge": "In-Search Only",
     "previewShortcutDesc": "Preview the currently selected file directly inside the search window (press again or Esc to close; Space also works when the result list is focused).",
-    "previewShortcutReservedHint": "Overlaps with a built-in search window key (Enter / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "Overlaps with a built-in search window key (Enter / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "Search Window Residency",
+    "windowResidencyAuto": "Idle Reclaim (Default)",
+    "windowResidencyResident": "Always Resident (Instant)",
+    "windowResidencyAutoDesc": "Default: automatically reclaim the hidden search window renderer after hardware-tiered idle time (5-20 min) to save memory; reopening after reclamation takes ~2s.",
+    "windowResidencyResidentDesc": "Instant mode: zero startup preload; keeps the search window warm after first open (suspended at ~0% CPU when hidden) so every Alt+Space opens in ~30-80ms (~70-120 MB extra memory)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "Cross-Media Anti-Paging, Safe Heap Compact & Low-I/O Guard",
     "itemHeapGuardDesc": "Compacts only UCRT & default process heap on cold paths; HDD systems skip forced pagefile eviction (zero pagefile thrash); dirty-gated log flush & {{statsSec}}s stats save, strictly avoiding 1000Hz hooks",
     "itemHeapGuardVal": "2.5-5.5s debounce · Own-heap compact · Dirty log / {{statsSec}}s stats",
-    "itemHeapGuardValHdd": "HDD anti-paging active · Heap-only compact · Dirty log / {{statsSec}}s stats"
+    "itemHeapGuardValHdd": "HDD anti-paging active · Heap-only compact · Dirty log / {{statsSec}}s stats",
+    "itemSearchWndValResident": "0 preload · {{suspendSec}}s suspend · Always resident (instant)"
   },
   "changelog": {
     "upgradeTitle": "What's New in Tools3000",

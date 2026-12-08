@@ -1683,6 +1683,15 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             openSearchWithScope(true);
         });
 
+        tools3000::core::EventBus::instance().subscribe<tools3000::core::ConfigChangedEvent>(
+            [](const tools3000::core::ConfigChangedEvent& e) {
+                if (e.key == "/search/keepWindowResident") {
+                    tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                        tools3000::ui::SearchWindow::instance().syncIdleDestroyTimerFromConfig();
+                    });
+                }
+            });
+
         tools3000::core::EventBus::instance().subscribe<tools3000::core::SearchStateChangedEvent>(
             [](const tools3000::core::SearchStateChangedEvent& e) {
                 g_searchFeatureEnabled.store(e.enabled, std::memory_order_release);
@@ -3980,8 +3989,21 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     }
                     if (tools3000::core::QuickLookSelectionRegistry::instance().canHandleForegroundFast()) {
                         tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
-                            if (auto sel = tools3000::core::QuickLookSelectionRegistry::instance().resolveSelectedFileForForeground(); sel.has_value()) {
-                                tools3000::ui::QuickLookWindow::instance().show(*sel);
+                            const auto res = tools3000::core::QuickLookSelectionRegistry::instance()
+                                                 .resolveSelectedFileExForForeground();
+                            if (res.status == tools3000::core::QuickLookResolveStatus::MatchedFile &&
+                                !res.filePath.empty()) {
+                                tools3000::ui::QuickLookWindow::instance().show(res.filePath);
+                            } else if (res.status == tools3000::core::QuickLookResolveStatus::TextInputFocused) {
+                                // WPF / 现代自绘文件管理器重命名或搜索过滤输入框获焦：
+                                // 注入带 LLKHF_INJECTED 标识的原生空格脉冲，100% 归还空格输入且绝不重入钩子
+                                INPUT spaceInputs[2]{};
+                                spaceInputs[0].type = INPUT_KEYBOARD;
+                                spaceInputs[0].ki.wVk = VK_SPACE;
+                                spaceInputs[1].type = INPUT_KEYBOARD;
+                                spaceInputs[1].ki.wVk = VK_SPACE;
+                                spaceInputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+                                SendInput(2, spaceInputs, sizeof(INPUT));
                             }
                         });
                         return true;

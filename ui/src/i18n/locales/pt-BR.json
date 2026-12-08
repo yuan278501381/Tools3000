@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Pressione Espaço nas listas do Total Commander para visualizar (desative para manter a seleção nativa)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Pressione Espaço em arquivos nos painéis e pastas mapeadas do Coodesker para visualizar",
-    "toggleFailed": "Falha ao atualizar estado do módulo"
+    "toggleFailed": "Falha ao atualizar estado do módulo",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "Pressione Espaço em arquivos selecionados no OneCommander para pré-visualizar (libera ao renomear ou filtrar)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Pressione Espaço em arquivos selecionados no Arke para pré-visualizar via API nativa do Arke"
   },
   "capture": {
     "title": "Configurações de Captura de Tela",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "Visualização rápida do resultado",
     "previewShortcutScopeBadge": "Somente na busca",
     "previewShortcutDesc": "Pré-visualiza o arquivo selecionado diretamente na janela de busca (pressione novamente ou Esc para fechar; Espaço também funciona com foco na lista).",
-    "previewShortcutReservedHint": "Sobrepõe uma tecla nativa da janela de busca (Enter / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "Sobrepõe uma tecla nativa da janela de busca (Enter / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "Residência da janela de pesquisa",
+    "windowResidencyAuto": "Liberação ociosa (Padrão)",
+    "windowResidencyResident": "Sempre residente (Instantâneo)",
+    "windowResidencyAutoDesc": "Padrão: libera o renderizador da janela oculta após 5–20 min ociosa para economizar RAM; reabrir leva cerca de 2 s.",
+    "windowResidencyResidentDesc": "Modo instantâneo: sem pré-carregamento ao iniciar; mantém a janela aquecida após a primeira abertura (suspensa com ~0% de CPU), abrindo Alt+Space em ~30–80 ms (+70–120 MB de RAM)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "Antipaginação HDD, Compactação Segura de Heap e Baixo I/O",
     "itemHeapGuardDesc": "Compacta apenas UCRT e heap padrão em frio; em HDD pula o despejo forçado no pagefile.sys; gravação de logs por dirty-flag e estatísticas a cada {{statsSec}} s sem tocar nos ganchos de 1000 Hz",
     "itemHeapGuardVal": "2,5–5,5 s debounce · Heap próprio · Log dirty / stats {{statsSec}} s",
-    "itemHeapGuardValHdd": "Antipaginação HDD ativa · Só heap · Log dirty / stats {{statsSec}} s"
+    "itemHeapGuardValHdd": "Antipaginação HDD ativa · Só heap · Log dirty / stats {{statsSec}} s",
+    "itemSearchWndValResident": "0 pré-carga · Suspender {{suspendSec}}s · Sempre residente (Instantâneo)"
   },
   "changelog": {
     "upgradeTitle": "Novidades no Tools3000",

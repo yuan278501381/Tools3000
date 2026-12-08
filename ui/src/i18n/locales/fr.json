@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Appuyez sur Espace dans Total Commander pour prévisualiser (désactiver pour garder la sélection native)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Appuyez sur Espace sur les fichiers des boîtes et dossiers mappés Coodesker pour prévisualiser",
-    "toggleFailed": "Échec de la mise à jour du module"
+    "toggleFailed": "Échec de la mise à jour du module",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "Appuyez sur Espace sur un fichier dans OneCommander pour l’aperçu rapide (cède automatiquement lors du renommage/filtrage)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Appuyez sur Espace sur un fichier dans Arke pour l’aperçu rapide via l’API officielle Arke"
   },
   "capture": {
     "title": "Paramètres de capture d'écran",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "Aperçu QuickLook du résultat",
     "previewShortcutScopeBadge": "Recherche uniquement",
     "previewShortcutDesc": "Prévisualise directement le fichier sélectionné dans la fenêtre de recherche (appuyez à nouveau ou sur Esc pour fermer ; Espace fonctionne aussi sur la liste).",
-    "previewShortcutReservedHint": "Chevauche une touche intégrée de la recherche (Entrée / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "Chevauche une touche intégrée de la recherche (Entrée / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "Résidence de la fenêtre de recherche",
+    "windowResidencyAuto": "Libération auto (Par défaut)",
+    "windowResidencyResident": "Toujours résidente (Instantané)",
+    "windowResidencyAutoDesc": "Par défaut : libère le moteur de rendu de la fenêtre de recherche après 5 à 20 min d’inactivité pour économiser la mémoire ; la réouverture prend ~2 s.",
+    "windowResidencyResidentDesc": "Mode instantané : aucun préchargement au démarrage ; garde la fenêtre chaude après la première ouverture (suspendue à ~0 % CPU), ouvrant Alt+Space en ~30–80 ms (+70–120 Mo de RAM)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "Anti-pagination cross-média, compactage sûr du tas et faible E/S",
     "itemHeapGuardDesc": "Compacte uniquement UCRT et le tas par défaut à froid ; les disques HDD évitent l'éviction forcée vers pagefile.sys (zéro saturation) ; vidage des journaux filtré et sauvegarde stats toutes les {{statsSec}} s, loin des hooks 1000 Hz",
     "itemHeapGuardVal": "Anti-rebond 2,5-5,5 s · Tas propre · Journal différé / stats {{statsSec}} s",
-    "itemHeapGuardValHdd": "Anti-pagination HDD actif · Compactage tas seul · Journal différé / stats {{statsSec}} s"
+    "itemHeapGuardValHdd": "Anti-pagination HDD actif · Compactage tas seul · Journal différé / stats {{statsSec}} s",
+    "itemSearchWndValResident": "0 préchargement · Pause {{suspendSec}} s · Toujours résidente (Instantané)"
   },
   "changelog": {
     "upgradeTitle": "Nouveautés de Tools3000",

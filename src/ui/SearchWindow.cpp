@@ -470,13 +470,31 @@ void SearchWindow::finishBackgroundFirstPaintWarmup(bool reachedFirstPaint, cons
     if (m_controller) {
         m_controller->put_IsVisible(FALSE);
     }
-    // 无论后台首帧预热成功或超时，隐藏态均须进入挂起与硬件分级闲置销毁保护，杜绝永不挂起泄露
+    // 无论后台首帧预热成功或超时，隐藏态均须进入轻量挂起；是否定时销毁由「搜索窗口驻留策略」控制
     SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
-    SetTimer(m_hwnd, IDT_IDLE_DESTROY,
-             tools3000::core::currentAdaptiveResourceBudgets().searchIdleDestroyMs, nullptr);
+    syncIdleDestroyTimerFromConfig();
     LOG_INFO("SearchWindow: silent background GPU warmup finished (reachedFirstPaint={}, reason={}, elapsedSinceInit={}ms)",
              reachedFirstPaint, reason ? reason : "unknown",
              m_initStartTick > 0 ? (GetTickCount64() - m_initStartTick) : 0ULL);
+}
+
+bool SearchWindow::isKeepWindowResidentEnabled() {
+    return tools3000::core::ConfigManager::instance().get<bool>("/search/keepWindowResident", false);
+}
+
+void SearchWindow::syncIdleDestroyTimerFromConfig() {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    if (m_visible.load() || isMinimized()) {
+        KillTimer(m_hwnd, IDT_IDLE_DESTROY);
+        return;
+    }
+    const bool keepResident = isKeepWindowResidentEnabled();
+    const uint32_t idleDestroyMs = tools3000::core::currentAdaptiveResourceBudgets().searchIdleDestroyMs;
+    if (shouldScheduleIdleDestroy(keepResident, idleDestroyMs)) {
+        SetTimer(m_hwnd, IDT_IDLE_DESTROY, idleDestroyMs, nullptr);
+    } else {
+        KillTimer(m_hwnd, IDT_IDLE_DESTROY);
+    }
 }
 
 void SearchWindow::completeFirstPaintReady(bool viaFallback) {
@@ -762,10 +780,9 @@ void SearchWindow::hide() {
             L"window.dispatchEvent(new CustomEvent('tools3000:searchWindowHidden'));", nullptr);
     }
     // 延迟 25 秒再执行 put_IsVisible(FALSE) + TrySuspend：高频连续呼出搜索时保留 GPU 合成表面，
-    // 零黑屏瞬开；超硬件分级闲置阈值（5~20m SSD / +10m HDD）后再彻底销毁并归还全部 WebView2 内存。
+    // 零黑屏瞬开；若未启用「搜索窗口常驻秒开」，超硬件分级闲置阈值（5~20m SSD / +10m HDD）后再彻底销毁归还内存。
     SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
-    SetTimer(m_hwnd, IDT_IDLE_DESTROY,
-             tools3000::core::currentAdaptiveResourceBudgets().searchIdleDestroyMs, nullptr);
+    syncIdleDestroyTimerFromConfig();
     tools3000::core::MessageBridge::instance().handleMessage(
         R"({"id":0,"method":"search.windowHidden","params":{}})");
 }
@@ -1869,6 +1886,10 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
             }
             if (wParam == IDT_IDLE_DESTROY && !inst.m_visible.load() && !inst.isMinimized()) {
                 KillTimer(hwnd, IDT_IDLE_DESTROY);
+                if (isKeepWindowResidentEnabled()) {
+                    LOG_DEBUG("SearchWindow: idle destroy skipped because keepWindowResident is enabled");
+                    return 0;
+                }
                 LOG_INFO("SearchWindow: idle destroy timeout reached, reclaiming WebView2 renderer");
                 inst.destroy();
                 tools3000::core::WinUtils::scheduleQuietIdleTrim(2500);

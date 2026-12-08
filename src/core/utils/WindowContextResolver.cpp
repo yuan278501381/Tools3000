@@ -4,6 +4,7 @@
 
 #include "core/utils/WindowContextResolver.h"
 #include "core/logger/Logger.h"
+#include "core/utils/ArkeIntegrationClient.h"
 #include "core/utils/WinUtils.h"
 
 #include <windows.h>
@@ -14,6 +15,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shellapi.h>
+#include <uiautomation.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -605,6 +607,69 @@ std::string getUserHomeDirectoryUtf8() {
     return "C:\\";
 }
 
+std::wstring queryOneCommanderCurrentPathW(HWND oneCommanderRoot) {
+    if (!oneCommanderRoot || !IsWindow(oneCommanderRoot)) return {};
+
+    ScopedStaCom com;
+    ComPtr<IUIAutomation> uia;
+    if (FAILED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))) || !uia) {
+        return {};
+    }
+    ComPtr<IUIAutomationElement> root;
+    if (FAILED(uia->ElementFromHandle(oneCommanderRoot, &root)) || !root) {
+        return {};
+    }
+
+    auto readElementDir = [](IUIAutomationElement* elem) -> std::wstring {
+        if (!elem) return {};
+        ComPtr<IUIAutomationValuePattern> valPat;
+        if (SUCCEEDED(elem->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&valPat))) && valPat) {
+            BSTR bVal = nullptr;
+            if (SUCCEEDED(valPat->get_CurrentValue(&bVal)) && bVal) {
+                std::wstring raw(bVal);
+                SysFreeString(bVal);
+                const std::wstring dir = extractExistingDirectoryFromText(raw);
+                if (!dir.empty()) return dir;
+            }
+        }
+        BSTR bName = nullptr;
+        if (SUCCEEDED(elem->get_CurrentName(&bName)) && bName) {
+            std::wstring raw(bName);
+            SysFreeString(bName);
+            const std::wstring dir = extractExistingDirectoryFromText(raw);
+            if (!dir.empty()) return dir;
+        }
+        return {};
+    };
+
+    VARIANT varAutoId;
+    VariantInit(&varAutoId);
+    varAutoId.vt = VT_BSTR;
+    varAutoId.bstrVal = SysAllocString(L"CurrentPathGet");
+    ComPtr<IUIAutomationCondition> cond;
+    const HRESULT condHr = uia->CreatePropertyCondition(UIA_AutomationIdPropertyId, varAutoId, &cond);
+    VariantClear(&varAutoId);
+    if (SUCCEEDED(condHr) && cond) {
+        // 1. O(1) 优先直查 OneCommander 顶层直接子元素（与官方 Listary 插件同构，零全树开销）
+        ComPtr<IUIAutomationElement> child;
+        if (SUCCEEDED(root->FindFirst(TreeScope_Children, cond.Get(), &child)) && child) {
+            if (auto dir = readElementDir(child.Get()); !dir.empty()) {
+                return dir;
+            }
+        }
+        // 2. 兼容部分 OneCommander 版本将 CurrentPathGet 嵌套于子容器中的布局
+        ComPtr<IUIAutomationElement> desc;
+        if (SUCCEEDED(root->FindFirst(TreeScope_Descendants, cond.Get(), &desc)) && desc) {
+            if (auto dir = readElementDir(desc.Get()); !dir.empty()) {
+                return dir;
+            }
+        }
+    }
+
+    // 3. 兜底尝试窗口标题路径提取
+    return extractExistingDirectoryFromText(readWindowTextSafe(oneCommanderRoot, 512));
+}
+
 WindowContextInfo resolveWindowContext(HWND targetHwnd) {
     WindowContextInfo info{};
     HWND root = targetHwnd;
@@ -643,6 +708,24 @@ WindowContextInfo resolveWindowContext(HWND targetHwnd) {
         } else if (cls == L"dopus.lister") {
             info.isFileManager = true;
             resolvedDirW = queryChildControlsFolderW(root, {L"dopus.lister.pathfield", L"dopus.breadcrumb", L"Edit"});
+        } else if (cls == L"ArkeWindow") {
+            info.isFileManager = true;
+            const auto arkeState = ArkeIntegrationClient::queryWindowState(root, /*includeSelection=*/true);
+            if (arkeState.valid) {
+                if (!arkeState.activeFolderUtf8.empty()) {
+                    const std::wstring dirW = WinUtils::utf8ToWstring(arkeState.activeFolderUtf8);
+                    if (isDirectoryExistingFast(dirW)) {
+                        resolvedDirW = dirW;
+                    }
+                }
+                if (!arkeState.activeSelectionPathsUtf8.empty()) {
+                    info.selectedFile = arkeState.activeSelectionPathsUtf8.front();
+                }
+            }
+        } else if (_stricmp(info.processName.c_str(), "OneCommander.exe") == 0 ||
+                   _stricmp(info.processName.c_str(), "OneCommanderV3.exe") == 0) {
+            info.isFileManager = true;
+            resolvedDirW = queryOneCommanderCurrentPathW(root);
         } else if (cls == L"#32770") {
             resolvedDirW = queryChildControlsFolderW(root, {L"ToolbarWindow32", L"Edit"});
         } else {

@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Nhấn Space trong Total Commander để xem nhanh (tắt để giữ chọn mặc định)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Nhấn Space trên tệp trong hộp màn hình và thư mục ánh xạ của Coodesker để xem nhanh",
-    "toggleFailed": "Không thể cập nhật trạng thái mô-đun"
+    "toggleFailed": "Không thể cập nhật trạng thái mô-đun",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "Nhấn Phím cách trên tệp trong OneCommander để xem nhanh (tự nhường khi đổi tên hoặc lọc)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Nhấn Phím cách trên tệp trong Arke để xem nhanh qua API tích hợp gốc của Arke"
   },
   "capture": {
     "title": "Cài đặt chụp màn hình",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "Xem trước kết quả QuickLook",
     "previewShortcutScopeBadge": "Chỉ trong Tìm kiếm",
     "previewShortcutDesc": "Xem trước tệp đang chọn ngay trong cửa sổ tìm kiếm (nhấn lại hoặc Esc để đóng; phím Space cũng hoạt động khi danh sách kết quả đang được chọn).",
-    "previewShortcutReservedHint": "Trùng với phím tích hợp sẵn của cửa sổ tìm kiếm (Enter / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "Trùng với phím tích hợp sẵn của cửa sổ tìm kiếm (Enter / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "Chính sách lưu trú cửa sổ tìm kiếm",
+    "windowResidencyAuto": "Tự giải phóng khi rảnh (Mặc định)",
+    "windowResidencyResident": "Luôn thường trú (Mở tức thì)",
+    "windowResidencyAutoDesc": "Mặc định: tự động giải phóng trình kết xuất cửa sổ tìm kiếm sau 5–20 phút nhàn rỗi để tiết kiệm RAM; mở lại sẽ mất khoảng 2 giây.",
+    "windowResidencyResidentDesc": "Chế độ tức thì: không tải trước khi khởi động; giữ sẵn cửa sổ sau lần mở đầu (tạm ngủ ~0% CPU khi ẩn) để mỗi lần nhấn Alt+Space mở trong ~30–80 ms (tốn thêm ~70–120 MB RAM)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "Chống phân trang đa phương tiện, nén heap an toàn & bảo vệ giảm I/O",
     "itemHeapGuardDesc": "Chỉ nén UCRT & heap mặc định của tiến trình trên nhánh lạnh; hệ thống HDD bỏ qua ép đẩy ra tệp trang (không gây giật tệp trang); ghi nhật ký theo ngưỡng trang bẩn & lưu thống kê mỗi {{statsSec}} giây, tránh tuyệt đối hook 1000Hz",
     "itemHeapGuardVal": "Chống dội 2,5-5,5 giây · Nén heap riêng · Nhật ký bẩn / thống kê {{statsSec}} giây",
-    "itemHeapGuardValHdd": "Đang bật chống phân trang HDD · Chỉ nén heap · Nhật ký bẩn / thống kê {{statsSec}} giây"
+    "itemHeapGuardValHdd": "Đang bật chống phân trang HDD · Chỉ nén heap · Nhật ký bẩn / thống kê {{statsSec}} giây",
+    "itemSearchWndValResident": "0 tải trước · Tạm ngủ {{suspendSec}} giây · Luôn thường trú (Mở tức thì)"
   },
   "changelog": {
     "upgradeTitle": "Có gì mới trong Tools3000",

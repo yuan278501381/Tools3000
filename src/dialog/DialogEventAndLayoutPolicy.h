@@ -461,7 +461,9 @@ enum class FileManagerKind : uint8_t {
     DirectoryOpus = 3,     // dopus.lister
     Xyplorer = 4,          // XYplorer.exe
     QDir = 5,              // Q-Dir*.exe
-    ModernThirdParty = 6,  // Files.exe / OneCommander.exe / DoubleCmd.exe / FreeCommander.exe / MultiCommander.exe
+    ModernThirdParty = 6,  // Files.exe / DoubleCmd.exe / FreeCommander.exe / MultiCommander.exe
+    Arke = 7,              // ArkeWindow (官方 v1 命名管道 + WM_COPYDATA 集成协议)
+    OneCommander = 8,      // OneCommander.exe (UIA AutomationId="CurrentPathGet" 直取)
 };
 
 /// 可安全通过 UIA 导航的非标准文件对话框类型（纯 GPU 黑盒如 Blender 严禁匹配）
@@ -522,6 +524,12 @@ inline FileManagerKind classifyFileManagerWindow(
     if (className == L"dopus.lister") {
         return FileManagerKind::DirectoryOpus;
     }
+    if (className == L"ArkeWindow") {
+        return FileManagerKind::Arke;
+    }
+    if (className == L"ArkeWindow.Popup") {
+        return FileManagerKind::None;
+    }
 
     auto ieq = [](std::wstring_view a, std::wstring_view b) noexcept -> bool {
         if (a.size() != b.size()) return false;
@@ -531,6 +539,12 @@ inline FileManagerKind classifyFileManagerWindow(
         return true;
     };
 
+    if (ieq(processName, L"arke.exe")) {
+        return FileManagerKind::Arke;
+    }
+    if (ieq(processName, L"onecommander.exe") || ieq(processName, L"onecommanderv3.exe")) {
+        return FileManagerKind::OneCommander;
+    }
     if (ieq(processName, L"xyplorer.exe")) {
         return FileManagerKind::Xyplorer;
     }
@@ -546,8 +560,6 @@ inline FileManagerKind classifyFileManagerWindow(
     if (ieq(processName, L"files.exe") ||
         ieq(processName, L"files-dev.exe") ||
         ieq(processName, L"rustyfiles.exe") ||
-        ieq(processName, L"arke.exe") ||
-        ieq(processName, L"onecommander.exe") ||
         ieq(processName, L"doublecmd.exe") ||
         ieq(processName, L"freecommander.exe") ||
         ieq(processName, L"multicommander.exe") ||

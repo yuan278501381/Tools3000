@@ -41,6 +41,14 @@ public:
     void focusSearchIfVisible();
     void applyFolderScope(const std::string& folderPath);
     void markFirstPaintReady(bool viaFallback = false);
+    /// 运行期配置变更后即时同步搜索窗口闲置销毁定时器（常驻秒开 <-> 自动闲置回收）
+    void syncIdleDestroyTimerFromConfig();
+    /// 读取 /search/keepWindowResident 配置（默认 false = 自动闲置回收）
+    static bool isKeepWindowResidentEnabled();
+    /// 纯判定 SSOT：决定隐藏态是否应挂接 IDT_IDLE_DESTROY 定时器（100% 离线可单测）
+    static bool shouldScheduleIdleDestroy(bool keepWindowResident, uint32_t idleDestroyMs) noexcept {
+        return !keepWindowResident && idleDestroyMs > 0u;
+    }
     void triggerQuickLookForSelection(bool fallbackMinimizeIfEmpty = false);
     void syncQuickLookForSelection();
     void stepQuickLookSelection(int delta);

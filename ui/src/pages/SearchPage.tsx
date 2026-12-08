@@ -73,6 +73,7 @@ interface SearchSettings {
   memoryMode?: SearchMemoryMode;
   idleTrimMinutes?: number;
   idleStopMinutes?: number;
+  keepWindowResident?: boolean;
   iconStyle?: 'native' | 'vector';
   autoBypassFullscreen?: boolean;
   hideOnBlur?: boolean;
@@ -94,6 +95,7 @@ interface ServiceStatus {
   memoryMode?: SearchMemoryMode;
   idleTrimMinutes?: number;
   idleStopMinutes?: number;
+  keepWindowResident?: boolean;
   idleSeconds?: number;
   lastTrimmedAt?: number;
 }
@@ -596,6 +598,16 @@ export const SearchPage: FC = () => {
   const activeMemoryMode: SearchMemoryMode = settings.memoryMode ?? 'idle_trim';
   const activeIdleTrimMinutes = settings.idleTrimMinutes ?? 2;
   const activeIdleStopMinutes = settings.idleStopMinutes ?? 30;
+  const keepWindowResident = Boolean(settings.keepWindowResident ?? false);
+  const windowResidencyDesc = keepWindowResident
+    ? t(
+        'searchPage.windowResidencyResidentDesc',
+        'Keep the search window warm after first open (suspended with ~0% CPU when hidden) so every Alt+Space opens in ~30-80ms instead of cold-starting (uses ~70-120 MB extra memory). Startup remains zero-preload.',
+      )
+    : t(
+        'searchPage.windowResidencyAutoDesc',
+        'Default: automatically reclaim the hidden search window renderer after hardware-tiered idle time (5-20 min) to save memory; reopening after reclamation takes ~2s.',
+      );
   const isServiceRunning = Boolean(serviceStatus.running || serviceStatus.available);
   const workingSetText = isServiceRunning
     ? formatBytes(serviceStatus.workingSetBytes ?? 0)
@@ -1117,6 +1129,36 @@ export const SearchPage: FC = () => {
                   </SettingRow>
                 </SubSettingGroup>
               )}
+
+              <SettingRow
+                label={t('searchPage.windowResidencyTitle', 'Search Window Residency')}
+                description={windowResidencyDesc}
+              >
+                <div
+                  className="uikit-segmented"
+                  role="radiogroup"
+                  aria-label={t('searchPage.windowResidencyTitle', 'Search Window Residency')}
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!keepWindowResident}
+                    className={`uikit-segmented__btn ${!keepWindowResident ? 'uikit-segmented__btn--active' : ''}`}
+                    onClick={() => void saveSetting('keepWindowResident', false)}
+                  >
+                    {t('searchPage.windowResidencyAuto', 'Idle Reclaim (Default)')}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={keepWindowResident}
+                    className={`uikit-segmented__btn ${keepWindowResident ? 'uikit-segmented__btn--active' : ''}`}
+                    onClick={() => void saveSetting('keepWindowResident', true)}
+                  >
+                    {t('searchPage.windowResidencyResident', 'Always Resident (Instant)')}
+                  </button>
+                </div>
+              </SettingRow>
 
               <SettingRow
                 label={t('searchPage.manualMemoryControlTitle', 'Manual Memory Control')}
