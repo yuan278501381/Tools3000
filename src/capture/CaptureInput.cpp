@@ -1965,24 +1965,8 @@ void CaptureInput::triggerExplicitQrScan() {
             }
         };
         try {
-            // 第一轮：原始全分辨率直接离线解码（绝不降采样小码）
+            // 统一直喂原始全分辨率选区给 ZXing-C++ 三层级联引擎（内置静默边/圆点桥接/多尺度/CLAHE/反色/ROI 聚焦）
             appendUnique(tools3000::ocr::OcrEngine::detectQrCodes(cropImg));
-            // 第二轮兜底：针对较小或低对比度选区做 2x 双三次放大 + 轻量 CLAHE 局部对比度增强重扫
-            if (foundTexts.empty() && (std::max)(cropImg.cols, cropImg.rows) <= 1200) {
-                cv::Mat upscaled;
-                cv::resize(cropImg, upscaled, cv::Size(), 2.0, 2.0, cv::INTER_CUBIC);
-                appendUnique(tools3000::ocr::OcrEngine::detectQrCodes(upscaled));
-                if (foundTexts.empty()) {
-                    cv::Mat gray;
-                    if (upscaled.channels() == 4) cv::cvtColor(upscaled, gray, cv::COLOR_BGRA2GRAY);
-                    else if (upscaled.channels() == 3) cv::cvtColor(upscaled, gray, cv::COLOR_BGR2GRAY);
-                    else gray = upscaled;
-                    cv::Mat enhanced;
-                    auto clahe = cv::createCLAHE(2.5, cv::Size(8, 8));
-                    clahe->apply(gray, enhanced);
-                    appendUnique(tools3000::ocr::OcrEngine::detectQrCodes(enhanced));
-                }
-            }
         } catch (const std::exception& e) {
             LOG_WARN("CaptureInput: explicit QR scan failed: {}", e.what());
         } catch (...) {
@@ -2059,9 +2043,9 @@ void CaptureInput::scheduleSelectionQrScan() {
     std::thread([cropImg = std::move(cropImg), reqSeq, statePtr, rendererPtr, selfPtr]() mutable {
         std::vector<std::string> foundTexts;
         try {
-            // 超大选区（如 4K 全屏截图）等比收敛至长边 <= 1600px，兼顾小码检出率与 <30ms 毫秒级响应
+            // 超大选区（如 4K 全屏截图）等比收敛至长边 <= 2400px，保留高清圆点小码细节同时保持毫秒级响应
             cv::Mat scanImg = cropImg;
-            constexpr int kMaxScanEdge = 1600;
+            constexpr int kMaxScanEdge = 2400;
             const int maxDim = (std::max)(scanImg.cols, scanImg.rows);
             if (maxDim > kMaxScanEdge) {
                 const double scale = static_cast<double>(kMaxScanEdge) / static_cast<double>(maxDim);

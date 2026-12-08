@@ -11,6 +11,7 @@
     "lua",
     "fmt",
     "opencv4",
+    "nu-book-zxing-cpp",
     {
       "name": "ffmpeg",
       "features": [

@@ -1654,6 +1654,23 @@ LRESULT CaptureInput::handleKeyAndWheelMessage(HWND hwnd, UINT msg, WPARAM wPara
                 }
 
                 case CaptureShortcutAction::ScanQrCodeSelection: {
+                    if (!hasSelection) {
+                        if (m_state->detectedWindow.right > m_state->detectedWindow.left &&
+                            m_state->detectedWindow.bottom > m_state->detectedWindow.top) {
+                            m_state->dragStart = {static_cast<LONG>(m_state->detectedWindow.left),
+                                                  static_cast<LONG>(m_state->detectedWindow.top)};
+                            m_state->dragEnd = {static_cast<LONG>(m_state->detectedWindow.right),
+                                                static_cast<LONG>(m_state->detectedWindow.bottom)};
+                            m_state->cornerRadius = m_state->detectedWindowCornerRadius;
+                            m_state->state = OverlayState::Selected;
+                            m_state->toolbarLayoutValid = false;
+                            prepareMarkupBase();
+                            rebuildToolbarButtons(currentSelectionRect());
+                            syncShortcutHintContext();
+                        } else {
+                            return 0;
+                        }
+                    }
                     triggerExplicitQrScan();
                     return 0;
                 }
