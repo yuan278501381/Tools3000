@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
 
 PackageIdentifier: Yy1.Tools3000
-PackageVersion: 1.6.37
+PackageVersion: 1.6.38
 PackageLocale: it-IT
 Publisher: Yy1 (yuan278501381)
 PublisherUrl: https://github.com/yuan278501381
@@ -29,6 +29,6 @@ Tags:
 - utilita
 - offline
 - open-source
-ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.37
+ReleaseNotesUrl: https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.38
 ManifestType: locale
 ManifestVersion: 1.10.0
