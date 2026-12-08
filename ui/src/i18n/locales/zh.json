@@ -614,6 +614,8 @@
     "autoDetectWindowDesc": "悬停时自动高亮窗口边界，点击可直接截取窗口",
     "showShortcutHints": "显示操作快捷键提示",
     "showShortcutHintsDesc": "截图、标注、长截图和录屏时在当前屏幕左下角显示克制的上下文提示",
+    "shortcutHintOpacity": "快捷键提示透明度",
+    "shortcutHintOpacityDesc": "调节左下角快捷键提示浮窗的半透明背景浓度，兼顾提示清晰度与下方文本可读性（鼠标移近自动更透明）",
     "autoBypassFullscreen": "全屏免打扰",
     "autoBypassFullscreenDesc": "前台处于全屏独占应用时自动免打扰跳过截图，防止 3D 游戏或观影被打断",
     "formatPng": "PNG (无损)",

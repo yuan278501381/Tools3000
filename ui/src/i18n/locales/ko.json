@@ -614,6 +614,8 @@
     "autoDetectWindowDesc": "마우스를 올리면 창 경계를 자동으로 강조하며 클릭해 바로 캡처합니다",
     "showShortcutHints": "상황별 단축키 안내 표시",
     "showShortcutHintsDesc": "캡처, 주석, 자동 스크롤 캡처 및 화면 녹화 시 화면 좌하단에 간결한 단축키 안내를 표시합니다",
+    "shortcutHintOpacity": "단축키 안내 불투명도",
+    "shortcutHintOpacityDesc": "좌하단 단축키 안내 패널의 배경 불투명도를 조절해 아래 텍스트를 선명하게 볼 수 있습니다 (마우스 오버 시 자동 투명화)",
     "autoBypassFullscreen": "전체 화면 방해 금지",
     "autoBypassFullscreenDesc": "전면 창이 단독 전체 화면 모드일 때 3D 게임이나 동영상 감상이 방해받지 않도록 캡처 실행을 건너뜁니다",
     "formatPng": "PNG (무손실)",

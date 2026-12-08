@@ -614,6 +614,8 @@
     "autoDetectWindowDesc": "Podświetlaj granice okna po najechaniu kursorem; kliknij, aby je przechwycić",
     "showShortcutHints": "Pokaż kontekstowe podpowiedzi skrótów",
     "showShortcutHintsDesc": "Wyświetlaj dyskretną podpowiedź w lewym dolnym rogu podczas zrzutu ekranu, opisywania, zrzutu z przewijaniem i nagrywania",
+    "shortcutHintOpacity": "Krycie podpowiedzi skrótów",
+    "shortcutHintOpacityDesc": "Dostosuj krycie tła panelu skrótów w lewym dolnym rogu, aby tekst pod spodem pozostał czytelny (przygasa automatycznie po najechaniu kursorem)",
     "autoBypassFullscreen": "Tryb pełnoekranowy (Nie przeszkadzać)",
     "autoBypassFullscreenDesc": "Automatycznie pomijaj wyzwalanie zrzutu ekranu, gdy aktywne okno działa w trybie pełnoekranowym, aby nie przerywać gier ani odtwarzania wideo",
     "formatPng": "PNG (bezstratny)",

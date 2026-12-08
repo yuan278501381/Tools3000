@@ -112,6 +112,8 @@ CaptureOptions configuredCaptureOptions() {
     options.showCrosshair = config.get<bool>("/capture/showCrosshair", false);
     options.autoDetectWindow = config.get<bool>("/capture/autoDetectWindow", true);
     options.showShortcutHints = config.get<bool>("/capture/showShortcutHints", true);
+    options.shortcutHintOpacity = ShortcutHintOverlay::clampOpacity(static_cast<float>(
+        config.get<double>("/capture/shortcutHintOpacity", ShortcutHintOverlay::kDefaultOpacity)));
     options.autoBypassFullscreen = config.get<bool>("/capture/autoBypassFullscreen", true);
     const auto directory = config.get<std::string>(
         "/capture/saveDirectory", config.get<std::string>("/capture/savePath", ""));
@@ -1401,6 +1403,8 @@ public:
                 {"showCrosshair", config.get<bool>("/capture/showCrosshair", false)},
                 {"autoDetectWindow", config.get<bool>("/capture/autoDetectWindow", true)},
                 {"showShortcutHints", config.get<bool>("/capture/showShortcutHints", true)},
+                {"shortcutHintOpacity", static_cast<double>(ShortcutHintOverlay::clampOpacity(static_cast<float>(
+                    config.get<double>("/capture/shortcutHintOpacity", ShortcutHintOverlay::kDefaultOpacity))))},
                 {"autoBypassFullscreen", config.get<bool>("/capture/autoBypassFullscreen", true)},
                 {"beautyShellEnabled", config.get<bool>("/capture/beautyShellEnabled", false)},
                 {"beautyShellStyle", config.get<std::string>("/capture/beautyShellStyle", "canvas")},
@@ -1660,6 +1664,8 @@ public:
                     return {{"success", false}, {"error", "invalid watermark scale"}};
                 if (key == "watermarkOpacity" && (!value.is_number() || value.get<double>() < 0.03 || value.get<double>() > 1.0))
                     return {{"success", false}, {"error", "invalid watermark opacity"}};
+                if (key == "shortcutHintOpacity" && (!value.is_number() || value.get<double>() < 0.15 || value.get<double>() > 0.90))
+                    return {{"success", false}, {"error", "shortcutHintOpacity must be between 0.15 and 0.90"}};
                 if (key == "sizeUnit" && (!value.is_string() || !sizeUnits.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid size unit"}};
                 if (key == "regionHistoryLimit" && (!value.is_number_integer() ||
@@ -1692,6 +1698,7 @@ public:
                     key != "beautyShellPadding" && key != "beautyShellRadius" &&
                     key != "watermarkMode" && key != "watermarkAnchor" && key != "watermarkImagePath" &&
                     key != "watermarkText" && key != "watermarkScale" && key != "watermarkOpacity" &&
+                    key != "shortcutHintOpacity" &&
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
                     key != "pinDoubleClickAction" && key != "pinMiddleClickAction" &&
                     key != "pinInteractionMode" &&
@@ -1772,6 +1779,13 @@ public:
                                 RecordingIndicator::instance().avoidanceRects());
                         }
                     }
+                });
+            }
+            if (saved && normalizedParams.contains("shortcutHintOpacity")) {
+                const float newOpacity = ShortcutHintOverlay::clampOpacity(
+                    static_cast<float>(normalizedParams.at("shortcutHintOpacity").get<double>()));
+                runOnUiThread([newOpacity]() {
+                    tools3000::capture::CaptureOverlay::instance().setShortcutHintOpacity(newOpacity);
                 });
             }
             return {{"success", saved}, {"error", saved ? "" : "failed to persist settings"}};

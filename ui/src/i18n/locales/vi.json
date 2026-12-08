@@ -614,6 +614,8 @@
     "autoDetectWindowDesc": "Làm nổi bật đường viền cửa sổ khi di chuột, nhấp để chụp cửa sổ đó",
     "showShortcutHints": "Hiện gợi ý phím tắt theo ngữ cảnh",
     "showShortcutHintsDesc": "Hiển thị hướng dẫn tinh gọn ở góc dưới bên trái khi chụp, chú thích, chụp cuộn trang và quay màn hình",
+    "shortcutHintOpacity": "Độ mờ bảng gợi ý phím tắt",
+    "shortcutHintOpacityDesc": "Điều chỉnh độ mờ nền của bảng hướng dẫn ở góc dưới bên trái để chữ bên dưới luôn dễ đọc (tự động mờ hơn khi di chuột)",
     "autoBypassFullscreen": "Không làm phiền khi toàn màn hình",
     "autoBypassFullscreenDesc": "Tự động bỏ qua kích hoạt chụp ảnh màn hình khi cửa sổ đang hoạt động ở chế độ toàn màn hình độc quyền để tránh gián đoạn chơi game hoặc xem video",
     "formatPng": "PNG (Không mất dữ liệu)",

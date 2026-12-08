@@ -614,6 +614,8 @@
     "autoDetectWindowDesc": "Mettre en surbrillance les contours de la fenêtre au survol, cliquer pour la capturer",
     "showShortcutHints": "Afficher les raccourcis contextuels",
     "showShortcutHintsDesc": "Afficher un guide discret en bas à gauche lors de la capture, l'annotation, la capture défilante et l'enregistrement",
+    "shortcutHintOpacity": "Opacité des raccourcis contextuels",
+    "shortcutHintOpacityDesc": "Ajuster l'opacité du fond du guide en bas à gauche pour garder le texte sous-jacent lisible (s'estompe automatiquement au survol)",
     "autoBypassFullscreen": "Ne pas déranger en plein écran",
     "autoBypassFullscreenDesc": "Ignorer automatiquement le déclenchement de la capture d'écran lorsqu'une fenêtre au premier plan est en plein écran exclusif afin d'éviter d'interrompre un jeu ou une vidéo",
     "formatPng": "PNG (Sans perte)",

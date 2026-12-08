@@ -614,6 +614,8 @@
     "autoDetectWindowDesc": "Sorot batas jendela saat kursor diarahkan, klik untuk menangkap jendela",
     "showShortcutHints": "Tampilkan petunjuk pintasan kontekstual",
     "showShortcutHintsDesc": "Tampilkan panduan ringkas di kiri bawah saat mengambil tangkapan layar, memberi anotasi, tangkapan gulir, dan perekaman layar",
+    "shortcutHintOpacity": "Opasitas petunjuk pintasan",
+    "shortcutHintOpacityDesc": "Atur opasitas latar panduan pintasan di kiri bawah agar teks di bawahnya tetap mudah dibaca (otomatis memudar saat kursor mendekat)",
     "autoBypassFullscreen": "Jangan Ganggu Layar Penuh",
     "autoBypassFullscreenDesc": "Otomatis lewati pemicu tangkapan layar saat jendela latar depan dalam mode layar penuh eksklusif agar tidak mengganggu game atau pemutaran video",
     "formatPng": "PNG (Tanpa Kehilangan)",
