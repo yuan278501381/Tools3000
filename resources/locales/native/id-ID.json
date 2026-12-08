@@ -1367,5 +1367,11 @@
   "高刷||Smooth": "Halus",
   "高精度||Medium": "Sedang",
   "默认||Default": "Default",
-  "鼠标自动运镜||Auto Zoom": "Zoom Otomatis"
+  "鼠标自动运镜||Auto Zoom": "Zoom Otomatis",
+  "No QR code found in selection": "Tidak ada kode QR ditemukan di area pilihan",
+  "{0} QR codes detected": "{0} kode QR terdeteksi",
+  "QR Code Result": "Hasil Kode QR",
+  "TXT": "TEKS",
+  "Scan QR Code": "Pindai Kode QR",
+  "Scan QR code": "Pindai kode QR"
 }

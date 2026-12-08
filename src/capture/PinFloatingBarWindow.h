@@ -124,6 +124,9 @@ public:
     /// 多贴图紧邻防跨缝抢夺：当用户正从原宿主贴图沿安全走廊移往外置工具栏时，邻近贴图应礼貌让行不抢焦/不抢栏
     bool shouldDeferHoverTakeover(HWND candidatePinHwnd, POINT screenPt) const noexcept;
 
+    /// 纯 Z-Order 锚定策略：菜单打开时严格让位至菜单根窗紧下方，否则紧贴 ownerHwnd 之上绝不越过更高置顶窗
+    static HWND resolveInsertAfter(HWND barHwnd, HWND ownerHwnd, HWND activeMenuRootHwnd) noexcept;
+
     void showOrUpdate(const PinFloatingBarShowRequest& req);
     void syncOwnerPosition(HWND ownerHwnd, const RECT& pinScreenRect);
     void hideIfOwnedBy(HWND ownerHwnd) noexcept;

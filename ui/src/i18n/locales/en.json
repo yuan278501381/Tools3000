@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Show changelog after updates",
     "showChangelogOnUpdateDesc": "Automatically display offline release highlights the first time Settings opens after upgrading (never shown on fresh installs)",
     "globalHotkeyExclusionsTitle": "Global Excluded Apps",
-    "globalHotkeyExclusionsDesc": "Pause all Tools3000 global shortcuts while using any listed app, and restore them automatically when you switch away.",
+    "globalHotkeyExclusionsDesc": "Pause all Tools3000 global hotkeys, mouse gestures, keyboard remapping, WindowKit, and overlays while any listed process is in the foreground, and restore them automatically when you switch away (synced with General Do-Not-Disturb).",
     "fileManagerTitle": "Default File Manager",
     "fileManagerDesc": "Controls which file manager opens folders from Search, QuickLook, and Tools3000. Automatically adapts to RustyFiles, Arke, Files, Directory Opus, Total Commander, and more without system error popups.",
     "fileManagerModeAuto": "Follow System (Smart)",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "Quick Search",
     "trayFeatureTranslate": "Quick Translate",
     "trayFeaturePauseGesture": "Pause / Resume Gestures",
-    "shortcutQuickFullscreenRecord": "Quick Fullscreen Record"
+    "shortcutQuickFullscreenRecord": "Quick Fullscreen Record",
+    "dndProcessBlacklistTitle": "Global Do-Not-Disturb Process Blacklist",
+    "dndProcessBlacklistDesc": "Automatically pauses Tools3000 global hotkeys, mouse gestures, keyboard remapping, WindowKit, and overlays while any listed process is in the foreground. Shared with the Hotkeys page blacklist; supports .exe and .bin names.",
+    "dndProcessBlacklistEmpty": "No Do-Not-Disturb processes added yet. Type above or pick from running apps (e.g. League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Pick a running process for Do-Not-Disturb"
   },
   "plugins": {
     "capabilities": "Module capabilities",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "Show Extract Text (OCR) Button",
     "pinToolbarShowTranslateTitle": "Show Translate In-Place Button",
     "contextMenuPinImageTitle": "Explorer Right-Click \"Pin Image to Screen\"",
-    "contextMenuPinImageDesc": "Add a \"Pin Image to Screen\" action to image files in Windows Explorer (per-user HKCU, instant effect)"
+    "contextMenuPinImageDesc": "Add a \"Pin Image to Screen\" action to image files in Windows Explorer (per-user HKCU, instant effect)",
+    "pinBorderStyleTitle": "Pin Border Visual Style",
+    "pinBorderStyleDesc": "Controls how the external ghost border appears at rest and when focused; always hardware-hidden from screenshots",
+    "pinBorderStyleSoftGlow": "Floating Shadow + Focus Glow (Recommended)",
+    "pinBorderStyleVividGlow": "Always-On Soft Accent Glow",
+    "pinBorderStyleShadowOnly": "Pure Floating Shadow",
+    "actionShortcutQrCode": "Scan QR Code",
+    "actionShortcutQrCodeDesc": "Scan QR codes offline in the active capture selection and show a multi-code result panel"
   },
   "history": {
     "title": "Capture History",
@@ -1599,7 +1610,13 @@
     "resumePaused": "Resume",
     "volumeFeedbackSound": "Volume adjustment feedback sound",
     "volumeFeedbackSoundDesc": "Play a gentle system sound when adjusting volume via gestures, scroll wheel, or shortcuts (silent when muted, rate-limited)",
-    "shellCwdShortWindow": "Window Folder"
+    "shellCwdShortWindow": "Window Folder",
+    "triggerEdgeTopMiddleClick": "Top Screen Edge + Middle Click",
+    "triggerEdgeBottomMiddleClick": "Bottom Screen Edge + Middle Click",
+    "triggerEdgeLeftMiddleClick": "Left Screen Edge + Middle Click",
+    "triggerEdgeRightMiddleClick": "Right Screen Edge + Middle Click",
+    "clickArrow": "Click",
+    "presetEdgeMiddleClick": "Middle Click"
   },
   "hotcorner": {
     "title": "Hot Corners",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "{{count}} target scopes ready",
     "scopePriorityHint": "App-specific rules take precedence over global default gestures",
     "catBrowserPreset": "Browser",
-    "app360Browser": "360 Extreme Browser"
+    "app360Browser": "360 Extreme Browser",
+    "canvasActiveEdgeMiddleHint": "Edge middle-click mode ({{edge}}) · Middle-click directly, swipe, or scroll to bind"
   },
   "extGuide": {
     "residentDesc": "Auto launch and keep memory footprint < 1 MB",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "Active in all apps; add apps where this shortcut should be disabled.",
     "emptyGlobal": "No globally excluded apps yet.",
     "removeAppAria": "Remove {{app}}",
-    "inputPlaceholder": "e.g. Code.exe, chrome.exe",
+    "inputPlaceholder": "e.g. Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Add",
     "pickWindowBtn": "Pick Running App",
     "pickerTitle": "Pick App to Exclude",

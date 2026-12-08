@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "عرض سجل التغييرات بعد التحديث",
     "showChangelogOnUpdateDesc": "عرض أبرز مستجدات الإصدار دون اتصال تلقائيًا عند فتح الإعدادات لأول مرة بعد الترقية (لا يظهر أبدًا عند التثبيت الجديد)",
     "globalHotkeyExclusionsTitle": "التطبيقات المستثناة عامًا",
-    "globalHotkeyExclusionsDesc": "إيقاف جميع اختصارات Tools3000 العامة مؤقتًا أثناء استخدام أي تطبيق مدرج، واستعادتها تلقائيًا عند التبديل إلى تطبيق آخر.",
+    "globalHotkeyExclusionsDesc": "إيقاف جميع اختصارات Tools3000 العامة وإيماءات الفأرة وإعادة تعيين المفاتيح وWindowKit والطبقات العائمة أثناء استخدام أي عملية مدرجة واستعادتها تلقائيا عند التبديل (متزامن مع الإعدادات العامة).",
     "fileManagerTitle": "مدير الملفات الافتراضي",
     "fileManagerDesc": "يتحكم في مدير الملفات المستخدم لفتح المجلدات من البحث وQuickLook وTools3000. يتوافق تلقائيًا مع RustyFiles وArke وFiles وDirectory Opus وTotal Commander وغيرها دون أي نوافذ أخطاء نظام.",
     "fileManagerModeAuto": "حسب إعدادات النظام (ذكي)",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "بحث سريع",
     "trayFeatureTranslate": "ترجمة سريعة",
     "trayFeaturePauseGesture": "إيقاف / استئناف الإيماءات",
-    "shortcutQuickFullscreenRecord": "تسجيل سريع لملء الشاشة"
+    "shortcutQuickFullscreenRecord": "تسجيل سريع لملء الشاشة",
+    "dndProcessBlacklistTitle": "قائمة عمليات عدم الإزعاج الشاملة",
+    "dndProcessBlacklistDesc": "يوقف مؤقتا اختصارات Tools3000 العامة وإيماءات الفأرة وإعادة تعيين المفاتيح وWindowKit والطبقات العائمة تلقائيا عندما تكون العملية في المقدمة. مشتركة مع صفحة الاختصارات وتدعم .exe و.bin.",
+    "dndProcessBlacklistEmpty": "لم تتم إضافة عمليات بعد. اكتب أعلاه أو اختر من التطبيقات قيد التشغيل (مثل League of Legends.exe وgame.bin).",
+    "dndProcessBlacklistPickerTitle": "اختر عملية قيد التشغيل لوضع عدم الإزعاج"
   },
   "plugins": {
     "capabilities": "قدرات الوحدة",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "إظهار زر \"استخراج النص (OCR)\"",
     "pinToolbarShowTranslateTitle": "إظهار زر \"ترجمة فورية في الموضع\"",
     "contextMenuPinImageTitle": "قائمة النقر الأيمن في المستكشف \"تثبيت الصورة على الشاشة\"",
-    "contextMenuPinImageDesc": "إضافة إجراء \"تثبيت الصورة على الشاشة\" لملفات الصور في مستكشف ملفات Windows (لمستوى المستخدم HKCU، يسري فورًا)"
+    "contextMenuPinImageDesc": "إضافة إجراء \"تثبيت الصورة على الشاشة\" لملفات الصور في مستكشف ملفات Windows (لمستوى المستخدم HKCU، يسري فورًا)",
+    "pinBorderStyleTitle": "نمط إطار التثبيت المرئي",
+    "pinBorderStyleDesc": "يتحكم في مظهر الهالة الخارجية في وضع السكون وعند التركيز؛ وتبقى مخفية عتاديا دائما في لقطات الشاشة",
+    "pinBorderStyleSoftGlow": "ظل عائم + توهج عند التركيز (موصى به)",
+    "pinBorderStyleVividGlow": "توهج لوني ناعم دائم",
+    "pinBorderStyleShadowOnly": "ظل عائم فقط",
+    "actionShortcutQrCode": "مسح رمز QR",
+    "actionShortcutQrCodeDesc": "التعرف على رموز QR دون إنترنت داخل تحديد الالتقاط النشط وعرض لوحة النتائج"
   },
   "history": {
     "title": "سجل لقطات الشاشة",
@@ -1599,7 +1610,13 @@
     "resumePaused": "استئناف",
     "volumeFeedbackSound": "صوت تنبيه ضبط مستوى الصوت",
     "volumeFeedbackSoundDesc": "تشغيل صوت نظام لطيف عند ضبط مستوى الصوت عبر الإيماءات أو عجلة التمرير أو الاختصارات (صامت عند الكتم، مع تحديد معدل التكرار)",
-    "shellCwdShortWindow": "مجلد النافذة"
+    "shellCwdShortWindow": "مجلد النافذة",
+    "triggerEdgeTopMiddleClick": "حافة الشاشة العلوية + نقر أوسط",
+    "triggerEdgeBottomMiddleClick": "حافة الشاشة السفلية + نقر أوسط",
+    "triggerEdgeLeftMiddleClick": "حافة الشاشة اليسرى + نقر أوسط",
+    "triggerEdgeRightMiddleClick": "حافة الشاشة اليمنى + نقر أوسط",
+    "clickArrow": "نقر",
+    "presetEdgeMiddleClick": "نقر أوسط"
   },
   "hotcorner": {
     "title": "الزوايا الساخنة",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "تم تجهيز {{count}} من نطاقات الاستهداف",
     "scopePriorityHint": "تأخذ القواعد المخصصة للتطبيقات الأولوية على الإيماءات الافتراضية العامة",
     "catBrowserPreset": "المتصفح",
-    "app360Browser": "متصفح 360 Extreme"
+    "app360Browser": "متصفح 360 Extreme",
+    "canvasActiveEdgeMiddleHint": "وضع النقر الأوسط على الحافة ({{edge}}) · انقر بالزر الأوسط مباشرة أو اسحب أو مرر العجلة للربط"
   },
   "extGuide": {
     "residentDesc": "تشغيل تلقائي مع إبقاء استهلاك الذاكرة أقل من 1 MB",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "نشط في جميع التطبيقات؛ أضف التطبيقات التي يجب تعطيل هذا الاختصار فيها.",
     "emptyGlobal": "لا توجد تطبيقات مستثناة عالمياً بعد.",
     "removeAppAria": "إزالة {{app}}",
-    "inputPlaceholder": "مثال: Code.exe، chrome.exe",
+    "inputPlaceholder": "مثال: Code.exe, League of Legends.exe, game.bin",
     "addBtn": "إضافة",
     "pickWindowBtn": "التقاط تطبيق قيد التشغيل",
     "pickerTitle": "اختر تطبيقاً للاستثناء",

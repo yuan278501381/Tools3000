@@ -82,9 +82,26 @@ public:
     static constexpr uint8_t kModMaskShift = 0x04;
     static constexpr uint8_t kModMaskWin   = 0x08;
 
-    /// 通知钩子引擎：以下修饰键因我方 SendInput 合成（如粘贴队列发 Ctrl+V）被临时软弹起，
-    /// 在用户物理松开前保持其物理真态参与钩子热键连射判定（绝不漏出裸字母、绝不激活菜单栏）。
+    /// 物理修饰键 8 位位图常量（与 m_physicalModBits 布局单一事实源对齐）
+    static constexpr uint8_t kPhysBitLCtrl  = 0x01;
+    static constexpr uint8_t kPhysBitRCtrl  = 0x02;
+    static constexpr uint8_t kPhysBitLAlt   = 0x04;
+    static constexpr uint8_t kPhysBitRAlt   = 0x08;
+    static constexpr uint8_t kPhysBitLShift = 0x10;
+    static constexpr uint8_t kPhysBitRShift = 0x20;
+    static constexpr uint8_t kPhysBitLWin   = 0x40;
+    static constexpr uint8_t kPhysBitRWin   = 0x80;
+
+    /// 通知钩子引擎：以下修饰键因我方 SendInput 合成（如粘贴队列或键盘映射）被临时软弹起，
+    /// 在用户物理松开前保持其物理真态参与钩子热键与改键连射判定（绝不漏出裸字母、绝不激活菜单栏）。
     void notifyModifiersSoftReleased(uint8_t modMask) noexcept;
+
+    /// 返回底层 WH_KEYBOARD_LL 实时追踪的 8 位物理修饰键位图（不含我方软释放注入污染）
+    uint8_t physicalModifierBits() const noexcept;
+
+    /// 返回 4 位有效修饰键掩码（结合实时 GetAsyncKeyState 逻辑修饰键、物理修饰键位图与软释放时间窗；
+    /// 与 resolveEffectiveModifierMask 保持单一事实源，钩子未安装或测试态物理位为 0 时自然退化为实时逻辑键表）
+    uint8_t effectiveModifierMask() const noexcept;
 
     /// 纯算法：将 Windows 逻辑修饰键态、底层物理修饰键位图与我方软释放掩码合并为有效修饰键掩码
     static uint8_t resolveEffectiveModifierMask(

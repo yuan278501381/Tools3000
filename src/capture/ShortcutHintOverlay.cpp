@@ -231,6 +231,9 @@ ShortcutHintOverlay::itemsFor(ShortcutHintContext context) const {
             if (const auto kTr = actionShortcuts.translate.toWString(); !kTr.empty()) {
                 items.push_back({kTr, tools3000::core::trWCstrFor(zh, L"原位翻译", L"Translate in-place")});
             }
+            if (const auto kQr = actionShortcuts.qrCode.toWString(); !kQr.empty()) {
+                items.push_back({kQr, tools3000::core::trWCstrFor(zh, L"识别二维码", L"Scan QR code")});
+            }
             if (const auto kPin = actionShortcuts.pin.toWString(); !kPin.empty()) {
                 items.push_back({kPin, tools3000::core::trWCstrFor(zh, L"贴图置顶", L"Pin to screen")});
             }

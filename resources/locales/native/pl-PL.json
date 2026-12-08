@@ -1367,5 +1367,11 @@
   "高刷||Smooth": "Płynny",
   "高精度||Medium": "Średnia",
   "默认||Default": "Domyślne",
-  "鼠标自动运镜||Auto Zoom": "Auto zoom"
+  "鼠标自动运镜||Auto Zoom": "Auto zoom",
+  "No QR code found in selection": "Nie znaleziono kodu QR w zaznaczeniu",
+  "{0} QR codes detected": "Wykryto kody QR: {0}",
+  "QR Code Result": "Wynik kodu QR",
+  "TXT": "TXT",
+  "Scan QR Code": "Skanuj kod QR",
+  "Scan QR code": "Skanuj kod QR"
 }

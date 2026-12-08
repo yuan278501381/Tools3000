@@ -1367,5 +1367,11 @@
   "高刷||Smooth": "سلس (معدل تحديث عالٍ)",
   "高精度||Medium": "دقة عالية",
   "默认||Default": "افتراضي",
-  "鼠标自动运镜||Auto Zoom": "تكبير تلقائي يتبع المؤشر"
+  "鼠标自动运镜||Auto Zoom": "تكبير تلقائي يتبع المؤشر",
+  "No QR code found in selection": "لم يتم العثور على رمز QR في التحديد",
+  "{0} QR codes detected": "تم التعرف على {0} من رموز QR",
+  "QR Code Result": "نتيجة رمز QR",
+  "TXT": "نص",
+  "Scan QR Code": "مسح رمز QR",
+  "Scan QR code": "مسح رمز QR"
 }

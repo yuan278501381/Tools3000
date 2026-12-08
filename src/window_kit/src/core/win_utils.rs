@@ -598,6 +598,147 @@ pub fn is_uwp_frame_class(class_name: &str) -> bool {
     class_name.eq_ignore_ascii_case("ApplicationFrameWindow")
 }
 
+/// Windows 10/11 原生 Alt+Tab 与多任务视图独占窗口类名（命中即判定为系统原生切换器）
+const NATIVE_TASK_SWITCHER_EXACT_CLASSES: &[&str] = &[
+    "MultitaskingViewFrame",
+    "TaskSwitcherWnd",
+    "TaskSwitcherOverlayWnd",
+    "ForegroundStaging",
+];
+/// Windows 11 现代 XAML 壳层切换器宿主窗口类名（前台可见且归属 explorer.exe 时识别为系统原生切换器）
+const NATIVE_TASK_SWITCHER_XAML_HOST_CLASS: &str = "XamlExplorerHostIslandWindow";
+/// Windows 资源管理器壳层可执行文件名（用于校验 XamlExplorerHostIslandWindow 归属）
+const EXPLORER_PROCESS_NAME: &str = "explorer.exe";
+
+/// 纯函数：判定给定窗口类名与可选进程名是否属于 Windows 10/11 原生 Alt+Tab / 多任务视图窗口。
+///
+/// 防护机理（Issue #137 第二道硬锁）：
+/// 1. `MultitaskingViewFrame`、`TaskSwitcherWnd`、`TaskSwitcherOverlayWnd`、`ForegroundStaging`
+///    均为系统原生任务切换器/切屏壳层专属类名，命中即放行给系统，杜绝 Tools3000 速切器中途接管重叠；
+/// 2. `XamlExplorerHostIslandWindow` 在普通应用前台时绝不会成为前台窗口，只有系统原生 Alt+Tab / Win+Tab
+///    弹出并夺焦后才会位于前台；若调用方提供了非空进程名，额外校验基名为 `explorer.exe`（忽略路径与大小写），
+///    若进程名未知（`None` 或空串）则保守识别为原生切换器。
+pub fn is_windows_native_task_switcher_window(
+    class_name: &str,
+    process_name_opt: Option<&str>,
+) -> bool {
+    let cls = class_name.trim();
+    if cls.is_empty() {
+        return false;
+    }
+    if NATIVE_TASK_SWITCHER_EXACT_CLASSES
+        .iter()
+        .any(|&c| cls.eq_ignore_ascii_case(c))
+    {
+        return true;
+    }
+    if cls.eq_ignore_ascii_case(NATIVE_TASK_SWITCHER_XAML_HOST_CLASS) {
+        return match process_name_opt.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(proc_name) => {
+                let base = proc_name.rsplit(['\\', '/']).next().unwrap_or(proc_name);
+                base.eq_ignore_ascii_case(EXPLORER_PROCESS_NAME)
+            }
+            None => true,
+        };
+    }
+    false
+}
+
+/// 零堆分配宽字符与 ASCII 字符串大小写不敏感相等比对（供 WH_KEYBOARD_LL 热路径使用）
+#[inline]
+fn wide_eq_ascii_ignore_case(wide: &[u16], ascii: &str) -> bool {
+    let bytes = ascii.as_bytes();
+    if wide.len() != bytes.len() {
+        return false;
+    }
+    wide.iter()
+        .zip(bytes.iter())
+        .all(|(&w, &b)| w <= 0x7F && (w as u8).eq_ignore_ascii_case(&b))
+}
+
+/// 零堆分配查询指定窗口所属进程的可执行文件基名，写入调用方栈缓冲区并返回基名宽切片
+fn query_window_process_basename_wide<'a>(hwnd: HWND, buf: &'a mut [u16]) -> Option<&'a [u16]> {
+    let mut pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return None;
+        };
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if !ok || size == 0 {
+            return None;
+        }
+        let full = &buf[..(size as usize).min(buf.len())];
+        let start = full
+            .iter()
+            .rposition(|&c| c == b'\\' as u16 || c == b'/' as u16)
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+        Some(&full[start..])
+    }
+}
+
+/// 低级键盘钩子热路径专用：零堆分配、零锁、微秒级探测当前前台窗口是否为 Windows 原生 Alt+Tab / 多任务视图窗口。
+/// 仅在准备首次拦截 Alt+Tab / Alt+` 启动 Quick Switch 的瞬间调用，杜绝任何情况下与系统原生切换器重叠。
+pub fn is_foreground_windows_native_task_switcher() -> bool {
+    unsafe fn check_hwnd(hwnd: HWND) -> bool {
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut cls_buf = [0u16; 256];
+        let len = GetClassNameW(hwnd, &mut cls_buf);
+        if len <= 0 {
+            return false;
+        }
+        let cls_slice = &cls_buf[..len as usize];
+        if NATIVE_TASK_SWITCHER_EXACT_CLASSES
+            .iter()
+            .any(|&c| wide_eq_ascii_ignore_case(cls_slice, c))
+        {
+            return true;
+        }
+        if wide_eq_ascii_ignore_case(cls_slice, NATIVE_TASK_SWITCHER_XAML_HOST_CLASS) {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return false;
+            }
+            let mut proc_buf = [0u16; 260];
+            return match query_window_process_basename_wide(hwnd, &mut proc_buf) {
+                Some(base) => wide_eq_ascii_ignore_case(base, EXPLORER_PROCESS_NAME),
+                None => true,
+            };
+        }
+        false
+    }
+
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        if check_hwnd(fg) {
+            return true;
+        }
+        let root = GetAncestor(fg, GA_ROOT);
+        if !root.0.is_null() && root != fg {
+            return check_hwnd(root);
+        }
+        false
+    }
+}
+
 /// 纯规则判定：区分「真正的隐身/跨桌面/幽灵窗口」与「当前虚拟桌面上被最小化的真实 UWP 窗口」。
 /// Windows 10/11 对最小化的 UWP (ApplicationFrameWindow) 常标记 DWM_CLOAKED_SHELL (2)，
 /// 若一刀切按 cloaked 过滤会导致最小化的设置/计算器/时钟从速切列表消失。
@@ -3017,5 +3158,83 @@ mod tests {
         assert!(!should_poll_foreground_settle(true, true));
         assert!(!should_poll_foreground_settle(false, false));
         assert!(!should_poll_foreground_settle(false, true));
+    }
+
+    #[test]
+    fn issue137_native_task_switcher_window_class_guard_matrix() {
+        // 1. Windows 10/11 专属原生 Alt+Tab / 多任务视图 / 切屏过渡类名无条件命中（大小写不敏感）
+        for cls in [
+            "MultitaskingViewFrame",
+            "multitaskingviewframe",
+            "TaskSwitcherWnd",
+            "TASKSWITCHERWND",
+            "TaskSwitcherOverlayWnd",
+            "ForegroundStaging",
+            "  MultitaskingViewFrame  ",
+        ] {
+            assert!(
+                is_windows_native_task_switcher_window(cls, None),
+                "expected native switcher match for class '{cls}'"
+            );
+            assert!(is_windows_native_task_switcher_window(
+                cls,
+                Some("explorer.exe")
+            ));
+        }
+
+        // 2. Windows 11 XamlExplorerHostIslandWindow：无进程名或归属 explorer.exe（含完整路径）时命中，
+        //    非 explorer.exe 进程时精准拒绝，避免误伤第三方窗口
+        assert!(is_windows_native_task_switcher_window(
+            "XamlExplorerHostIslandWindow",
+            None
+        ));
+        assert!(is_windows_native_task_switcher_window(
+            "XamlExplorerHostIslandWindow",
+            Some("")
+        ));
+        assert!(is_windows_native_task_switcher_window(
+            "xamlexplorerhostislandwindow",
+            Some("Explorer.EXE")
+        ));
+        assert!(is_windows_native_task_switcher_window(
+            "XamlExplorerHostIslandWindow",
+            Some(r"C:\Windows\explorer.exe")
+        ));
+        assert!(!is_windows_native_task_switcher_window(
+            "XamlExplorerHostIslandWindow",
+            Some("notepad.exe")
+        ));
+        assert!(!is_windows_native_task_switcher_window(
+            "XamlExplorerHostIslandWindow",
+            Some(r"C:\Tools\custom_host.exe")
+        ));
+
+        // 3. 普通用户应用与桌面/任务栏类名绝不误命中
+        for normal_cls in [
+            "",
+            "   ",
+            "Chrome_WidgetWin_1",
+            "Notepad",
+            "CabinetWClass",
+            "ApplicationFrameWindow",
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "CASCADIA_HOSTING_WINDOW_CLASS",
+        ] {
+            assert!(
+                !is_windows_native_task_switcher_window(normal_cls, Some("explorer.exe")),
+                "normal class '{normal_cls}' must not trigger native switcher guard"
+            );
+        }
+
+        // 4. 零堆分配宽字符比对与 ASCII 语义完全一致
+        let w_match: Vec<u16> = "MultitaskingViewFrame".encode_utf16().collect();
+        let w_lower: Vec<u16> = "multitaskingviewframe".encode_utf16().collect();
+        let w_unicode: Vec<u16> = "窗口".encode_utf16().collect();
+        assert!(wide_eq_ascii_ignore_case(&w_match, "MultitaskingViewFrame"));
+        assert!(wide_eq_ascii_ignore_case(&w_lower, "MultitaskingViewFrame"));
+        assert!(!wide_eq_ascii_ignore_case(&w_match, "TaskSwitcherWnd"));
+        assert!(!wide_eq_ascii_ignore_case(&w_unicode, "ab"));
     }
 }

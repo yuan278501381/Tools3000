@@ -82,6 +82,7 @@ struct SearchClause {
     bool isAsciiOnly = false;
     bool isCaselessPattern = false;
     bool hasPathSeparator = false;
+    bool matchFullPath = false;
     wchar_t driveLetter = 0;
     SizeOp sizeOp = SizeOp::Equal;
     uint64_t sizeBytes = 0;
@@ -181,6 +182,8 @@ public:
     uint64_t getNegatedSeparableGroupMask() const noexcept { return m_negatedSeparableGroupMask; }
 
     int calculateRank(const FileRecord& record) const;
+    bool isDirectoryFallbackRank(int rank) const noexcept;
+    bool isExactStemMatch(const FileRecord& record) const noexcept;
 
     const std::wstring& getNormalizedQuery() const { return m_normalizedQuery; }
     const std::vector<SearchOrGroup>& getOrGroups() const { return m_orGroups; }

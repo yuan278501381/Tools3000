@@ -300,6 +300,7 @@ void CaptureOverlay::resetTransientOverlayState() {
     m_state.isQrChipHovered = false;
     m_state.isQrOpenHovered = false;
     m_state.isQrCycleHovered = false;
+    m_state.qrResultPopup.reset();
     m_state.selectionQrCachedRect = {};
     ++m_state.selectionQrRequestSeq;
     m_state.textEditEnteredTick = 0;

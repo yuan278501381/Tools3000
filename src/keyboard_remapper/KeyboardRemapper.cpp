@@ -41,6 +41,43 @@ constexpr uint8_t kActionTapEscape = 6;
 constexpr uint8_t kActionLaunchProgramIndex = 7;
 constexpr uint8_t kActionExecCommandIndex = 8;
 
+static_assert(tools3000::core::KeyboardHook::kModMaskCtrl == tools3000::keyboard_remapper::REMAP_MOD_CTRL,
+              "KeyboardHook and KeyboardRemapper Ctrl bit mask mismatch");
+static_assert(tools3000::core::KeyboardHook::kModMaskAlt == tools3000::keyboard_remapper::REMAP_MOD_ALT,
+              "KeyboardHook and KeyboardRemapper Alt bit mask mismatch");
+static_assert(tools3000::core::KeyboardHook::kModMaskShift == tools3000::keyboard_remapper::REMAP_MOD_SHIFT,
+              "KeyboardHook and KeyboardRemapper Shift bit mask mismatch");
+static_assert(tools3000::core::KeyboardHook::kModMaskWin == tools3000::keyboard_remapper::REMAP_MOD_WIN,
+              "KeyboardHook and KeyboardRemapper Win bit mask mismatch");
+
+constexpr std::array<uint32_t, 8> kPhysModSlotVks = {
+    VK_LCONTROL,
+    VK_RCONTROL,
+    VK_LMENU,
+    VK_RMENU,
+    VK_LSHIFT,
+    VK_RSHIFT,
+    VK_LWIN,
+    VK_RWIN
+};
+static_assert((1u << 0) == tools3000::core::KeyboardHook::kPhysBitLCtrl);
+static_assert((1u << 1) == tools3000::core::KeyboardHook::kPhysBitRCtrl);
+static_assert((1u << 2) == tools3000::core::KeyboardHook::kPhysBitLAlt);
+static_assert((1u << 3) == tools3000::core::KeyboardHook::kPhysBitRAlt);
+static_assert((1u << 4) == tools3000::core::KeyboardHook::kPhysBitLShift);
+static_assert((1u << 5) == tools3000::core::KeyboardHook::kPhysBitRShift);
+static_assert((1u << 6) == tools3000::core::KeyboardHook::kPhysBitLWin);
+static_assert((1u << 7) == tools3000::core::KeyboardHook::kPhysBitRWin);
+
+constexpr uint8_t kPhysPairCtrl =
+    tools3000::core::KeyboardHook::kPhysBitLCtrl | tools3000::core::KeyboardHook::kPhysBitRCtrl;
+constexpr uint8_t kPhysPairAlt =
+    tools3000::core::KeyboardHook::kPhysBitLAlt | tools3000::core::KeyboardHook::kPhysBitRAlt;
+constexpr uint8_t kPhysPairShift =
+    tools3000::core::KeyboardHook::kPhysBitLShift | tools3000::core::KeyboardHook::kPhysBitRShift;
+constexpr uint8_t kPhysPairWin =
+    tools3000::core::KeyboardHook::kPhysBitLWin | tools3000::core::KeyboardHook::kPhysBitRWin;
+
 constexpr uint8_t kRuleKindSingleKey = 0;
 constexpr uint8_t kRuleKindShortcut = 1;
 constexpr uint8_t kRuleKindCapsLayer = 2;
@@ -941,6 +978,12 @@ void KeyboardRemapper::rebuildRustRulesLocked() {
 
     t3k_remap_set_enabled(m_engine, enabled ? 1 : 0);
     m_hasActiveState.store(false, std::memory_order_release);
+    m_resetGeneration.fetch_add(1, std::memory_order_acq_rel);
+    m_activeStrippedPhysBits.store(0, std::memory_order_release);
+    {
+        std::lock_guard tLock(m_taskMutex);
+        m_taskQueue.clear();
+    }
     m_hasPlainEscWindowCmd.store(hasPlainEscWindowCmd, std::memory_order_release);
     m_excludesSelfProcess.store(excludesSelfProcess, std::memory_order_release);
     m_circuitBreakerTripped.store(false, std::memory_order_release);
@@ -967,7 +1010,10 @@ void KeyboardRemapper::stopInjectorWorker() {
     std::thread toJoin;
     {
         std::lock_guard wLock(m_workerLifecycleMutex);
+        m_resetGeneration.fetch_add(1, std::memory_order_acq_rel);
+        m_activeStrippedPhysBits.store(0, std::memory_order_release);
         if (!m_workerRunning.exchange(false, std::memory_order_acq_rel)) {
+            m_strippedTracker.reset();
             return;
         }
         {
@@ -980,6 +1026,8 @@ void KeyboardRemapper::stopInjectorWorker() {
     if (toJoin.joinable() && toJoin.get_id() != std::this_thread::get_id()) {
         toJoin.join();
     }
+    m_strippedTracker.reset();
+    m_activeStrippedPhysBits.store(0, std::memory_order_release);
 }
 
 void KeyboardRemapper::initialize() {
@@ -1054,6 +1102,12 @@ void KeyboardRemapper::updateForegroundProcess(const std::string& processName) {
 
 void KeyboardRemapper::resetRuntimeState() {
     m_hasActiveState.store(false, std::memory_order_release);
+    m_resetGeneration.fetch_add(1, std::memory_order_acq_rel);
+    m_activeStrippedPhysBits.store(0, std::memory_order_release);
+    {
+        std::lock_guard tLock(m_taskMutex);
+        m_taskQueue.clear();
+    }
     std::lock_guard engLock(m_engineMutex);
     if (m_engine) {
         t3k_remap_reset_state(m_engine);
@@ -1357,6 +1411,275 @@ INPUT KeyboardRemapper::makeKeyboardInput(uint32_t vk, bool isKeyUp) noexcept {
     return in;
 }
 
+uint8_t KeyboardRemapper::StrippedModifierTracker::acquireForKeyDown(
+    uint32_t triggerVk,
+    uint8_t strippedPhysBits) noexcept {
+    // 若同一触发键因极端事件丢失未经历 KeyUp 即再次进入，先释放历史登记防止计数泄漏
+    if (heldBitsByTriggerVk.find(triggerVk) != heldBitsByTriggerVk.end()) {
+        (void)releaseForKeyUp(triggerVk);
+    }
+    if (strippedPhysBits == 0) {
+        return 0;
+    }
+    try {
+        heldBitsByTriggerVk[triggerVk] = strippedPhysBits;
+    } catch (...) {
+        return 0;
+    }
+
+    uint8_t newlyReleasedBits = 0;
+    for (size_t i = 0; i < slotHoldCount.size(); ++i) {
+        const uint8_t bit = static_cast<uint8_t>(1u << i);
+        if ((strippedPhysBits & bit) != 0) {
+            if (slotHoldCount[i] == 0) {
+                newlyReleasedBits |= bit;
+            }
+            if (slotHoldCount[i] < UINT16_MAX) {
+                ++slotHoldCount[i];
+            }
+        }
+    }
+    return newlyReleasedBits;
+}
+
+uint8_t KeyboardRemapper::StrippedModifierTracker::releaseForKeyUp(uint32_t triggerVk) noexcept {
+    const auto it = heldBitsByTriggerVk.find(triggerVk);
+    if (it == heldBitsByTriggerVk.end()) {
+        return 0;
+    }
+    const uint8_t heldBits = it->second;
+    heldBitsByTriggerVk.erase(it);
+
+    uint8_t zeroedBits = 0;
+    for (size_t i = 0; i < slotHoldCount.size(); ++i) {
+        const uint8_t bit = static_cast<uint8_t>(1u << i);
+        if ((heldBits & bit) != 0 && slotHoldCount[i] > 0) {
+            --slotHoldCount[i];
+            if (slotHoldCount[i] == 0) {
+                zeroedBits |= bit;
+            }
+        }
+    }
+    return zeroedBits;
+}
+
+uint8_t KeyboardRemapper::StrippedModifierTracker::heldBitsForTrigger(uint32_t triggerVk) const noexcept {
+    const auto it = heldBitsByTriggerVk.find(triggerVk);
+    return (it != heldBitsByTriggerVk.end()) ? it->second : 0;
+}
+
+uint8_t KeyboardRemapper::StrippedModifierTracker::activePhysBits() const noexcept {
+    uint8_t mask = 0;
+    for (size_t i = 0; i < slotHoldCount.size(); ++i) {
+        if (slotHoldCount[i] > 0) {
+            mask |= static_cast<uint8_t>(1u << i);
+        }
+    }
+    return mask;
+}
+
+void KeyboardRemapper::StrippedModifierTracker::reset() noexcept {
+    slotHoldCount.fill(0);
+    heldBitsByTriggerVk.clear();
+}
+
+uint8_t KeyboardRemapper::resolvePhysicalModBitsToRelease(
+    uint8_t modMask,
+    uint8_t hookPhysBits,
+    uint8_t asyncPhysBits) noexcept {
+    uint8_t result = 0;
+    auto selectGroup = [&](uint8_t groupBit, uint8_t pairMask) noexcept {
+        if ((modMask & groupBit) == 0) return;
+        const uint8_t physPair = static_cast<uint8_t>(hookPhysBits & pairMask);
+        if (physPair != 0) {
+            result |= physPair;
+        } else {
+            result |= static_cast<uint8_t>(asyncPhysBits & pairMask);
+        }
+    };
+    selectGroup(REMAP_MOD_CTRL, kPhysPairCtrl);
+    selectGroup(REMAP_MOD_ALT, kPhysPairAlt);
+    selectGroup(REMAP_MOD_SHIFT, kPhysPairShift);
+    selectGroup(REMAP_MOD_WIN, kPhysPairWin);
+    return result;
+}
+
+uint8_t KeyboardRemapper::resolvePhysicalModBitsToRestore(
+    uint8_t releasedPhysBits,
+    uint8_t hookPhysBitsNow,
+    bool hookPhysicalTrackingActive,
+    uint8_t activeStrippedPhysBits) noexcept {
+    if (!hookPhysicalTrackingActive || releasedPhysBits == 0) {
+        return 0;
+    }
+    return static_cast<uint8_t>(
+        releasedPhysBits & hookPhysBitsNow & static_cast<uint8_t>(~activeStrippedPhysBits));
+}
+
+std::vector<uint32_t> KeyboardRemapper::expandPhysicalModBitsToVks(uint8_t physBits) {
+    std::vector<uint32_t> vks;
+    vks.reserve(4);
+    for (size_t i = 0; i < kPhysModSlotVks.size(); ++i) {
+        if ((physBits & static_cast<uint8_t>(1u << i)) != 0) {
+            vks.push_back(kPhysModSlotVks[i]);
+        }
+    }
+    return vks;
+}
+
+bool KeyboardRemapper::builtinCommandNeedsModifierStrip(tools3000::core::BuiltinCommand cmd) noexcept {
+    using tools3000::core::BuiltinCommand;
+    switch (cmd) {
+        case BuiltinCommand::CloseWindow:
+        case BuiltinCommand::CloseTab:
+        case BuiltinCommand::ShowDesktop:
+        case BuiltinCommand::SwitchDesktop:
+        case BuiltinCommand::TaskView:
+        case BuiltinCommand::RestoreClosedTab:
+        case BuiltinCommand::WebSearch:
+        case BuiltinCommand::MediaNext:
+        case BuiltinCommand::MediaPrev:
+        case BuiltinCommand::MediaPlayPause:
+        case BuiltinCommand::VolumeUp:
+        case BuiltinCommand::VolumeDown:
+        case BuiltinCommand::VolumeMute:
+        case BuiltinCommand::PrevVirtualDesktop:
+        case BuiltinCommand::NextVirtualDesktop:
+        case BuiltinCommand::DeleteKey:
+        case BuiltinCommand::BackspaceKey:
+        case BuiltinCommand::QuickTranslate:
+        case BuiltinCommand::ShowStartMenu:
+        case BuiltinCommand::ScrollToTop:
+        case BuiltinCommand::ScrollToBottom:
+            return true;
+        default:
+            return false;
+    }
+}
+
+uint8_t KeyboardRemapper::queryAsyncPhysicalModBits() noexcept {
+    uint8_t bits = 0;
+    const auto isDown = [](int vk) noexcept {
+        return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    };
+
+    const bool lCtrl = isDown(VK_LCONTROL);
+    const bool rCtrl = isDown(VK_RCONTROL);
+    if (lCtrl) bits |= tools3000::core::KeyboardHook::kPhysBitLCtrl;
+    if (rCtrl) bits |= tools3000::core::KeyboardHook::kPhysBitRCtrl;
+    if (!lCtrl && !rCtrl && isDown(VK_CONTROL)) {
+        bits |= tools3000::core::KeyboardHook::kPhysBitLCtrl;
+    }
+
+    const bool lAlt = isDown(VK_LMENU);
+    const bool rAlt = isDown(VK_RMENU);
+    if (lAlt) bits |= tools3000::core::KeyboardHook::kPhysBitLAlt;
+    if (rAlt) bits |= tools3000::core::KeyboardHook::kPhysBitRAlt;
+    if (!lAlt && !rAlt && isDown(VK_MENU)) {
+        bits |= tools3000::core::KeyboardHook::kPhysBitLAlt;
+    }
+
+    const bool lShift = isDown(VK_LSHIFT);
+    const bool rShift = isDown(VK_RSHIFT);
+    if (lShift) bits |= tools3000::core::KeyboardHook::kPhysBitLShift;
+    if (rShift) bits |= tools3000::core::KeyboardHook::kPhysBitRShift;
+    if (!lShift && !rShift && isDown(VK_SHIFT)) {
+        bits |= tools3000::core::KeyboardHook::kPhysBitLShift;
+    }
+
+    if (isDown(VK_LWIN)) bits |= tools3000::core::KeyboardHook::kPhysBitLWin;
+    if (isDown(VK_RWIN)) bits |= tools3000::core::KeyboardHook::kPhysBitRWin;
+    return bits;
+}
+
+uint8_t KeyboardRemapper::queryLiveLogicalModMask() noexcept {
+    uint8_t mask = 0;
+    if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) mask |= REMAP_MOD_CTRL;
+    if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) mask |= REMAP_MOD_ALT;
+    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) mask |= REMAP_MOD_SHIFT;
+    if (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) || ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0)) {
+        mask |= REMAP_MOD_WIN;
+    }
+    return mask;
+}
+
+void KeyboardRemapper::emitModifierSuppressionPulses(uint8_t modMask) noexcept {
+    if (modMask & REMAP_MOD_WIN) {
+        tools3000::core::KeyboardHook::suppressWinStartMenu();
+    }
+    if (modMask & REMAP_MOD_ALT) {
+        tools3000::core::KeyboardHook::suppressAltMenuActivation();
+    }
+}
+
+void KeyboardRemapper::appendRestoreSuppressionPulses(std::vector<INPUT>& seq, uint8_t restoredModMask) {
+    // 补回 Win / Alt 按下态后，内核会开启一轮新的修饰键按压周期；
+    // 紧随补回事件原子追加无害掩码脉冲，确保用户紧接着直接松开 Win / Alt 时绝不误弹开始菜单或激活窗口菜单栏。
+    if (restoredModMask & REMAP_MOD_WIN) {
+        INPUT winMask{};
+        winMask.type = INPUT_KEYBOARD;
+        winMask.ki.wVk = 0xE8;
+        winMask.ki.dwFlags = KEYEVENTF_KEYUP;
+        winMask.ki.dwExtraInfo = kRemapperInjectedTag;
+        seq.push_back(winMask);
+    }
+    if (restoredModMask & REMAP_MOD_ALT) {
+        constexpr WORD kVkNoName = 0xFC;
+        INPUT altDown{};
+        altDown.type = INPUT_KEYBOARD;
+        altDown.ki.wVk = kVkNoName;
+        altDown.ki.dwFlags = 0;
+        altDown.ki.dwExtraInfo = kRemapperInjectedTag;
+        INPUT altUp = altDown;
+        altUp.ki.dwFlags = KEYEVENTF_KEYUP;
+        seq.push_back(altDown);
+        seq.push_back(altUp);
+    }
+}
+
+void KeyboardRemapper::restoreReleasedModifiersIfPhysicallyHeld(uint8_t releasedPhysBits) noexcept {
+    if (releasedPhysBits == 0) {
+        return;
+    }
+    try {
+        auto& kh = tools3000::core::KeyboardHook::instance();
+        const uint8_t physBefore = kh.physicalModifierBits();
+        const bool trackingBefore = kh.isInstalled() || (physBefore != 0);
+        const uint8_t candidateBefore = resolvePhysicalModBitsToRestore(
+            releasedPhysBits, physBefore, trackingBefore, m_strippedTracker.activePhysBits());
+        if (candidateBefore == 0) {
+            return;
+        }
+
+        // 仅在异步注入线程短让步：确保 Electron / VSCode / Chrome 等异步消息泵先消费前序目标按键，
+        // 彻底消除异步 GetAsyncKeyState 竞态导致目标键被重新按下的源修饰键污染。
+        Sleep(1);
+
+        const uint8_t physAfter = kh.physicalModifierBits();
+        const bool trackingAfter = kh.isInstalled() || (physAfter != 0);
+        const uint8_t restoreBits = resolvePhysicalModBitsToRestore(
+            releasedPhysBits, physAfter, trackingAfter, m_strippedTracker.activePhysBits());
+        if (restoreBits == 0) {
+            return;
+        }
+
+        const std::vector<uint32_t> restoreVks = expandPhysicalModBitsToVks(restoreBits);
+        if (restoreVks.empty()) {
+            return;
+        }
+
+        std::vector<INPUT> restoreSeq;
+        restoreSeq.reserve(restoreVks.size() + 3);
+        for (uint32_t mv : restoreVks) {
+            restoreSeq.push_back(makeKeyboardInput(mv, false));
+        }
+        const uint8_t restoredModMask = tools3000::core::KeyboardHook::collapsePhysicalModBits(restoreBits);
+        appendRestoreSuppressionPulses(restoreSeq, restoredModMask);
+        SendInput(static_cast<UINT>(restoreSeq.size()), restoreSeq.data(), sizeof(INPUT));
+    } catch (...) {
+    }
+}
+
 void KeyboardRemapper::sendSingleKeyImmediate(uint32_t vk, bool isKeyUp) noexcept {
     if (vk == 0) return;
     INPUT in = makeKeyboardInput(vk, isKeyUp);
@@ -1375,6 +1698,10 @@ void KeyboardRemapper::enqueueAsyncTask(AsyncInjectionTask task) {
 }
 
 void KeyboardRemapper::injectorWorkerLoop() {
+    uint64_t seenGeneration = m_resetGeneration.load(std::memory_order_acquire);
+    m_strippedTracker.reset();
+    m_activeStrippedPhysBits.store(0, std::memory_order_release);
+
     while (m_workerRunning.load(std::memory_order_acquire)) {
         AsyncInjectionTask task;
         {
@@ -1389,61 +1716,125 @@ void KeyboardRemapper::injectorWorkerLoop() {
             task = std::move(m_taskQueue.front());
             m_taskQueue.pop_front();
         }
+        const uint64_t curGeneration = m_resetGeneration.load(std::memory_order_acquire);
+        if (curGeneration != seenGeneration) {
+            m_strippedTracker.reset();
+            m_activeStrippedPhysBits.store(0, std::memory_order_release);
+            seenGeneration = curGeneration;
+        }
+        if (task.generation != curGeneration) {
+            continue;
+        }
         executeAsyncTask(task);
     }
+
+    m_strippedTracker.reset();
+    m_activeStrippedPhysBits.store(0, std::memory_order_release);
 }
 
 void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept {
     try {
-        if (task.kind == kActionExecCommandIndex) {
-            // 若由带 Win/Alt 修饰的快捷键触发，先中和系统菜单栏防释放修饰键时误弹菜单
-            if (task.sourceMods & REMAP_MOD_WIN) {
-                tools3000::core::KeyboardHook::suppressWinStartMenu();
-            }
-            if (task.sourceMods & REMAP_MOD_ALT) {
-                tools3000::core::KeyboardHook::suppressAltMenuActivation();
+        auto& kh = tools3000::core::KeyboardHook::instance();
+
+        if (task.kind == kActionKeyDown && task.vk != 0) {
+            const bool isRepeat = (task.flags & REMAP_ACTION_FLAG_IS_REPEAT) != 0;
+            if (isRepeat) {
+                // 硬件长按自动连发：源修饰键已由首次按下软释放并受引用计数锁定，续期软释放窗后零抖动直发目标键；
+                // 若用户在长按连发途中松开后又重新按下同一物理修饰键，则防御性补发一次软释放确保绝不串键。
+                const uint8_t heldBits = m_strippedTracker.heldBitsForTrigger(task.triggerVk);
+                if (heldBits != 0) {
+                    const uint8_t heldModMask = tools3000::core::KeyboardHook::collapsePhysicalModBits(heldBits);
+                    if (heldModMask != 0) {
+                        kh.notifyModifiersSoftReleased(heldModMask);
+                    }
+                    const uint8_t rePressedBits = static_cast<uint8_t>(heldBits & queryAsyncPhysicalModBits());
+                    if (rePressedBits != 0) {
+                        const uint8_t rePressedModMask =
+                            tools3000::core::KeyboardHook::collapsePhysicalModBits(rePressedBits);
+                        emitModifierSuppressionPulses(rePressedModMask);
+                        const std::vector<uint32_t> releaseVks = expandPhysicalModBitsToVks(rePressedBits);
+                        std::vector<INPUT> seq;
+                        seq.reserve(releaseVks.size() + 1);
+                        for (uint32_t mv : releaseVks) {
+                            seq.push_back(makeKeyboardInput(mv, true));
+                        }
+                        seq.push_back(makeKeyboardInput(task.vk, false));
+                        SendInput(static_cast<UINT>(seq.size()), seq.data(), sizeof(INPUT));
+                        return;
+                    }
+                }
+                sendSingleKeyImmediate(task.vk, false);
+                return;
             }
 
-            // 对内部依赖按键合成的命令，若触发快捷键附带源修饰键，先软释放源修饰键防串键（如 Alt+Q -> CloseTab）
+            const uint8_t strippedBits = resolvePhysicalModBitsToRelease(
+                task.sourceMods,
+                kh.physicalModifierBits(),
+                queryAsyncPhysicalModBits());
+            const uint8_t newlyReleasedBits = m_strippedTracker.acquireForKeyDown(task.triggerVk, strippedBits);
+            m_activeStrippedPhysBits.store(m_strippedTracker.activePhysBits(), std::memory_order_release);
+
+            if (strippedBits != 0) {
+                const uint8_t strippedModMask =
+                    tools3000::core::KeyboardHook::collapsePhysicalModBits(strippedBits);
+                if (strippedModMask != 0) {
+                    kh.notifyModifiersSoftReleased(strippedModMask);
+                }
+            }
+
+            std::vector<INPUT> seq;
+            if (newlyReleasedBits != 0) {
+                const uint8_t newlyReleasedModMask =
+                    tools3000::core::KeyboardHook::collapsePhysicalModBits(newlyReleasedBits);
+                emitModifierSuppressionPulses(newlyReleasedModMask);
+                const std::vector<uint32_t> releaseVks = expandPhysicalModBitsToVks(newlyReleasedBits);
+                seq.reserve(releaseVks.size() + 1);
+                for (uint32_t mv : releaseVks) {
+                    seq.push_back(makeKeyboardInput(mv, true));
+                }
+            }
+            seq.push_back(makeKeyboardInput(task.vk, false));
+            SendInput(static_cast<UINT>(seq.size()), seq.data(), sizeof(INPUT));
+            return;
+        }
+
+        if (task.kind == kActionKeyUp && task.vk != 0) {
+            // 先发送目标键抬起，再递减该触发键持有的源修饰键引用计数；仅当槽位计数归零且物理键仍按住时复原
+            sendSingleKeyImmediate(task.vk, true);
+            const uint8_t zeroedBits = m_strippedTracker.releaseForKeyUp(task.triggerVk);
+            m_activeStrippedPhysBits.store(m_strippedTracker.activePhysBits(), std::memory_order_release);
+            if (zeroedBits != 0) {
+                restoreReleasedModifiersIfPhysicallyHeld(zeroedBits);
+            }
+            return;
+        }
+
+        if (task.kind == kActionExecCommandIndex) {
+            // 若由带 Win/Alt 修饰的快捷键触发，先中和系统菜单栏防释放修饰键时误弹菜单
+            emitModifierSuppressionPulses(task.sourceMods);
+
+            // 对内部直接/间接合成按键的命令，若触发快捷键附带源修饰键，先精准软释放左右物理修饰键并在执行后按物理真态复原
             const auto cmd = task.builtinCommand.command;
-            const bool usesSynthKey =
-                cmd == tools3000::core::BuiltinCommand::CloseWindow ||
-                cmd == tools3000::core::BuiltinCommand::CloseTab ||
-                cmd == tools3000::core::BuiltinCommand::RestoreClosedTab ||
-                cmd == tools3000::core::BuiltinCommand::DeleteKey ||
-                cmd == tools3000::core::BuiltinCommand::BackspaceKey ||
-                cmd == tools3000::core::BuiltinCommand::ShowDesktop ||
-                cmd == tools3000::core::BuiltinCommand::TaskView ||
-                cmd == tools3000::core::BuiltinCommand::SwitchDesktop ||
-                cmd == tools3000::core::BuiltinCommand::PrevVirtualDesktop ||
-                cmd == tools3000::core::BuiltinCommand::NextVirtualDesktop ||
-                cmd == tools3000::core::BuiltinCommand::ShowStartMenu ||
-                cmd == tools3000::core::BuiltinCommand::ScrollToTop ||
-                cmd == tools3000::core::BuiltinCommand::ScrollToBottom;
-            if (usesSynthKey && task.sourceMods != 0) {
-                std::vector<INPUT> relSeq;
-                auto pushIfHeld = [&](uint8_t bit, uint32_t leftVk, uint32_t rightVk) {
-                    if ((task.sourceMods & bit) == 0) return;
-                    bool added = false;
-                    if ((GetAsyncKeyState(static_cast<int>(leftVk)) & 0x8000) != 0) {
-                        relSeq.push_back(makeKeyboardInput(leftVk, true));
-                        added = true;
+            uint8_t releaseBits = 0;
+            if (builtinCommandNeedsModifierStrip(cmd) && task.sourceMods != 0) {
+                const uint8_t rawReleaseBits = resolvePhysicalModBitsToRelease(
+                    task.sourceMods,
+                    kh.physicalModifierBits(),
+                    queryAsyncPhysicalModBits());
+                releaseBits = static_cast<uint8_t>(
+                    rawReleaseBits & static_cast<uint8_t>(~m_strippedTracker.activePhysBits()));
+                if (releaseBits != 0) {
+                    const uint8_t relModMask = tools3000::core::KeyboardHook::collapsePhysicalModBits(releaseBits);
+                    kh.notifyModifiersSoftReleased(relModMask);
+                    const std::vector<uint32_t> releaseVks = expandPhysicalModBitsToVks(releaseBits);
+                    std::vector<INPUT> relSeq;
+                    relSeq.reserve(releaseVks.size());
+                    for (uint32_t mv : releaseVks) {
+                        relSeq.push_back(makeKeyboardInput(mv, true));
                     }
-                    if ((GetAsyncKeyState(static_cast<int>(rightVk)) & 0x8000) != 0) {
-                        relSeq.push_back(makeKeyboardInput(rightVk, true));
-                        added = true;
+                    if (!relSeq.empty()) {
+                        SendInput(static_cast<UINT>(relSeq.size()), relSeq.data(), sizeof(INPUT));
                     }
-                    if (!added) {
-                        relSeq.push_back(makeKeyboardInput(leftVk, true));
-                    }
-                };
-                pushIfHeld(REMAP_MOD_CTRL, VK_LCONTROL, VK_RCONTROL);
-                pushIfHeld(REMAP_MOD_ALT, VK_LMENU, VK_RMENU);
-                pushIfHeld(REMAP_MOD_SHIFT, VK_LSHIFT, VK_RSHIFT);
-                pushIfHeld(REMAP_MOD_WIN, VK_LWIN, VK_RWIN);
-                tools3000::core::KeyboardHook::instance().notifyModifiersSoftReleased(task.sourceMods);
-                if (!relSeq.empty()) {
-                    SendInput(static_cast<UINT>(relSeq.size()), relSeq.data(), sizeof(INPUT));
                 }
             }
 
@@ -1452,22 +1843,22 @@ void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept
             ctx.param = task.builtinCommand.param;
             ctx.preferForegroundWindow = true;
             tools3000::core::BuiltinCommandBus::instance().execute(cmd, ctx);
+
+            if (releaseBits != 0) {
+                restoreReleasedModifiersIfPhysicallyHeld(releaseBits);
+            }
             return;
         }
 
         if (task.kind == kActionLaunchProgramIndex) {
             // 若由带 Win/Alt 修饰的快捷键触发，先中和开始菜单/菜单栏防止释放修饰键时误弹系统菜单
-            if (task.sourceMods & REMAP_MOD_WIN) {
-                tools3000::core::KeyboardHook::suppressWinStartMenu();
-            }
-            if (task.sourceMods & REMAP_MOD_ALT) {
-                tools3000::core::KeyboardHook::suppressAltMenuActivation();
-            }
+            emitModifierSuppressionPulses(task.sourceMods);
             launchProgramSpec(task.program);
             return;
         }
 
         std::vector<INPUT> seq;
+        uint8_t postRestoreBits = 0;
         if (task.kind == kActionTapToggleCaps) {
             seq.push_back(makeKeyboardInput(VK_CAPITAL, false));
             seq.push_back(makeKeyboardInput(VK_CAPITAL, true));
@@ -1476,49 +1867,40 @@ void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept
             seq.push_back(makeKeyboardInput(VK_ESCAPE, true));
         } else if (task.kind == kActionSendCombo && task.vk != 0) {
             // Delta Modifier 差量修饰键无损注入：
-            // 仅软弹起 (held & ~target)，仅额外按下 (target & ~held)，敲完目标键后按需还原。
+            // 仅软弹起 (held & ~target) 中尚未被持续剥离的物理键，仅额外按下目标缺少的逻辑修饰键；
+            // 第一批仅发出主体动作，随后经短让步核实物理真态再补回仍按住的源修饰键，消除 Electron/VSCode 竞态。
             const uint8_t held = task.sourceMods;
-            const uint8_t toRelease = static_cast<uint8_t>(held & ~task.targetMods);
-            const uint8_t toPress = static_cast<uint8_t>(task.targetMods & ~held);
-
-            if (toRelease & REMAP_MOD_WIN) {
-                tools3000::core::KeyboardHook::suppressWinStartMenu();
-            }
-            if (toRelease & REMAP_MOD_ALT) {
-                tools3000::core::KeyboardHook::suppressAltMenuActivation();
-            }
-
-            std::vector<uint32_t> releasedModVks;
-            auto collectHeldModPair = [&](uint8_t bit, uint32_t leftVk, uint32_t rightVk) {
-                if ((toRelease & bit) == 0) return;
-                bool added = false;
-                if ((GetAsyncKeyState(static_cast<int>(leftVk)) & 0x8000) != 0) {
-                    releasedModVks.push_back(leftVk);
-                    added = true;
-                }
-                if ((GetAsyncKeyState(static_cast<int>(rightVk)) & 0x8000) != 0) {
-                    releasedModVks.push_back(rightVk);
-                    added = true;
-                }
-                if (!added) {
-                    releasedModVks.push_back(leftVk);
-                }
-            };
-            collectHeldModPair(REMAP_MOD_CTRL, VK_LCONTROL, VK_RCONTROL);
-            collectHeldModPair(REMAP_MOD_ALT, VK_LMENU, VK_RMENU);
-            collectHeldModPair(REMAP_MOD_SHIFT, VK_LSHIFT, VK_RSHIFT);
-            collectHeldModPair(REMAP_MOD_WIN, VK_LWIN, VK_RWIN);
+            const uint8_t toRelease = static_cast<uint8_t>(held & static_cast<uint8_t>(~task.targetMods));
+            const uint8_t activeStrippedPhys = m_strippedTracker.activePhysBits();
+            const uint8_t activeStrippedModMask =
+                tools3000::core::KeyboardHook::collapsePhysicalModBits(activeStrippedPhys);
 
             if (toRelease != 0) {
-                tools3000::core::KeyboardHook::instance().notifyModifiersSoftReleased(toRelease);
+                emitModifierSuppressionPulses(toRelease);
             }
 
+            const uint8_t rawReleaseBits = resolvePhysicalModBitsToRelease(
+                toRelease,
+                kh.physicalModifierBits(),
+                queryAsyncPhysicalModBits());
+            const uint8_t releaseBits = static_cast<uint8_t>(
+                rawReleaseBits & static_cast<uint8_t>(~activeStrippedPhys));
+            if (releaseBits != 0) {
+                kh.notifyModifiersSoftReleased(tools3000::core::KeyboardHook::collapsePhysicalModBits(releaseBits));
+            }
+
+            const uint8_t reusableLogicalMods = static_cast<uint8_t>(
+                held & task.targetMods & static_cast<uint8_t>(~activeStrippedModMask) & queryLiveLogicalModMask());
+            const uint8_t toPress = static_cast<uint8_t>(task.targetMods & static_cast<uint8_t>(~reusableLogicalMods));
+
+            const std::vector<uint32_t> releasedModVks = expandPhysicalModBitsToVks(releaseBits);
             std::vector<uint32_t> pressModVks;
             if (toPress & REMAP_MOD_CTRL) pressModVks.push_back(VK_LCONTROL);
             if (toPress & REMAP_MOD_ALT) pressModVks.push_back(VK_LMENU);
             if (toPress & REMAP_MOD_SHIFT) pressModVks.push_back(VK_LSHIFT);
             if (toPress & REMAP_MOD_WIN) pressModVks.push_back(VK_LWIN);
 
+            seq.reserve(releasedModVks.size() + pressModVks.size() * 2 + 2);
             for (uint32_t mv : releasedModVks) {
                 seq.push_back(makeKeyboardInput(mv, true));
             }
@@ -1530,25 +1912,23 @@ void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept
             for (auto it = pressModVks.rbegin(); it != pressModVks.rend(); ++it) {
                 seq.push_back(makeKeyboardInput(*it, true));
             }
-            // 若物理源修饰键此时仍按住，重新同步按下以便用户连续按键无需松手再按
-            for (uint32_t mv : releasedModVks) {
-                if ((GetAsyncKeyState(static_cast<int>(mv)) & 0x8000) != 0) {
-                    seq.push_back(makeKeyboardInput(mv, false));
-                }
-            }
+            postRestoreBits = releaseBits;
         } else if (task.kind == kActionSendTextIndex && !task.textW.empty()) {
-            // 若快捷键附带源修饰键，先软弹起再注入 Unicode 避免被前台当成 Ctrl/Alt 快捷键
+            // 若触发附带源修饰键，精准采集左右物理修饰键先软弹起再注入 Unicode，发完后按物理真态补回
             const uint8_t toRelease = task.sourceMods;
-            std::vector<uint32_t> releasedModVks;
-            if (toRelease & REMAP_MOD_WIN) tools3000::core::KeyboardHook::suppressWinStartMenu();
-            if (toRelease & REMAP_MOD_ALT) tools3000::core::KeyboardHook::suppressAltMenuActivation();
-            if (toRelease & REMAP_MOD_CTRL) releasedModVks.push_back(VK_LCONTROL);
-            if (toRelease & REMAP_MOD_ALT) releasedModVks.push_back(VK_LMENU);
-            if (toRelease & REMAP_MOD_SHIFT) releasedModVks.push_back(VK_LSHIFT);
-            if (toRelease & REMAP_MOD_WIN) releasedModVks.push_back(VK_LWIN);
             if (toRelease != 0) {
-                tools3000::core::KeyboardHook::instance().notifyModifiersSoftReleased(toRelease);
+                emitModifierSuppressionPulses(toRelease);
             }
+            const uint8_t rawReleaseBits = resolvePhysicalModBitsToRelease(
+                toRelease,
+                kh.physicalModifierBits(),
+                queryAsyncPhysicalModBits());
+            const uint8_t releaseBits = static_cast<uint8_t>(
+                rawReleaseBits & static_cast<uint8_t>(~m_strippedTracker.activePhysBits()));
+            if (releaseBits != 0) {
+                kh.notifyModifiersSoftReleased(tools3000::core::KeyboardHook::collapsePhysicalModBits(releaseBits));
+            }
+            const std::vector<uint32_t> releasedModVks = expandPhysicalModBitsToVks(releaseBits);
 
             seq.reserve(task.textW.size() * 2 + releasedModVks.size());
             for (uint32_t mv : releasedModVks) {
@@ -1565,10 +1945,14 @@ void KeyboardRemapper::executeAsyncTask(const AsyncInjectionTask& task) noexcept
                 seq.push_back(down);
                 seq.push_back(up);
             }
+            postRestoreBits = releaseBits;
         }
 
         if (!seq.empty()) {
             SendInput(static_cast<UINT>(seq.size()), seq.data(), sizeof(INPUT));
+        }
+        if (postRestoreBits != 0) {
+            restoreReleasedModifiersIfPhysicallyHeld(postRestoreBits);
         }
     } catch (...) {
     }
@@ -1609,12 +1993,14 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
             }
         }
 
-        uint8_t modsMask = 0;
-        if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) modsMask |= REMAP_MOD_CTRL;
-        if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) modsMask |= REMAP_MOD_ALT;
-        if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) modsMask |= REMAP_MOD_SHIFT;
-        if (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) || ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0)) {
-            modsMask |= REMAP_MOD_WIN;
+        // 读取有效修饰键真态（SSOT 复用 KeyboardHook 物理键位与软释放窗，确保按住修饰键滚键/连敲永不断链）
+        const auto& kh = tools3000::core::KeyboardHook::instance();
+        uint8_t modsMask = kh.effectiveModifierMask();
+        const uint8_t activeStrippedPhys = m_activeStrippedPhysBits.load(std::memory_order_acquire);
+        if (activeStrippedPhys != 0) {
+            const uint8_t physNow = kh.physicalModifierBits();
+            modsMask |= tools3000::core::KeyboardHook::collapsePhysicalModBits(
+                static_cast<uint8_t>(activeStrippedPhys & physNow));
         }
 
         // 实时排除自进程防呆：若用户在排除名单中加入了 tools3000.exe，消除异步前台缓存延迟竞态
@@ -1634,6 +2020,7 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
             return false;
         }
 
+        const uint64_t taskGen = m_resetGeneration.load(std::memory_order_acquire);
         std::array<RemapOutputActionFFI, 4> actions{};
         size_t actionCount = 0;
         const uint8_t consumed = t3k_remap_process_key(
@@ -1651,10 +2038,22 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
         std::vector<AsyncInjectionTask> deferredTasks;
         for (size_t i = 0; i < actionCount; ++i) {
             const auto& act = actions[i];
-            if (act.kind == kActionKeyDown) {
-                sendSingleKeyImmediate(act.vk, false);
-            } else if (act.kind == kActionKeyUp) {
-                sendSingleKeyImmediate(act.vk, true);
+            if (act.kind == kActionKeyDown || act.kind == kActionKeyUp) {
+                if ((act.flags & REMAP_ACTION_FLAG_STRIP_SOURCE_MODS) != 0) {
+                    // 快捷键消耗源修饰键后映射到单键（如 Ctrl+H -> Left）：
+                    // 全部送入异步队列严格 FIFO 执行软释放/计数锁定/按物理真态复原，绝不阻塞钩子热路径。
+                    AsyncInjectionTask t;
+                    t.kind = act.kind;
+                    t.sourceMods = act.source_mods;
+                    t.flags = act.flags;
+                    t.vk = act.vk;
+                    t.triggerVk = data.vkCode;
+                    t.generation = taskGen;
+                    deferredTasks.push_back(std::move(t));
+                } else {
+                    // 普通单键映射与 Caps 引导层保持极速同步直发并 100% 透传修饰键
+                    sendSingleKeyImmediate(act.vk, act.kind == kActionKeyUp);
+                }
             } else if (act.kind == kActionSendCombo ||
                        act.kind == kActionTapToggleCaps ||
                        act.kind == kActionTapEscape) {
@@ -1662,7 +2061,10 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
                 t.kind = act.kind;
                 t.targetMods = act.target_mods;
                 t.sourceMods = act.source_mods;
+                t.flags = act.flags;
                 t.vk = act.vk;
+                t.triggerVk = data.vkCode;
+                t.generation = taskGen;
                 deferredTasks.push_back(std::move(t));
             } else if (act.kind == kActionSendTextIndex) {
                 const uint8_t* ptr = nullptr;
@@ -1671,6 +2073,9 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
                     AsyncInjectionTask t;
                     t.kind = kActionSendTextIndex;
                     t.sourceMods = act.source_mods;
+                    t.flags = act.flags;
+                    t.triggerVk = data.vkCode;
+                    t.generation = taskGen;
                     t.textW = tools3000::core::WinUtils::utf8ToWstring(
                         std::string(reinterpret_cast<const char*>(ptr), len));
                     deferredTasks.push_back(std::move(t));
@@ -1680,6 +2085,9 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
                     AsyncInjectionTask t;
                     t.kind = kActionLaunchProgramIndex;
                     t.sourceMods = act.source_mods;
+                    t.flags = act.flags;
+                    t.triggerVk = data.vkCode;
+                    t.generation = taskGen;
                     t.program = m_programTable[act.payload_index];
                     deferredTasks.push_back(std::move(t));
                 }
@@ -1688,6 +2096,9 @@ bool KeyboardRemapper::handleLowLevelKey(const KBDLLHOOKSTRUCT& data, WPARAM wPa
                     AsyncInjectionTask t;
                     t.kind = kActionExecCommandIndex;
                     t.sourceMods = act.source_mods;
+                    t.flags = act.flags;
+                    t.triggerVk = data.vkCode;
+                    t.generation = taskGen;
                     t.builtinCommand = m_commandTable[act.payload_index];
                     t.targetWindow = GetForegroundWindow();
                     deferredTasks.push_back(std::move(t));

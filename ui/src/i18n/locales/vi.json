@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Hiện nhật ký thay đổi sau khi cập nhật",
     "showChangelogOnUpdateDesc": "Tự động hiển thị các điểm nổi bật ngoại tuyến khi mở Cài đặt lần đầu sau khi nâng cấp (không bao giờ hiện khi cài mới)",
     "globalHotkeyExclusionsTitle": "Ứng dụng loại trừ toàn cục",
-    "globalHotkeyExclusionsDesc": "Tạm dừng toàn bộ phím tắt toàn cục của Tools3000 khi đang dùng ứng dụng trong danh sách và tự động khôi phục khi chuyển ra ngoài.",
+    "globalHotkeyExclusionsDesc": "Tạm dừng toàn bộ phím tắt toàn cục, cử chỉ chuột, ánh xạ phím, WindowKit và lớp phủ của Tools3000 khi dùng các tiến trình sau và tự động khôi phục khi chuyển đi (đồng bộ với Cài đặt chung).",
     "fileManagerTitle": "Trình quản lý tệp mặc định",
     "fileManagerDesc": "Chọn trình quản lý tệp để mở thư mục từ Tìm kiếm, QuickLook và Tools3000. Tự động tương thích với RustyFiles, Arke, Files, Directory Opus, Total Commander,... mà không gây lỗi hệ thống.",
     "fileManagerModeAuto": "Theo hệ thống (Thông minh)",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "Tìm kiếm nhanh",
     "trayFeatureTranslate": "Dịch nhanh",
     "trayFeaturePauseGesture": "Tạm dừng / Tiếp tục cử chỉ",
-    "shortcutQuickFullscreenRecord": "Quay toàn màn hình nhanh"
+    "shortcutQuickFullscreenRecord": "Quay toàn màn hình nhanh",
+    "dndProcessBlacklistTitle": "Danh sách tiến trình Không làm phiền toàn cục",
+    "dndProcessBlacklistDesc": "Tự động tạm dừng phím tắt toàn cục, cử chỉ chuột, ánh xạ phím, WindowKit và lớp phủ của Tools3000 khi tiến trình trong danh sách đang ở tiền cảnh. Dùng chung với trang Phím tắt; hỗ trợ tên .exe và .bin.",
+    "dndProcessBlacklistEmpty": "Chưa thêm tiến trình nào. Nhập ở trên hoặc chọn từ ứng dụng đang chạy (vd: League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Chọn tiến trình đang chạy cho chế độ Không làm phiền"
   },
   "plugins": {
     "capabilities": "Tính năng mô-đun",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "Hiển thị nút \"Trích xuất văn bản (OCR)\"",
     "pinToolbarShowTranslateTitle": "Hiển thị nút \"Dịch tại chỗ\"",
     "contextMenuPinImageTitle": "Menu chuột phải Explorer \"Ghim ảnh lên màn hình\"",
-    "contextMenuPinImageDesc": "Thêm lệnh \"Ghim ảnh lên màn hình\" cho tệp ảnh trong Windows Explorer (HKCU theo người dùng, có hiệu lực ngay)"
+    "contextMenuPinImageDesc": "Thêm lệnh \"Ghim ảnh lên màn hình\" cho tệp ảnh trong Windows Explorer (HKCU theo người dùng, có hiệu lực ngay)",
+    "pinBorderStyleTitle": "Kiểu viền ghim ảnh",
+    "pinBorderStyleDesc": "Điều chỉnh cách hiển thị viền phát sáng bên ngoài khi nghỉ và khi lấy nét; luôn ẩn hoàn toàn khỏi ảnh chụp màn hình",
+    "pinBorderStyleSoftGlow": "Bóng nổi + Sáng khi chọn (Khuyên dùng)",
+    "pinBorderStyleVividGlow": "Viền sáng dịu luôn bật",
+    "pinBorderStyleShadowOnly": "Chỉ bóng nổi 3D",
+    "actionShortcutQrCode": "Quét mã QR",
+    "actionShortcutQrCodeDesc": "Nhận diện mã QR ngoại tuyến trong vùng chụp đang chọn và mở bảng kết quả"
   },
   "history": {
     "title": "Lịch sử chụp màn hình",
@@ -1599,7 +1610,13 @@
     "resumePaused": "Tiếp tục",
     "volumeFeedbackSound": "Âm báo khi chỉnh âm lượng",
     "volumeFeedbackSoundDesc": "Phát âm thanh hệ thống nhẹ nhàng khi điều chỉnh âm lượng bằng cử chỉ, con lăn chuột hoặc phím tắt (im lặng khi tắt tiếng, có giới hạn tần suất)",
-    "shellCwdShortWindow": "Thư mục cửa sổ"
+    "shellCwdShortWindow": "Thư mục cửa sổ",
+    "triggerEdgeTopMiddleClick": "Cạnh trên màn hình + Nhấp giữa",
+    "triggerEdgeBottomMiddleClick": "Cạnh dưới màn hình + Nhấp giữa",
+    "triggerEdgeLeftMiddleClick": "Cạnh trái màn hình + Nhấp giữa",
+    "triggerEdgeRightMiddleClick": "Cạnh phải màn hình + Nhấp giữa",
+    "clickArrow": "Nhấp",
+    "presetEdgeMiddleClick": "Nhấp chuột giữa"
   },
   "hotcorner": {
     "title": "Góc kích hoạt màn hình",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "Đã sẵn sàng {{count}} phạm vi mục tiêu",
     "scopePriorityHint": "Quy tắc riêng theo ứng dụng được ưu tiên hơn cử chỉ mặc định toàn cục",
     "catBrowserPreset": "Trình duyệt",
-    "app360Browser": "Trình duyệt 360 Extreme"
+    "app360Browser": "Trình duyệt 360 Extreme",
+    "canvasActiveEdgeMiddleHint": "Chế độ nhấp giữa ở cạnh ({{edge}}) · Nhấp chuột giữa trực tiếp, vuốt hoặc cuộn để gán"
   },
   "extGuide": {
     "residentDesc": "Tự động chạy nền cùng ứng dụng chính, tiêu tốn bộ nhớ < 1 MB",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "Đang hoạt động trong mọi ứng dụng; thêm ứng dụng cần tắt phím tắt này.",
     "emptyGlobal": "Chưa có ứng dụng nào bị loại trừ toàn cục.",
     "removeAppAria": "Xóa {{app}}",
-    "inputPlaceholder": "vd: Code.exe, chrome.exe",
+    "inputPlaceholder": "VD: Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Thêm",
     "pickWindowBtn": "Chọn từ ứng dụng đang chạy",
     "pickerTitle": "Chọn ứng dụng để loại trừ",

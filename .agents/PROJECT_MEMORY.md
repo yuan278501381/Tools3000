@@ -4572,3 +4572,27 @@
    - 新增 `/clipboard/listDensity`（`comfortable` `116px` / `standard` `68px` / `compact` `34px` 单页 20–24 条），Slint `ListView` 同构虚拟滚动支持 5,000 条 60–120 FPS、`PageUp`/`PageDown` 按密度自适应步长（5/8/14），面板工具条与设置页双向实时同步，严守 `12px` / `500 Medium` 字号字重底线、0 Emoji、RTL 与全 16 语种词典对齐。
 3. **根治桌面/资源管理器中文输入重命名按空格误弹 QuickLook (`#112`, `WinUtils.{h,cpp}`, `QuickLookSelectionProvider.cpp`)**:
    - 补齐 `< 0.02ms` 无跨进程阻塞四重编辑态守卫：`GetGUIThreadInfo(0)` 系统真实前台输入线程 + `hwndCaret != nullptr` / 菜单态拦截 + 桌面 `Progman`/`WorkerW -> SHELLDLL_DefView -> SysListView32` 与资源管理器可见行内 `Edit` 子窗检测 + IME 组字/候选窗类防护。
+
+
+---
+
+## 2026-12-08 v1.6.37 贴图双态外扩幽灵光环 + 六大社区 Issue (`#122`/`#133`/`#134`/`#135`/`#136`/`#137`) 全栈架构沉淀
+1. **贴图 Per-Pin 双态外扩幽灵光环（3 档可选）+ 小图右键菜单 Z-Order 物理根治 (`PinBorderChromeWindow.{h,cpp}`, `PinFloatingBarWindow.{h,cpp}`, `PinContextMenu.{h,cpp}`, `PinWindow*.cpp`, `CapturePage.tsx`)**:
+   - `PinBorderChromeWindow` 由全局单宿主单例重构为 Per-Pin 多实例托管（`m_entries` 按 `ownerHwnd` 独立维护），每张可见贴图静置即拥 360° 悬浮光学柔影 + 1px 淡微光（白底贴白底/黑底贴黑底同样清晰分离），聚焦/悬停点亮主题外发光；提供 `/capture/pinBorderStyle` 3 档配置（`soft_glow` 默认 / `vivid_glow` / `shadow_only`）；提交 `UpdateLayeredWindow` 后立即 `releaseLayerSurface` 零常驻 CPU 像素缓冲，并持续挂载 `WDA_EXCLUDEFROMCAPTURE`。
+   - **Z-Order 终局防盖菜单铁律**：废弃 `PinBorderChromeWindow` 与 `PinFloatingBarWindow` 中一切硬编码 `HWND_TOPMOST` 抢顶；`PinContextMenu::activeRootHwnd()` 暴露活动菜单底层根窗；`PinBorderChromeWindow::resolveInsertAfter` 永远将外扩边条严格锚定在 `ownerHwnd` 紧下方；`PinFloatingBarWindow::resolveInsertAfter` 在菜单打开时锚定在菜单根窗紧下方、无菜单时沿 `GW_HWNDPREV` 贴在 `ownerHwnd` 正上方绝不越过更高置顶窗。
+2. **截图工具栏显式「识别二维码」+ `Ctrl+Q` + 原生多码微晶结果浮窗 (`#135`, `CaptureState.h`, `CaptureShortcutPolicy.h`, `CaptureToolbarLayout.cpp`, `CaptureRendererHud.cpp`, `CaptureInput*.cpp`, `captureShortcuts.ts`)**:
+   - 在截图主工具栏新增 `ToolbarCommand::ScanQrCode` 与默认可自定义上下文快捷键 `shortcutQrCode = "Ctrl+Q"`（同步联动工具栏 Tooltip、UIA、左下角快捷键提示 HUD、截图页与快捷键一览页）；
+   - 点击或按 `Ctrl+Q` 走全分辨率原图 + 2x 双三次放大 + CLAHE 增强离线重扫并弹出原生 D2D `QrResultPopupState`（每条支持复制/安全 URL 打开，默认操作后退截屏、按住 `Ctrl` 保留继续标注；无码时轻量 Toast 不中断截图）。
+3. **屏幕四边缘中键单击手势 (`#133`, `MouseHook.{h,cpp}`, `GestureInputPolicy.h`, `GestureProfile.cpp`, `GestureEngine.cpp`, `gestureModel.ts`, `GestureDrawCanvas.tsx`, `GestureEditorModal.tsx`, `GesturePage.tsx`)**:
+   - 在 `GestureTriggerMask` 新增 4 个独立触发位 `Edge{Top,Bottom,Left,Right}MiddleClick`（出厂默认 `false` 防误触，保存/启用对应手势时自动联动开启），`hasEnabledMappingForButton` 显式排除边缘 `+Click` 编码杜绝误启全局中键；`endTracking` 未超阈值时精确匹配 `<Edge>Edge+[Mods+]Middle+Click`（不走形状兜底、未命中原样回放中键），与同边缘滑动/滚轮及任务栏中键保护完全无冲突共存。
+4. **反作弊免 `OpenProcess` 进程解析 + 无边框全屏游戏免打扰 + 全域黑名单联动 (`#134`, `WinUtils.{h,cpp}`, `main.cpp`, `HotkeyAppExclusionBar.tsx`, `GeneralPage.tsx`)**:
+   - `WinUtils::getProcessNameFromWindow` 在 `PROCESS_QUERY_LIMITED_INFORMATION` 被反作弊驱动（ACE/Vanguard）拦截 `ERROR_ACCESS_DENIED` 时，零阻塞回退 `NtQuerySystemInformation(SystemProcessIdInformation)`，彻底解决受保护游戏进程名读取为空的问题；
+   - `WinUtils::isWindowFullscreen` 针对无边框已知游戏类/进程不再因 `WS_MAXIMIZE` 误放行；在 `通用设置 -> 全屏免打扰` 直接复用与快捷键页同源的全局排除黑名单（支持 `.exe`/`.bin`），全域联动暂停快捷键、手势、键盘映射、WindowKit 与浮层。
+5. **键盘映射修饰键软释放引用计数与 6 处同源漏洞根治 (`#136`, `KeyboardHook.{h,cpp}`, `src/keyboard_remapper/rust_engine/src/lib.rs`, `KeyboardRemapper.{h,cpp}`)**:
+   - Rust 引擎新增 `REMAP_ACTION_FLAG_STRIP_SOURCE_MODS` / `REMAP_ACTION_FLAG_IS_REPEAT`（仅在带源修饰键映射为单键时剥离，单键/CapsLayer 原样透传保留组合语义），`RepeatableText` 持久化 `source_mods`；
+   - C++ 侧基于 `KeyboardHook::physicalModifierBits()` 8 位左右物理真态与 `StrippedModifierTracker` 引用计数实现差量软释放与安全复原（覆及右 Ctrl/Alt/Shift/Win、滚键防早复原、内置键合成命令全量白名单与异步键表竞态消除）。
+6. **WindowKit 全屏 `Alt+Tab` 原生切换器黏滞会话双保险 (`#137`, `src/window_kit/src/{core/constants.rs,core/win_utils.rs,features/quick_switch.rs,main.rs}`)**:
+   - 新增无锁 `HOOK_NATIVE_ALT_TAB_SESSION` 黏滞透传与系统原生任务切换器窗口类零堆分配守卫（`MultitaskingViewFrame`/`TaskSwitcherWnd`/`TaskSwitcherOverlayWnd`/`ForegroundStaging` 及可见 `explorer.exe` `XamlExplorerHostIslandWindow`），根治全屏游戏按 `Alt+Tab` 后继续按 `Tab` 导致 Quick Switch 中途接管与原生切换器重叠的问题，并具备 `Alt UP`/宏释放/锁屏/超时多路径自愈。
+7. **文件搜索子句级 `matchFullPath` 隔离与多词精确主干+扩展名排序升级 (`#122`, `SearchExpression.{h,cpp}`, `MftParserQuery.cpp`)**:
+   - 彻底移除 `SearchExpression::recomputePathRequirement` 中多词硬覆盖 `m_requiresFullPath = true` 的逻辑，改为子句级 `SearchClause::matchFullPath` 隔离（`matchPath=false` 下普通多词严格仅匹配文件名，仅显式 `matchPath=true`/路径分隔符/`path:`/`parent:`/跨路径通配符或单条否定排除词才查路径）；
+   - 升级 `calculateRank` 与 `MftParserQuery` 跨盘 `PathTier` 排序：将完整文件名（含扩展名）纳入多词评分，目录拼凑降级至 `tier 4`、`rank == 0` 精确全文件名命中提权并叠加 `exactStemMatch` 比较，确保 `chrome exe` / `chrome` 下 `chrome.exe` 稳居首位。

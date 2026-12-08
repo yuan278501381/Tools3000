@@ -160,6 +160,7 @@ static std::atomic<ULONGLONG> g_lastQuietIdleTrimTick{0};
 static uint32_t g_fullscreenGuardTickCounter = 0;
 static std::atomic<bool> g_quickLookEnabled{false};
 static std::atomic<bool> g_searchFeatureEnabled{true};
+static std::atomic<bool> g_foregroundGloballyExcluded{false};
 
 namespace {
 
@@ -175,7 +176,7 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
         s_lastValidFg = nullptr;
     }
 
-    // 零分配指纹短路守卫：周期兜底定时器触发时若前台窗口句柄、尺寸与样式均未变更，
+    // 零分配指纹短路守卫：周期兜底定时器触发时若前台窗口句柄、尺寸、样式与配置版本号均未变更，
     // 跳过 ConfigManager 锁、JSON 查表与外壳进程路径查询，彻底消除闲置态高频唤醒与软缺页。
     struct ForegroundFingerprint {
         HWND hwnd = nullptr;
@@ -185,6 +186,7 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
         bool iconic = false;
         bool zoomed = false;
         bool remoteActive = false;
+        uint64_t configVersion = 0;
         bool valid = false;
     };
     const bool remoteActiveNow =
@@ -194,6 +196,7 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
     ForegroundFingerprint cur{};
     cur.hwnd = fg;
     cur.remoteActive = remoteActiveNow;
+    cur.configVersion = tools3000::core::ConfigManager::instance().version();
     cur.valid = true;
     if (fg) {
         GetWindowRect(fg, &cur.rect);
@@ -210,6 +213,7 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
         cur.iconic == s_lastFingerprint.iconic &&
         cur.zoomed == s_lastFingerprint.zoomed &&
         cur.remoteActive == s_lastFingerprint.remoteActive &&
+        cur.configVersion == s_lastFingerprint.configVersion &&
         EqualRect(&cur.rect, &s_lastFingerprint.rect)) {
         return;
     }
@@ -218,29 +222,55 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
         tools3000::text_expander::TextExpanderManager::instance().notifyForegroundChanged();
     }
 
-    const bool gestureBypassEnabled =
-        tools3000::core::ConfigManager::instance().get<bool>("/gesture/autoBypassFullscreen", true);
-    const bool suspendHotkeys =
-        fg && tools3000::core::WinUtils::shouldSuspendHotkeysForWindow(fg);
-    const bool suspendWindowKit =
-        fg && tools3000::core::WinUtils::shouldSuspendWindowKitForWindow(fg);
-    const bool suspendGestures =
-        gestureBypassEnabled && fg && tools3000::core::WinUtils::shouldSuspendGesturesForWindow(fg);
-
     auto& hotkeyMgr = tools3000::core::HotkeyManager::instance();
     const std::string fgProcName = fg ? tools3000::core::WinUtils::getProcessNameFromWindow(fg) : std::string{};
-    hotkeyMgr.updateForegroundProcess(fgProcName);
+    const auto globalExcluded = hotkeyMgr.getGlobalExcludedApps();
+    const bool fgExcludedGlobally =
+        fg && !fgProcName.empty() &&
+        tools3000::core::HotkeyManager::isProcessExcluded(fgProcName, globalExcluded, {});
+
+    const bool gestureBypassEnabled =
+        tools3000::core::ConfigManager::instance().get<bool>("/gesture/autoBypassFullscreen", true);
+    const bool suspendHotkeysByFullscreen =
+        fg && tools3000::core::WinUtils::shouldSuspendHotkeysForWindow(fg);
+    const bool suspendWindowKit =
+        fg && (fgExcludedGlobally || tools3000::core::WinUtils::shouldSuspendWindowKitForWindow(fg));
+    const bool suspendGestures =
+        fg && (fgExcludedGlobally ||
+               (gestureBypassEnabled && tools3000::core::WinUtils::shouldSuspendGesturesForWindow(fg)));
+
     tools3000::keyboard_remapper::KeyboardRemapper::instance().updateForegroundProcess(fgProcName);
-    if (hotkeyMgr.isFullscreenSuspended() != suspendHotkeys) {
-        hotkeyMgr.setFullscreenSuspended(suspendHotkeys);
-        if (suspendHotkeys) {
-            tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
+    const bool prevGloballyExcluded =
+        g_foregroundGloballyExcluded.exchange(fgExcludedGlobally, std::memory_order_acq_rel);
+    const bool wasFullscreenSuspended = hotkeyMgr.isFullscreenSuspended();
+    // 严格顺序保证 HotkeyManager 的 suspendedByFullscreen 与 suspendedByApp 双向无死锁、切出必恢复：
+    // - 退出全屏挂起时先解除全屏挂起再刷新前台进程（确保 app 排除切出后立即可重挂 OS 热键）；
+    // - 同时进入全屏与全局排除进程时先置全屏挂起再置 app 排除（确保两者标记同态）。
+    if (!suspendHotkeysByFullscreen) {
+        if (wasFullscreenSuspended) {
+            hotkeyMgr.setFullscreenSuspended(false);
         }
+        hotkeyMgr.updateForegroundProcess(fgProcName);
+    } else if (fgExcludedGlobally) {
+        if (!wasFullscreenSuspended) {
+            hotkeyMgr.setFullscreenSuspended(true);
+        }
+        hotkeyMgr.updateForegroundProcess(fgProcName);
+    } else {
+        hotkeyMgr.updateForegroundProcess(fgProcName);
+        if (!wasFullscreenSuspended) {
+            hotkeyMgr.setFullscreenSuspended(true);
+        }
+    }
+    if ((suspendHotkeysByFullscreen && !wasFullscreenSuspended) ||
+        (fgExcludedGlobally && !prevGloballyExcluded)) {
+        tools3000::keyboard_remapper::KeyboardRemapper::instance().resetRuntimeState();
     }
 
     const bool remoteActive = tools3000::core::RemoteMasterEngine::instance().isRemoteForeground() ||
                               tools3000::core::KeyboardHook::instance().isRemoteSuspended();
-    // 窗口管理仅在明确识别的游戏全屏（或 StrictAll）及远程桌面时静音，不因未知无边框全屏办公窗或手势全屏绕过误静默 Alt+Tab
+    // 窗口管理在明确识别的游戏全屏（或 StrictAll）、全域免打扰黑名单命中及远程桌面时静音，
+    // 不因未知无边框全屏办公窗或手势全屏绕过误静默 Alt+Tab
     tools3000::core::WindowKitController::instance().syncMutedFlags(suspendWindowKit, remoteActive);
 
     auto& mouseHook = tools3000::core::MouseHook::instance();
@@ -1689,6 +1719,42 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
                         tools3000::ui::SearchWindow::instance().syncIdleDestroyTimerFromConfig();
                     });
+                } else if (e.key == "/hotkeys/globalExcludedApps") {
+                    tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                        syncForegroundFullscreenState(true);
+                        tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {
+                            {"source", "globalExcludedApps"},
+                            {"globalExcludedApps", tools3000::core::HotkeyManager::instance().getGlobalExcludedApps()}
+                        });
+                    });
+                } else if (e.key == "/general/fullscreenMode" || e.key == "/gesture/autoBypassFullscreen") {
+                    tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                        syncForegroundFullscreenState(true);
+                    });
+                } else if (e.key == "*") {
+                    tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                        auto& cfg = tools3000::core::ConfigManager::instance();
+                        std::vector<std::string> reloaded;
+                        if (const auto rawGlobal = cfg.get<nlohmann::json>("/hotkeys/globalExcludedApps", nlohmann::json::array());
+                            rawGlobal.is_array()) {
+                            for (const auto& item : rawGlobal) {
+                                if (item.is_string()) {
+                                    reloaded.push_back(item.get<std::string>());
+                                }
+                            }
+                        }
+                        auto& hkMgr = tools3000::core::HotkeyManager::instance();
+                        const auto prevExcluded = hkMgr.getGlobalExcludedApps();
+                        hkMgr.setGlobalExcludedApps(reloaded);
+                        const auto nextExcluded = hkMgr.getGlobalExcludedApps();
+                        syncForegroundFullscreenState(true);
+                        if (nextExcluded != prevExcluded) {
+                            tools3000::core::MessageBridge::instance().pushEvent("hotkeys:changed", {
+                                {"source", "configReload"},
+                                {"globalExcludedApps", nextExcluded}
+                            });
+                        }
+                    });
                 }
             });
 
@@ -1889,7 +1955,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         : tools3000::core::HotkeyDef::fromString(translateText).value_or(translateFallback);
     tools3000::core::HotkeyManager::instance().registerHotkey("Translate Selection", translateHotkey, []() {
         HWND fg = GetForegroundWindow();
-        if (fg && tools3000::core::WinUtils::shouldSuspendHotkeysForWindow(fg)) {
+        if (fg && (tools3000::core::WinUtils::shouldSuspendHotkeysForWindow(fg) ||
+                   tools3000::core::WinUtils::isWindowGloballyExcluded(fg))) {
             return;
         }
         POINT cursorPt{};
@@ -2868,6 +2935,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         }
         auto& kh = tools3000::core::KeyboardHook::instance();
         if (!kh.isFullscreenSuspended() && !kh.isRemoteSuspended() &&
+            !g_foregroundGloballyExcluded.load(std::memory_order_acquire) &&
             !kh.isAnyCaptureOverlayVisible() && !kh.isNativeCaptureActive()) {
             if (tools3000::clipboard::ClipboardManager::instance().handlePasteQueueLowLevelKey(data, wp)) {
                 return true;

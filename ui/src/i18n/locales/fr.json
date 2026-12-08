@@ -366,7 +366,7 @@
     "showChangelogOnUpdate": "Afficher le journal des modifications après mise à jour",
     "showChangelogOnUpdateDesc": "Afficher automatiquement les nouveautés hors ligne lors de la première ouverture des Paramètres après une mise à niveau (jamais lors d'une première installation)",
     "globalHotkeyExclusionsTitle": "Applications exclues globalement",
-    "globalHotkeyExclusionsDesc": "Suspendre tous les raccourcis globaux de Tools3000 lors de l'utilisation d'une application listée, puis les rétablir automatiquement dès que vous changez de fenêtre.",
+    "globalHotkeyExclusionsDesc": "Met en pause tous les raccourcis globaux, gestes souris, remappages clavier, WindowKit et incrustations Tools3000 pendant l'utilisation d'un processus listé et les rétablit automatiquement (synchronisé avec Général).",
     "fileManagerTitle": "Gestionnaire de fichiers par défaut",
     "fileManagerDesc": "Définit le gestionnaire de fichiers utilisé pour ouvrir des dossiers depuis la recherche, QuickLook et Tools3000. S'adapte automatiquement à RustyFiles, Arke, Files, Directory Opus, Total Commander, etc. sans erreur système.",
     "fileManagerModeAuto": "Suivre le système (intelligent)",
@@ -449,7 +449,11 @@
     "trayFeatureSearch": "Recherche rapide",
     "trayFeatureTranslate": "Traduction rapide",
     "trayFeaturePauseGesture": "Mettre en pause / Reprendre les gestes",
-    "shortcutQuickFullscreenRecord": "Enregistrement plein écran rapide"
+    "shortcutQuickFullscreenRecord": "Enregistrement plein écran rapide",
+    "dndProcessBlacklistTitle": "Liste Globale des Processus Ne Pas Déranger",
+    "dndProcessBlacklistDesc": "Met automatiquement en pause les raccourcis globaux, gestes souris, remappages clavier, WindowKit et incrustations Tools3000 lorsqu'un processus listé est au premier plan. Synchronisée avec Raccourcis ; prend en charge .exe et .bin.",
+    "dndProcessBlacklistEmpty": "Aucun processus ajouté. Saisissez un nom ci-dessus ou choisissez parmi les applications actives (ex. League of Legends.exe, game.bin).",
+    "dndProcessBlacklistPickerTitle": "Choisir un processus actif pour Ne Pas Déranger"
   },
   "plugins": {
     "capabilities": "Capacités du module",
@@ -849,7 +853,14 @@
     "pinToolbarShowOcrTitle": "Afficher le bouton « Extraire le texte (OCR) »",
     "pinToolbarShowTranslateTitle": "Afficher le bouton « Traduire sur place »",
     "contextMenuPinImageTitle": "Menu contextuel Explorateur « Épingler l'image à l'écran »",
-    "contextMenuPinImageDesc": "Ajoute l'action « Épingler l'image à l'écran » aux fichiers image dans l'Explorateur Windows (HKCU utilisateur, effet immédiat)"
+    "contextMenuPinImageDesc": "Ajoute l'action « Épingler l'image à l'écran » aux fichiers image dans l'Explorateur Windows (HKCU utilisateur, effet immédiat)",
+    "pinBorderStyleTitle": "Style Visuel de Bordure d'Épingle",
+    "pinBorderStyleDesc": "Contrôle l'apparence du halo externe au repos et au focus ; toujours masqué matériellement des captures",
+    "pinBorderStyleSoftGlow": "Ombre Flottante + Lueur au Focus (Recommandé)",
+    "pinBorderStyleVividGlow": "Lueur d'Accent Douce Permanente",
+    "pinBorderStyleShadowOnly": "Ombre Flottante Uniquement",
+    "actionShortcutQrCode": "Scanner le code QR",
+    "actionShortcutQrCodeDesc": "Détecte les codes QR hors ligne dans la sélection active et affiche le panneau de résultats"
   },
   "history": {
     "title": "Historique des captures",
@@ -1599,7 +1610,13 @@
     "resumePaused": "Reprendre",
     "volumeFeedbackSound": "Son de retour lors du réglage du volume",
     "volumeFeedbackSoundDesc": "Émettre un léger son système lors du réglage du volume par gestes, molette ou raccourcis (silencieux si coupé, débit limité)",
-    "shellCwdShortWindow": "Dossier fenêtre"
+    "shellCwdShortWindow": "Dossier fenêtre",
+    "triggerEdgeTopMiddleClick": "Bord Supérieur + Clic Central",
+    "triggerEdgeBottomMiddleClick": "Bord Inférieur + Clic Central",
+    "triggerEdgeLeftMiddleClick": "Bord Gauche + Clic Central",
+    "triggerEdgeRightMiddleClick": "Bord Droit + Clic Central",
+    "clickArrow": "Clic",
+    "presetEdgeMiddleClick": "Clic Central"
   },
   "hotcorner": {
     "title": "Coins actifs",
@@ -3477,7 +3494,8 @@
     "readyTargetsCount": "{{count}} portées cibles prêtes",
     "scopePriorityHint": "Les règles spécifiques aux applications ont priorité sur les gestes globaux par défaut",
     "catBrowserPreset": "Navigateur",
-    "app360Browser": "360 Extreme Browser"
+    "app360Browser": "360 Extreme Browser",
+    "canvasActiveEdgeMiddleHint": "Mode clic central sur bord ({{edge}}) · Cliquez au milieu, glissez ou faites défiler pour lier"
   },
   "extGuide": {
     "residentDesc": "Lancement automatique et empreinte mémoire < 1 Mo",
@@ -4479,7 +4497,7 @@
     "emptyPerHotkey": "Actif dans toutes les applications ; ajoutez celles où ce raccourci doit être désactivé.",
     "emptyGlobal": "Aucune application exclue globalement pour le moment.",
     "removeAppAria": "Supprimer {{app}}",
-    "inputPlaceholder": "ex. Code.exe, chrome.exe",
+    "inputPlaceholder": "Ex. Code.exe, League of Legends.exe, game.bin",
     "addBtn": "Ajouter",
     "pickWindowBtn": "Choisir une fenêtre active",
     "pickerTitle": "Choisir une application à exclure",
