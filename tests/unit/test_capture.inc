@@ -23931,3 +23931,117 @@ TEST(PinFloatingBarWindowTest, MultiPinHandoffCleansPreviousOwnerAndHandlesOverl
     const int x2Return = floatingBarCenterX();
     EXPECT_GT(x2Return, 500);
 }
+
+TEST(CaptureQrToolbarTest, QrVectorIconA2HasDistinctFinderCoresAndXCheckerDataQuad) {
+    using namespace tools3000::capture;
+
+    Microsoft::WRL::ComPtr<ID2D1Factory> d2dFactory;
+    ASSERT_EQ(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf()), S_OK);
+    auto props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> dcRt;
+    ASSERT_EQ(d2dFactory->CreateDCRenderTarget(&props, dcRt.GetAddressOf()), S_OK);
+
+    // 渲染 150% DPI (48x48) 浅色/深色与 100% DPI (32x32) 浅色真实工具栏四联图标带 (OCR / 翻译 / 二维码 / 贴图)
+    const int sheetW = 620;
+    const int sheetH = 64;
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = sheetW;
+    bmi.bmiHeader.biHeight = -sheetH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* dibBits = nullptr;
+    HDC memDc = CreateCompatibleDC(nullptr);
+    ASSERT_NE(memDc, nullptr);
+    HBITMAP hBmp = CreateDIBSection(memDc, &bmi, DIB_RGB_COLORS, &dibBits, nullptr, 0);
+    ASSERT_NE(hBmp, nullptr);
+    HGDIOBJ oldBmp = SelectObject(memDc, hBmp);
+
+    RECT bindRc{0, 0, sheetW, sheetH};
+    ASSERT_EQ(dcRt->BindDC(memDc, &bindRc), S_OK);
+
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lightBg, darkBg, lightInk, darkInk;
+    ASSERT_EQ(dcRt->CreateSolidColorBrush(D2D1::ColorF(0.973f, 0.980f, 0.988f, 1.0f), lightBg.GetAddressOf()), S_OK);
+    ASSERT_EQ(dcRt->CreateSolidColorBrush(D2D1::ColorF(0.133f, 0.149f, 0.180f, 1.0f), darkBg.GetAddressOf()), S_OK);
+    ASSERT_EQ(dcRt->CreateSolidColorBrush(D2D1::ColorF(0.149f, 0.173f, 0.212f, 1.0f), darkInk.GetAddressOf()), S_OK);
+    ASSERT_EQ(dcRt->CreateSolidColorBrush(D2D1::ColorF(0.922f, 0.941f, 0.973f, 1.0f), lightInk.GetAddressOf()), S_OK);
+
+    const std::array<CaptureIconId, 4> stripIcons = {
+        CaptureIconId::ActionExtractText,
+        CaptureIconId::ActionTranslate,
+        CaptureIconId::PropQrCode,
+        CaptureIconId::ActionPinWindow,
+    };
+
+    dcRt->BeginDraw();
+    dcRt->Clear(D2D1::ColorF(0.84f, 0.86f, 0.89f, 1.0f));
+
+    // 段 1: 150% DPI 浅色 (48px 按钮)
+    dcRt->FillRectangle(D2D1::RectF(4.0f, 4.0f, 212.0f, 60.0f), lightBg.Get());
+    for (int i = 0; i < 4; ++i) {
+        const float x0 = 12.0f + i * 48.0f;
+        CaptureVectorIcons::renderIcon(dcRt.Get(), d2dFactory.Get(), stripIcons[static_cast<size_t>(i)],
+                                       D2D1::RectF(x0, 8.0f, x0 + 48.0f, 56.0f), darkInk.Get(), 1.5f);
+    }
+
+    // 段 2: 150% DPI 深色 (48px 按钮)
+    dcRt->FillRectangle(D2D1::RectF(220.0f, 4.0f, 428.0f, 60.0f), darkBg.Get());
+    for (int i = 0; i < 4; ++i) {
+        const float x0 = 228.0f + i * 48.0f;
+        CaptureVectorIcons::renderIcon(dcRt.Get(), d2dFactory.Get(), stripIcons[static_cast<size_t>(i)],
+                                       D2D1::RectF(x0, 8.0f, x0 + 48.0f, 56.0f), lightInk.Get(), 1.5f);
+    }
+
+    // 段 3: 100% DPI 浅色 (32px 按钮)
+    dcRt->FillRectangle(D2D1::RectF(436.0f, 4.0f, 588.0f, 60.0f), lightBg.Get());
+    for (int i = 0; i < 4; ++i) {
+        const float x0 = 448.0f + i * 32.0f;
+        CaptureVectorIcons::renderIcon(dcRt.Get(), d2dFactory.Get(), stripIcons[static_cast<size_t>(i)],
+                                       D2D1::RectF(x0, 16.0f, x0 + 32.0f, 48.0f), darkInk.Get(), 1.0f);
+    }
+
+    ASSERT_EQ(dcRt->EndDraw(), S_OK);
+    GdiFlush();
+
+    cv::Mat rendered(sheetH, sheetW, CV_8UC4, dibBits);
+
+    // 像素级防回退验证（段 1 150% DPI 48x48 浅色 PropQrCode 位于 x=[108..156], y=[8..56]）：
+    // s = 48 / 24 * 0.63 = 1.26, cx = 132, cy = 32
+    auto sampleLumaAtUnit = [&](float ux, float uy) -> int {
+        const int px = static_cast<int>(std::lround(132.0f + (ux - 12.0f) * 1.26f));
+        const int py = static_cast<int>(std::lround(32.0f + (uy - 12.0f) * 1.26f));
+        const auto& bgra = rendered.at<cv::Vec4b>(py, px);
+        return (static_cast<int>(bgra[0]) + static_cast<int>(bgra[1]) + static_cast<int>(bgra[2])) / 3;
+    };
+
+    // 1. 三枚定位框正中心必须有清晰内核墨迹，且白环槽必须保留高亮度留白（绝不糊成黑坨）
+    EXPECT_LT(sampleLumaAtUnit(6.4f, 6.4f), 140) << "Top-left finder center core must be inked";
+    EXPECT_LT(sampleLumaAtUnit(17.6f, 6.4f), 140) << "Top-right finder center core must be inked";
+    EXPECT_LT(sampleLumaAtUnit(6.4f, 17.6f), 140) << "Bottom-left finder center core must be inked";
+    EXPECT_GT(sampleLumaAtUnit(4.6f, 6.4f), 190) << "Top-left finder inner white ring must stay open";
+    EXPECT_GT(sampleLumaAtUnit(12.0f, 12.0f), 220) << "Center crosshair channel must stay crisp white";
+
+    // 2. 右下象限正中心 (17.5, 17.5) 必须为实心 X 棋盘中心点（永久杜绝右下退化为空心第 4 个方框！）
+    EXPECT_LT(sampleLumaAtUnit(17.5f, 17.5f), 140) << "Bottom-right X-checker center dot must be inked (not a 4th hollow square)";
+    EXPECT_GT(sampleLumaAtUnit(17.5f, 14.8f), 190) << "Bottom-right top gap must stay open";
+    EXPECT_GT(sampleLumaAtUnit(14.8f, 17.5f), 190) << "Bottom-right left gap must stay open";
+
+    wchar_t dumpPathBuf[1024]{};
+    const DWORD dumpLen = GetEnvironmentVariableW(
+        L"TOOLS3000_DUMP_QR_ICON_D2D_PNG", dumpPathBuf, static_cast<DWORD>(std::size(dumpPathBuf)));
+    if (dumpLen > 0 && dumpLen < std::size(dumpPathBuf)) {
+        std::vector<uchar> pngBytes;
+        if (cv::imencode(".png", rendered, pngBytes)) {
+            std::ofstream ofs(std::filesystem::path(dumpPathBuf), std::ios::binary | std::ios::trunc);
+            ofs.write(reinterpret_cast<const char*>(pngBytes.data()), static_cast<std::streamsize>(pngBytes.size()));
+        }
+    }
+
+    SelectObject(memDc, oldBmp);
+    DeleteObject(hBmp);
+    DeleteDC(memDc);
+}
