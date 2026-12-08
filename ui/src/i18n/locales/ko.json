@@ -866,15 +866,15 @@
     "actionShortcutQrCode": "QR 코드 인식",
     "actionShortcutQrCodeDesc": "현재 캡처 선택 영역의 QR 코드를 오프라인으로 인식하고 결과 패널을 표시합니다",
     "feedbackSoundEnabled": "스크린샷 효과음",
-    "feedbackSoundEnabledDesc": "스크린샷을 고정·복사·저장·빠른 저장할 때 효과음을 재생합니다",
+    "feedbackSoundEnabledDesc": "스크린샷을 고정·복사·저장·빠른 저장할 때 셔터 소리를 재생합니다",
     "feedbackSoundPaste": "고정 효과음",
     "feedbackSoundPasteDesc": "스크린샷을 화면에 고정할 때 셔터 소리를 재생합니다",
     "feedbackSoundCopy": "복사 효과음",
-    "feedbackSoundCopyDesc": "스크린샷을 클립보드에 복사할 때 효과음을 재생합니다",
+    "feedbackSoundCopyDesc": "스크린샷을 클립보드에 복사할 때 셔터 소리를 재생합니다",
     "feedbackSoundSave": "저장 효과음",
-    "feedbackSoundSaveDesc": "스크린샷 저장에 성공했을 때 확인음을 재생합니다",
+    "feedbackSoundSaveDesc": "스크린샷 저장에 성공했을 때 셔터 소리를 재생합니다",
     "feedbackSoundQuickSave": "빠른 저장 효과음",
-    "feedbackSoundQuickSaveDesc": "빠른 저장(Ctrl+Shift+S) 시 효과음을 재생합니다"
+    "feedbackSoundQuickSaveDesc": "빠른 저장(Ctrl+Shift+S) 시 셔터 소리를 재생합니다"
   },
   "history": {
     "title": "캡처 기록",

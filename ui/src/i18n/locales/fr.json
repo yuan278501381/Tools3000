@@ -866,15 +866,15 @@
     "actionShortcutQrCode": "Scanner le code QR",
     "actionShortcutQrCodeDesc": "Détecte les codes QR hors ligne dans la sélection active et affiche le panneau de résultats",
     "feedbackSoundEnabled": "Effets sonores de capture",
-    "feedbackSoundEnabledDesc": "Joue un son bref lors de l'épinglage, de la copie, de l'enregistrement ou de l'enregistrement rapide",
+    "feedbackSoundEnabledDesc": "Joue un son d'obturateur lors de l'épinglage, de la copie, de l'enregistrement ou de l'enregistrement rapide",
     "feedbackSoundPaste": "Son d'épinglage",
     "feedbackSoundPasteDesc": "Joue un son d'obturateur lors de l'épinglage de la capture sur l'écran",
     "feedbackSoundCopy": "Son de copie",
-    "feedbackSoundCopyDesc": "Joue un son lors de la copie de la capture dans le presse-papiers",
+    "feedbackSoundCopyDesc": "Joue un son d'obturateur lors de la copie de la capture dans le presse-papiers",
     "feedbackSoundSave": "Son d'enregistrement",
-    "feedbackSoundSaveDesc": "Joue un son de confirmation lorsque la capture est enregistrée",
+    "feedbackSoundSaveDesc": "Joue un son d'obturateur lorsque la capture est enregistrée",
     "feedbackSoundQuickSave": "Son d'enregistrement rapide",
-    "feedbackSoundQuickSaveDesc": "Joue un son lors de l'enregistrement rapide (Ctrl+Maj+S)"
+    "feedbackSoundQuickSaveDesc": "Joue un son d'obturateur lors de l'enregistrement rapide (Ctrl+Maj+S)"
   },
   "history": {
     "title": "Historique des captures",

@@ -866,15 +866,15 @@
     "actionShortcutQrCode": "QR Kodu Tara",
     "actionShortcutQrCodeDesc": "Etkin yakalama seçimindeki QR kodlarını çevrimdışı tarar ve sonuç panelini gösterir",
     "feedbackSoundEnabled": "Ekran görüntüsü ses efektleri",
-    "feedbackSoundEnabledDesc": "Ekran görüntüsünü sabitleme, kopyalama, kaydetme veya hızlı kaydetme sırasında kısa bir ses çalar",
+    "feedbackSoundEnabledDesc": "Ekran görüntüsünü sabitleme, kopyalama, kaydetme veya hızlı kaydetme sırasında perde sesi çalar",
     "feedbackSoundPaste": "Sabitleme sesi",
     "feedbackSoundPasteDesc": "Ekran görüntüsü ekrana sabitlendiğinde perde sesi çalar",
     "feedbackSoundCopy": "Kopyalama sesi",
-    "feedbackSoundCopyDesc": "Ekran görüntüsü panoya kopyalandığında ses çalar",
+    "feedbackSoundCopyDesc": "Ekran görüntüsü panoya kopyalandığında perde sesi çalar",
     "feedbackSoundSave": "Kaydetme sesi",
-    "feedbackSoundSaveDesc": "Ekran görüntüsü başarıyla kaydedildiğinde onay sesi çalar",
+    "feedbackSoundSaveDesc": "Ekran görüntüsü başarıyla kaydedildiğinde perde sesi çalar",
     "feedbackSoundQuickSave": "Hızlı kaydetme sesi",
-    "feedbackSoundQuickSaveDesc": "Hızlı kaydetme (Ctrl+Shift+S) sırasında ses çalar"
+    "feedbackSoundQuickSaveDesc": "Hızlı kaydetme (Ctrl+Shift+S) sırasında perde sesi çalar"
   },
   "history": {
     "title": "Yakalama Geçmişi",

@@ -866,15 +866,15 @@
     "actionShortcutQrCode": "Ler QR Code",
     "actionShortcutQrCodeDesc": "Reconhece QR codes offline na seleção de captura ativa e exibe o painel de resultados",
     "feedbackSoundEnabled": "Efeitos sonoros de captura",
-    "feedbackSoundEnabledDesc": "Toca um som ao fixar, copiar, salvar ou salvar rapidamente uma captura",
+    "feedbackSoundEnabledDesc": "Toca um som de obturador ao fixar, copiar, salvar ou salvar rapidamente uma captura",
     "feedbackSoundPaste": "Som de fixação",
     "feedbackSoundPasteDesc": "Toca um som de obturador ao fixar a captura na tela",
     "feedbackSoundCopy": "Som de cópia",
-    "feedbackSoundCopyDesc": "Toca um som ao copiar a captura para a área de transferência",
+    "feedbackSoundCopyDesc": "Toca um som de obturador ao copiar a captura para a área de transferência",
     "feedbackSoundSave": "Som de salvamento",
-    "feedbackSoundSaveDesc": "Toca um som de confirmação ao salvar a captura com sucesso",
+    "feedbackSoundSaveDesc": "Toca um som de obturador ao salvar a captura com sucesso",
     "feedbackSoundQuickSave": "Som de salvamento rápido",
-    "feedbackSoundQuickSaveDesc": "Toca um som ao salvar rapidamente (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Toca um som de obturador ao salvar rapidamente (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Histórico de Capturas",
