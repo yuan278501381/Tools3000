@@ -121,6 +121,7 @@ find_package(sol2 CONFIG REQUIRED)
 find_package(Lua REQUIRED)
 find_package(fmt CONFIG REQUIRED)
 find_package(OpenCV CONFIG REQUIRED)
+find_package(ZXing CONFIG REQUIRED)
 find_package(ZLIB REQUIRED)
 
 find_path(FFMPEG_INCLUDE_DIR libavcodec/avcodec.h REQUIRED)
@@ -436,6 +437,7 @@ if(OpenCV_FOUND)
 endif()
 target_link_libraries(ocr_objects PUBLIC Tools3000Core
     opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
+    ZXing::ZXing
     d2d1 dwrite d3d11 dxgi dwmapi windowscodecs shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 winhttp windowsapp Shcore
 )
 
@@ -497,6 +499,7 @@ target_compile_definitions(Plugin_Capture PRIVATE PLUGIN_EXPORTS)
 target_include_directories(Plugin_Capture PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(Plugin_Capture PRIVATE Tools3000Core
     opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
+    ZXing::ZXing
     ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY} ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY}
     ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY}
     d2d1 dwrite d3d11 dxgi dxguid dwmapi mfplat mfreadwrite mfuuid
@@ -953,7 +956,7 @@ if(BUILD_TESTING)
             d2d1 dwrite winmm winhttp windowsapp dbghelp version
             propsys uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
             ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
-            ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS}
+            ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS} ZXing::ZXing
         OWNED_DIRS src/capture
         TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc
         FALLBACK_DIRS src/capture src/ocr
@@ -976,7 +979,7 @@ if(BUILD_TESTING)
             ole32 oleaut32 shcore advapi32 mfplat mfreadwrite mfuuid shlwapi
             d2d1 dwrite winmm winhttp windowsapp version ${TOOLS3000_RUST_STD_WIN_LIBS}
             ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
-            ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS}
+            ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS} ZXing::ZXing
         OWNED_DIRS src/ocr
         TEST_SOURCES tests/unit/test_live_ocr.inc
         FALLBACK_DIRS src/ocr src/capture
@@ -1044,6 +1047,7 @@ if(BUILD_TESTING)
     target_include_directories(Tools3000OcrBench PRIVATE ${CMAKE_SOURCE_DIR}/src ${OpenCV_INCLUDE_DIRS})
     target_link_libraries(Tools3000OcrBench PRIVATE Tools3000Core nlohmann_json::nlohmann_json
         opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
+        ZXing::ZXing
         d3d11 dxgi dxguid ole32 oleaut32 winhttp windowsapp psapi user32 gdi32 shell32 shlwapi advapi32
     )
 endif()
