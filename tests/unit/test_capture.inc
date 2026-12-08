@@ -21539,11 +21539,18 @@ TEST(ClipboardAndPinPastePerfTest, CaptureHistoryPrecomputesFingerprintForZeroDe
     PinPasteCoordinator::instance().reset();
     std::unordered_set<uint64_t> visibleOnDesktop{meta0->contentFingerprint};
     const POINT cursor{100, 100};
-    // 清空外部剪贴板中无关图片，确保仅测试历史槽位跳过逻辑
-    if (OpenClipboard(nullptr)) {
-        EmptyClipboard();
-        CloseClipboard();
+    // 清空外部剪贴板中无关图片，确保仅测试历史槽位跳过逻辑（带短重试抵御宿主机剪贴板监听器短暂争抢）
+    bool clipboardOpened = false;
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            clipboardOpened = true;
+            break;
+        }
+        Sleep(15);
     }
+    ASSERT_TRUE(clipboardOpened);
+    EmptyClipboard();
+    CloseClipboard();
     const auto decision = PinPasteCoordinator::instance().stepNext(&cursor, &visibleOnDesktop);
     ASSERT_TRUE(decision.has_value());
     EXPECT_EQ(decision->candidate.contentFingerprint, meta1->contentFingerprint);
@@ -21561,7 +21568,15 @@ TEST(ClipboardAndPinPastePerfTest, StepNextPreservesDirectWriteTextCardBlocks) {
     PinPasteCoordinator::instance().reset();
 
     const std::wstring sampleText = L"Token: 0O1lI-9981\nTools3000 F3 Text Card";
-    ASSERT_TRUE(OpenClipboard(nullptr));
+    bool clipboardOpened = false;
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            clipboardOpened = true;
+            break;
+        }
+        Sleep(15);
+    }
+    ASSERT_TRUE(clipboardOpened);
     EmptyClipboard();
     const size_t bytes = (sampleText.size() + 1) * sizeof(wchar_t);
     HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
