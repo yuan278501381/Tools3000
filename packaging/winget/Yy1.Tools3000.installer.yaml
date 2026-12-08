@@ -2,7 +2,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 
 PackageIdentifier: Yy1.Tools3000
-PackageVersion: 1.6.37
+PackageVersion: 1.6.38
 Platform:
 - Windows.Desktop
 MinimumOSVersion: 10.0.17763.0
@@ -14,12 +14,12 @@ ReleaseDate: 2026-12-08
 AppsAndFeaturesEntries:
 - DisplayName: Tools3000
   Publisher: Yy1 (yuan278501381)
-  DisplayVersion: 1.6.37
+  DisplayVersion: 1.6.38
   ProductCode: Tools3000_is1
   InstallerType: inno
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/yuan278501381/Tools3000/releases/download/v1.6.37/Tools3000-v1.6.37-Setup.exe
-  InstallerSha256: 7BDFC3ED1C3318FD719F1D919EF8E892F130B491D7D512D31F083426947C2DFA
+  InstallerUrl: https://github.com/yuan278501381/Tools3000/releases/download/v1.6.38/Tools3000-v1.6.38-Setup.exe
+  InstallerSha256: 5219AB675DA61E593FF8DC4C0725ECF4AE28CAA8CCCEE6839D779BF7629F432B
 ManifestType: installer
 ManifestVersion: 1.10.0
