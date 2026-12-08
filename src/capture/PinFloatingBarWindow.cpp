@@ -202,64 +202,162 @@ PinFloatingBarPlacement PinFloatingBarWindow::computeDockedPlacement(
     return out;
 }
 
+bool PinFloatingBarWindow::isPointInSafeHoverCorridor(
+    const RECT& pinScreenRect,
+    const RECT& panelScreenRect,
+    const RECT& tooltipScreenRect,
+    PinFloatingBarDockSide dockSide,
+    float dpiScale,
+    POINT screenPt) noexcept {
+    if (panelScreenRect.right <= panelScreenRect.left ||
+        panelScreenRect.bottom <= panelScreenRect.top) {
+        return false;
+    }
+    const float s = std::clamp(dpiScale > 0.0f ? dpiScale : 1.0f, 1.0f, 4.0f);
+    const int margin = static_cast<int>(std::lround(kBridgeSafeMarginDip * s));
+    const int overlapPx = static_cast<int>(std::lround(4.0f * s));
+
+    // 1. 主工具栏面板外扩安全盒（覆盖阴影外缘，防止鼠标微颤出圆角即误断连）
+    const RECT expandedPanel{
+        panelScreenRect.left - margin,
+        panelScreenRect.top - margin,
+        panelScreenRect.right + margin,
+        panelScreenRect.bottom + margin
+    };
+    if (PtInRect(&expandedPanel, screenPt) != FALSE) {
+        return true;
+    }
+
+    // 2. 悬停微晶 Tooltip 气泡安全盒及其与主面板之间的过渡小桥
+    if (tooltipScreenRect.right > tooltipScreenRect.left &&
+        tooltipScreenRect.bottom > tooltipScreenRect.top) {
+        const int tipPad = static_cast<int>(std::lround(8.0f * s));
+        const RECT tipSafe{
+            tooltipScreenRect.left - tipPad,
+            tooltipScreenRect.top - tipPad,
+            tooltipScreenRect.right + tipPad,
+            tooltipScreenRect.bottom + tipPad
+        };
+        if (PtInRect(&tipSafe, screenPt) != FALSE) {
+            return true;
+        }
+        const RECT tipBridge{
+            (std::min)(panelScreenRect.left, tooltipScreenRect.left) - tipPad,
+            (std::min)(panelScreenRect.top, tooltipScreenRect.top) - tipPad,
+            (std::max)(panelScreenRect.right, tooltipScreenRect.right) + tipPad,
+            (std::max)(panelScreenRect.bottom, tooltipScreenRect.bottom) + tipPad
+        };
+        if (screenPt.x >= tooltipScreenRect.left - tipPad &&
+            screenPt.x <= tooltipScreenRect.right + tipPad &&
+            PtInRect(&tipBridge, screenPt) != FALSE) {
+            return true;
+        }
+    }
+
+    if (pinScreenRect.right <= pinScreenRect.left ||
+        pinScreenRect.bottom <= pinScreenRect.top) {
+        return false;
+    }
+
+    // 3. 四向全边到浮条外缘的「安全梯形凸包走廊 (Safe Trapezoid Corridor)」：
+    //    从大宽图最左上角/最右上角斜着直奔居中工具栏时，整条轨迹 100% 落入梯形内零盲区；
+    //    同时朝远离工具栏的外侧方向移动时沿梯形斜边迅速脱出，绝不粘滞。
+    auto lerpF = [](float a, float b, float t) noexcept {
+        return a + (b - a) * t;
+    };
+    const float px = static_cast<float>(screenPt.x);
+    const float py = static_cast<float>(screenPt.y);
+
+    switch (dockSide) {
+        case PinFloatingBarDockSide::Above: {
+            const float topY = static_cast<float>(panelScreenRect.top - margin);
+            const float botY = static_cast<float>(pinScreenRect.top + overlapPx);
+            if (py < topY || py > botY) return false;
+            const float span = (std::max)(1.0f, botY - topY);
+            const float t = std::clamp((botY - py) / span, 0.0f, 1.0f);
+            const float baseL = static_cast<float>((std::min)(pinScreenRect.left, panelScreenRect.left) - margin);
+            const float baseR = static_cast<float>((std::max)(pinScreenRect.right, panelScreenRect.right) + margin);
+            const float topL = static_cast<float>(panelScreenRect.left - margin);
+            const float topR = static_cast<float>(panelScreenRect.right + margin);
+            return px >= lerpF(baseL, topL, t) && px <= lerpF(baseR, topR, t);
+        }
+        case PinFloatingBarDockSide::Below: {
+            const float topY = static_cast<float>(pinScreenRect.bottom - overlapPx);
+            const float botY = static_cast<float>(panelScreenRect.bottom + margin);
+            if (py < topY || py > botY) return false;
+            const float span = (std::max)(1.0f, botY - topY);
+            const float t = std::clamp((py - topY) / span, 0.0f, 1.0f);
+            const float baseL = static_cast<float>((std::min)(pinScreenRect.left, panelScreenRect.left) - margin);
+            const float baseR = static_cast<float>((std::max)(pinScreenRect.right, panelScreenRect.right) + margin);
+            const float farL = static_cast<float>(panelScreenRect.left - margin);
+            const float farR = static_cast<float>(panelScreenRect.right + margin);
+            return px >= lerpF(baseL, farL, t) && px <= lerpF(baseR, farR, t);
+        }
+        case PinFloatingBarDockSide::RightOutside: {
+            const float leftX = static_cast<float>(pinScreenRect.right - overlapPx);
+            const float rightX = static_cast<float>(panelScreenRect.right + margin);
+            if (px < leftX || px > rightX) return false;
+            const float span = (std::max)(1.0f, rightX - leftX);
+            const float t = std::clamp((px - leftX) / span, 0.0f, 1.0f);
+            const float baseT = static_cast<float>((std::min)(pinScreenRect.top, panelScreenRect.top) - margin);
+            const float baseB = static_cast<float>((std::max)(pinScreenRect.bottom, panelScreenRect.bottom) + margin);
+            const float farT = static_cast<float>(panelScreenRect.top - margin);
+            const float farB = static_cast<float>(panelScreenRect.bottom + margin);
+            return py >= lerpF(baseT, farT, t) && py <= lerpF(baseB, farB, t);
+        }
+        case PinFloatingBarDockSide::LeftOutside: {
+            const float leftX = static_cast<float>(panelScreenRect.left - margin);
+            const float rightX = static_cast<float>(pinScreenRect.left + overlapPx);
+            if (px < leftX || px > rightX) return false;
+            const float span = (std::max)(1.0f, rightX - leftX);
+            const float t = std::clamp((rightX - px) / span, 0.0f, 1.0f);
+            const float baseT = static_cast<float>((std::min)(pinScreenRect.top, panelScreenRect.top) - margin);
+            const float baseB = static_cast<float>((std::max)(pinScreenRect.bottom, panelScreenRect.bottom) + margin);
+            const float farT = static_cast<float>(panelScreenRect.top - margin);
+            const float farB = static_cast<float>(panelScreenRect.bottom + margin);
+            return py >= lerpF(baseT, farT, t) && py <= lerpF(baseB, farB, t);
+        }
+        case PinFloatingBarDockSide::InsideTop:
+        default:
+            return false;
+    }
+}
+
 bool PinFloatingBarWindow::isPointInsideOrBridging(HWND ownerHwnd, POINT screenPt) const noexcept {
     if (!m_visible || !ownerHwnd || m_ownerHwnd != ownerHwnd) {
         return false;
     }
-    const int margin = static_cast<int>(std::lround(6.0f * (std::max)(1.0f, m_dpiScale)));
-    const RECT panelScreen{
-        m_panelScreenRect.left - margin,
-        m_panelScreenRect.top - margin,
-        m_panelScreenRect.right + margin,
-        m_panelScreenRect.bottom + margin
-    };
-    if (PtInRect(&panelScreen, screenPt) != FALSE) {
-        return true;
-    }
-
     RECT pinRc = m_pinScreenRect;
     if (IsWindow(ownerHwnd)) {
         GetWindowRect(ownerHwnd, &pinRc);
     }
-
-    RECT bridge{};
-    switch (m_dockSide) {
-        case PinFloatingBarDockSide::Below:
-            bridge.left = (std::min)(pinRc.left, panelScreen.left) - margin;
-            bridge.right = (std::max)(pinRc.right, panelScreen.right) + margin;
-            bridge.top = pinRc.bottom - 2;
-            bridge.bottom = panelScreen.top + 2;
-            break;
-        case PinFloatingBarDockSide::RightOutside:
-            bridge.left = pinRc.right - 2;
-            bridge.right = panelScreen.left + 2;
-            bridge.top = (std::min)(pinRc.top, panelScreen.top) - margin;
-            bridge.bottom = (std::max)(pinRc.bottom, panelScreen.bottom) + margin;
-            break;
-        case PinFloatingBarDockSide::LeftOutside:
-            bridge.left = panelScreen.right - 2;
-            bridge.right = pinRc.left + 2;
-            bridge.top = (std::min)(pinRc.top, panelScreen.top) - margin;
-            bridge.bottom = (std::max)(pinRc.bottom, panelScreen.bottom) + margin;
-            break;
-        case PinFloatingBarDockSide::InsideTop:
-            return false;
-        case PinFloatingBarDockSide::Above:
-        default:
-            bridge.left = (std::min)(pinRc.left, panelScreen.left) - margin;
-            bridge.right = (std::max)(pinRc.right, panelScreen.right) + margin;
-            bridge.top = panelScreen.bottom - 2;
-            bridge.bottom = pinRc.top + 2;
-            break;
-    }
-    return (bridge.right >= bridge.left) && (bridge.bottom >= bridge.top) &&
-           (PtInRect(&bridge, screenPt) != FALSE);
+    return isPointInSafeHoverCorridor(
+        pinRc, m_panelScreenRect, m_tooltipScreenRect, m_dockSide, m_dpiScale, screenPt);
 }
 
 bool PinFloatingBarWindow::isCursorInsideOrBridging(HWND ownerHwnd) const noexcept {
     POINT pt{};
     if (!GetCursorPos(&pt)) return false;
     return isPointInsideOrBridging(ownerHwnd, pt);
+}
+
+bool PinFloatingBarWindow::shouldDeferHoverTakeover(HWND candidatePinHwnd, POINT screenPt) const noexcept {
+    if (!m_visible || !m_ownerHwnd || !candidatePinHwnd || m_ownerHwnd == candidatePinHwnd) {
+        return false;
+    }
+    if (!IsWindow(m_ownerHwnd) || !IsWindowVisible(m_ownerHwnd)) {
+        return false;
+    }
+    // 仅当光标正穿行于原宿主贴图到其外置工具栏的安全走廊且处于短时桥接保护窗内，阻止紧邻贴图被动路过抢夺工具栏
+    if (!isPointInsideOrBridging(m_ownerHwnd, screenPt)) {
+        return false;
+    }
+    if (m_pointerInsideBar || m_sticky) {
+        return true;
+    }
+    const uint64_t now = GetTickCount64();
+    return (m_lastInsideSafeZoneTick != 0 && now >= m_lastInsideSafeZoneTick &&
+            (now - m_lastInsideSafeZoneTick) <= kBridgeLockGraceMs);
 }
 
 RECT PinFloatingBarWindow::panelScreenRect() const noexcept {
@@ -423,6 +521,61 @@ float PinFloatingBarWindow::measureTooltipWidth(const std::wstring& text) const 
     return std::ceil(static_cast<float>(text.size()) * 12.0f * (std::max)(1.0f, m_dpiScale));
 }
 
+bool PinFloatingBarWindow::isRequestVisuallyEquivalent(const PinFloatingBarShowRequest& req) const noexcept {
+    if (!m_visible || !m_hwnd || !IsWindow(m_hwnd)) return false;
+    if (m_ownerHwnd != req.ownerHwnd ||
+        m_kind != req.kind ||
+        m_sticky != req.sticky ||
+        m_preferAbove != req.preferAbove) {
+        return false;
+    }
+    const float reqDpi = std::clamp(req.dpiScale > 0.0f ? req.dpiScale : 1.0f, 1.0f, 4.0f);
+    if (std::abs(m_dpiScale - reqDpi) > 0.005f) return false;
+    if (m_pinScreenRect.left != req.pinScreenRect.left ||
+        m_pinScreenRect.top != req.pinScreenRect.top ||
+        m_pinScreenRect.right != req.pinScreenRect.right ||
+        m_pinScreenRect.bottom != req.pinScreenRect.bottom) {
+        return false;
+    }
+    const auto pal = FloatingGlassBar::resolveThemePalette();
+    if (pal.isDark != m_lastRenderedIsDark) return false;
+    const auto acc = FloatingGlassBar::effectiveAccentRGB();
+    if (std::abs(acc.r - m_lastAccentR) > 0.004f ||
+        std::abs(acc.g - m_lastAccentG) > 0.004f ||
+        std::abs(acc.b - m_lastAccentB) > 0.004f) {
+        return false;
+    }
+    if (m_items.size() != req.items.size()) return false;
+    auto colorEq = [](const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) noexcept {
+        return std::abs(a.r - b.r) <= 0.004f && std::abs(a.g - b.g) <= 0.004f &&
+               std::abs(a.b - b.b) <= 0.004f && std::abs(a.a - b.a) <= 0.004f;
+    };
+    for (size_t i = 0; i < m_items.size(); ++i) {
+        const auto& a = m_items[i];
+        const auto& b = req.items[i];
+        if (a.commandId != b.commandId ||
+            a.icon != b.icon ||
+            a.label != b.label ||
+            a.tooltip != b.tooltip ||
+            a.hasIcon != b.hasIcon ||
+            a.isDivider != b.isDivider ||
+            a.isActive != b.isActive ||
+            a.isDanger != b.isDanger ||
+            a.isPrimary != b.isPrimary ||
+            a.isColorDot != b.isColorDot ||
+            a.isStaticLabel != b.isStaticLabel ||
+            a.hasLeadingDot != b.hasLeadingDot ||
+            a.hasCustomAccent != b.hasCustomAccent ||
+            std::abs(a.fixedWidthDip - b.fixedWidthDip) > 0.01f) {
+            return false;
+        }
+        if (a.isColorDot && !colorEq(a.dotColor, b.dotColor)) return false;
+        if (a.hasLeadingDot && !colorEq(a.leadingDotColor, b.leadingDotColor)) return false;
+        if (a.hasCustomAccent && !colorEq(a.customAccent, b.customAccent)) return false;
+    }
+    return true;
+}
+
 void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
     if (!req.ownerHwnd || !IsWindow(req.ownerHwnd) || req.kind == PinFloatingBarKind::Hidden || req.items.empty()) {
         hideIfOwnedBy(req.ownerHwnd);
@@ -430,7 +583,17 @@ void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
     }
     if (!ensureWindow()) return;
 
+    // 幂等快路径：OCR 完成/悬停文字块重绘/动画帧期间若浮条内容与几何零变化，跳过整窗重绘与定时器重置
+    if (isRequestVisuallyEquivalent(req)) {
+        m_onCommand = req.onCommand;
+        m_onHoverEnter = req.onHoverEnter;
+        m_onHoverLeave = req.onHoverLeave;
+        m_shouldPauseAutoHide = req.shouldPauseAutoHide;
+        return;
+    }
+
     const bool ownerOrKindChanged = (m_ownerHwnd != req.ownerHwnd || m_kind != req.kind);
+    const bool wasVisible = m_visible;
     m_ownerHwnd = req.ownerHwnd;
     m_pinScreenRect = req.pinScreenRect;
     m_dpiScale = std::clamp(req.dpiScale > 0.0f ? req.dpiScale : 1.0f, 1.0f, 4.0f);
@@ -439,10 +602,15 @@ void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
     m_preferAbove = req.preferAbove;
     m_items = req.items;
     m_onCommand = req.onCommand;
+    m_onHoverEnter = req.onHoverEnter;
     m_onHoverLeave = req.onHoverLeave;
+    m_shouldPauseAutoHide = req.shouldPauseAutoHide;
     if (ownerOrKindChanged) {
         m_hoveredIndex = -1;
         m_pressedIndex = -1;
+        m_pointerInsideBar = false;
+        m_outsideSinceTick = 0;
+        m_lastInsideSafeZoneTick = GetTickCount64();
     } else if (m_hoveredIndex >= static_cast<int>(m_items.size())) {
         m_hoveredIndex = -1;
     }
@@ -452,10 +620,14 @@ void PinFloatingBarWindow::showOrUpdate(const PinFloatingBarShowRequest& req) {
     }
 
     m_visible = true;
+    if (!wasVisible) {
+        m_outsideSinceTick = 0;
+        m_lastInsideSafeZoneTick = GetTickCount64();
+    }
     rebuildLayoutAndRender();
 
     if (!m_sticky && m_hwnd && IsWindow(m_hwnd)) {
-        SetTimer(m_hwnd, kTimerIdHoverBridge, 90, nullptr);
+        SetTimer(m_hwnd, kTimerIdHoverBridge, kHoverPollIntervalMs, nullptr);
     } else if (m_hwnd && IsWindow(m_hwnd)) {
         KillTimer(m_hwnd, kTimerIdHoverBridge);
     }
@@ -482,6 +654,7 @@ void PinFloatingBarWindow::syncOwnerPosition(HWND ownerHwnd, const RECT& pinScre
         m_pinScreenRect, panelW, panelH, m_dpiScale, workArea, m_preferAbove);
     m_placedBelow = placement.placedBelow;
     m_dockSide = placement.dockSide;
+    m_tooltipScreenRect = {};
     m_windowScreenRect = {
         placement.windowPos.x,
         placement.windowPos.y,
@@ -513,14 +686,20 @@ void PinFloatingBarWindow::hide() noexcept {
     m_dockSide = PinFloatingBarDockSide::Above;
     m_sticky = false;
     m_trackingMouse = false;
+    m_pointerInsideBar = false;
     m_hoveredIndex = -1;
     m_pressedIndex = -1;
+    m_outsideSinceTick = 0;
+    m_lastInsideSafeZoneTick = 0;
     m_panelScreenRect = {};
+    m_tooltipScreenRect = {};
     m_windowScreenRect = {};
     m_items.clear();
     m_laidOut.clear();
     m_onCommand = nullptr;
+    m_onHoverEnter = nullptr;
     m_onHoverLeave = nullptr;
+    m_shouldPauseAutoHide = nullptr;
     if (m_hwnd && IsWindow(m_hwnd)) {
         KillTimer(m_hwnd, kTimerIdHoverBridge);
         ShowWindow(m_hwnd, SW_HIDE);
@@ -575,6 +754,7 @@ void PinFloatingBarWindow::rebuildLayoutAndRender() {
         m_pinScreenRect, panelW, panelH, s, workArea, m_preferAbove);
     m_placedBelow = placement.placedBelow;
     m_dockSide = placement.dockSide;
+    m_tooltipScreenRect = {};
 
     const float panelScrL = static_cast<float>(placement.windowPos.x) + placement.panelRect.left;
     const float panelScrT = static_cast<float>(placement.windowPos.y) + placement.panelRect.top;
@@ -625,6 +805,16 @@ void PinFloatingBarWindow::rebuildLayoutAndRender() {
             tipScrRect = D2D1::RectF(tipL, tipT, tipL + tipW, tipT + tipH);
             hasTooltip = true;
         }
+    }
+    if (hasTooltip) {
+        m_tooltipScreenRect = {
+            static_cast<LONG>(std::floor(tipScrRect.left)),
+            static_cast<LONG>(std::floor(tipScrRect.top)),
+            static_cast<LONG>(std::ceil(tipScrRect.right)),
+            static_cast<LONG>(std::ceil(tipScrRect.bottom))
+        };
+    } else {
+        m_tooltipScreenRect = {};
     }
 
     // 4. 合并主面板与 Tooltip 包围盒作为最终分层窗口几何，反算局部坐标
@@ -700,6 +890,10 @@ void PinFloatingBarWindow::rebuildLayoutAndRender() {
     const auto pal = FloatingGlassBar::resolveThemePalette();
     m_lastRenderedIsDark = pal.isDark;
     const auto accentRgb = FloatingGlassBar::effectiveAccentRGB();
+    m_lastAccentR = accentRgb.r;
+    m_lastAccentG = accentRgb.g;
+    m_lastAccentB = accentRgb.b;
+    ++m_renderCount;
     const float cornerR = (m_kind == PinFloatingBarKind::HoverToolbar ? 7.0f : 9.0f) * s;
 
     m_dcTarget->BeginDraw();
@@ -910,6 +1104,16 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
                     self->m_trackingMouse = true;
                 }
             }
+            self->m_outsideSinceTick = 0;
+            self->m_lastInsideSafeZoneTick = GetTickCount64();
+            if (!self->m_pointerInsideBar) {
+                self->m_pointerInsideBar = true;
+                // 双向悬停保活：通知宿主贴图立刻取消任何正在进行的淡出倒计时，杜绝在鼠标正下方凭空消失
+                auto onEnter = self->m_onHoverEnter;
+                if (onEnter) {
+                    onEnter();
+                }
+            }
             const float x = static_cast<float>(GET_X_LPARAM(lParam));
             const float y = static_cast<float>(GET_Y_LPARAM(lParam));
             const int hit = self->hitTestItem(x, y);
@@ -922,6 +1126,7 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
 
         case WM_MOUSELEAVE: {
             self->m_trackingMouse = false;
+            self->m_pointerInsideBar = false;
             if (self->m_hoveredIndex != -1) {
                 self->m_hoveredIndex = -1;
                 if (self->m_visible) {
@@ -929,7 +1134,7 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
                 }
             }
             if (!self->m_sticky && self->m_visible) {
-                SetTimer(hwnd, kTimerIdHoverBridge, 70, nullptr);
+                SetTimer(hwnd, kTimerIdHoverBridge, kHoverPollIntervalMs, nullptr);
             }
             return 0;
         }
@@ -944,6 +1149,11 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
                     self->hide();
                     return 0;
                 }
+                if (self->m_shouldPauseAutoHide && self->m_shouldPauseAutoHide()) {
+                    self->m_outsideSinceTick = 0;
+                    self->m_lastInsideSafeZoneTick = GetTickCount64();
+                    return 0;
+                }
                 POINT pt{};
                 if (!GetCursorPos(&pt)) {
                     return 0;
@@ -951,7 +1161,22 @@ LRESULT CALLBACK PinFloatingBarWindow::wndProc(HWND hwnd, UINT msg, WPARAM wPara
                 RECT pinRc{};
                 const bool onPin = GetWindowRect(self->m_ownerHwnd, &pinRc) && (PtInRect(&pinRc, pt) != FALSE);
                 const bool onBarOrBridge = self->isPointInsideOrBridging(self->m_ownerHwnd, pt);
-                if (!onPin && !onBarOrBridge) {
+                const uint64_t now = GetTickCount64();
+                if (onPin || onBarOrBridge) {
+                    self->m_outsideSinceTick = 0;
+                    self->m_lastInsideSafeZoneTick = now;
+                    if (onBarOrBridge && self->m_onHoverEnter) {
+                        auto onEnter = self->m_onHoverEnter;
+                        onEnter();
+                    }
+                    return 0;
+                }
+                if (self->m_outsideSinceTick == 0) {
+                    self->m_outsideSinceTick = now;
+                    return 0;
+                }
+                if (now >= self->m_outsideSinceTick &&
+                    (now - self->m_outsideSinceTick) >= kHoverLeaveGraceMs) {
                     KillTimer(hwnd, kTimerIdHoverBridge);
                     auto onLeave = self->m_onHoverLeave;
                     self->hide();

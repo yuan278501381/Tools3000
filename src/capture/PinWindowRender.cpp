@@ -11,6 +11,8 @@
 #include "core/i18n/UiI18n.h"
 #include "capture/CaptureVectorIcons.h"
 #include "capture/FloatingGlassBar.h"
+#include "capture/PinContextMenu.h"
+#include "capture/PinGroupBarOverlay.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
 #include "capture/PinFloatingBarWindow.h"
@@ -144,7 +146,8 @@ void PinWindow::updateHoverAnimation() {
     if (dt > 1.0f) dt = 1.0f;
     
     float targetAlpha = m_isHovering ? 1.0f : 0.0f;
-    float startAlpha = m_isHovering ? 0.0f : 1.0f;
+    // 淡入自 0.25 起步，与 WM_MOUSEMOVE 首帧立显保持单调递增，杜绝第 1 帧回跌 <= 0.05 误隐外置浮条
+    float startAlpha = m_isHovering ? 0.25f : 1.0f;
     
     float newAlpha = m_isHovering ? 
         startAlpha + (targetAlpha - startAlpha) * (1.0f - pow(1.0f - dt, 3.0f)) : 
@@ -2073,10 +2076,19 @@ void PinWindow::render() {
                 }
             }
         };
+        externalBarReq.onHoverEnter = [weakSelf]() {
+            if (auto p = weakSelf.lock(); p && p->isAlive()) {
+                p->onExternalFloatingBarHoverEnter();
+            }
+        };
         externalBarReq.onHoverLeave = [weakSelf]() {
             if (auto p = weakSelf.lock(); p && p->isAlive()) {
                 p->onExternalFloatingBarHoverLeave();
             }
+        };
+        externalBarReq.shouldPauseAutoHide = []() noexcept {
+            return PinContextMenu::instance().isOpen() ||
+                   PinGroupBarOverlay::instance().isTransientInteractionActive();
         };
         PinFloatingBarWindow::instance().showOrUpdate(externalBarReq);
     } else if (m_hwnd) {
