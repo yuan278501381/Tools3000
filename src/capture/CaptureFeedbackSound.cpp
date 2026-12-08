@@ -17,6 +17,9 @@ namespace tools3000::capture {
 
 namespace {
 
+/// 全局唯一的音效文件名（所有场景共用）
+constexpr wchar_t kSoundFileName[] = L"screenshot.wav";
+
 /// 音效开关状态缓存（配置变更时热更新）
 struct FeedbackSoundState {
     std::atomic<bool> enabled{false};
@@ -75,19 +78,16 @@ const std::vector<std::filesystem::path>& soundDirs() {
     return st.cachedSoundDirs;
 }
 
-/// 音效文件相对路径
-const wchar_t* cueFileName(CaptureFeedbackCue cue) {
-    switch (cue) {
-    case CaptureFeedbackCue::Paste:
-        return L"paste.wav";
-    case CaptureFeedbackCue::Copy:
-        return L"copy.wav";
-    case CaptureFeedbackCue::QuickSave:
-        return L"quick_save.wav";
-    case CaptureFeedbackCue::Save:
-    default:
-        return L"save.wav";
+/// 查找唯一音效文件（首次命中后缓存结果）
+std::wstring resolveSoundPath() {
+    for (const auto& dir : soundDirs()) {
+        std::error_code ec;
+        const std::filesystem::path candidate = dir / kSoundFileName;
+        if (std::filesystem::exists(candidate, ec) && !ec) {
+            return candidate.wstring();
+        }
     }
+    return {};
 }
 
 bool cueEnabled(CaptureFeedbackCue cue) {
@@ -103,19 +103,6 @@ bool cueEnabled(CaptureFeedbackCue cue) {
     default:
         return st.saveEnabled.load(std::memory_order_acquire);
     }
-}
-
-/// 查找音效文件（首次命中后缓存结果）
-std::wstring resolveCuePath(CaptureFeedbackCue cue) {
-    const wchar_t* fileName = cueFileName(cue);
-    for (const auto& dir : soundDirs()) {
-        std::error_code ec;
-        const std::filesystem::path candidate = dir / fileName;
-        if (std::filesystem::exists(candidate, ec) && !ec) {
-            return candidate.wstring();
-        }
-    }
-    return {};
 }
 
 } // namespace
@@ -151,7 +138,7 @@ void playCaptureFeedbackSound(CaptureFeedbackCue cue) {
             }
         }
 
-        const std::wstring path = resolveCuePath(cue);
+        const std::wstring path = resolveSoundPath();
         if (path.empty()) {
             return;
         }

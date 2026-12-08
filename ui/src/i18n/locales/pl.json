@@ -874,7 +874,7 @@
     "feedbackSoundSave": "Dźwięk zapisu",
     "feedbackSoundSaveDesc": "Odtwarza dźwięk potwierdzający po udanym zapisie",
     "feedbackSoundQuickSave": "Dźwięk szybkiego zapisu",
-    "feedbackSoundQuickSaveDesc": "Odrębny dźwięk dla szybkiego zapisu (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Odtwarza dźwięk podczas szybkiego zapisu (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Historia zrzutów",

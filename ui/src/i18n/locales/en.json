@@ -874,7 +874,7 @@
     "feedbackSoundSave": "Save sound",
     "feedbackSoundSaveDesc": "Play a confirmation sound when the screenshot is saved successfully",
     "feedbackSoundQuickSave": "Quick save sound",
-    "feedbackSoundQuickSaveDesc": "Play a distinct sound for quick save (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Play a sound for quick save (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Capture History",

@@ -874,7 +874,7 @@
     "feedbackSoundSave": "صوت الحفظ",
     "feedbackSoundSaveDesc": "تشغيل صوت تأكيد عند حفظ التقاط الشاشة بنجاح",
     "feedbackSoundQuickSave": "صوت الحفظ السريع",
-    "feedbackSoundQuickSaveDesc": "صوت مخصص للحفظ السريع (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "تشغيل صوت عند الحفظ السريع (Ctrl+Shift+S)"
   },
   "history": {
     "title": "سجل لقطات الشاشة",

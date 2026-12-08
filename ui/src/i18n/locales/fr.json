@@ -874,7 +874,7 @@
     "feedbackSoundSave": "Son d'enregistrement",
     "feedbackSoundSaveDesc": "Joue un son de confirmation lorsque la capture est enregistrée",
     "feedbackSoundQuickSave": "Son d'enregistrement rapide",
-    "feedbackSoundQuickSaveDesc": "Son distinctif pour l'enregistrement rapide (Ctrl+Maj+S)"
+    "feedbackSoundQuickSaveDesc": "Joue un son lors de l'enregistrement rapide (Ctrl+Maj+S)"
   },
   "history": {
     "title": "Historique des captures",

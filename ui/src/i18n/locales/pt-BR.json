@@ -874,7 +874,7 @@
     "feedbackSoundSave": "Som de salvamento",
     "feedbackSoundSaveDesc": "Toca um som de confirmação ao salvar a captura com sucesso",
     "feedbackSoundQuickSave": "Som de salvamento rápido",
-    "feedbackSoundQuickSaveDesc": "Som exclusivo para salvamento rápido (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Toca um som ao salvar rapidamente (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Histórico de Capturas",

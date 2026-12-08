@@ -874,7 +874,7 @@
     "feedbackSoundSave": "Speicher-Sound",
     "feedbackSoundSaveDesc": "Spielt einen Bestätigungston bei erfolgreichem Speichern",
     "feedbackSoundQuickSave": "Schnellspeicher-Sound",
-    "feedbackSoundQuickSaveDesc": "Eigener Ton für Schnellspeichern (Strg+Umschalt+S)"
+    "feedbackSoundQuickSaveDesc": "Spielt einen Ton beim Schnellspeichern (Strg+Umschalt+S)"
   },
   "history": {
     "title": "Screenshot-Verlauf",

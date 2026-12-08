@@ -874,7 +874,7 @@
     "feedbackSoundSave": "Kaydetme sesi",
     "feedbackSoundSaveDesc": "Ekran görüntüsü başarıyla kaydedildiğinde onay sesi çalar",
     "feedbackSoundQuickSave": "Hızlı kaydetme sesi",
-    "feedbackSoundQuickSaveDesc": "Hızlı kaydetme (Ctrl+Shift+S) için ayrı ses"
+    "feedbackSoundQuickSaveDesc": "Hızlı kaydetme (Ctrl+Shift+S) sırasında ses çalar"
   },
   "history": {
     "title": "Yakalama Geçmişi",

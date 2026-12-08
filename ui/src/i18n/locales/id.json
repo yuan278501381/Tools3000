@@ -874,7 +874,7 @@
     "feedbackSoundSave": "Suara penyimpanan",
     "feedbackSoundSaveDesc": "Memutar suara konfirmasi saat tangkapan layar berhasil disimpan",
     "feedbackSoundQuickSave": "Suara penyimpanan cepat",
-    "feedbackSoundQuickSaveDesc": "Suara khusus untuk penyimpanan cepat (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Memutar suara saat menyimpan cepat (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Riwayat Tangkapan Layar",
