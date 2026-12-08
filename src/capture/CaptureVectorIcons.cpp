@@ -1057,38 +1057,41 @@ void CaptureVectorIcons::renderIconWithAccent(ID2D1RenderTarget* rt, ID2D1Factor
             break;
         }
 
-        // ── 30. 二维码 (高呼吸感现代几何 QR：3 枚圆角微晶镂空定位框 + 非对称矢量点阵，16px 锐利零糊块) ──
+        // ── 30. 二维码 (方案 A2 · Apple SF Symbols 级高定现代 QR：3 枚等高通透回字定位框 + 右下 5 点 X 棋盘点阵) ──
         case CaptureIconId::PropQrCode: {
-            const float finderStroke = stroke * 0.96f;
-            const float finderRadius = 1.6f * s;
-            const D2D1_RECT_F finders[3] = {
-                D2D1::RectF(p(3.6f, 3.6f).x, p(3.6f, 3.6f).y, p(9.8f, 9.8f).x, p(9.8f, 9.8f).y),
-                D2D1::RectF(p(14.2f, 3.6f).x, p(14.2f, 3.6f).y, p(20.4f, 9.8f).x, p(20.4f, 9.8f).y),
-                D2D1::RectF(p(3.6f, 14.2f).x, p(3.6f, 14.2f).y, p(9.8f, 20.4f).x, p(9.8f, 20.4f).y),
+            const float finderStroke = stroke * 0.84f;
+            const float finderRadius = 1.35f * s;
+            const float coreHalf = 0.95f;
+            const float coreRadius = 0.35f * s;
+            constexpr float kFinders[3][4] = {
+                { 2.8f,  2.8f, 10.0f, 10.0f },
+                { 14.0f, 2.8f, 21.2f, 10.0f },
+                { 2.8f, 14.0f, 10.0f, 21.2f },
             };
-            auto finderFill = makeSubBrush(0.14f);
-            for (const auto& box : finders) {
-                const auto rr = D2D1::RoundedRect(box, finderRadius, finderRadius);
-                if (finderFill) {
-                    rt->FillRoundedRectangle(rr, finderFill.Get());
-                }
-                rt->DrawRoundedRectangle(rr, brush, finderStroke, roundStroke.Get());
+            for (const auto& f : kFinders) {
+                const auto outer = D2D1::RectF(p(f[0], f[1]).x, p(f[0], f[1]).y, p(f[2], f[3]).x, p(f[2], f[3]).y);
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(outer, finderRadius, finderRadius), brush, finderStroke, roundStroke.Get());
+                const float midX = (f[0] + f[2]) * 0.5f;
+                const float midY = (f[1] + f[3]) * 0.5f;
+                const auto core = D2D1::RectF(
+                    p(midX - coreHalf, midY - coreHalf).x, p(midX - coreHalf, midY - coreHalf).y,
+                    p(midX + coreHalf, midY + coreHalf).x, p(midX + coreHalf, midY + coreHalf).y);
+                rt->FillRoundedRectangle(D2D1::RoundedRect(core, coreRadius, coreRadius), brush);
             }
 
-            // 右下象限非对称现代编码阵（与三枚定位框外缘 20.4 光学齐平，彻底告别死板 2x2 方块）
-            const auto topLeftModule = D2D1::RectF(
-                p(13.9f, 13.9f).x, p(13.9f, 13.9f).y,
-                p(16.3f, 16.3f).x, p(16.3f, 16.3f).y);
-            rt->FillRoundedRectangle(D2D1::RoundedRect(topLeftModule, 0.75f * s, 0.75f * s), brush);
-
-            // 右上精致小转角
-            drawPolyline({ p(18.2f, 14.5f), p(20.1f, 14.5f), p(20.1f, 16.6f) }, false, finderStroke);
-
-            // 左下至右下 L 型连贯折臂
-            drawPolyline({ p(14.5f, 18.2f), p(14.5f, 20.1f), p(17.5f, 20.1f) }, false, finderStroke);
-
-            // 右下圆润终结锚点（圆帽与折臂等粗，保持 16px~32px 全尺寸视觉均衡）
-            rt->DrawLine(p(20.1f, 19.6f), p(20.1f, 20.1f), brush, stroke * 1.04f, roundStroke.Get());
+            // 右下象限 5 颗清晰分离的 X 形棋盘编码模块（绝不首尾闭合为第 4 个方框，100%~200%+ 全 DPI 锐利可辨）
+            const float modRadius = 0.55f * s;
+            constexpr float kModules[5][4] = {
+                { 13.6f, 13.6f, 16.0f, 16.0f },
+                { 19.0f, 13.6f, 21.4f, 16.0f },
+                { 16.3f, 16.3f, 18.7f, 18.7f },
+                { 13.6f, 19.0f, 16.0f, 21.4f },
+                { 19.0f, 19.0f, 21.4f, 21.4f },
+            };
+            for (const auto& m : kModules) {
+                const auto modRect = D2D1::RectF(p(m[0], m[1]).x, p(m[0], m[1]).y, p(m[2], m[3]).x, p(m[2], m[3]).y);
+                rt->FillRoundedRectangle(D2D1::RoundedRect(modRect, modRadius, modRadius), brush);
+            }
             break;
         }
 
