@@ -866,15 +866,15 @@
     "actionShortcutQrCode": "مسح رمز QR",
     "actionShortcutQrCodeDesc": "التعرف على رموز QR دون إنترنت داخل تحديد الالتقاط النشط وعرض لوحة النتائج",
     "feedbackSoundEnabled": "مؤثرات صوت التقاط الشاشة",
-    "feedbackSoundEnabledDesc": "تشغيل صوت قصير عند التثبيت أو النسخ أو الحفظ أو الحفظ السريع لالتقاط الشاشة",
+    "feedbackSoundEnabledDesc": "تشغيل صوت غالق الكاميرا عند التثبيت أو النسخ أو الحفظ أو الحفظ السريع لالتقاط الشاشة",
     "feedbackSoundPaste": "صوت التثبيت",
     "feedbackSoundPasteDesc": "تشغيل صوت غالق الكاميرا عند تثبيت التقاط الشاشة على الشاشة",
     "feedbackSoundCopy": "صوت النسخ",
-    "feedbackSoundCopyDesc": "تشغيل صوت عند نسخ التقاط الشاشة إلى الحافظة",
+    "feedbackSoundCopyDesc": "تشغيل صوت غالق الكاميرا عند نسخ التقاط الشاشة إلى الحافظة",
     "feedbackSoundSave": "صوت الحفظ",
-    "feedbackSoundSaveDesc": "تشغيل صوت تأكيد عند حفظ التقاط الشاشة بنجاح",
+    "feedbackSoundSaveDesc": "تشغيل صوت غالق الكاميرا عند حفظ التقاط الشاشة بنجاح",
     "feedbackSoundQuickSave": "صوت الحفظ السريع",
-    "feedbackSoundQuickSaveDesc": "تشغيل صوت عند الحفظ السريع (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "تشغيل صوت غالق الكاميرا عند الحفظ السريع (Ctrl+Shift+S)"
   },
   "history": {
     "title": "سجل لقطات الشاشة",

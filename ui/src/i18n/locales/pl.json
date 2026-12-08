@@ -866,15 +866,15 @@
     "actionShortcutQrCode": "Skanuj kod QR",
     "actionShortcutQrCodeDesc": "Rozpoznaje kody QR offline w aktywnym zaznaczeniu zrzutu i otwiera panel wyników",
     "feedbackSoundEnabled": "Dźwięki zrzutów ekranu",
-    "feedbackSoundEnabledDesc": "Odtwarza krótki dźwięk przy przypięciu, kopiowaniu, zapisie lub szybkim zapisie",
+    "feedbackSoundEnabledDesc": "Odtwarza dźwięk migawki przy przypięciu, kopiowaniu, zapisie lub szybkim zapisie",
     "feedbackSoundPaste": "Dźwięk przypięcia",
     "feedbackSoundPasteDesc": "Odtwarza dźwięk migawki przy przypięciu zrzutu ekranu do ekranu",
     "feedbackSoundCopy": "Dźwięk kopiowania",
-    "feedbackSoundCopyDesc": "Odtwarza dźwięk przy kopiowaniu zrzutu ekranu do schowka",
+    "feedbackSoundCopyDesc": "Odtwarza dźwięk migawki przy kopiowaniu zrzutu ekranu do schowka",
     "feedbackSoundSave": "Dźwięk zapisu",
-    "feedbackSoundSaveDesc": "Odtwarza dźwięk potwierdzający po udanym zapisie",
+    "feedbackSoundSaveDesc": "Odtwarza dźwięk migawki po udanym zapisie",
     "feedbackSoundQuickSave": "Dźwięk szybkiego zapisu",
-    "feedbackSoundQuickSaveDesc": "Odtwarza dźwięk podczas szybkiego zapisu (Ctrl+Shift+S)"
+    "feedbackSoundQuickSaveDesc": "Odtwarza dźwięk migawki podczas szybkiego zapisu (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Historia zrzutów",
