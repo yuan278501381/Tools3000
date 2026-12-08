@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-08] 贴图外置工具栏悬停走廊与跨窗状态机稳定性加固 (`fix/pin-floating-bar-hover-stability` · `v1.6.36`)
+- **1. 实机定位「鼠标从贴图移至上方外置工具栏偶发消失」及同类交互全部 6 大根因**：
+  1. **大宽图斜向移动两翼盲区**：旧版 `bridge` 仅为贴图顶边与浮条底边之间的扁平矩形缝隙，在 `1260x1260` 等大宽图上从左上/右上斜向直奔居中工具栏时极易提前穿入工具栏两翼空白区被误判离开；
+  2. **幽灵淡出倒计时竞态**：离开贴图瞬间擦边触发 `PinWindow` 的 150ms `Timer 1` 淡出后，鼠标虽在前 140ms 成功落上浮条，但浮条 `WM_MOUSEMOVE` 未反向取消宿主淡出，导致 `m_hoverAlpha <= 0.05f` 到点在鼠标正下方一刀斩杀工具栏；
+  3. **0ms 零宽容瞬杀**：浮条 90ms 巡检对短暂冲过头或擦边无宽限期，单帧出界立即 `hide()`；
+  4. **`TrackMouseEvent(TME_LEAVE)` 一次性消费泄漏**：经浮条桥梁放行 `WM_MOUSELEAVE` 后 `m_isHovering` 仍为 `true`，回贴图后跳过 `if (!m_isHovering)` 永不重注册 `TME_LEAVE`；
+  5. **Tooltip 气泡区未入安全区 + 多贴图跨缝抢夺 + 首帧 16ms 盲窗 / 拖完松手不重显 + 渲染热路径无条件重建浮条**。
+- **2. 世界级统一复合热区根治 (`PinFloatingBarWindow.{h,cpp}`, `PinWindow.{h,cpp}`, `PinWindowInput.cpp`, `PinWindowRender.cpp`)**：
+  - 抽象纯几何 SSOT `PinFloatingBarWindow::isPointInSafeHoverCorridor`：覆盖面板 10dp 安全外扩盒、Tooltip 气泡及小缝隙桥接、以及**四向全边到浮条外缘的安全梯形凸包走廊 (Safe Trapezoid)**（宽图任意角落斜冲工具栏 0 盲区，远离方向迅速脱出不粘滞）；
+  - 复合热区单一仲裁：当非 sticky 外置浮条活跃时，由浮条 `30ms` 轻巡检 + `220ms` 离开宽限期（`kHoverLeaveGraceMs`）统一裁决离开，配合菜单打开态 `shouldPauseAutoHide` 暂停计时、双向 `onHoverEnter()` 即时保活、`PinWindow::m_trackingMouseLeave` 独立状态位、首次悬停 `0.25f` 立显无 16ms 盲窗、拖动松手自动恢复显现；
+  - 新增 `shouldDeferHoverTakeover`（`240ms` 桥接保护窗防紧邻贴图跨 6dp 缝隙被动抢走工具栏）与 `isRequestVisuallyEquivalent` 内容指纹幂等去重（OCR 完成/动画帧期间 0 冗余重绘）；新增 2 组专项单测全绿守护。
+
 ### [2026-12-08] 贴图纯净画布 + 全尺寸统一外置工具栏 + 外扩幽灵边框 (`feat/pin-clean-chrome-separation`)
 - **1. 业务痛点与双轨差异化策略拍板（2026-12-08 负责人确认）**：
   - **痛点**：几乎所有截屏软件（微信/QQ/系统截图/Tools3000）采用 Freeze-First 架构（热键触发先冻屏，贴图未失焦、光标仍在贴图上），导致旧版绘制在 `PinWindow` 主画布内部的蓝色聚焦边框、左上角分组圆钮与右上角 9 键工具条全部被截入二次截图，且遮挡表格首行标题。

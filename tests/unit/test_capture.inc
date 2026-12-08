@@ -23164,6 +23164,148 @@ TEST(PinFloatingBarWindowTest, DockedPlacementAboveFlipBelowAndHorizontalClamp) 
     EXPECT_EQ(fallbackInside.dockSide, PinFloatingBarDockSide::InsideTop);
 }
 
+TEST(PinFloatingBarWindowTest, SafeTrapezoidCorridorCoversDiagonalWidePinTooltipAndFourSides) {
+    using namespace tools3000::capture;
+
+    // 1. 实机高分屏宽图复现（1260x1260 @ (1098,414), DPI=1.50，上方居中工具栏）：
+    //    鼠标从贴图左上角或右上角直线斜向上移向工具栏，整条路径必须 100% 落入安全梯形走廊零盲区！
+    const RECT widePin{1098, 414, 2358, 1674};
+    const RECT aboveBar{1498, 357, 1958, 405};
+    const RECT aboveTip{1660, 314, 1820, 350};
+    for (int step = 0; step <= 10; ++step) {
+        const double t = static_cast<double>(step) / 10.0;
+        const POINT leftDiag{
+            static_cast<LONG>(std::lround(1120.0 + (1510.0 - 1120.0) * t)),
+            static_cast<LONG>(std::lround(414.0 + (380.0 - 414.0) * t))
+        };
+        EXPECT_TRUE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+            widePin, aboveBar, aboveTip, PinFloatingBarDockSide::Above, 1.5f, leftDiag))
+            << "Left-diagonal trajectory point (" << leftDiag.x << "," << leftDiag.y << ") fell into blind zone";
+
+        const POINT rightDiag{
+            static_cast<LONG>(std::lround(2330.0 + (1940.0 - 2330.0) * t)),
+            static_cast<LONG>(std::lround(414.0 + (380.0 - 414.0) * t))
+        };
+        EXPECT_TRUE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+            widePin, aboveBar, aboveTip, PinFloatingBarDockSide::Above, 1.5f, rightDiag))
+            << "Right-diagonal trajectory point (" << rightDiag.x << "," << rightDiag.y << ") fell into blind zone";
+    }
+
+    // 鼠标上滑进入悬停 Tooltip 气泡及两者间 7px 小缝隙，绝不误判为离开
+    EXPECT_TRUE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+        widePin, aboveBar, aboveTip, PinFloatingBarDockSide::Above, 1.5f, POINT{1740, 353}));
+    EXPECT_TRUE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+        widePin, aboveBar, aboveTip, PinFloatingBarDockSide::Above, 1.5f, POINT{1740, 330}));
+
+    // 真正朝远离工具栏的远左上/远右上/高空离开，必须干净返回 false（绝不粘滞关不掉）
+    EXPECT_FALSE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+        widePin, aboveBar, aboveTip, PinFloatingBarDockSide::Above, 1.5f, POINT{1110, 345}));
+    EXPECT_FALSE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+        widePin, aboveBar, aboveTip, PinFloatingBarDockSide::Above, 1.5f, POINT{2340, 345}));
+    EXPECT_FALSE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+        widePin, aboveBar, aboveTip, PinFloatingBarDockSide::Above, 1.5f, POINT{1740, 260}));
+
+    // 2. 下方 / 右侧外沿 / 左侧外沿三向对称安全梯形校验
+    const RECT belowBar{1498, 1683, 1958, 1731};
+    EXPECT_TRUE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+        widePin, belowBar, RECT{}, PinFloatingBarDockSide::Below, 1.5f, POINT{1320, 1698}));
+    EXPECT_FALSE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+        widePin, belowBar, RECT{}, PinFloatingBarDockSide::Below, 1.5f, POINT{1110, 1735}));
+
+    const RECT tallPin{500, 10, 900, 1020};
+    const RECT rightBar{909, 10, 1260, 58};
+    EXPECT_TRUE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+        tallPin, rightBar, RECT{}, PinFloatingBarDockSide::RightOutside, 1.5f, POINT{940, 420}));
+    EXPECT_FALSE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+        tallPin, rightBar, RECT{}, PinFloatingBarDockSide::RightOutside, 1.5f, POINT{1220, 800}));
+
+    const RECT leftBar{140, 10, 491, 58};
+    EXPECT_TRUE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+        tallPin, leftBar, RECT{}, PinFloatingBarDockSide::LeftOutside, 1.5f, POINT{460, 420}));
+    EXPECT_FALSE(PinFloatingBarWindow::isPointInSafeHoverCorridor(
+        tallPin, leftBar, RECT{}, PinFloatingBarDockSide::LeftOutside, 1.5f, POINT{180, 800}));
+}
+
+TEST(PinFloatingBarWindowTest, IdempotentShowOrUpdateHoverKeepAliveAndMultiPinTakeoverDefer) {
+    using namespace tools3000::capture;
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Tools3000_DummyPinOwnerForBarStabilityTest";
+    RegisterClassExW(&wc);
+
+    HWND ownerA = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"", WS_POPUP | WS_VISIBLE,
+        300, 320, 520, 260, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND ownerB = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        wc.lpszClassName, L"", WS_POPUP | WS_VISIBLE,
+        300, 80, 520, 234, nullptr, nullptr, wc.hInstance, nullptr);
+    ASSERT_NE(ownerA, nullptr);
+    ASSERT_NE(ownerB, nullptr);
+
+    RECT rcA{};
+    ASSERT_TRUE(GetWindowRect(ownerA, &rcA));
+
+    auto& bar = PinFloatingBarWindow::instance();
+    int hoverEnterCalls = 0;
+    PinFloatingBarShowRequest req{};
+    req.ownerHwnd = ownerA;
+    req.pinScreenRect = rcA;
+    req.dpiScale = 1.0f;
+    req.kind = PinFloatingBarKind::HoverToolbar;
+    req.sticky = false;
+    req.preferAbove = true;
+    PinFloatingBarItem item{};
+    item.commandId = 2;
+    item.icon = CaptureIconId::ActionInvert;
+    item.tooltip = L"Invert Colors";
+    item.hasIcon = true;
+    req.items.push_back(item);
+    req.onHoverEnter = [&hoverEnterCalls]() { ++hoverEnterCalls; };
+
+    bar.showOrUpdate(req);
+    ASSERT_TRUE(bar.isVisible());
+    const uint64_t countAfterFirst = bar.renderCountForTest();
+    EXPECT_GE(countAfterFirst, 1u);
+
+    // 1. 幂等去重：OCR 回调/动画重绘多次推送等价请求时，0 冗余重绘、不重置状态
+    bar.showOrUpdate(req);
+    bar.showOrUpdate(req);
+    EXPECT_EQ(bar.renderCountForTest(), countAfterFirst);
+
+    // 仅当按钮激活态真实变化时才触发一次增量重绘
+    req.items[0].isActive = true;
+    bar.showOrUpdate(req);
+    EXPECT_EQ(bar.renderCountForTest(), countAfterFirst + 1u);
+
+    // 2. 多贴图紧邻防跨缝抢夺：光标穿过 A 与其上方工具栏的 6px 缝隙时，紧邻上方贴图 B 必须礼貌让行
+    const RECT barPanelRc = bar.panelScreenRect();
+    const POINT seamPt{(barPanelRc.left + barPanelRc.right) / 2, rcA.top - 3};
+    EXPECT_TRUE(bar.shouldDeferHoverTakeover(ownerB, seamPt));
+    // 而光标远离 A 的走廊来到 B 的顶部区域时，B 可以正常接管
+    EXPECT_FALSE(bar.shouldDeferHoverTakeover(ownerB, POINT{400, 100}));
+
+    // 3. 双向悬停保活：鼠标移入外置浮条立即触发 onHoverEnter 回调取消宿主淡出倒计时
+    HWND barHwnd = bar.hwnd();
+    ASSERT_NE(barHwnd, nullptr);
+    RECT btnScr{};
+    ASSERT_TRUE(bar.itemScreenRectByCommand(2, btnScr));
+    POINT btnClient{(btnScr.left + btnScr.right) / 2, (btnScr.top + btnScr.bottom) / 2};
+    ASSERT_TRUE(ScreenToClient(barHwnd, &btnClient));
+    SendMessageW(barHwnd, WM_MOUSEMOVE, 0, MAKELPARAM(btnClient.x, btnClient.y));
+    EXPECT_GE(hoverEnterCalls, 1);
+
+    bar.hideIfOwnedBy(ownerA);
+    EXPECT_FALSE(bar.isVisible());
+    DestroyWindow(ownerA);
+    DestroyWindow(ownerB);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+}
+
 TEST(PinBorderChromeWindowTest, OuterStripsAreNonOverlappingExcludeCaptureAndKeepCanvasPure) {
     using namespace tools3000::capture;
 

@@ -240,6 +240,7 @@ bool PinWindow::compressCpuImagesToCold() {
 }
 
 void PinWindow::enterHiddenDormantState() {
+    m_trackingMouseLeave = false;
     if (m_hwnd) {
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
