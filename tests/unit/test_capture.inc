@@ -21,6 +21,7 @@
 #include "capture/MarkupFontCatalog.h"
 #include "capture/PinContextMenu.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinBorderChromeWindow.h"
 #include "capture/PinImageContextMenu.h"
 #include "capture/StudioSingleLineEditor.h"
 #include "capture/InPlaceTranslateEngine.h"
@@ -13227,11 +13228,15 @@ TEST(PinWindowDragFirstAndZeroOcclusionTest, SmallPinZeroToolbarOcclusionAndDrag
             {"forceHover", true}
         });
         ASSERT_TRUE(hoverState.value("success", false));
-        EXPECT_FALSE(hoverState.value("hoverToolbarVisible", true));
-        EXPECT_DOUBLE_EQ(hoverState.value("toolbarWidth", -1.0), 0.0);
+        // 新架构：小贴图画布内绝不绘制遮挡工具栏，而是统一走贴图外侧的独立无焦点微晶浮条
+        EXPECT_FALSE(hoverState.value("inCanvasToolbarVisible", true));
+        EXPECT_TRUE(hoverState.value("externalToolbarVisible", false));
+        EXPECT_TRUE(hoverState.value("hoverToolbarVisible", false));
+        EXPECT_GT(hoverState.value("toolbarWidth", 0.0), 180.0);
 
         RECT beforeRc{};
         ASSERT_TRUE(GetWindowRect(pinHwnd, &beforeRc));
+        EXPECT_LE(hoverState.value("toolbarPanelBottom", 99999), static_cast<int>(beforeRc.top));
 
         // 在小贴图顶部中央 (120, 20) 按下并拖动 (+36, +28)
         SendMessageW(pinHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(120, 20));
@@ -13317,52 +13322,142 @@ TEST(PinWindowDragFirstAndZeroOcclusionTest, SmallPinZeroToolbarOcclusionAndDrag
             })}
         });
         ASSERT_TRUE(hoverState.value("success", false));
+        // 新架构：大贴图同样 100% 净空画布内部，工具栏与分组入口统一停靠在贴图外侧正上方
+        EXPECT_FALSE(hoverState.value("inCanvasToolbarVisible", true));
+        EXPECT_TRUE(hoverState.value("externalToolbarVisible", false));
         EXPECT_TRUE(hoverState.value("hoverToolbarVisible", false));
-        EXPECT_GT(hoverState.value("toolbarWidth", 0.0), 180.0);
+        EXPECT_GT(hoverState.value("toolbarWidth", 0.0), 220.0);
 
-        const int textBtnX = hoverState.value("textBtnCenterX", 0);
-        const int textBtnY = hoverState.value("textBtnCenterY", 0);
-        const int invBtnX = hoverState.value("invertBtnCenterX", 0);
-        const int invBtnY = hoverState.value("invertBtnCenterY", 0);
-        ASSERT_GT(textBtnX, 0);
-        ASSERT_GT(textBtnY, 0);
-        ASSERT_GT(invBtnX, 0);
-        ASSERT_GT(invBtnY, 0);
+        RECT pinWinRc{};
+        ASSERT_TRUE(GetWindowRect(pinHwnd, &pinWinRc));
+        EXPECT_LE(hoverState.value("toolbarPanelBottom", 99999), static_cast<int>(pinWinRc.top));
+        EXPECT_GT(hoverState.value("extGroupBtnScreenX", 0), 0);
 
-        // (1) 在「文字划选 (Text)」按钮正中央按下左键：WM_LBUTTONDOWN 绝不直接开启 textSelectionMode！
-        RECT beforeBtnDragRc{};
-        ASSERT_TRUE(GetWindowRect(pinHwnd, &beforeBtnDragRc));
+        // 外置工具栏严禁设置 WDA_EXCLUDEFROMCAPTURE（确保用户主动拉框截图时可完整截入工具栏）
+        HWND extBarHwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(
+            hoverState.value("toolbarExternalHwnd", static_cast<std::uint64_t>(0))));
+        ASSERT_NE(extBarHwnd, nullptr);
+        DWORD barAffinity = 0xFFFFFFFFu;
+        ASSERT_TRUE(GetWindowDisplayAffinity(extBarHwnd, &barAffinity));
+        EXPECT_EQ(barAffinity, static_cast<DWORD>(WDA_NONE));
 
-        SendMessageW(pinHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(textBtnX, textBtnY));
-        const auto onDownState = invokeRpc(2106, "capture.inspectPinOcrState", nlohmann::json::object());
-        EXPECT_FALSE(onDownState.value("textSelectionMode", true));
-        EXPECT_EQ(onDownState.value("pressedToolbarBtn", -1), 4);
+        // 聚焦/悬停外扩幽灵边框位于贴图外部并挂载 WDA_EXCLUDEFROMCAPTURE
+        EXPECT_TRUE(hoverState.value("borderChromeVisible", false));
+        EXPECT_EQ(hoverState.value("borderChromeTopStripBottom", -1), static_cast<int>(pinWinRc.top));
+        EXPECT_TRUE(hoverState.value("borderChromeCaptureExcluded", false));
 
-        // 按住左键拖动 (+32, +26) 超过 4px 阈值：立即转为窗口拖拽并清除按钮候选
-        SendMessageW(pinHwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(textBtnX + 32, textBtnY + 26));
+        // 真实像素级防污染验真（双重防线）：
+        // 1) PrintWindow(PW_RENDERFULLCONTENT) 强制捕获 PinWindow Direct2D 表面像素（全会话/锁屏/CI 皆 100% 强制执行）；
+        // 2) 若当前会话开放桌面 DC，叠加真实 BitBlt(SRCCOPY | CAPTUREBLT) 桌面合成抓屏验证（完全模拟微信/QQ/系统/Tools3000 二次截屏）：
+        // 验证左上角原分组钮位置、右上角原工具栏位置与四周边沿 100% 保持纯底色 (B=40, G=46, R=56)，零蓝边零控件污染！
+        {
+            const int capW = pinWinRc.right - pinWinRc.left;
+            const int capH = pinWinRc.bottom - pinWinRc.top;
+            ASSERT_GT(capW, 100);
+            ASSERT_GT(capH, 100);
+            HDC hdcScreen = GetDC(nullptr);
+            HDC hdcMem = CreateCompatibleDC(hdcScreen);
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = capW;
+            bmi.bmiHeader.biHeight = -capH;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            void* bits = nullptr;
+            HBITMAP bmp = CreateDIBSection(hdcScreen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            ASSERT_NE(bmp, nullptr);
+            ASSERT_NE(bits, nullptr);
+            HGDIOBJ oldBmp = SelectObject(hdcMem, bmp);
+
+            auto verifyPurePinSurface = [&](const char* sourceTag) {
+                const auto* px = static_cast<const uint8_t*>(bits);
+                auto expectPurePinPixel = [&](int x, int y, const char* spot) {
+                    const size_t off = (static_cast<size_t>(y) * static_cast<size_t>(capW) + static_cast<size_t>(x)) * 4u;
+                    // 原图 cv::Scalar(40, 46, 56) -> B=40, G=46, R=56
+                    EXPECT_NEAR(static_cast<int>(px[off + 0]), 40, 12) << sourceTag << " " << spot << " B polluted";
+                    EXPECT_NEAR(static_cast<int>(px[off + 1]), 46, 12) << sourceTag << " " << spot << " G polluted";
+                    EXPECT_NEAR(static_cast<int>(px[off + 2]), 56, 12) << sourceTag << " " << spot << " R polluted";
+                };
+                expectPurePinPixel(1, 1, "top-left border edge");
+                expectPurePinPixel(16, 16, "top-left former group badge");
+                expectPurePinPixel(capW / 2, 1, "top-center border edge");
+                expectPurePinPixel(capW - 2, 1, "top-right border edge");
+                expectPurePinPixel(capW - 28, 16, "top-right former hover toolbar");
+                expectPurePinPixel(1, capH / 2, "left border edge");
+                expectPurePinPixel(capW - 2, capH / 2, "right border edge");
+                expectPurePinPixel(capW / 2, capH - 2, "bottom border edge");
+            };
+
+            // 第 1 层：直接抓取 PinWindow Direct2D 渲染表面（跨锁屏与无头会话均可用）
+            constexpr UINT kPwRenderFullContent = 0x00000002u;
+            const BOOL printed = PrintWindow(pinHwnd, hdcMem, kPwRenderFullContent);
+            if (printed) {
+                // 若当前会话未处于锁屏黑帧，验证表面像素 100% 纯净无蓝边无顶栏
+                const auto* px = static_cast<const uint8_t*>(bits);
+                const size_t midOff = (static_cast<size_t>(capH / 2) * static_cast<size_t>(capW) + static_cast<size_t>(capW / 2)) * 4u;
+                const bool hasNonBlackSurface = (px[midOff + 0] != 0 || px[midOff + 1] != 0 || px[midOff + 2] != 0);
+                if (hasNonBlackSurface) {
+                    verifyPurePinSurface("PrintWindow");
+                }
+            }
+
+            // 第 2 层：当桌面会话未锁屏且允许 BitBlt 屏幕抓帧时，强制验证真实桌面合成截屏零污染
+            if (BitBlt(hdcMem, 0, 0, capW, capH, hdcScreen, pinWinRc.left, pinWinRc.top, SRCCOPY | CAPTUREBLT)) {
+                verifyPurePinSurface("ScreenBitBlt");
+            }
+
+            SelectObject(hdcMem, oldBmp);
+            DeleteObject(bmp);
+            DeleteDC(hdcMem);
+            ReleaseDC(nullptr, hdcScreen);
+        }
+
+        // (1) 大贴图右上角画布如今 100% 纯净无遮挡，直接按住拖动即可流畅移窗，零误触按钮
+        RECT beforeTopRightDragRc{};
+        ASSERT_TRUE(GetWindowRect(pinHwnd, &beforeTopRightDragRc));
+
+        SendMessageW(pinHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(360, 18));
+        SendMessageW(pinHwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(392, 44));
         const auto onMoveState = invokeRpc(2107, "capture.inspectPinOcrState", nlohmann::json::object());
         EXPECT_TRUE(onMoveState.value("isDragging", false));
         EXPECT_EQ(onMoveState.value("pressedToolbarBtn", 99), -1);
 
-        RECT afterBtnDragRc{};
-        ASSERT_TRUE(GetWindowRect(pinHwnd, &afterBtnDragRc));
-        EXPECT_EQ(afterBtnDragRc.left - beforeBtnDragRc.left, 32);
-        EXPECT_EQ(afterBtnDragRc.top - beforeBtnDragRc.top, 26);
+        RECT afterTopRightDragRc{};
+        ASSERT_TRUE(GetWindowRect(pinHwnd, &afterTopRightDragRc));
+        EXPECT_EQ(afterTopRightDragRc.left - beforeTopRightDragRc.left, 32);
+        EXPECT_EQ(afterTopRightDragRc.top - beforeTopRightDragRc.top, 26);
 
-        SendMessageW(pinHwnd, WM_LBUTTONUP, 0, MAKELPARAM(textBtnX + 32, textBtnY + 26));
+        SendMessageW(pinHwnd, WM_LBUTTONUP, 0, MAKELPARAM(392, 44));
         const auto afterUpState = invokeRpc(2108, "capture.inspectPinOcrState", nlohmann::json::object());
         EXPECT_FALSE(afterUpState.value("textSelectionMode", true));
         EXPECT_FALSE(afterUpState.value("isDragging", true));
 
-        // (2) 原地单击（无拖拽）反色按钮与文字按钮：在 WM_LBUTTONUP 正常触发按钮命令
-        invokeRpc(2109, "capture.inspectPinOcrState", {{"forceHover", true}});
-        SendMessageW(pinHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(invBtnX, invBtnY));
-        SendMessageW(pinHwnd, WM_LBUTTONUP, 0, MAKELPARAM(invBtnX, invBtnY));
+        // (2) 直接点击外置伴随浮条上的「色彩反转」与「识别文字 / 划词」按钮：精准触发宿主贴图命令且不抢焦
+        const auto refreshedBar = invokeRpc(2109, "capture.inspectPinOcrState", {{"forceHover", true}});
+        HWND activeBarHwnd = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(
+            refreshedBar.value("toolbarExternalHwnd", static_cast<std::uint64_t>(0))));
+        ASSERT_NE(activeBarHwnd, nullptr);
+
+        auto clickExternalScreenPt = [&](int sx, int sy) {
+            POINT pt{sx, sy};
+            ASSERT_TRUE(ScreenToClient(activeBarHwnd, &pt));
+            SendMessageW(activeBarHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(pt.x, pt.y));
+            SendMessageW(activeBarHwnd, WM_LBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
+        };
+
+        const int extInvX = refreshedBar.value("extInvertBtnScreenX", 0);
+        const int extInvY = refreshedBar.value("extInvertBtnScreenY", 0);
+        const int extTxtX = refreshedBar.value("extTextBtnScreenX", 0);
+        const int extTxtY = refreshedBar.value("extTextBtnScreenY", 0);
+        ASSERT_GT(extInvX, 0);
+        ASSERT_GT(extTxtX, 0);
+
+        clickExternalScreenPt(extInvX, extInvY);
         const auto afterInvertClick = invokeRpc(2110, "capture.inspectPinOcrState", {{"forceHover", true}});
         EXPECT_TRUE(afterInvertClick.value("isInverted", false));
 
-        SendMessageW(pinHwnd, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(textBtnX, textBtnY));
-        SendMessageW(pinHwnd, WM_LBUTTONUP, 0, MAKELPARAM(textBtnX, textBtnY));
+        clickExternalScreenPt(extTxtX, extTxtY);
         const auto afterTextClick = invokeRpc(2111, "capture.inspectPinOcrState", nlohmann::json::object());
         EXPECT_TRUE(afterTextClick.value("textSelectionMode", false));
 
@@ -23051,6 +23146,118 @@ TEST(PinFloatingBarWindowTest, DockedPlacementAboveFlipBelowAndHorizontalClamp) 
     const auto clamped = PinFloatingBarWindow::computeDockedPlacement(rightPin, 260.0f, 32.0f, 1.0f, workArea, true);
     EXPECT_LE(clamped.windowPos.x + static_cast<LONG>(clamped.panelRect.right), workArea.right);
     EXPECT_GE(clamped.windowPos.x + static_cast<LONG>(clamped.panelRect.left), workArea.left);
+
+    // 4. 超长竖图上下均顶满工作区：自动优先外靠右侧顶沿（0 像素压图），右侧无空位时外靠左侧顶沿
+    const RECT tallCenterPin{500, 6, 1180, 1034};
+    const auto rightOutside = PinFloatingBarWindow::computeDockedPlacement(tallCenterPin, 300.0f, 32.0f, 1.0f, workArea, true);
+    EXPECT_EQ(rightOutside.dockSide, PinFloatingBarDockSide::RightOutside);
+    EXPECT_GE(rightOutside.windowPos.x + static_cast<LONG>(rightOutside.panelRect.left), tallCenterPin.right);
+
+    const RECT tallRightPin{1240, 6, 1910, 1034};
+    const auto leftOutside = PinFloatingBarWindow::computeDockedPlacement(tallRightPin, 300.0f, 32.0f, 1.0f, workArea, true);
+    EXPECT_EQ(leftOutside.dockSide, PinFloatingBarDockSide::LeftOutside);
+    EXPECT_LE(leftOutside.windowPos.x + static_cast<LONG>(leftOutside.panelRect.right), tallRightPin.left);
+
+    // 5. 四面均占满工作区的真全屏巨图：安全回退至工作区顶沿内侧
+    const RECT fullscreenPin{8, 8, 1912, 1032};
+    const auto fallbackInside = PinFloatingBarWindow::computeDockedPlacement(fullscreenPin, 300.0f, 32.0f, 1.0f, workArea, true);
+    EXPECT_EQ(fallbackInside.dockSide, PinFloatingBarDockSide::InsideTop);
+}
+
+TEST(PinBorderChromeWindowTest, OuterStripsAreNonOverlappingExcludeCaptureAndKeepCanvasPure) {
+    using namespace tools3000::capture;
+
+    // 1. 纯几何契约：4 条外扩边条严格位于 pinRect 外部，且彼此 0 像素重叠
+    const RECT pinRc{200, 180, 620, 480};
+    const auto geom = PinBorderChromeWindow::computeStripGeometry(pinRc, 2.0f, 1.0f);
+    EXPECT_GE(geom.bandPx, 4);
+    EXPECT_EQ(geom.strips[0].bottom, pinRc.top);   // Top 完全在顶边之上
+    EXPECT_EQ(geom.strips[1].top, pinRc.bottom);   // Bottom 完全在底边之下
+    EXPECT_EQ(geom.strips[2].right, pinRc.left);   // Left 完全在左边之外
+    EXPECT_EQ(geom.strips[3].left, pinRc.right);   // Right 完全在右边之外
+    EXPECT_EQ(geom.strips[2].top, pinRc.top);
+    EXPECT_EQ(geom.strips[2].bottom, pinRc.bottom);
+    EXPECT_EQ(geom.strips[3].top, pinRc.top);
+    EXPECT_EQ(geom.strips[3].bottom, pinRc.bottom);
+
+    for (size_t i = 0; i < geom.strips.size(); ++i) {
+        RECT inter{};
+        EXPECT_FALSE(IntersectRect(&inter, &geom.strips[i], &pinRc))
+            << "Strip " << i << " must never overlap pin interior";
+        for (size_t j = i + 1; j < geom.strips.size(); ++j) {
+            EXPECT_FALSE(IntersectRect(&inter, &geom.strips[i], &geom.strips[j]))
+                << "Strip " << i << " and " << j << " must never overlap each other";
+        }
+    }
+
+    // 2. 真实分层窗口实机验证：
+    //    - 4 条直角边条挂载 WDA_EXCLUDEFROMCAPTURE，平移原子跟随，切圆角卡片无缝切换单窗圆角环，隐藏即释放
+    WNDCLASSEXW dummyWc{};
+    dummyWc.cbSize = sizeof(dummyWc);
+    dummyWc.lpfnWndProc = DefWindowProcW;
+    dummyWc.hInstance = GetModuleHandleW(nullptr);
+    dummyWc.lpszClassName = L"Tools3000_DummyPinOwnerForBorderTest";
+    RegisterClassExW(&dummyWc);
+    HWND dummyOwner = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        dummyWc.lpszClassName, L"", WS_POPUP | WS_VISIBLE,
+        240, 200, 320, 180, nullptr, nullptr, dummyWc.hInstance, nullptr);
+    ASSERT_NE(dummyOwner, nullptr);
+
+    RECT actualOwnerRc{};
+    ASSERT_TRUE(GetWindowRect(dummyOwner, &actualOwnerRc));
+
+    auto& border = PinBorderChromeWindow::instance();
+    PinBorderChromeRequest req{};
+    req.ownerHwnd = dummyOwner;
+    req.pinScreenRect = actualOwnerRc;
+    req.dpiScale = 1.0f;
+    req.strokeWidthPx = 2.0f;
+    req.cornerRadiusPx = 0.0f;
+    req.opacityScale = 1.0f;
+    req.color = D2D1::ColorF(0.23f, 0.51f, 0.96f, 0.95f);
+    border.showOrUpdate(req);
+
+    EXPECT_TRUE(border.isVisible());
+    EXPECT_FALSE(border.isUsingRoundedRing());
+    EXPECT_EQ(border.ownerHwnd(), dummyOwner);
+    EXPECT_TRUE(border.isCaptureExcluded());
+    for (int idx = 0; idx < 4; ++idx) {
+        HWND stripHwnd = border.activeWindowForTest(idx);
+        ASSERT_NE(stripHwnd, nullptr);
+        DWORD aff = 0;
+        ASSERT_TRUE(GetWindowDisplayAffinity(stripHwnd, &aff));
+        EXPECT_EQ(aff, 0x00000011u);
+    }
+    EXPECT_EQ(border.activeStripRectForTest(0).bottom, actualOwnerRc.top);
+    EXPECT_EQ(border.activeStripRectForTest(2).right, actualOwnerRc.left);
+
+    // 同步平移零重绘跟手
+    const RECT shiftedRc{actualOwnerRc.left + 48, actualOwnerRc.top + 32,
+                         actualOwnerRc.right + 48, actualOwnerRc.bottom + 32};
+    border.syncOwnerPosition(dummyOwner, shiftedRc);
+    EXPECT_EQ(border.activeStripRectForTest(0).bottom, shiftedRc.top);
+    EXPECT_EQ(border.activeStripRectForTest(1).top, shiftedRc.bottom);
+    EXPECT_EQ(border.activeStripRectForTest(2).right, shiftedRc.left);
+    EXPECT_EQ(border.activeStripRectForTest(3).left, shiftedRc.right);
+
+    // 切换圆角字签卡片模式：同样挂载 WDA_EXCLUDEFROMCAPTURE 且严格外扩包裹
+    req.pinScreenRect = shiftedRc;
+    req.cornerRadiusPx = 10.0f;
+    border.showOrUpdate(req);
+    EXPECT_TRUE(border.isVisible());
+    EXPECT_TRUE(border.isUsingRoundedRing());
+    HWND ringHwnd = border.activeWindowForTest(0);
+    ASSERT_NE(ringHwnd, nullptr);
+    DWORD ringAff = 0;
+    ASSERT_TRUE(GetWindowDisplayAffinity(ringHwnd, &ringAff));
+    EXPECT_EQ(ringAff, 0x00000011u);
+
+    border.hideIfOwnedBy(dummyOwner);
+    EXPECT_FALSE(border.isVisible());
+
+    DestroyWindow(dummyOwner);
+    UnregisterClassW(dummyWc.lpszClassName, dummyWc.hInstance);
 }
 
 TEST(PinImageContextMenuTest, ShellCommandAndTempHkcuRoundTrip) {

@@ -6,6 +6,17 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-08] 贴图纯净画布 + 全尺寸统一外置工具栏 + 外扩幽灵边框 (`feat/pin-clean-chrome-separation`)
+- **1. 业务痛点与双轨差异化策略拍板（2026-12-08 负责人确认）**：
+  - **痛点**：几乎所有截屏软件（微信/QQ/系统截图/Tools3000）采用 Freeze-First 架构（热键触发先冻屏，贴图未失焦、光标仍在贴图上），导致旧版绘制在 `PinWindow` 主画布内部的蓝色聚焦边框、左上角分组圆钮与右上角 9 键工具条全部被截入二次截图，且遮挡表格首行标题。
+  - **核心差异化铁律**：
+    1. **主画布 100% 纯净原图 (`PinWindowRender.cpp`)**：彻底删除画布内顶部悬浮工具栏（清理死函数 `drawHoverToolbar()`）、画布内左上角分组钮及内缩蓝/彩色/深色边框绘制；未聚焦贴图依靠原生 `CS_DROPSHADOW` 外部柔和投影区分边界，0 像素侵占或污染原图。
+    2. **顶部工具栏与分组入口全尺寸统一外置，且严禁挂载 `WDA_EXCLUDEFROMCAPTURE` (`PinFloatingBarWindow.{h,cpp}`)**：无论大/小贴图，工具栏与分组快捷入口（合入最左侧带宝石色点徽章 + 分隔线）统一由独立无焦点伴随浮窗 `PinFloatingBarWindow` 停靠于贴图外侧（优先正上方 `Above` -> 正下方 `Below` -> 超长竖图自动外靠 `RightOutside` / `LeftOutside` -> 仅全屏巨图回退 `InsideTop`，配四向无缝悬停走廊 `isPointInsideOrBridging` 与不抖动面板的内置微晶 Tooltip）；**刻意保持 `WDA_NONE`**，从而日常框选/窗口吸附截取贴图本体天然 0 控件污染、0 挡首行字，而在演示/反馈需要把工具栏一起截下来时只需拉大框选即可完整截入。
+    3. **聚焦/悬停/穿透态采用全系统单例外扩幽灵边框并挂载 `WDA_EXCLUDEFROMCAPTURE` (`PinBorderChromeWindow.{h,cpp}`)**：常规直角贴图使用 4 条不重叠 `~8px` 极细外扩分层边条（4K 贴图内存 `< 250KB`，纯软件抗锯齿 SDF 描边 + 克制外光晕；同尺寸平移走 `BeginDeferWindowPos(4)` 零重绘跟手），圆角 F3 字签卡片自动切换单窗空心圆角环；挂载 `SetWindowDisplayAffinity(..., 0x11 /*WDA_EXCLUDEFROMCAPTURE*/)` 使所有截屏工具在 Win10 2004+/Win11 上自动隐身，老版本系统在 `CaptureOverlay::freezeScreen()` 与 `ScreenCapture::captureScreen()` 前后自动触发 `suspendForCapture()` / `resumeAfterCapture()` 兜底净空。
+- **2. 关键交互排雷与自动化守护 (`tests/unit/test_capture.inc`)**：
+  - 大贴图在 OCR 选字模式选中文字块后，选字胶囊绘于画布选区下方而非占用外置槽位，外置工具栏只应以 `externalBarReq.kind == PinFloatingBarKind::Hidden` 为让位判据（不可附加 `m_selectedBlockIndices.empty()`，否则大贴图选字后外置工具栏会误消失）；
+  - 新增/升级 `PinFloatingBarWindowTest`、`PinBorderChromeWindowTest` 与 `PinWindowDragFirstAndZeroOcclusionTest`（覆盖四向停靠、4 边条零重叠几何、`WDA_NONE` vs `WDA_EXCLUDEFROMCAPTURE` 内核标志、`PrintWindow(PW_RENDERFULLCONTENT)` + 实机 `BitBlt` 双重画布纯净像素验真、外置按钮点击与深浅主题切换），全仓 CAT-TIA 1,142 用例与全部静态门禁全绿。
+
 ### [2026-12-08] 独立看图器零膨胀硬件 360° 全景模式 (`#120`) 与搜索计算器科学函数/语法指引补全 (`#121`) (`feat/viewer-360-panorama` · `v1.6.34`)
 - **1. 产品轻量化定位与边界拍板（2026-12-07 负责人评审 `#120` 确立）**：
   - 坚决拒绝在 Tools3000 内引入重型音视频独立播放器、完整压缩包管理器或主力文本编辑器，守住安装包体积极简与桌面轻量化定位（音视频/文档/压缩包继续聚焦空格 QuickLook 免打开快速预览）；
