@@ -1612,8 +1612,8 @@ void PinWindow::render() {
         m_btnCardQuickCopyRect = {};
         m_btnCardSelectTextRect = {};
         if (externalBarReq.kind == PinFloatingBarKind::Hidden &&
-            m_hoverAlpha > 0.05f && !m_isSelectingText && !m_isDragging && !m_resizeDrag.active() &&
-            m_editingTextReplaceIdx < 0) {
+            m_isHovering && m_hoverAlpha > 0.05f && !m_isSelectingText && !m_isDragging &&
+            !m_resizeDrag.active() && m_editingTextReplaceIdx < 0) {
             const PinHoverToolbarOptions tbOpts = configuredHoverToolbarOptions();
             const bool translateActive = isShowingTranslation() || isTranslationInFlight();
             const bool isZh = tools3000::core::isUiLanguageChinese();
@@ -2140,6 +2140,11 @@ void PinWindow::render() {
         externalBarReq.onHoverLeave = [weakSelf]() {
             if (auto p = weakSelf.lock(); p && p->isAlive()) {
                 p->onExternalFloatingBarHoverLeave();
+            }
+        };
+        externalBarReq.onOwnershipLost = [weakSelf]() {
+            if (auto p = weakSelf.lock(); p && p->isAlive()) {
+                p->onExternalFloatingBarOwnershipLost();
             }
         };
         externalBarReq.shouldPauseAutoHide = []() noexcept {

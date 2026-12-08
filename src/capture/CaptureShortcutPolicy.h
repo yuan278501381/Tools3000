@@ -578,6 +578,16 @@ public:
             }
         }
 
+        // 4b. 自动探测态（Selecting 且未开始拖拽）直接按带修饰键/功能键的识别二维码快捷键（默认 Ctrl+Q），
+        //     自动锁定当前智能探测窗口并立即解码，彻底告别「悬停窗上按 Ctrl+Q 毫无反应」的割裂感。
+        if (!hasSelection && isScreenshotMode && ctx.overlayState == OverlayState::Selecting && !ctx.dragging) {
+            const bool isModifiedOrFunctionKey = ctrl || alt || win || (vk >= VK_F1 && vk <= VK_F24);
+            if (isModifiedOrFunctionKey && actionShortcuts.qrCode.matches(vk, ctrl, shift, alt, win)) {
+                out.action = CaptureShortcutAction::ScanQrCodeSelection;
+                return out;
+            }
+        }
+
         // 5. Alt 组合键专属路由（避免落入无修饰单键误触）
         if (alt) {
             if (!ctrl && !win && hasSelection) {
@@ -708,6 +718,13 @@ public:
             // Enter 确认智能探测窗口截图
             if (!shift && vk == VK_RETURN) {
                 out.action = CaptureShortcutAction::ConfirmOrCommitUi;
+                return out;
+            }
+
+            // 无修饰单键二维码快捷键在 Selecting 态不与 WASD/C/K/I/Enter 冲突时同样支持一键直扫
+            if (isScreenshotMode && ctx.overlayState == OverlayState::Selecting && !ctx.dragging &&
+                actionShortcuts.qrCode.matches(vk, ctrl, shift, alt, win)) {
+                out.action = CaptureShortcutAction::ScanQrCodeSelection;
                 return out;
             }
 
