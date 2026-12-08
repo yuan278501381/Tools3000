@@ -4,6 +4,7 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/i18n/UiI18n.h"
 #include "core/config/ConfigManager.h"
+#include "core/events/EventBus.h"
 #include "core/hotkey/ContextualShortcutPolicy.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/KeyboardHook.h"
@@ -2038,6 +2039,7 @@ public:
                 {"memoryMode", memPolicy.memoryMode},
                 {"idleTrimMinutes", memPolicy.idleTrimMinutes},
                 {"idleStopMinutes", memPolicy.idleStopMinutes},
+                {"keepWindowResident", cfg.get<bool>("/search/keepWindowResident", false)},
                 {"enableAppsAndCommands", enableAppsAndCommands},
                 {"liveRefreshEnabled", liveRefreshEnabled},
                 {"rankingProfile", rankingProfile},
@@ -2232,6 +2234,13 @@ public:
                     params["rankingProfile"].get<std::string>());
                 searchPatch["rankingProfile"] = tools3000::search::rankingProfileToString(parsedProfile);
             }
+            bool hasKeepWindowResidentUpdate = false;
+            bool updatedKeepWindowResident = false;
+            if (params.contains("keepWindowResident") && params["keepWindowResident"].is_boolean()) {
+                updatedKeepWindowResident = params["keepWindowResident"].get<bool>();
+                searchPatch["keepWindowResident"] = updatedKeepWindowResident;
+                hasKeepWindowResidentUpdate = true;
+            }
             if (params.contains("memoryMode") && params["memoryMode"].is_string()) {
                 searchPatch["memoryMode"] = normalizeMemoryModeString(params["memoryMode"].get<std::string>());
                 hasMemoryPolicyUpdate = true;
@@ -2356,6 +2365,13 @@ public:
             if (hasMemoryPolicyUpdate) {
                 // autoStart=false: 仅热推送到当前已在线的服务，严禁唤醒未运行服务
                 (void)pushMemoryPolicyToRunningService(true);
+            }
+            if (hasKeepWindowResidentUpdate) {
+                tools3000::core::EventBus::instance().publish(tools3000::core::ConfigChangedEvent{
+                    "/search/keepWindowResident",
+                    "",
+                    updatedKeepWindowResident ? "true" : "false"
+                });
             }
 
             if (hasEnabledDrivesUpdate) {

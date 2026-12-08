@@ -4108,3 +4108,13 @@ TEST(SlintClipboardUiLiveWindowContractTest, DispatchesSameThreadDragTriggerAndI
     api.shutdown();
     api.unload();
 }
+
+// #131 & #116 防回退：搜索窗口驻留策略（默认自动闲置销毁，用户可切换常驻秒开跳过闲置销毁）
+TEST(SearchWindowResidencyPolicyTest, IdleDestroyTimerRespectsKeepWindowResidentSetting) {
+    using tools3000::ui::SearchWindow;
+
+    EXPECT_TRUE(SearchWindow::shouldScheduleIdleDestroy(false, 600'000u));
+    EXPECT_FALSE(SearchWindow::shouldScheduleIdleDestroy(true, 600'000u));
+    EXPECT_FALSE(SearchWindow::shouldScheduleIdleDestroy(false, 0u));
+    EXPECT_FALSE(SearchWindow::shouldScheduleIdleDestroy(true, 0u));
+}

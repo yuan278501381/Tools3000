@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Total Commander dosya listelerinde Space ile önizle (yerel seçimi korumak için kapatın)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Coodesker masaüstü kutularındaki ve eşlenen klasörlerdeki dosyalarda Space ile önizle",
-    "toggleFailed": "Modül durumu güncellenemedi"
+    "toggleFailed": "Modül durumu güncellenemedi",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "OneCommander içinde seçili dosyalarda Boşluk ile hızlı önizleme (ad değiştirme/filtreleme sırasında otomatik bırakır)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Arke içinde seçili dosyalarda resmi Arke entegrasyon API’si ile Boşluk önizlemesi"
   },
   "capture": {
     "title": "Ekran Yakalama Ayarları",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "QuickLook Sonuç Önizleme",
     "previewShortcutScopeBadge": "Yalnızca Arama İçi",
     "previewShortcutDesc": "Seçili dosyayı doğrudan arama penceresinin içinde önizleyin (kapatmak için tekrar basın veya Esc'ye basın; sonuç listesi odaktayken Space tuşu da çalışır).",
-    "previewShortcutReservedHint": "Yerleşik bir arama penceresi tuşuyla çakışıyor (Enter / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "Yerleşik bir arama penceresi tuşuyla çakışıyor (Enter / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "Arama Penceresi Bellekte Tutma",
+    "windowResidencyAuto": "Boşta Serbest Bırak (Varsayılan)",
+    "windowResidencyResident": "Her Zaman Hazır (Anında)",
+    "windowResidencyAutoDesc": "Varsayılan: Bellek tasarrufu için gizli arama penceresini 5–20 dk boşta kaldıktan sonra serbest bırakır; yeniden açılması ~2 sn sürer.",
+    "windowResidencyResidentDesc": "Anında mod: Açılışta ön yükleme yapmaz; ilk açılıştan sonra pencereyi hazır tutar (gizliyken ~%0 CPU ile askıda), sonraki Alt+Space ~30–80 ms sürer (+70–120 MB RAM)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "Ortamlar Arası Sayfalama Önleme, Güvenli Yığın Sıkıştırma ve Düşük G/Ç Koruması",
     "itemHeapGuardDesc": "Soğuk yollarda yalnızca UCRT ve varsayılan işlem yığınını sıkıştırır; HDD sistemleri zorunlu disk belleği çıkarmayı atlar (sıfır disk belleği çırpınması); kirli kapılı günlük boşaltma ve {{statsSec}} sn istatistik kaydı, 1000Hz kancalardan kesinlikle kaçınır",
     "itemHeapGuardVal": "2.5-5.5 sn sekme önleme · Öz yığın sıkıştırma · Kirli günlük / {{statsSec}} sn istatistik",
-    "itemHeapGuardValHdd": "HDD sayfalama önleme etkin · Yalnızca yığın sıkıştırma · Kirli günlük / {{statsSec}} sn istatistik"
+    "itemHeapGuardValHdd": "HDD sayfalama önleme etkin · Yalnızca yığın sıkıştırma · Kirli günlük / {{statsSec}} sn istatistik",
+    "itemSearchWndValResident": "0 ön yükleme · {{suspendSec}} sn askıya alma · Her zaman hazır (Anında)"
   },
   "changelog": {
     "upgradeTitle": "Tools3000 Yenilikleri",

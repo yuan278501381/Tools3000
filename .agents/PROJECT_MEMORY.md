@@ -6,6 +6,17 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-08] 社区 3+1 高频需求落地：搜索窗口常驻秒开 (`#131`/`#116`)、Arke 官方双通道集成 + OneCommander 直取 (`#127`)、QuickLook 现代文件管理器适配与防吞空格 (`#129`) (`v1.6.36`)
+- **1. `#131` / `#116` 搜索窗口驻留策略（保留轻量化默认值 + 一键切换常驻秒开）**：
+  - 配置项 `/search/keepWindowResident`（默认 `false`），挂载在「文件搜索 -> 服务与索引 -> 搜索服务内存策略」卡片；`SearchWindow` 抽离纯判定函数 `shouldScheduleIdleDestroy(keepWindowResident, idleDestroyMs)` 与 `syncIdleDestroyTimerFromConfig()`，覆盖 `finishSilentBackgroundWarmup`、`hide()` 与 `IDT_IDLE_DESTROY` 回调 3 处生命周期节点；
+  - `SearchPlugin` 持久化后经 `EventBus::publish(ConfigChangedEvent{"/search/keepWindowResident", ...})` 即时通知 `main.cpp` 热同步搜索窗口闲置定时器（无需重启），同时 `PerformancePage.tsx` 实时联动显示 `performancePage.itemSearchWndValResident` 并支持直达搜索设置页。
+- **2. `#127` Arke 官方 v1 双通道集成客户端与 OneCommander `CurrentPathGet` 直取**：
+  - 在 `Tools3000Core.dll` 新增导出类 `ArkeIntegrationClient`（`src/core/utils/ArkeIntegrationClient.{h,cpp}`），严格对齐 Arke 官方协议：优先访问命名管道 `\\.\pipe\arke.<SessionId>.<USERNAME>`（UTF-16LE `"api\0<json>\0"`，`GetNamedPipeServerProcessId` 同 PID 防劫持校验 + `380ms` OVERLAPPED 有界超时），不可用时无感回退至 `WM_COPYDATA`（`dwData = 0x454B5241`，并在临时回复窗显式调用 `ChangeWindowMessageFilterEx(WM_COPYDATA, MSGFLT_ALLOW)` 穿透管理员提权 UIPI 隔离）；
+  - 同时赋能 **对话框增强**（`FileManagerKind::Arke` 识别 `ArkeWindow` 并排除 `ArkeWindow.Popup`，完全复用用户自定义热键、全标签去重目录列表与 `open` 原地导航）、**手势命令行工作目录**（`WindowContextResolver`）与 **QuickLook 空格预览**；OneCommander 升级直查官方 UIA `AutomationId == "CurrentPathGet"`。
+- **3. `#129` QuickLook 新增 OneCommander & Arke OCP 策略适配器与 WPF 防误吞空格**：
+  - `QuickLookSelectionRegistry` 新增 `kOneCommander` / `kArke` 位掩码与对应策略适配器，`OneCommanderQuickLookProvider` 通过 `CurrentPathGet` + UIA 焦点/浅层容器/SelectionPattern 零剪贴板解析选中文件；
+  - 新增 `QuickLookResolveStatus::TextInputFocused` 与 `isUiaTextInputControl` 检测 WPF/现代自绘无独立 Win32 `Edit` HWND 的内联重命名/过滤输入框；在 `main.cpp` 空格钩子命中该状态时通过带 `LLKHF_INJECTED` 标识的 `SendInput(VK_SPACE)` 100% 归还空格按键，根治误吞空格；模块管理页 `quick_look` 卡片补齐两项独立开关，16 语种 UI 与 16 语种 C++ 原生词典全部对齐并通过 CAT-TIA 18/18（1,147 项 C++ 单测 + 406 项前端单测 + 8 重静态门禁）。
+
 ### [2026-12-08] 贴图外置工具栏悬停走廊与跨窗状态机稳定性加固 (`fix/pin-floating-bar-hover-stability` · `v1.6.36`)
 - **1. 实机定位「鼠标从贴图移至上方外置工具栏偶发消失」及同类交互全部 6 大根因**：
   1. **大宽图斜向移动两翼盲区**：旧版 `bridge` 仅为贴图顶边与浮条底边之间的扁平矩形缝隙，在 `1260x1260` 等大宽图上从左上/右上斜向直奔居中工具栏时极易提前穿入工具栏两翼空白区被误判离开；

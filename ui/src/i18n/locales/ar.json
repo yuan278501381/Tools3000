@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "اضغط مسافة في Total Commander للمعاينة (عطّله للاحتفاظ بالتحديد الأصلي)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "اضغط مسافة على الملفات داخل صناديق ومجلدات Coodesker للمعاينة السريعة",
-    "toggleFailed": "تعذر تحديث حالة الوحدة"
+    "toggleFailed": "تعذر تحديث حالة الوحدة",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "اضغط المسافة لمعاينة الملف المحدد في OneCommander بسرعة (يتراجع تلقائياً عند إعادة التسمية أو التصفية)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "اضغط المسافة لمعاينة الملف المحدد في Arke بسرعة عبر واجهة التكامل الرسمية"
   },
   "capture": {
     "title": "إعدادات التقاط الشاشة",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "معاينة QuickLook للنتيجة",
     "previewShortcutScopeBadge": "داخل البحث فقط",
     "previewShortcutDesc": "معاينة الملف المحدد حاليًا مباشرة داخل نافذة البحث (اضغط مجددًا أو اضغط Esc للإغلاق؛ يعمل مفتاح Space أيضًا عند التركيز على قائمة النتائج).",
-    "previewShortcutReservedHint": "يتداخل مع مفتاح مدمج في نافذة البحث (Enter / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "يتداخل مع مفتاح مدمج في نافذة البحث (Enter / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "سياسة بقاء نافذة البحث في الذاكرة",
+    "windowResidencyAuto": "تحرير تلقائي عند الخمول (افتراضي)",
+    "windowResidencyResident": "بقاء دائم (فتح فوري)",
+    "windowResidencyAutoDesc": "الوضع الافتراضي: تحرير عارض نافذة البحث المخفية تلقائياً بعد 5–20 دقيقة من الخمول لتوفير الذاكرة؛ تستغرق إعادة الفتح ~2 ثانية.",
+    "windowResidencyResidentDesc": "الوضع الفوري: بدون تحميل مسبق عند التشغيل؛ يحتفظ بالنافذة جاهزة بعد أول فتح (معلّقة باستهلاك ~0% للمعالج) لتفتح عبر Alt+Space خلال ~30–80 مللي ثانية (~70–120 ميجابايت إضافية)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "منع الترحيل عبر الوسائط وضغط الكومة الآمن وحماية I/O المنخفض",
     "itemHeapGuardDesc": "يضغط UCRT وكومة العملية الافتراضية فقط في المسارات الباردة؛ وتتجنب أنظمة HDD الإخلاء القسري لملف الصفحة (صفر إجهاد لـ pagefile)؛ مع تفريغ سجل مقيّد بالصفحات المعدّلة وحفظ الإحصاءات كل {{statsSec}} ثانية مع تجنّب خطافات 1000Hz تماماً",
     "itemHeapGuardVal": "تثبيت ارتداد 2.5-5.5 ثانية · ضغط الكومة الذاتية فقط · سجل معدّل / إحصاءات {{statsSec}} ثانية",
-    "itemHeapGuardValHdd": "تفعيل منع الترحيل لـ HDD · ضغط الكومة فقط · سجل معدّل / إحصاءات {{statsSec}} ثانية"
+    "itemHeapGuardValHdd": "تفعيل منع الترحيل لـ HDD · ضغط الكومة فقط · سجل معدّل / إحصاءات {{statsSec}} ثانية",
+    "itemSearchWndValResident": "0 تحميل مسبق · تعليق {{suspendSec}} ث · بقاء دائم (فتح فوري)"
   },
   "changelog": {
     "upgradeTitle": "ما الجديد في Tools3000",

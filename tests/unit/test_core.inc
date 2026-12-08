@@ -12098,10 +12098,12 @@ TEST(QuickLookSelectionProviderTest, TotalCommanderAndCoodeskerPolicyAndResoluti
     // 4. 适配器无锁原子开关位掩码往返
     auto& reg = QuickLookSelectionRegistry::instance();
     const auto prev = reg.getAdapterSettings();
-    reg.setAdapterSettings(QuickLookAdapterSettings{false, true});
+    reg.setAdapterSettings(QuickLookAdapterSettings{false, true, false, false});
     EXPECT_EQ(reg.adapterMask(), QuickLookAdapterMask::kCoodesker);
     EXPECT_FALSE(reg.getAdapterSettings().totalCommander);
     EXPECT_TRUE(reg.getAdapterSettings().coodesker);
+    EXPECT_FALSE(reg.getAdapterSettings().oneCommander);
+    EXPECT_FALSE(reg.getAdapterSettings().arke);
     reg.setAdapterSettings(prev);
 }
 
@@ -12415,4 +12417,202 @@ TEST(QuickLookSelectionProviderTest, DetectsVisibleInlineEditInDesktopAndExplore
     // 隐藏后恢复放行
     ShowWindow(explorerRenameEdit.hwnd, SW_HIDE);
     EXPECT_FALSE(WinUtils::hasVisibleShellViewInlineEdit(explorerTab.hwnd, /*requireShellDefViewAncestor=*/true));
+}
+
+// #129 & #127 防回退：OneCommander / Arke 空格预览识别、WPF UIA 文本输入防误吞、列表项清洗与 4 开关位掩码
+TEST(QuickLookSelectionProviderTest, OneCommanderAndArkePolicyAndUiaInputGuard) {
+    using tools3000::core::QuickLookAdapterMask;
+    using tools3000::core::QuickLookAdapterSettings;
+    using tools3000::core::QuickLookSelectionRegistry;
+
+    EXPECT_TRUE(QuickLookSelectionRegistry::isOneCommanderWindow(L"onecommander.exe"));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isOneCommanderWindow(L"onecommanderv3.exe"));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isOneCommanderWindow(L"explorer.exe"));
+
+    EXPECT_TRUE(QuickLookSelectionRegistry::isArkeWindow(L"ArkeWindow", L"arke.exe"));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isArkeWindow(L"ArkeWindow", L""));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isArkeWindow(L"ArkeWindow.Popup", L"arke.exe"));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isArkeWindow(L"CabinetWClass", L"explorer.exe"));
+
+    // WPF / 现代自绘输入框必须 100% 识别并透传空格，正常列表项/树节点不得误判
+    EXPECT_TRUE(QuickLookSelectionRegistry::isUiaTextInputControl(UIA_EditControlTypeId, false));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isUiaTextInputControl(UIA_DocumentControlTypeId, false));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isUiaTextInputControl(UIA_ComboBoxControlTypeId, false));
+    EXPECT_TRUE(QuickLookSelectionRegistry::isUiaTextInputControl(UIA_CustomControlTypeId, true));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isUiaTextInputControl(UIA_ListItemControlTypeId, true));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isUiaTextInputControl(UIA_DataItemControlTypeId, true));
+    EXPECT_FALSE(QuickLookSelectionRegistry::isUiaTextInputControl(UIA_ListControlTypeId, false));
+
+    EXPECT_EQ(QuickLookSelectionRegistry::parseOneCommanderItemName(L"  budget_2026.xlsx\t42 KB "), L"budget_2026.xlsx");
+    EXPECT_EQ(QuickLookSelectionRegistry::parseOneCommanderItemName(L".."), L"");
+    EXPECT_EQ(QuickLookSelectionRegistry::parseOneCommanderItemName(L"C:\\invalid:name"), L"");
+
+    auto& reg = QuickLookSelectionRegistry::instance();
+    const auto prev = reg.getAdapterSettings();
+    reg.setAdapterSettings(QuickLookAdapterSettings{true, false, true, true});
+    EXPECT_EQ(reg.adapterMask(),
+              QuickLookAdapterMask::kTotalCommander |
+                  QuickLookAdapterMask::kOneCommander |
+                  QuickLookAdapterMask::kArke);
+    EXPECT_TRUE(reg.getAdapterSettings().oneCommander);
+    EXPECT_TRUE(reg.getAdapterSettings().arke);
+    EXPECT_FALSE(reg.getAdapterSettings().coodesker);
+    reg.setAdapterSettings(prev);
+}
+
+// #127 防回退：Arke 官方 v1 集成协议（管道路径、JSON 解析、多窗口/双栏路由与真实 WM_COPYDATA 回环交换）
+TEST(ArkeIntegrationClientTest, ParsesStateAndExchangesLiveCopyDataLoopback) {
+    using tools3000::core::ArkeIntegrationClient;
+
+    EXPECT_EQ(ArkeIntegrationClient::buildPipePath(1, L"Alice"), L"\\\\.\\pipe\\arke.1.Alice");
+    EXPECT_EQ(ArkeIntegrationClient::buildStateRequestJson(false), R"({"v":1,"cmd":"state","selection":false})");
+    EXPECT_EQ(ArkeIntegrationClient::buildStateRequestJson(true), R"({"v":1,"cmd":"state","selection":true})");
+
+    const std::string openJson = ArkeIntegrationClient::buildOpenFolderRequestJson(
+        "D:\\Work\\Reports", {"summary.pdf"}, true);
+    const auto parsedOpen = nlohmann::json::parse(openJson, nullptr, false);
+    ASSERT_TRUE(parsedOpen.is_object());
+    EXPECT_EQ(parsedOpen.value("v", 0), 1);
+    EXPECT_EQ(parsedOpen.value("cmd", ""), "open");
+    EXPECT_EQ(parsedOpen.value("path", ""), "D:\\Work\\Reports");
+    EXPECT_TRUE(parsedOpen.value("new_tab", false));
+    ASSERT_TRUE(parsedOpen.contains("select") && parsedOpen["select"].is_array());
+    EXPECT_EQ(parsedOpen["select"][0].get<std::string>(), "summary.pdf");
+
+    // 1. 纯 JSON 解析：按目标 HWND 匹配、取活动分栏、忽略主页虚拟页、合并去重全部标签目录并解析选中项
+    const HWND fakeTarget = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(0x123456));
+    const std::string sampleReply = R"({
+        "v": 1,
+        "windows": [
+            {
+                "hwnd": "0x999999",
+                "active": false,
+                "tabs": [
+                    { "active": true, "panes": [
+                        { "active": true, "location": { "kind": "folder", "path": "E:/Other/Win/" } }
+                    ]}
+                ]
+            },
+            {
+                "hwnd": "0x123456",
+                "active": true,
+                "tabs": [
+                    { "active": false, "panes": [
+                        { "active": true, "location": { "kind": "home" } },
+                        { "active": false, "location": { "kind": "folder", "path": "C:\\Projects\\TabA" } }
+                    ]},
+                    { "active": true, "panes": [
+                        { "active": false, "location": { "kind": "folder", "path": "D:\\LeftPane" } },
+                        {
+                            "active": true,
+                            "location": { "kind": "folder", "path": "D:\\RightActive\\" },
+                            "selection": ["notes.md", "D:\\RightActive\\diagram.png"]
+                        }
+                    ]}
+                ]
+            }
+        ]
+    })";
+    const auto snap = ArkeIntegrationClient::parseStateReplyJson(sampleReply, fakeTarget);
+    ASSERT_TRUE(snap.valid);
+    EXPECT_TRUE(snap.matchedTargetWindow);
+    EXPECT_EQ(snap.activeFolderUtf8, "D:\\RightActive");
+    ASSERT_EQ(snap.allOpenFoldersUtf8.size(), 4u);
+    EXPECT_EQ(snap.allOpenFoldersUtf8[0], "D:\\RightActive");
+    ASSERT_EQ(snap.activeSelectionPathsUtf8.size(), 2u);
+    EXPECT_EQ(snap.activeSelectionPathsUtf8[0], "D:\\RightActive\\notes.md");
+    EXPECT_EQ(snap.activeSelectionPathsUtf8[1], "D:\\RightActive\\diagram.png");
+
+    // 错误响应与非 folder 页必须安全返回无效或空路径
+    EXPECT_FALSE(ArkeIntegrationClient::parseOkReplyJson(R"({"v":1,"error":{"code":"not_found"}})"));
+    EXPECT_TRUE(ArkeIntegrationClient::parseOkReplyJson(R"({"v":1,"ok":true})"));
+
+    // 2. 真实 Win32 WM_COPYDATA 双向同步回环测试（模拟 ArkeWindow 接收 state/open 并回传 JSON）
+    struct MockArkeState {
+        std::string lastOpenPath;
+        std::string lastSelectItem;
+    } mockState{};
+
+    WNDCLASSEXW mockWc{};
+    mockWc.cbSize = sizeof(mockWc);
+    mockWc.hInstance = GetModuleHandleW(nullptr);
+    mockWc.lpszClassName = L"ArkeWindow";
+    mockWc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) -> LRESULT {
+        if (msg == WM_COPYDATA) {
+            const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lParam);
+            auto* st = reinterpret_cast<MockArkeState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            HWND sender = reinterpret_cast<HWND>(wParam);
+            if (cds && cds->dwData == ArkeIntegrationClient::kCopyDataTag && cds->lpData && cds->cbData > 0 && sender) {
+                const std::string reqStr(static_cast<const char*>(cds->lpData), cds->cbData);
+                const auto req = nlohmann::json::parse(reqStr, nullptr, false);
+                std::string replyJson;
+                if (req.is_object() && req.value("cmd", "") == "state") {
+                    char hexBuf[32]{};
+                    std::snprintf(hexBuf, sizeof(hexBuf), "0x%llx",
+                                  static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(hwnd)));
+                    nlohmann::json resp = {
+                        {"v", 1},
+                        {"windows", nlohmann::json::array({
+                            {
+                                {"hwnd", std::string(hexBuf)},
+                                {"active", true},
+                                {"tabs", nlohmann::json::array({
+                                    {
+                                        {"active", true},
+                                        {"panes", nlohmann::json::array({
+                                            {
+                                                {"active", true},
+                                                {"location", {{"kind", "folder"}, {"path", "C:\\Windows"}}}
+                                            }
+                                        })}
+                                    }
+                                })}
+                            }
+                        })}
+                    };
+                    replyJson = resp.dump();
+                } else if (req.is_object() && req.value("cmd", "") == "open") {
+                    if (st) {
+                        st->lastOpenPath = req.value("path", "");
+                        if (req.contains("select") && req["select"].is_array() && !req["select"].empty()) {
+                            st->lastSelectItem = req["select"][0].get<std::string>();
+                        }
+                    }
+                    replyJson = R"({"v":1,"ok":true})";
+                }
+                if (!replyJson.empty()) {
+                    COPYDATASTRUCT replyCds{};
+                    replyCds.dwData = ArkeIntegrationClient::kCopyDataTag;
+                    replyCds.cbData = static_cast<DWORD>(replyJson.size());
+                    replyCds.lpData = replyJson.data();
+                    SendMessageW(sender, WM_COPYDATA, reinterpret_cast<WPARAM>(hwnd),
+                                 reinterpret_cast<LPARAM>(&replyCds));
+                    return TRUE;
+                }
+            }
+            return FALSE;
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    };
+    const bool registeredFresh = (RegisterClassExW(&mockWc) != 0);
+    HWND mockHwnd = CreateWindowExW(
+        0, L"ArkeWindow", L"Arke Mock", WS_POPUP,
+        0, 0, 10, 10, HWND_MESSAGE, nullptr, mockWc.hInstance, nullptr);
+    ASSERT_NE(mockHwnd, nullptr);
+    SetWindowLongPtrW(mockHwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&mockState));
+
+    EXPECT_TRUE(ArkeIntegrationClient::isArkeMainWindow(mockHwnd));
+    const auto liveSnap = ArkeIntegrationClient::queryWindowState(mockHwnd, false);
+    EXPECT_TRUE(liveSnap.valid);
+    EXPECT_TRUE(liveSnap.matchedTargetWindow);
+    EXPECT_EQ(liveSnap.activeFolderUtf8, "C:\\Windows");
+
+    EXPECT_TRUE(ArkeIntegrationClient::openFolder(mockHwnd, "C:\\Windows\\System32", {"notepad.exe"}, false));
+    EXPECT_EQ(mockState.lastOpenPath, "C:\\Windows\\System32");
+    EXPECT_EQ(mockState.lastSelectItem, "notepad.exe");
+
+    DestroyWindow(mockHwnd);
+    if (registeredFresh) {
+        UnregisterClassW(L"ArkeWindow", mockWc.hInstance);
+    }
 }

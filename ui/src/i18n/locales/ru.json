@@ -583,7 +583,11 @@
     "quickLookAdapterTotalCommanderHint": "Просмотр по пробелу в Total Commander (отключите для стандартного выделения пробелом)",
     "quickLookAdapterCoodesker": "Coodesker",
     "quickLookAdapterCoodeskerHint": "Предпросмотр по пробелу для файлов в контейнерах и папках Coodesker",
-    "toggleFailed": "Не удалось обновить состояние модуля"
+    "toggleFailed": "Не удалось обновить состояние модуля",
+    "quickLookAdapterOneCommander": "OneCommander",
+    "quickLookAdapterOneCommanderHint": "Нажимайте Пробел на файлах в OneCommander для быстрого просмотра (не мешает переименованию и фильтру)",
+    "quickLookAdapterArke": "Arke",
+    "quickLookAdapterArkeHint": "Нажимайте Пробел на файлах в Arke для быстрого просмотра через официальный API Arke"
   },
   "capture": {
     "title": "Настройки снимков экрана",
@@ -2915,7 +2919,12 @@
     "previewShortcutLabel": "Быстрый предпросмотр результата",
     "previewShortcutScopeBadge": "Только в поиске",
     "previewShortcutDesc": "Мгновенно открывает предпросмотр выбранного файла в окне поиска (повторное нажатие или Esc закрывает окно; при фокусе на списке также работает пробел).",
-    "previewShortcutReservedHint": "Совпадает со встроенной клавишей окна поиска (Enter / Ctrl+C / F5 / Esc)"
+    "previewShortcutReservedHint": "Совпадает со встроенной клавишей окна поиска (Enter / Ctrl+C / F5 / Esc)",
+    "windowResidencyTitle": "Резидентность окна поиска",
+    "windowResidencyAuto": "Освобождение при простое (По умолч.)",
+    "windowResidencyResident": "Всегда в памяти (Мгновенно)",
+    "windowResidencyAutoDesc": "По умолчанию: скрытое окно поиска выгружается через 5–20 мин простоя для экономии ОЗУ; повторный запуск занимает ~2 с.",
+    "windowResidencyResidentDesc": "Мгновенный режим: без предзагрузки при старте; после первого открытия окно остаётся в памяти (в фоне приостановлено, ~0% ЦП), открываясь по Alt+Space за ~30–80 мс (+70–120 МБ ОЗУ)."
   },
   "tray": {
     "brandName": "Tools3000",
@@ -4417,7 +4426,8 @@
     "itemHeapGuardTitle": "Защита HDD от свопа, безопасное сжатие кучи и низкий I/O",
     "itemHeapGuardDesc": "В простое сжимаются только своя куча UCRT и базовая куча; на HDD принудительный сброс в pagefile.sys отключён; журнал сбрасывается по флагу изменений, статистика раз в {{statsSec}} с, хуки 1000 Гц не затрагиваются",
     "itemHeapGuardVal": "2.5–5.5 с задержка · своя куча · грязный лог / статистика {{statsSec}} с",
-    "itemHeapGuardValHdd": "Защита HDD от свопа · только куча · грязный лог / статистика {{statsSec}} с"
+    "itemHeapGuardValHdd": "Защита HDD от свопа · только куча · грязный лог / статистика {{statsSec}} с",
+    "itemSearchWndValResident": "0 предзагрузки · Пауза {{suspendSec}} с · Всегда в памяти (Мгновенно)"
   },
   "changelog": {
     "upgradeTitle": "Что нового в Tools3000",
