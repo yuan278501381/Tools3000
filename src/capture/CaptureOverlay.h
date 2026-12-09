@@ -59,6 +59,7 @@ public:
     OverlayMode mode() const { return m_state.mode; }
     bool isOverlayVisible() const { return m_hwnd && IsWindow(m_hwnd) && IsWindowVisible(m_hwnd); }
     void setShortcutHintsEnabled(bool enabled);
+    void setShortcutHintOpacity(float opacity);
     void confirmCurrentSelection(CaptureCompletion completion = {CaptureCompletionAction::Default}) {
         confirmSelection(std::move(completion));
     }

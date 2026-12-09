@@ -4,9 +4,178 @@
 #include "core/logger/Logger.h"
 #include "core/stats/StatsManager.h"
 #include "core/utils/UiThreadJoin.h"
+#include <algorithm>
 #include <cmath>
+#include <cwctype>
+#include <string>
 
 namespace tools3000::core {
+
+namespace {
+
+std::wstring readHklmBiosString(const wchar_t* valueName) noexcept {
+    wchar_t buf[256]{};
+    DWORD bytes = sizeof(buf) - sizeof(wchar_t);
+    DWORD type = 0;
+    const LONG rc = RegGetValueW(
+        HKEY_LOCAL_MACHINE,
+        L"HARDWARE\\DESCRIPTION\\System\\BIOS",
+        valueName,
+        RRF_RT_REG_SZ,
+        &type,
+        buf,
+        &bytes);
+    if (rc != ERROR_SUCCESS || bytes < sizeof(wchar_t)) {
+        return {};
+    }
+    const size_t chars = bytes / sizeof(wchar_t);
+    size_t len = chars;
+    while (len > 0 && buf[len - 1] == L'\0') {
+        --len;
+    }
+    return std::wstring(buf, len);
+}
+
+std::wstring toLowerCopy(std::wstring_view sv) {
+    std::wstring out(sv);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+    return out;
+}
+
+bool containsAny(const std::wstring& haystack, std::initializer_list<const wchar_t*> needles) noexcept {
+    for (const wchar_t* n : needles) {
+        if (haystack.find(n) != std::wstring::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool probeVirtualMachineGuestOnce() noexcept {
+    const std::wstring mfg = readHklmBiosString(L"SystemManufacturer");
+    const std::wstring prod = readHklmBiosString(L"SystemProductName");
+    const std::wstring bios = readHklmBiosString(L"BIOSVendor");
+    return MouseHook::isVirtualMachineBiosStrings(mfg, prod, bios);
+}
+
+}  // namespace
+
+void MouseHook::setInjectedMousePolicy(InjectedMousePolicy policy) noexcept {
+    m_injectedMousePolicy.store(static_cast<uint8_t>(policy), std::memory_order_release);
+}
+
+InjectedMousePolicy MouseHook::injectedMousePolicy() const noexcept {
+    const uint8_t raw = m_injectedMousePolicy.load(std::memory_order_acquire);
+    if (raw <= static_cast<uint8_t>(InjectedMousePolicy::Off)) {
+        return static_cast<InjectedMousePolicy>(raw);
+    }
+    return InjectedMousePolicy::Auto;
+}
+
+InjectedMousePolicy MouseHook::parseInjectedMousePolicy(std::string_view raw) noexcept {
+    std::string lower;
+    lower.reserve(raw.size());
+    for (const char ch : raw) {
+        if (ch == ' ' || ch == '\t') continue;
+        lower.push_back((ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch);
+    }
+    if (lower == "always" || lower == "on" || lower == "true") {
+        return InjectedMousePolicy::Always;
+    }
+    if (lower == "off" || lower == "never" || lower == "false") {
+        return InjectedMousePolicy::Off;
+    }
+    return InjectedMousePolicy::Auto;
+}
+
+const char* MouseHook::injectedMousePolicyToString(InjectedMousePolicy policy) noexcept {
+    switch (policy) {
+        case InjectedMousePolicy::Always: return "always";
+        case InjectedMousePolicy::Off:    return "off";
+        case InjectedMousePolicy::Auto:
+        default:                          return "auto";
+    }
+}
+
+bool MouseHook::isInternalSyntheticMouseExtraInfo(ULONG_PTR extraInfo) noexcept {
+    return extraInfo == kInternalMouseExtraInfoTag ||
+           extraInfo == kScrollCaptureWheelExtraInfoTag;
+}
+
+bool MouseHook::isVirtualMachineBiosStrings(std::wstring_view manufacturer,
+                                            std::wstring_view product,
+                                            std::wstring_view biosVendor) noexcept {
+    const std::wstring mfg = toLowerCopy(manufacturer);
+    const std::wstring prod = toLowerCopy(product);
+    const std::wstring bios = toLowerCopy(biosVendor);
+
+    // 1. VMware / VirtualBox / QEMU / KVM / Parallels / Xen / 云主机经典特征（x64 与 ARM64 通用）
+    if (containsAny(mfg, {L"vmware", L"innotek", L"qemu", L"parallels", L"xen", L"bochs", L"red hat", L"openstack", L"bhyve", L"nutanix"})) {
+        return true;
+    }
+    if (containsAny(prod, {L"vmware", L"virtualbox", L"virtual machine", L"kvm", L"qemu", L"bochs", L"parallels", L"hvm domu", L"standard pc (q35", L"standard pc (i440fx", L"google compute engine", L"amazon ec2"})) {
+        return true;
+    }
+    if (containsAny(bios, {L"vmware", L"innotek", L"virtualbox", L"qemu", L"seabios", L"bochs", L"parallels", L"xen", L"ovmf"})) {
+        return true;
+    }
+    // 2. Microsoft Hyper-V 仅在产品名显式包含 "virtual" 时判定为客机，严防开启 WSL2/VBS 的 Surface 物理机误报
+    if (mfg.find(L"microsoft") != std::wstring::npos && prod.find(L"virtual") != std::wstring::npos) {
+        return true;
+    }
+    return false;
+}
+
+bool MouseHook::isVirtualOrRemoteEnvironment() const noexcept {
+    const int overrideVal = m_vmOverrideForTest.load(std::memory_order_acquire);
+    if (overrideVal >= 0) {
+        return overrideVal != 0;
+    }
+    if (GetSystemMetrics(SM_REMOTESESSION) != 0) {
+        return true;
+    }
+    if (m_vmProbed.load(std::memory_order_acquire)) {
+        return m_vmDetected.load(std::memory_order_relaxed);
+    }
+    return probeVirtualMachineGuestOnce();
+}
+
+void MouseHook::setVirtualMachineOverrideForTesting(int overrideState) noexcept {
+    m_vmOverrideForTest.store(overrideState, std::memory_order_release);
+}
+
+bool MouseHook::shouldAcceptInjectedMouseEvent(ULONG_PTR extraInfo) const noexcept {
+    // 1. Tools3000 自身补发鼠标点击/拖放/长截图滚轮永远无条件排除，100% 杜绝钩子自环死锁
+    if (isInternalSyntheticMouseExtraInfo(extraInfo)) {
+        return false;
+    }
+    // 2. E2E 自动化沙箱显式环境变量直通
+    static const bool s_envAllowInjected = []() {
+        return GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_MOUSE", nullptr, 0) > 0;
+    }();
+    if (s_envAllowInjected) {
+        return true;
+    }
+    // 3. 按用户配置的兼容策略裁决（默认 Auto：仅在虚拟机客机或远程桌面会话中自动放行）
+    switch (injectedMousePolicy()) {
+        case InjectedMousePolicy::Off:
+            return false;
+        case InjectedMousePolicy::Always:
+            return true;
+        case InjectedMousePolicy::Auto:
+        default: {
+            const int overrideVal = m_vmOverrideForTest.load(std::memory_order_acquire);
+            if (overrideVal >= 0) {
+                return overrideVal != 0;
+            }
+            if (m_vmDetected.load(std::memory_order_relaxed)) {
+                return true;
+            }
+            return GetSystemMetrics(SM_REMOTESESSION) != 0;
+        }
+    }
+}
 
 MouseHook& MouseHook::instance() {
     static MouseHook inst;
@@ -27,6 +196,16 @@ bool MouseHook::isInstalled() const {
 
 bool MouseHook::install() {
     if (isInstalled()) return true;
+
+    if (!m_vmProbed.exchange(true, std::memory_order_acq_rel)) {
+        const bool isVm = probeVirtualMachineGuestOnce();
+        m_vmDetected.store(isVm, std::memory_order_release);
+        if (isVm || GetSystemMetrics(SM_REMOTESESSION) != 0) {
+            LOG_INFO("MouseHook: detected virtualized or remote session (vm={}, rdp={}, injectedPolicy={})",
+                     isVm, GetSystemMetrics(SM_REMOTESESSION) != 0,
+                     injectedMousePolicyToString(injectedMousePolicy()));
+        }
+    }
 
     HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!readyEvent) {
@@ -263,15 +442,12 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
         return CallNextHookEx(h, nCode, wParam, lParam);
     }
 
-    // 严格过滤软件模拟注入脉冲 (SendInput / LLMHF_INJECTED)，彻底切断事件回路与钩子死锁；
-    // 仅在当前进程显式开启 TOOLS3000_ALLOW_INJECTED_MOUSE 测试环境变量时放行（仍排除自身补发脉冲），
-    // 杜绝后台常驻正式版实例与自动化 E2E 沙箱进程争抢钩子或误触发桌面手势。
+    // 软件模拟注入脉冲 (LLMHF_INJECTED) 统一经策略裁决：
+    // - 自身补发点击/拖放/长截图滚轮永远无条件放行防自环；
+    // - 默认 Auto 模式在虚拟机 (VMware/VirtualBox/Hyper-V/QEMU) 或 RDP 会话自动兼容放行 (#141)，
+    //   物理机保持零误触防线并支持用户在设置页显式切换 Always / Off。
     if (data->flags & LLMHF_INJECTED) {
-        static const bool s_allowInjected = []() {
-            return GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_MOUSE", nullptr, 0) > 0;
-        }();
-        constexpr ULONG_PTR SELF_REINJECT_EXTRA_INFO = 0x54334B52; // "T3KR"
-        if (!s_allowInjected || data->dwExtraInfo == SELF_REINJECT_EXTRA_INFO) {
+        if (!self.shouldAcceptInjectedMouseEvent(data->dwExtraInfo)) {
             return CallNextHookEx(h, nCode, wParam, lParam);
         }
     }

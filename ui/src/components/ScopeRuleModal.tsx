@@ -84,6 +84,7 @@ export const ScopeRuleModal: FC<Props> = ({ initial, profileNames, onSave, onClo
         selectedProcess={draft.processName}
         selectedClass={draft.windowClass}
         fallbackPickedLabel={draft.name}
+        allowMultiProcess
         onPick={handleWindowPick}
         onJustPickedChange={setJustPicked}
       />

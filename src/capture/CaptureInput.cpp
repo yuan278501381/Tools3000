@@ -1035,7 +1035,11 @@ void CaptureInput::toggleOrSetTool(MarkupTool tool) {
 }
 
 void CaptureInput::syncShortcutHintContext() {
-    if (!m_state || !m_state->options.showShortcutHints) return;
+    if (!m_state) return;
+    if (!m_state->options.showShortcutHints) {
+        ShortcutHintOverlay::instance().hide();
+        return;
+    }
     const OverlayState ovState = m_state->state.load();
     if (ovState == OverlayState::Idle) return;
 

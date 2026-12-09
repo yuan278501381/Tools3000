@@ -1,3 +1,4 @@
+#include "capture/CaptureFeedbackSound.h"
 #include "core/plugin/IPlugin.h"
 #include "core/i18n/UiI18n.h"
 #include "core/Tools3000Version.h"
@@ -113,6 +114,8 @@ CaptureOptions configuredCaptureOptions() {
     options.showCrosshair = config.get<bool>("/capture/showCrosshair", false);
     options.autoDetectWindow = config.get<bool>("/capture/autoDetectWindow", true);
     options.showShortcutHints = config.get<bool>("/capture/showShortcutHints", true);
+    options.shortcutHintOpacity = ShortcutHintOverlay::clampOpacity(static_cast<float>(
+        config.get<double>("/capture/shortcutHintOpacity", ShortcutHintOverlay::kDefaultOpacity)));
     options.autoBypassFullscreen = config.get<bool>("/capture/autoBypassFullscreen", true);
     const auto directory = config.get<std::string>(
         "/capture/saveDirectory", config.get<std::string>("/capture/savePath", ""));
@@ -1127,6 +1130,9 @@ public:
         LOG_INFO("CapturePlugin: 初始化截图/录屏引擎");
         PinWindow::resetModuleShutdown();
 
+        // 截图流程音效（贴图/复制/保存/快速保存）：默认关闭主开关，按需在设置页开启
+        tools3000::capture::reloadCaptureFeedbackSoundConfig();
+
         if (!initializeMarkupTextRenderer()) return false;
 
         HMODULE hMod = GetModuleHandleW(nullptr);
@@ -1450,6 +1456,14 @@ public:
                 {"showCrosshair", config.get<bool>("/capture/showCrosshair", false)},
                 {"autoDetectWindow", config.get<bool>("/capture/autoDetectWindow", true)},
                 {"showShortcutHints", config.get<bool>("/capture/showShortcutHints", true)},
+                {"shortcutHintOpacity", static_cast<double>(ShortcutHintOverlay::clampOpacity(static_cast<float>(
+                    config.get<double>("/capture/shortcutHintOpacity", ShortcutHintOverlay::kDefaultOpacity))))},
+                // 截图流程音效（贴图/复制/保存/快速保存），主开关默认关闭，子场景默认启用以便开启主开关即刻生效
+                {"feedbackSoundEnabled", config.get<bool>(tools3000::capture::capture_feedback_sound_keys::kEnabled, false)},
+                {"feedbackSoundPaste", config.get<bool>(tools3000::capture::capture_feedback_sound_keys::kPaste, true)},
+                {"feedbackSoundCopy", config.get<bool>(tools3000::capture::capture_feedback_sound_keys::kCopy, true)},
+                {"feedbackSoundSave", config.get<bool>(tools3000::capture::capture_feedback_sound_keys::kSave, true)},
+                {"feedbackSoundQuickSave", config.get<bool>(tools3000::capture::capture_feedback_sound_keys::kQuickSave, true)},
                 {"autoBypassFullscreen", config.get<bool>("/capture/autoBypassFullscreen", true)},
                 {"beautyShellEnabled", config.get<bool>("/capture/beautyShellEnabled", false)},
                 {"beautyShellStyle", config.get<std::string>("/capture/beautyShellStyle", "canvas")},
@@ -1672,14 +1686,24 @@ public:
             static const std::unordered_set<std::string> pinDoubleClickActions = {"edit", "fold", "close"};
             static const std::unordered_set<std::string> pinMiddleClickActions = {"reset_scale", "close", "fold"};
             static const std::unordered_set<std::string> pinInteractionModes = {"text_first", "drag_first"};
+            // 上游新增：贴图窗口边框样式枚举
             static const std::unordered_set<std::string> pinBorderStyles = {"soft_glow", "vivid_glow", "shadow_only"};
-            static const std::unordered_set<std::string> boolKeys = {
-                "saveToFile", "copyToClipboard", "includeCursor", "showCrosshair", "autoDetectWindow",
-                "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
-                "watermarkEnabled", "showSizePosition", "showSizeUnit",
-                "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
-                "pinShowBorder", "pinMiddleClickClose", "contextMenuPinImage"
-            };
+            // 布尔开关集合：音效开关键名取自原生单一事实源，避免与 UI 列表漂移
+            static const std::unordered_set<std::string> boolKeys = [] {
+                std::unordered_set<std::string> keys = {
+                    "saveToFile", "copyToClipboard", "includeCursor", "showCrosshair", "autoDetectWindow",
+                    "showShortcutHints", "autoBypassFullscreen", "beautyShellEnabled",
+                    "watermarkEnabled", "showSizePosition", "showSizeUnit",
+                    "pinToolbarShowAnnotate", "pinToolbarShowOcr", "pinToolbarShowTranslate",
+                    "pinShowBorder", "pinMiddleClickClose", "contextMenuPinImage"
+                };
+                // 截图流程音效开关（贴图/复制/保存/快速保存），键名取自原生单一事实源
+                const std::string capturePrefix = "/capture/";
+                for (const char* fullKey : tools3000::capture::capture_feedback_sound_keys::kAll) {
+                    keys.insert(std::string(fullKey).substr(capturePrefix.size()));
+                }
+                return keys;
+            }();
             if (!params.is_object() || params.empty()) return {{"success", false}, {"error", "no settings supplied"}};
             const auto currentWm = tools3000::capture::WatermarkRenderer::loadGlobalCaptureConfig();
             for (const auto& [key, value] : params.items()) {
@@ -1713,6 +1737,8 @@ public:
                     return {{"success", false}, {"error", "invalid watermark scale"}};
                 if (key == "watermarkOpacity" && (!value.is_number() || value.get<double>() < 0.03 || value.get<double>() > 1.0))
                     return {{"success", false}, {"error", "invalid watermark opacity"}};
+                if (key == "shortcutHintOpacity" && (!value.is_number() || value.get<double>() < 0.15 || value.get<double>() > 0.90))
+                    return {{"success", false}, {"error", "shortcutHintOpacity must be between 0.15 and 0.90"}};
                 if (key == "sizeUnit" && (!value.is_string() || !sizeUnits.contains(value.get<std::string>())))
                     return {{"success", false}, {"error", "invalid size unit"}};
                 if (key == "regionHistoryLimit" && (!value.is_number_integer() ||
@@ -1747,6 +1773,7 @@ public:
                     key != "beautyShellPadding" && key != "beautyShellRadius" &&
                     key != "watermarkMode" && key != "watermarkAnchor" && key != "watermarkImagePath" &&
                     key != "watermarkText" && key != "watermarkScale" && key != "watermarkOpacity" &&
+                    key != "shortcutHintOpacity" &&
                     key != "sizeUnit" && key != "regionHistoryLimit" && key != "regionHistoryKey" &&
                     key != "pinDoubleClickAction" && key != "pinMiddleClickAction" &&
                     key != "pinInteractionMode" && key != "pinBorderStyle" &&
@@ -1792,6 +1819,10 @@ public:
             }
             const bool saved = tools3000::core::ConfigManager::instance().mergePatch(
                 {{"capture", normalizedParams}}, "/capture");
+            if (saved) {
+                // 截图流程音效开关变更后立即热重载（音效目录缓存也要清空）
+                tools3000::capture::reloadCaptureFeedbackSoundConfig();
+            }
             if (saved && shortcutsTouched) {
                 const auto curShortcuts = tools3000::capture::loadCaptureActionShortcutsFromConfig();
                 tools3000::core::MessageBridge::instance().pushEvent("capture:shortcutsChanged", {
@@ -1828,6 +1859,13 @@ public:
                                 RecordingIndicator::instance().avoidanceRects());
                         }
                     }
+                });
+            }
+            if (saved && normalizedParams.contains("shortcutHintOpacity")) {
+                const float newOpacity = ShortcutHintOverlay::clampOpacity(
+                    static_cast<float>(normalizedParams.at("shortcutHintOpacity").get<double>()));
+                runOnUiThread([newOpacity]() {
+                    tools3000::capture::CaptureOverlay::instance().setShortcutHintOpacity(newOpacity);
                 });
             }
             return {{"success", saved}, {"error", saved ? "" : "failed to persist settings"}};

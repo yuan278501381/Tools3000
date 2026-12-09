@@ -1124,6 +1124,7 @@ bool ClipboardManager::initialize(
     loaded.hideOnPaste = cfg.get<bool>("/clipboard/hideOnPaste", true);
     loaded.keepOpenAfterDrag = cfg.get<bool>("/clipboard/keepOpenAfterDrag", true);
     loaded.singleClickPaste = cfg.get<bool>("/clipboard/singleClickPaste", false);
+    loaded.autoFocusSearchOnShow = cfg.get<bool>("/clipboard/autoFocusSearchOnShow", false);
     loaded.listDensity = normalizeListDensity(cfg.get<std::string>("/clipboard/listDensity", "comfortable"));
     loaded.windowPositionMode = cfg.get<std::string>("/clipboard/windowPositionMode", "follow_mouse");
     if (loaded.windowPositionMode != "follow_mouse" &&
@@ -1378,6 +1379,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"hideOnPaste", clamped.hideOnPaste},
             {"keepOpenAfterDrag", clamped.keepOpenAfterDrag},
             {"singleClickPaste", clamped.singleClickPaste},
+            {"autoFocusSearchOnShow", clamped.autoFocusSearchOnShow},
             {"listDensity", clamped.listDensity},
             {"windowPositionMode", clamped.windowPositionMode},
             {"windowWidthDip", clamped.windowWidthDip},
@@ -1417,6 +1419,7 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"hideOnPaste", clamped.hideOnPaste},
             {"keepOpenAfterDrag", clamped.keepOpenAfterDrag},
             {"singleClickPaste", clamped.singleClickPaste},
+            {"autoFocusSearchOnShow", clamped.autoFocusSearchOnShow},
             {"listDensity", clamped.listDensity},
             {"windowPositionMode", clamped.windowPositionMode},
             {"windowWidthDip", clamped.windowWidthDip},

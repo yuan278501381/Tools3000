@@ -10525,15 +10525,19 @@ TEST(CaptureHudPaletteTest, CleanPorcelainStudioAndGraphiteSlatePaletteContract)
         EXPECT_GE(bg.a, 0.95f);
     }
 
-    // 2. 强断言：外围只读穿透 HUD（ShortcutHintOverlay 与像素放大镜信息舱）采用高对比曜石纯黑底舱 + 100% 纯白高亮实心键帽
-    for (const auto& obsBg : {
-             CaptureHudPalette::kShortcutPanelBg,
-             CaptureHudPalette::kLoupeInfoBg }) {
-        EXPECT_LE(obsBg.r, 0.08f);
-        EXPECT_LE(obsBg.g, 0.08f);
-        EXPECT_LE(obsBg.b, 0.10f);
-        EXPECT_GE(obsBg.a, 0.85f);
-    }
+    // 2. 强断言：外围只读穿透 HUD — 放大镜信息舱采用高对比曜石纯黑底舱，快捷键浮窗采用半透明轻磨砂底舱 + 半透明键帽
+    EXPECT_LE(CaptureHudPalette::kLoupeInfoBg.r, 0.08f);
+    EXPECT_LE(CaptureHudPalette::kLoupeInfoBg.g, 0.08f);
+    EXPECT_LE(CaptureHudPalette::kLoupeInfoBg.b, 0.10f);
+    EXPECT_GE(CaptureHudPalette::kLoupeInfoBg.a, 0.85f);
+
+    EXPECT_LE(CaptureHudPalette::kShortcutPanelBg.r, 0.08f);
+    EXPECT_LE(CaptureHudPalette::kShortcutPanelBg.g, 0.08f);
+    EXPECT_LE(CaptureHudPalette::kShortcutPanelBg.b, 0.10f);
+    EXPECT_LE(CaptureHudPalette::kShortcutPanelBg.a, 0.55f);
+    EXPECT_GE(CaptureHudPalette::kShortcutPanelBg.a, 0.35f);
+    EXPECT_LE(CaptureHudPalette::kShortcutKeycapBg.a, 0.60f);
+    EXPECT_GE(CaptureHudPalette::kShortcutKeycapBg.a, 0.40f);
     EXPECT_GE(CaptureHudPalette::kShortcutKeyBg.r, 0.98f);
     EXPECT_GE(CaptureHudPalette::kShortcutKeyBg.g, 0.98f);
     EXPECT_GE(CaptureHudPalette::kShortcutKeyBg.b, 0.98f);
@@ -16364,6 +16368,7 @@ TEST(PinWindowCrossRegionVerticalFlowSelectionTest, VerticalStackedRegionsKeepRi
 }
 
 #include "test_studio_recorder.inc"
+#include "test_capture_feedback_sound.inc"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // WindowElementDetector MECE 四维截图自动捕捉引擎防回退回归测试
@@ -23437,6 +23442,97 @@ TEST(PinImageContextMenuTest, ShellCommandAndTempHkcuRoundTrip) {
 
     EXPECT_TRUE(PinImageContextMenu::syncExplorerContextMenu(false, {}, {}, kTestSubKey));
     EXPECT_FALSE(PinImageContextMenu::isExplorerContextMenuRegistered(kTestSubKey));
+}
+
+TEST(ShortcutHintOverlayTest, TranslucentPaletteOpacityScalingHoverFadeAndToggleOff) {
+    using namespace tools3000::capture;
+
+    // 1. 默认半透明调色板：面板底色 ~0.46 (<= 0.55)、键帽底色 ~0.52，含高对比文字与防穿透文字描边/投影
+    EXPECT_LE(CaptureHudPalette::kShortcutPanelBg.a, 0.55f);
+    EXPECT_NEAR(CaptureHudPalette::kShortcutPanelBg.a, 0.46f, 0.02f);
+    EXPECT_NEAR(CaptureHudPalette::kShortcutKeycapBg.a, 0.52f, 0.02f);
+
+    const auto darkDefault = ShortcutHintOverlay::resolvePalette(
+        ShortcutHintOverlay::kDefaultOpacity, /*hovered=*/false, /*isDark=*/true);
+    EXPECT_NEAR(darkDefault.panelBg.a, 0.46f, 0.02f);
+    EXPECT_LE(darkDefault.panelBg.a, 0.55f);
+    EXPECT_NEAR(darkDefault.keyBg.a, 0.52f, 0.02f);
+    EXPECT_GE(darkDefault.keyText.a, 0.90f);
+    EXPECT_GE(darkDefault.labelText.a, 0.90f);
+    EXPECT_GE(darkDefault.textHalo.a, 0.40f);
+    EXPECT_LE(darkDefault.textHalo.r, 0.15f);
+
+    const auto lightDefault = ShortcutHintOverlay::resolvePalette(
+        ShortcutHintOverlay::kDefaultOpacity, /*hovered=*/false, /*isDark=*/false);
+    EXPECT_GE(lightDefault.panelBg.r, 0.90f);
+    EXPECT_NEAR(lightDefault.panelBg.a, 0.46f, 0.02f);
+    EXPECT_NEAR(lightDefault.keyBg.a, 0.52f, 0.02f);
+    EXPECT_LE(lightDefault.labelText.r, 0.15f);
+    EXPECT_GE(lightDefault.textHalo.r, 0.90f);
+    EXPECT_GE(lightDefault.textHalo.a, 0.40f);
+
+    // 2. 透明度滑块缩放 (0.15f .. 0.90f) 与越界夹逼
+    const auto minPal = ShortcutHintOverlay::resolvePalette(0.15f, false, true);
+    const auto clampedLow = ShortcutHintOverlay::resolvePalette(0.01f, false, true);
+    EXPECT_NEAR(minPal.panelBg.a, 0.15f, 0.01f);
+    EXPECT_NEAR(clampedLow.panelBg.a, 0.15f, 0.01f);
+    EXPECT_LT(minPal.keyBg.a, darkDefault.keyBg.a);
+
+    const auto maxPal = ShortcutHintOverlay::resolvePalette(0.90f, false, true);
+    const auto clampedHigh = ShortcutHintOverlay::resolvePalette(1.50f, false, true);
+    EXPECT_NEAR(maxPal.panelBg.a, 0.90f, 0.01f);
+    EXPECT_NEAR(clampedHigh.panelBg.a, 0.90f, 0.01f);
+    EXPECT_GT(maxPal.keyBg.a, darkDefault.keyBg.a);
+
+    // 3. 鼠标悬停进入提示卡片矩形时自动淡出至 ~0.18f，且低不透明度设置下不反向变浓
+    const auto hoveredDefault = ShortcutHintOverlay::resolvePalette(0.46f, /*hovered=*/true, /*isDark=*/true);
+    EXPECT_NEAR(hoveredDefault.panelBg.a, 0.18f, 0.02f);
+    EXPECT_LT(hoveredDefault.keyBg.a, darkDefault.keyBg.a);
+    EXPECT_LT(hoveredDefault.labelText.a, darkDefault.labelText.a);
+
+    const auto hoveredMin = ShortcutHintOverlay::resolvePalette(0.15f, /*hovered=*/true, /*isDark=*/true);
+    EXPECT_LE(hoveredMin.panelBg.a, 0.155f);
+
+    // 4. 配置键 /capture/showShortcutHints = false 与 /capture/shortcutHintOpacity 持久化行为
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool needTempConfig = cfg.configFilePath().empty();
+    std::filesystem::path tempCfgDir;
+    if (needTempConfig) {
+        tempCfgDir = std::filesystem::temp_directory_path() /
+            (L"tools3000_hint_test_" + std::to_wstring(GetCurrentProcessId()));
+        std::error_code ec;
+        std::filesystem::create_directories(tempCfgDir, ec);
+        ASSERT_TRUE(cfg.initialize(tempCfgDir, "hint_test.json"));
+    }
+    const bool prevShow = cfg.get<bool>("/capture/showShortcutHints", true);
+    const double prevOpacity = cfg.get<double>("/capture/shortcutHintOpacity", 0.46);
+
+    ASSERT_TRUE(cfg.set("/capture/shortcutHintOpacity", 0.32));
+    EXPECT_NEAR(ShortcutHintOverlay::instance().configuredOpacity(), 0.32f, 0.005f);
+
+    auto& hint = ShortcutHintOverlay::instance();
+    hint.setOwnerActiveChecker([](ShortcutHintContext) { return true; });
+    ASSERT_TRUE(cfg.set("/capture/showShortcutHints", true));
+    hint.show(ShortcutHintContext::CaptureSelecting, POINT{200, 200});
+    EXPECT_TRUE(hint.isVisible());
+
+    hint.setCursorHoveringForTest(true);
+    EXPECT_TRUE(hint.isCursorHovering());
+    EXPECT_LE(hint.currentPaletteForTest().panelBg.a, 0.20f);
+
+    ASSERT_TRUE(cfg.set("/capture/showShortcutHints", false));
+    hint.show(ShortcutHintContext::CaptureSelected, POINT{200, 200});
+    EXPECT_FALSE(hint.isVisible());
+
+    hint.hide();
+    hint.setOwnerActiveChecker(nullptr);
+    cfg.set("/capture/showShortcutHints", prevShow);
+    cfg.set("/capture/shortcutHintOpacity", prevOpacity);
+    if (needTempConfig) {
+        cfg.shutdown();
+        std::error_code ec;
+        std::filesystem::remove_all(tempCfgDir, ec);
+    }
 }
 
 TEST(PinBorderChromeWindowTest, PerPinAmbientGlowStylesAndMenuZOrderAnchor) {

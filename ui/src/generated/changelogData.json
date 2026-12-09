@@ -1,13 +1,141 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 84,
+  "totalKnownReleases": 85,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.41",
+      "tag": "v1.6.41",
+      "kind": "patch",
+      "publishedAt": "2026-12-09T11:21:00+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.41**（以已正式发布的 **v1.6.40** 为对比基线）。本版本合入 2 项来自社区开发者的优质 Pull Request，并集中解决 4 项社区反馈的实际痛点：",
+        "counts": {
+          "feature": 1,
+          "improvement": 3,
+          "fix": 1,
+          "total": 5
+        },
+        "sections": [
+          {
+            "title": "截图快捷键提示浮窗半透明重构与透明度自由调节",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 143,
+              "label": "感谢 @Lxcardoza993 贡献 PR #143"
+            },
+            "items": [
+              "**告别遮挡画面的不透明色块**：截图快捷键指引浮窗全面升级为清爽通透的半透明磨砂样式（默认不透明度 `46%`），配合清晰文字外描边确保底层画面与按键提示同时清晰可辨。",
+              "**悬停智能淡化 + 自由微调**：鼠标滑过提示浮窗时自动进一步淡化让路；前往 `设置 -> 截图与录屏 -> 截图 -> 快捷键提示透明度`，可在 `15% ~ 90%` 间自由拖动微调（亦可随时完全关闭提示浮窗）。"
+            ]
+          },
+          {
+            "title": "新增可选截图快门音效反馈（默认关闭）",
+            "category": "feature",
+            "attribution": {
+              "issueNumber": 124,
+              "label": "感谢 @SamC1832js 贡献 PR #124"
+            },
+            "items": [
+              "**克制安静、按需开启**：新增截图完成快门音效开关（位于 `设置 -> 截图与录屏 -> 截图 -> 截图操作提示音`，**默认关闭**以保持安静克制体验）。",
+              "**分场景精细控制与单次去重**：开启主开关后，可按需独立控制 **贴图**、**复制**、**保存**、**快速保存** 四个场景的提示音；同时对「保存并复制」等组合交付自动去重，杜绝单次截图连续响两声。"
+            ]
+          },
+          {
+            "title": "虚拟机与远程桌面鼠标手势开箱即用兼容",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 141,
+              "label": "感谢 @7746351 反馈 #141"
+            },
+            "items": [
+              "**自动识别主流虚拟机与 RDP 远程桌面**：在 **VMware**、**VirtualBox**、**Hyper-V**、**QEMU/KVM**、**Parallels**、**Xen** 虚拟机及 Windows 远程桌面会话中自动放行转发鼠标事件，开箱即可流畅使用全部鼠标手势，同时精准区分开启了 WSL2 / 内核隔离的物理机避免误判。",
+              "**新增三档策略自由切换**：前往 `设置 -> 鼠标手势 -> 虚拟机 / 远程桌面鼠标输入兼容`，支持在 **自动检测虚拟机 / 远程桌面（推荐）**、**始终兼容（适用虚拟机与 ToDesk / 向日葵等第三方远控）**、**仅物理硬件鼠标（严格）** 之间自由选择，并在所有模式下严格屏蔽 Tools3000 自身模拟事件防止自环。"
+            ]
+          },
+          {
+            "title": "修复添加禁用程序弹窗预设区压扁 + 升级多进程常用软件预设",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 144,
+              "label": "感谢 @420024 反馈 #144 与 #145"
+            },
+            "items": [
+              "**修复弹窗列表被压扁成细缝**：修复「添加禁用程序 / 作用目标」弹窗中常用软件网格区被纵向压缩过小的问题，放宽弹窗宽度与列表可视区域高度，选择应用一目了然。",
+              "**原生多进程匹配与预设全面升级**：手势应用规则现原生支持以分号或逗号分隔的多进程名匹配；常用软件预设同步升级 **360 极速浏览器**（同时覆盖 64 位 `360ChromeX.exe` 与 32 位 `360chrome.exe`）、新增 **360 安全浏览器**（`360se.exe`），并将 **微信**（`Weixin.exe;WeChat.exe`）与 **WPS Office**（`wps.exe;et.exe;wpp.exe`）升级为一键多进程覆盖。"
+            ]
+          },
+          {
+            "title": "剪贴板历史支持「唤起时自动聚焦搜索框」（默认关闭）",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 146,
+              "label": "感谢 @Paulwww47 反馈 #146"
+            },
+            "items": [
+              "前往 `设置 -> 剪贴板历史 -> 窗口交互`，新增 **「唤起时自动聚焦搜索框」** 开关（**默认关闭**，维持不抢占原窗口焦点的无打扰体验）。",
+              "开启后，快捷键唤起剪贴板历史时立即激活窗口并将输入光标置入搜索框，可直接打字筛选历史记录。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.41** (compared against **v1.6.40**). This release integrates two outstanding community Pull Requests and resolves four community-reported issues covering screenshot HUD clarity, optional shutter sound feedback, virtual machine / remote desktop gesture compatibility, multi-process app presets, and clipboard instant search focus:",
+        "counts": {
+          "feature": 2,
+          "improvement": 2,
+          "fix": 1,
+          "total": 5
+        },
+        "sections": [
+          {
+            "title": "**Translucent Screenshot Shortcut Hints & Opacity Slider** *(Community PR #143 by @Lxcardoza993)*",
+            "category": "improvement",
+            "items": [
+              "The screenshot shortcut guide overlay now uses a clean translucent frosted appearance (`46%` opacity by default) with crisp text outlines so underlying screen content remains visible instead of being blocked.",
+              "Moving the cursor over the guide automatically fades it out of the way, and you can fine-tune its opacity from `15%` to `90%` under `Settings -> Capture & Recording -> Screenshot -> Shortcut Hint Opacity` (or turn the guide off entirely)."
+            ]
+          },
+          {
+            "title": "**Optional Screenshot Shutter Sound Feedback (Off by Default)** *(Community PR #124 by @SamC1832js)*",
+            "category": "feature",
+            "items": [
+              "Added crisp camera shutter audio feedback for screenshot actions under `Settings -> Capture & Recording -> Screenshot -> Screenshot Feedback Sound` (disabled by default to keep the experience silent out of the box).",
+              "Once enabled, independently toggle cues for **Pin**, **Copy**, **Save**, and **Quick Save**, with single-delivery deduplication so combined \"Save & Copy\" actions play a clean single shutter cue without double-triggering."
+            ]
+          },
+          {
+            "title": "**Out-of-the-Box Mouse Gestures in Virtual Machines & Remote Desktops** *(Thanks to @7746351 in #141)*",
+            "category": "improvement",
+            "items": [
+              "Tools3000 now automatically detects virtualized guest environments (**VMware**, **VirtualBox**, **Hyper-V**, **QEMU/KVM**, **Parallels**, **Xen**) and **Windows Remote Desktop (RDP)** sessions so mouse gestures work out of the box inside VMs without falsely triggering on physical Windows PCs running WSL2/VBS.",
+              "Added a **VM / Remote Desktop Mouse Compatibility** selector under `Settings -> Mouse Gestures` with three modes: **Auto-detect VM / RDP (Recommended)**, **Always allow** (ideal for remote control tools such as ToDesk / Sunlogin / Parsec on physical hosts), and **Physical mouse only (Strict)** — while always blocking Tools3000's own synthetic mouse events to prevent input loops."
+            ]
+          },
+          {
+            "title": "**Comfortable App Picker Layout & Multi-Process Browser / Office Presets** *(Thanks to @420024 in #144 and #145)*",
+            "category": "fix",
+            "items": [
+              "Fixed the issue where the preset app grid inside the \"Add Do Not Disturb / Target Application\" dialog could collapse into a tiny squeezed strip; enlarged the dialog and grid height for effortless browsing.",
+              "Gesture app rules now natively support semicolon- or comma-separated multi-process matching (e.g. `360ChromeX.exe;360chrome.exe`), and built-in presets have been upgraded for **360 Extreme Browser** (both 64-bit & 32-bit), **360 Safe Browser** (`360se.exe`, newly added), **WeChat** (`Weixin.exe;WeChat.exe`), and **WPS Office** (`wps.exe;et.exe;wpp.exe`)."
+            ]
+          },
+          {
+            "title": "**Clipboard History: Optional Auto-Focus Search Box on Open (Off by Default)** *(Thanks to @Paulwww47 in #146)*",
+            "category": "feature",
+            "items": [
+              "Added **Auto-focus search box on show** under `Settings -> Clipboard History -> Window Behavior` (disabled by default to preserve non-intrusive background focus).",
+              "When enabled, summoning Clipboard History immediately activates the window and focuses the search bar so you can start typing keywords right away."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.40",
       "tag": "v1.6.40",
       "kind": "patch",
-      "publishedAt": "2026-12-09T00:30:59+08:00",
+      "publishedAt": "2026-12-09T00:50:25+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.40**（以已正式发布的 **v1.6.39** 为对比基线）。本版本集中响应社区 4 项高价值反馈，根治特定电脑界面字体发虚模糊问题，将文字识别（OCR）与截图翻译彻底解耦于贴图池并升级全新独立原位工作台，同时全面增强快速搜索后端透明度、便携版一键升级 MFT 服务与 Everything IPC 生态兼容：",
         "counts": {
@@ -4815,166 +4943,6 @@
               "Added a zero-overhead idle fast path for CapsLayer so everyday typing passes straight through untouched whenever CapsLock is not held.",
               "Hardened QuickLook spacebar detection on Windows 11 File Explorer to safely avoid modern address bar and search box inputs.",
               "Fixed an edge case where exiting Tools3000 could leave a windowless background process behind during final OS teardown, ensuring clean instant exit and smoother in-app updates."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.5.0",
-      "tag": "v1.5.0",
-      "kind": "minor",
-      "publishedAt": "2026-11-27T00:54:09+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.5.0**。本版本以已正式发布的 **v1.4.17** 为对比基线，新增「窗口管理（第一版）」「Caps 引导改键」两大可选效率套件，解决剪贴板多屏定位与固定需求、深度根治 Win10 LTSC / 机械硬盘首次呼出搜索框黑屏，并带来划词翻译、内存策略与更新日志的多项核心升级：",
-        "counts": {
-          "feature": 2,
-          "improvement": 3,
-          "fix": 1,
-          "total": 6
-        },
-        "sections": [
-          {
-            "title": "新增「窗口管理」套件（第一版尝鲜）",
-            "category": "feature",
-            "attribution": {
-              "issueNumber": 33,
-              "label": "#33 · @LiangDongXing-cn"
-            },
-            "items": [
-              "**全项默认关闭，不用即零占用**：独立原生轻量引擎，8 项子能力出厂默认全部关闭（不开启即 0 进程、0 钩子、0 MB 占用），按需开启；",
-              "**自定义分屏吸附（SnapZones）**：内置多套经典网格/画布模板，支持多显示器与**按 Windows 虚拟桌面独立绑定不同布局**、按住 `Ctrl` 跨多区合并吸附、拖出分区自动还原原尺寸，并支持一键导入 PowerToys FancyZones 布局；",
-              "**1:1 全屏原生可视化布局编辑器**：按 **`Win + Shift + ~`** 或在设置页一键唤起，直接在真实桌面 1:1 拖拽编辑网格与自由画布，支持**一键从当前桌面真实窗口生成布局（快捷键 `C`）**、拖拽自动磁吸底层真实软件窗口边缘与辅助参考线、60 步撤销及退出后冷路径自动释放内存；",
-              "**全套窗口效率辅助**：同时提供工作区一键恢复（Workspaces）、AltTabio 风格窗口速切器（Quick Switch，感谢小众软件 @fcpeacock）、窗口置顶与聚焦边框、滚轮调节窗口透明度、`Alt` 任意位置拖动/缩放、多屏离屏救援与窗口收纳至系统托盘。"
-            ]
-          },
-          {
-            "title": "新增「Caps 引导改键（CapsLayer）」模块",
-            "category": "feature",
-            "attribution": {
-              "label": "感谢小众软件 @shihua010"
-            },
-            "items": [
-              "**键盘双手不离主位**：按住 `CapsLock` 即可将常用键位映射为方向键、Home/End、翻页、删除或媒体控制；轻按可按偏好保持或切换大小写，随时按 `Shift + CapsLock` 原生切换大小写；",
-              "**灵活定制与默认零开销**：内置多套高效预设，支持全局与分应用独立改键方案、运行窗口快速拾取排除，默认关闭零钩子零负担。"
-            ]
-          },
-          {
-            "title": "剪贴板历史：彻底修复多屏错乱，新增位置与尺寸固定",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 36,
-              "label": "#36 · @HitomiXz"
-            },
-            "items": [
-              "**3 种多屏自适应定位模式**：支持「跟随当前显示器」（默认，自动在光标所在显示器居中弹出）、「记住上次位置与大小」、「固定屏幕位置与尺寸」（原生支持左侧/上方副屏负坐标）；",
-              "**跨混合缩放零漂移**：按与 DPI 无关的逻辑尺寸保存宽高，在 100% / 150% / 200% 多屏间自动保持视觉大小一致；拔掉外接副屏时自动按相对位置安全回退至主屏可视区，插回副屏后自动恢复原固定位；",
-              "**双入口便捷控制**：剪贴板浮窗标题栏新增一键「固定当前位置与大小」定位图标；设置页新增「窗口位置与尺寸（多屏自适应）」配置卡片，支持一键捕获当前面板位置、微调坐标与宽高、重置默认及开启「锁定位置与尺寸（防误拖动/缩放）」。"
-            ]
-          },
-          {
-            "title": "深度根治 Win10 LTSC / 机械硬盘首次呼出搜索框黑屏问题",
-            "category": "fix",
-            "attribution": {
-              "issueNumber": 29,
-              "label": "#29 · @xwshan"
-            },
-            "items": [
-              "**首屏资源瘦身 99%+**：8 国语言词典改为按当前语种按需懒加载，入口主脚本从约 1.94 MB 缩减至约 11 KB，并与目标界面并行加载，大幅削减机械硬盘首次冷启动的磁盘读取与解析耗时；",
-              "**后台无感真实首帧预热**：后台预载阶段现会隐身无感完成真实的 GPU 首帧渲染（任务栏与屏幕全程零闪烁、不抢焦点），用户首次按下 `Alt + Space` 即可直接呈现已就绪画面；",
-              "**消除提前露黑框与原生骨架兜底**：移除过短的假就绪抢跑定时器与首次破坏性重绘刷新，同步内联首屏同主题底色并升级原生圆角搜索框骨架底衬。"
-            ]
-          },
-          {
-            "title": "`Alt + X` 原生划词翻译升级与「划词翻译」鼠标手势",
-            "category": "improvement",
-            "items": [
-              "**交互式双语工具栏与记忆偏好**：浮窗顶栏升级为 `[源语种] [一键互译交换] [目标语种]`，支持自动检测与 10 语种独立直选并持久化记忆；修复手动切换目标语种被覆盖、简繁中文互译被跳过及单段长技术文本 AI 翻译偶发超时卡顿问题；",
-              "**新增原生「划词翻译」手势与热角命令**：鼠标手势与触发角内置命令新增「划词翻译」，默认采用象形字母 `T` 轨迹（`←→↓`），同时加强 180 度折返手势识别准确度。"
-            ]
-          },
-          {
-            "title": "「内存策略」全景透明看板、更新日志升级与托盘控制舱扩展",
-            "category": "improvement",
-            "items": [
-              "**「内存策略」全景透明治理看板**：原性能监控页升级为纯只读、零后台轮询的「内存策略」看板，按 6 大层级透明展示全部 20 项内存上限封顶、按需零驻留与自动回收规则，支持按机制标签快速筛选；",
-              "**离线更新日志弹窗体验重构**：升级为按自然日分组时间轴，清晰区分「新增功能 / 优化改进 / 问题修复」计数徽章与分面筛选，支持关键词搜索荧光高亮与简洁/详览切换；",
-              "**托盘控制舱全面补齐**：系统托盘快捷开关升级为 12 格 `3x4` 对称布局 + 远控增强（正式纳入「窗口」「改键」「预览」三大模块），精炼短标消除文字截断。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.5.0** (compared against **v1.4.17**). This feature milestone introduces two new opt-in productivity suites (Window Manager v1 and CapsLayer), multi-monitor fixed placement for Clipboard History, a four-layer fix for first-open Search black screens on Windows 10 LTSC / HDDs, upgraded Quick Translate with a native gesture command, and a redesigned Memory Policy overview and Changelog viewer:",
-        "counts": {
-          "feature": 1,
-          "improvement": 5,
-          "fix": 0,
-          "total": 6
-        },
-        "sections": [
-          {
-            "title": "**New Module: Window Manager Suite (v1 Initial Release — Preview Quality)**",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 33,
-              "label": "#33 · @LiangDongXing-cn"
-            },
-            "items": [
-              "*Honest note from the author*: **Window Manager is currently v1 (first playable release)**. Even the author is not fully satisfied with all the rough edges yet — it is usable enough for everyday window tiling and helpers today, and will be steadily refined and improved in future updates. All 8 sub-features default to **OFF** with zero background processes, hooks, or memory footprint until enabled.",
-              "Includes customizable **SnapZones** (with multi-monitor & per-Windows-virtual-desktop layout bindings, multi-zone spanning, and 1-click PowerToys FancyZones import), a **1:1 Fullscreen Native Visual Layout Editor** (`Win + Shift + ~`, supporting 1-click capture from real desktop windows and magnetic edge snapping to underlying apps), **Workspaces** launcher, **Quick Switch** AltTabio-style window switcher (thanks to Appinn @fcpeacock), **Always on Top** & **Focus Border**, scroll-wheel **Opacity**, **Alt + Drag / Resize**, and **Multi-Monitor Rescue & Minimize to Tray**."
-            ]
-          },
-          {
-            "title": "**New Module: CapsLayer Key Remapper (Opt-In, Zero Idle Overhead)**",
-            "category": "improvement",
-            "attribution": {
-              "label": "thanks to Appinn @shihua010"
-            },
-            "items": [
-              "Hold `CapsLock` to turn home-row keys into an instant navigation/editing layer (arrows, Home/End, PageUp/PageDown, Delete, media) while keeping quick tap and `Shift + CapsLock` native escape. Supports built-in presets, global & per-app profiles, and process exclusions."
-            ]
-          },
-          {
-            "title": "**Clipboard History: Multi-Monitor Adaptive Placement & Fixed Position/Size**",
-            "category": "feature",
-            "attribution": {
-              "issueNumber": 36,
-              "label": "#36 · @HitomiXz"
-            },
-            "items": [
-              "Added 3 placement modes: **Follow Active Monitor** (default, centers cleanly on the monitor under your cursor), **Remember Last Position**, and **Fixed Position & Size** (supports negative coordinates for left/upper secondary monitors and an optional drag/resize lock).",
-              "Dimensions are persisted in DPI-independent logical units (DIP) so panel size stays visually consistent across 100% / 150% / 200% mixed-DPI setups, with automatic safe fallback to the primary monitor when an external display disconnects.",
-              "Added a 1-click **Fix Position & Size** target button directly on the clipboard title bar, synced live with `Settings -> Clipboard History -> Window Position & Size`."
-            ]
-          },
-          {
-            "title": "**Search Window First-Open Black Screen Fix for Win10 LTSC / HDD**",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 29,
-              "label": "#29 · @xwshan"
-            },
-            "items": [
-              "Split all 8 locale dictionaries into on-demand single-language chunks, shrinking the main UI startup bundle by over **99%** (~1.94 MB -> ~11 KB) and loading the active surface in parallel to dramatically cut cold-start disk I/O on HDDs.",
-              "Upgraded background preload to silently warm up a real GPU first frame before first summon, removed premature ready timers and destructive first-frame SwapChain resets, and added a matching native search skeleton backdrop."
-            ]
-          },
-          {
-            "title": "Quick Translate (`Alt + X`) Interactive Language Bar & Native Translate Gesture",
-            "category": "improvement",
-            "items": [
-              "Upgraded the popup header to `[Source] [Swap] [Target]` with auto-detect, 10 direct target languages, and persistent language memory; fixed manual target overrides, Simplified/Traditional Chinese conversion, and long-paragraph AI timeouts.",
-              "Added a native **Quick Translate** built-in command to Mouse Gestures and Hot Corners (default gesture: `L-R-D` / `←→↓` shaped like the letter `T`) with improved 180-degree turn recognition."
-            ]
-          },
-          {
-            "title": "Memory Policy Transparency Dashboard, Categorized Changelog & Expanded Tray Control Center",
-            "category": "improvement",
-            "items": [
-              "Rebuilt the memory view into a pure read-only, zero-polling **Memory Policy** dashboard transparently documenting 20 built-in memory caps and reclamation strategies across 6 layers with interactive category filters.",
-              "Redesigned the offline **What's New** modal with natural-day timeline grouping, Feature / Improvement / Fix count pills and facet filtering, keyword highlighting, and compact/detailed density toggle.",
-              "Expanded the System Tray control grid to a balanced 12-tile (`3x4`) layout now including **Window Manager**, **CapsLayer**, and **QuickLook**, with crisp non-truncated labels."
             ]
           }
         ]

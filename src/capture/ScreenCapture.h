@@ -57,6 +57,7 @@ struct CaptureOptions {
     bool showCrosshair = false;        // 选区前显示全屏十字对齐线 (默认关闭)
     bool autoDetectWindow = true;      // 光标悬停时检测并吸附窗口
     bool showShortcutHints = true;     // 操作期间在当前显示器左下角显示轻量快捷键提示
+    float shortcutHintOpacity = 0.46f; // 快捷键提示面板默认不透明度 (0.15 ~ 0.90)
     bool autoBypassFullscreen = true;  // 前台处于全屏独占应用时自动免打扰 (默认开启)
     bool includeCursor = false;        // 截图时合成/保留系统鼠标光标 (默认关闭)
     bool recordHistory = true;         // 是否写入截图历史记录 (快捷键 OCR 等瞬态捕获设为 false 防幽灵历史)

@@ -59,6 +59,7 @@ interface ClipboardSettings {
   hideOnPaste: boolean;
   keepOpenAfterDrag: boolean;
   singleClickPaste: boolean;
+  autoFocusSearchOnShow: boolean;
   listDensity: ClipboardListDensity;
   excludedApps: string;
   windowPositionMode: ClipboardWindowPositionMode;
@@ -100,6 +101,7 @@ const DEFAULT_SETTINGS: ClipboardSettings = {
   hideOnPaste: true,
   keepOpenAfterDrag: true,
   singleClickPaste: false,
+  autoFocusSearchOnShow: false,
   listDensity: 'comfortable',
   excludedApps: 'KeePass.exe,KeePassXC.exe,1Password.exe,Bitwarden.exe,Enpass.exe,LastPass.exe,RoboForm.exe',
   windowPositionMode: 'follow_mouse',
@@ -223,6 +225,9 @@ export const ClipboardPage: FC = () => {
       ...(typeof data.hideOnPaste === 'boolean' ? { hideOnPaste: data.hideOnPaste } : {}),
       ...(typeof data.keepOpenAfterDrag === 'boolean' ? { keepOpenAfterDrag: data.keepOpenAfterDrag } : {}),
       ...(typeof data.singleClickPaste === 'boolean' ? { singleClickPaste: data.singleClickPaste } : {}),
+      ...(typeof data.autoFocusSearchOnShow === 'boolean'
+        ? { autoFocusSearchOnShow: data.autoFocusSearchOnShow }
+        : {}),
       ...(data.listDensity === 'comfortable' ||
       data.listDensity === 'standard' ||
       data.listDensity === 'compact'
@@ -610,6 +615,20 @@ export const ClipboardPage: FC = () => {
                 id="clipboard-keep-after-drag-toggle"
                 checked={settings.keepOpenAfterDrag}
                 onChange={(v) => void patchSettings({ keepOpenAfterDrag: v })}
+              />
+            </SettingRow>
+
+            <SettingRow
+              label={t('clipboardPage.autoFocusSearchTitle', 'Auto-Focus Search Input on Open')}
+              description={t(
+                'clipboardPage.autoFocusSearchDesc',
+                'Automatically move keyboard focus into the search box whenever the clipboard panel opens so you can type to filter immediately (off by default to preserve focus in your current app; press Ctrl+F anytime to search).',
+              )}
+            >
+              <Toggle
+                id="clipboard-auto-focus-search-toggle"
+                checked={settings.autoFocusSearchOnShow}
+                onChange={(v) => void patchSettings({ autoFocusSearchOnShow: v })}
               />
             </SettingRow>
 

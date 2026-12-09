@@ -8,6 +8,7 @@
 #include "core/accessibility/OverlayUiaProvider.h"
 
 #include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -32,6 +33,21 @@ struct ShortcutHintItem {
     std::wstring label;
 };
 
+struct ShortcutHintPalette {
+    D2D1_COLOR_F panelBg{};
+    D2D1_COLOR_F panelBorder{};
+    D2D1_COLOR_F divider{};
+    D2D1_COLOR_F keyBg{};
+    D2D1_COLOR_F keyBevel{};
+    D2D1_COLOR_F keyBorder{};
+    D2D1_COLOR_F keyText{};
+    D2D1_COLOR_F labelText{};
+    D2D1_COLOR_F textHalo{};
+    D2D1_COLOR_F accent{};
+    D2D1_COLOR_F sheen{};
+    float shadowScale = 1.0f;
+};
+
 /// Click-through contextual shortcut HUD anchored to the lower-left of the
 /// active monitor. Uses an adaptive Bento 2-column matrix with tactile 3D
 /// keycaps and destroys its layered window when hidden (zero idle cost).
@@ -51,6 +67,20 @@ public:
     bool isAnimating() const noexcept { return m_animating.load(std::memory_order_acquire); }
     void stepAnimationForTest(float dtSeconds);
     std::vector<ShortcutHintItem> getItemsForContext(ShortcutHintContext context) const { return itemsFor(context); }
+
+    static constexpr float kDefaultOpacity = 0.46f;
+    static constexpr float kMinOpacity = 0.15f;
+    static constexpr float kMaxOpacity = 0.90f;
+    static constexpr float kHoverFadePanelAlpha = 0.18f;
+
+    static float clampOpacity(float opacity) noexcept;
+    static ShortcutHintPalette resolvePalette(float opacity, bool hovered, bool isDark) noexcept;
+    float configuredOpacity() const noexcept;
+    void setOpacity(float opacity);
+    bool isCursorHovering() const noexcept { return m_cursorHovering; }
+    void setCursorHoveringForTest(bool hovered);
+    ShortcutHintPalette currentPaletteForTest() const noexcept;
+    bool copyLastRenderedPixels(std::vector<uint8_t>& outPremulBgra, int& outWidth, int& outHeight) const;
 
     using OwnerActiveChecker = bool (*)(ShortcutHintContext context);
     void setOwnerActiveChecker(OwnerActiveChecker checker) { m_ownerActiveChecker = checker; }
@@ -82,6 +112,8 @@ private:
                 int workWidth, float scale, int& width, int& height);
     void render(int retryDepth = 0);
     void discardResources();
+    void applyBrushPalette();
+    bool updateHoverStateFromCursor(POINT curPt);
     std::vector<RECT> effectiveAvoidRects() const;
     void syncPosition();
     void startOrSnapToTarget(POINT targetPos, bool allowAnimate);
@@ -116,6 +148,12 @@ private:
     float m_columnDividerX = 0.0f;
     float m_headerDividerY = 0.0f;
     D2D1_RECT_F m_cardRect = {};
+    float m_opacity = kDefaultOpacity;
+    bool m_cursorHovering = false;
+    bool m_isDarkTheme = true;
+    std::vector<uint8_t> m_lastRenderedPremulBgra;
+    int m_lastRenderedWidth = 0;
+    int m_lastRenderedHeight = 0;
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;
@@ -134,6 +172,8 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_headerBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_accentBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_sheenBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_textHaloBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dividerBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_scratchBrush;
 };
 

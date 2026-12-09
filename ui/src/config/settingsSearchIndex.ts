@@ -96,6 +96,7 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
   { id: 'clip-paste-queue', navId: 'clipboard', labelKey: 'clipboardPage.pasteQueueGroup', descKey: 'clipboardPage.queuePasteHotkeyDesc', keywords: 'paste queue stack sequential alt q record auto tab fill form zhantie duilie shunxu jieli tianbiao kuaijiejian' },
   { id: 'clip-paste-queue-hotkeys', navId: 'hotkeys', labelKey: 'clipboard.queueHotkeyPaste', descKey: 'clipboardPage.queueRecordHotkeyDesc', keywords: 'paste queue hotkey shortcut alt q shift auto fill tab zhantie duilie kuaijiejian rejian' },
   { id: 'clip-window-behavior', navId: 'clipboard', labelKey: 'clipboardPage.hideOnBlurTitle', descKey: 'clipboardPage.hideOnPasteDesc', keywords: 'clipboard blur hide paste drag single click keep open copyq shijiao zhantie danji tuozhuai zidong yincang' },
+  { id: 'clip-auto-focus-search', navId: 'clipboard', labelKey: 'clipboardPage.autoFocusSearchTitle', descKey: 'clipboardPage.autoFocusSearchDesc', keywords: 'clipboard auto focus search input typing keyboard jiaodian sousuo jiantieban' },
 
   // Text Expander
   { id: 'te-enable', navId: 'text_expander', labelKey: 'textExpander.heroTitle', descKey: 'textExpander.heroDesc', keywords: 'text expander snippet espanso beeftext macro template shortcut date time cursor duanyu wenben kuozhan tihuan' },
@@ -117,6 +118,7 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
   // Gesture & HotCorner
   { id: 'gst-trigger', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.triggerButton', descKey: 'gesture.triggerButtonDesc', keywords: 'right middle button mouse trigger shoushi' },
   { id: 'gst-pro-bypass', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.autoBypassProRightClickApps', descKey: 'gesture.autoBypassProRightClickAppsDesc', keywords: 'cad autocad ug nx solidworks catia creo rhino blender maya altium kicad eda 3d right click bypass zhuanye ruanjian youjian birang' },
+  { id: 'gst-vm-injected-mouse', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.injectedMousePolicyTitle', descKey: 'gesture.injectedMousePolicyDesc', keywords: 'vm vmware virtualbox hyper-v qemu parallels rdp remote todesk sunlogin parsec injected mouse compatibility xuniji yuancheng shoushi' },
   { id: 'gst-loop-desktop', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.loopVirtualDesktop', descKey: 'gesture.loopVirtualDesktopDesc', keywords: 'virtual desktop switch loop wrap around cycle wheel xuni zhuomian xunhuan qiehuan' },
   { id: 'gst-trail', navId: 'gesture', tabId: 'appearance', labelKey: 'gesture.showTrail', descKey: 'gesture.showTrailDesc', keywords: 'trail color width outline fade hint text brightness delete backspace guiji jianyin tishi liangdu shanchu' },
   { id: 'gst-scope', navId: 'gesture', tabId: 'rules', labelKey: 'gesture.targetConfigTitle', descKey: 'gesture.scopeRules', keywords: 'scope app blacklist whitelist rule yingyong' },
@@ -126,8 +128,11 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
 
   // Capture, Recording, OCR, History
   { id: 'cap-shortcut', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.shortcut', descKey: 'capture.shortcutDesc', keywords: 'f1 screenshot capture hotkey jietu' },
+  { id: 'cap-shortcut-hints', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.showShortcutHints', descKey: 'capture.showShortcutHintsDesc', keywords: 'shortcut hint overlay guide toggle hide show translucent kuaijiejian tishi fuying kaiguan yincang' },
+  { id: 'cap-shortcut-hint-opacity', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.shortcutHintOpacity', descKey: 'capture.shortcutHintOpacityDesc', keywords: 'shortcut hint opacity translucent transparency alpha frosted kuaijiejian tishi toumingdu bantouming mosha' },
   { id: 'cap-action-shortcuts', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.groupInCaptureShortcuts', descKey: 'capture.contextScopeHint', keywords: 'pin ocr translate scroll capture shortcut ctrl+t ctrl+o ctrl+shift+t ctrl+l tietu shibie fanyi changjietu kuaijiejian' },
   { id: 'cap-savedir', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.saveDir', descKey: 'capture.saveDirDesc', keywords: 'save folder directory path png jpg webp baocun' },
+  { id: 'cap-feedback-sound', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.feedbackSoundEnabled', descKey: 'capture.feedbackSoundEnabledDesc', keywords: 'sound audio shutter click feedback capture paste copy save kuaimen yinxiao shengyin tishi' },
   { id: 'cap-beauty', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.beautyShellTitle', descKey: 'capture.beautyShellDefaultDesc', keywords: 'beauty gradient shadow rounded padding meihua' },
   { id: 'cap-pin-shortcut', navId: 'capture', tabId: 'pin_region', labelKey: 'general.shortcutPinPaste', descKey: 'capture.pinPasteShortcutDesc', keywords: 'f3 pin paste shortcut hotkey exclude tietu kuaijiejian paichu chongtu' },
   { id: 'cap-pin-ocr', navId: 'capture', tabId: 'pin_region', labelKey: 'capture.pinAutoOcrTitle', descKey: 'capture.pinAutoOcrDesc', keywords: 'pin auto ocr live text memory tietu zidong shibie wenzi' },

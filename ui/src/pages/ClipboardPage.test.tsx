@@ -157,4 +157,32 @@ describe('ClipboardPage', () => {
     expect(standardRadio.getAttribute('aria-checked')).toBe('true');
     expect(compactRadio.getAttribute('aria-checked')).toBe('false');
   });
+
+  it('defaults autoFocusSearchOnShow to false and persists toggle changes (#146)', async () => {
+    render(<ClipboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('42')).toBeTruthy();
+    });
+
+    const autoFocusToggle = document.getElementById(
+      'clipboard-auto-focus-search-toggle',
+    ) as HTMLInputElement | null;
+    expect(autoFocusToggle).not.toBeNull();
+    expect(autoFocusToggle!.checked).toBe(false);
+
+    fireEvent.click(autoFocusToggle!);
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith('clipboard.updateSettings', {
+        autoFocusSearchOnShow: true,
+      });
+    });
+    expect(autoFocusToggle!.checked).toBe(true);
+
+    const settingsChangedCb = bridgeEventHandlers.get('clipboard:settingsChanged');
+    act(() => {
+      settingsChangedCb?.({ autoFocusSearchOnShow: false });
+    });
+    expect(autoFocusToggle!.checked).toBe(false);
+  });
 });
