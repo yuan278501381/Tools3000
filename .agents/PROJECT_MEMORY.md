@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-09] 社区 PR #143/#124 合入打磨 + 虚拟机手势兼容 (#141)、多进程预设与弹窗防压扁 (#144/#145) 及剪贴板自动聚焦搜索框 (#146) (`v1.6.41`)
+- **1. PR `#143` (`@Lxcardoza993`) 与 PR `#124` (`@SamC1832js`) 保留原始作者历史合并与质量打磨**：
+  - 保留两 PR 真实合并父节点以便推上 `main` 后 GitHub 自动标为 `Merged`；
+  - PR `#143`：在 `ShortcutHintOverlay::hide()` 中主动释放 `m_lastRenderedPremulBgra` 像素缓存防常驻，并实机运行 `Tools3000ShortcutHintPreview.exe` 导出全部 6 场景 Direct2D 合成图肉眼核验（24 次显隐 0 GDI/USER 句柄泄漏）；
+  - PR `#124`：修复原 PR `src/capture/PluginEntry.cpp` 合并冲突导致的重复 `boolKeys` 缺闭合 `}();` 编译漏洞；主开关 `/capture/feedbackSoundEnabled` **默认关闭（`false`）**（4 场景子开关默认 `true`），移除初始化强写盘；在 `ScreenCapture.cpp` 新增 `deliverySoundPlayed` 单次截图交付去重根治「保存 + 复制」双响；核验 `resources/sounds/screenshot.wav` CC0 1.0 授权与 SHA-256。
+- **2. Issue `#141` (`@7746351`) 虚拟机/远程桌面注入鼠标兼容策略 (`MouseHook.{h,cpp}`, `src/gesture/MouseHook.cpp`, `ClipboardNativeDrag.cpp`, `src/gesture/PluginEntry.cpp`, `GesturePage.tsx`)**：
+  - **规避物理机 WSL2/VBS 误判**：严禁仅凭 CPUID leaf 1 ECX bit 31 判定 VM（开启 WSL2/VBS 的物理 Win11 均置位）；改用跨 x64/ARM64 纯 BIOS/主板注册表字符串（`HKLM\HARDWARE\DESCRIPTION\System\BIOS`）识别 VMware/VirtualBox/Hyper-V Guest（要求 Product 显式含 `virtual`）/QEMU/Parallels/Xen + `GetSystemMetrics(SM_REMOTESESSION)`；
+  - **统一策略与防自环 SSOT**：提供 `InjectedMousePolicy::{Auto, Always, Off}`（默认 `auto`）与 `shouldAcceptInjectedMouseEvent(extraInfo)` 供 Outer Hook 与 Gesture Hook 100% 共享；全仓审计全部 3 处自发 `SendInput(INPUT_MOUSE)`，为 `ClipboardNativeDrag.cpp` 补齐 `kInternalMouseExtraInfoTag (0x54334B52)`，连同长截图滚轮 `0x54335343` 在任意模式下均 100% 阻断自环。
+- **3. Issue `#144` & `#145` (`@420024`) 添加禁用程序弹窗防压扁 + `ScopeRule` 多进程列表**：
+  - `UIKit.css` 为 `.uikit-modal__body > *` 与 `.app-picker-grid` 增加 `flex-shrink: 0` 与 `min-height: 176px`，弹窗扩宽至 `min(580px, 100%)`；
+  - `ScopeRule.cpp` 在 Exact/Wildcard 模式支持 `;`/`,` 分隔多进程列表（Regex 模式保持原样不破坏 `{1,2}` 量词）；`RunningWindowPicker` 通过 `allowMultiProcess` 将 360 极速 (`360ChromeX.exe;360chrome.exe`)、微信 (`Weixin.exe;WeChat.exe`)、WPS (`wps.exe;et.exe;wpp.exe`) 多进程预设与单进程 `KeyboardRemapperPage` 解耦，并新增 360 安全浏览器 (`360se.exe`)。
+- **4. Issue `#146` (`@Paulwww47`) 剪贴板「唤起时自动聚焦搜索框」（`/clipboard/autoFocusSearchOnShow`，默认 `false`）**：
+  - 贯通 C++ `ClipboardManager` / `SlintClipboardWindow` 与 Rust `ShowPayload.auto_focus_search` / `ui_runtime.rs`，开启时冷/热创建均取消 `WS_EX_NOACTIVATE` 并激活窗口聚焦搜索框接收中英文 IME 输入，同步 `ClipboardPage.tsx` 设置开关与 `clipboard:settingsChanged` 实时广播。
+
 ### [2026-12-09] 全链路界面字体防劫持 (#138)、独立原位 OCR 工作台 & 原地无痕译图解耦贴图 (#139/#118) 与 搜索透明化/Everything IPC 1.4 兼容桥 (#140) (`v1.6.40`)
 - **1. `#138` 全链路字体防劫持 + 「界面字体」一键切换 (`ui/src/index.css`, `ui/index.html`, `useAppearance.ts`, `GeneralPage.tsx`, `DWriteFontUtils.h`, `MessageBridge.cpp`, `SlintClipboardWindow.cpp`, `src/clipboard_ui/src/font_loader.rs`)**：
   - **根因**：用户本机安装了残缺、仅含 Thin/ExtraLight 或无 Hinting CFF 版思源黑体时，前端 `@font-face` 中的 `local('Source Han Sans SC')` / `local('Noto Sans SC')` 与 Rust 剪贴板 `font_loader.rs` 本机字族复用分支会抢先命中坏字体，且 DirectWrite 原生浮层仅校验字族存在未校验真实原生 Medium(500) 面；
