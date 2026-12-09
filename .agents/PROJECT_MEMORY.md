@@ -19,6 +19,11 @@
   - `ScopeRule.cpp` 在 Exact/Wildcard 模式支持 `;`/`,` 分隔多进程列表（Regex 模式保持原样不破坏 `{1,2}` 量词）；`RunningWindowPicker` 通过 `allowMultiProcess` 将 360 极速 (`360ChromeX.exe;360chrome.exe`)、微信 (`Weixin.exe;WeChat.exe`)、WPS (`wps.exe;et.exe;wpp.exe`) 多进程预设与单进程 `KeyboardRemapperPage` 解耦，并新增 360 安全浏览器 (`360se.exe`)。
 - **4. Issue `#146` (`@Paulwww47`) 剪贴板「唤起时自动聚焦搜索框」（`/clipboard/autoFocusSearchOnShow`，默认 `false`）**：
   - 贯通 C++ `ClipboardManager` / `SlintClipboardWindow` 与 Rust `ShowPayload.auto_focus_search` / `ui_runtime.rs`，开启时冷/热创建均取消 `WS_EX_NOACTIVATE` 并激活窗口聚焦搜索框接收中英文 IME 输入，同步 `ClipboardPage.tsx` 设置开关与 `clipboard:settingsChanged` 实时广播。
+- **5. `v1.6.41` 官方正式发布与社区闭环 (`483cbf3`, Tag `v1.6.41`)**：
+  - CAT-TIA 19/19 全绿（C++ 7 域 1,177/1,177 + Rust 33/33 + UI 全套 + 8 重静态门禁），`scripts/release.ps1` 410.3s 全自动完成签名、无缓存冒烟、E2E、Scoop/Winget `winget validate`、三步草稿原子发布并清理短期分支 `feat/community-prs-and-issues-v1641`；
+  - 不可变 GitHub Release：https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.41 (`id=474639701`, `assets=3`, `immutable=true`)；
+  - SHA-256：`Tools3000-v1.6.41-Setup.exe` = `de51f1d420c360d5ba4108d86e663436057048be51d1c01d3c967a23afacd628`；`Tools3000-v1.6.41-win-x64-portable.zip` = `c7466798d9935c87fd6ecb314557064406996f7e523f2f69242e1d9a935fafdc`；
+  - GitHub 已自动将 PR `#143` 与 PR `#124` 标记为 `Merged`，并已逐一公开致谢与回复 PR `#143`、`#124` 及 Issue `#141`、`#144`、`#145`、`#146`。
 
 ### [2026-12-09] 全链路界面字体防劫持 (#138)、独立原位 OCR 工作台 & 原地无痕译图解耦贴图 (#139/#118) 与 搜索透明化/Everything IPC 1.4 兼容桥 (#140) (`v1.6.40`)
 - **1. `#138` 全链路字体防劫持 + 「界面字体」一键切换 (`ui/src/index.css`, `ui/index.html`, `useAppearance.ts`, `GeneralPage.tsx`, `DWriteFontUtils.h`, `MessageBridge.cpp`, `SlintClipboardWindow.cpp`, `src/clipboard_ui/src/font_loader.rs`)**：
