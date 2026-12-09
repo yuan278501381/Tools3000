@@ -622,6 +622,8 @@
     "autoDetectWindowDesc": "游標懸停時自動反白視窗邊界，點擊可直接擷取視窗",
     "showShortcutHints": "顯示操作快速鍵提示",
     "showShortcutHintsDesc": "擷圖、標註、長擷圖與錄影時在目前螢幕左下角顯示克制的上下文提示",
+    "shortcutHintOpacity": "快速鍵提示透明度",
+    "shortcutHintOpacityDesc": "調整左下角快速鍵提示浮窗的半透明背景濃度，兼顧提示清晰度與下方文字可讀性（滑鼠移近自動更透明）",
     "autoBypassFullscreen": "全螢幕免打擾",
     "autoBypassFullscreenDesc": "前景處於全螢幕獨佔應用程式時自動勿擾略過擷圖，防止 3D 遊戲或觀影被打斷",
     "formatPng": "PNG (無損)",
