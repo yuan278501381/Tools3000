@@ -216,6 +216,107 @@ describe('U-06 GestureStrokePreview & GestureDrawCanvas Regression Suite', () =>
     expect(onSave.mock.calls[0]?.[0]?.action?.keyStroke).toBe('Ctrl+Right');
   });
 
+  it('clears stale preset description when customizing a gesture action and supports explicit custom descriptions (#150)', async () => {
+    vi.spyOn(bridge, 'bridgeRequest').mockResolvedValue({ success: true });
+
+    const presetMapping = {
+      id: 'm_close_tab',
+      gestureCode: 'D-R',
+      enabled: true,
+      action: {
+        type: 0,
+        name: '关闭标签页',
+        description: '关闭当前标签页或文档',
+        keyStroke: 'Ctrl+W',
+      },
+    };
+
+    // Case 1: 修改手势名称或快捷键且未手动改说明 -> 自动清除旧预设说明，避免列表下方残留错位旧说明
+    const onSave1 = vi.fn();
+    const { unmount } = render(
+      <GestureEditorModal initial={presetMapping} onSave={onSave1} onClose={vi.fn()} />,
+    );
+
+    const inputs1 = Array.from(document.body.querySelectorAll<HTMLInputElement>('input[type="text"], input:not([type])'));
+    const nameInput1 = inputs1[0];
+    const descInput1 = inputs1[1];
+    expect(nameInput1).toBeDefined();
+    expect(descInput1).toBeDefined();
+    expect(descInput1.value).toBe('Close current tab or document');
+
+    fireEvent.change(nameInput1, { target: { value: 'Save Document' } });
+    expect(descInput1.value).toBe('');
+
+    const saveBtn1 = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.includes('common.save'),
+    );
+    expect(saveBtn1).toBeDefined();
+    fireEvent.click(saveBtn1!);
+
+    expect(onSave1).toHaveBeenCalledTimes(1);
+    expect(onSave1.mock.calls[0]?.[0]?.action?.name).toBe('Save Document');
+    expect(onSave1.mock.calls[0]?.[0]?.action?.description).toBe('');
+    unmount();
+
+    // Case 1b: 不改名称，仅修改快捷键 -> 同样自动清空旧预设说明，防止错位
+    const onSave1b = vi.fn();
+    const view1b = render(
+      <GestureEditorModal initial={presetMapping} onSave={onSave1b} onClose={vi.fn()} />,
+    );
+    const inputs1b = Array.from(document.body.querySelectorAll<HTMLInputElement>('input[type="text"], input:not([type])'));
+    const descInput1b = inputs1b[1];
+    expect(descInput1b.value).toBe('Close current tab or document');
+    const hotkeyBtn1b = document.getElementById('gesture-hotkey-recorder') as HTMLButtonElement | null;
+    expect(hotkeyBtn1b).not.toBeNull();
+    fireEvent.click(hotkeyBtn1b!);
+    fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true });
+    fireEvent.keyUp(window, { key: 's', code: 'KeyS', ctrlKey: false });
+    expect(descInput1b.value).toBe('');
+    const saveBtn1b = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.includes('common.save'),
+    );
+    fireEvent.click(saveBtn1b!);
+    expect(onSave1b).toHaveBeenCalledTimes(1);
+    expect(onSave1b.mock.calls[0]?.[0]?.action?.keyStroke).toBe('Ctrl+S');
+    expect(onSave1b.mock.calls[0]?.[0]?.action?.description).toBe('');
+    view1b.unmount();
+
+    // Case 2: 仅改高级选项而不改动作/名称/说明 -> 完整保留原预设 raw description 以便切换语言实时翻译
+    const onSave2 = vi.fn();
+    const view2 = render(
+      <GestureEditorModal initial={presetMapping} onSave={onSave2} onClose={vi.fn()} />,
+    );
+    const saveBtn2 = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.includes('common.save'),
+    );
+    fireEvent.click(saveBtn2!);
+    expect(onSave2).toHaveBeenCalledTimes(1);
+    expect(onSave2.mock.calls[0]?.[0]?.action?.name).toBe('关闭标签页');
+    expect(onSave2.mock.calls[0]?.[0]?.action?.description).toBe('关闭当前标签页或文档');
+    view2.unmount();
+
+    // Case 3: 用户手动填写自定义说明后再改名称 -> 尊重用户手写说明，不误清空
+    const onSave3 = vi.fn();
+    const view3 = render(
+      <GestureEditorModal initial={presetMapping} onSave={onSave3} onClose={vi.fn()} />,
+    );
+    const inputs3 = Array.from(document.body.querySelectorAll<HTMLInputElement>('input[type="text"], input:not([type])'));
+    const nameInput3 = inputs3[0];
+    const descInput3 = inputs3[1];
+    fireEvent.change(descInput3, { target: { value: 'Trigger custom workflow' } });
+    fireEvent.change(nameInput3, { target: { value: 'My Workflow' } });
+    expect(descInput3.value).toBe('Trigger custom workflow');
+
+    const saveBtn3 = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.includes('common.save'),
+    );
+    fireEvent.click(saveBtn3!);
+    expect(onSave3).toHaveBeenCalledTimes(1);
+    expect(onSave3.mock.calls[0]?.[0]?.action?.name).toBe('My Workflow');
+    expect(onSave3.mock.calls[0]?.[0]?.action?.description).toBe('Trigger custom workflow');
+    view3.unmount();
+  });
+
   it('supports manual 8-direction builder (V shape DR-UR), live stroke preview, click-without-drag cleanup, blur modifier reset, and non-false-positive D vs DR-UR conflict check', () => {
     vi.spyOn(bridge, 'bridgeRequest').mockResolvedValue({ success: true });
     const onChange = vi.fn();

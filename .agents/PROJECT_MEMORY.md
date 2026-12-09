@@ -6,6 +6,14 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-09] 回退 PR #143 快捷键浮窗纯 Alpha 半透明（恢复原版黑底白字高对比）+ 修复自定义手势残留旧说明 (#150)
+- **1. PR `#143` 回退复盘 (`ShortcutHintOverlay.{h,cpp}`, `CaptureHudPalette.h`, `CaptureOverlay.{h,cpp}`, `PluginEntry.cpp`, `CapturePage.tsx`, `CapturePage.feedbackSound.test.tsx`)**：
+  - **实机视觉暗坑**：`ShortcutHintOverlay` 为 `UpdateLayeredWindow` 自绘分层窗、无 DWM Acrylic 高斯模糊，46% 纯 Alpha 穿透会让底层屏幕文字/表格/代码 1:1 锐利叠在前景按键文字上，且浅色灰底黑字在清晰度与高级感上明显逊于原版曜石深底白字 + 实心锐利键帽；
+  - **干净正向回退**：完整回退 PR `#143` 的半透明调色板、悬停骤淡、透明度滑块与 16 语种 opacity 键，100% 恢复 `v1.6.40` 原版高对比体系；完好保留 PR `#124`（快门音效默认关闭 + 单测迁至 `CapturePage.feedbackSound.test.tsx`）与两处纯正向小修（`CaptureInput.cpp` 关闭开关立即 `hide()` + `cap-shortcut-hints` 搜索索引），并在 `CMakeLists.txt` 补齐 `Tools3000ShortcutHintPreview` 对 `FloatingGlassBar.cpp` 的依赖。
+- **2. Issue `#150` (`@jasonz3157`) 自定义手势后下方说明残留旧预设文案根治 (`GestureEditorModal.tsx`, `GestureAndAppearance.test.tsx`, 16 套前端词典)**：
+  - **根因**：`GestureEditorModal` 原先未暴露 `description` 输入框，且用户编辑既有预设手势改了名称/快捷键/内置命令/动作类型后，`handleSave()` 仍把旧的 `initialRawDesc` 透传保存，导致列表名称下方永久残留错位旧说明且界面无处修改或清空；
+  - **根治**：引入 `descriptionTouched` 状态与 2 列紧凑并排的「动作说明（可选）」输入框（零弹窗增高，复用 `.gesture-action-config-grid` `@container` 响应式）；未手动编辑说明时，一旦改动动作名称或核心动作参数立即自动清空旧预设说明；仅改轨迹/高级选项时完整保留原预设 `initialRawDesc` 以维系 16 语种实时翻译；手动填写自定义说明则严格尊重不误清。
+
 ### [2026-12-09] 社区 PR #143/#124 合入打磨 + 虚拟机手势兼容 (#141)、多进程预设与弹窗防压扁 (#144/#145) 及剪贴板自动聚焦搜索框 (#146) (`v1.6.41`)
 - **1. PR `#143` (`@Lxcardoza993`) 与 PR `#124` (`@SamC1832js`) 保留原始作者历史合并与质量打磨**：
   - 保留两 PR 真实合并父节点以便推上 `main` 后 GitHub 自动标为 `Merged`；

@@ -1,13 +1,77 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 85,
+  "totalKnownReleases": 86,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.42",
+      "tag": "v1.6.42",
+      "kind": "patch",
+      "publishedAt": "2026-12-09T15:40:51+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.42**（以已正式发布的 **v1.6.41** 为对比基线）。本补丁版本聚焦实机可读性与手势编辑体验收口：",
+        "counts": {
+          "feature": 0,
+          "improvement": 1,
+          "fix": 1,
+          "total": 2
+        },
+        "sections": [
+          {
+            "title": "恢复截图快捷键提示浮窗原版高对比清晰质感",
+            "category": "improvement",
+            "items": [
+              "回退 `v1.6.41` 引入的纯 Alpha 半透明配色与透明度滑块，恢复原版曜石深底白字 + 实心锐利键帽高对比样式，彻底消除密集文档/表格/代码屏幕下底层文字穿透重叠发脏及浅色灰底黑字辨识度偏低的问题。",
+              "同步保留了「关闭快捷键提示开关立即隐藏浮窗」与「设置页全局搜索直达该开关」两项细节改进。"
+            ]
+          },
+          {
+            "title": "修复自定义手势后下方说明残留旧文案 + 新增可选动作说明编辑",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 150,
+              "label": "感谢 @jasonz3157 反馈 #150"
+            },
+            "items": [
+              "编辑内置预设手势并修改动作名称、快捷键、内置命令、程序路径、命令行或 Lua 脚本时，若未手动填写说明，现会自动清空原预设的旧说明，不再在手势列表名称下方残留错位旧文案。",
+              "在手势编辑器顶部与「动作名称」并排新增 **「动作说明（可选）」** 输入框，支持随时自定义或一键清空历史残留说明；仅修改手势轨迹或高级选项时则继续完整保留原预设说明的多语言实时翻译。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.42** (compared against **v1.6.41**). This maintenance patch restores maximum legibility for the screenshot shortcut guide overlay and fixes stale gesture action subtitles when customizing mouse gestures:",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 0,
+          "total": 2
+        },
+        "sections": [
+          {
+            "title": "Restored High-Contrast Screenshot Shortcut Guide",
+            "category": "improvement",
+            "items": [
+              "Reverted the pure-alpha translucent shortcut guide styling and opacity slider introduced in `v1.6.41` back to the crisp, high-contrast dark-panel / white-text style with solid keycaps. This eliminates sharp background text bleed-through over dense documents, spreadsheets, and code editors, and avoids lower-contrast dark-on-gray text in light mode.",
+              "Retained the helpful improvements from the previous update: toggling **Show contextual shortcut hints** off now hides any active hint overlay immediately, and the toggle remains directly searchable via Settings Search."
+            ]
+          },
+          {
+            "title": "**Fixed Stale Subtitle After Customizing Mouse Gestures + Optional Description Field** *(Thanks to @jasonz3157 in #150)*",
+            "category": "improvement",
+            "items": [
+              "Editing a preset gesture and changing its action name, hotkey, built-in command, program, Shell, or Lua action now automatically clears the old preset description instead of leaving the previous subtitle stuck underneath the new name.",
+              "Added a compact optional **Description (Optional)** input right beside **Action Name** in the Gesture Editor so you can write, edit, or clear custom subtitles anytime, while preserving automatic multi-language translation for untouched built-in presets."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.41",
       "tag": "v1.6.41",
       "kind": "patch",
-      "publishedAt": "2026-12-09T11:21:00+08:00",
+      "publishedAt": "2026-12-09T11:26:54+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.41**（以已正式发布的 **v1.6.40** 为对比基线）。本版本合入 2 项来自社区开发者的优质 Pull Request，并集中解决 4 项社区反馈的实际痛点：",
         "counts": {
@@ -4857,92 +4921,6 @@
             "category": "improvement",
             "items": [
               "Everyday fast-path recognition and translation remain instant and unobtrusive; whenever a request enters a longer pipeline stage—such as cold-loading offline models, CPU compatibility depth mode, high-accuracy multi-line or low-confidence refinement, automatic script switching, batched translation, transient retry, automatic fallback provider switching, or AI background texture inpainting—the OCR Result window, Pinned Screenshot capsule, and Quick Translate popup (`Alt+X`) now display clean vector loading motion and exact live progress text."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.5.1",
-      "tag": "v1.5.1",
-      "kind": "patch",
-      "publishedAt": "2026-11-27T10:04:52+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.5.1**。本版本以已正式发布的 **v1.5.0** 为对比基线，重点解决首次截图进剪贴板慢半拍、宽屏小字识字断断续续的问题，并对全局键盘输入响应与优雅退场做了底层稳定性加固：",
-        "counts": {
-          "feature": 0,
-          "improvement": 2,
-          "fix": 1,
-          "total": 3
-        },
-        "sections": [
-          {
-            "title": "首次截图点完成秒进剪贴板",
-            "category": "improvement",
-            "attribution": {
-              "label": "感谢 Linux.do @longqiuyu"
-            },
-            "items": [
-              "**消除首帧复制卡顿**：重构截图完成后的编码与写盘链路，将原先在剪贴板、自动保存与历史记录间重复多次的无损编码合并为单次极速复用，同时将首次启动的历史临时文件清理迁至后台异步执行；",
-              "**消除主线程阻塞与提示延迟**：免除自动保存与剪贴板临时文件写入时的同步物理刷盘等待，并将截图结束后的内存紧缩延后至静默冷态执行，点完成瞬间即可流畅弹出提示并秒速粘贴。"
-            ]
-          },
-          {
-            "title": "修复宽屏小字桌面截图 OCR 漏字断识问题",
-            "category": "fix",
-            "items": [
-              "**解除宽图误压缩上限**：修复此前系统内置 Windows OCR 对 2K 及宽屏桌面/ERP 表单截图（如密集财务科目表）强行压缩至 1680px 宽度导致小号细体文字发糊、漏识的问题；",
-              "**宽屏小字清晰度增强**：1080p / 2K / 4K 宽图不再误降采样，对中高密度桌面宽图执行温和清晰度增强，大幅提升 Windows OCR 召回率；如需极限小字与复杂表格准确率，也可在设置页一键下载离线高精度 PP-OCRv6 模型包。"
-            ]
-          },
-          {
-            "title": "全局键盘响应加固、Win11 地址栏避让与彻底清场退出",
-            "category": "improvement",
-            "items": [
-              "**独立高优先级单键盘输入通道**：将全局键盘监听迁至独立高优先级输入线程并实现无锁热路径分发，同时将文本扩展合并至同一条共享键盘监听总线（整套程序全局仅保留单一键盘钩子），杜绝界面忙碌时波及输入法打字流畅度；",
-              "**Caps 引导改键日常打字零感知**：新增空闲态极速直通判断，未按住 `CapsLock` 时所有日常输入按键直接放行，零额外开销；",
-              "**Win11 资源管理器空格预览避让加固**：补充对 Windows 11 现代地址栏与搜索框输入焦点的精准识别，避免在输入路径或检索时误触发空格预览；",
-              "**彻底根治退出后偶发残留后台进程**：加固程序收尾退场逻辑，在完成全部配置保存、钩子卸载与资源释放后确保进程毫秒级干净清场，杜绝残留进程锁死安装目录影响覆盖升级。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.5.1** (compared against **v1.5.0**). This stability and responsiveness update eliminates first-screenshot clipboard lag, fixes wide-screen small-text OCR truncation, and hardens system-wide keyboard input responsiveness and clean process exit:",
-        "counts": {
-          "feature": 0,
-          "improvement": 1,
-          "fix": 2,
-          "total": 3
-        },
-        "sections": [
-          {
-            "title": "**Instant First-Screenshot Clipboard Delivery**",
-            "category": "fix",
-            "attribution": {
-              "label": "thanks to Linux.do @longqiuyu"
-            },
-            "items": [
-              "Fixed the noticeable delay between clicking Done on the first screenshot after launch and the image appearing in the clipboard.",
-              "Eliminated redundant PNG re-encoding across clipboard, auto-save, and screenshot history, moved stale temporary file cleanup off the UI thread, removed blocking disk flushes from auto-save and temporary clipboard files, and deferred post-capture memory trimming so the completion toast and clipboard paste feel instantaneous."
-            ]
-          },
-          {
-            "title": "Wide-Screen Small-Text OCR Accuracy Fix",
-            "category": "fix",
-            "items": [
-              "Fixed an issue where Windows built-in OCR aggressively downscaled wide desktop and ERP screenshots (such as 2K financial tables and dense tree lists) to 1680px width, causing fine small fonts to blur or drop characters.",
-              "Preserved full native clarity on 1080p / 2K / 4K screenshots and added gentle upscaling for medium-to-wide dense text screens, significantly improving recall on Windows OCR while keeping high-accuracy offline PP-OCRv6 models available as a 1-click download in Settings."
-            ]
-          },
-          {
-            "title": "Keyboard Input Responsiveness, Win11 Explorer Guard & Zero-Zombie Exit Hardening",
-            "category": "improvement",
-            "items": [
-              "Isolated the global keyboard hook onto its own dedicated high-priority input thread with lock-free callback dispatch and merged Text Expander into the single shared keyboard hook bus, preventing UI activity or IME bursts from causing typing stutter.",
-              "Added a zero-overhead idle fast path for CapsLayer so everyday typing passes straight through untouched whenever CapsLock is not held.",
-              "Hardened QuickLook spacebar detection on Windows 11 File Explorer to safely avoid modern address bar and search box inputs.",
-              "Fixed an edge case where exiting Tools3000 could leave a windowless background process behind during final OS teardown, ensuring clean instant exit and smoother in-app updates."
             ]
           }
         ]

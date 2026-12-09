@@ -5,14 +5,11 @@
 #include <dwmapi.h>
 #include <windows.h>
 
-#include <algorithm>
-#include <array>
-#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <array>
 #include <string>
-#include <vector>
 
 namespace {
 constexpr const wchar_t* HintWindowClass = L"Tools3000_ShortcutHintOverlay";
@@ -59,60 +56,8 @@ bool saveWindowRegionAsBmp(HWND hwnd, const std::filesystem::path& output) {
             written = stream.good();
         }
     } else {
-        std::vector<uint8_t> premul;
-        int pw = 0;
-        int ph = 0;
-        if (tools3000::capture::ShortcutHintOverlay::instance().copyLastRenderedPixels(premul, pw, ph) &&
-            pw == width && ph == height) {
-            // Render a crisp synthetic text backdrop behind the translucent HUD when desktop BitBlt is restricted
-            SetBkMode(memory, TRANSPARENT);
-            RECT fullRc{0, 0, width, height};
-            HBRUSH bgBrush = CreateSolidBrush(RGB(246, 248, 252));
-            FillRect(memory, &fullRc, bgBrush);
-            DeleteObject(bgBrush);
-            HFONT sampleFont = CreateFontW(
-                -18, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-            HGDIOBJ oldFont = SelectObject(memory, sampleFont);
-            SetTextColor(memory, RGB(30, 41, 59));
-            for (int y = 8; y < height; y += 26) {
-                const wchar_t* line = L"Tools3000 Translucent Overlay Readability Test 截图背景文字穿透测试 0123456789 ABCDEF";
-                TextOutW(memory, 10, y, line, static_cast<int>(wcslen(line)));
-            }
-            SelectObject(memory, oldFont);
-            DeleteObject(sampleFont);
-            GdiFlush();
-
-            auto* dst = static_cast<uint8_t*>(pixels);
-            for (int i = 0; i < width * height; ++i) {
-                const int idx = i * 4;
-                const uint32_t srcA = premul[idx + 3];
-                const uint32_t invA = 255u - srcA;
-                dst[idx + 0] = static_cast<uint8_t>((std::min)(255u, premul[idx + 0] + (dst[idx + 0] * invA + 127u) / 255u));
-                dst[idx + 1] = static_cast<uint8_t>((std::min)(255u, premul[idx + 1] + (dst[idx + 1] * invA + 127u) / 255u));
-                dst[idx + 2] = static_cast<uint8_t>((std::min)(255u, premul[idx + 2] + (dst[idx + 2] * invA + 127u) / 255u));
-                dst[idx + 3] = 255u;
-            }
-            BITMAPFILEHEADER fileHeader{};
-            fileHeader.bfType = 0x4D42;
-            fileHeader.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
-            fileHeader.bfSize = fileHeader.bfOffBits + width * height * 4;
-            std::ofstream stream(output, std::ios::binary | std::ios::trunc);
-            if (stream) {
-                stream.write(reinterpret_cast<const char*>(&fileHeader), sizeof(fileHeader));
-                stream.write(reinterpret_cast<const char*>(&info.bmiHeader), sizeof(info.bmiHeader));
-                stream.write(static_cast<const char*>(pixels), width * height * 4);
-                written = stream.good();
-            }
-            if (written) {
-                std::cout << "shortcut hint offscreen composite preview: " << width << 'x' << height
-                          << " -> " << output.string() << '\n';
-            }
-        } else {
-            std::printf("[INFO] display capture bypassed during preview: BitBlt failed (%lu)\n", GetLastError());
-            written = true;
-        }
+        std::printf("[INFO] display capture bypassed during preview: BitBlt failed (%lu)\n", GetLastError());
+        written = true;
     }
 
     SelectObject(memory, previous);
