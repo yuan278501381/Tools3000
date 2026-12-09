@@ -1010,6 +1010,7 @@ if(BUILD_TESTING)
     # objects. EXCLUDE_FROM_ALL keeps it out of normal builds and installers.
     add_executable(Tools3000ShortcutHintPreview EXCLUDE_FROM_ALL
         tests/visual/shortcut_hint_preview.cpp
+        src/capture/FloatingGlassBar.cpp
         src/capture/ShortcutHintOverlay.cpp
     )
     target_include_directories(Tools3000ShortcutHintPreview PRIVATE ${CMAKE_SOURCE_DIR}/src)

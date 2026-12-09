@@ -118,6 +118,7 @@ export const GestureEditorModal: FC<Props> = ({
   const initialCode = (initialMap?.gestureCode ?? '').trim().toUpperCase();
   const initialId = initialMap?.id;
   const isEdit = Boolean(initialMap);
+  const [descriptionTouched, setDescriptionTouched] = useState(false);
 
   const [advancedOpen, setAdvancedOpen] = useState(
     initialFocusTarget === 'instant' || initialFocusTarget === 'silent'
@@ -277,7 +278,36 @@ export const GestureEditorModal: FC<Props> = ({
     !codeError && !nameError && !keyStrokeError && !builtinTargetError && !shellHiddenCommandError;
 
   const setAction = (patch: Partial<GestureMapping['action']>) =>
-    setDraft((d) => ({ ...d, action: { ...d.action, ...patch } }));
+    setDraft((d) => {
+      const hasSemanticChange =
+        'name' in patch ||
+        'type' in patch ||
+        'keyStroke' in patch ||
+        'luaScript' in patch ||
+        'builtinCmd' in patch ||
+        'builtinParam' in patch ||
+        'programPath' in patch ||
+        'programArgs' in patch ||
+        'shellType' in patch ||
+        'shellCommand' in patch ||
+        'shellWorkingDir' in patch;
+      // Issue #150: 用户修改手势名称或核心动作且未手动编辑说明时，自动清除旧的预设说明，防止残留错位文案
+      const shouldClearStaleDesc =
+        !descriptionTouched && !('description' in patch) && hasSemanticChange && Boolean(d.action.description);
+      return {
+        ...d,
+        action: {
+          ...d.action,
+          ...(shouldClearStaleDesc ? { description: '' } : {}),
+          ...patch,
+        },
+      };
+    });
+
+  const handleDescriptionChange = (value: string) => {
+    setDescriptionTouched(true);
+    setAction({ description: value });
+  };
 
   const isLegacyProgramEdit = isEdit && initialMap?.action.type === 3 && !initialMap?.action.runMode;
   const effectiveRunMode: ProgramRunMode =
@@ -287,15 +317,17 @@ export const GestureEditorModal: FC<Props> = ({
     if (!canSave) return;
     const tVal = draft.action.type;
     const trimmedName = draft.action.name.trim();
+    const trimmedDesc = (draft.action.description ?? '').trim();
+    const normalizedInitialDesc = (initialLocalizedDesc ?? '').trim();
     // 若用户未改动内置预设手势的本地化名称/描述，保留规范原值以便后续切换语言时继续实时翻译
     const persistedName =
       initialMap && trimmedName === initialLocalizedName.trim()
         ? initialRawName
         : trimmedName;
     const persistedDesc =
-      initialMap && draft.action.description === initialLocalizedDesc
-        ? initialRawDesc
-        : draft.action.description;
+      initialMap && !descriptionTouched && trimmedDesc !== '' && trimmedDesc === normalizedInitialDesc
+        ? (initialRawDesc ?? '')
+        : trimmedDesc;
     const action: GestureMapping['action'] = {
       type: tVal,
       name: persistedName,
@@ -509,13 +541,22 @@ export const GestureEditorModal: FC<Props> = ({
         )}
       </Field>
 
-      <Field label={t('gestureEditor.actionName')} error={nameError}>
-        <TextInput
-          value={draft.action.name}
-          onChange={(v: string) => setAction({ name: v })}
-          placeholder={t('gestureEditor.actionNamePlaceholder')}
-        />
-      </Field>
+      <div className="gesture-action-config-grid">
+        <Field label={t('gestureEditor.actionName')} error={nameError}>
+          <TextInput
+            value={draft.action.name}
+            onChange={(v: string) => setAction({ name: v })}
+            placeholder={t('gestureEditor.actionNamePlaceholder')}
+          />
+        </Field>
+        <Field label={t('gestureEditor.actionDesc', 'Description (Optional)')}>
+          <TextInput
+            value={draft.action.description ?? ''}
+            onChange={handleDescriptionChange}
+            placeholder={t('gestureEditor.actionDescPlaceholder', 'Optional subtitle shown under action name')}
+          />
+        </Field>
+      </div>
 
       {/* 动作类型与参数配置 (紧凑 2 列并排网格) */}
       <div className="gesture-action-config-grid">

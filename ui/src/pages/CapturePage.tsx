@@ -16,7 +16,6 @@ import {
   Select,
   Button,
   Modal,
-  CodeBadge,
   PageSkeleton,
   type TabItem,
 } from '../components/UIKit';
@@ -71,7 +70,6 @@ interface CaptureSettings {
   showCrosshair: boolean;
   autoDetectWindow: boolean;
   showShortcutHints: boolean;
-  shortcutHintOpacity?: number;
   autoBypassFullscreen?: boolean;
   // 截图流程音效（贴图/复制/保存/快速保存）
   feedbackSoundEnabled?: boolean;
@@ -222,7 +220,6 @@ export const CapturePage: FC = () => {
     format: 'png', quality: 90, saveToFile: true, copyToClipboard: true,
     includeCursor: false,
     showCrosshair: false, autoDetectWindow: true, showShortcutHints: true,
-    shortcutHintOpacity: 0.46,
     feedbackSoundEnabled: false, feedbackSoundPaste: true, feedbackSoundCopy: true,
     feedbackSoundSave: true, feedbackSoundQuickSave: true,
     autoBypassFullscreen: true,
@@ -1032,38 +1029,6 @@ export const CapturePage: FC = () => {
         <SettingGroup title={t('capture.groupAssist')} icon={<Crosshair size={18} />}>
           <Card>
             <Toggle
-              id="capture-shortcut-hints"
-              label={t('capture.showShortcutHints')}
-              description={t('capture.showShortcutHintsDesc')}
-              checked={capture.showShortcutHints}
-              onChange={(v) => updateCapture('showShortcutHints', v)}
-            />
-            <SubSettingGroup disabled={!capture.showShortcutHints}>
-              <SettingRow
-                label={t('capture.shortcutHintOpacity')}
-                description={t('capture.shortcutHintOpacityDesc')}
-              >
-                <div className="capture-page__range-control">
-                  <input
-                    id="capture-shortcut-hint-opacity"
-                    type="range"
-                    min={15}
-                    max={90}
-                    step={1}
-                    value={Math.round(Math.min(0.9, Math.max(0.15, capture.shortcutHintOpacity ?? 0.46)) * 100)}
-                    disabled={!capture.showShortcutHints}
-                    aria-label={t('capture.shortcutHintOpacity')}
-                    className="capture-page__range-slider"
-                    onChange={(e) => {
-                      const nextOpacity = Math.round(Number(e.target.value)) / 100;
-                      updateCapture('shortcutHintOpacity', nextOpacity);
-                    }}
-                  />
-                  <CodeBadge>{Math.round(Math.min(0.9, Math.max(0.15, capture.shortcutHintOpacity ?? 0.46)) * 100)}%</CodeBadge>
-                </div>
-              </SettingRow>
-            </SubSettingGroup>
-            <Toggle
               id="capture-detect-window"
               label={t('capture.autoDetectWindow')}
               description={t('capture.autoDetectWindowDesc')}
@@ -1083,6 +1048,13 @@ export const CapturePage: FC = () => {
               description={t('capture.includeCursorDesc')}
               checked={capture.includeCursor ?? false}
               onChange={(v) => updateCapture('includeCursor', v)}
+            />
+            <Toggle
+              id="capture-shortcut-hints"
+              label={t('capture.showShortcutHints')}
+              description={t('capture.showShortcutHintsDesc')}
+              checked={capture.showShortcutHints}
+              onChange={(v) => updateCapture('showShortcutHints', v)}
             />
           </Card>
         </SettingGroup>

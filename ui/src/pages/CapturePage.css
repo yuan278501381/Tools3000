@@ -143,22 +143,6 @@
   flex-shrink: 0;
 }
 
-.capture-page__range-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.6rem;
-}
-
-.capture-page__range-slider {
-  width: 150px;
-  accent-color: var(--primary);
-  cursor: pointer;
-}
-
-.capture-page__range-slider:disabled {
-  cursor: not-allowed;
-}
-
 @container (max-width: 680px) {
   .capture-page .uikit-setting-row:not(.uikit-setting-row--vertical) {
     flex-wrap: wrap;
