@@ -128,8 +128,7 @@ export const DEEP_SETTINGS_INDEX: ReadonlyArray<DeepSettingEntry> = [
 
   // Capture, Recording, OCR, History
   { id: 'cap-shortcut', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.shortcut', descKey: 'capture.shortcutDesc', keywords: 'f1 screenshot capture hotkey jietu' },
-  { id: 'cap-shortcut-hints', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.showShortcutHints', descKey: 'capture.showShortcutHintsDesc', keywords: 'shortcut hint overlay guide toggle hide show translucent kuaijiejian tishi fuying kaiguan yincang' },
-  { id: 'cap-shortcut-hint-opacity', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.shortcutHintOpacity', descKey: 'capture.shortcutHintOpacityDesc', keywords: 'shortcut hint opacity translucent transparency alpha frosted kuaijiejian tishi toumingdu bantouming mosha' },
+  { id: 'cap-shortcut-hints', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.showShortcutHints', descKey: 'capture.showShortcutHintsDesc', keywords: 'shortcut hint overlay guide toggle hide show kuaijiejian tishi fuying kaiguan yincang' },
   { id: 'cap-action-shortcuts', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.groupInCaptureShortcuts', descKey: 'capture.contextScopeHint', keywords: 'pin ocr translate scroll capture shortcut ctrl+t ctrl+o ctrl+shift+t ctrl+l tietu shibie fanyi changjietu kuaijiejian' },
   { id: 'cap-savedir', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.saveDir', descKey: 'capture.saveDirDesc', keywords: 'save folder directory path png jpg webp baocun' },
   { id: 'cap-feedback-sound', navId: 'capture', tabId: 'screenshot', labelKey: 'capture.feedbackSoundEnabled', descKey: 'capture.feedbackSoundEnabledDesc', keywords: 'sound audio shutter click feedback capture paste copy save kuaimen yinxiao shengyin tishi' },
