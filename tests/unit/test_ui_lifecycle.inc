@@ -2223,6 +2223,61 @@ TEST(QuickTranslatePopupContractTest, FormatsProviderLabelAndDirectionBadge) {
     EXPECT_EQ(TranslationService::detectDominantSourceLang({"简体中文测试"}), "zh-CN");
 }
 
+TEST(QuickTranslatePopupContractTest, ChineseScriptModePolicy) {
+    using tools3000::ui::QuickTranslatePopupWindow;
+
+    // 浮窗工作模式配置值规范化：未知值一律回落翻译模式
+    EXPECT_EQ(QuickTranslatePopupWindow::normalizeQuickMode("zh_convert"), "zh_convert");
+    EXPECT_EQ(QuickTranslatePopupWindow::normalizeQuickMode("ZH_CONVERT"), "zh_convert");
+    EXPECT_EQ(QuickTranslatePopupWindow::normalizeQuickMode("zh-convert"), "zh_convert");
+    EXPECT_EQ(QuickTranslatePopupWindow::normalizeQuickMode("translate"), "translate");
+    EXPECT_EQ(QuickTranslatePopupWindow::normalizeQuickMode(""), "translate");
+    EXPECT_EQ(QuickTranslatePopupWindow::normalizeQuickMode("garbage"), "translate");
+
+    // 「替换原文」仅在划词来源 + 原窗口仍存在 + 结果确有变化时可用
+    EXPECT_TRUE(QuickTranslatePopupWindow::canApplyChineseScriptResult(false, true, true));
+    EXPECT_FALSE(QuickTranslatePopupWindow::canApplyChineseScriptResult(true, true, true));
+    EXPECT_FALSE(QuickTranslatePopupWindow::canApplyChineseScriptResult(false, false, true));
+    EXPECT_FALSE(QuickTranslatePopupWindow::canApplyChineseScriptResult(false, true, false));
+}
+
+TEST(ChineseScriptSelectionConverterContractTest, ClassifiesOutcomesAndFormatsToasts) {
+    using tools3000::core::text::ChineseScript;
+    using tools3000::core::text::ChineseScriptConversion;
+    using tools3000::ui::ChineseScriptSelectionConverter;
+    using Outcome = ChineseScriptSelectionConverter::Outcome;
+
+    ChineseScriptConversion conversion{};
+    EXPECT_EQ(ChineseScriptSelectionConverter::classifyOutcome(false, conversion), Outcome::NoSelection);
+    EXPECT_EQ(ChineseScriptSelectionConverter::classifyOutcome(true, conversion), Outcome::Failed);
+    conversion.success = true;
+    conversion.changedChars = 0;
+    EXPECT_EQ(ChineseScriptSelectionConverter::classifyOutcome(true, conversion), Outcome::Unchanged);
+    conversion.changedChars = 3;
+    EXPECT_EQ(ChineseScriptSelectionConverter::classifyOutcome(true, conversion), Outcome::Converted);
+    EXPECT_EQ(ChineseScriptSelectionConverter::classifyOutcome(false, conversion), Outcome::NoSelection);
+
+    // 「未选中」提示须嵌入实际热键；留空时回落默认 Alt+Shift+X
+    const std::wstring custom = ChineseScriptSelectionConverter::formatOutcomeToast(
+        Outcome::NoSelection, ChineseScript::Traditional, "Ctrl+Alt+J");
+    EXPECT_NE(custom.find(L"Ctrl+Alt+J"), std::wstring::npos);
+    const std::wstring fallback = ChineseScriptSelectionConverter::formatOutcomeToast(
+        Outcome::NoSelection, ChineseScript::Traditional, "");
+    EXPECT_NE(fallback.find(L"Alt+Shift+X"), std::wstring::npos);
+
+    const std::wstring toTrad = ChineseScriptSelectionConverter::formatOutcomeToast(
+        Outcome::Converted, ChineseScript::Traditional, "");
+    const std::wstring toSimp = ChineseScriptSelectionConverter::formatOutcomeToast(
+        Outcome::Converted, ChineseScript::Simplified, "");
+    EXPECT_FALSE(toTrad.empty());
+    EXPECT_FALSE(toSimp.empty());
+    EXPECT_NE(toTrad, toSimp);
+    EXPECT_FALSE(ChineseScriptSelectionConverter::formatOutcomeToast(
+        Outcome::Unchanged, ChineseScript::Traditional, "").empty());
+    EXPECT_FALSE(ChineseScriptSelectionConverter::formatOutcomeToast(
+        Outcome::Failed, ChineseScript::Traditional, "").empty());
+}
+
 TEST(CinemaZoomEngineContractTest, CriticallyDampedSpringConvergesWithoutOvershoot) {
     using tools3000::ui::CinemaZoomEngine;
 

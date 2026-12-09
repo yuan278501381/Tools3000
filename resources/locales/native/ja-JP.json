@@ -1373,5 +1373,21 @@
   "QR Code Result": "QRコード認識結果",
   "TXT": "テキスト",
   "Scan QR Code": "QRコードをスキャン",
-  "Scan QR code": "QRコードをスキャン"
+  "Scan QR code": "QRコードをスキャン",
+  "Select text first, then press {0}": "テキストを選択してから {0} を押してください",
+  "Select or copy the text to convert first, then press {0}": "変換するテキストを選択またはコピーしてから {0} を押してください",
+  "No characters to convert": "変換が必要な文字はありません",
+  "Converted to Traditional Chinese": "繁体字中国語に変換しました",
+  "Converted to Simplified Chinese": "簡体字中国語に変換しました",
+  "Chinese conversion failed. The original text was not changed.": "簡体字 / 繁体字の変換に失敗しました。元のテキストは変更されていません。",
+  "Converted text copied to clipboard": "変換結果をクリップボードにコピーしました",
+  "Could not return to the original window. Converted text copied to clipboard.": "元のウィンドウに戻れませんでした。変換結果をクリップボードにコピーしました。",
+  "Local Chinese Conversion": "ローカル簡繁変換",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter 置換 · Ctrl+C コピー · Esc",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C コピー · Esc 閉じる",
+  "Replace": "置換",
+  "Copy Result": "結果をコピー",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "簡体字 / 繁体字変換 · 方向自動（オフライン、翻訳なし）",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "繁体字中国語にのみ変換（オフライン、翻訳なし）",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "簡体字中国語にのみ変換（オフライン、翻訳なし）"
 }

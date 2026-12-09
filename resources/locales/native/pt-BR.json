@@ -1373,5 +1373,21 @@
   "QR Code Result": "Resultado do QR Code",
   "TXT": "TXT",
   "Scan QR Code": "Ler QR Code",
-  "Scan QR code": "Ler QR code"
+  "Scan QR code": "Ler QR code",
+  "Select text first, then press {0}": "Selecione o texto primeiro e depois pressione {0}",
+  "Select or copy the text to convert first, then press {0}": "Selecione ou copie o texto a converter e depois pressione {0}",
+  "No characters to convert": "Nenhum caractere para converter",
+  "Converted to Traditional Chinese": "Convertido para chinês tradicional",
+  "Converted to Simplified Chinese": "Convertido para chinês simplificado",
+  "Chinese conversion failed. The original text was not changed.": "Falha na conversão do chinês. O texto original não foi alterado.",
+  "Converted text copied to clipboard": "Texto convertido copiado para a área de transferência",
+  "Could not return to the original window. Converted text copied to clipboard.": "Não foi possível voltar à janela original. Texto convertido copiado para a área de transferência.",
+  "Local Chinese Conversion": "Conversão local de chinês",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter substituir · Ctrl+C copiar · Esc",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C copiar · Esc fechar",
+  "Replace": "Substituir",
+  "Copy Result": "Copiar resultado",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Conversão de escrita chinesa · Direção automática (offline, sem tradução)",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "Converter apenas para chinês tradicional (offline, sem tradução)",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Converter apenas para chinês simplificado (offline, sem tradução)"
 }

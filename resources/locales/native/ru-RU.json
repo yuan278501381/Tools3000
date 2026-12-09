@@ -1373,5 +1373,21 @@
   "QR Code Result": "Результат QR-кода",
   "TXT": "ТЕКСТ",
   "Scan QR Code": "Распознать QR-код",
-  "Scan QR code": "Распознать QR-код"
+  "Scan QR code": "Распознать QR-код",
+  "Select text first, then press {0}": "Сначала выделите текст, затем нажмите {0}",
+  "Select or copy the text to convert first, then press {0}": "Сначала выделите или скопируйте текст для преобразования, затем нажмите {0}",
+  "No characters to convert": "Нет символов для преобразования",
+  "Converted to Traditional Chinese": "Преобразовано в традиционный китайский",
+  "Converted to Simplified Chinese": "Преобразовано в упрощённый китайский",
+  "Chinese conversion failed. The original text was not changed.": "Не удалось преобразовать китайский текст. Исходный текст не изменён.",
+  "Converted text copied to clipboard": "Преобразованный текст скопирован в буфер обмена",
+  "Could not return to the original window. Converted text copied to clipboard.": "Не удалось вернуться в исходное окно. Преобразованный текст скопирован в буфер обмена.",
+  "Local Chinese Conversion": "Локальное преобразование китайского",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter заменить · Ctrl+C копировать · Esc",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C копировать · Esc закрыть",
+  "Replace": "Заменить",
+  "Copy Result": "Копировать результат",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Преобразование китайского письма · Авто-направление (офлайн, без перевода)",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "Только в традиционный китайский (офлайн, без перевода)",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Только в упрощённый китайский (офлайн, без перевода)"
 }

@@ -16,6 +16,7 @@
 #include "core/utils/TraceId.h"
 #include "core/utils/UiThreadJoin.h"
 #include "core/utils/WinUtils.h"
+#include "ui/ChineseScriptSelectionConverter.h"
 
 #include <shellscalingapi.h>
 #include <windowsx.h>
@@ -40,10 +41,21 @@ constexpr UINT_PTR kTimerCopyReset = 2;
 
 constexpr const char* kCfgQuickSourceLang = "/translate/quickSourceLang";
 constexpr const char* kCfgQuickTargetLang = "/translate/quickTargetLang";
+constexpr const char* kCfgQuickMode = "/translate/quickMode";
+constexpr const char* kCfgQuickZhDirection = "/translate/quickZhDirection";
+constexpr const char* kQuickModeTranslate = "translate";
+constexpr const char* kQuickModeZhConvert = "zh_convert";
 
 constexpr UINT kMenuIdAuto = 1000;
 constexpr UINT kMenuIdLangBase = 1100;
 constexpr UINT kMenuIdOpenSettings = 1200;
+constexpr UINT kMenuIdZhConvertAuto = 1300;
+constexpr UINT kMenuIdZhConvertToTraditional = 1301;
+constexpr UINT kMenuIdZhConvertToSimplified = 1302;
+
+using tools3000::core::text::ChineseConvertDirection;
+using tools3000::core::text::ChineseScript;
+using tools3000::core::text::ChineseScriptConverter;
 
 constexpr float kCardWidthDip = 468.0f;
 constexpr float kMinCardHeightDip = 172.0f;
@@ -422,6 +434,23 @@ std::string QuickTranslatePopupWindow::nextQuickTargetLanguage(std::string_view 
     return {};
 }
 
+std::string QuickTranslatePopupWindow::normalizeQuickMode(std::string_view raw) {
+    std::string lower;
+    lower.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    if (lower == kQuickModeZhConvert || lower == "zh-convert" || lower == "zhconvert") {
+        return kQuickModeZhConvert;
+    }
+    return kQuickModeTranslate;
+}
+
+bool QuickTranslatePopupWindow::canApplyChineseScriptResult(
+    bool fromClipboard, bool sourceWindowValid, bool resultChanged) noexcept {
+    return !fromClipboard && sourceWindowValid && resultChanged;
+}
+
 void QuickTranslatePopupWindow::loadQuickLanguagePrefs(std::string& outSource, std::string& outTarget) const {
     using tools3000::core::translate::TranslationService;
     auto& cfg = tools3000::core::ConfigManager::instance();
@@ -442,6 +471,22 @@ void QuickTranslatePopupWindow::saveQuickLanguagePrefs(
         {"translate", {
             {"quickSourceLang", srcVal},
             {"quickTargetLang", dstVal}
+        }}
+    }, "/translate");
+}
+
+bool QuickTranslatePopupWindow::loadChineseScriptModePref(ChineseConvertDirection& outDirection) const {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    outDirection = ChineseScriptConverter::parseDirection(cfg.get<std::string>(kCfgQuickZhDirection, "auto"));
+    return normalizeQuickMode(cfg.get<std::string>(kCfgQuickMode, kQuickModeTranslate)) == kQuickModeZhConvert;
+}
+
+void QuickTranslatePopupWindow::saveChineseScriptModePref(bool zhConvertMode, ChineseConvertDirection direction) const {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    cfg.mergePatch({
+        {"translate", {
+            {"quickMode", zhConvertMode ? kQuickModeZhConvert : kQuickModeTranslate},
+            {"quickZhDirection", ChineseScriptConverter::directionToString(direction)}
         }}
     }, "/translate");
 }
@@ -548,14 +593,20 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
             }
 
             std::string cleaned = sanitizeAndTrimInput(rawText);
+            std::string clipRaw;
             // 2. 未捕获到新选区变化时无缝回退读取剪贴板纯文本
             if (cleaned.empty()) {
-                const std::string clipText = tools3000::core::WinUtils::getClipboardText();
-                cleaned = sanitizeAndTrimInput(clipText);
+                clipRaw = tools3000::core::WinUtils::getClipboardText();
+                cleaned = sanitizeAndTrimInput(clipRaw);
                 if (!cleaned.empty()) {
                     fromClipboard = true;
                 }
             }
+            // 原样文本（未裁剪、未截断）与来源窗口：供简繁互转「替换原文」精确回写
+            const std::string capturedRaw = fromClipboard ? clipRaw : rawText;
+            const HWND capturedSourceHwnd = fromClipboard ? nullptr : foregroundHwnd;
+            ChineseConvertDirection zhDirection = ChineseConvertDirection::Auto;
+            const bool zhConvertMode = loadChineseScriptModePref(zhDirection);
 
             if (cancelFlag->load(std::memory_order_acquire)) {
                 return;
@@ -564,11 +615,29 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
             if (cleaned.empty()) {
                 const bool zh = tools3000::core::isUiLanguageChinese();
                 const std::string keyLabel = hotkeyDisplay.empty() ? "Alt+X" : hotkeyDisplay;
-                const std::wstring msg = zh
-                    ? (L"请先选中或复制要翻译的文字后再按 " + tools3000::core::WinUtils::utf8ToWstring(keyLabel))
-                    : (L"Select or copy text first before pressing " + tools3000::core::WinUtils::utf8ToWstring(keyLabel));
+                const std::wstring keyLabelW = tools3000::core::WinUtils::utf8ToWstring(keyLabel);
+                const std::wstring msg = zhConvertMode
+                    ? tools3000::core::trFmtW(L"请先选中或复制要转换的文字后再按 {0}",
+                          L"Select or copy the text to convert first, then press {0}",
+                          {keyLabelW})
+                    : (zh
+                          ? (L"请先选中或复制要翻译的文字后再按 " + keyLabelW)
+                          : (L"Select or copy text first before pressing " + keyLabelW));
                 LOG_INFO("Global translate skipped: no selected or clipboard text available");
                 tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+                return;
+            }
+
+            // 简繁互转模式：本地离线即时转换，不调用任何翻译服务
+            if (zhConvertMode) {
+                LOG_INFO("Global Chinese script conversion executing: reqId={}, source={}, chars={}, direction={}",
+                         reqId, fromClipboard ? "clipboard" : "selection", capturedRaw.size(),
+                         ChineseScriptConverter::directionToString(zhDirection));
+                tools3000::core::MainThreadDispatcher::instance().post(
+                    [this, reqId, capturedRaw, fromClipboard, capturedSourceHwnd, cursorPt, zhDirection]() {
+                        presentChineseScriptResultOnUiThread(
+                            reqId, capturedRaw, fromClipboard, capturedSourceHwnd, cursorPt, zhDirection);
+                    });
                 return;
             }
 
@@ -594,10 +663,15 @@ void QuickTranslatePopupWindow::triggerQuickTranslate(
 
             // 3. 1ms 内立即在 UI 线程弹出加载中轻量卡片
             tools3000::core::MainThreadDispatcher::instance().post(
-                [this, reqId, cleaned, fromClipboard, providerLabel, sourcePref, targetPref, effectiveTarget, cursorPt]() {
+                [this, reqId, cleaned, fromClipboard, providerLabel, sourcePref, targetPref, effectiveTarget, cursorPt,
+                 capturedRaw, capturedSourceHwnd]() {
                     presentLoadingOnUiThread(
                         reqId, cleaned, fromClipboard, providerLabel,
                         sourcePref, targetPref, effectiveTarget, cursorPt);
+                    if (reqId == m_activeUiRequestId) {
+                        m_capturedRawUtf8 = capturedRaw;
+                        m_capturedSourceHwnd = capturedSourceHwnd;
+                    }
                 });
 
             // 4. 异步调用统一 TranslationService 单一事实源（挂载长耗时阶段回调：重试/切备用引擎/分批进度）
@@ -1084,6 +1158,10 @@ void QuickTranslatePopupWindow::rebuildLayoutsAndResize(bool repositionAtAnchor)
     m_retryBtnRect = D2D1::RectF(
         m_copyBtnRect.left - 8.0f - retryW, btnY,
         m_copyBtnRect.left - 8.0f, btnY + btnH);
+    const float applyW = 96.0f;
+    m_applyBtnRect = D2D1::RectF(
+        m_copyBtnRect.left - 8.0f - applyW, btnY,
+        m_copyBtnRect.left - 8.0f, btnY + btnH);
 
     const int physW = static_cast<int>(std::lround(kCardWidthDip * m_dpiScale));
     const int physH = static_cast<int>(std::lround(desiredHeightDip * m_dpiScale));
@@ -1143,6 +1221,11 @@ void QuickTranslatePopupWindow::presentLoadingOnUiThread(
     if (!hwnd || !IsWindow(hwnd)) return;
 
     const bool wasVisible = (IsWindowVisible(hwnd) != FALSE);
+    // 从简繁互转模式切回翻译：其展示用的 zh-TW/zh-CN 目标不计入「最近目标语种」，避免干扰互译交换
+    const bool leavingZhConvertMode = m_zhConvertMode;
+    m_zhConvertMode = false;
+    m_zhFullResultW.clear();
+    m_zhResultChanged = false;
     m_activeUiRequestId = requestId;
     m_sourceTextUtf8 = sourceText;
     m_translatedTextUtf8.clear();
@@ -1152,7 +1235,8 @@ void QuickTranslatePopupWindow::presentLoadingOnUiThread(
     m_providerDetailUtf8.clear();
     m_sourceLangPref = sourcePref.empty() ? "auto" : sourcePref;
     m_targetLangPref = targetPref.empty() ? "auto" : targetPref;
-    if (!effectiveTarget.empty() && effectiveTarget != m_effectiveTargetLang && !m_effectiveTargetLang.empty()) {
+    if (!leavingZhConvertMode && !effectiveTarget.empty() &&
+        effectiveTarget != m_effectiveTargetLang && !m_effectiveTargetLang.empty()) {
         m_lastDistinctTarget = m_effectiveTargetLang;
     }
     m_effectiveTargetLang = effectiveTarget.empty() ? "zh-CN" : effectiveTarget;
@@ -1291,9 +1375,15 @@ QuickTranslatePopupWindow::HitButton QuickTranslatePopupWindow::hitTestButton(PO
     if (m_state.load(std::memory_order_acquire) == PopupState::Ready && pointInD2DRect(m_copyBtnRect, x, y)) {
         return HitButton::Copy;
     }
-    if ((m_state.load(std::memory_order_acquire) == PopupState::Ready ||
-         m_state.load(std::memory_order_acquire) == PopupState::Error) &&
-        pointInD2DRect(m_retryBtnRect, x, y)) {
+    if (m_zhConvertMode) {
+        if (m_state.load(std::memory_order_acquire) == PopupState::Ready &&
+            canApplyChineseScriptResultNow() &&
+            pointInD2DRect(m_applyBtnRect, x, y)) {
+            return HitButton::Apply;
+        }
+    } else if ((m_state.load(std::memory_order_acquire) == PopupState::Ready ||
+                m_state.load(std::memory_order_acquire) == PopupState::Error) &&
+               pointInD2DRect(m_retryBtnRect, x, y)) {
         return HitButton::Retry;
     }
     if (!m_providerDetailUtf8.empty() &&
@@ -1309,6 +1399,19 @@ void QuickTranslatePopupWindow::copyTranslationToClipboard() {
         return;
     }
     HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+    if (m_zhConvertMode) {
+        // 复制完整转换结果（保留原选区首尾空白与超长部分），而非裁剪后的预览文本
+        if (!m_zhFullResultW.empty() && tools3000::core::WinUtils::copyToClipboard(m_zhFullResultW, hwnd)) {
+            m_copiedFeedbackActive = true;
+            if (hwnd && IsWindow(hwnd)) {
+                SetTimer(hwnd, kTimerCopyReset, 1500, nullptr);
+            }
+            render();
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                tools3000::core::trWCstr(L"已复制转换结果到剪贴板", L"Converted text copied to clipboard")});
+        }
+        return;
+    }
     if (tools3000::core::WinUtils::copyToClipboard(m_translatedTextUtf8, hwnd)) {
         m_copiedFeedbackActive = true;
         if (hwnd && IsWindow(hwnd)) {
@@ -1321,7 +1424,7 @@ void QuickTranslatePopupWindow::copyTranslationToClipboard() {
 }
 
 void QuickTranslatePopupWindow::triggerRetry() {
-    if (m_sourceTextUtf8.empty()) return;
+    if (m_sourceTextUtf8.empty() || m_zhConvertMode) return;
     translateTextAsync(
         m_sourceTextUtf8, m_fromClipboard, m_anchorPt,
         /*bypassCache=*/true, m_targetLangPref, m_sourceLangPref);
@@ -1354,6 +1457,16 @@ void QuickTranslatePopupWindow::applyLanguageSelection(
 }
 
 void QuickTranslatePopupWindow::swapLanguages() {
+    if (m_zhConvertMode) {
+        // 简繁互转模式：一键翻转为相反的显式方向（繁 -> 简 / 简 -> 繁）
+        const ChineseScript currentTarget =
+            (m_effectiveTargetLang == ChineseScriptConverter::scriptLanguageCode(ChineseScript::Simplified))
+                ? ChineseScript::Simplified
+                : ChineseScript::Traditional;
+        enterChineseScriptMode(
+            ChineseScriptConverter::directionForTarget(ChineseScriptConverter::oppositeScript(currentTarget)));
+        return;
+    }
     if (m_sourceTextUtf8.empty()) return;
     const auto settings = tools3000::core::translate::TranslationService::instance().loadSettings();
     const bool explicitSourceBefore = (m_sourceLangPref != "auto");
@@ -1370,6 +1483,11 @@ void QuickTranslatePopupWindow::swapLanguages() {
 void QuickTranslatePopupWindow::showSourceLanguageMenu() {
     HWND hwnd = m_hwnd.load(std::memory_order_acquire);
     if (!hwnd || !IsWindow(hwnd)) return;
+    if (m_zhConvertMode) {
+        // 简繁互转模式下源语种由内容自动判定，点击源语种同样展开模式/方向菜单
+        showTargetLanguageMenu(/*anchorAtSourcePill=*/true);
+        return;
+    }
 
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
@@ -1425,7 +1543,7 @@ void QuickTranslatePopupWindow::showSourceLanguageMenu() {
     }
 }
 
-void QuickTranslatePopupWindow::showTargetLanguageMenu() {
+void QuickTranslatePopupWindow::showTargetLanguageMenu(bool anchorAtSourcePill) {
     HWND hwnd = m_hwnd.load(std::memory_order_acquire);
     if (!hwnd || !IsWindow(hwnd)) return;
 
@@ -1435,20 +1553,38 @@ void QuickTranslatePopupWindow::showTargetLanguageMenu() {
     const bool zh = tools3000::core::isUiLanguageChinese();
     AppendMenuW(
         menu,
-        MF_STRING | (m_targetLangPref == "auto" ? MF_CHECKED : MF_UNCHECKED),
+        MF_STRING | (!m_zhConvertMode && m_targetLangPref == "auto" ? MF_CHECKED : MF_UNCHECKED),
         kMenuIdAuto,
         zh ? L"智能自动（按设置双向互译）" : L"Smart Auto (Bidirectional)");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 
     for (size_t i = 0; i < kSupportedLanguages.size(); ++i) {
         const auto& entry = kSupportedLanguages[i];
-        const bool checked = (m_targetLangPref != "auto" && m_targetLangPref == entry.code);
+        const bool checked = (!m_zhConvertMode && m_targetLangPref != "auto" && m_targetLangPref == entry.code);
         AppendMenuW(
             menu,
             MF_STRING | (checked ? MF_CHECKED : MF_UNCHECKED),
             static_cast<UINT>(kMenuIdLangBase + i),
             zh ? entry.zhMenu : entry.enMenu);
     }
+
+    // 简繁互转（本地离线、不翻译）：自动方向 / 仅转繁 / 仅转简
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    const auto zhItemFlags = [this](ChineseConvertDirection dir) -> UINT {
+        return MF_STRING | ((m_zhConvertMode && m_zhDirection == dir) ? MF_CHECKED : MF_UNCHECKED);
+    };
+    AppendMenuW(
+        menu, zhItemFlags(ChineseConvertDirection::Auto), kMenuIdZhConvertAuto,
+        tools3000::core::trW(L"简繁互转 · 自动方向（离线，不翻译）",
+            L"Chinese Script Conversion · Auto Direction (Offline, No Translation)").c_str());
+    AppendMenuW(
+        menu, zhItemFlags(ChineseConvertDirection::ToTraditional), kMenuIdZhConvertToTraditional,
+        tools3000::core::trW(L"仅转为繁体中文（离线，不翻译）",
+            L"Convert to Traditional Chinese Only (Offline, No Translation)").c_str());
+    AppendMenuW(
+        menu, zhItemFlags(ChineseConvertDirection::ToSimplified), kMenuIdZhConvertToSimplified,
+        tools3000::core::trW(L"仅转为简体中文（离线，不翻译）",
+            L"Convert to Simplified Chinese Only (Offline, No Translation)").c_str());
 
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(
@@ -1457,9 +1593,10 @@ void QuickTranslatePopupWindow::showTargetLanguageMenu() {
         kMenuIdOpenSettings,
         zh ? L"打开翻译引擎与互译设置..." : L"Open Translation Settings...");
 
+    const D2D1_RECT_F& anchorRect = anchorAtSourcePill ? m_sourceLangRect : m_targetLangRect;
     POINT screenPt{
-        static_cast<LONG>(std::lround(m_targetLangRect.left * m_dpiScale)),
-        static_cast<LONG>(std::lround((m_targetLangRect.bottom + 3.0f) * m_dpiScale))};
+        static_cast<LONG>(std::lround(anchorRect.left * m_dpiScale)),
+        static_cast<LONG>(std::lround((anchorRect.bottom + 3.0f) * m_dpiScale))};
     ClientToScreen(hwnd, &screenPt);
 
     m_menuOpen = true;
@@ -1473,18 +1610,151 @@ void QuickTranslatePopupWindow::showTargetLanguageMenu() {
     SetForegroundWindow(hwnd);
 
     if (cmd == kMenuIdAuto) {
-        applyLanguageSelection(m_sourceLangPref, "auto");
+        if (m_zhConvertMode) {
+            leaveChineseScriptModeAndTranslate("auto");
+        } else {
+            applyLanguageSelection(m_sourceLangPref, "auto");
+        }
     } else if (cmd >= kMenuIdLangBase && cmd < kMenuIdLangBase + kSupportedLanguages.size()) {
         const auto& chosen = kSupportedLanguages[cmd - kMenuIdLangBase];
-        // 若用户显式选了目标语种且与当前显式源语种撞车，自动把源切回自动检测避免空翻
-        const std::string nextSource = (m_sourceLangPref == chosen.code) ? std::string("auto") : m_sourceLangPref;
-        applyLanguageSelection(nextSource, chosen.code);
+        if (m_zhConvertMode) {
+            leaveChineseScriptModeAndTranslate(chosen.code);
+        } else {
+            // 若用户显式选了目标语种且与当前显式源语种撞车，自动把源切回自动检测避免空翻
+            const std::string nextSource = (m_sourceLangPref == chosen.code) ? std::string("auto") : m_sourceLangPref;
+            applyLanguageSelection(nextSource, chosen.code);
+        }
+    } else if (cmd == kMenuIdZhConvertAuto) {
+        enterChineseScriptMode(ChineseConvertDirection::Auto);
+    } else if (cmd == kMenuIdZhConvertToTraditional) {
+        enterChineseScriptMode(ChineseConvertDirection::ToTraditional);
+    } else if (cmd == kMenuIdZhConvertToSimplified) {
+        enterChineseScriptMode(ChineseConvertDirection::ToSimplified);
     } else if (cmd == kMenuIdOpenSettings) {
         if (!m_pinned) {
             hide();
         }
         tools3000::core::EventBus::instance().publish(tools3000::core::ActionOpenTranslateSettingsEvent{});
     }
+}
+
+bool QuickTranslatePopupWindow::canApplyChineseScriptResultNow() const noexcept {
+    const bool sourceValid = m_capturedSourceHwnd != nullptr && IsWindow(m_capturedSourceHwnd) != FALSE;
+    return canApplyChineseScriptResult(m_fromClipboard, sourceValid, m_zhResultChanged);
+}
+
+void QuickTranslatePopupWindow::runChineseScriptConversion(ChineseConvertDirection direction) {
+    // 始终对划词时的原样文本转换（保留首尾空白、不截断），保证「替换原文」与原选区逐字对应
+    const bool hasCapture = !m_capturedRawUtf8.empty();
+    const std::wstring rawW = tools3000::core::WinUtils::utf8ToWstring(hasCapture ? m_capturedRawUtf8 : m_sourceTextUtf8);
+    if (hasCapture) {
+        m_sourceTextUtf8 = sanitizeAndTrimInput(m_capturedRawUtf8);
+    } else {
+        m_capturedSourceHwnd = nullptr;
+    }
+
+    const auto conversion = ChineseScriptConverter::convert(rawW, direction);
+    m_zhConvertMode = true;
+    m_zhDirection = direction;
+    m_zhFullResultW = conversion.success ? conversion.text : rawW;
+    m_zhResultChanged = conversion.success && conversion.changedChars > 0;
+    m_translatedTextUtf8 = sanitizeAndTrimInput(tools3000::core::WinUtils::wstringToUtf8(m_zhFullResultW));
+    m_errorTextUtf8.clear();
+    m_loadingStageTextUtf8.clear();
+    m_providerLabelUtf8 = tools3000::core::WinUtils::wstringToUtf8(
+        tools3000::core::trW(L"本地简繁转换", L"Local Chinese Conversion"));
+    m_providerDetailUtf8.clear();
+    m_sourceLangPref = "auto";
+    m_detectedSourceLang = ChineseScriptConverter::scriptLanguageCode(conversion.sourceScript);
+    m_effectiveTargetLang = ChineseScriptConverter::scriptLanguageCode(conversion.targetScript);
+    m_targetLangPref = (direction == ChineseConvertDirection::Auto) ? std::string("auto") : m_effectiveTargetLang;
+    m_copiedFeedbackActive = false;
+    m_scrollY = 0.0f;
+    if (conversion.success) {
+        m_state.store(PopupState::Ready, std::memory_order_release);
+    } else {
+        m_translatedTextUtf8.clear();
+        m_errorTextUtf8 = tools3000::core::WinUtils::wstringToUtf8(tools3000::core::trW(L"简繁转换失败，原文未改动", L"Chinese conversion failed. The original text was not changed."));
+        m_state.store(PopupState::Error, std::memory_order_release);
+    }
+    LOG_INFO("QuickTranslate Chinese script conversion: direction={}, target={}, chars={}, changed={}, success={}",
+             ChineseScriptConverter::directionToString(direction),
+             m_effectiveTargetLang, rawW.size(), conversion.changedChars, conversion.success);
+}
+
+void QuickTranslatePopupWindow::presentChineseScriptResultOnUiThread(
+    uint64_t requestId,
+    const std::string& rawSourceUtf8,
+    bool fromClipboard,
+    HWND sourceHwnd,
+    POINT anchorPt,
+    ChineseConvertDirection direction) {
+    if (m_shuttingDown.load(std::memory_order_acquire)) return;
+    if (requestId < m_activeUiRequestId) return;
+
+    ensureWindowCreated();
+    HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+    if (!hwnd || !IsWindow(hwnd)) return;
+
+    const bool wasVisible = (IsWindowVisible(hwnd) != FALSE);
+    m_activeUiRequestId = requestId;
+    m_capturedRawUtf8 = rawSourceUtf8;
+    m_capturedSourceHwnd = sourceHwnd;
+    m_fromClipboard = fromClipboard;
+    m_anchorPt = anchorPt;
+    KillTimer(hwnd, kTimerLoadingAnim);
+    runChineseScriptConversion(direction);
+
+    rebuildTextFormats();
+    rebuildLayoutsAndResize(!wasVisible);
+    SetForegroundWindow(hwnd);
+    render();
+}
+
+void QuickTranslatePopupWindow::enterChineseScriptMode(ChineseConvertDirection direction) {
+    HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+    if (!hwnd || !IsWindow(hwnd)) return;
+    if (m_capturedRawUtf8.empty() && m_sourceTextUtf8.empty()) return;
+
+    {
+        std::lock_guard lock(m_workerMutex);
+        cancelActiveWorkerLocked();
+    }
+    // 作废在途翻译请求的 UI 投递，防止稍后到达的译文覆盖本地转换结果
+    m_activeUiRequestId = m_requestSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
+    saveChineseScriptModePref(true, direction);
+    KillTimer(hwnd, kTimerLoadingAnim);
+    runChineseScriptConversion(direction);
+    rebuildLayoutsAndResize(false);
+    render();
+}
+
+void QuickTranslatePopupWindow::leaveChineseScriptModeAndTranslate(const std::string& targetPref) {
+    saveChineseScriptModePref(false, m_zhDirection);
+    std::string savedSource = "auto";
+    std::string savedTarget = "auto";
+    loadQuickLanguagePrefs(savedSource, savedTarget);
+    const std::string nextSource = (savedSource == targetPref) ? std::string("auto") : savedSource;
+    LOG_INFO("QuickTranslate switched back to translation: target={}", targetPref);
+    applyLanguageSelection(nextSource, targetPref);
+}
+
+void QuickTranslatePopupWindow::applyChineseScriptResultToSource() {
+    if (!m_zhConvertMode || m_state.load(std::memory_order_acquire) != PopupState::Ready) return;
+    if (!canApplyChineseScriptResultNow()) return;
+
+    const HWND target = m_capturedSourceHwnd;
+    HWND root = GetAncestor(target, GA_ROOT);
+    if (!root) root = target;
+    const std::wstring text = m_zhFullResultW;
+    LOG_INFO("QuickTranslate Chinese script replace requested: chars={}, pinned={}", text.size(), m_pinned);
+
+    // 趁浮窗仍持有前台权先把焦点交还原窗口（未固定时浮窗随失焦自动隐藏），再由后台无痕粘贴替换原选区
+    SetForegroundWindow(root);
+    if (!m_pinned && isVisible()) {
+        hide();
+    }
+    ChineseScriptSelectionConverter::instance().replaceSelectionInWindowAsync(target, text);
 }
 
 void QuickTranslatePopupWindow::render() {
@@ -1726,20 +1996,47 @@ void QuickTranslatePopupWindow::render() {
         D2D1::Point2F(w - kOuterPadDip, footerTop),
         brush.Get(), 1.0f);
 
+    const bool applyVisible = m_zhConvertMode && st == PopupState::Ready && canApplyChineseScriptResultNow();
     if (m_badgeFormat) {
-        const std::wstring hint = zh
-            ? L"点语种选互译 · Ctrl+C 复制 · Esc"
-            : L"Pick langs / Swap · Ctrl+C · Esc";
+        std::wstring hint;
+        float hintRight = m_retryBtnRect.left - 8.0f;
+        if (m_zhConvertMode) {
+            if (st == PopupState::Ready && !m_zhResultChanged) {
+                hint = tools3000::core::trW(L"未发现需要转换的字符", L"No characters to convert");
+            } else if (applyVisible) {
+                hint = tools3000::core::trW(L"Enter 替换原文 · Ctrl+C 复制 · Esc", L"Enter Replace · Ctrl+C Copy · Esc");
+            } else {
+                hint = tools3000::core::trW(L"Ctrl+C 复制结果 · Esc 关闭", L"Ctrl+C Copy · Esc Close");
+            }
+            hintRight = (applyVisible ? m_applyBtnRect.left : m_copyBtnRect.left) - 8.0f;
+        } else {
+            hint = zh
+                ? L"点语种选互译 · Ctrl+C 复制 · Esc"
+                : L"Pick langs / Swap · Ctrl+C · Esc";
+        }
         m_badgeFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         brush->SetColor(palette.mutedText);
         m_renderTarget->DrawTextW(
             hint.c_str(), static_cast<UINT32>(hint.size()),
             m_badgeFormat.Get(),
-            D2D1::RectF(kOuterPadDip, footerTop, m_retryBtnRect.left - 8.0f, h),
+            D2D1::RectF(kOuterPadDip, footerTop, hintRight, h),
             brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 
-    if (st == PopupState::Ready || st == PopupState::Error) {
+    if (applyVisible) {
+        // 简繁互转主操作：替换原文（Enter）
+        brush->SetColor(m_hoveredButton == HitButton::Apply ? palette.accentHover : palette.accent);
+        m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_applyBtnRect, 6.0f, 6.0f), brush.Get());
+        if (m_btnFormat) {
+            const std::wstring applyLabel = tools3000::core::trW(L"替换原文", L"Replace");
+            brush->SetColor(palette.accentText);
+            m_renderTarget->DrawTextW(
+                applyLabel.c_str(), static_cast<UINT32>(applyLabel.size()),
+                m_btnFormat.Get(), m_applyBtnRect, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+
+    if (!m_zhConvertMode && (st == PopupState::Ready || st == PopupState::Error)) {
         brush->SetColor(m_hoveredButton == HitButton::Retry ? palette.btnHoverBg : palette.btnBg);
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_retryBtnRect, 6.0f, 6.0f), brush.Get());
         if (m_btnFormat) {
@@ -1752,13 +2049,21 @@ void QuickTranslatePopupWindow::render() {
     }
 
     if (st == PopupState::Ready) {
-        brush->SetColor(m_hoveredButton == HitButton::Copy ? palette.accentHover : palette.accent);
+        // 「替换原文」可用时复制降为次要按钮，避免两个强调色按钮并列
+        const bool copySecondary = applyVisible;
+        if (copySecondary) {
+            brush->SetColor(m_hoveredButton == HitButton::Copy ? palette.btnHoverBg : palette.btnBg);
+        } else {
+            brush->SetColor(m_hoveredButton == HitButton::Copy ? palette.accentHover : palette.accent);
+        }
         m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(m_copyBtnRect, 6.0f, 6.0f), brush.Get());
         if (m_btnFormat) {
             const std::wstring copyLabel = m_copiedFeedbackActive
-                ? (zh ? L"已复制" : L"Copied")
-                : (zh ? L"复制译文" : L"Copy Result");
-            brush->SetColor(palette.accentText);
+                ? std::wstring(zh ? L"已复制" : L"Copied")
+                : (m_zhConvertMode
+                       ? tools3000::core::trW(L"复制结果", L"Copy Result")
+                       : std::wstring(zh ? L"复制译文" : L"Copy Result"));
+            brush->SetColor(copySecondary ? palette.titleText : palette.accentText);
             m_renderTarget->DrawTextW(
                 copyLabel.c_str(), static_cast<UINT32>(copyLabel.size()),
                 m_btnFormat.Get(), m_copyBtnRect, brush.Get());
@@ -1859,6 +2164,10 @@ LRESULT QuickTranslatePopupWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wPa
             }
             if (wParam == 'C' && ((GetKeyState(VK_CONTROL) & 0x8000) != 0)) {
                 copyTranslationToClipboard();
+                return 0;
+            }
+            if (wParam == VK_RETURN && m_zhConvertMode) {
+                applyChineseScriptResultToSource();
                 return 0;
             }
             break;
@@ -1965,6 +2274,10 @@ LRESULT QuickTranslatePopupWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wPa
             }
             if (btn == HitButton::Retry) {
                 triggerRetry();
+                return 0;
+            }
+            if (btn == HitButton::Apply) {
+                applyChineseScriptResultToSource();
                 return 0;
             }
             const float xDip = static_cast<float>(pt.x) / (std::max)(0.5f, m_dpiScale);
