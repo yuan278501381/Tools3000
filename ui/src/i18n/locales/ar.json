@@ -866,7 +866,17 @@
     "pinBorderStyleVividGlow": "توهج لوني ناعم دائم",
     "pinBorderStyleShadowOnly": "ظل عائم فقط",
     "actionShortcutQrCode": "مسح رمز QR",
-    "actionShortcutQrCodeDesc": "التعرف على رموز QR دون إنترنت داخل تحديد الالتقاط النشط وعرض لوحة النتائج"
+    "actionShortcutQrCodeDesc": "التعرف على رموز QR دون إنترنت داخل تحديد الالتقاط النشط وعرض لوحة النتائج",
+    "feedbackSoundEnabled": "مؤثرات صوت التقاط الشاشة",
+    "feedbackSoundEnabledDesc": "تشغيل صوت غالق الكاميرا عند التثبيت أو النسخ أو الحفظ أو الحفظ السريع لالتقاط الشاشة",
+    "feedbackSoundPaste": "صوت التثبيت",
+    "feedbackSoundPasteDesc": "تشغيل صوت غالق الكاميرا عند تثبيت التقاط الشاشة على الشاشة",
+    "feedbackSoundCopy": "صوت النسخ",
+    "feedbackSoundCopyDesc": "تشغيل صوت غالق الكاميرا عند نسخ التقاط الشاشة إلى الحافظة",
+    "feedbackSoundSave": "صوت الحفظ",
+    "feedbackSoundSaveDesc": "تشغيل صوت غالق الكاميرا عند حفظ التقاط الشاشة بنجاح",
+    "feedbackSoundQuickSave": "صوت الحفظ السريع",
+    "feedbackSoundQuickSaveDesc": "تشغيل صوت غالق الكاميرا عند الحفظ السريع (Ctrl+Shift+S)"
   },
   "history": {
     "title": "سجل لقطات الشاشة",

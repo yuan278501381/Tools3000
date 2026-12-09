@@ -13,6 +13,16 @@
       "sha256": "885f52ca6a25fddde7641eaf9cf6d6fd9e8f1a454f99f77f0f1be1be0c6470a5",
       "license": "OFL-1.1",
       "licenseFile": "third_party/licenses/noto-sans-sc-OFL-1.1.txt"
+    },
+    {
+      "name": "nice-camera-click",
+      "version": "167556",
+      "path": "resources/sounds/screenshot.wav",
+      "sourcePath": "freesound:167556__mmaruska__nice-camera-click.wav",
+      "downloadLocation": "https://freesound.org/people/mmaruska/sounds/167556/",
+      "sha256": "288dff1b0ff4d4ffe3cfa2758ec2173830555b81c7429982a91bb5a1048e8807",
+      "license": "CC0-1.0",
+      "licenseFile": "third_party/licenses/mmaruska-nice-camera-click-CC0-1.0.txt"
     }
   ]
 }

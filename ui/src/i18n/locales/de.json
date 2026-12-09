@@ -866,7 +866,17 @@
     "pinBorderStyleVividGlow": "Dauerhaft sanftes Akzentleuchten",
     "pinBorderStyleShadowOnly": "Nur schwebender Schatten",
     "actionShortcutQrCode": "QR-Code scannen",
-    "actionShortcutQrCodeDesc": "QR-Codes im aktiven Auswahlbereich offline erkennen und Ergebnispanel anzeigen"
+    "actionShortcutQrCodeDesc": "QR-Codes im aktiven Auswahlbereich offline erkennen und Ergebnispanel anzeigen",
+    "feedbackSoundEnabled": "Screenshot-Soundeffekte",
+    "feedbackSoundEnabledDesc": "Spielt einen Verschlusslaut beim Anheften, Kopieren, Speichern oder Schnellspeichern",
+    "feedbackSoundPaste": "Anheften-Sound",
+    "feedbackSoundPasteDesc": "Spielt einen Verschlusslaut beim Anheften des Screenshots an den Bildschirm",
+    "feedbackSoundCopy": "Kopier-Sound",
+    "feedbackSoundCopyDesc": "Spielt einen Verschlusslaut beim Kopieren des Screenshots in die Zwischenablage",
+    "feedbackSoundSave": "Speicher-Sound",
+    "feedbackSoundSaveDesc": "Spielt einen Verschlusslaut bei erfolgreichem Speichern",
+    "feedbackSoundQuickSave": "Schnellspeicher-Sound",
+    "feedbackSoundQuickSaveDesc": "Spielt einen Verschlusslaut beim Schnellspeichern (Strg+Umschalt+S)"
   },
   "history": {
     "title": "Screenshot-Verlauf",

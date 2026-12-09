@@ -866,7 +866,17 @@
     "pinBorderStyleVividGlow": "Viền sáng dịu luôn bật",
     "pinBorderStyleShadowOnly": "Chỉ bóng nổi 3D",
     "actionShortcutQrCode": "Quét mã QR",
-    "actionShortcutQrCodeDesc": "Nhận diện mã QR ngoại tuyến trong vùng chụp đang chọn và mở bảng kết quả"
+    "actionShortcutQrCodeDesc": "Nhận diện mã QR ngoại tuyến trong vùng chụp đang chọn và mở bảng kết quả",
+    "feedbackSoundEnabled": "Hiệu ứng âm thanh chụp màn hình",
+    "feedbackSoundEnabledDesc": "Phát âm thanh màn trập khi ghim, sao chép, lưu hoặc lưu nhanh ảnh chụp màn hình",
+    "feedbackSoundPaste": "Âm thanh ghim",
+    "feedbackSoundPasteDesc": "Phát âm thanh màn trập khi ghim ảnh chụp màn hình lên màn hình",
+    "feedbackSoundCopy": "Âm thanh sao chép",
+    "feedbackSoundCopyDesc": "Phát âm thanh màn trập khi sao chép ảnh chụp màn hình vào bảng nhớ tạm",
+    "feedbackSoundSave": "Âm thanh lưu",
+    "feedbackSoundSaveDesc": "Phát âm thanh màn trập khi lưu ảnh chụp màn hình thành công",
+    "feedbackSoundQuickSave": "Âm thanh lưu nhanh",
+    "feedbackSoundQuickSaveDesc": "Phát âm thanh màn trập khi lưu nhanh (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Lịch sử chụp màn hình",
