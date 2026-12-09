@@ -1373,5 +1373,8 @@
   "QR Code Result": "Resultado del código QR",
   "TXT": "TXT",
   "Scan QR Code": "Escanear código QR",
-  "Scan QR code": "Escanear código QR"
+  "Scan QR code": "Escanear código QR",
+  "Last used in {0}": "Usado por última vez en {0}",
+  "Recent folders": "Carpetas recientes",
+  "No recent folders yet": "Aún no hay carpetas recientes"
 }

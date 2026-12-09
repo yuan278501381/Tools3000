@@ -1373,5 +1373,8 @@
   "QR Code Result": "QR 코드 인식 결과",
   "TXT": "텍스트",
   "Scan QR Code": "QR 코드 인식",
-  "Scan QR code": "QR 코드 인식"
+  "Scan QR code": "QR 코드 인식",
+  "Last used in {0}": "{0}에서 마지막으로 사용한 위치",
+  "Recent folders": "최근 폴더",
+  "No recent folders yet": "아직 최근 폴더가 없습니다"
 }

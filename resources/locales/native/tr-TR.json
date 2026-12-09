@@ -1373,5 +1373,8 @@
   "QR Code Result": "QR Kodu Sonucu",
   "TXT": "METİN",
   "Scan QR Code": "QR Kodu Tara",
-  "Scan QR code": "QR kodu tara"
+  "Scan QR code": "QR kodu tara",
+  "Last used in {0}": "{0} uygulamasında son kullanılan",
+  "Recent folders": "Son klasörler",
+  "No recent folders yet": "Henüz son klasör yok"
 }

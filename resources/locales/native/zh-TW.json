@@ -1373,5 +1373,8 @@
   "QR Code Result": "二維碼辨識結果",
   "TXT": "文字",
   "Scan QR Code": "辨識二維碼",
-  "Scan QR code": "辨識二維碼"
+  "Scan QR code": "辨識二維碼",
+  "Last used in {0}": "{0} 上次使用的位置",
+  "Recent folders": "最近使用的資料夾",
+  "No recent folders yet": "尚無最近使用的資料夾"
 }

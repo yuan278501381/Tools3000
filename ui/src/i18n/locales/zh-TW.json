@@ -3079,6 +3079,8 @@
     "enableDesc": "在第三方軟體彈出開啟/儲存對話方塊時提供路徑記憶與快速跳轉增強",
     "perAppMemory": "依應用程式獨立記憶路徑",
     "perAppMemoryDesc": "自動紀錄每個軟體（如 Word、Excel、VS Code）最後選擇的資料夾，再次開啟時自動就位",
+    "includeSystemRecent": "「最近」中包含 Windows 記錄的最近位置",
+    "includeSystemRecentDesc": "同時列出 Windows 記住的各應用程式上次開啟 / 儲存的資料夾，以及最近儲存或開啟的檔案所在資料夾；即使是安裝 Tools3000 之後還沒用過的應用程式，「最近」選單與快速搜尋也能直接使用。僅在本機讀取，不會上傳。",
     "quickSwitch": "啟用檔案總管目前目錄一鍵直達",
     "quickSwitchDesc": "支援快速鍵在檔案對話方塊中一鍵跳至最近啟用的檔案總管目前分頁目錄，並在懸浮工具列中顯示同步入口",
     "ribbonGroup": "檔案對話方塊頂部快捷工具列",

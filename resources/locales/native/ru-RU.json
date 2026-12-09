@@ -1373,5 +1373,8 @@
   "QR Code Result": "Результат QR-кода",
   "TXT": "ТЕКСТ",
   "Scan QR Code": "Распознать QR-код",
-  "Scan QR code": "Распознать QR-код"
+  "Scan QR code": "Распознать QR-код",
+  "Last used in {0}": "Последнее место в {0}",
+  "Recent folders": "Недавние папки",
+  "No recent folders yet": "Недавних папок пока нет"
 }
