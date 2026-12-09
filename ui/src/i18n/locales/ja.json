@@ -866,7 +866,17 @@
     "pinBorderStyleVividGlow": "常時ソフトアクセント発光",
     "pinBorderStyleShadowOnly": "立体フローティング影のみ",
     "actionShortcutQrCode": "QRコードをスキャン",
-    "actionShortcutQrCodeDesc": "現在の選択範囲内のQRコードをオフラインで認識し、結果パネルを表示します"
+    "actionShortcutQrCodeDesc": "現在の選択範囲内のQRコードをオフラインで認識し、結果パネルを表示します",
+    "feedbackSoundEnabled": "スクリーンショット効果音",
+    "feedbackSoundEnabledDesc": "ピン留め、コピー、保存、クイック保存時にシャッター音を再生します",
+    "feedbackSoundPaste": "ピン留め効果音",
+    "feedbackSoundPasteDesc": "スクリーンショットを画面にピン留めするとシャッター音を再生します",
+    "feedbackSoundCopy": "コピー効果音",
+    "feedbackSoundCopyDesc": "クリップボードにコピーしたときのシャッター音",
+    "feedbackSoundSave": "保存効果音",
+    "feedbackSoundSaveDesc": "スクリーンショットの保存に成功したときのシャッター音",
+    "feedbackSoundQuickSave": "クイック保存効果音",
+    "feedbackSoundQuickSaveDesc": "クイック保存（Ctrl+Shift+S）時にシャッター音を再生します"
   },
   "history": {
     "title": "キャプチャ履歴",

@@ -866,7 +866,17 @@
     "pinBorderStyleVividGlow": "Cahaya Aksen Lembut Selalu Aktif",
     "pinBorderStyleShadowOnly": "Bayangan Melayang Saja",
     "actionShortcutQrCode": "Pindai Kode QR",
-    "actionShortcutQrCodeDesc": "Pindai kode QR secara luring di area pilihan tangkapan aktif dan tampilkan panel hasil"
+    "actionShortcutQrCodeDesc": "Pindai kode QR secara luring di area pilihan tangkapan aktif dan tampilkan panel hasil",
+    "feedbackSoundEnabled": "Efek suara tangkapan layar",
+    "feedbackSoundEnabledDesc": "Memutar suara rana saat menyemat, menyalin, menyimpan, atau menyimpan cepat tangkapan layar",
+    "feedbackSoundPaste": "Suara penyematan",
+    "feedbackSoundPasteDesc": "Memutar suara rana saat tangkapan layar disematkan ke layar",
+    "feedbackSoundCopy": "Suara penyalinan",
+    "feedbackSoundCopyDesc": "Memutar suara rana saat tangkapan layar disalin ke papan klip",
+    "feedbackSoundSave": "Suara penyimpanan",
+    "feedbackSoundSaveDesc": "Memutar suara rana saat tangkapan layar berhasil disimpan",
+    "feedbackSoundQuickSave": "Suara penyimpanan cepat",
+    "feedbackSoundQuickSaveDesc": "Memutar suara rana saat menyimpan cepat (Ctrl+Shift+S)"
   },
   "history": {
     "title": "Riwayat Tangkapan Layar",

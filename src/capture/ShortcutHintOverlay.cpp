@@ -1526,6 +1526,9 @@ void ShortcutHintOverlay::hide() {
         m_hwnd = nullptr;
     }
     m_items.clear();
+    std::vector<uint8_t>().swap(m_lastRenderedPremulBgra);
+    m_lastRenderedWidth = 0;
+    m_lastRenderedHeight = 0;
     discardResources();
     if (m_hwnd) {
         HWND hwndToDestroy = m_hwnd;

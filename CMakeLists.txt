@@ -238,6 +238,7 @@ set(CAPTURE_OBJECT_SOURCES
     src/capture/PinImageContextMenu.cpp
     src/capture/PinMemoryGovernor.cpp
     src/capture/CaptureHistory.cpp
+    src/capture/CaptureFeedbackSound.cpp
 )
 add_library(capture_objects OBJECT ${CAPTURE_OBJECT_SOURCES})
 target_include_directories(capture_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
@@ -506,7 +507,7 @@ target_link_libraries(Plugin_Capture PRIVATE Tools3000Core
     ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY} ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY}
     ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY}
     d2d1 dwrite d3d11 dxgi dxguid dwmapi mfplat mfreadwrite mfuuid
-    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32
+    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32 winmm
 )
 if(MSVC)
     # 冷启动按需延迟加载 12 个重型多媒体/AI DLL（PE 导入表已验证 100% 纯函数导入、0 数据导入、冷启动 0 调用），
@@ -961,7 +962,7 @@ if(BUILD_TESTING)
             ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
             ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS} ZXing::ZXing
         OWNED_DIRS src/capture
-        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc
+        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc tests/unit/test_capture_feedback_sound.inc
         FALLBACK_DIRS src/capture src/ocr
     )
 

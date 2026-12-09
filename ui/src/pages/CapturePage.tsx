@@ -73,6 +73,12 @@ interface CaptureSettings {
   showShortcutHints: boolean;
   shortcutHintOpacity?: number;
   autoBypassFullscreen?: boolean;
+  // 截图流程音效（贴图/复制/保存/快速保存）
+  feedbackSoundEnabled?: boolean;
+  feedbackSoundPaste?: boolean;
+  feedbackSoundCopy?: boolean;
+  feedbackSoundSave?: boolean;
+  feedbackSoundQuickSave?: boolean;
   beautyShellEnabled?: boolean;
   beautyShellStyle?: 'canvas' | 'macos_window';
   beautyShellMacTheme?: 'auto' | 'light' | 'dark';
@@ -217,6 +223,8 @@ export const CapturePage: FC = () => {
     includeCursor: false,
     showCrosshair: false, autoDetectWindow: true, showShortcutHints: true,
     shortcutHintOpacity: 0.46,
+    feedbackSoundEnabled: false, feedbackSoundPaste: true, feedbackSoundCopy: true,
+    feedbackSoundSave: true, feedbackSoundQuickSave: true,
     autoBypassFullscreen: true,
     beautyShellEnabled: false, beautyShellStyle: 'canvas', beautyShellMacTheme: 'auto',
     beautyShellTheme: 'sunrise_coral', beautyShellPadding: -1, beautyShellRadius: 12,
@@ -922,6 +930,43 @@ export const CapturePage: FC = () => {
               checked={capture.copyToClipboard}
               onChange={(v) => updateCapture('copyToClipboard', v)}
             />
+            <Toggle
+              id="capture-feedback-sound-enabled"
+              label={t('capture.feedbackSoundEnabled')}
+              description={t('capture.feedbackSoundEnabledDesc')}
+              checked={capture.feedbackSoundEnabled ?? false}
+              onChange={(v) => updateCapture('feedbackSoundEnabled', v)}
+            />
+            <SubSettingGroup disabled={!capture.feedbackSoundEnabled}>
+              <Toggle
+                id="capture-feedback-sound-paste"
+                label={t('capture.feedbackSoundPaste')}
+                description={t('capture.feedbackSoundPasteDesc')}
+                checked={capture.feedbackSoundPaste ?? true}
+                onChange={(v) => updateCapture('feedbackSoundPaste', v)}
+              />
+              <Toggle
+                id="capture-feedback-sound-copy"
+                label={t('capture.feedbackSoundCopy')}
+                description={t('capture.feedbackSoundCopyDesc')}
+                checked={capture.feedbackSoundCopy ?? true}
+                onChange={(v) => updateCapture('feedbackSoundCopy', v)}
+              />
+              <Toggle
+                id="capture-feedback-sound-save"
+                label={t('capture.feedbackSoundSave')}
+                description={t('capture.feedbackSoundSaveDesc')}
+                checked={capture.feedbackSoundSave ?? true}
+                onChange={(v) => updateCapture('feedbackSoundSave', v)}
+              />
+              <Toggle
+                id="capture-feedback-sound-quick-save"
+                label={t('capture.feedbackSoundQuickSave')}
+                description={t('capture.feedbackSoundQuickSaveDesc')}
+                checked={capture.feedbackSoundQuickSave ?? true}
+                onChange={(v) => updateCapture('feedbackSoundQuickSave', v)}
+              />
+            </SubSettingGroup>
             <Toggle
               id="capture-auto-save"
               label={t('capture.saveToFile')}

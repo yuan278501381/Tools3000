@@ -866,7 +866,17 @@
     "pinBorderStyleVividGlow": "常駐柔和主題外發光",
     "pinBorderStyleShadowOnly": "純立體懸浮陰影",
     "actionShortcutQrCode": "辨識二維碼",
-    "actionShortcutQrCodeDesc": "離線辨識目前截圖選區內的二維碼並彈出多碼結果浮窗"
+    "actionShortcutQrCodeDesc": "離線辨識目前截圖選區內的二維碼並彈出多碼結果浮窗",
+    "feedbackSoundEnabled": "截圖音效",
+    "feedbackSoundEnabledDesc": "貼圖、複製、儲存、快速儲存截圖時播放快門聲",
+    "feedbackSoundPaste": "貼圖音效",
+    "feedbackSoundPasteDesc": "截圖貼到螢幕時播放快門聲",
+    "feedbackSoundCopy": "複製音效",
+    "feedbackSoundCopyDesc": "截圖複製到剪貼簿時播放快門聲",
+    "feedbackSoundSave": "儲存音效",
+    "feedbackSoundSaveDesc": "截圖儲存成功時播放快門聲",
+    "feedbackSoundQuickSave": "快速儲存音效",
+    "feedbackSoundQuickSaveDesc": "快速儲存（Ctrl+Shift+S）時播放快門聲"
   },
   "history": {
     "title": "擷圖歷史",
