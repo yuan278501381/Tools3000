@@ -120,5 +120,37 @@ describe('CapturePage shortcut hints toggle & opacity slider', () => {
     expect(opacityEntry).toBeDefined();
     expect(opacityEntry?.navId).toBe('capture');
     expect(opacityEntry?.keywords.toLowerCase()).toContain('opacity');
+
+    const soundEntry = DEEP_SETTINGS_INDEX.find((e) => e.id === 'cap-feedback-sound');
+    expect(soundEntry).toBeDefined();
+    expect(soundEntry?.navId).toBe('capture');
+    expect(soundEntry?.labelKey).toBe('capture.feedbackSoundEnabled');
+  });
+
+  it('defaults capture feedback sound master switch to OFF while keeping sub-scenario defaults ready', async () => {
+    render(<CapturePage />);
+
+    const soundMasterToggle = await waitFor(() => {
+      const el = document.getElementById('capture-feedback-sound-enabled') as HTMLInputElement | null;
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(soundMasterToggle.checked).toBe(false);
+
+    fireEvent.click(soundMasterToggle);
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith('capture.updateSettings', {
+        feedbackSoundEnabled: true,
+      });
+    });
+
+    const onPin = document.getElementById('capture-feedback-sound-paste') as HTMLInputElement | null;
+    const onCopy = document.getElementById('capture-feedback-sound-copy') as HTMLInputElement | null;
+    const onSave = document.getElementById('capture-feedback-sound-save') as HTMLInputElement | null;
+    const onQuickSave = document.getElementById('capture-feedback-sound-quick-save') as HTMLInputElement | null;
+    expect(onPin?.checked).toBe(true);
+    expect(onCopy?.checked).toBe(true);
+    expect(onSave?.checked).toBe(true);
+    expect(onQuickSave?.checked).toBe(true);
   });
 });

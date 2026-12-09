@@ -3238,9 +3238,11 @@ pub fn show_window(payload: ShowPayload) -> bool {
         {
             return;
         }
+        let want_auto_focus_search = payload.auto_focus_search || !payload.preserve_focus;
+        let effective_preserve_focus = !want_auto_focus_search;
         let was_cold_create = clone_window().is_none();
         let initial_rect = initial_rect_from_payload(&payload.rect, payload.maximized);
-        let Some(win) = ensure_window_created_and_styled(payload.preserve_focus, initial_rect) else {
+        let Some(win) = ensure_window_created_and_styled(effective_preserve_focus, initial_rect) else {
             return;
         };
         with_state(|st| {
@@ -3268,7 +3270,7 @@ pub fn show_window(payload: ShowPayload) -> bool {
                 needs_init: true,
                 rect: payload.rect.clone(),
                 dark: st.dark,
-                no_activate: payload.preserve_focus,
+                no_activate: effective_preserve_focus,
                 pinned: payload.pinned,
                 maximized: payload.maximized,
                 show_start: Some(show_start),
@@ -3286,24 +3288,28 @@ pub fn show_window(payload: ShowPayload) -> bool {
         win.set_renaming_group_id(SharedString::default());
         win.set_dragging_card(false);
         win.set_tooltip_text(SharedString::default());
-        win.set_window_focused(!payload.preserve_focus);
+        win.set_window_focused(want_auto_focus_search);
         win.set_ime_composing(false);
         if payload.split_ratio >= 0.34 && payload.split_ratio <= 0.72 {
             win.set_split_ratio(payload.split_ratio);
         }
         sync_all_state_to_window(&win);
-        win.invoke_reset_focus_to_root();
+        if want_auto_focus_search {
+            win.invoke_focus_search();
+        } else {
+            win.invoke_reset_focus_to_root();
+        }
         win.invoke_scroll_list_to_row(0);
 
         // 关键防并发：冷建窗尚未物化 HWND 时先同步原子标志，防止 win.show() 期间瞬态 WM_ACTIVATE 误发 windowActivated (#117)
-        set_no_activate_flag(payload.preserve_focus);
+        set_no_activate_flag(effective_preserve_focus);
         // 若 HWND 已存在，先同步无抢焦属性、异步排队复位残留指针捕获并预落位再显示，避免旧位置闪跳 1 帧或旧光标残留
         if let Some((_, _, w_px, h_px)) = initial_rect {
             win.window().set_size(slint::PhysicalSize::new(w_px, h_px));
         }
         if let Some(hwnd) = extract_win32_hwnd(win.window()) {
             schedule_pointer_grab_reset(hwnd, false);
-            set_no_activate_mode(hwnd, payload.preserve_focus);
+            set_no_activate_mode(hwnd, effective_preserve_focus);
             if !payload.maximized && payload.rect.width() >= 300 && payload.rect.height() >= 240 {
                 if is_window_maximized(hwnd) {
                     set_window_maximized(hwnd, false);
@@ -3327,7 +3333,7 @@ pub fn show_window(payload: ShowPayload) -> bool {
         // 因此无论 on_winit_window_event 是否已提前消耗 needs_init，show() 后均无条件执行终态校准！
         if let Some(hwnd) = extract_win32_hwnd(win.window()) {
             let dark = with_state(|st| st.dark).unwrap_or(false);
-            set_no_activate_mode(hwnd, payload.preserve_focus);
+            set_no_activate_mode(hwnd, effective_preserve_focus);
             set_window_topmost(hwnd, true);
             if payload.maximized {
                 set_window_maximized(hwnd, true);
@@ -3347,17 +3353,27 @@ pub fn show_window(payload: ShowPayload) -> bool {
                 }
             }
             apply_popup_chrome(hwnd, dark, 12, payload.maximized);
+            if want_auto_focus_search {
+                activate_window_for_typing(hwnd);
+                win.invoke_focus_search();
+            }
             // 锁 3：show() 完成后立即触发全窗重绘，根治 softbuffer 隐藏态预渲染 (age=1) + SWP_FRAMECHANGED 吞帧导致的冷启缺画
             request_full_window_redraw(&win);
         }
 
         // 冷创建首次 show() 后再排一帧兜底全窗刷新（即使本 tick 中 winit 合并了 RedrawRequested 或延后物化 HWND，也能 100% 完整上屏）
-        if was_cold_create || extract_win32_hwnd(win.window()).is_none() {
+        if was_cold_create || extract_win32_hwnd(win.window()).is_none() || want_auto_focus_search {
             let weak = win.as_weak();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
                     finalize_hwnd_setup(&w);
                     if RUNTIME_VISIBLE.load(Ordering::Acquire) {
+                        if want_auto_focus_search {
+                            if let Some(hwnd) = extract_win32_hwnd(w.window()) {
+                                activate_window_for_typing(hwnd);
+                            }
+                            w.invoke_focus_search();
+                        }
                         request_full_window_redraw(&w);
                     }
                 }

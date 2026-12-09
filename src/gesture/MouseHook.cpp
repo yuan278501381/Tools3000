@@ -237,16 +237,8 @@ ScreenEdgeZone MouseHook::getActiveScreenEdgeZone(POINT pt, MouseEventType type)
 bool MouseHook::handleRawMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRUCT& data) {
     if (nCode < 0) return false;
     if (data.flags & LLMHF_INJECTED) {
-        // 内部补发原生点击/按下事件无条件放行，彻底切断补发自环递归（含 E2E 注入测试模式）
-        if (data.dwExtraInfo == kSelfReinjectMouseExtraInfo) {
-            return false;
-        }
-        // 生产环境严格过滤所有软件模拟注入脉冲 (SendInput)，仅在当前进程显式开启测试环境变量时放行，
-        // 彻底杜绝后台常驻正式版实例与自动化 E2E 沙箱进程争抢钩子或误触发桌面手势。
-        static const bool s_allowInjected = []() {
-            return GetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_MOUSE", nullptr, 0) > 0;
-        }();
-        if (!s_allowInjected) {
+        // 统一委托核心 MouseHook 单一事实源裁决：永远拦截自身补发自环，按策略兼容虚拟机/远控或测试注入 (#141)
+        if (!tools3000::core::MouseHook::instance().shouldAcceptInjectedMouseEvent(data.dwExtraInfo)) {
             return false;
         }
     }

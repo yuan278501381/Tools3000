@@ -3156,6 +3156,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 {"hideOnPaste", s.hideOnPaste},
                 {"keepOpenAfterDrag", s.keepOpenAfterDrag},
                 {"singleClickPaste", s.singleClickPaste},
+                {"autoFocusSearchOnShow", s.autoFocusSearchOnShow},
                 {"listDensity", s.listDensity},
                 {"windowPositionMode", s.windowPositionMode},
                 {"windowWidthDip", s.windowWidthDip},
@@ -3202,6 +3203,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             }
             if (params.contains("singleClickPaste") && params["singleClickPaste"].is_boolean()) {
                 s.singleClickPaste = params["singleClickPaste"].get<bool>();
+            }
+            if (params.contains("autoFocusSearchOnShow") && params["autoFocusSearchOnShow"].is_boolean()) {
+                s.autoFocusSearchOnShow = params["autoFocusSearchOnShow"].get<bool>();
             }
             if (params.contains("listDensity") && params["listDensity"].is_string()) {
                 s.listDensity = tools3000::clipboard::ClipboardManager::normalizeListDensity(
@@ -3968,6 +3972,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         }
     }
     tools3000::core::KeyboardHook::instance().install();
+    tools3000::core::MouseHook::instance().setInjectedMousePolicy(
+        tools3000::core::MouseHook::parseInjectedMousePolicy(
+            tools3000::core::ConfigManager::instance().get<std::string>("/gesture/injectedMousePolicy", "auto")));
     tools3000::core::MouseHook::instance().install();
 
     // 6a. 最高优先级功能内上下文快捷键仲裁器（严格早于 m_hookHotkeys 与 OS RegisterHotKey，

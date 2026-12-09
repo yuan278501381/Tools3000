@@ -29,6 +29,7 @@ pub struct ShowPayload {
     pub rect: RectSpec,
     pub dpi: u32,
     pub preserve_focus: bool,
+    pub auto_focus_search: bool,
     pub pinned: bool,
     pub maximized: bool,
     pub position_mode: String,
@@ -188,4 +189,28 @@ pub struct DiagnosticsSnapshot {
     pub native_drag_triggers: u64,
     pub visible: bool,
     pub hwnd: isize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShowPayload;
+
+    #[test]
+    fn show_payload_defaults_auto_focus_search_to_false() {
+        let parsed: ShowPayload = serde_json::from_str(r#"{"preserveFocus":true,"dpi":144}"#)
+            .expect("valid show payload");
+        assert!(parsed.preserve_focus);
+        assert!(!parsed.auto_focus_search);
+        assert_eq!(parsed.dpi, 144);
+    }
+
+    #[test]
+    fn show_payload_parses_auto_focus_search_flag() {
+        let parsed: ShowPayload =
+            serde_json::from_str(r#"{"preserveFocus":false,"autoFocusSearch":true,"showEpoch":7}"#)
+                .expect("valid show payload");
+        assert!(!parsed.preserve_focus);
+        assert!(parsed.auto_focus_search);
+        assert_eq!(parsed.show_epoch, 7);
+    }
 }

@@ -69,6 +69,7 @@ export const TargetAppPickerModal: FC<Props> = ({ defaultDisabled = false, onAdd
         selectedProcess={targetKind === 'process' ? targetValue : ''}
         selectedClass={targetKind === 'class' ? targetValue : ''}
         fallbackPickedLabel={name}
+        allowMultiProcess
         onPick={handleWindowPick}
         onJustPickedChange={setJustPicked}
       />
