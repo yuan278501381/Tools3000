@@ -622,6 +622,8 @@
     "autoDetectWindowDesc": "Üzerine gelindiğinde pencere sınırlarını vurgula, pencereyi yakalamak için tıkla",
     "showShortcutHints": "Bağlamsal kısayol ipuçlarını göster",
     "showShortcutHintsDesc": "Yakalama, işaretleme, kaydırmalı yakalama ve ekran kaydı sırasında sol altta sade bir kılavuz göster",
+    "shortcutHintOpacity": "Kısayol ipucu opaklığı",
+    "shortcutHintOpacityDesc": "Alttaki metnin okunaklı kalması için sol alt kısayol kılavuzunun arka plan opaklığını ayarlayın (üzerine gelince otomatik soluklaşır)",
     "autoBypassFullscreen": "Tam Ekran Rahatsız Etmeyin",
     "autoBypassFullscreenDesc": "Ön plandaki pencere özel tam ekran modundayken oyun veya video oynatmayı bölmemek için ekran görüntüsü tetiklemesini otomatik olarak gizle",
     "formatPng": "PNG (Kayıpsız)",

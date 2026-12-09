@@ -450,7 +450,7 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
       return {
         format: 'png', quality: 90, saveToFile: true, copyToClipboard: true,
         saveDirectory: '', showCrosshair: false, autoDetectWindow: true,
-        showShortcutHints: true, regionHistoryLimit: 10, regionHistoryKey: 'R', regionHistoryCount: 0,
+        showShortcutHints: true, shortcutHintOpacity: 0.46, regionHistoryLimit: 10, regionHistoryKey: 'R', regionHistoryCount: 0,
         shortcutPin: 'Ctrl+T', shortcutOcr: 'Ctrl+O', shortcutTranslate: 'Ctrl+Shift+T', shortcutScrollCapture: 'Ctrl+L',
       };
 

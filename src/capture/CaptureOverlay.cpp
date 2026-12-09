@@ -727,6 +727,9 @@ void CaptureOverlay::startEditPinned(const cv::Mat& image, const CaptureRegion& 
     m_state.options = {};
     m_state.options.showShortcutHints = tools3000::core::ConfigManager::instance().get<bool>(
         "/capture/showShortcutHints", true);
+    m_state.options.shortcutHintOpacity = ShortcutHintOverlay::clampOpacity(static_cast<float>(
+        tools3000::core::ConfigManager::instance().get<double>(
+            "/capture/shortcutHintOpacity", ShortcutHintOverlay::kDefaultOpacity)));
     m_state.mode = OverlayMode::Screenshot;
     m_state.dpiScale = dpiScaleAt(cursorScreen);
     m_state.currentCursor = {
@@ -875,6 +878,9 @@ void CaptureOverlay::startEditPinnedMarkup(
     m_state.options.autoDetectWindow = false;
     m_state.options.showShortcutHints = tools3000::core::ConfigManager::instance().get<bool>(
         "/capture/showShortcutHints", true);
+    m_state.options.shortcutHintOpacity = ShortcutHintOverlay::clampOpacity(static_cast<float>(
+        tools3000::core::ConfigManager::instance().get<double>(
+            "/capture/shortcutHintOpacity", ShortcutHintOverlay::kDefaultOpacity)));
     m_state.mode = OverlayMode::Screenshot;
     m_state.dpiScale = dpiScaleAt(cursorScreen);
     m_state.currentCursor = {cursorScreen.x - vx, cursorScreen.y - vy};
@@ -1044,6 +1050,9 @@ bool CaptureOverlay::startEditLongImage(
     m_state.options.autoDetectWindow = false;
     m_state.options.showShortcutHints = tools3000::core::ConfigManager::instance().get<bool>(
         "/capture/showShortcutHints", true);
+    m_state.options.shortcutHintOpacity = ShortcutHintOverlay::clampOpacity(static_cast<float>(
+        tools3000::core::ConfigManager::instance().get<double>(
+            "/capture/shortcutHintOpacity", ShortcutHintOverlay::kDefaultOpacity)));
     m_state.mode = OverlayMode::Screenshot;
     m_state.dpiScale = dpiScaleAt(cursorScreen);
     m_state.currentCursor = {
@@ -1259,6 +1268,12 @@ void CaptureOverlay::setShortcutHintsEnabled(bool enabled) {
     }
     ShortcutHintOverlay::instance().show(context);
     m_renderer.invalidate();
+}
+
+void CaptureOverlay::setShortcutHintOpacity(float opacity) {
+    const float clamped = ShortcutHintOverlay::clampOpacity(opacity);
+    m_state.options.shortcutHintOpacity = clamped;
+    ShortcutHintOverlay::instance().setOpacity(clamped);
 }
 
 void CaptureOverlay::cleanupAfterDelivery(bool trimMemory) {

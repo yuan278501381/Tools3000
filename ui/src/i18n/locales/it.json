@@ -622,6 +622,8 @@
     "autoDetectWindowDesc": "Evidenzia i bordi della finestra al passaggio del mouse; fai clic per acquisirla",
     "showShortcutHints": "Mostra suggerimenti scorciatoie",
     "showShortcutHintsDesc": "Mostra una guida discreta in basso a sinistra durante cattura, annotazione, Cattura a scorrimento e registrazione",
+    "shortcutHintOpacity": "Opacità suggerimenti scorciatoie",
+    "shortcutHintOpacityDesc": "Regola l'opacità dello sfondo della guida in basso a sinistra per mantenere leggibile il testo sottostante (si attenua automaticamente al passaggio del mouse)",
     "autoBypassFullscreen": "Non disturbare a schermo intero",
     "autoBypassFullscreenDesc": "Disattiva automaticamente lo Screenshot quando la finestra in primo piano è a schermo intero esclusivo per non interrompere giochi o video",
     "formatPng": "PNG (senza perdita)",

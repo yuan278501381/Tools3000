@@ -1012,6 +1012,9 @@ if(BUILD_TESTING)
         src/capture/ShortcutHintOverlay.cpp
     )
     target_include_directories(Tools3000ShortcutHintPreview PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    if(OpenCV_FOUND)
+        target_include_directories(Tools3000ShortcutHintPreview PRIVATE ${OpenCV_INCLUDE_DIRS})
+    endif()
     target_link_libraries(Tools3000ShortcutHintPreview PRIVATE Tools3000Core
         d2d1 dwrite shcore user32 gdi32 dwmapi)
 
