@@ -7246,3 +7246,72 @@ TEST(GestureIssue133EdgeMiddleClickTest, EngineClickMatchUnmatchedReplayAndSlide
     dispatcher.shutdown();
     DestroyWindow(msgHwnd);
 }
+
+// #145 防回退：ScopeRule 支持分号/逗号分隔多进程列表（精确与通配符模式），兼容 360 极速 64/32 位、微信 4.x/3.x、WPS 三件套，且不破坏正则量词
+TEST(ScopeRuleMultiProcessTest, MatchesSemicolonAndCommaSeparatedListsInExactAndWildcardModes) {
+    using tools3000::gesture::MatchMode;
+    using tools3000::gesture::RuleEffect;
+    using tools3000::gesture::ScopeRule;
+    using tools3000::gesture::ScopeRuleEngine;
+
+    // 1. 精确模式分号多进程：360ChromeX.exe;360chrome.exe
+    ScopeRule rule360;
+    rule360.id = "r_360";
+    rule360.name = "360 Extreme Browser";
+    rule360.processName = "360ChromeX.exe; 360chrome.exe";
+    rule360.matchMode = MatchMode::Exact;
+    rule360.effect = RuleEffect::Disable;
+
+    EXPECT_TRUE(rule360.matches(nullptr, L"360ChromeX.exe", L""));
+    EXPECT_TRUE(rule360.matches(nullptr, L"360chromex.exe", L""));
+    EXPECT_TRUE(rule360.matches(nullptr, L"360chrome.exe", L""));
+    EXPECT_TRUE(rule360.matches(nullptr, L"360CHROME.EXE", L""));
+    EXPECT_FALSE(rule360.matches(nullptr, L"360se.exe", L""));
+    EXPECT_FALSE(rule360.matches(nullptr, L"chrome.exe", L""));
+
+    // 2. 精确模式多进程：微信 4.x/3.x 与 WPS 三件套
+    ScopeRule ruleWeChat;
+    ruleWeChat.id = "r_wechat";
+    ruleWeChat.processName = "Weixin.exe;WeChat.exe";
+    ruleWeChat.matchMode = MatchMode::Exact;
+    EXPECT_TRUE(ruleWeChat.matches(nullptr, L"Weixin.exe", L""));
+    EXPECT_TRUE(ruleWeChat.matches(nullptr, L"WeChat.exe", L""));
+    EXPECT_FALSE(ruleWeChat.matches(nullptr, L"QQ.exe", L""));
+
+    ScopeRule ruleWps;
+    ruleWps.id = "r_wps";
+    ruleWps.processName = "wps.exe, et.exe, wpp.exe";
+    ruleWps.matchMode = MatchMode::Exact;
+    EXPECT_TRUE(ruleWps.matches(nullptr, L"wps.exe", L""));
+    EXPECT_TRUE(ruleWps.matches(nullptr, L"et.exe", L""));
+    EXPECT_TRUE(ruleWps.matches(nullptr, L"WPP.EXE", L""));
+    EXPECT_FALSE(ruleWps.matches(nullptr, L"winword.exe", L""));
+
+    // 3. 通配符模式分号多进程列表
+    ScopeRule ruleWild;
+    ruleWild.id = "r_wild";
+    ruleWild.processName = "360chrome*.exe;360se.exe";
+    ruleWild.matchMode = MatchMode::Wildcard;
+    EXPECT_TRUE(ruleWild.matches(nullptr, L"360ChromeX.exe", L""));
+    EXPECT_TRUE(ruleWild.matches(nullptr, L"360chrome.exe", L""));
+    EXPECT_TRUE(ruleWild.matches(nullptr, L"360se.exe", L""));
+    EXPECT_FALSE(ruleWild.matches(nullptr, L"msedge.exe", L""));
+
+    // 4. 正则模式严禁按逗号劈断量词 {1,2}
+    ScopeRule ruleRegex;
+    ruleRegex.id = "r_regex";
+    ruleRegex.processName = R"(app[0-9]{1,2}\.exe)";
+    ruleRegex.matchMode = MatchMode::Regex;
+    EXPECT_TRUE(ruleRegex.matches(nullptr, L"app7.exe", L""));
+    EXPECT_TRUE(ruleRegex.matches(nullptr, L"app42.exe", L""));
+    EXPECT_FALSE(ruleRegex.matches(nullptr, L"app123.exe", L""));
+
+    // 5. ScopeRuleEngine 端到端评估禁用规则生效（nullopt 表示手势被禁用，空字符串表示全局默认）
+    ScopeRuleEngine mgr;
+    mgr.addRule(rule360);
+    EXPECT_FALSE(mgr.evaluateWindow(nullptr, L"360ChromeX.exe", L"Chrome_WidgetWin_1").has_value());
+    EXPECT_FALSE(mgr.evaluateWindow(nullptr, L"360chrome.exe", L"Chrome_WidgetWin_1").has_value());
+    const auto resOther = mgr.evaluateWindow(nullptr, L"msedge.exe", L"Chrome_WidgetWin_1");
+    ASSERT_TRUE(resOther.has_value());
+    EXPECT_TRUE(resOther->empty());
+}

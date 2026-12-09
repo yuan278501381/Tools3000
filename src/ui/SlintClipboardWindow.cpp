@@ -1218,6 +1218,8 @@ void SlintClipboardWindow::completeShowOnMainThread() {
     const bool fixedMode = (cfg.windowPositionMode == "fixed");
     const bool lockBounds = fixedMode && cfg.lockWindowBounds;
 
+    const bool autoFocusSearch = cfg.autoFocusSearchOnShow;
+    const bool preserveFocus = !autoFocusSearch;
     const uint64_t showEpoch = m_showEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
     json showPayload = {
         {"rect", {
@@ -1227,7 +1229,8 @@ void SlintClipboardWindow::completeShowOnMainThread() {
             {"bottom", resolved.rect.bottom},
         }},
         {"dpi", resolved.targetDpi},
-        {"preserveFocus", true},
+        {"preserveFocus", preserveFocus},
+        {"autoFocusSearch", autoFocusSearch},
         {"pinned", m_pinned},
         {"maximized", m_maximized},
         {"positionMode", cfg.windowPositionMode},
@@ -1270,6 +1273,12 @@ void SlintClipboardWindow::completeShowOnMainThread() {
 
     enterFocusPreservingMode();
     installForegroundTracker();
+    if (autoFocusSearch) {
+        requestInteractiveFocus();
+        if (m_runtimeInitialized && m_api.focusSearch) {
+            m_api.focusSearch();
+        }
+    }
     LOG_INFO(
         "SlintClipboardWindow: show initiated (pinned={}, maximized={}, mode={}, targetRect=({},{},{}x{}), dpi={}, monitor={}, fallback={})",
         m_pinned,
