@@ -1373,5 +1373,8 @@
   "QR Code Result": "Hasil Kode QR",
   "TXT": "TEKS",
   "Scan QR Code": "Pindai Kode QR",
-  "Scan QR code": "Pindai kode QR"
+  "Scan QR code": "Pindai kode QR",
+  "Last used in {0}": "Terakhir digunakan di {0}",
+  "Recent folders": "Folder terbaru",
+  "No recent folders yet": "Belum ada folder terbaru"
 }

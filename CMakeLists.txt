@@ -338,16 +338,17 @@ add_dependencies(service_objects tools3000_content_rs_target)
 target_include_directories(service_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(service_objects PUBLIC "${RUST_CONTENT_LIB}" spdlog::spdlog fmt::fmt nlohmann_json::nlohmann_json ZLIB::ZLIB advapi32 user32 shell32 ole32 dbghelp ${TOOLS3000_RUST_STD_WIN_LIBS})
 
-# 4. dialog_objects (3 个源文件)
+# 4. dialog_objects (4 个源文件)
 set(DIALOG_OBJECT_SOURCES
     src/dialog/PathMemoryManager.cpp
     src/dialog/ExplorerTracker.cpp
     src/dialog/DialogNavigator.cpp
+    src/dialog/SystemRecentFolders.cpp
 )
 add_library(dialog_objects OBJECT ${DIALOG_OBJECT_SOURCES})
 target_include_directories(dialog_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(dialog_objects PUBLIC Tools3000Core
-    d2d1 dwrite msimg32 user32 shell32 shcore ole32 oleaut32 shlwapi UIAutomationCore
+    d2d1 dwrite msimg32 user32 shell32 shcore ole32 oleaut32 shlwapi UIAutomationCore advapi32
 )
 
 # 5. keycast_objects (1 个源文件)
@@ -910,7 +911,7 @@ if(BUILD_TESTING)
         LINK_LIBS
             d2d1 dwrite msimg32 user32 shell32 shcore ole32 oleaut32 shlwapi UIAutomationCore
         OWNED_DIRS src/dialog
-        TEST_SOURCES tests/unit/test_dialog.inc
+        TEST_SOURCES tests/unit/test_dialog.inc tests/unit/test_dialog_system_recent.inc
         FALLBACK_DIRS src/dialog
     )
 

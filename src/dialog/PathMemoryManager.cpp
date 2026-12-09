@@ -122,6 +122,7 @@ void PathMemoryManager::loadConfig() {
     m_inlineSearchEnabled = cfg.get<bool>("/dialog/enableInlineSearch", true);
     m_directTypeInDialog = cfg.get<bool>("/dialog/directTypeInDialog", true);
     m_directTypeInExplorer = cfg.get<bool>("/dialog/directTypeInExplorer", false);
+    m_includeSystemRecent = cfg.get<bool>("/dialog/includeSystemRecent", true);
     m_ribbonPosition = sanitizeRibbonPosition(cfg.get<std::string>("/dialog/ribbonPosition", "top-right"));
     m_quickJumpHotkey = sanitizeHotkeyString(
         cfg.get<std::string>("/dialog/quickJumpHotkey", "Ctrl+G"), "Ctrl+G");
@@ -188,6 +189,7 @@ void PathMemoryManager::saveConfig() {
             {"enableInlineSearch", m_inlineSearchEnabled},
             {"directTypeInDialog", m_directTypeInDialog},
             {"directTypeInExplorer", m_directTypeInExplorer},
+            {"includeSystemRecent", m_includeSystemRecent},
             {"ribbonPosition", m_ribbonPosition},
             {"quickJumpHotkey", m_quickJumpHotkey},
             {"inlineSearchHotkey", m_inlineSearchHotkey},
@@ -245,6 +247,11 @@ bool PathMemoryManager::isDirectTypeInDialogEnabled() const {
 bool PathMemoryManager::isDirectTypeInExplorerEnabled() const {
     std::lock_guard lock(m_mutex);
     return m_directTypeInExplorer;
+}
+
+bool PathMemoryManager::isIncludeSystemRecentEnabled() const {
+    std::lock_guard lock(m_mutex);
+    return m_includeSystemRecent;
 }
 
 std::string PathMemoryManager::getRibbonPosition() const {
@@ -322,6 +329,14 @@ void PathMemoryManager::setDirectTypeInExplorerEnabled(bool enabled) {
     {
         std::lock_guard lock(m_mutex);
         m_directTypeInExplorer = enabled;
+    }
+    saveConfig();
+}
+
+void PathMemoryManager::setIncludeSystemRecentEnabled(bool enabled) {
+    {
+        std::lock_guard lock(m_mutex);
+        m_includeSystemRecent = enabled;
     }
     saveConfig();
 }

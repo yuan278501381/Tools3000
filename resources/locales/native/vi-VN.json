@@ -1373,5 +1373,8 @@
   "QR Code Result": "Kết quả mã QR",
   "TXT": "VĂN BẢN",
   "Scan QR Code": "Quét mã QR",
-  "Scan QR code": "Quét mã QR"
+  "Scan QR code": "Quét mã QR",
+  "Last used in {0}": "Dùng lần cuối trong {0}",
+  "Recent folders": "Thư mục gần đây",
+  "No recent folders yet": "Chưa có thư mục gần đây"
 }

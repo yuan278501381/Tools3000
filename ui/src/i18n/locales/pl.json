@@ -3079,6 +3079,8 @@
     "enableDesc": "Rozszerza okna otwierania i zapisywania plików o zapamiętywanie ścieżek i szybkie przechodzenie",
     "perAppMemory": "Zapamiętywanie ścieżek dla każdej aplikacji",
     "perAppMemoryDesc": "Zapamiętuje ostatnio wybrany folder dla każdej aplikacji (np. Word, Excel, VS Code) i przywraca go automatycznie",
+    "includeSystemRecent": "Uwzględnij ostatnie lokalizacje Windows w menu Ostatnie",
+    "includeSystemRecentDesc": "Pokazuje także ostatni folder Otwórz/Zapisz każdej aplikacji oraz foldery ostatnio zapisanych lub otwartych plików zapamiętane przez Windows, dzięki czemu menu Ostatnie i szybkie wyszukiwanie działają nawet w aplikacjach, których nie używano od instalacji Tools3000. Odczyt wyłącznie lokalny; nic nie opuszcza komputera.",
     "quickSwitch": "Szybki skok do aktywnego folderu menedżera plików",
     "quickSwitchDesc": "Umożliwia przejście jednym klawiszem do aktywnej karty ostatnio używanego menedżera plików w oknach Otwórz/Zapisz oraz wyświetla przycisk synchronizacji na pływającym pasku",
     "ribbonGroup": "Pasek skrótów okna dialogowego plików",

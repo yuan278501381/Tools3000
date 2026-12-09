@@ -1373,5 +1373,8 @@
   "QR Code Result": "QRコード認識結果",
   "TXT": "テキスト",
   "Scan QR Code": "QRコードをスキャン",
-  "Scan QR code": "QRコードをスキャン"
+  "Scan QR code": "QRコードをスキャン",
+  "Last used in {0}": "{0} で前回使用した場所",
+  "Recent folders": "最近使ったフォルダー",
+  "No recent folders yet": "最近使ったフォルダーはまだありません"
 }
