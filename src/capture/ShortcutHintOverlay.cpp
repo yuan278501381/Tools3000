@@ -7,6 +7,7 @@
 #include "capture/CaptureRegionHistory.h"
 #include "capture/CaptureActionShortcutsConfig.h"
 #include "capture/CaptureState.h"
+#include "capture/FloatingGlassBar.h"
 
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -61,164 +62,7 @@ D2D1_COLOR_F systemColor(int colorIndex, float alpha = 1.0f) {
         GetBValue(color) / 255.0f,
         alpha);
 }
-
-bool effectiveDarkMode() noexcept {
-    const std::string theme = tools3000::core::ConfigManager::instance().get<std::string>(
-        "/general/theme", "system");
-    if (theme == "dark") return true;
-    if (theme == "light") return false;
-    return tools3000::core::WinUtils::isSystemDarkMode();
-}
-
-D2D1_COLOR_F effectiveAccentColor(float alpha = 1.0f) noexcept {
-    const std::string accent = tools3000::core::ConfigManager::instance().get<std::string>(
-        "/general/accentColor", "blue");
-    tools3000::core::AccentColorRGB rgb{};
-    if (!accent.empty() && accent.front() == '#') {
-        rgb = tools3000::core::parseHexColor(accent);
-    } else if (accent == "emerald") {
-        rgb = tools3000::core::getAccentColorRGB("mint");
-    } else {
-        rgb = tools3000::core::getAccentColorRGB(accent);
-    }
-    return D2D1::ColorF(rgb.r, rgb.g, rgb.b, alpha);
-}
 }  // namespace
-
-float ShortcutHintOverlay::clampOpacity(float opacity) noexcept {
-    if (!std::isfinite(opacity)) return kDefaultOpacity;
-    return std::clamp(opacity, kMinOpacity, kMaxOpacity);
-}
-
-float ShortcutHintOverlay::configuredOpacity() const noexcept {
-    const double raw = tools3000::core::ConfigManager::instance().get<double>(
-        "/capture/shortcutHintOpacity", static_cast<double>(kDefaultOpacity));
-    return clampOpacity(static_cast<float>(raw));
-}
-
-ShortcutHintPalette ShortcutHintOverlay::resolvePalette(
-    float opacity, bool hovered, bool isDark) noexcept {
-    const float clamped = clampOpacity(opacity);
-    const float ratio = clamped / kDefaultOpacity;
-    const float basePanelAlpha = clamped;
-    const float baseKeyAlpha = std::clamp(0.52f * ratio, 0.18f, 0.94f);
-    const float panelAlpha = hovered ? (std::min)(basePanelAlpha, kHoverFadePanelAlpha) : basePanelAlpha;
-    const float hoverScale = (basePanelAlpha > 0.001f) ? (panelAlpha / basePanelAlpha) : 1.0f;
-    const float keyAlpha = hovered ? (std::min)(baseKeyAlpha * hoverScale, 0.24f) : baseKeyAlpha;
-    const float textAlpha = hovered ? 0.58f : 0.98f;
-    const float labelAlpha = hovered ? 0.55f : 0.96f;
-    const float haloAlpha = hovered ? 0.36f : 0.76f;
-    const float borderAlpha = hovered
-        ? 0.10f
-        : std::clamp(0.22f * (0.55f + 0.45f * ratio), 0.12f, 0.34f);
-    const float dividerAlpha = hovered
-        ? 0.06f
-        : std::clamp(0.14f * ratio, 0.07f, 0.24f);
-    const float keyBorderAlpha = hovered
-        ? 0.12f
-        : std::clamp(0.24f * (0.55f + 0.45f * ratio), 0.14f, 0.38f);
-    const float keyBevelAlpha = hovered
-        ? 0.08f
-        : std::clamp(0.28f * ratio, 0.10f, 0.46f);
-
-    ShortcutHintPalette pal{};
-    pal.accent = effectiveAccentColor(hovered ? 0.65f : 1.0f);
-    pal.shadowScale = hovered ? 0.28f : std::clamp(ratio, 0.28f, 1.25f);
-
-    if (isDark) {
-        pal.panelBg = D2D1::ColorF(
-            CaptureHudPalette::kShortcutPanelBg.r,
-            CaptureHudPalette::kShortcutPanelBg.g,
-            CaptureHudPalette::kShortcutPanelBg.b,
-            panelAlpha);
-        pal.panelBorder = D2D1::ColorF(1.0f, 1.0f, 1.0f, borderAlpha);
-        pal.divider = D2D1::ColorF(1.0f, 1.0f, 1.0f, dividerAlpha);
-        pal.keyBg = D2D1::ColorF(
-            CaptureHudPalette::kShortcutKeycapBg.r,
-            CaptureHudPalette::kShortcutKeycapBg.g,
-            CaptureHudPalette::kShortcutKeycapBg.b,
-            keyAlpha);
-        pal.keyBevel = D2D1::ColorF(0.0f, 0.0f, 0.0f, keyBevelAlpha);
-        pal.keyBorder = D2D1::ColorF(1.0f, 1.0f, 1.0f, keyBorderAlpha);
-        pal.keyText = D2D1::ColorF(248.0f / 255.0f, 250.0f / 255.0f, 252.0f / 255.0f, textAlpha);
-        pal.labelText = D2D1::ColorF(1.0f, 1.0f, 1.0f, labelAlpha);
-        pal.textHalo = D2D1::ColorF(0.02f, 0.025f, 0.04f, haloAlpha);
-        pal.sheen = D2D1::ColorF(1.0f, 1.0f, 1.0f, hovered ? 0.06f : 0.18f);
-    } else {
-        pal.panelBg = D2D1::ColorF(
-            CaptureHudPalette::kShortcutPanelLightBg.r,
-            CaptureHudPalette::kShortcutPanelLightBg.g,
-            CaptureHudPalette::kShortcutPanelLightBg.b,
-            panelAlpha);
-        pal.panelBorder = D2D1::ColorF(0.059f, 0.090f, 0.165f, borderAlpha);
-        pal.divider = D2D1::ColorF(0.059f, 0.090f, 0.165f, dividerAlpha);
-        pal.keyBg = D2D1::ColorF(
-            CaptureHudPalette::kShortcutKeycapLightBg.r,
-            CaptureHudPalette::kShortcutKeycapLightBg.g,
-            CaptureHudPalette::kShortcutKeycapLightBg.b,
-            keyAlpha);
-        pal.keyBevel = D2D1::ColorF(0.059f, 0.090f, 0.165f, keyBevelAlpha * 0.55f);
-        pal.keyBorder = D2D1::ColorF(0.059f, 0.090f, 0.165f, keyBorderAlpha);
-        pal.keyText = D2D1::ColorF(0.059f, 0.090f, 0.165f, textAlpha);
-        pal.labelText = D2D1::ColorF(0.059f, 0.090f, 0.165f, labelAlpha);
-        pal.textHalo = D2D1::ColorF(1.0f, 1.0f, 1.0f, haloAlpha);
-        pal.sheen = D2D1::ColorF(1.0f, 1.0f, 1.0f, hovered ? 0.14f : 0.45f);
-    }
-    return pal;
-}
-
-ShortcutHintPalette ShortcutHintOverlay::currentPaletteForTest() const noexcept {
-    return resolvePalette(m_opacity, m_cursorHovering, m_isDarkTheme);
-}
-
-bool ShortcutHintOverlay::copyLastRenderedPixels(
-    std::vector<uint8_t>& outPremulBgra, int& outWidth, int& outHeight) const {
-    if (m_lastRenderedWidth <= 0 || m_lastRenderedHeight <= 0 || m_lastRenderedPremulBgra.empty()) {
-        return false;
-    }
-    outPremulBgra = m_lastRenderedPremulBgra;
-    outWidth = m_lastRenderedWidth;
-    outHeight = m_lastRenderedHeight;
-    return true;
-}
-
-void ShortcutHintOverlay::setOpacity(float opacity) {
-    const float next = clampOpacity(opacity);
-    m_opacity = next;
-    if (!isVisible()) return;
-    if (m_hwnd && GetWindowThreadProcessId(m_hwnd, nullptr) != GetCurrentThreadId()) {
-        if (tools3000::core::MainThreadDispatcher::instance().isInitialized()) {
-            tools3000::core::MainThreadDispatcher::instance().post([next]() {
-                ShortcutHintOverlay::instance().setOpacity(next);
-            });
-        }
-        return;
-    }
-    applyBrushPalette();
-    render();
-}
-
-void ShortcutHintOverlay::setCursorHoveringForTest(bool hovered) {
-    m_cursorHovering = hovered;
-    if (!isVisible()) return;
-    applyBrushPalette();
-    render();
-}
-
-bool ShortcutHintOverlay::updateHoverStateFromCursor(POINT curPt) {
-    bool hoveringNow = false;
-    if (m_hwnd && IsWindowVisible(m_hwnd)) {
-        RECT winRect{};
-        if (GetWindowRect(m_hwnd, &winRect)) {
-            hoveringNow = (PtInRect(&winRect, curPt) != FALSE);
-        }
-    }
-    if (hoveringNow == m_cursorHovering) {
-        return false;
-    }
-    m_cursorHovering = hoveringNow;
-    return true;
-}
 
 ShortcutHintOverlay& ShortcutHintOverlay::instance() {
     static ShortcutHintOverlay overlay;
@@ -613,45 +457,22 @@ bool ShortcutHintOverlay::createResources(float scale) {
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_headerBrush);
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_HIGHLIGHT), &m_accentBrush);
         m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_sheenBrush);
-        m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOW), &m_textHaloBrush);
-        m_renderTarget->CreateSolidColorBrush(systemColor(COLOR_WINDOWTEXT), &m_dividerBrush);
     } else {
-        m_opacity = configuredOpacity();
-        m_isDarkTheme = effectiveDarkMode();
-        const auto pal = resolvePalette(m_opacity, m_cursorHovering, m_isDarkTheme);
+        const auto pal = FloatingGlassBar::resolveHudPalette();
+        // 恒定黑曜石暗房玻璃底舱 + 立体微晶暗银键帽（Raycast / Apple Pro 级质感，彻底告别黑纸贴刺眼大白块）
         m_renderTarget->CreateSolidColorBrush(pal.panelBg, &m_panelBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.panelBorder, &m_borderBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.keyBg, &m_keyBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.keyBevel, &m_keyBevelBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.keyBorder, &m_keyBorderBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.keyText, &m_keyTextBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.labelText, &m_labelBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.labelText, &m_headerBrush);
+        m_renderTarget->CreateSolidColorBrush(pal.panelOuterBorder, &m_borderBrush);
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(44.0f / 255.0f, 48.0f / 255.0f, 60.0f / 255.0f, 0.96f), &m_keyBrush);
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.48f), &m_keyBevelBrush);
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f), &m_keyBorderBrush);
+        m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(248.0f / 255.0f, 250.0f / 255.0f, 252.0f / 255.0f, 0.98f), &m_keyTextBrush);
+        m_renderTarget->CreateSolidColorBrush(pal.textPrimary, &m_labelBrush);
+        m_renderTarget->CreateSolidColorBrush(pal.textPrimary, &m_headerBrush);
         m_renderTarget->CreateSolidColorBrush(pal.accent, &m_accentBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.sheen, &m_sheenBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.textHalo, &m_textHaloBrush);
-        m_renderTarget->CreateSolidColorBrush(pal.divider, &m_dividerBrush);
+        m_renderTarget->CreateSolidColorBrush(pal.panelInnerHighlight, &m_sheenBrush);
     }
     m_renderTarget->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), &m_scratchBrush);
     return m_panelBrush && m_keyBrush && m_keyBorderBrush && m_keyTextBrush && m_labelBrush && m_headerBrush;
-}
-
-void ShortcutHintOverlay::applyBrushPalette() {
-    if (!m_renderTarget || highContrastEnabled()) return;
-    m_isDarkTheme = effectiveDarkMode();
-    const auto pal = resolvePalette(m_opacity, m_cursorHovering, m_isDarkTheme);
-    if (m_panelBrush) m_panelBrush->SetColor(pal.panelBg);
-    if (m_borderBrush) m_borderBrush->SetColor(pal.panelBorder);
-    if (m_keyBrush) m_keyBrush->SetColor(pal.keyBg);
-    if (m_keyBevelBrush) m_keyBevelBrush->SetColor(pal.keyBevel);
-    if (m_keyBorderBrush) m_keyBorderBrush->SetColor(pal.keyBorder);
-    if (m_keyTextBrush) m_keyTextBrush->SetColor(pal.keyText);
-    if (m_labelBrush) m_labelBrush->SetColor(pal.labelText);
-    if (m_headerBrush) m_headerBrush->SetColor(pal.labelText);
-    if (m_accentBrush) m_accentBrush->SetColor(pal.accent);
-    if (m_sheenBrush) m_sheenBrush->SetColor(pal.sheen);
-    if (m_textHaloBrush) m_textHaloBrush->SetColor(pal.textHalo);
-    if (m_dividerBrush) m_dividerBrush->SetColor(pal.divider);
 }
 
 float ShortcutHintOverlay::measureText(const std::wstring& text, IDWriteTextFormat* format) const {
@@ -1157,8 +978,6 @@ void ShortcutHintOverlay::show(ShortcutHintContext context, POINT anchor,
         hide();
         return;
     }
-    m_opacity = configuredOpacity();
-    m_isDarkTheme = effectiveDarkMode();
     auto items = itemsFor(context);
     if (items.empty()) {
         hide();
@@ -1198,13 +1017,11 @@ void ShortcutHintOverlay::show(ShortcutHintContext context, POINT anchor,
     if (hasCtx && m_context == context && wasAlreadyVisible &&
         std::abs(scale - m_scale) <= 0.01f) {
         if (ownerActiveNow) m_observedOwnerActive = true;
-        applyBrushPalette();
         if (!isContextSwitchOnly) {
             updateAvoidance(avoidRects);
         } else {
             syncPosition();
         }
-        render();
         return;
     }
     if (m_hwnd && !IsWindow(m_hwnd)) {
@@ -1288,9 +1105,8 @@ void ShortcutHintOverlay::render(int retryDepth) {
     const float padY = ShortcutHintStyle::BaseVerticalPadding * m_scale;
     const bool isHC = highContrastEnabled();
 
-    // 1. 轻柔环境光高斯微阴影 (按当前透明度与悬停态同步缩放，避免半透浮窗下垫出一块黑影)
+    // 1. 双层物理分层高斯微阴影 (Dual-Layer Ambient & Key Shadows)
     if (!isHC) {
-        const auto pal = resolvePalette(m_opacity, m_cursorHovering, m_isDarkTheme);
         struct ShadowStep {
             float dx;
             float dy;
@@ -1314,7 +1130,7 @@ void ShortcutHintOverlay::render(int retryDepth) {
         }
         if (m_scratchBrush) {
             for (const auto& step : ambientSteps) {
-                m_scratchBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, step.alpha * pal.shadowScale));
+                m_scratchBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, step.alpha));
                 const float exp = step.expand * m_scale;
                 const auto sRect = D2D1::RectF(
                     m_cardRect.left - exp + step.dx * m_scale,
@@ -1324,7 +1140,7 @@ void ShortcutHintOverlay::render(int retryDepth) {
                 m_renderTarget->FillRoundedRectangle(D2D1::RoundedRect(sRect, cornerR + exp, cornerR + exp), m_scratchBrush.Get());
             }
             for (const auto& step : keySteps) {
-                m_scratchBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, step.alpha * pal.shadowScale));
+                m_scratchBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, step.alpha));
                 const float exp = step.expand * m_scale;
                 const auto sRect = D2D1::RectF(
                     m_cardRect.left - exp + step.dx * m_scale,
@@ -1336,7 +1152,7 @@ void ShortcutHintOverlay::render(int retryDepth) {
         }
     }
 
-    // 2. 半透明轻磨砂明/暗底舱 + 极细微晶边界
+    // 2. 高通透曜石纯黑底舱 + 极细微晶冷白边界 (对标 PixPin 图 1 明亮清晰效果)
     const auto panel = D2D1::RoundedRect(m_cardRect, cornerR, cornerR);
     if (m_panelBrush) {
         m_renderTarget->FillRoundedRectangle(panel, m_panelBrush.Get());
@@ -1347,7 +1163,14 @@ void ShortcutHintOverlay::render(int retryDepth) {
 
     // 双栏模式下极柔和中轴视觉分隔丝
     if (m_twoColumnLayout && m_columnDividerX > m_cardRect.left) {
-        ID2D1SolidColorBrush* divBrush = isHC ? m_borderBrush.Get() : m_dividerBrush.Get();
+        ID2D1SolidColorBrush* divBrush = nullptr;
+        if (isHC) {
+            divBrush = m_borderBrush.Get();
+        } else if (m_scratchBrush) {
+            const auto pal = FloatingGlassBar::resolveHudPalette();
+            m_scratchBrush->SetColor(pal.divider);
+            divBrush = m_scratchBrush.Get();
+        }
         if (divBrush) {
             const float colDivTop = m_cardRect.top + padY + 2.0f * m_scale;
             const float colDivBottom = m_cardRect.bottom - padY - 2.0f * m_scale;
@@ -1360,7 +1183,7 @@ void ShortcutHintOverlay::render(int retryDepth) {
         }
     }
 
-    // 3. 渲染半透明微晶圆角键帽与带轻描边投影的高可读性说明文字
+    // 3. 渲染暗房立体微晶暗银圆角键帽（含底部物理阴影棱与纯白锐利键名）与清晰说明文字
     const float keyHeight = ShortcutHintStyle::BaseKeyHeight * m_scale;
     const float keyCornerR = ShortcutHintStyle::BaseKeyCornerRadius * m_scale;
     const float labelGap = ShortcutHintStyle::BaseLabelGap * m_scale;
@@ -1385,16 +1208,6 @@ void ShortcutHintOverlay::render(int retryDepth) {
         if (m_keyBorderBrush) {
             m_renderTarget->DrawRoundedRectangle(keyRR, m_keyBorderBrush.Get(), 0.9f * m_scale);
         }
-        if (!isHC && m_textHaloBrush) {
-            const auto keyHaloRect = D2D1::RectF(
-                keyFaceRect.left,
-                keyFaceRect.top + 0.85f * m_scale,
-                keyFaceRect.right,
-                keyFaceRect.bottom + 0.85f * m_scale);
-            m_renderTarget->DrawTextW(
-                positioned.item.key.c_str(), static_cast<UINT32>(positioned.item.key.size()),
-                m_keyFormat.Get(), keyHaloRect, m_textHaloBrush.Get());
-        }
         m_renderTarget->DrawTextW(
             positioned.item.key.c_str(), static_cast<UINT32>(positioned.item.key.size()),
             m_keyFormat.Get(), keyFaceRect, m_keyTextBrush.Get());
@@ -1407,21 +1220,6 @@ void ShortcutHintOverlay::render(int retryDepth) {
             positioned.y,
             labelStartX + positioned.labelWidth + 6.0f * m_scale,
             positioned.y + keyHeight);
-        if (!isHC && m_textHaloBrush) {
-            const float haloOff = 0.85f * m_scale;
-            const auto labelHaloRect1 = D2D1::RectF(
-                labelRect.left, labelRect.top + haloOff,
-                labelRect.right, labelRect.bottom + haloOff);
-            const auto labelHaloRect2 = D2D1::RectF(
-                labelRect.left + 0.55f * m_scale, labelRect.top + 0.55f * m_scale,
-                labelRect.right + 0.55f * m_scale, labelRect.bottom + 0.55f * m_scale);
-            m_renderTarget->DrawTextW(
-                positioned.item.label.c_str(), static_cast<UINT32>(positioned.item.label.size()),
-                m_labelFormat.Get(), labelHaloRect1, m_textHaloBrush.Get());
-            m_renderTarget->DrawTextW(
-                positioned.item.label.c_str(), static_cast<UINT32>(positioned.item.label.size()),
-                m_labelFormat.Get(), labelHaloRect2, m_textHaloBrush.Get());
-        }
         m_renderTarget->DrawTextW(
             positioned.item.label.c_str(), static_cast<UINT32>(positioned.item.label.size()),
             m_labelFormat.Get(), labelRect, m_labelBrush.Get());
@@ -1429,13 +1227,6 @@ void ShortcutHintOverlay::render(int retryDepth) {
 
     const HRESULT drawResult = m_renderTarget->EndDraw();
     if (SUCCEEDED(drawResult)) {
-        const std::size_t byteCount =
-            static_cast<std::size_t>(m_width) * static_cast<std::size_t>(m_height) * 4u;
-        m_lastRenderedPremulBgra.assign(
-            static_cast<const uint8_t*>(pixels),
-            static_cast<const uint8_t*>(pixels) + byteCount);
-        m_lastRenderedWidth = m_width;
-        m_lastRenderedHeight = m_height;
         POINT source{0, 0};
         SIZE size{m_width, m_height};
         POINT destination{
@@ -1461,8 +1252,6 @@ void ShortcutHintOverlay::render(int retryDepth) {
 
 void ShortcutHintOverlay::discardResources() {
     m_scratchBrush.Reset();
-    m_dividerBrush.Reset();
-    m_textHaloBrush.Reset();
     m_sheenBrush.Reset();
     m_accentBrush.Reset();
     m_headerBrush.Reset();
@@ -1484,7 +1273,6 @@ void ShortcutHintOverlay::discardResources() {
 
 void ShortcutHintOverlay::reloadTheme() {
     if (!isVisible()) return;
-    m_opacity = configuredOpacity();
     discardResources();
     if (createResources(m_scale)) {
         render();
@@ -1520,15 +1308,11 @@ void ShortcutHintOverlay::hide() {
     }
     m_observedOwnerActive = false;
     m_hasTrackedCursor = false;
-    m_cursorHovering = false;
     m_animating.store(false, std::memory_order_release);
     if (m_hwnd && !IsWindow(m_hwnd)) {
         m_hwnd = nullptr;
     }
     m_items.clear();
-    std::vector<uint8_t>().swap(m_lastRenderedPremulBgra);
-    m_lastRenderedWidth = 0;
-    m_lastRenderedHeight = 0;
     discardResources();
     if (m_hwnd) {
         HWND hwndToDestroy = m_hwnd;
@@ -1616,10 +1400,6 @@ LRESULT CALLBACK ShortcutHintOverlay::wndProc(
         }
         POINT curPt{};
         if (GetCursorPos(&curPt)) {
-            if (overlay->updateHoverStateFromCursor(curPt)) {
-                overlay->applyBrushPalette();
-                overlay->render();
-            }
             const bool movedSinceInit = (overlay->m_initialCursorPos.x == LONG_MIN) ||
                 (std::abs(curPt.x - overlay->m_initialCursorPos.x) > 4) ||
                 (std::abs(curPt.y - overlay->m_initialCursorPos.y) > 4);

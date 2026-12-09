@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { CapturePage } from './CapturePage';
 import { DEEP_SETTINGS_INDEX } from '../config/settingsSearchIndex';
 
@@ -41,7 +41,7 @@ vi.mock('../components/CaptureRegionManagerCard', () => ({
   CaptureRegionManagerCard: () => <div data-testid="capture-region-manager-stub" />,
 }));
 
-describe('CapturePage shortcut hints toggle & opacity slider', () => {
+describe('CapturePage feedback sound & shortcut hint toggle', () => {
   afterEach(() => cleanup());
 
   beforeEach(() => {
@@ -57,7 +57,6 @@ describe('CapturePage shortcut hints toggle & opacity slider', () => {
           showCrosshair: false,
           autoDetectWindow: true,
           showShortcutHints: true,
-          shortcutHintOpacity: 0.46,
         };
       }
       if (method === 'recording.getSettings') {
@@ -74,57 +73,6 @@ describe('CapturePage shortcut hints toggle & opacity slider', () => {
       }
       return { success: true };
     });
-  });
-
-  it('renders shortcut hint toggle and opacity slider (15%-90%, default 46%) and persists changes', async () => {
-    render(<CapturePage />);
-
-    const hintsToggle = await waitFor(() => {
-      const el = document.getElementById('capture-shortcut-hints') as HTMLInputElement | null;
-      expect(el).not.toBeNull();
-      return el!;
-    });
-    expect(hintsToggle.checked).toBe(true);
-
-    const opacitySlider = document.getElementById('capture-shortcut-hint-opacity') as HTMLInputElement | null;
-    expect(opacitySlider).not.toBeNull();
-    expect(opacitySlider!.type).toBe('range');
-    expect(opacitySlider!.min).toBe('15');
-    expect(opacitySlider!.max).toBe('90');
-    expect(opacitySlider!.value).toBe('46');
-    expect(opacitySlider!.disabled).toBe(false);
-    expect(screen.getByText('46%')).toBeTruthy();
-
-    fireEvent.change(opacitySlider!, { target: { value: '30' } });
-
-    await waitFor(() => {
-      expect(bridgeRequestMock).toHaveBeenCalledWith('capture.updateSettings', { shortcutHintOpacity: 0.3 });
-      expect(screen.getByText('30%')).toBeTruthy();
-    });
-
-    fireEvent.click(hintsToggle);
-
-    await waitFor(() => {
-      expect(bridgeRequestMock).toHaveBeenCalledWith('capture.updateSettings', { showShortcutHints: false });
-      expect(opacitySlider!.disabled).toBe(true);
-    });
-  });
-
-  it('indexes shortcut hint toggle and opacity settings in DEEP_SETTINGS_INDEX', () => {
-    const toggleEntry = DEEP_SETTINGS_INDEX.find((e) => e.labelKey === 'capture.showShortcutHints');
-    expect(toggleEntry).toBeDefined();
-    expect(toggleEntry?.navId).toBe('capture');
-    expect(toggleEntry?.keywords.toLowerCase()).toContain('shortcut hint');
-
-    const opacityEntry = DEEP_SETTINGS_INDEX.find((e) => e.labelKey === 'capture.shortcutHintOpacity');
-    expect(opacityEntry).toBeDefined();
-    expect(opacityEntry?.navId).toBe('capture');
-    expect(opacityEntry?.keywords.toLowerCase()).toContain('opacity');
-
-    const soundEntry = DEEP_SETTINGS_INDEX.find((e) => e.id === 'cap-feedback-sound');
-    expect(soundEntry).toBeDefined();
-    expect(soundEntry?.navId).toBe('capture');
-    expect(soundEntry?.labelKey).toBe('capture.feedbackSoundEnabled');
   });
 
   it('defaults capture feedback sound master switch to OFF while keeping sub-scenario defaults ready', async () => {
@@ -152,5 +100,26 @@ describe('CapturePage shortcut hints toggle & opacity slider', () => {
     expect(onCopy?.checked).toBe(true);
     expect(onSave?.checked).toBe(true);
     expect(onQuickSave?.checked).toBe(true);
+  });
+
+  it('renders shortcut hints toggle without translucent opacity slider and indexes core capture settings', async () => {
+    render(<CapturePage />);
+
+    const hintsToggle = await waitFor(() => {
+      const el = document.getElementById('capture-shortcut-hints') as HTMLInputElement | null;
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(hintsToggle.checked).toBe(true);
+    expect(document.getElementById('capture-shortcut-hint-opacity')).toBeNull();
+
+    fireEvent.click(hintsToggle);
+    await waitFor(() => {
+      expect(bridgeRequestMock).toHaveBeenCalledWith('capture.updateSettings', { showShortcutHints: false });
+    });
+
+    expect(DEEP_SETTINGS_INDEX.find((e) => e.id === 'cap-shortcut-hints')).toBeDefined();
+    expect(DEEP_SETTINGS_INDEX.find((e) => e.id === 'cap-shortcut-hint-opacity')).toBeUndefined();
+    expect(DEEP_SETTINGS_INDEX.find((e) => e.id === 'cap-feedback-sound')).toBeDefined();
   });
 });
