@@ -12997,3 +12997,160 @@ TEST(DWriteFontProtectionTest, RespectsSystemPreferenceAndValidatesMediumWeight)
         EXPECT_TRUE(tools3000::core::fontFamilyHasNativeMediumWeight(col.Get(), autoFont));
     }
 }
+
+// #141 防回退：虚拟机/远程桌面注入鼠标策略矩阵、防物理机 WSL2/VBS 误判与防自环护栏
+TEST(CoreMouseHookInjectedPolicyTest, BiosDetectionSelfLoopGuardAndPolicyMatrix) {
+    using tools3000::core::InjectedMousePolicy;
+    using tools3000::core::MouseHook;
+
+    // 1. BIOS / 主板字符串识别：主流虚拟化客机精准命中，真实物理机（即便开启 WSL2/VBS）绝不误报
+    EXPECT_TRUE(MouseHook::isVirtualMachineBiosStrings(L"VMware, Inc.", L"VMware Virtual Platform", L"Phoenix Technologies LTD"));
+    EXPECT_TRUE(MouseHook::isVirtualMachineBiosStrings(L"innotek GmbH", L"VirtualBox", L"innotek GmbH"));
+    EXPECT_TRUE(MouseHook::isVirtualMachineBiosStrings(L"Microsoft Corporation", L"Virtual Machine", L"Microsoft Corporation"));
+    EXPECT_TRUE(MouseHook::isVirtualMachineBiosStrings(L"QEMU", L"Standard PC (Q35 + ICH9, 2009)", L"SeaBIOS"));
+    EXPECT_TRUE(MouseHook::isVirtualMachineBiosStrings(L"Parallels Software International Inc.", L"Parallels Virtual Platform", L"Parallels"));
+    EXPECT_TRUE(MouseHook::isVirtualMachineBiosStrings(L"Xen", L"HVM domU", L"Xen"));
+
+    EXPECT_FALSE(MouseHook::isVirtualMachineBiosStrings(L"Microsoft Corporation", L"Surface Laptop Studio 2", L"Microsoft Corporation"));
+    EXPECT_FALSE(MouseHook::isVirtualMachineBiosStrings(L"LENOVO", L"21CB000ACD", L"LENOVO"));
+    EXPECT_FALSE(MouseHook::isVirtualMachineBiosStrings(L"Dell Inc.", L"XPS 15 9530", L"Dell Inc."));
+    EXPECT_FALSE(MouseHook::isVirtualMachineBiosStrings(L"", L"", L""));
+
+    // 2. 策略字符串解析与规范化往返
+    EXPECT_EQ(MouseHook::parseInjectedMousePolicy("auto"), InjectedMousePolicy::Auto);
+    EXPECT_EQ(MouseHook::parseInjectedMousePolicy("ALWAYS"), InjectedMousePolicy::Always);
+    EXPECT_EQ(MouseHook::parseInjectedMousePolicy("Off"), InjectedMousePolicy::Off);
+    EXPECT_EQ(MouseHook::parseInjectedMousePolicy("unknown-value"), InjectedMousePolicy::Auto);
+    EXPECT_STREQ(MouseHook::injectedMousePolicyToString(InjectedMousePolicy::Auto), "auto");
+    EXPECT_STREQ(MouseHook::injectedMousePolicyToString(InjectedMousePolicy::Always), "always");
+    EXPECT_STREQ(MouseHook::injectedMousePolicyToString(InjectedMousePolicy::Off), "off");
+
+    // 3. 内部自发鼠标标记识别（单一事实源）
+    EXPECT_TRUE(MouseHook::isInternalSyntheticMouseExtraInfo(MouseHook::kInternalMouseExtraInfoTag));
+    EXPECT_TRUE(MouseHook::isInternalSyntheticMouseExtraInfo(MouseHook::kScrollCaptureWheelExtraInfoTag));
+    EXPECT_FALSE(MouseHook::isInternalSyntheticMouseExtraInfo(0));
+    EXPECT_FALSE(MouseHook::isInternalSyntheticMouseExtraInfo(0x12345678u));
+
+    // 4. 三档策略 x (物理机 / VM) x (外部注入 / Tools3000 自发) 全矩阵
+    auto& hook = MouseHook::instance();
+    const auto prevPolicy = hook.injectedMousePolicy();
+    struct PolicyRestoreGuard {
+        MouseHook& h;
+        InjectedMousePolicy prev;
+        ~PolicyRestoreGuard() {
+            h.setVirtualMachineOverrideForTesting(-1);
+            h.setInjectedMousePolicy(prev);
+        }
+    } restoreGuard{hook, prevPolicy};
+
+    // 4a. Auto + 物理机：拦截外部注入，也拦截自发
+    hook.setVirtualMachineOverrideForTesting(0);
+    hook.setInjectedMousePolicy(InjectedMousePolicy::Auto);
+    EXPECT_FALSE(hook.isVirtualOrRemoteEnvironment());
+    EXPECT_FALSE(hook.shouldAcceptInjectedMouseEvent(0));
+    EXPECT_FALSE(hook.shouldAcceptInjectedMouseEvent(MouseHook::kInternalMouseExtraInfoTag));
+    EXPECT_FALSE(hook.shouldAcceptInjectedMouseEvent(MouseHook::kScrollCaptureWheelExtraInfoTag));
+
+    // 4b. Auto + 虚拟机：放行外部注入，但严格拦截自身防自环
+    hook.setVirtualMachineOverrideForTesting(1);
+    hook.setInjectedMousePolicy(InjectedMousePolicy::Auto);
+    EXPECT_TRUE(hook.isVirtualOrRemoteEnvironment());
+    EXPECT_TRUE(hook.shouldAcceptInjectedMouseEvent(0));
+    EXPECT_FALSE(hook.shouldAcceptInjectedMouseEvent(MouseHook::kInternalMouseExtraInfoTag));
+    EXPECT_FALSE(hook.shouldAcceptInjectedMouseEvent(MouseHook::kScrollCaptureWheelExtraInfoTag));
+
+    // 4c. Always + 物理机：放行外部注入（支持 ToDesk/向日葵等远控），仍严格拦截自身防自环
+    hook.setVirtualMachineOverrideForTesting(0);
+    hook.setInjectedMousePolicy(InjectedMousePolicy::Always);
+    EXPECT_TRUE(hook.shouldAcceptInjectedMouseEvent(0));
+    EXPECT_FALSE(hook.shouldAcceptInjectedMouseEvent(MouseHook::kInternalMouseExtraInfoTag));
+    EXPECT_FALSE(hook.shouldAcceptInjectedMouseEvent(MouseHook::kScrollCaptureWheelExtraInfoTag));
+
+    // 4d. Off + 虚拟机：严格仅响应物理硬件鼠标，拒绝所有注入事件
+    hook.setVirtualMachineOverrideForTesting(1);
+    hook.setInjectedMousePolicy(InjectedMousePolicy::Off);
+    EXPECT_FALSE(hook.shouldAcceptInjectedMouseEvent(0));
+    EXPECT_FALSE(hook.shouldAcceptInjectedMouseEvent(MouseHook::kInternalMouseExtraInfoTag));
+
+    // 5. 钩子回调实测：VM + Auto 下 LLMHF_INJECTED 外部右键事件可直达拦截器；Off 下直接放行跳过
+    std::atomic<int> interceptedCount{0};
+    hook.setInterceptor([&](int, WPARAM wParam, const MSLLHOOKSTRUCT&) -> bool {
+        if (wParam == WM_RBUTTONDOWN) {
+            interceptedCount.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    });
+    struct InterceptorCleanup {
+        MouseHook& h;
+        ~InterceptorCleanup() { h.setInterceptor(nullptr); }
+    } interceptorCleanup{hook};
+
+    MSLLHOOKSTRUCT vmRightDown{};
+    vmRightDown.pt = {320, 240};
+    vmRightDown.flags = LLMHF_INJECTED;
+    vmRightDown.dwExtraInfo = 0;
+
+    hook.setVirtualMachineOverrideForTesting(1);
+    hook.setInjectedMousePolicy(InjectedMousePolicy::Auto);
+    EXPECT_TRUE(hook.injectRawEventForTesting(HC_ACTION, WM_RBUTTONDOWN, vmRightDown));
+    EXPECT_EQ(interceptedCount.load(), 1);
+
+    // 自身补发标记即便在 VM + Auto 下也绝对不会被拦截器再次吞掉
+    vmRightDown.dwExtraInfo = MouseHook::kInternalMouseExtraInfoTag;
+    EXPECT_FALSE(hook.injectRawEventForTesting(HC_ACTION, WM_RBUTTONDOWN, vmRightDown));
+    EXPECT_EQ(interceptedCount.load(), 1);
+
+    // Off 模式下外部注入不再进入手势拦截器
+    vmRightDown.dwExtraInfo = 0;
+    hook.setInjectedMousePolicy(InjectedMousePolicy::Off);
+    EXPECT_FALSE(hook.injectRawEventForTesting(HC_ACTION, WM_RBUTTONDOWN, vmRightDown));
+    EXPECT_EQ(interceptedCount.load(), 1);
+}
+
+// #146 防回退：剪贴板「唤起时自动聚焦搜索框」默认关闭（false），并支持持久化往返
+TEST(ClipboardManagerTest, AutoFocusSearchOnShowDefaultsFalseAndPersists) {
+    using tools3000::clipboard::ClipboardManager;
+    using tools3000::clipboard::ClipboardSettings;
+
+    ClipboardSettings defaults;
+    EXPECT_FALSE(defaults.autoFocusSearchOnShow);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const bool needTempInit = cfg.configFilePath().empty();
+    std::filesystem::path tempCfgDir;
+    if (needTempInit) {
+        tempCfgDir = std::filesystem::temp_directory_path() / "tools3000_clipboard_autofocus_test";
+        std::error_code ec;
+        std::filesystem::create_directories(tempCfgDir, ec);
+        ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    }
+
+    auto& mgr = ClipboardManager::instance();
+    const auto prevSettings = mgr.getSettings();
+    struct RestoreClipboardGuard {
+        ClipboardManager& m;
+        ClipboardSettings prev;
+        bool cleanTemp;
+        std::filesystem::path dir;
+        ~RestoreClipboardGuard() {
+            m.updateSettings(prev);
+            if (cleanTemp && !dir.empty()) {
+                tools3000::core::ConfigManager::instance().shutdown();
+                std::error_code ec;
+                std::filesystem::remove_all(dir, ec);
+            }
+        }
+    } guard{mgr, prevSettings, needTempInit, tempCfgDir};
+
+    auto updated = prevSettings;
+    updated.autoFocusSearchOnShow = true;
+    mgr.updateSettings(updated);
+    EXPECT_TRUE(mgr.getSettings().autoFocusSearchOnShow);
+    EXPECT_TRUE(cfg.get<bool>("/clipboard/autoFocusSearchOnShow", false));
+
+    updated.autoFocusSearchOnShow = false;
+    mgr.updateSettings(updated);
+    EXPECT_FALSE(mgr.getSettings().autoFocusSearchOnShow);
+    EXPECT_FALSE(cfg.get<bool>("/clipboard/autoFocusSearchOnShow", true));
+}

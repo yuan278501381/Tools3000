@@ -1,6 +1,7 @@
 #include "core/plugin/IPlugin.h"
 #include "core/logger/Logger.h"
 #include "core/hotkey/KeyboardHook.h"
+#include "core/hotkey/MouseHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/ipc/WindowKitController.h"
 #include "core/config/ConfigManager.h"
@@ -431,6 +432,11 @@ public:
                     {"category", std::string(preset.category)}
                 });
             }
+            auto& coreMouseHook = tools3000::core::MouseHook::instance();
+            const std::string injectedMousePolicy =
+                tools3000::core::MouseHook::injectedMousePolicyToString(
+                    tools3000::core::MouseHook::parseInjectedMousePolicy(
+                        config.get<std::string>("/gesture/injectedMousePolicy", "auto")));
             return {
                 {"paused", engine.isPaused()},
                 {"enabled", engine.isEnabled()},
@@ -443,6 +449,8 @@ public:
                 {"loopVirtualDesktop", engine.loopVirtualDesktop()},
                 {"autoBypassProRightClickApps", engine.autoBypassProRightClickApps()},
                 {"proRightClickPresetApps", std::move(proPresets)},
+                {"injectedMousePolicy", injectedMousePolicy},
+                {"detectedVirtualOrRemoteEnv", coreMouseHook.isVirtualOrRemoteEnvironment()},
                 {"enableScribbleCancel", config.get<bool>("/gesture/enableScribbleCancel", true)},
                 {"pauseCancelEnabled", engine.pauseCancelEnabled()},
                 {"pauseCancelMs", engine.pauseCancelMs()},
@@ -473,6 +481,7 @@ public:
                 "trailFadeEnabled", "showActionHint", "autoBypassFullscreen",
                 "loopVirtualDesktop",
                 "autoBypassProRightClickApps",
+                "injectedMousePolicy",
                 "targetMode", "initialTimeoutMs", "minSegmentDistance",
                 "shapeMatchThreshold",
                 "pauseCancelEnabled", "pauseCancelMs",
@@ -506,7 +515,8 @@ public:
                 (params.contains("trailColor") && !params["trailColor"].is_string()) ||
                 (params.contains("trailWidth") && !params["trailWidth"].is_number()) ||
                 (params.contains("trailOutlineWidth") && !params["trailOutlineWidth"].is_number()) ||
-                (params.contains("webSearchEngine") && !params["webSearchEngine"].is_string())) {
+                (params.contains("webSearchEngine") && !params["webSearchEngine"].is_string()) ||
+                (params.contains("injectedMousePolicy") && !params["injectedMousePolicy"].is_string())) {
                 return {{"success", false}, {"error", "setting has invalid type"}};
             }
             if (params.contains("enabled") && params.contains("paused") &&
@@ -574,6 +584,14 @@ public:
                 webSearchEngine != "baidu" && webSearchEngine != "duckduckgo") {
                 return {{"success", false}, {"error", "invalid webSearchEngine"}};
             }
+            std::string injectedMousePolicy = params.value(
+                "injectedMousePolicy",
+                config.get<std::string>("/gesture/injectedMousePolicy", "auto"));
+            std::transform(injectedMousePolicy.begin(), injectedMousePolicy.end(), injectedMousePolicy.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (injectedMousePolicy != "auto" && injectedMousePolicy != "always" && injectedMousePolicy != "off") {
+                return {{"success", false}, {"error", "invalid injectedMousePolicy"}};
+            }
 
             nlohmann::json patch = {
                 {"paused", false}, {"enabled", targetEnabled},
@@ -583,6 +601,7 @@ public:
                 {"autoBypassFullscreen", autoBypassFullscreen},
                 {"loopVirtualDesktop", loopVirtualDesktop},
                 {"autoBypassProRightClickApps", autoBypassProRightClickApps},
+                {"injectedMousePolicy", injectedMousePolicy},
                 {"enableScribbleCancel", enableScribbleCancel},
                 {"pauseCancelEnabled", pauseCancelEnabled},
                 {"pauseCancelMs", pauseCancelMs},
@@ -616,6 +635,8 @@ public:
             engine.setAutoBypassFullscreen(autoBypassFullscreen);
             engine.setLoopVirtualDesktop(loopVirtualDesktop);
             engine.setAutoBypassProRightClickApps(autoBypassProRightClickApps);
+            tools3000::core::MouseHook::instance().setInjectedMousePolicy(
+                tools3000::core::MouseHook::parseInjectedMousePolicy(injectedMousePolicy));
             engine.setTargetMode(targetMode);
             engine.setInitialTimeoutMs(initialTimeoutMs);
             engine.setPauseCancelEnabled(pauseCancelEnabled);
@@ -669,6 +690,8 @@ public:
                 {"autoBypassFullscreen", engine.autoBypassFullscreen()},
                 {"loopVirtualDesktop", engine.loopVirtualDesktop()},
                 {"autoBypassProRightClickApps", engine.autoBypassProRightClickApps()},
+                {"injectedMousePolicy", injectedMousePolicy},
+                {"detectedVirtualOrRemoteEnv", tools3000::core::MouseHook::instance().isVirtualOrRemoteEnvironment()},
                 {"enableScribbleCancel", enableScribbleCancel},
                 {"pauseCancelEnabled", engine.pauseCancelEnabled()},
                 {"pauseCancelMs", engine.pauseCancelMs()},
@@ -852,6 +875,9 @@ public:
         
         // 加载 HotCorner 配置并启动
         auto& config = tools3000::core::ConfigManager::instance();
+        tools3000::core::MouseHook::instance().setInjectedMousePolicy(
+            tools3000::core::MouseHook::parseInjectedMousePolicy(
+                config.get<std::string>("/gesture/injectedMousePolicy", "auto")));
         auto& hce = tools3000::gesture::HotCornerEngine::instance();
         hce.setCornerAction(tools3000::gesture::HotCorner::TopLeft, config.get<std::string>("/gesture/hotCorners/topLeft", ""));
         hce.setCornerAction(tools3000::gesture::HotCorner::TopRight, config.get<std::string>("/gesture/hotCorners/topRight", "capture")); // 默认右上角截图

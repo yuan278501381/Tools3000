@@ -423,6 +423,7 @@ void sendSegmentedDesktopClickAt(POINT screenPt) noexcept {
         in.mi.dx = absX;
         in.mi.dy = absY;
         in.mi.dwFlags = flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        in.mi.dwExtraInfo = 0x54334B52u; // 与 MouseHook::kInternalMouseExtraInfoTag 对齐，防止 VM/远控模式自环误触发手势
         SendInput(1u, &in, sizeof(INPUT));
     };
 

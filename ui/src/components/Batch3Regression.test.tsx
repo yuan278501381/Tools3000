@@ -5,23 +5,36 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as bridge from '../hooks/useBridge';
 import HistoryPage from '../pages/HistoryPage';
 import { CapturePage } from '../pages/CapturePage';
+import { GesturePage } from '../pages/GesturePage';
 import { Sidebar } from './Sidebar';
 import { OnboardingModal } from './OnboardingModal';
 import { KeyboardHeatmap } from './KeyboardHeatmap';
 import { TargetAppPickerModal } from './TargetAppPickerModal';
 import { DEEP_SETTINGS_INDEX, consumePendingDeepNavigation } from '../config/settingsSearchIndex';
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string, fallbackOrOpts?: string | Record<string, unknown>) => {
-      if (typeof fallbackOrOpts === 'string') return fallbackOrOpts;
-      if (fallbackOrOpts && typeof fallbackOrOpts.defaultValue === 'string') {
-        return fallbackOrOpts.defaultValue;
-      }
-      return key;
-    },
-  }),
-}));
+const stableT = (key: string, fallbackOrOpts?: string | Record<string, unknown>) => {
+  if (typeof fallbackOrOpts === 'string') return fallbackOrOpts;
+  if (fallbackOrOpts && typeof fallbackOrOpts.defaultValue === 'string') {
+    return fallbackOrOpts.defaultValue;
+  }
+  return key;
+};
+
+const stableI18n = {
+  language: 'en',
+  changeLanguage: vi.fn(),
+};
+
+vi.mock('react-i18next', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-i18next')>();
+  return {
+    ...actual,
+    useTranslation: () => ({
+      t: stableT,
+      i18n: stableI18n,
+    }),
+  };
+});
 
 describe('Batch 3 Regression Suite (P-10 / U-12 / V-08 / C-05)', () => {
   let bridgeSpy: ReturnType<typeof vi.spyOn>;
@@ -394,5 +407,131 @@ describe('Batch 3 Regression Suite (P-10 / U-12 / V-08 / C-05)', () => {
         (entry) => entry.id === 'gst-websearch' && entry.labelKey === 'gesture.webSearchEngine',
       ),
     ).toBe(true);
+    expect(
+      DEEP_SETTINGS_INDEX.some(
+        (entry) => entry.id === 'clip-auto-focus-search' && entry.labelKey === 'clipboardPage.autoFocusSearchTitle',
+      ),
+    ).toBe(true);
+    expect(
+      DEEP_SETTINGS_INDEX.some(
+        (entry) => entry.id === 'gst-vm-injected-mouse' && entry.labelKey === 'gesture.injectedMousePolicyTitle',
+      ),
+    ).toBe(true);
+  });
+
+  it('[#144 / #145] TargetAppPickerModal emits multi-process presets for 360 Extreme Browser, WeChat, WPS and includes 360 Safe Browser', async () => {
+    bridgeSpy.mockImplementation(async (method: string) => {
+      if (method === 'window.getOpenWindows') return { windows: [] };
+      return { success: true };
+    });
+
+    const onAdd = vi.fn();
+    render(<TargetAppPickerModal defaultDisabled onAdd={onAdd} onClose={vi.fn()} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // 切换到「常用软件」预设页签（Modal 通过 portal 渲染到 document.body）
+    const presetsBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.includes('App Presets'),
+    );
+    expect(presetsBtn).toBeDefined();
+    await act(async () => {
+      fireEvent.click(presetsBtn!);
+    });
+
+    const presetButtons = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('.app-picker-item'),
+    );
+    const btn360Extreme = presetButtons.find((b) =>
+      b.textContent?.includes('360ChromeX.exe;360chrome.exe'),
+    );
+    const btn360Safe = presetButtons.find((b) => b.textContent?.includes('360se.exe'));
+    const btnWeChat = presetButtons.find((b) =>
+      b.textContent?.includes('Weixin.exe;WeChat.exe'),
+    );
+    const btnWps = presetButtons.find((b) =>
+      b.textContent?.includes('wps.exe;et.exe;wpp.exe'),
+    );
+
+    expect(btn360Extreme).toBeDefined();
+    expect(btn360Safe).toBeDefined();
+    expect(btnWeChat).toBeDefined();
+    expect(btnWps).toBeDefined();
+
+    await act(async () => {
+      fireEvent.click(btn360Extreme!);
+    });
+
+    const addBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.includes('Add & Configure'),
+    );
+    expect(addBtn).toBeDefined();
+    await act(async () => {
+      fireEvent.click(addBtn!);
+    });
+
+    expect(onAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        processName: '360ChromeX.exe;360chrome.exe',
+        effect: 1,
+      }),
+    );
+  });
+
+  it('[#141] GesturePage displays detected VM/RDP status and persists injectedMousePolicy changes', async () => {
+    bridgeSpy.mockImplementation(async (method: string) => {
+      if (method === 'gesture.getState') {
+        return {
+          enabled: true,
+          paused: false,
+          triggerButton: 'right',
+          trailVisible: true,
+          injectedMousePolicy: 'auto',
+          detectedVirtualOrRemoteEnv: true,
+        };
+      }
+      if (method === 'gesture.getProfiles') {
+        return [{ name: 'default', mappings: [], triggerStates: {} }];
+      }
+      if (method === 'gesture.getScopeRules') {
+        return [];
+      }
+      if (method === 'hotkey.getAll') {
+        return [];
+      }
+      return { success: true };
+    });
+
+    const { container } = render(<GesturePage />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const selectTrigger = container.querySelector<HTMLButtonElement>('#gesture-injected-mouse-policy');
+    expect(selectTrigger).not.toBeNull();
+    expect(selectTrigger?.textContent).toContain('Auto-detect (VM / RDP active)');
+
+    await act(async () => {
+      fireEvent.click(selectTrigger!);
+    });
+
+    const alwaysOption = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find(
+      (opt) => opt.textContent?.includes('Always allow'),
+    );
+    expect(alwaysOption).toBeDefined();
+
+    await act(async () => {
+      fireEvent.click(alwaysOption!);
+      await Promise.resolve();
+    });
+
+    expect(bridgeSpy).toHaveBeenCalledWith('gesture.updateSettings', {
+      injectedMousePolicy: 'always',
+    });
+    expect(selectTrigger?.textContent).toContain('Always allow');
   });
 });

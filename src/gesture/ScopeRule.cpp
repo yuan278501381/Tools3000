@@ -15,6 +15,25 @@ namespace tools3000::gesture {
 
 namespace {
 
+std::vector<std::wstring> splitMatchTokens(const std::wstring& raw) {
+    std::vector<std::wstring> tokens;
+    size_t start = 0;
+    while (start <= raw.size()) {
+        size_t sep = raw.find_first_of(L";,", start);
+        if (sep == std::wstring::npos) sep = raw.size();
+        size_t a = start;
+        size_t b = sep;
+        while (a < b && (raw[a] == L' ' || raw[a] == L'\t')) ++a;
+        while (b > a && (raw[b - 1] == L' ' || raw[b - 1] == L'\t')) --b;
+        if (b > a) {
+            tokens.emplace_back(raw.substr(a, b - a));
+        }
+        if (sep == raw.size()) break;
+        start = sep + 1;
+    }
+    return tokens;
+}
+
 std::wstring wildcardToRegex(const std::wstring& pattern) {
     std::wstring result;
     result.reserve(pattern.size() * 2);
@@ -29,6 +48,37 @@ std::wstring wildcardToRegex(const std::wstring& pattern) {
         }
     }
     return result;
+}
+
+std::wstring wildcardListToRegex(const std::wstring& raw) {
+    const auto tokens = splitMatchTokens(raw);
+    if (tokens.empty()) return {};
+    if (tokens.size() == 1) return wildcardToRegex(tokens[0]);
+    std::wstring combined = L"(?:";
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (i > 0) combined += L'|';
+        combined += wildcardToRegex(tokens[i]);
+    }
+    combined += L')';
+    return combined;
+}
+
+bool matchesExactTokenList(const std::wstring& candidate, const std::wstring& rawRule, bool caseInsensitive) {
+    const auto tokens = splitMatchTokens(rawRule);
+    if (tokens.empty()) return false;
+    if (!caseInsensitive) {
+        for (const auto& tok : tokens) {
+            if (candidate == tok) return true;
+        }
+        return false;
+    }
+    std::wstring lowerCand = candidate;
+    std::transform(lowerCand.begin(), lowerCand.end(), lowerCand.begin(), ::towlower);
+    for (auto tok : tokens) {
+        std::transform(tok.begin(), tok.end(), tok.begin(), ::towlower);
+        if (lowerCand == tok) return true;
+    }
+    return false;
 }
 
 std::optional<std::string> applyMatchedRuleEffect(const ScopeRule& rule) {
@@ -47,7 +97,10 @@ void ScopeRule::compileRegexes() const {
         std::wstring wideClass = tools3000::core::WinUtils::utf8ToWstring(windowClass);
         try {
             if (matchMode == MatchMode::Wildcard) {
-                compiledClassRegex.emplace(wildcardToRegex(wideClass), std::regex_constants::icase);
+                const auto rx = wildcardListToRegex(wideClass);
+                if (!rx.empty()) {
+                    compiledClassRegex.emplace(rx, std::regex_constants::icase);
+                }
             } else if (matchMode == MatchMode::Regex) {
                 compiledClassRegex.emplace(wideClass, std::regex_constants::icase);
             }
@@ -64,7 +117,10 @@ void ScopeRule::compileRegexes() const {
         std::wstring wideProcName = tools3000::core::WinUtils::utf8ToWstring(processName);
         try {
             if (matchMode == MatchMode::Wildcard) {
-                compiledProcRegex.emplace(wildcardToRegex(wideProcName), std::regex_constants::icase);
+                const auto rx = wildcardListToRegex(wideProcName);
+                if (!rx.empty()) {
+                    compiledProcRegex.emplace(rx, std::regex_constants::icase);
+                }
             } else if (matchMode == MatchMode::Regex) {
                 compiledProcRegex.emplace(wideProcName, std::regex_constants::icase);
             }
@@ -92,7 +148,7 @@ bool ScopeRule::matches(HWND hwnd, const std::wstring& procName, const std::wstr
         std::wstring wideClass = tools3000::core::WinUtils::utf8ToWstring(windowClass);
         switch (matchMode) {
             case MatchMode::Exact:
-                if (className == wideClass) return true;
+                if (matchesExactTokenList(className, wideClass, false)) return true;
                 break;
             case MatchMode::Wildcard:
             case MatchMode::Regex: {
@@ -114,11 +170,7 @@ bool ScopeRule::matches(HWND hwnd, const std::wstring& procName, const std::wstr
         std::wstring wideProcName = tools3000::core::WinUtils::utf8ToWstring(processName);
         switch (matchMode) {
             case MatchMode::Exact: {
-                std::wstring lowerProc = procName;
-                std::wstring lowerTarget = wideProcName;
-                std::transform(lowerProc.begin(), lowerProc.end(), lowerProc.begin(), ::towlower);
-                std::transform(lowerTarget.begin(), lowerTarget.end(), lowerTarget.begin(), ::towlower);
-                if (lowerProc == lowerTarget) return true;
+                if (matchesExactTokenList(procName, wideProcName, true)) return true;
                 break;
             }
             case MatchMode::Wildcard:

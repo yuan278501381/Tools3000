@@ -46,6 +46,7 @@ export interface OpenWindowItem {
 
 type PresetNameKey =
   | 'components.app360Browser'
+  | 'components.app360SafeBrowser'
   | 'picker.appWeChat'
   | 'picker.appFeishu'
   | 'picker.appDingTalk'
@@ -59,7 +60,10 @@ interface AppPreset {
   categoryKey?: string;
   category: 'browser' | 'dev' | 'office' | 'system';
   categoryLabel: string;
+  /** 单进程目标值（用于键位映射等仅支持单进程名的调用方） */
   processName: string;
+  /** 多版本/多组件进程名列表（用分号分隔，用于支持多进程匹配的 ScopeRule 场景，如 360ChromeX.exe;360chrome.exe） */
+  multiProcessName?: string;
   windowClass?: string;
 }
 
@@ -75,6 +79,8 @@ export interface RunningWindowPickerProps {
   selectedProcess: string;
   selectedClass: string;
   fallbackPickedLabel: string;
+  /** 是否允许常用软件预设填入分号分隔的多版本进程名（如 360ChromeX.exe;360chrome.exe、Weixin.exe;WeChat.exe） */
+  allowMultiProcess?: boolean;
   onPick: (result: PickedWindowResult) => void;
   onJustPickedChange?: (justPicked: boolean) => void;
 }
@@ -84,7 +90,23 @@ const PRESETS: AppPreset[] = [
   { name: 'Google Chrome', category: 'browser', categoryLabel: 'Browser', categoryKey: 'components.catBrowserPreset', processName: 'chrome.exe', windowClass: 'Chrome_WidgetWin_1' },
   { name: 'Microsoft Edge', category: 'browser', categoryLabel: 'Browser', categoryKey: 'components.catBrowserPreset', processName: 'msedge.exe', windowClass: 'Chrome_WidgetWin_1' },
   { name: 'Mozilla Firefox', category: 'browser', categoryLabel: 'Browser', categoryKey: 'components.catBrowserPreset', processName: 'firefox.exe', windowClass: 'MozillaWindowClass' },
-  { name: '360 Extreme Browser', nameKey: 'components.app360Browser', category: 'browser', categoryLabel: 'Browser', categoryKey: 'components.catBrowserPreset', processName: '360chrome.exe' },
+  {
+    name: '360 Extreme Browser',
+    nameKey: 'components.app360Browser',
+    category: 'browser',
+    categoryLabel: 'Browser',
+    categoryKey: 'components.catBrowserPreset',
+    processName: '360ChromeX.exe',
+    multiProcessName: '360ChromeX.exe;360chrome.exe',
+  },
+  {
+    name: '360 Safe Browser',
+    nameKey: 'components.app360SafeBrowser',
+    category: 'browser',
+    categoryLabel: 'Browser',
+    categoryKey: 'components.catBrowserPreset',
+    processName: '360se.exe',
+  },
 
   // 开发与设计
   { name: 'VS Code', category: 'dev', categoryLabel: 'Dev & Design', categoryKey: 'picker.catDevDesign', processName: 'Code.exe', windowClass: 'Chrome_WidgetWin_1' },
@@ -98,8 +120,24 @@ const PRESETS: AppPreset[] = [
   { name: 'Microsoft Word', category: 'office', categoryLabel: 'Office & Collab', categoryKey: 'picker.catOfficeCollab', processName: 'WINWORD.EXE' },
   { name: 'Microsoft Excel', category: 'office', categoryLabel: 'Office & Collab', categoryKey: 'picker.catOfficeCollab', processName: 'EXCEL.EXE' },
   { name: 'Microsoft PowerPoint', category: 'office', categoryLabel: 'Office & Collab', categoryKey: 'picker.catOfficeCollab', processName: 'POWERPNT.EXE' },
-  { name: 'WPS Office', category: 'office', categoryLabel: 'Office & Collab', categoryKey: 'picker.catOfficeCollab', processName: 'wps.exe' },
-  { name: 'WeChat', nameKey: 'picker.appWeChat', category: 'office', categoryLabel: 'Office & Collab', categoryKey: 'picker.catOfficeCollab', processName: 'WeChat.exe', windowClass: 'WeChatMainWndForPC' },
+  {
+    name: 'WPS Office',
+    category: 'office',
+    categoryLabel: 'Office & Collab',
+    categoryKey: 'picker.catOfficeCollab',
+    processName: 'wps.exe',
+    multiProcessName: 'wps.exe;et.exe;wpp.exe',
+  },
+  {
+    name: 'WeChat',
+    nameKey: 'picker.appWeChat',
+    category: 'office',
+    categoryLabel: 'Office & Collab',
+    categoryKey: 'picker.catOfficeCollab',
+    processName: 'Weixin.exe',
+    multiProcessName: 'Weixin.exe;WeChat.exe',
+    windowClass: 'WeChatMainWndForPC',
+  },
   { name: 'Feishu', nameKey: 'picker.appFeishu', category: 'office', categoryLabel: 'Office & Collab', categoryKey: 'picker.catOfficeCollab', processName: 'Feishu.exe' },
   { name: 'DingTalk', nameKey: 'picker.appDingTalk', category: 'office', categoryLabel: 'Office & Collab', categoryKey: 'picker.catOfficeCollab', processName: 'DingTalk.exe' },
   { name: 'QQ', category: 'office', categoryLabel: 'Office & Collab', categoryKey: 'picker.catOfficeCollab', processName: 'QQ.exe' },
@@ -136,7 +174,7 @@ function renderVectorAppIcon(proc: string) {
   if (p.includes('powerpnt') || p.includes('ppt')) {
     return <Presentation size={14} aria-hidden="true" />;
   }
-  if (p.includes('wechat') || p.includes('qq') || p.includes('feishu') || p.includes('dingtalk') || p.includes('slack')) {
+  if (p.includes('wechat') || p.includes('weixin') || p.includes('qq') || p.includes('feishu') || p.includes('dingtalk') || p.includes('slack')) {
     return <MessageSquare size={14} aria-hidden="true" />;
   }
   if (p.includes('explorer')) {
@@ -162,6 +200,7 @@ export const RunningWindowPicker: FC<RunningWindowPickerProps> = ({
   selectedProcess,
   selectedClass,
   fallbackPickedLabel,
+  allowMultiProcess = false,
   onPick,
   onJustPickedChange,
 }) => {
@@ -301,11 +340,15 @@ export const RunningWindowPicker: FC<RunningWindowPickerProps> = ({
     scheduleJustPickedReset(2500);
   };
 
+  const resolvePresetProcess = (preset: AppPreset) =>
+    allowMultiProcess && preset.multiProcessName ? preset.multiProcessName : preset.processName;
+
   const handleSelectPreset = (preset: AppPreset) => {
     const finalName = resolvePresetName(preset);
+    const resolvedProcess = resolvePresetProcess(preset);
     onPick({
       name: finalName,
-      processName: preset.processName,
+      processName: resolvedProcess,
       windowClass: preset.windowClass || preset.processName,
       source: 'preset',
     });
@@ -313,7 +356,7 @@ export const RunningWindowPicker: FC<RunningWindowPickerProps> = ({
     setPickedName(finalName);
     toast.success(t('picker.toastPresetSelected', 'Selected preset: {{name}}', { name: finalName }), {
       duration: 2000,
-      description: t('picker.toastProcessDesc', 'Process: {{proc}}', { proc: preset.processName }),
+      description: t('picker.toastProcessDesc', 'Process: {{proc}}', { proc: resolvedProcess }),
     });
     scheduleJustPickedReset(2500);
   };
@@ -463,18 +506,22 @@ export const RunningWindowPicker: FC<RunningWindowPickerProps> = ({
           <div className="app-picker-grid">
             {filteredPresets.map((preset) => {
               const displayName = resolvePresetName(preset);
+              const resolvedProc = resolvePresetProcess(preset);
               const presetTarget = targetKind === 'process'
-                ? preset.processName
+                ? resolvedProc
                 : (preset.windowClass || preset.processName);
               const isSelected = targetKind === 'process'
-                ? selectedProcess !== '' && selectedProcess.toLowerCase() === preset.processName.toLowerCase()
+                ? selectedProcess !== '' && (
+                  selectedProcess.toLowerCase() === resolvedProc.toLowerCase() ||
+                  selectedProcess.toLowerCase() === preset.processName.toLowerCase()
+                )
                 : selectedClass !== '' && selectedClass.toLowerCase() === presetTarget.toLowerCase();
               return (
                 <div
                   key={preset.name}
                   className={`app-picker-item ${isSelected ? 'selected' : ''}`}
                   onClick={() => handleSelectPreset(preset)}
-                  title={`${displayName} (${preset.processName})`}
+                  title={`${displayName} (${resolvedProc})`}
                 >
                   <div className="app-picker-item__icon-wrap">
                     {isSelected ? <Check size={14} aria-hidden="true" /> : renderVectorAppIcon(preset.processName)}

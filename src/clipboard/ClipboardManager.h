@@ -56,6 +56,7 @@ struct ClipboardSettings {
     bool hideOnPaste = true;
     bool keepOpenAfterDrag = true;
     bool singleClickPaste = false;
+    bool autoFocusSearchOnShow = false;
     /// 历史列表显示密度: "comfortable" (舒适卡片 116px) | "standard" (标准双行 68px) | "compact" (紧凑单行 34px)
     std::string listDensity = "comfortable";
     /// 窗口位置模式: "follow_mouse" (跟随光标所在显示器居中) | "remember_last" (记住上次位置与大小) | "fixed" (固定位置与大小)

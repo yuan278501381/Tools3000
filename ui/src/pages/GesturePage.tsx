@@ -111,6 +111,8 @@ interface GestureState {
   loopVirtualDesktop?: boolean;
   autoBypassProRightClickApps?: boolean;
   proRightClickPresetApps?: ProRightClickPresetApp[];
+  injectedMousePolicy?: 'auto' | 'always' | 'off';
+  detectedVirtualOrRemoteEnv?: boolean;
   enableScribbleCancel?: boolean;
   pauseCancelEnabled?: boolean;
   pauseCancelMs?: number;
@@ -263,6 +265,8 @@ export const GesturePage: FC = () => {
   const [loopVirtualDesktop, setLoopVirtualDesktop] = useState(true);
   const [autoBypassProRightClickApps, setAutoBypassProRightClickApps] = useState(true);
   const [proRightClickPresetApps, setProRightClickPresetApps] = useState<ProRightClickPresetApp[]>([]);
+  const [injectedMousePolicy, setInjectedMousePolicy] = useState<'auto' | 'always' | 'off'>('auto');
+  const [detectedVirtualOrRemoteEnv, setDetectedVirtualOrRemoteEnv] = useState(false);
   const [targetMode, setTargetMode] = useState<'underPointer' | 'foreground'>('underPointer');
   const [initialTimeoutMs, setInitialTimeoutMs] = useState(0);
   const [minSegmentDistance, setMinSegmentDistance] = useState(24);
@@ -489,6 +493,16 @@ export const GesturePage: FC = () => {
         if (Array.isArray(state.proRightClickPresetApps)) {
           setProRightClickPresetApps(state.proRightClickPresetApps);
         }
+        if (
+          state.injectedMousePolicy === 'auto' ||
+          state.injectedMousePolicy === 'always' ||
+          state.injectedMousePolicy === 'off'
+        ) {
+          setInjectedMousePolicy(state.injectedMousePolicy);
+        } else {
+          setInjectedMousePolicy('auto');
+        }
+        setDetectedVirtualOrRemoteEnv(Boolean(state.detectedVirtualOrRemoteEnv));
         setScribbleCancel(state.enableScribbleCancel ?? true);
         setPauseCancelEnabled(state.pauseCancelEnabled ?? true);
         setPauseCancelMs(state.pauseCancelMs ?? 700);
@@ -704,13 +718,15 @@ export const GesturePage: FC = () => {
   // ── 添加 Target (通过 AppPickerModal) ───────────────────────────────────────
   const handleAddTarget = (res: AddedTargetResult) => {
     const profName = res.effect === 2 ? `app_${(res.processName || res.name).replace(/[^a-zA-Z0-9_]/g, '_').toLowerCase()}` : '';
+    const primaryTarget = (res.processName || res.windowClass || '').trim();
+    const inferredMatchMode = /[*?]/.test(primaryTarget) ? 1 : 0;
     const newRule: ScopeRule = {
       id: makeRuleId(),
       name: res.name,
       enabled: true,
       processName: res.processName,
       windowClass: res.windowClass,
-      matchMode: 0,
+      matchMode: inferredMatchMode,
       effect: res.effect,
       profileName: profName,
     };
@@ -1018,6 +1034,23 @@ export const GesturePage: FC = () => {
     } catch (err) {
       setAutoBypassProRightClickApps(!checked);
       console.error('Failed to update gesture autoBypassProRightClickApps state:', err);
+      toast.error(tr('gesture.saveFailed'), { description: String(err) });
+    }
+  };
+
+  const handleInjectedMousePolicyChange = async (value: string) => {
+    const next: 'auto' | 'always' | 'off' =
+      value === 'always' || value === 'off' ? value : 'auto';
+    const previous = injectedMousePolicy;
+    setInjectedMousePolicy(next);
+    try {
+      const result = await bridgeRequest<OperationResult>('gesture.updateSettings', {
+        injectedMousePolicy: next,
+      });
+      if (!result || !result.success) throw new Error(result?.error || tr('gesture.saveFailed'));
+    } catch (err) {
+      setInjectedMousePolicy(previous);
+      console.error('Failed to update gesture injectedMousePolicy:', err);
       toast.error(tr('gesture.saveFailed'), { description: String(err) });
     }
   };
@@ -1386,6 +1419,35 @@ export const GesturePage: FC = () => {
                   </div>
                 </details>
               )}
+              <SettingRow
+                label={t('gesture.injectedMousePolicyTitle', 'VM / Remote Desktop Mouse Compatibility')}
+                description={t(
+                  'gesture.injectedMousePolicyDesc',
+                  'Allow virtualized or remote-injected mouse input (VMware, VirtualBox, Hyper-V, RDP, ToDesk/Sunlogin) while still blocking Tools3000 self-synthetic events',
+                )}
+              >
+                <Select
+                  id="gesture-injected-mouse-policy"
+                  value={injectedMousePolicy}
+                  onChange={(val) => void handleInjectedMousePolicyChange(val)}
+                  options={[
+                    {
+                      value: 'auto',
+                      label: detectedVirtualOrRemoteEnv
+                        ? t('gesture.injectedMousePolicyAutoDetected', 'Auto-detect (VM / RDP active)')
+                        : t('gesture.injectedMousePolicyAuto', 'Auto-detect VM / RDP (Recommended)'),
+                    },
+                    {
+                      value: 'always',
+                      label: t('gesture.injectedMousePolicyAlways', 'Always allow (VM / Remote control)'),
+                    },
+                    {
+                      value: 'off',
+                      label: t('gesture.injectedMousePolicyOff', 'Physical mouse only (Strict)'),
+                    },
+                  ]}
+                />
+              </SettingRow>
               <SettingRow
                 label={
                   <div className="gesture-inline-label">

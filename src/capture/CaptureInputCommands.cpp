@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include "core/i18n/UiI18n.h"
+#include "capture/CaptureFeedbackSound.h"
 #include <windowsx.h>
 #include "capture/CaptureInputInternal.h"
 #include "capture/CaptureOverlay.h"
@@ -2049,6 +2050,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button) {
 
             // 精确原位贴图（携带 1:1 无损底图与独立矢量图元，支持后续任意缩放态无损增删改）
             PinWindow::create(cropped, spawnPos.x, spawnPos.y, 0.0f, {}, cleanBase, std::move(initialElements));
+            playCaptureFeedbackSound(CaptureFeedbackCue::Paste);
             break;
         }
 
