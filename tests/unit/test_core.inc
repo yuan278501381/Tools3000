@@ -13154,3 +13154,39 @@ TEST(ClipboardManagerTest, AutoFocusSearchOnShowDefaultsFalseAndPersists) {
     EXPECT_FALSE(mgr.getSettings().autoFocusSearchOnShow);
     EXPECT_FALSE(cfg.get<bool>("/clipboard/autoFocusSearchOnShow", true));
 }
+
+// EDR 最小权限降敏防回退：对自身窗口与桌面壳层 explorer.exe 免跨进程句柄探测，且查询仅用最小只读权限
+TEST(WinUtilsLeastPrivilegeTest, SkipsExplorerShellAndSelfCrossProcessHandleProbe) {
+    using tools3000::core::WinUtils;
+
+    // 1. 空句柄安全返回全 false
+    const auto nullQuery = WinUtils::queryWindowProcessAccess(nullptr);
+    EXPECT_FALSE(nullQuery.queryLimitedOk);
+    EXPECT_FALSE(nullQuery.queryInformationOk);
+    EXPECT_FALSE(nullQuery.tokenQueryOk);
+    EXPECT_FALSE(nullQuery.tokenElevated);
+    EXPECT_FALSE(WinUtils::isWindowHigherIntegrity(nullptr));
+
+    // 2. 本进程窗口快路径：不走跨进程句柄查询，权限状态与自身一致且绝非更高完整性
+    HWND selfWnd = CreateWindowExW(
+        0, L"STATIC", L"T3K_SelfIntegrityProbe", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(selfWnd, nullptr);
+    const auto selfQuery = WinUtils::queryWindowProcessAccess(selfWnd);
+    EXPECT_TRUE(selfQuery.queryLimitedOk);
+    EXPECT_TRUE(selfQuery.queryInformationOk);
+    EXPECT_TRUE(selfQuery.tokenQueryOk);
+    EXPECT_EQ(selfQuery.tokenElevated, WinUtils::isCurrentProcessElevated());
+    EXPECT_FALSE(WinUtils::isWindowHigherIntegrity(selfWnd));
+    DestroyWindow(selfWnd);
+
+    // 3. 桌面壳层 explorer.exe (GetShellWindow)：免 OpenProcess / OpenProcessToken 直接安全放行
+    if (HWND shellWnd = GetShellWindow(); shellWnd && IsWindow(shellWnd)) {
+        const auto shellQuery = WinUtils::queryWindowProcessAccess(shellWnd);
+        EXPECT_TRUE(shellQuery.queryLimitedOk);
+        EXPECT_TRUE(shellQuery.queryInformationOk);
+        EXPECT_TRUE(shellQuery.tokenQueryOk);
+        EXPECT_FALSE(shellQuery.tokenElevated);
+        EXPECT_FALSE(WinUtils::isWindowHigherIntegrity(shellWnd));
+    }
+}
