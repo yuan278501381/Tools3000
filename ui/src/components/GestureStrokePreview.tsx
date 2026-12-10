@@ -152,7 +152,7 @@ export const GestureStrokePreview: FC<GestureStrokePreviewProps> = ({
     () => parseGesturePreview(code, triggerButton),
     [code, triggerButton],
   );
-  const { edge, triggerButton: effectiveTriggerButton, wheelDirection, segments } = preview;
+  const { edge, triggerButton: effectiveTriggerButton, wheelDirection, isClick, segments } = preview;
 
   const edgePillLabel = useMemo(() => {
     if (edge === 'top') return t('gesture.edgePillTop', 'Top');
@@ -365,7 +365,93 @@ export const GestureStrokePreview: FC<GestureStrokePreviewProps> = ({
     );
   }
 
-  // 2. 无合法方向段且非滚轮：安全文本回退，绝不绘制假右移折线
+  // 1.5. 单击类手势（如屏幕边缘中键单击）专属高精度矢量 SVG 徽章，杜绝长文字退化挤爆 40px 容器
+  if (isClick) {
+    return (
+      <div
+        className={`gesture-stroke-preview-stack ${className}`}
+        title={tooltipText}
+        data-gesture-kind="click"
+        data-gesture-trigger={effectiveTriggerButton}
+        data-gesture-edge={edge}
+      >
+        {edge !== 'none' && edgePillLabel && (
+          <span className="gesture-stroke-preview__edge-pill">
+            <EdgeMiniGlyph edge={edge} />
+            <span>{edgePillLabel}</span>
+          </span>
+        )}
+        <div
+          className={`gesture-stroke-preview gesture-stroke-preview--click ${isAnimating ? 'gesture-stroke-preview--animating' : ''}`}
+          style={{
+            width: `${width}px`,
+            height: `${height}px`,
+          }}
+          onMouseEnter={interactive ? () => setIsHovered(true) : undefined}
+          onMouseLeave={interactive ? () => setIsHovered(false) : undefined}
+        >
+          <svg
+            width={width}
+            height={height}
+            viewBox="0 0 56 36"
+            className="gesture-stroke-preview__svg"
+            aria-hidden="true"
+          >
+            {renderCanvasEdgeBar(edge, 56, 36)}
+            <g className="gesture-stroke-preview__wheel-mouse">
+              <rect
+                x="11"
+                y="6"
+                width="16"
+                height="24"
+                rx="8"
+                className="gesture-stroke-preview__wheel-body"
+              />
+              {effectiveTriggerButton === 'right' && (
+                <path
+                  d="M 19 6 A 8 8 0 0 1 27 14 L 27 16 L 19 16 Z"
+                  className="gesture-stroke-preview__wheel-btn-tint"
+                />
+              )}
+              {effectiveTriggerButton === 'left' && (
+                <path
+                  d="M 19 6 A 8 8 0 0 0 11 14 L 11 16 L 19 16 Z"
+                  className="gesture-stroke-preview__wheel-btn-tint"
+                />
+              )}
+              <line
+                x1="19"
+                y1="6.5"
+                x2="19"
+                y2="16"
+                className="gesture-stroke-preview__wheel-seam"
+              />
+              <rect
+                x="17.2"
+                y="9.2"
+                width="3.6"
+                height="7.6"
+                rx="1.8"
+                className={
+                  effectiveTriggerButton === 'middle'
+                    ? 'gesture-stroke-preview__click-key-active'
+                    : 'gesture-stroke-preview__wheel-roller'
+                }
+              />
+            </g>
+            {/* 右侧矢量单击脉冲同心圆环 */}
+            <g className="gesture-stroke-preview__click-pulse">
+              <circle cx="40" cy="18" r="8.2" className="gesture-stroke-preview__click-ring-outer" />
+              <circle cx="40" cy="18" r="4.8" className="gesture-stroke-preview__click-ring-inner" />
+              <circle cx="40" cy="18" r="2.2" className="gesture-stroke-preview__click-core" />
+            </g>
+          </svg>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. 无合法方向段且非滚轮/单击：安全单行文本回退，绝不绘制假右移折线
   if (!geometry) {
     return (
       <span className={`gesture-arrow ${className}`} title={tooltipText} data-gesture-kind="fallback">

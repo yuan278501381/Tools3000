@@ -367,13 +367,16 @@ const SearchPinnedEditorDialog: React.FC<SearchPinnedEditorDialogProps> = ({
     if (browsing) return;
     setBrowsing(true);
     try {
-      const res = await bridgeRequest<{ accepted?: boolean; projectPath?: string }>(
-        'windowManager.browseFolder',
+      const res = await bridgeRequest<{ accepted?: boolean; path?: string; projectPath?: string }>(
+        'search.browseFolder',
         undefined,
         { silent: true },
       );
-      if (res?.accepted && typeof res.projectPath === 'string' && res.projectPath.trim()) {
-        setFolderScope(res.projectPath.trim());
+      const chosen = (typeof res?.path === 'string' && res.path.trim())
+        ? res.path.trim()
+        : (typeof res?.projectPath === 'string' ? res.projectPath.trim() : '');
+      if (res?.accepted && chosen) {
+        setFolderScope(chosen);
       }
     } catch {
       // 静默忽略用户取消或受限环境异常

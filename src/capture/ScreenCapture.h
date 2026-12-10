@@ -14,7 +14,9 @@
 #define TOOLS3000_CAPTURE_SCREENCAPTURE_H
 
 #include <windows.h>
+#include <filesystem>
 #include <string>
+#include <string_view>
 #include <memory>
 #include <functional>
 #include <vector>
@@ -82,6 +84,37 @@ using CaptureCallback = std::function<void(const CaptureResult& result)>;
 
 /// 将 OpenCV Mat 以标准 PNG (32位透明通道) 与标准底向上 CF_DIB 双格式安全写入 Windows 剪贴板
 bool copyMatToClipboard(const cv::Mat& image);
+
+/// 生成带毫秒级唯一时间戳的截图保存默认文件名（格式：<prefix>_YYYYMMDD_HHMMSS_mmm.<ext>），
+/// 统一服务于普通截图 Ctrl+S 另存为、长截图另存为与贴图另存为，杜绝连拍保存重名覆盖旧文件。
+inline std::wstring buildTimestampedCaptureFileName(
+    std::wstring_view prefix,
+    std::wstring_view extension,
+    const SYSTEMTIME* fixedLocalTime = nullptr) {
+    SYSTEMTIME st{};
+    if (fixedLocalTime) {
+        st = *fixedLocalTime;
+    } else {
+        GetLocalTime(&st);
+    }
+    const std::wstring safePrefix = prefix.empty() ? std::wstring(L"Tools3000") : std::wstring(prefix);
+    std::wstring safeExt(extension);
+    while (!safeExt.empty() && safeExt.front() == L'.') {
+        safeExt.erase(safeExt.begin());
+    }
+    if (safeExt.empty()) {
+        safeExt = L"png";
+    }
+    wchar_t stamp[64]{};
+    swprintf_s(stamp, L"%04u%02u%02u_%02u%02u%02u_%03u",
+               st.wYear, st.wMonth, st.wDay,
+               st.wHour, st.wMinute, st.wSecond,
+               st.wMilliseconds);
+    return safePrefix + L"_" + stamp + L"." + safeExt;
+}
+
+/// 解析用户配置的截图保存目录（有效目录存在时返回该目录，否则返回空路径交由系统对话框默认定位）
+std::filesystem::path resolveConfiguredCaptureSaveDirectory();
 
 class ScreenCapture {
 public:

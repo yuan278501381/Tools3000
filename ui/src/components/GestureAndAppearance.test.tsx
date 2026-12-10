@@ -447,6 +447,18 @@ describe('U-06 GestureStrokePreview & GestureDrawCanvas Regression Suite', () =>
     fireEvent.click(presetBtn);
     expect(onChange).toHaveBeenLastCalledWith('LeftEdge+Middle+Click');
 
+    // 5.5 Issue #180 回归：GestureStrokePreview 渲染边缘中键单击必须输出专属矢量 click SVG 徽章，严禁退化为竖排文本 fallback
+    cleanup();
+    const { container: previewContainer } = render(
+      <GestureStrokePreview code="TopEdge+Middle+Click" width={64} height={38} autoAnimate />,
+    );
+    const clickPreview = previewContainer.querySelector('[data-gesture-kind="click"]');
+    expect(clickPreview).not.toBeNull();
+    expect(clickPreview?.getAttribute('data-gesture-edge')).toBe('top');
+    expect(clickPreview?.getAttribute('data-gesture-trigger')).toBe('middle');
+    expect(previewContainer.querySelector('[data-gesture-kind="fallback"]')).toBeNull();
+    expect(previewContainer.querySelector('svg.gesture-stroke-preview__svg')).not.toBeNull();
+
     // 6. GestureEditorModal 端到端校验：录制 RightEdge+Middle+Click 与 RightEdge+Middle+L 共存无前缀冲突，且保存通过
     cleanup();
     const onSave = vi.fn();
