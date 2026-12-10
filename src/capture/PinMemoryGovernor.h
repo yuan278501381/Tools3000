@@ -55,10 +55,54 @@ inline constexpr int kTiledOcrSliceHeight = 2048;
 inline constexpr int kTiledOcrSliceOverlap = 160;
 inline constexpr int kTiledOcrMaxSlices = 16;
 
-/// 大尺寸贴图被滚轮大幅缩小时启用轻量 LOD D2D 纹理的阈值
-inline constexpr uint64_t kLodTextureMinOrigPixels = 2'073'600ULL; // >= 1920x1080
-inline constexpr float kLodTextureScaleThreshold = 0.65f;
-inline constexpr float kLodTextureSupersampleFactor = 1.25f;
+/// 超大巨幅贴图被大幅缩小时启用轻量 LOD D2D 纹理的阈值：
+/// 普通 2K/4K/常规长截图保留全清原图由 Direct2D HIGH_QUALITY_CUBIC 硬件单步采样，彻底消除 CPU+GPU 二次下采样发虚；
+/// 仅对 >=16MP 巨图且缩小至 <=45% 才启用 1.5x 超采样 LOD 节流显存，放大时无条件同步升级还原全清纹理。
+inline constexpr uint64_t kLodTextureMinOrigPixels = 16'777'216ULL; // >= 4096x4096
+inline constexpr float kLodTextureScaleThreshold = 0.45f;
+inline constexpr float kLodTextureSupersampleFactor = 1.50f;
+
+/// 纯策略判定：当前贴图是否因放大或窗口物理像素超过已上传 LOD 纹理而需要升级重建高分辨率 D2D 纹理
+constexpr bool shouldUpgradePinUploadedTexture(
+    int origWidth,
+    int origHeight,
+    int uploadedWidth,
+    int uploadedHeight,
+    int targetWidth,
+    int targetHeight,
+    float scale) noexcept {
+    if (origWidth <= 0 || origHeight <= 0 || uploadedWidth <= 0 || uploadedHeight <= 0) {
+        return false;
+    }
+    const bool isSubRes = (uploadedWidth < origWidth) || (uploadedHeight < origHeight);
+    if (!isSubRes) {
+        return false;
+    }
+    if (scale > kLodTextureScaleThreshold) {
+        return true;
+    }
+    return (static_cast<float>(targetWidth) > static_cast<float>(uploadedWidth) * 1.01f) ||
+           (static_cast<float>(targetHeight) > static_cast<float>(uploadedHeight) * 1.01f);
+}
+
+/// 纯策略判定：当前贴图是否满足超大巨图大幅缩小条件，允许切至轻量超采样 LOD 纹理
+constexpr bool shouldDownscalePinToLod(
+    int origWidth,
+    int origHeight,
+    int uploadedWidth,
+    int uploadedHeight,
+    float scale) noexcept {
+    if (origWidth <= 0 || origHeight <= 0) {
+        return false;
+    }
+    if (uploadedWidth != origWidth || uploadedHeight != origHeight) {
+        return false;
+    }
+    const uint64_t origPixels = static_cast<uint64_t>(origWidth) * static_cast<uint64_t>(origHeight);
+    return origPixels >= kLodTextureMinOrigPixels &&
+           scale > 0.05f &&
+           scale <= kLodTextureScaleThreshold;
+}
 
 /// 调度队列彻底排空后延迟执行单次工作集修剪的防抖窗口（毫秒）
 inline constexpr uint32_t kSchedulerIdleTrimDelayMs = 3000u;

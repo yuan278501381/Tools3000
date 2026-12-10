@@ -739,6 +739,19 @@ TEST(RemoteMasterTest, RawInputClientBypassHotkeySuspendAndBareKeyRejection) {
     EXPECT_TRUE(withMod.ctrl);
     EXPECT_EQ(withMod.vk, static_cast<UINT>(VK_F12));
 
+    // 4. Issue #195 回归：精确豁免 WSLg 后台 msrdc.exe / RAIL_WINDOW 代理，同时保留真实远程桌面 msrdc.exe/mstsc.exe 识别
+    EXPECT_TRUE(RemoteMasterEngine::isWslgProxyProcessOrWindow(
+        L"C:\\Program Files\\WSL\\msrdc.exe", L"TscShellContainerClass", L"RemoteApp"));
+    EXPECT_TRUE(RemoteMasterEngine::isWslgProxyProcessOrWindow(
+        L"C:\\Program Files\\WindowsApps\\MicrosoftCorporationII.WindowsSubsystemForLinux_2.4\\msrdc.exe",
+        L"TscShellContainerClass", L""));
+    EXPECT_TRUE(RemoteMasterEngine::isWslgProxyProcessOrWindow(
+        L"C:\\Windows\\System32\\msrdc.exe", L"RAIL_WINDOW", L""));
+    EXPECT_FALSE(RemoteMasterEngine::isWslgProxyProcessOrWindow(
+        L"C:\\Program Files\\Remote Desktop\\msrdc.exe", L"TscShellContainerClass", L"Windows 365 Cloud PC"));
+    EXPECT_FALSE(RemoteMasterEngine::isWslgProxyProcessOrWindow(
+        L"C:\\Windows\\System32\\mstsc.exe", L"TscShellContainerClass", L"Prod Server - Remote Desktop Connection"));
+
     engine.clearMockForeground();
     engine.resetDefaults();
 }
