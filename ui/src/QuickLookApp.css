@@ -58,6 +58,7 @@ html[data-surface="quicklook"] #root {
   flex-direction: column;
   height: 100vh;
   width: 100vw;
+  container-type: inline-size;
   background-color: var(--ql-bg);
   background-image: var(--surface-sheen);
   background-repeat: no-repeat;
@@ -120,10 +121,14 @@ html[data-surface="quicklook"] #root {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 20px;
+  gap: 12px;
+  padding: 10px 18px;
   background: var(--ql-header-bg);
   border-bottom: 1px solid var(--ql-border);
+  height: 60px;
   min-height: 60px;
+  flex-shrink: 0;
+  overflow: hidden;
   box-sizing: border-box;
   cursor: grab;
 }
@@ -135,14 +140,17 @@ html[data-surface="quicklook"] #root {
 .ql-file-info {
   display: flex;
   align-items: center;
-  gap: 14px;
-  min-width: 0;
-  flex: 1;
+  gap: 12px;
+  min-width: 120px;
+  flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .ql-file-icon {
   font-size: 28px;
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
 }
 
 .ql-file-meta {
@@ -150,6 +158,8 @@ html[data-surface="quicklook"] #root {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .ql-file-name-row {
@@ -157,20 +167,24 @@ html[data-surface="quicklook"] #root {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  white-space: nowrap;
 }
 
 .ql-file-name {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
+  line-height: 1.4;
   color: var(--ql-text-main);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .ql-file-badge {
   font-size: 12px;
-  padding: 1.5px 7px;
+  line-height: 1.4;
+  padding: 1px 7px;
   border-radius: 6px;
   background: var(--well-bg);
   color: var(--ql-text-sub);
@@ -178,21 +192,40 @@ html[data-surface="quicklook"] #root {
   font-family: var(--font-mono);
   font-weight: 550;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ql-file-sub-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
   color: var(--ql-text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ql-file-sub-row > span {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ql-file-modified {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1 !important;
+  min-width: 0;
 }
 
 .ql-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
+  white-space: nowrap;
   cursor: default;
 }
 
@@ -246,11 +279,15 @@ html[data-surface="quicklook"] #root {
 .ql-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 6px 14px;
+  padding: 6px 12px;
   border-radius: 6px;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   border: 1px solid transparent;
   transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
@@ -1169,19 +1206,37 @@ html[data-surface="quicklook"] #root {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 20px;
+  gap: 12px;
+  padding: 6px 18px;
   background: var(--ql-footer-bg);
   border-top: 1px solid var(--ql-border);
   font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
   color: var(--ql-text-muted);
+  height: 36px;
   min-height: 36px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
   box-sizing: border-box;
 }
 
 .ql-shortcut-hint {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.ql-shortcut-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ql-shortcut-hint kbd {
@@ -1198,11 +1253,53 @@ html[data-surface="quicklook"] #root {
   font-weight: 500;
   line-height: 1.4;
   color: var(--ql-text-sub);
+  white-space: nowrap;
   box-sizing: border-box;
 }
 
 .ql-footer-status {
   color: var(--ql-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+/* ── @container 窄窗渐进收敛：小图/竖图或手动拉窄时零折行、零叠字、零裁切 ── */
+@container (max-width: 860px) {
+  .ql-header {
+    padding: 8px 14px;
+    gap: 10px;
+  }
+
+  .ql-file-modified,
+  .ql-footer-status {
+    display: none;
+  }
+
+  .ql-btn--compactable {
+    padding: 6px 9px;
+  }
+
+  .ql-btn--compactable .ql-btn-label {
+    display: none;
+  }
+}
+
+@container (max-width: 620px) {
+  .ql-file-badge,
+  .ql-shortcut-item--secondary {
+    display: none;
+  }
+
+  .ql-btn {
+    padding: 5px 9px;
+  }
+
+  .ql-footer {
+    padding: 6px 12px;
+  }
 }
 
 .ql-btn-sub:disabled {

@@ -1241,7 +1241,7 @@ export default function QuickLookApp() {
               {data.type === 'pdf' && typeof data.pdfPageCount === 'number' && data.pdfPageCount > 0 && (
                 <span>· {t('quicklook.pdfPagesSummary', '{{count}} pages', { count: data.pdfPageCount })}</span>
               )}
-              <span>· {t('quicklook.modifiedAt', 'Modified at {{time}}', { time: data.modified })}</span>
+              <span className="ql-file-modified">· {t('quicklook.modifiedAt', 'Modified at {{time}}', { time: data.modified })}</span>
             </div>
           </div>
         </div>
@@ -1450,12 +1450,12 @@ export default function QuickLookApp() {
           {data.type === 'image' && (
             <button
               type="button"
-              className={`ql-btn ql-btn-secondary ${pinnedFeedback ? 'ql-btn-feedback' : ''}`}
+              className={`ql-btn ql-btn-secondary ql-btn--compactable ${pinnedFeedback ? 'ql-btn-feedback' : ''}`}
               onClick={() => handlePinImage(data.path)}
               title={t('quicklook.pinImageTitle', 'Pin image to desktop (P)')}
             >
               {pinnedFeedback ? <Check size={13} aria-hidden="true" /> : <Pin size={13} aria-hidden="true" />}
-              <span>{pinnedFeedback ? t('quicklook.pinned', 'Pinned') : t('quicklook.pinImage', 'Pin')}</span>
+              <span className="ql-btn-label">{pinnedFeedback ? t('quicklook.pinned', 'Pinned') : t('quicklook.pinImage', 'Pin')}</span>
             </button>
           )}
 
@@ -1470,21 +1470,21 @@ export default function QuickLookApp() {
           </button>
           <button
             type="button"
-            className="ql-btn ql-btn-secondary"
+            className="ql-btn ql-btn-secondary ql-btn--compactable"
             onClick={() => bridgeRequest('quicklook.showInFolder', { path: data.path })}
             title={t('quicklook.locateTitle', 'Locate in File Explorer')}
           >
             <FolderOpen size={13} aria-hidden="true" />
-            <span>{t('quicklook.locate', 'Locate')}</span>
+            <span className="ql-btn-label">{t('quicklook.locate', 'Locate')}</span>
           </button>
           <button
             type="button"
-            className={`ql-btn ql-btn-secondary ${copiedFeedback ? 'ql-btn-feedback' : ''}`}
+            className={`ql-btn ql-btn-secondary ql-btn--compactable ${copiedFeedback ? 'ql-btn-feedback' : ''}`}
             onClick={() => handleCopyPath(data.path)}
             title={t('quicklook.copyPathTitle', 'Copy absolute file path')}
           >
             {copiedFeedback ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-            <span>{copiedFeedback ? copiedText : t('quicklook.copyPath', 'Copy Path')}</span>
+            <span className="ql-btn-label">{copiedFeedback ? copiedText : t('quicklook.copyPath', 'Copy Path')}</span>
           </button>
           <button
             type="button"
@@ -2384,12 +2384,20 @@ export default function QuickLookApp() {
       {/* 底部快捷键提示状态栏 */}
       <footer className="ql-footer">
         <div className="ql-shortcut-hint">
-          <kbd>Space</kbd> <span>{t('quicklook.spaceClose', 'Close / Toggle')}</span>
-          <kbd>Esc</kbd> <span>{t('quicklook.escExit', 'Exit')}</span>
-          <kbd aria-label={t('quicklook.keyUp', 'Up Arrow')}><ArrowUp size={12} strokeWidth={2.2} aria-hidden="true" /></kbd>{' '}
-          <kbd aria-label={t('quicklook.keyDown', 'Down Arrow')}><ArrowDown size={12} strokeWidth={2.2} aria-hidden="true" /></kbd>{' '}
-          <span>{t('quicklook.arrowSwitch', 'Switch Selected File')}</span>
-          <kbd>Enter</kbd> <span>{t('quicklook.enterOpen', 'Open File')}</span>
+          <span className="ql-shortcut-item">
+            <kbd>Space</kbd> <span>{t('quicklook.spaceClose', 'Close / Toggle')}</span>
+          </span>
+          <span className="ql-shortcut-item">
+            <kbd>Esc</kbd> <span>{t('quicklook.escExit', 'Exit')}</span>
+          </span>
+          <span className="ql-shortcut-item ql-shortcut-item--secondary">
+            <kbd aria-label={t('quicklook.keyUp', 'Up Arrow')}><ArrowUp size={12} strokeWidth={2.2} aria-hidden="true" /></kbd>
+            <kbd aria-label={t('quicklook.keyDown', 'Down Arrow')}><ArrowDown size={12} strokeWidth={2.2} aria-hidden="true" /></kbd>
+            <span>{t('quicklook.arrowSwitch', 'Switch Selected File')}</span>
+          </span>
+          <span className="ql-shortcut-item">
+            <kbd>Enter</kbd> <span>{t('quicklook.enterOpen', 'Open File')}</span>
+          </span>
         </div>
         <div className="ql-footer-status">
           <span>{t('quicklook.engineStatus', 'Tools3000 QuickLook Instant Preview Engine')}</span>

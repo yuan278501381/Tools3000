@@ -225,3 +225,57 @@
     transform: translateY(2px);
   }
 }
+
+/* 单击类手势（如屏幕边缘中键单击）高精度矢量脉冲样式 */
+.gesture-stroke-preview__click-key-active {
+  fill: var(--primary);
+}
+
+.gesture-stroke-preview__click-ring-outer {
+  fill: none;
+  stroke: #06b6d4;
+  stroke-width: 1.4;
+  stroke-opacity: 0.35;
+}
+
+.gesture-stroke-preview__click-ring-inner {
+  fill: none;
+  stroke: #06b6d4;
+  stroke-width: 1.7;
+  stroke-opacity: 0.72;
+}
+
+.gesture-stroke-preview__click-core {
+  fill: #06b6d4;
+}
+
+[data-theme="dark"] .gesture-stroke-preview__click-ring-outer,
+[data-theme="dark"] .gesture-stroke-preview__click-ring-inner {
+  stroke: #22d3ee;
+}
+
+[data-theme="dark"] .gesture-stroke-preview__click-core {
+  fill: #22d3ee;
+}
+
+.gesture-stroke-preview--animating .gesture-stroke-preview__click-ring-outer,
+.gesture-stroke-preview--click:hover .gesture-stroke-preview__click-ring-outer {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gestureClickPulse 1.3s ease-out infinite;
+}
+
+@keyframes gestureClickPulse {
+  0% {
+    transform: scale(0.72);
+    opacity: 0.9;
+  }
+  70% {
+    transform: scale(1.18);
+    opacity: 0.15;
+  }
+  100% {
+    transform: scale(1.18);
+    opacity: 0;
+  }
+}

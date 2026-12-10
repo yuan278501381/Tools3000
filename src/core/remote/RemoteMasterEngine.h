@@ -112,6 +112,10 @@ public:
     /// 查询当前前台窗口是否属于受管远程桌面客户端
     bool isRemoteForeground() const;
 
+    /// 前台一致性对账自愈：当外部前台变更或周期心跳检测到活跃远控窗口已失焦/隐藏/销毁时，
+    /// 立即解除热键挂起与输入法脱敏，杜绝任意单次 WinEvent 丢失引发的热键永久粘滞。
+    void reconcileForegroundState();
+
     /// 获取当前活跃的远控窗口句柄
     HWND getActiveRemoteHwnd() const;
 
@@ -146,6 +150,14 @@ public:
         const std::vector<std::string>& targetProcesses,
         const std::vector<std::string>& targetClasses
     );
+
+    /// 判定指定进程路径/窗口类名/标题是否属于 WSLg 后台 RAIL/RDP 代理（如 C:\Program Files\WSL\msrdc.exe）：
+    /// WSLg 代理进程并非人工远程桌面主控会话，绝不得触发本机热键挂起或输入法强切。
+    static bool isWslgProxyProcessOrWindow(
+        std::wstring_view processImagePath,
+        std::wstring_view className,
+        std::wstring_view windowTitle = L""
+    ) noexcept;
 
     /// 判定远控客户端是否采用底层 Raw Input / 自有低级键盘钩子捕获（如 Parsec / Moonlight / VMware / VirtualBox）：
     /// 对此类客户端不得拦截钩子链并改发伪 PostMessageW，以免破坏其原生硬件扫描码捕获引发 Alt+Tab / Win 死键。

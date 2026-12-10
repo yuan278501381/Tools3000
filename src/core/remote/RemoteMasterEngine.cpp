@@ -2,6 +2,7 @@
 #include "core/i18n/UiI18n.h"
 #include "core/config/ConfigManager.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/KeyboardHook.h"
 #include "core/logger/Logger.h"
 #include "core/events/EventBus.h"
 #include "core/utils/ThemeUtils.h"
@@ -223,7 +224,7 @@ bool RemoteMasterEngine::initialize() {
             std::lock_guard lock(m_mutex);
             m_activeRemoteProcess.clear();
         }
-        if (prevIsRemote) {
+        if (prevIsRemote || prevHwnd) {
             onRemoteForegroundLost(prevHwnd);
         }
     }
@@ -259,7 +260,7 @@ void RemoteMasterEngine::shutdown() {
     if (hook) {
         UnhookWinEvent(hook);
     }
-    if (wasImeSanitized || wasRemoteFg) {
+    if (wasImeSanitized || wasRemoteFg || activeHwnd) {
         onRemoteForegroundLost(activeHwnd);
     } else {
         applyRemoteSuspendedState(false);
@@ -296,7 +297,7 @@ void RemoteMasterEngine::updateSettings(const RemoteMasterSettings& settings) {
         const bool wasRemote = m_isRemoteForeground.exchange(false, std::memory_order_relaxed);
         m_activeRemoteIsRawInput.store(false, std::memory_order_relaxed);
         m_winKeyDown.store(false, std::memory_order_relaxed);
-        if (wasRemote || m_imeSanitized.load(std::memory_order_relaxed)) {
+        if (wasRemote || prevActive || m_imeSanitized.load(std::memory_order_relaxed)) {
             onRemoteForegroundLost(prevActive);
         } else {
             applyRemoteSuspendedState(false);
@@ -329,7 +330,7 @@ void RemoteMasterEngine::updateSettings(const RemoteMasterSettings& settings) {
                         std::lock_guard lock(m_mutex);
                         m_activeRemoteProcess.clear();
                     }
-                    if (prevRemote) {
+                    if (prevRemote || prevHwnd) {
                         onRemoteForegroundLost(prevHwnd);
                     }
                 }
@@ -355,9 +356,10 @@ void RemoteMasterEngine::resetDefaults() {
         persisted = m_settings;
     }
     saveSettings(persisted);
-    if (m_imeSanitized.load(std::memory_order_relaxed) ||
-        m_isRemoteForeground.load(std::memory_order_relaxed)) {
-        onRemoteForegroundLost(m_activeRemoteHwnd.load(std::memory_order_relaxed));
+    const HWND prevActive = m_activeRemoteHwnd.exchange(nullptr, std::memory_order_relaxed);
+    const bool wasRemote = m_isRemoteForeground.exchange(false, std::memory_order_relaxed);
+    if (m_imeSanitized.load(std::memory_order_relaxed) || wasRemote || prevActive) {
+        onRemoteForegroundLost(prevActive);
     } else {
         applyRemoteSuspendedState(false);
     }
@@ -424,6 +426,65 @@ bool RemoteMasterEngine::isRemoteForeground() const {
         return m_mockIsRemote.load(std::memory_order_relaxed);
     }
     return m_isRemoteForeground.load(std::memory_order_relaxed);
+}
+
+void RemoteMasterEngine::reconcileForegroundState() {
+    if (m_mockActive.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    const HWND trackedHwnd = m_activeRemoteHwnd.load(std::memory_order_relaxed);
+    const bool trackedRemote = m_isRemoteForeground.load(std::memory_order_relaxed);
+    const bool hotkeySuspended = HotkeyManager::instance().isRemoteSuspended() ||
+                                 KeyboardHook::instance().isRemoteSuspended();
+    if (!trackedHwnd && !trackedRemote && !hotkeySuspended) {
+        return;
+    }
+
+    if (!m_enabledAtomic.load(std::memory_order_acquire)) {
+        const HWND prevHwnd = m_activeRemoteHwnd.exchange(nullptr, std::memory_order_relaxed);
+        const bool prevRemote = m_isRemoteForeground.exchange(false, std::memory_order_relaxed);
+        m_activeRemoteIsRawInput.store(false, std::memory_order_relaxed);
+        {
+            std::lock_guard lock(m_mutex);
+            m_activeRemoteProcess.clear();
+        }
+        if (prevRemote || prevHwnd || hotkeySuspended || m_imeSanitized.load(std::memory_order_relaxed)) {
+            onRemoteForegroundLost(prevHwnd);
+        }
+        return;
+    }
+
+    const HWND curFg = GetForegroundWindow();
+    if (curFg && curFg == trackedHwnd && IsWindow(curFg) && IsWindowVisible(curFg) && !IsIconic(curFg)) {
+        return;
+    }
+
+    std::string procName;
+    bool rawInput = false;
+    const bool curIsRemote = curFg ? checkWindowIsRemote(curFg, &procName, &rawInput) : false;
+    m_activeRemoteIsRawInput.store(curIsRemote && rawInput, std::memory_order_relaxed);
+    const bool prevRemote = m_isRemoteForeground.exchange(curIsRemote, std::memory_order_relaxed);
+    const HWND prevHwnd = m_activeRemoteHwnd.exchange(curIsRemote ? curFg : nullptr, std::memory_order_relaxed);
+    if (curIsRemote) {
+        m_lastRemoteHwnd.store(curFg, std::memory_order_release);
+        {
+            std::lock_guard lock(m_mutex);
+            m_activeRemoteProcess = procName;
+            m_lastActiveRemoteHwnd = curFg;
+        }
+        if (!prevRemote || prevHwnd != curFg) {
+            onRemoteForegroundGained(curFg);
+        }
+    } else {
+        {
+            std::lock_guard lock(m_mutex);
+            m_activeRemoteProcess.clear();
+        }
+        if (prevRemote || prevHwnd || hotkeySuspended || m_imeSanitized.load(std::memory_order_relaxed)) {
+            onRemoteForegroundLost(prevHwnd);
+        }
+    }
 }
 
 HWND RemoteMasterEngine::getActiveRemoteHwnd() const {
@@ -537,6 +598,39 @@ bool RemoteMasterEngine::isRemoteProcessOrClass(
         }
     }
 
+    return false;
+}
+
+bool RemoteMasterEngine::isWslgProxyProcessOrWindow(
+    std::wstring_view processImagePath,
+    std::wstring_view className,
+    std::wstring_view windowTitle
+) noexcept {
+    if (!className.empty()) {
+        const std::wstring cLower = toLowerWide(className);
+        if (cLower == L"rail_window") {
+            return true;
+        }
+    }
+
+    if (!processImagePath.empty()) {
+        std::wstring fullLower = toLowerWide(processImagePath);
+        std::replace(fullLower.begin(), fullLower.end(), L'/', L'\\');
+        const size_t slash = fullLower.find_last_of(L'\\');
+        const std::wstring_view fileName =
+            (slash != std::wstring::npos) ? std::wstring_view(fullLower).substr(slash + 1) : std::wstring_view(fullLower);
+
+        if (fileName == L"msrdc.exe") {
+            if (fullLower.find(L"\\wsl\\") != std::wstring::npos ||
+                fullLower.find(L"windowssubsystemforlinux") != std::wstring::npos ||
+                fullLower.find(L"\\wslg\\") != std::wstring::npos) {
+                return true;
+            }
+            if (!windowTitle.empty() && toLowerWide(windowTitle) == L"remoteapp") {
+                return true;
+            }
+        }
+    }
     return false;
 }
 
@@ -736,6 +830,17 @@ LPARAM RemoteMasterEngine::makeKeyLParam(
 bool RemoteMasterEngine::checkWindowIsRemote(HWND hwnd, std::string* outProcessName, bool* outIsRawInput) {
     if (!hwnd || !IsWindow(hwnd)) return false;
 
+    // 不可见、最小化或零面积隐藏代理窗口（如 WSLg 后台 msrdc.exe 不可见 RemoteApp 宿主）
+    // 绝不视为正在前台操控的远控客户端，且不污染前台缓存以免后续显现状态变化失真。
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        return false;
+    }
+    RECT winRc{};
+    if (GetWindowRect(hwnd, &winRc) &&
+        ((winRc.right - winRc.left) <= 1 || (winRc.bottom - winRc.top) <= 1)) {
+        return false;
+    }
+
     // 快速命中缓存
     {
         std::lock_guard lock(m_mutex);
@@ -771,15 +876,22 @@ bool RemoteMasterEngine::checkWindowIsRemote(HWND hwnd, std::string* outProcessN
     wchar_t classBuf[256] = {0};
     GetClassNameW(hwnd, classBuf, 256);
 
-    std::vector<std::string> targets;
-    std::vector<std::string> classes;
-    {
-        std::lock_guard lock(m_mutex);
-        targets = m_settings.targetProcesses;
-        classes = m_settings.targetClasses;
-    }
+    wchar_t titleBuf[256] = {0};
+    GetWindowTextW(hwnd, titleBuf, 256);
 
-    bool matched = isRemoteProcessOrClass(processImage, classBuf, targets, classes);
+    bool matched = false;
+    if (isWslgProxyProcessOrWindow(processImage, classBuf, titleBuf)) {
+        LOG_DEBUG("[RemoteMaster] Ignored WSLg proxy window/process: class={}", wstringToUtf8(classBuf));
+    } else {
+        std::vector<std::string> targets;
+        std::vector<std::string> classes;
+        {
+            std::lock_guard lock(m_mutex);
+            targets = m_settings.targetProcesses;
+            classes = m_settings.targetClasses;
+        }
+        matched = isRemoteProcessOrClass(processImage, classBuf, targets, classes);
+    }
 
     // 提取纯进程名用于显示（若受限无法读取进程名但类名命中，则回退为类名）
     std::string procUtf8;
@@ -816,7 +928,16 @@ void RemoteMasterEngine::onRemoteForegroundGained(HWND hwnd) {
     m_otherKeyPressedSinceRightCtrl.store(false, std::memory_order_relaxed);
 
     // 临时让出本地全局热键（如 F1/F3/Alt+Space/QuickLook）并同步静默 WindowKit，确保按键无截胡送达远端主机
+    const bool wasSuspended = HotkeyManager::instance().isRemoteSuspended();
     applyRemoteSuspendedState(true);
+    if (!wasSuspended && !m_mockActive.load(std::memory_order_acquire) &&
+        m_hotkeyTunnelAtomic.load(std::memory_order_relaxed)) {
+        const bool zh = isUiLanguageChinese();
+        EventBus::instance().publish(ShowToastEvent{
+            trWCstrFor(zh,
+                       L"已进入远控模式，本机全局热键暂时让出",
+                       L"Remote desktop active — local hotkeys temporarily paused")});
+    }
 
     if (!m_imeSanitizerAtomic.load(std::memory_order_acquire)) return;
 
@@ -856,7 +977,20 @@ void RemoteMasterEngine::onRemoteForegroundGained(HWND hwnd) {
 
 void RemoteMasterEngine::onRemoteForegroundLost(HWND hwnd) {
     // 恢复本地全局热键占用并即时解除 WindowKit 远控静音，消除与 FullscreenGuardWinEventProc 竞态导致的粘滞静音
+    const bool wasSuspended = HotkeyManager::instance().isRemoteSuspended() ||
+                              KeyboardHook::instance().isRemoteSuspended();
     applyRemoteSuspendedState(false);
+    // 防御极端场景下远程桌面/WSLg 引发的系统 WH_KEYBOARD_LL 静默脱钩：恢复时零开销按心跳自愈
+    if (wasSuspended && !m_mockActive.load(std::memory_order_acquire)) {
+        KeyboardHook::instance().ensureHealthyOnExternalTrigger();
+        if (m_hotkeyTunnelAtomic.load(std::memory_order_relaxed)) {
+            const bool zh = isUiLanguageChinese();
+            EventBus::instance().publish(ShowToastEvent{
+                trWCstrFor(zh,
+                           L"已离开远控模式，本机全局热键已恢复",
+                           L"Left remote desktop — local hotkeys restored")});
+        }
+    }
 
     // 关键状态重置：离开远控前台时，必须无条件复位 Win 键与右 Ctrl 状态机
     // 若离开前台时 Win 键处于按下态，主动向原远控窗口派发 KEYUP，消除远端 Win 键卡死粘滞隐患
@@ -1174,30 +1308,25 @@ bool RemoteMasterEngine::onLowLevelKeyboardEvent(const KBDLLHOOKSTRUCT& data, WP
                          : m_activeRemoteHwnd.load(std::memory_order_relaxed);
     if (!mockActive) {
         HWND actualFg = GetForegroundWindow();
-        if (!actualFg) {
-            m_isRemoteForeground.store(false, std::memory_order_relaxed);
-            m_winKeyDown.store(false, std::memory_order_relaxed);
-            return false;
-        }
-        if (actualFg != fg) {
+        if (!actualFg || actualFg != fg) {
             // 严禁在 WH_KEYBOARD_LL 内同步加锁执行 checkWindowIsRemote / OpenProcess；
-            // 先立即保守复位远控前台标志，再异步投递到主线程下一轮消息循环探测新窗口并更新原子缓存。
+            // 先立即保守复位远控前台标志，再异步投递到主线程下一轮消息循环探测新窗口（含无前台窗口时解除挂起）并更新原子缓存。
             m_isRemoteForeground.store(false, std::memory_order_relaxed);
             m_winKeyDown.store(false, std::memory_order_relaxed);
-            if (m_pendingProbeHwnd.exchange(actualFg, std::memory_order_acq_rel) != actualFg &&
+            const HWND probeToken = actualFg ? actualFg : reinterpret_cast<HWND>(static_cast<uintptr_t>(1));
+            if (m_pendingProbeHwnd.exchange(probeToken, std::memory_order_acq_rel) != probeToken &&
                 tools3000::core::MainThreadDispatcher::instance().isInitialized()) {
-                tools3000::core::MainThreadDispatcher::instance().postDeferred([this, actualFg]() {
-                    HWND expected = actualFg;
+                tools3000::core::MainThreadDispatcher::instance().postDeferred([this, probeToken]() {
+                    HWND expected = probeToken;
                     m_pendingProbeHwnd.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
                     if (m_mockActive.load(std::memory_order_acquire) ||
                         !m_enabledAtomic.load(std::memory_order_acquire)) {
                         return;
                     }
                     const HWND curFg = GetForegroundWindow();
-                    if (!curFg) return;
                     std::string procName;
                     bool rawInput = false;
-                    const bool remote = checkWindowIsRemote(curFg, &procName, &rawInput);
+                    const bool remote = curFg ? checkWindowIsRemote(curFg, &procName, &rawInput) : false;
                     m_activeRemoteIsRawInput.store(remote && rawInput, std::memory_order_relaxed);
                     const bool prevRemote = m_isRemoteForeground.exchange(remote, std::memory_order_relaxed);
                     const HWND prevHwnd = m_activeRemoteHwnd.exchange(remote ? curFg : nullptr, std::memory_order_relaxed);
@@ -1216,7 +1345,10 @@ bool RemoteMasterEngine::onLowLevelKeyboardEvent(const KBDLLHOOKSTRUCT& data, WP
                             std::lock_guard lock(m_mutex);
                             m_activeRemoteProcess.clear();
                         }
-                        if (prevRemote) {
+                        // 键盘钩子可能已先清除远控标志；窗口句柄或残留挂起态仍表示需要恢复本地快捷键。
+                        if (prevRemote || prevHwnd ||
+                            HotkeyManager::instance().isRemoteSuspended() ||
+                            KeyboardHook::instance().isRemoteSuspended()) {
                             onRemoteForegroundLost(prevHwnd);
                         }
                     }
@@ -1361,7 +1493,8 @@ void CALLBACK RemoteMasterEngine::winEventProc(
             std::lock_guard lock(engine.m_mutex);
             engine.m_activeRemoteProcess.clear();
         }
-        if (prevIsRemote) {
+        // 键盘钩子可能已先清除远控标志，仍需凭旧窗口句柄解除快捷键静音。
+        if (prevIsRemote || prevHwnd) {
             engine.onRemoteForegroundLost(prevHwnd);
         }
     }

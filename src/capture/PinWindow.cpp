@@ -342,7 +342,8 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
                                              const cv::Mat& cleanBaseImage,
                                              std::vector<MarkupElement> markupElements,
                                              bool autoStartLiveOcr,
-                                             std::vector<PinOcrBlock> precomputedTextBlocks) {
+                                             std::vector<PinOcrBlock> precomputedTextBlocks,
+                                             float initialScale) {
     if (image.empty()) return nullptr;
 
     auto pin = std::shared_ptr<PinWindow>(new PinWindow());
@@ -350,6 +351,12 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
     pin->m_lastInteractionTick = GetTickCount64();
     pin->m_origWidth = image.cols;
     pin->m_origHeight = image.rows;
+    const float safeInitialScale = std::clamp(initialScale, 0.1f, 5.0f);
+    pin->m_scale = safeInitialScale;
+    pin->m_zoomCurScale = static_cast<double>(safeInitialScale);
+    pin->m_zoomTargetScale = static_cast<double>(safeInitialScale);
+    const int initW = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(image.cols) * safeInitialScale)));
+    const int initH = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(image.rows) * safeInitialScale)));
     pin->m_sourceImage = image.clone();  // 保存原图，供右键"复制到剪贴板"
     if (!cleanBaseImage.empty() &&
         cleanBaseImage.cols == image.cols &&
@@ -370,7 +377,7 @@ std::shared_ptr<PinWindow> PinWindow::create(const cv::Mat& image, int x, int y,
         pin->m_groupId = s_activeGroupFilter;
     }
 
-    if (!pin->initWindow(GetModuleHandleW(nullptr), x, y, image.cols, image.rows)) {
+    if (!pin->initWindow(GetModuleHandleW(nullptr), x, y, initW, initH)) {
         LOG_ERROR("贴图窗口创建失败");
         return nullptr;
     }
@@ -1492,17 +1499,14 @@ bool savePinnedImage(HWND owner, const cv::Mat& image) {
     if (image.empty()) return false;
     const bool zh = tools3000::core::isUiLanguageChinese();
 
-    SYSTEMTIME now{};
-    GetLocalTime(&now);
-    wchar_t defaultName[80]{};
-    swprintf_s(defaultName, L"Tools3000_%04u%02u%02u_%02u%02u%02u.png",
-               now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    const std::wstring defaultName = buildTimestampedCaptureFileName(L"Tools3000", L"png");
 
     tools3000::core::FileDialogRequest req;
     req.mode = tools3000::core::FileDialogMode::SaveFile;
     req.ownerHwnd = owner;
     req.defaultExtension = L"png";
     req.defaultFileName = defaultName;
+    req.initialDirectory = resolveConfiguredCaptureSaveDirectory();
     req.filters = {
         {tools3000::core::trWCstrFor(zh, L"PNG 图片 (*.png)", L"PNG Image (*.png)"), L"*.png"},
         {tools3000::core::trWCstrFor(zh, L"JPEG 图片 (*.jpg;*.jpeg)", L"JPEG Image (*.jpg;*.jpeg)"), L"*.jpg;*.jpeg"},
@@ -1961,6 +1965,8 @@ void PinWindow::finishZoomAnimationAtScale(double finalScale, bool updateHudBadg
             m_renderTarget->Resize(D2D1::SizeU(rtW, rtH));
         }
     }
+    // 滚轮缩放动画收敛交回原窗口前，按终态分辨率同步升级/调整 D2D 纹理，杜绝放大后仍拉伸旧 LOD 模糊纹理
+    syncUploadedTextureResolutionIfNeeded(finalW, finalH);
     if (updateHudBadge) {
         showTransientHudBadge(
             std::format(L"{}%", static_cast<int>(std::lround(m_scale * 100.0f))),
@@ -2035,6 +2041,24 @@ void PinWindow::stopZoomAnimation(bool renderFinalSharpness, bool snapToTarget) 
     }
 }
 
+void PinWindow::syncUploadedTextureResolutionIfNeeded(int targetW, int targetH) {
+    if (m_folded || m_uploadedBitmapWidth <= 0 || m_uploadedBitmapHeight <= 0 ||
+        m_origWidth <= 0 || m_origHeight <= 0) {
+        return;
+    }
+    const bool needsHigherRes = shouldUpgradePinUploadedTexture(
+        m_origWidth, m_origHeight,
+        m_uploadedBitmapWidth, m_uploadedBitmapHeight,
+        targetW, targetH, m_scale);
+    const bool canShrinkToLod = shouldDownscalePinToLod(
+        m_origWidth, m_origHeight,
+        m_uploadedBitmapWidth, m_uploadedBitmapHeight,
+        m_scale);
+    if (needsHigherRes || canShrinkToLod) {
+        createRenderResources(activeDisplayImage());
+    }
+}
+
 void PinWindow::applyScaleAtAnchor(
     float newScale,
     POINT anchorScreenPt,
@@ -2077,19 +2101,8 @@ void PinWindow::applyScaleAtAnchor(
             m_renderTarget->Resize(D2D1::SizeU(rtW, rtH));
         }
     }
-    if (finalFrame && m_uploadedBitmapWidth > 0 && m_origWidth > 0) {
-        const uint64_t origPixels = static_cast<uint64_t>(m_origWidth) * static_cast<uint64_t>(m_origHeight);
-        const bool needsHigherRes =
-            (m_uploadedBitmapWidth < m_origWidth) &&
-            (static_cast<float>(newW) > static_cast<float>(m_uploadedBitmapWidth) * 1.02f ||
-             m_scale > PinMemoryConstants::kLodTextureScaleThreshold);
-        const bool canShrinkToLod =
-            (m_uploadedBitmapWidth == m_origWidth) &&
-            (origPixels >= PinMemoryConstants::kLodTextureMinOrigPixels) &&
-            (m_scale <= PinMemoryConstants::kLodTextureScaleThreshold);
-        if (needsHigherRes || canShrinkToLod) {
-            createRenderResources(activeDisplayImage());
-        }
+    if (finalFrame) {
+        syncUploadedTextureResolutionIfNeeded(newW, newH);
     }
     // 消除双重重绘：triggerInvalidate=false，仅由下方单次 render() 呈现
     showTransientHudBadge(
@@ -2179,20 +2192,7 @@ void PinWindow::setScale(float scale) {
         if (m_renderTarget) {
             m_renderTarget->Resize(D2D1::SizeU(w, h));
         }
-        if (m_uploadedBitmapWidth > 0 && m_origWidth > 0) {
-            const uint64_t origPixels = static_cast<uint64_t>(m_origWidth) * static_cast<uint64_t>(m_origHeight);
-            const bool needsHigherRes =
-                (m_uploadedBitmapWidth < m_origWidth) &&
-                (static_cast<float>(w) > static_cast<float>(m_uploadedBitmapWidth) * 1.02f ||
-                 m_scale > PinMemoryConstants::kLodTextureScaleThreshold);
-            const bool canShrinkToLod =
-                (m_uploadedBitmapWidth == m_origWidth) &&
-                (origPixels >= PinMemoryConstants::kLodTextureMinOrigPixels) &&
-                (m_scale <= PinMemoryConstants::kLodTextureScaleThreshold);
-            if (needsHigherRes || canShrinkToLod) {
-                createRenderResources(activeDisplayImage());
-            }
-        }
+        syncUploadedTextureResolutionIfNeeded(w, h);
         if (changed && IsWindowVisible(m_hwnd)) {
             showTransientHudBadge(
                 std::format(L"{}%", static_cast<int>(std::lround(m_scale * 100.0f))),
@@ -2481,20 +2481,7 @@ void PinWindow::toggleFold() {
         if (m_renderTarget) {
             m_renderTarget->Resize(D2D1::SizeU(w, h));
         }
-        if (m_uploadedBitmapWidth > 0 && m_origWidth > 0) {
-            const uint64_t origPixels = static_cast<uint64_t>(m_origWidth) * static_cast<uint64_t>(m_origHeight);
-            const bool needsHigherRes =
-                (m_uploadedBitmapWidth < m_origWidth) &&
-                (static_cast<float>(w) > static_cast<float>(m_uploadedBitmapWidth) * 1.02f ||
-                 m_scale > PinMemoryConstants::kLodTextureScaleThreshold);
-            const bool canShrinkToLod =
-                (m_uploadedBitmapWidth == m_origWidth) &&
-                (origPixels >= PinMemoryConstants::kLodTextureMinOrigPixels) &&
-                (m_scale <= PinMemoryConstants::kLodTextureScaleThreshold);
-            if (needsHigherRes || canShrinkToLod) {
-                createRenderResources(activeDisplayImage());
-            }
-        }
+        syncUploadedTextureResolutionIfNeeded(w, h);
         render();
     }
 }

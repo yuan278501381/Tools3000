@@ -517,11 +517,9 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
             const int dispH = static_cast<int>(std::lround(pinnedImg.rows * initialScale));
             const int spawnX = workRect.left + (workW - dispW) / 2;
             const int spawnY = workRect.top + (workH - dispH) / 2;
-            if (auto pin = PinWindow::create(pinnedImg, spawnX, spawnY)) {
-                if (initialScale < 0.995f) {
-                    pin->setScale(initialScale);
-                }
-            }
+            (void)PinWindow::create(
+                pinnedImg, spawnX, spawnY,
+                0.0f, {}, {}, {}, true, {}, initialScale);
             releaseScrollCaptureWorkingSet();
         });
         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
@@ -545,7 +543,8 @@ void ScreenCapture::finishScrollCaptureDelivery(const cv::Mat& finalImage, int f
             tools3000::core::FileDialogRequest req;
             req.mode = tools3000::core::FileDialogMode::SaveFile;
             req.defaultExtension = defExt;
-            req.defaultFileName = std::wstring(L"Tools3000_LongCapture.") + defExt;
+            req.defaultFileName = buildTimestampedCaptureFileName(L"Tools3000_LongCapture", defExt);
+            req.initialDirectory = resolveConfiguredCaptureSaveDirectory();
             req.initialFilterIndex = (defFmt == ImageFormat::JPEG) ? 2u
                                    : (defFmt == ImageFormat::BMP)  ? 3u
                                    : (defFmt == ImageFormat::WebP) ? 4u : 1u;
@@ -989,6 +988,45 @@ std::string ScreenCapture::generateSavePath(ImageFormat format) const {
     const std::filesystem::path saveDir = resolveCaptureSaveDirectoryPath(
         configuredDir, legacyDir, tools3000::core::WinUtils::getAppDataDirectory());
     return tools3000::core::WinUtils::wstringToUtf8((saveDir / oss.str()).wstring());
+}
+
+std::wstring buildTimestampedCaptureFileName(
+    std::wstring_view prefix,
+    std::wstring_view extension,
+    const SYSTEMTIME* fixedLocalTime) {
+    SYSTEMTIME st{};
+    if (fixedLocalTime) {
+        st = *fixedLocalTime;
+    } else {
+        GetLocalTime(&st);
+    }
+    const std::wstring safePrefix = prefix.empty() ? std::wstring(L"Tools3000") : std::wstring(prefix);
+    std::wstring safeExt(extension);
+    while (!safeExt.empty() && safeExt.front() == L'.') {
+        safeExt.erase(safeExt.begin());
+    }
+    if (safeExt.empty()) {
+        safeExt = L"png";
+    }
+    wchar_t stamp[64]{};
+    swprintf_s(stamp, L"%04u%02u%02u_%02u%02u%02u_%03u",
+               st.wYear, st.wMonth, st.wDay,
+               st.wHour, st.wMinute, st.wSecond,
+               st.wMilliseconds);
+    return safePrefix + L"_" + stamp + L"." + safeExt;
+}
+
+std::filesystem::path resolveConfiguredCaptureSaveDirectory() {
+    auto& config = tools3000::core::ConfigManager::instance();
+    const std::string configuredDir = config.get<std::string>("/capture/saveDirectory", "");
+    const std::string legacyDir = config.get<std::string>("/capture/savePath", "");
+    const std::filesystem::path saveDir = resolveCaptureSaveDirectoryPath(
+        configuredDir, legacyDir, tools3000::core::WinUtils::getAppDataDirectory());
+    std::error_code ec;
+    if (!saveDir.empty() && std::filesystem::exists(saveDir, ec) && std::filesystem::is_directory(saveDir, ec)) {
+        return saveDir;
+    }
+    return {};
 }
 
 std::string ScreenCapture::formatExtension(ImageFormat format) {

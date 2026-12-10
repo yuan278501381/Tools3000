@@ -24251,3 +24251,30 @@ TEST(OcrWorkbenchAndEphemeralOverlayTest, IndependentWorkbenchThreeViewsCleanLay
     EXPECT_EQ(TransientResultOverlay::activeCount(), 0u);
     TransientResultOverlay::closeAll();
 }
+
+TEST(CaptureAndPinRegressionTest, Issues186And191PinLodUpgradeAndTimestampedSaveNames) {
+    using namespace tools3000::capture;
+
+    // 1. Issue #186 回归：普通长截图（如 1400x4000 = 5.6MP）不再被误降为模糊 LOD；超大 16MP+ 巨图缩小时才进 LOD 且放大必升级全清
+    EXPECT_FALSE(shouldDownscalePinToLod(1400, 4000, 1400, 4000, 0.35f));
+    EXPECT_TRUE(shouldDownscalePinToLod(4096, 4096, 4096, 4096, 0.30f));
+    EXPECT_FALSE(shouldDownscalePinToLod(4096, 4096, 4096, 4096, 0.60f));
+    EXPECT_TRUE(shouldUpgradePinUploadedTexture(4096, 4096, 1200, 1200, 1200, 1200, 0.60f));
+    EXPECT_TRUE(shouldUpgradePinUploadedTexture(4096, 4096, 1200, 1200, 1400, 1400, 0.34f));
+    EXPECT_FALSE(shouldUpgradePinUploadedTexture(4096, 4096, 4096, 4096, 2000, 2000, 0.50f));
+
+    // 2. Issue #191(2) 回归：Ctrl+S / 长截图另存为生成唯一毫秒时间戳文件名，避免连拍覆盖
+    SYSTEMTIME t1{};
+    t1.wYear = 2026; t1.wMonth = 12; t1.wDay = 10;
+    t1.wHour = 14; t1.wMinute = 5; t1.wSecond = 9; t1.wMilliseconds = 42;
+    SYSTEMTIME t2 = t1;
+    t2.wMilliseconds = 43;
+
+    const std::wstring name1 = buildTimestampedCaptureFileName(L"Tools3000", L"png", &t1);
+    const std::wstring name2 = buildTimestampedCaptureFileName(L"Tools3000", L".jpg", &t2);
+    const std::wstring longName = buildTimestampedCaptureFileName(L"Tools3000_LongCapture", L"png", &t1);
+    EXPECT_EQ(name1, L"Tools3000_20261210_140509_042.png");
+    EXPECT_EQ(name2, L"Tools3000_20261210_140509_043.jpg");
+    EXPECT_EQ(longName, L"Tools3000_LongCapture_20261210_140509_042.png");
+    EXPECT_NE(name1, name2);
+}
