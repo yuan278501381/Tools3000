@@ -1373,5 +1373,8 @@
   "QR Code Result": "二維碼辨識結果",
   "TXT": "文字",
   "Scan QR Code": "辨識二維碼",
-  "Scan QR code": "辨識二維碼"
+  "Scan QR code": "辨識二維碼",
+  "Remote desktop active — local hotkeys temporarily paused": "已進入遠端模式，本機全域熱鍵暫時讓出",
+  "Left remote desktop — local hotkeys restored": "已離開遠端模式，本機全域熱鍵已恢復",
+  "Select Folder for Pinned Search": "選擇固定搜尋資料夾"
 }

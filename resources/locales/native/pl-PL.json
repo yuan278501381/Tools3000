@@ -1373,5 +1373,8 @@
   "QR Code Result": "Wynik kodu QR",
   "TXT": "TXT",
   "Scan QR Code": "Skanuj kod QR",
-  "Scan QR code": "Skanuj kod QR"
+  "Scan QR code": "Skanuj kod QR",
+  "Remote desktop active — local hotkeys temporarily paused": "Pulpit zdalny aktywny — lokalne skróty tymczasowo wstrzymane",
+  "Left remote desktop — local hotkeys restored": "Opuszczono pulpit zdalny — lokalne skróty przywrócone",
+  "Select Folder for Pinned Search": "Wybierz folder dla przypiętego wyszukiwania"
 }
