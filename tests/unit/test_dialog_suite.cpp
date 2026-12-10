@@ -12,6 +12,7 @@
 #include "dialog/PathMemoryManager.h"
 #include "dialog/ExplorerTracker.h"
 #include "dialog/DialogNavigator.h"
+#include "dialog/SystemRecentFolders.h"
 #include "core/config/ConfigManager.h"
 #include "core/utils/WinUtils.h"
 
@@ -25,3 +26,4 @@
 #include <vector>
 
 #include "test_dialog.inc"
+#include "test_dialog_system_recent.inc"

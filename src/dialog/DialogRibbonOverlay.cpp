@@ -11,6 +11,7 @@
 #include "DialogNavigator.h"
 #include "ExplorerTracker.h"
 #include "PathMemoryManager.h"
+#include "SystemRecentFolders.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/i18n/UiI18n.h"
@@ -227,6 +228,49 @@ std::vector<WorkspaceDirRef> collectWorkspaceDirectoriesFromConfig() {
     } catch (...) {
     }
     return out;
+}
+
+// 「最近」菜单：最多列出的其他最近文件夹数（当前应用的上次位置另计）
+constexpr size_t kRecentMenuMaxFolders = 12;
+// 按钮角标与快速搜索候选可接受较旧快照；弹出菜单时要求较新的快照
+constexpr uint32_t kSystemRecentBackgroundMaxAgeMs = 60000;
+constexpr uint32_t kSystemRecentMenuMaxAgeMs = 3000;
+
+/// 合并 Tools3000 记忆与 Windows 最近位置，生成「最近」菜单模型（任何读取失败都退化为仅 Tools3000 记录）
+RecentFolderMenuModel buildRecentFolderMenuModel(const std::string& processName, uint32_t systemMaxAgeMs) {
+    auto& memory = PathMemoryManager::instance();
+    const std::string appPath = (!processName.empty() && memory.isPerAppMemoryEnabled())
+        ? memory.getEffectiveAppPath(processName)
+        : std::string{};
+    SystemRecentSnapshot system;
+    if (memory.isIncludeSystemRecentEnabled()) {
+        try {
+            system = SystemRecentFolders::instance().snapshot(systemMaxAgeMs);
+        } catch (...) {
+            system = SystemRecentSnapshot{};
+        }
+    }
+    return SystemRecentFolders::buildMenuModel(
+        processName, appPath, memory.getRecentPaths(10), system, kRecentMenuMaxFolders);
+}
+
+/// 菜单显示用的应用名：去掉目录与 .exe 后缀（C:\...\WINWORD.EXE -> WINWORD）
+std::wstring recentMenuAppLabel(const std::string& processName) {
+    std::wstring name = tools3000::core::WinUtils::utf8ToWstring(processName);
+    const size_t slash = name.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) name.erase(0, slash + 1);
+    if (name.size() > 4 && _wcsicmp(name.c_str() + name.size() - 4, L".exe") == 0) {
+        name.resize(name.size() - 4);
+    }
+    return name;
+}
+
+/// 原生菜单中 & 为助记符前缀，路径中的 & 需转义为 &&
+std::wstring escapeMenuText(std::wstring text) {
+    for (size_t pos = text.find(L'&'); pos != std::wstring::npos; pos = text.find(L'&', pos + 2)) {
+        text.insert(pos, 1, L'&');
+    }
+    return text;
 }
 
 }  // namespace
@@ -1249,8 +1293,9 @@ void DialogRibbonOverlay::updateButtonsLayout(float dpiScale, int maxAvailableWi
     float recentBadgeW = 0.0f;
     float recentW = 0.0f;
     try {
-        auto recentList = PathMemoryManager::instance().getRecentPaths(5);
-        recentCount = static_cast<int>(recentList.size());
+        // 角标 = 菜单条目数：当前应用上次位置 + Tools3000 记录 + Windows 最近位置（调用方已持有 m_mutex）
+        const auto recentModel = buildRecentFolderMenuModel(m_targetProcess, kSystemRecentBackgroundMaxAgeMs);
+        recentCount = static_cast<int>((std::min)(recentModel.totalCount(), static_cast<size_t>(99)));
         recentTextW = measureText(recentLabel, false) + 2.0f * safeScale;
         const float badgeDigitsW = measureWithFormat(std::to_wstring(recentCount), m_badgeFormat.Get());
         recentBadgeW = (std::max)(16.0f * safeScale, badgeDigitsW + 8.0f * safeScale);
@@ -1902,17 +1947,16 @@ void DialogRibbonOverlay::onLButtonDown(int x, int y) {
 }
 
 void DialogRibbonOverlay::showRecentMenu(int screenX, int screenY, bool rightAlign) {
-    const std::vector<std::string> localRecentList = PathMemoryManager::instance().getRecentPaths(10);
-    if (localRecentList.empty()) return;
-
     HWND localHwnd = nullptr;
     HWND localTargetDialog = nullptr;
     DWORD localTargetPid = 0;
+    std::string localTargetProcess;
     {
         std::lock_guard lock(m_mutex);
         localHwnd = m_hwnd;
         localTargetDialog = m_targetDialog;
         localTargetPid = m_targetProcessId;
+        localTargetProcess = m_targetProcess;
         m_menuOpen = true;
     }
     if (!localHwnd || !IsWindow(localHwnd)) {
@@ -1921,11 +1965,37 @@ void DialogRibbonOverlay::showRecentMenu(int screenX, int screenY, bool rightAli
         return;
     }
 
+    // 菜单分两段：① 当前应用上次打开 / 保存的位置；② 其他最近文件夹（Tools3000 记录 + Windows 最近位置）
+    const RecentFolderMenuModel model = buildRecentFolderMenuModel(localTargetProcess, kSystemRecentMenuMaxAgeMs);
+    std::vector<std::string> localRecentList;
+    localRecentList.reserve(model.totalCount());
+
     tools3000::core::WinUtils::applyNativeMenuTheme();
     HMENU hMenu = CreatePopupMenu();
-    for (size_t i = 0; i < localRecentList.size(); ++i) {
-        std::wstring itemText = tools3000::core::WinUtils::utf8ToWstring(localRecentList[i]);
-        AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(1000 + i), itemText.c_str());
+    auto appendHeader = [&](const std::wstring& text) {
+        AppendMenuW(hMenu, MF_STRING | MF_GRAYED | MF_DISABLED, 0, escapeMenuText(text).c_str());
+    };
+    auto appendFolder = [&](const RecentFolderEntry& entry) {
+        std::wstring itemText = escapeMenuText(tools3000::core::WinUtils::utf8ToWstring(entry.path));
+        if (entry.source == RecentFolderSource::AppLastVisited && !entry.processName.empty()) {
+            // 制表符后的文字右对齐显示：标明该位置来自哪个应用的上次打开 / 保存
+            itemText += L"\t" + escapeMenuText(recentMenuAppLabel(entry.processName));
+        }
+        AppendMenuW(hMenu, MF_STRING, static_cast<UINT_PTR>(1000 + localRecentList.size()), itemText.c_str());
+        localRecentList.push_back(entry.path);
+    };
+    if (!model.thisApp.empty()) {
+        appendHeader(tools3000::core::trFmtW(L"{0} 上次使用的位置", L"Last used in {0}",
+                                             {recentMenuAppLabel(localTargetProcess)}));
+        for (const auto& entry : model.thisApp) appendFolder(entry);
+    }
+    if (!model.recent.empty()) {
+        if (!model.thisApp.empty()) AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+        appendHeader(tools3000::core::trW(L"最近使用的文件夹", L"Recent folders"));
+        for (const auto& entry : model.recent) appendFolder(entry);
+    }
+    if (localRecentList.empty()) {
+        appendHeader(tools3000::core::trW(L"暂无最近使用的文件夹", L"No recent folders yet"));
     }
 
     SetForegroundWindow(localHwnd);
@@ -2246,6 +2316,20 @@ std::vector<InlineSearchEntry> DialogRibbonOverlay::collectLocalCandidates(
     // 4. 全局最近使用目录 (MRU)
     for (const auto& p : PathMemoryManager::instance().getRecentPaths(10)) {
         tryPush(p, InlineSearchSource::Recent);
+    }
+
+    // 5. Windows 记录的最近位置：各应用上次打开 / 保存的文件夹、最近保存或打开的文件所在文件夹、最近使用的项目
+    if (PathMemoryManager::instance().isIncludeSystemRecentEnabled()) {
+        try {
+            const SystemRecentSnapshot system =
+                SystemRecentFolders::instance().snapshot(kSystemRecentBackgroundMaxAgeMs);
+            for (const auto* list : {&system.appLastVisited, &system.savedOrOpened, &system.recentItems}) {
+                for (const auto& entry : *list) {
+                    tryPush(entry.path, InlineSearchSource::Recent);
+                }
+            }
+        } catch (...) {
+        }
     }
 
     return out;

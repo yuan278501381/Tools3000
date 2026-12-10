@@ -1376,5 +1376,8 @@
   "Scan QR code": "Распознать QR-код",
   "Remote desktop active — local hotkeys temporarily paused": "Удалённый рабочий стол активен — локальные горячие клавиши приостановлены",
   "Left remote desktop — local hotkeys restored": "Выход из удалённого рабочего стола — локальные горячие клавиши восстановлены",
-  "Select Folder for Pinned Search": "Выберите папку для закреплённого поиска"
+  "Select Folder for Pinned Search": "Выберите папку для закреплённого поиска",
+  "Last used in {0}": "Последнее место в {0}",
+  "Recent folders": "Недавние папки",
+  "No recent folders yet": "Недавних папок пока нет"
 }

@@ -3079,6 +3079,8 @@
     "enableDesc": "Optimalkan dialog Buka/Simpan berkas dengan ingatan jalur dan navigasi instan",
     "perAppMemory": "Ingatan Jalur Per Aplikasi",
     "perAppMemoryDesc": "Ingat folder terakhir yang dipilih untuk tiap aplikasi (mis. Word, Excel, VS Code) dan pulihkan secara otomatis",
+    "includeSystemRecent": "Sertakan lokasi terbaru Windows di Terbaru",
+    "includeSystemRecentDesc": "Tampilkan juga folder Buka/Simpan terakhir setiap aplikasi dan folder dari file yang baru disimpan atau dibuka yang diingat Windows, sehingga menu Terbaru dan pencarian cepat tetap berfungsi bahkan untuk aplikasi yang belum Anda gunakan sejak memasang Tools3000. Dibaca secara lokal; tidak ada yang keluar dari PC Anda.",
     "quickSwitch": "Lompat Cepat ke Folder Pengelola Berkas Aktif",
     "quickSwitchDesc": "Mengaktifkan lompatan satu tombol ke tab aktif pengelola berkas terakhir di dalam dialog Buka/Simpan dan menampilkan pintasan sinkronisasi pada bilah mengambang",
     "ribbonGroup": "Bilah Alat Pintasan Dialog Berkas",

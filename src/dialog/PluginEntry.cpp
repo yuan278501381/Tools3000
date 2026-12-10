@@ -143,6 +143,7 @@ private:
                 {"inlineSearchEnabled", mgr.isInlineSearchEnabled()},
                 {"directTypeInDialog", mgr.isDirectTypeInDialogEnabled()},
                 {"directTypeInExplorer", mgr.isDirectTypeInExplorerEnabled()},
+                {"includeSystemRecent", mgr.isIncludeSystemRecentEnabled()},
                 {"ribbonPosition", mgr.getRibbonPosition()},
                 {"quickJumpHotkey", mgr.getQuickJumpHotkey()},
                 {"inlineSearchHotkey", mgr.getInlineSearchHotkey()}
@@ -183,6 +184,9 @@ private:
             }
             if (params.contains("directTypeInExplorer") && params["directTypeInExplorer"].is_boolean()) {
                 mgr.setDirectTypeInExplorerEnabled(params["directTypeInExplorer"].get<bool>());
+            }
+            if (params.contains("includeSystemRecent") && params["includeSystemRecent"].is_boolean()) {
+                mgr.setIncludeSystemRecentEnabled(params["includeSystemRecent"].get<bool>());
             }
             if (params.contains("ribbonPosition") && params["ribbonPosition"].is_string()) {
                 mgr.setRibbonPosition(params["ribbonPosition"].get<std::string>());

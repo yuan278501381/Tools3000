@@ -1376,5 +1376,8 @@
   "Scan QR code": "مسح رمز QR",
   "Remote desktop active — local hotkeys temporarily paused": "سطح المكتب البعيد نشط — تم إيقاف الاختصارات المحلية مؤقتًا",
   "Left remote desktop — local hotkeys restored": "تمت مغادرة سطح المكتب البعيد — تمت استعادة الاختصارات المحلية",
-  "Select Folder for Pinned Search": "اختر مجلدًا للبحث المثبّت"
+  "Select Folder for Pinned Search": "اختر مجلدًا للبحث المثبّت",
+  "Last used in {0}": "آخر استخدام في {0}",
+  "Recent folders": "المجلدات الأخيرة",
+  "No recent folders yet": "لا توجد مجلدات حديثة بعد"
 }

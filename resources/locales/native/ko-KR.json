@@ -1376,5 +1376,8 @@
   "Scan QR code": "QR 코드 인식",
   "Remote desktop active — local hotkeys temporarily paused": "원격 데스크톱 활성 — 로컬 단축키 일시 중지됨",
   "Left remote desktop — local hotkeys restored": "원격 데스크톱 종료 — 로컬 단축키 복원됨",
-  "Select Folder for Pinned Search": "고정 검색용 폴더 선택"
+  "Select Folder for Pinned Search": "고정 검색용 폴더 선택",
+  "Last used in {0}": "{0}에서 마지막으로 사용한 위치",
+  "Recent folders": "최근 폴더",
+  "No recent folders yet": "아직 최근 폴더가 없습니다"
 }

@@ -57,6 +57,10 @@ public:
     bool isDirectTypeInExplorerEnabled() const;
     void setDirectTypeInExplorerEnabled(bool enabled);
 
+    // 「最近」菜单与快速搜索是否合并 Windows 自身记录的最近位置（各应用上次打开 / 保存位置等）
+    bool isIncludeSystemRecentEnabled() const;
+    void setIncludeSystemRecentEnabled(bool enabled);
+
     std::string getRibbonPosition() const;
     void setRibbonPosition(const std::string& pos);
 
@@ -121,6 +125,7 @@ private:
     bool m_inlineSearchEnabled{true};
     bool m_directTypeInDialog{true};
     bool m_directTypeInExplorer{false};
+    bool m_includeSystemRecent{true};
     std::string m_ribbonPosition{"top-right"};
     std::string m_quickJumpHotkey{"Ctrl+G"};
     std::string m_inlineSearchHotkey{"Ctrl+Shift+G"};
