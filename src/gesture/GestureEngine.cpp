@@ -842,6 +842,9 @@ void GestureEngine::uninstallForegroundWatch() {
 
 void GestureEngine::inspectForegroundIntegrity(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd)) return;
+    // 当前进程已处于管理员提权态时，WH_MOUSE_LL 天然可观测高完整性窗口，直接零 OpenProcess 退出，
+    // 彻底避免每次前台切窗（尤其是启动瞬间前台为 explorer.exe 时）对目标进程执行无意义句柄/令牌查询
+    if (tools3000::core::WinUtils::isCurrentProcessElevated()) return;
 
     wchar_t cls[256] = {};
     GetClassNameW(hwnd, cls, 256);
