@@ -6376,7 +6376,23 @@ TEST(UiI18nTest, StrictLazySingleCatalogLoadingFallbackMigrationAndLoggerBilingu
 TEST(UiI18nTest, CustomLanguagePackValidationOverrideExtensionAndHotReload) {
     using namespace tools3000::core;
 
-    const auto tempRoot = std::filesystem::temp_directory_path() /
+    // GitHub Runner 等环境的 %TEMP% 可能为 8.3 短路径（如 C:\Users\RUNNER~1），而 ConfigManager::initialize 经
+    // WinUtils::resolveTrustedDirectoryPath (std::filesystem::canonical) 解析后得到长路径（runneradmin）；
+    // 统一经 GetLongPathNameW 展开临时根目录，确保第 0 步默认自定义语言包目录比对跨环境严格一致。
+    const auto longTempDir = [] {
+        const std::wstring raw = std::filesystem::temp_directory_path().wstring();
+        const DWORD needed = GetLongPathNameW(raw.c_str(), nullptr, 0);
+        if (needed > 1 && needed < 32768) {
+            std::wstring out(static_cast<size_t>(needed), L'\0');
+            const DWORD written = GetLongPathNameW(raw.c_str(), out.data(), needed);
+            if (written > 0 && written < needed) {
+                out.resize(static_cast<size_t>(written));
+                return std::filesystem::path(out);
+            }
+        }
+        return std::filesystem::path(raw);
+    }();
+    const auto tempRoot = longTempDir /
         (L"Tools3000_UiI18nCustomPackTest_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
          std::to_wstring(GetTickCount64()));
     const auto tempCfgDir = tempRoot / L"config";
