@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "tools3000_picasa_viewer"
-version = "1.6.43"
+version = "1.6.44"
 dependencies = [
  "flate2",
  "gif",
