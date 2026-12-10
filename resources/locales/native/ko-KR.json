@@ -1373,5 +1373,8 @@
   "QR Code Result": "QR 코드 인식 결과",
   "TXT": "텍스트",
   "Scan QR Code": "QR 코드 인식",
-  "Scan QR code": "QR 코드 인식"
+  "Scan QR code": "QR 코드 인식",
+  "Remote desktop active — local hotkeys temporarily paused": "원격 데스크톱 활성 — 로컬 단축키 일시 중지됨",
+  "Left remote desktop — local hotkeys restored": "원격 데스크톱 종료 — 로컬 단축키 복원됨",
+  "Select Folder for Pinned Search": "고정 검색용 폴더 선택"
 }
