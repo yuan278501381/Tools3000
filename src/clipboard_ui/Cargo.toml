@@ -1,6 +1,6 @@
 [package]
 name = "tools3000_clipboard_ui"
-version = "1.6.43"
+version = "1.6.44"
 edition = "2021"
 description = "Tools3000 native in-process Slint/Rust Clipboard History UI host (zero WebView2, 16 languages + RTL, virtualized 5000-item list)"
 license = "GPL-3.0-only"
