@@ -1376,5 +1376,8 @@
   "Scan QR code": "Ler QR code",
   "Remote desktop active — local hotkeys temporarily paused": "Área de trabalho remota ativa — atalhos locais pausados temporariamente",
   "Left remote desktop — local hotkeys restored": "Saiu da área de trabalho remota — atalhos locais restaurados",
-  "Select Folder for Pinned Search": "Selecionar pasta para pesquisa fixada"
+  "Select Folder for Pinned Search": "Selecionar pasta para pesquisa fixada",
+  "Last used in {0}": "Usado por último em {0}",
+  "Recent folders": "Pastas recentes",
+  "No recent folders yet": "Nenhuma pasta recente ainda"
 }

@@ -3079,6 +3079,8 @@
     "enableDesc": "Enhance Open/Save file dialogs with path recall and instant navigation",
     "perAppMemory": "Per-Application Path Memory",
     "perAppMemoryDesc": "Remember the last selected folder for each app (e.g. Word, Excel, VS Code) and restore it automatically",
+    "includeSystemRecent": "Include Windows recent locations in Recent",
+    "includeSystemRecentDesc": "Also list each app's last Open/Save folder and the folders of recently saved or opened files that Windows remembers, so the Recent menu and quick search work even for apps you have not used since installing Tools3000. Read locally; nothing leaves your PC.",
     "quickSwitch": "Quick Jump to Active File Manager Folder",
     "quickSwitchDesc": "Enables one-key jumping to the active tab of your most recently used file manager inside Open/Save dialogs and shows the sync shortcut on the floating ribbon",
     "ribbonGroup": "File Dialog Shortcut Toolbar",

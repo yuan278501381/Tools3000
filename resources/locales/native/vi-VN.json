@@ -1376,5 +1376,8 @@
   "Scan QR code": "Quét mã QR",
   "Remote desktop active — local hotkeys temporarily paused": "Đang điều khiển từ xa — tạm dừng phím tắt cục bộ",
   "Left remote desktop — local hotkeys restored": "Đã rời điều khiển từ xa — đã khôi phục phím tắt cục bộ",
-  "Select Folder for Pinned Search": "Chọn thư mục cho tìm kiếm đã ghim"
+  "Select Folder for Pinned Search": "Chọn thư mục cho tìm kiếm đã ghim",
+  "Last used in {0}": "Dùng lần cuối trong {0}",
+  "Recent folders": "Thư mục gần đây",
+  "No recent folders yet": "Chưa có thư mục gần đây"
 }

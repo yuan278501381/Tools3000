@@ -3079,6 +3079,8 @@
     "enableDesc": "Aprimora janelas Abrir/Salvar com memória de pastas e navegação instantânea",
     "perAppMemory": "Memória de caminhos por aplicativo",
     "perAppMemoryDesc": "Lembra a última pasta escolhida em cada programa (ex.: Word, Excel, VS Code) e restaura automaticamente",
+    "includeSystemRecent": "Incluir locais recentes do Windows em Recentes",
+    "includeSystemRecentDesc": "Também lista a última pasta de Abrir/Salvar de cada aplicativo e as pastas de arquivos salvos ou abertos recentemente que o Windows lembra, para que o menu Recentes e a busca rápida funcionem mesmo em aplicativos que você ainda não usou desde a instalação do Tools3000. Leitura apenas local; nada sai do seu PC.",
     "quickSwitch": "Ativar salto rápido para a pasta do gerenciador de arquivos",
     "quickSwitchDesc": "Permite pular com um atalho para a aba ativa do gerenciador de arquivos usado mais recentemente em diálogos Abrir/Salvar e exibe o botão na barra flutuante",
     "ribbonGroup": "Barra de Atalhos em Diálogos de Arquivo",

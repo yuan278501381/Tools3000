@@ -1376,5 +1376,8 @@
   "Scan QR code": "QR kodu tara",
   "Remote desktop active — local hotkeys temporarily paused": "Uzak masaüstü etkin — yerel kısayollar geçici olarak duraklatıldı",
   "Left remote desktop — local hotkeys restored": "Uzak masaüstünden çıkıldı — yerel kısayollar geri yüklendi",
-  "Select Folder for Pinned Search": "Sabitlenmiş Arama için Klasör Seç"
+  "Select Folder for Pinned Search": "Sabitlenmiş Arama için Klasör Seç",
+  "Last used in {0}": "{0} uygulamasında son kullanılan",
+  "Recent folders": "Son klasörler",
+  "No recent folders yet": "Henüz son klasör yok"
 }

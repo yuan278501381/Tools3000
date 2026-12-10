@@ -3079,6 +3079,8 @@
     "enableDesc": "Öffnen-/Speichern-Dialoge mit Pfadspeicher und Schnellnavigation erweitern",
     "perAppMemory": "Pfadspeicher pro Anwendung",
     "perAppMemoryDesc": "Zuletzt gewählten Ordner für jede App (z. B. Word, Excel, VS Code) merken und automatisch wiederherstellen",
+    "includeSystemRecent": "Windows-Verlauf in „Zuletzt“ einbeziehen",
+    "includeSystemRecentDesc": "Zeigt zusätzlich den letzten Öffnen/Speichern-Ordner jeder App sowie die Ordner kürzlich gespeicherter oder geöffneter Dateien, die Windows sich merkt. So funktionieren das Menü „Zuletzt“ und die Schnellsuche auch für Apps, die Sie seit der Installation von Tools3000 noch nicht verwendet haben. Wird nur lokal gelesen; nichts verlässt Ihren PC.",
     "quickSwitch": "Schnellsprung zum aktiven Dateimanager-Ordner",
     "quickSwitchDesc": "Ermöglicht den Sprung per Tastenkürzel zum aktiven Tab des zuletzt verwendeten Dateimanagers in Öffnen-/Speichern-Dialogen und zeigt das Synchronisations-Tastenkürzel in der schwebenden Leiste",
     "ribbonGroup": "Schnellzugriffsleiste für Dateidialoge",

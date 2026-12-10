@@ -1376,5 +1376,8 @@
   "Scan QR code": "辨識二維碼",
   "Remote desktop active — local hotkeys temporarily paused": "已進入遠端模式，本機全域熱鍵暫時讓出",
   "Left remote desktop — local hotkeys restored": "已離開遠端模式，本機全域熱鍵已恢復",
-  "Select Folder for Pinned Search": "選擇固定搜尋資料夾"
+  "Select Folder for Pinned Search": "選擇固定搜尋資料夾",
+  "Last used in {0}": "{0} 上次使用的位置",
+  "Recent folders": "最近使用的資料夾",
+  "No recent folders yet": "尚無最近使用的資料夾"
 }

@@ -46,6 +46,7 @@ interface DialogConfig {
   inlineSearchEnabled: boolean;
   directTypeInDialog: boolean;
   directTypeInExplorer: boolean;
+  includeSystemRecent: boolean;
   ribbonPosition: string;
   quickJumpHotkey: string;
   inlineSearchHotkey: string;
@@ -68,6 +69,7 @@ const DEFAULT_DIALOG_CONFIG: DialogConfig = {
   inlineSearchEnabled: true,
   directTypeInDialog: true,
   directTypeInExplorer: false,
+  includeSystemRecent: true,
   ribbonPosition: 'top-right',
   quickJumpHotkey: 'Ctrl+G',
   inlineSearchHotkey: 'Ctrl+Shift+G',
@@ -601,6 +603,17 @@ export const DialogEnhancerPage: FC = () => {
                   )}
                 </div>
               </SubSettingGroup>
+              <Toggle
+                id="dialog-include-system-recent"
+                label={t('dialog.includeSystemRecent', 'Include Windows recent locations in Recent')}
+                description={t(
+                  'dialog.includeSystemRecentDesc',
+                  "Also list each app's last Open/Save folder and the folders of recently saved or opened files that Windows remembers, so the Recent menu and quick search work even for apps you have not used since installing Tools3000. Read locally; nothing leaves your PC."
+                )}
+                checked={config.includeSystemRecent}
+                disabled={!config.enabled}
+                onChange={(v) => updateConfig({ includeSystemRecent: v })}
+              />
             </Card>
           </SettingGroup>
 

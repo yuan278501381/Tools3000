@@ -1376,5 +1376,8 @@
   "Scan QR code": "Pindai kode QR",
   "Remote desktop active — local hotkeys temporarily paused": "Desktop jarak jauh aktif — pintasan lokal dijeda sementara",
   "Left remote desktop — local hotkeys restored": "Keluar dari desktop jarak jauh — pintasan lokal dipulihkan",
-  "Select Folder for Pinned Search": "Pilih Folder untuk Pencarian Disematkan"
+  "Select Folder for Pinned Search": "Pilih Folder untuk Pencarian Disematkan",
+  "Last used in {0}": "Terakhir digunakan di {0}",
+  "Recent folders": "Folder terbaru",
+  "No recent folders yet": "Belum ada folder terbaru"
 }

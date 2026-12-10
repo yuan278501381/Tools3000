@@ -1376,5 +1376,8 @@
   "Scan QR code": "Scansiona codice QR",
   "Remote desktop active — local hotkeys temporarily paused": "Desktop remoto attivo — scorciatoie locali temporaneamente in pausa",
   "Left remote desktop — local hotkeys restored": "Desktop remoto chiuso — scorciatoie locali ripristinate",
-  "Select Folder for Pinned Search": "Seleziona cartella per ricerca fissata"
+  "Select Folder for Pinned Search": "Seleziona cartella per ricerca fissata",
+  "Last used in {0}": "Ultimo utilizzo in {0}",
+  "Recent folders": "Cartelle recenti",
+  "No recent folders yet": "Nessuna cartella recente"
 }

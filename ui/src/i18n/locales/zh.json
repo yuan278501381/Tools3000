@@ -3079,6 +3079,8 @@
     "enableDesc": "在第三方软件弹出打开/保存对话框时提供路径记忆与快速跳转增强",
     "perAppMemory": "按应用程序独立记忆路径",
     "perAppMemoryDesc": "自动记录每个软件（如 Word、Excel、VS Code）最后选择的文件夹，再次打开时自动就位",
+    "includeSystemRecent": "「最近」中包含 Windows 记录的最近位置",
+    "includeSystemRecentDesc": "同时列出 Windows 记住的各应用上次打开 / 保存的文件夹，以及最近保存或打开的文件所在文件夹；即使是安装 Tools3000 之后还没用过的应用，「最近」菜单与快速搜索也能直接使用。仅在本机读取，不会上传。",
     "quickSwitch": "启用文件管理器当前目录一键直达",
     "quickSwitchDesc": "支持快捷键在文件对话框中一键跳至最近激活的文件管理器当前标签页目录，并在悬浮工具条中显示同步入口",
     "ribbonGroup": "文件对话框顶部快捷工具条",
