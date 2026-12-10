@@ -1263,25 +1263,19 @@ pub fn is_process_elevated(pid: u32) -> bool {
     }
 }
 
-/// 安全读取同位宽可读进程 PEB 命令行并剥离首个可执行文件路径，提取启动 CLI 参数
-/// 对受保护进程/提权跨权进程/异常结构安全降级返回空串，绝不崩溃
+/// 通过 ntdll!NtQueryInformationProcess(ProcessCommandLineInformation = 60)
+/// 以最小只读权限 (PROCESS_QUERY_LIMITED_INFORMATION) 安全直读目标进程命令行并剥离首个可执行文件路径。
+/// 全程零 PROCESS_VM_READ、零 ReadProcessMemory，天然兼容 x64/ARM64 且避免触发企业 EDR 内存攻击防护。
 pub fn query_process_command_line_args(pid: u32) -> String {
-    use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    use windows::Win32::System::Threading::PROCESS_VM_READ;
 
     if pid <= 4 {
         return String::new();
     }
 
-    #[repr(C)]
-    struct ProcessBasicInfo {
-        reserved1: usize,
-        peb_base_address: usize,
-        reserved2: [usize; 2],
-        unique_process_id: usize,
-        reserved3: usize,
-    }
+    const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+    const MAX_CMDLINE_BUFFER_BYTES: usize = 1024 * 1024;
+
     #[repr(C)]
     struct UnicodeString {
         length: u16,
@@ -1300,8 +1294,7 @@ pub fn query_process_command_line_args(pid: u32) -> String {
     ) -> i32;
 
     unsafe {
-        let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, false, pid)
-        else {
+        let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return String::new();
         };
         let ntdll = to_wide("ntdll.dll");
@@ -1314,85 +1307,56 @@ pub fn query_process_command_line_args(pid: u32) -> String {
             return String::new();
         };
 
-        let mut pbi = ProcessBasicInfo {
-            reserved1: 0,
-            peb_base_address: 0,
-            reserved2: [0; 2],
-            unique_process_id: 0,
-            reserved3: 0,
-        };
-        let mut ret = 0u32;
+        let mut required: u32 = 0;
+        let _ = nt_query(
+            proc,
+            PROCESS_COMMAND_LINE_INFORMATION,
+            std::ptr::null_mut(),
+            0,
+            &mut required,
+        );
+        let req_bytes = required as usize;
+        if req_bytes < size_of::<UnicodeString>() || req_bytes > MAX_CMDLINE_BUFFER_BYTES {
+            let _ = CloseHandle(proc);
+            return String::new();
+        }
+
+        // 以 u64 对齐分配接收缓冲，确保 UnicodeString 头与紧随其后的 UTF-16LE 缓冲区严格满足自然对齐
+        let alloc_bytes = req_bytes.saturating_add(64);
+        let qword_len = alloc_bytes.div_ceil(size_of::<u64>());
+        let mut backing = vec![0u64; qword_len];
+        let buf_ptr = backing.as_mut_ptr() as *mut u8;
+        let buf_byte_len = backing.len() * size_of::<u64>();
+
+        let mut returned: u32 = 0;
         let status = nt_query(
             proc,
-            0, // ProcessBasicInformation
-            &mut pbi as *mut ProcessBasicInfo as *mut c_void,
-            size_of::<ProcessBasicInfo>() as u32,
-            &mut ret,
+            PROCESS_COMMAND_LINE_INFORMATION,
+            buf_ptr as *mut c_void,
+            buf_byte_len as u32,
+            &mut returned,
         );
-        if status != 0 || pbi.peb_base_address == 0 {
-            let _ = CloseHandle(proc);
-            return String::new();
-        }
-
-        // 64 位 Windows (x64 & ARM64) PEB->ProcessParameters 偏移恒为 0x20；RTL_USER_PROCESS_PARAMETERS->CommandLine 偏移恒为 0x70
-        #[cfg(target_pointer_width = "64")]
-        const PEB_PARAMS_OFFSET: usize = 0x20;
-        #[cfg(target_pointer_width = "64")]
-        const PARAMS_CMDLINE_OFFSET: usize = 0x70;
-        #[cfg(target_pointer_width = "32")]
-        const PEB_PARAMS_OFFSET: usize = 0x10;
-        #[cfg(target_pointer_width = "32")]
-        const PARAMS_CMDLINE_OFFSET: usize = 0x40;
-
-        let mut params_addr: usize = 0;
-        let ok1 = ReadProcessMemory(
-            proc,
-            (pbi.peb_base_address + PEB_PARAMS_OFFSET) as *const c_void,
-            &mut params_addr as *mut usize as *mut c_void,
-            size_of::<usize>(),
-            None,
-        )
-        .is_ok();
-        if !ok1 || params_addr == 0 {
-            let _ = CloseHandle(proc);
-            return String::new();
-        }
-
-        let mut cmd_us = UnicodeString {
-            length: 0,
-            max_length: 0,
-            #[cfg(target_pointer_width = "64")]
-            _pad: 0,
-            buffer: 0,
-        };
-        let ok2 = ReadProcessMemory(
-            proc,
-            (params_addr + PARAMS_CMDLINE_OFFSET) as *const c_void,
-            &mut cmd_us as *mut UnicodeString as *mut c_void,
-            size_of::<UnicodeString>(),
-            None,
-        )
-        .is_ok();
-        if !ok2 || cmd_us.length == 0 || cmd_us.buffer == 0 {
-            let _ = CloseHandle(proc);
-            return String::new();
-        }
-
-        let char_count = ((cmd_us.length as usize) / 2).min(2048);
-        let mut buf = vec![0u16; char_count];
-        let ok3 = ReadProcessMemory(
-            proc,
-            cmd_us.buffer as *const c_void,
-            buf.as_mut_ptr() as *mut c_void,
-            char_count * 2,
-            None,
-        )
-        .is_ok();
         let _ = CloseHandle(proc);
-        if !ok3 {
+        if status < 0 {
             return String::new();
         }
-        let full = String::from_utf16_lossy(&buf);
+
+        let us = &*(buf_ptr as *const UnicodeString);
+        let byte_len = us.length as usize;
+        if us.buffer == 0 || byte_len < 2 {
+            return String::new();
+        }
+
+        let buf_start = buf_ptr as usize;
+        let buf_end = buf_start.saturating_add(buf_byte_len);
+        let str_end = us.buffer.saturating_add(byte_len);
+        if us.buffer < buf_start || str_end > buf_end || (us.buffer - buf_start) % 2 != 0 {
+            return String::new();
+        }
+
+        let wchar_count = (byte_len / 2).min(4096);
+        let utf16_slice = std::slice::from_raw_parts(us.buffer as *const u16, wchar_count);
+        let full = String::from_utf16_lossy(utf16_slice);
         strip_executable_from_cmdline(&full)
     }
 }
@@ -3236,5 +3200,24 @@ mod tests {
         assert!(wide_eq_ascii_ignore_case(&w_lower, "MultitaskingViewFrame"));
         assert!(!wide_eq_ascii_ignore_case(&w_match, "TaskSwitcherWnd"));
         assert!(!wide_eq_ascii_ignore_case(&w_unicode, "ab"));
+    }
+
+    #[test]
+    fn query_process_command_line_args_matches_current_process_without_vm_read() {
+        assert!(query_process_command_line_args(0).is_empty());
+        assert!(query_process_command_line_args(4).is_empty());
+
+        let actual = query_process_command_line_args(std::process::id());
+        let expected_args: Vec<String> = std::env::args().skip(1).collect();
+        if expected_args.is_empty() {
+            assert!(actual.is_empty());
+        } else {
+            for arg in &expected_args {
+                assert!(
+                    actual.contains(arg),
+                    "expected queried cmdline args '{actual}' to contain '{arg}'"
+                );
+            }
+        }
     }
 }
