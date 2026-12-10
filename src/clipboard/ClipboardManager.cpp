@@ -3414,7 +3414,9 @@ bool ClipboardManager::activateItem(uint64_t id, bool plainTextOnly, bool autoPa
     const std::string kind = item.value("kind", "text");
     bool ok = false;
 
-    if (kind == "image" && !plainTextOnly) {
+    if (kind == "image") {
+        // 图片历史条目始终优先以真实位图写回剪贴板，绝不受「默认纯文本粘贴」设置降级为
+        // 列表标题占位文字（如 "Image 1001x681"）；若本地图像文件丢失则直接失败返回。
         const auto blobPath = resolveImageBlobPath(id);
         std::error_code ec;
         if (!blobPath.empty() && std::filesystem::exists(blobPath, ec)) {

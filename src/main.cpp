@@ -189,6 +189,8 @@ void syncForegroundFullscreenState(bool forceRefresh = false) {
         uint64_t configVersion = 0;
         bool valid = false;
     };
+    // 远控前景一致性对账自愈：若原远控窗已失焦/隐藏/销毁则即时解除热键静音，杜绝单次 WinEvent 漏报引发永久挂起
+    tools3000::core::RemoteMasterEngine::instance().reconcileForegroundState();
     const bool remoteActiveNow =
         tools3000::core::RemoteMasterEngine::instance().isRemoteForeground() ||
         tools3000::core::KeyboardHook::instance().isRemoteSuspended();
@@ -1904,6 +1906,46 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 });
                 return {{"success", true}};
             });
+        tools3000::core::MessageBridge::instance().registerAsyncHostHandler(
+            "search.browseFolder",
+            [](const nlohmann::json&) -> nlohmann::json {
+                // 弹窗期间挂起搜索窗失焦自动隐藏，避免用户开启 hideOnBlur 时一弹目录对话框搜索窗即消失
+                struct ScopedSearchModalGuard {
+                    ScopedSearchModalGuard() {
+                        tools3000::ui::SearchWindow::instance().setMenuActive(true);
+                    }
+                    ~ScopedSearchModalGuard() {
+                        tools3000::ui::SearchWindow::instance().setMenuActive(false);
+                        tools3000::core::MainThreadDispatcher::instance().post([]() {
+                            auto& sw = tools3000::ui::SearchWindow::instance();
+                            if (sw.isVisible() && sw.getHwnd() && IsWindow(sw.getHwnd())) {
+                                SetForegroundWindow(sw.getHwnd());
+                            }
+                        });
+                    }
+                } modalGuard;
+
+                const bool isZh = tools3000::core::isUiLanguageChinese();
+                tools3000::core::FileDialogRequest req;
+                req.mode = tools3000::core::FileDialogMode::PickFolder;
+                req.ownerHwnd = tools3000::ui::SearchWindow::instance().getHwnd();
+                req.title = tools3000::core::trWCstrFor(
+                    isZh, L"选择固定搜索目录", L"Select Folder for Pinned Search");
+                const auto res = tools3000::core::OutOfProcessFileDialog::show(req);
+                if (!res.accepted || res.selectedPath.empty()) {
+                    return {{"accepted", false}, {"cancelled", true}};
+                }
+                std::filesystem::path p = res.selectedPath.lexically_normal();
+                std::string pathUtf8 = tools3000::core::WinUtils::pathToUtf8(p);
+                while (pathUtf8.size() > 3 && (pathUtf8.back() == '\\' || pathUtf8.back() == '/')) {
+                    pathUtf8.pop_back();
+                }
+                return {
+                    {"accepted", true},
+                    {"path", pathUtf8},
+                    {"projectPath", pathUtf8},
+                };
+            });
     }
 
     // 独立初始化空格快速预览开关与事件订阅（绝不耦合 search 模块启停，防止关闭搜索后空格开关失效）
@@ -3336,9 +3378,17 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         mb.registerHostHandler("clipboard.pasteItem", [](const nlohmann::json& params) -> nlohmann::json {
             const uint64_t id = params.is_object() ? params.value("id", static_cast<uint64_t>(0)) : 0;
             const auto settings = tools3000::clipboard::ClipboardManager::instance().getSettings();
-            const bool plainTextOnly = params.is_object()
-                ? params.value("plainTextOnly", settings.plainTextByDefault)
+            const bool hasExplicitPlain = params.is_object() && params.contains("plainTextOnly") && params["plainTextOnly"].is_boolean();
+            bool plainTextOnly = hasExplicitPlain
+                ? params["plainTextOnly"].get<bool>()
                 : settings.plainTextByDefault;
+            if (!hasExplicitPlain && plainTextOnly) {
+                const auto item = tools3000::clipboard::ClipboardManager::instance().getItem(id);
+                const std::string kind = item.is_object() ? item.value("kind", "text") : "text";
+                if (kind == "image" || kind == "files") {
+                    plainTextOnly = false;
+                }
+            }
             const bool autoPaste = params.is_object()
                 ? params.value("autoPaste", settings.autoPaste)
                 : settings.autoPaste;

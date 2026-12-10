@@ -12,6 +12,7 @@
 #include "capture/CaptureRegionHistory.h"
 #include "capture/ClipboardUtils.h"
 #include "capture/PinWindow.h"
+#include "capture/ScreenCapture.h"
 #include "capture/ScrollCapture.h"
 #include "capture/ScrollCaptureOverlay.h"
 #include "capture/ScrollCaptureEditorOverlay.h"
@@ -2508,7 +2509,8 @@ void CaptureInput::triggerSaveSelectionAs(HWND hwnd) {
     req.mode = tools3000::core::FileDialogMode::SaveFile;
     req.ownerHwnd = hwnd;
     req.defaultExtension = defaultExtension;
-    req.defaultFileName = std::wstring(L"Tools3000_Screenshot.") + defaultExtension;
+    req.defaultFileName = buildTimestampedCaptureFileName(L"Tools3000", defaultExtension);
+    req.initialDirectory = resolveConfiguredCaptureSaveDirectory();
     req.initialFilterIndex = filterIndexForFormat(m_state->options.format);
     req.filters = {
         {L"PNG Image (*.png)", L"*.png"},

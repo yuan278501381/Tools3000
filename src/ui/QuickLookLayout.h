@@ -64,8 +64,9 @@ inline QuickLookWindowRectSpec computeQuickLookWindowRect(
     // 优雅视口上限：占当前显示器工作区 80% 宽 × 84% 高，既大气清晰又不盖满桌面
     const int maxW = (std::min)(hardMaxW, (std::max)(360, static_cast<int>(std::lround(workW * 0.80))));
     const int maxH = (std::min)(hardMaxH, (std::max)(280, static_cast<int>(std::lround(workH * 0.84))));
-    const int minW = (std::min)(maxW, scaleQuickLookLogicalPx(460, safeScale));
-    const int minH = (std::min)(maxH, scaleQuickLookLogicalPx(300, safeScale));
+    // 基础最小尺寸保证卡片紧凑且不发生顶底栏折行；带完整操作组的图片/视频媒体预览另享 >=680dp 专属底宽
+    const int minW = (std::min)(maxW, scaleQuickLookLogicalPx(560, safeScale));
+    const int minH = (std::min)(maxH, scaleQuickLookLogicalPx(340, safeScale));
 
     // 顶栏 (60dp) + 底栏 (36dp) + 容器边框 (2dp) + 视觉留白
     // 图片预览模式收紧为对称 8dp 内边距（无右侧 6px 隔离带），总水平/垂直 Chrome 分别为 18dp / 114dp
@@ -82,23 +83,35 @@ inline QuickLookWindowRectSpec computeQuickLookWindowRect(
                               fileType == "cad_snapshot" || fileType == "presentation");
 
     if (hasMediaDim && !isFallbackCard) {
-        const int availMediaW = (std::max)(200, maxW - chromeW);
-        const int availMediaH = (std::max)(160, maxH - chromeH);
+        const int availMediaW = (std::max)(240, maxW - chromeW);
+        const int availMediaH = (std::max)(200, maxH - chromeH);
 
         double desiredMediaW = static_cast<double>(contentPixelW);
         double desiredMediaH = static_cast<double>(contentPixelH);
 
-        // 对于小尺寸图片（如 180x180 图标），不强行拉伸失真，仅保证窗口本身不低于优雅最小卡片尺寸
-        // 对于超大 4K/8K 图片或视频，等比压缩至当前工作区优雅视口内
+        // 对于小尺寸图片（如 180x180 图标），不强行拉伸失真，保证窗口不低于优雅最小宽/高以便居中留白展示且顶底栏零折行；
+        // 对于超大 4K/8K 图片或高竖图，等比完整收敛至工作区可用内容视口内，绝不裁切图像
         const double scaleX = static_cast<double>(availMediaW) / desiredMediaW;
         const double scaleY = static_cast<double>(availMediaH) / desiredMediaH;
         const double downScale = (std::min)(1.0, (std::min)(scaleX, scaleY));
         desiredMediaW *= downScale;
         desiredMediaH *= downScale;
 
-        // 对中等比例图片在 150%+ 高分屏下给一点舒适观感底限（不超过原图 1.0 倍或不超过最大工作区）
         targetW = static_cast<int>(std::lround(desiredMediaW)) + chromeW;
         targetH = static_cast<int>(std::lround(desiredMediaH)) + chromeH;
+
+        // 图片预览顶栏自带缩放组 + 贴图 + 打开/定位/复制按钮，保证舒适最小宽 (>=680dp)，杜绝小图与窄竖图压扁顶底栏
+        if (fileType == "image") {
+            targetW = (std::max)(targetW, (std::min)(maxW, scaleQuickLookLogicalPx(680, safeScale)));
+        }
+
+        // 竖版长图/竖式文件预览时确保足够垂直视口，避免窗口扁平裁切
+        if (contentPixelH > contentPixelW) {
+            const int portraitFloorH = (std::min)(maxH, scaleQuickLookLogicalPx(520, safeScale));
+            if (targetH < portraitFloorH && contentPixelH + chromeH >= portraitFloorH) {
+                targetH = portraitFloorH;
+            }
+        }
 
         // 视频容器至少保证播放控制条完整可见（>= 580x380 dp）
         if (fileType == "video") {

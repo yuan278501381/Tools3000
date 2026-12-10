@@ -2517,6 +2517,7 @@ void MessageBridge::registerBuiltinHandlers() {
              "windowManager.getRuntimeStats",
              "windowManager.browseFolder",
              "windowManager.browseExecutable",
+             "search.browseFolder",
              "general.getFileManagerConfig",
              "general.updateFileManagerConfig",
              "general.browseFileManagerExe",
