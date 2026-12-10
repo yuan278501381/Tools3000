@@ -3384,6 +3384,19 @@ bool WinUtils::isCurrentProcessElevated() {
     return queryProcessElevated(GetCurrentProcess());
 }
 
+namespace {
+
+bool isShellExplorerPid(DWORD pid) noexcept {
+    if (pid == 0) return false;
+    const HWND shellWnd = GetShellWindow();
+    if (!shellWnd) return false;
+    DWORD shellPid = 0;
+    GetWindowThreadProcessId(shellWnd, &shellPid);
+    return shellPid != 0 && shellPid == pid;
+}
+
+}  // namespace
+
 WinUtils::WindowProcessQuery WinUtils::queryWindowProcessAccess(HWND hwnd) {
     WindowProcessQuery q;
     if (!hwnd || !IsWindow(hwnd)) return q;
@@ -3391,17 +3404,31 @@ WinUtils::WindowProcessQuery WinUtils::queryWindowProcessAccess(HWND hwnd) {
     GetWindowThreadProcessId(hwnd, &pid);
     if (!pid) return q;
 
+    // 1. 本进程自身或桌面外壳 explorer.exe：免跨进程 OpenProcess/OpenProcessToken，彻底避免触发企业 EDR 对 explorer.exe 的内存/句柄防护
+    if (pid == GetCurrentProcessId()) {
+        q.queryLimitedOk = true;
+        q.queryInformationOk = true;
+        q.tokenQueryOk = true;
+        q.tokenElevated = isCurrentProcessElevated();
+        return q;
+    }
+    if (isShellExplorerPid(pid)) {
+        q.queryLimitedOk = true;
+        q.queryInformationOk = true;
+        q.tokenQueryOk = true;
+        q.tokenElevated = false;
+        return q;
+    }
+
+    // 2. 严格最小权限：Vista+ 起仅用 PROCESS_QUERY_LIMITED_INFORMATION 即可调用 OpenProcessToken(TOKEN_QUERY)，
+    //    绝不再向目标进程申请高敏 PROCESS_QUERY_INFORMATION 句柄
     HANDLE limited = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     q.queryLimitedOk = limited != nullptr;
-
-    HANDLE full = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
-    q.queryInformationOk = full != nullptr;
-
-    HANDLE tokenSource = full ? full : limited;
-    if (tokenSource) {
+    if (limited) {
         HANDLE token = nullptr;
-        if (OpenProcessToken(tokenSource, TOKEN_QUERY, &token)) {
+        if (OpenProcessToken(limited, TOKEN_QUERY, &token)) {
             q.tokenQueryOk = true;
+            q.queryInformationOk = true;
             TOKEN_ELEVATION elev{};
             DWORD ret = 0;
             if (GetTokenInformation(token, TokenElevation, &elev, sizeof(elev), &ret)) {
@@ -3409,9 +3436,8 @@ WinUtils::WindowProcessQuery WinUtils::queryWindowProcessAccess(HWND hwnd) {
             }
             CloseHandle(token);
         }
+        CloseHandle(limited);
     }
-    if (full) CloseHandle(full);
-    if (limited) CloseHandle(limited);
     return q;
 }
 
@@ -3420,12 +3446,15 @@ bool WinUtils::isWindowProcessElevated(HWND hwnd) {
 }
 
 bool WinUtils::isWindowHigherIntegrity(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    // 当前进程已处于管理员提权态时，不存在普通桌面应用窗口需要触发“更高完整性提示”，零 OpenProcess 秒返
+    if (isCurrentProcessElevated()) return false;
     const auto q = queryWindowProcessAccess(hwnd);
     if (!q.queryLimitedOk) return false;
     if (!q.queryInformationOk || !q.tokenQueryOk) {
-        return !isCurrentProcessElevated();
+        return true;
     }
-    return q.tokenElevated && !isCurrentProcessElevated();
+    return q.tokenElevated;
 }
 
 namespace {
