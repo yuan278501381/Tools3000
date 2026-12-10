@@ -1373,5 +1373,8 @@
   "QR Code Result": "QRコード認識結果",
   "TXT": "テキスト",
   "Scan QR Code": "QRコードをスキャン",
-  "Scan QR code": "QRコードをスキャン"
+  "Scan QR code": "QRコードをスキャン",
+  "Remote desktop active — local hotkeys temporarily paused": "リモートデスクトップがアクティブです — ローカルホットキーを一時停止しました",
+  "Left remote desktop — local hotkeys restored": "リモートデスクトップから離れました — ローカルホットキーを復元しました",
+  "Select Folder for Pinned Search": "ピン留め検索用のフォルダーを選択"
 }

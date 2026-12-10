@@ -1373,5 +1373,8 @@
   "QR Code Result": "نتيجة رمز QR",
   "TXT": "نص",
   "Scan QR Code": "مسح رمز QR",
-  "Scan QR code": "مسح رمز QR"
+  "Scan QR code": "مسح رمز QR",
+  "Remote desktop active — local hotkeys temporarily paused": "سطح المكتب البعيد نشط — تم إيقاف الاختصارات المحلية مؤقتًا",
+  "Left remote desktop — local hotkeys restored": "تمت مغادرة سطح المكتب البعيد — تمت استعادة الاختصارات المحلية",
+  "Select Folder for Pinned Search": "اختر مجلدًا للبحث المثبّت"
 }

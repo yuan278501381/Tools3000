@@ -1373,5 +1373,8 @@
   "QR Code Result": "Kết quả mã QR",
   "TXT": "VĂN BẢN",
   "Scan QR Code": "Quét mã QR",
-  "Scan QR code": "Quét mã QR"
+  "Scan QR code": "Quét mã QR",
+  "Remote desktop active — local hotkeys temporarily paused": "Đang điều khiển từ xa — tạm dừng phím tắt cục bộ",
+  "Left remote desktop — local hotkeys restored": "Đã rời điều khiển từ xa — đã khôi phục phím tắt cục bộ",
+  "Select Folder for Pinned Search": "Chọn thư mục cho tìm kiếm đã ghim"
 }
