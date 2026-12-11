@@ -1379,5 +1379,22 @@
   "Select Folder for Pinned Search": "Seleccionar carpeta para búsqueda fijada",
   "Last used in {0}": "Usado por última vez en {0}",
   "Recent folders": "Carpetas recientes",
-  "No recent folders yet": "Aún no hay carpetas recientes"
+  "No recent folders yet": "Aún no hay carpetas recientes",
+  "Select text first, then press {0}": "Selecciona primero el texto y luego pulsa {0}",
+  "Select or copy the text to convert first, then press {0}": "Selecciona o copia primero el texto que quieres convertir y luego pulsa {0}",
+  "No characters to convert": "No hay caracteres que convertir",
+  "Converted to Traditional Chinese": "Convertido a chino tradicional",
+  "Converted to Simplified Chinese": "Convertido a chino simplificado",
+  "Chinese conversion failed. The original text was not changed.": "No se pudo convertir el chino. El texto original no se ha modificado.",
+  "Converted text copied to clipboard": "Texto convertido copiado al portapapeles",
+  "Could not return to the original window. Converted text copied to clipboard.": "No se pudo volver a la ventana original. Texto convertido copiado al portapapeles.",
+  "Local Chinese Conversion": "Conversión local de chino",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter reemplazar · Ctrl+C copiar · Esc",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C copiar · Esc cerrar",
+  "Replace": "Reemplazar",
+  "Copy Result": "Copiar resultado",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Conversión de escritura china · Dirección automática (sin conexión, sin traducir)",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "Convertir solo a chino tradicional (sin conexión, sin traducir)",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Convertir solo a chino simplificado (sin conexión, sin traducir)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "La selección original ya no existe, así que no se reemplazó nada. Se copió el texto convertido: selecciona el texto original y pulsa Ctrl+V."
 }

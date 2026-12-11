@@ -4102,6 +4102,18 @@ bool WinUtils::shouldSuppressGlobalCtrlCForTesting(
     return false;
 }
 
+bool WinUtils::isLateClipboardProcessName(std::wstring_view exeFileName) noexcept {
+    // 微信 3.x (WeChat.exe) / 4.x (Weixin.exe) 及其内置浏览器 WeChatAppEx.exe、企业微信、QQ / TIM、钉钉、飞书 / Lark
+    static constexpr std::wstring_view kLateClipboardApps[] = {
+        L"wechat.exe", L"weixin.exe", L"wechatappex.exe", L"wxwork.exe",
+        L"qq.exe", L"tim.exe", L"dingtalk.exe", L"feishu.exe", L"lark.exe"
+    };
+    for (const auto& app : kLateClipboardApps) {
+        if (equalsIgnoreCaseAscii(exeFileName, app)) return true;
+    }
+    return false;
+}
+
 std::string WinUtils::captureSelectedText() {
     if (isAutomatedTestEnvironment()) {
         const HWND fg = GetForegroundWindow();
@@ -4173,11 +4185,17 @@ std::string WinUtils::captureSelectedText() {
         appendKey(VK_CONTROL, KEYEVENTF_KEYUP);
     }
 
+    // 微信等 IM 客户端异步处理 Ctrl+C（先清空再延后写入文本，或长时间持有剪贴板），需放宽等待窗口；其它应用行为不变
+    const HWND copyTarget = GetForegroundWindow();
+    const bool lateClipboardTarget = copyTarget &&
+        isLateClipboardProcessName(std::filesystem::path(getProcessPathFromWindow(copyTarget)).filename().wstring());
+
     SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
 
-    // 轮询剪贴板序列号更新（最快 5ms 即刻返回，最长等待 180ms 兼容 Electron/Chrome/VSCode/Word 慢拷贝）
+    // 轮询剪贴板序列号更新（最快 5ms 即刻返回；普通应用最长等待 180ms 兼容 Electron/Chrome/VSCode/Word 慢拷贝，IM 客户端最长 600ms）
+    const int maxPollSteps = lateClipboardTarget ? 120 : 36;
     bool updated = false;
-    for (int step = 0; step < 36; ++step) {
+    for (int step = 0; step < maxPollSteps; ++step) {
         Sleep(5);
         if (GetClipboardSequenceNumber() != seqBefore) {
             updated = true;
@@ -4188,7 +4206,13 @@ std::string WinUtils::captureSelectedText() {
         return {};
     }
 
-    return getClipboardText();
+    std::string text = getClipboardText();
+    // IM 客户端分步写入：序列号已变但文本尚未就绪时，最多再等 300ms
+    for (int retry = 0; lateClipboardTarget && text.empty() && retry < 30; ++retry) {
+        Sleep(10);
+        text = getClipboardText();
+    }
+    return text;
 }
 
 std::vector<WinUtils::SystemDriveInfo> WinUtils::getSystemDrives() {

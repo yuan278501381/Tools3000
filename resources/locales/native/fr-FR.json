@@ -1379,5 +1379,22 @@
   "Select Folder for Pinned Search": "Sélectionner un dossier pour la recherche épinglée",
   "Last used in {0}": "Dernière utilisation dans {0}",
   "Recent folders": "Dossiers récents",
-  "No recent folders yet": "Aucun dossier récent pour l'instant"
+  "No recent folders yet": "Aucun dossier récent pour l'instant",
+  "Select text first, then press {0}": "Sélectionnez d'abord du texte, puis appuyez sur {0}",
+  "Select or copy the text to convert first, then press {0}": "Sélectionnez ou copiez d'abord le texte à convertir, puis appuyez sur {0}",
+  "No characters to convert": "Aucun caractère à convertir",
+  "Converted to Traditional Chinese": "Converti en chinois traditionnel",
+  "Converted to Simplified Chinese": "Converti en chinois simplifié",
+  "Chinese conversion failed. The original text was not changed.": "Échec de la conversion du chinois. Le texte d'origine n'a pas été modifié.",
+  "Converted text copied to clipboard": "Texte converti copié dans le presse-papiers",
+  "Could not return to the original window. Converted text copied to clipboard.": "Impossible de revenir à la fenêtre d'origine. Texte converti copié dans le presse-papiers.",
+  "Local Chinese Conversion": "Conversion locale du chinois",
+  "Enter Replace · Ctrl+C Copy · Esc": "Entrée remplacer · Ctrl+C copier · Échap",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C copier · Échap fermer",
+  "Replace": "Remplacer",
+  "Copy Result": "Copier le résultat",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Conversion d'écriture chinoise · Sens automatique (hors ligne, sans traduction)",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "Convertir uniquement en chinois traditionnel (hors ligne, sans traduction)",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Convertir uniquement en chinois simplifié (hors ligne, sans traduction)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "La sélection d'origine n'existe plus, rien n'a donc été remplacé. Le texte converti a été copié : sélectionnez le texte d'origine et appuyez sur Ctrl+V."
 }

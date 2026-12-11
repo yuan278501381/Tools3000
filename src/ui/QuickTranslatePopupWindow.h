@@ -10,12 +10,15 @@
 //   3. 零 WebView2 进程开销、毫秒级光标旁弹出、原生 Direct2D/DirectWrite ClearType
 //      渲染、Per-Monitor DPI V2 自适应、深浅主题 + 全局强调色联动；
 //   4. 原生交互式语种工具栏：支持独立选择源语种（自动检测 + 10 语种）、一键互译交换、
-//      直选 10 种目标语种或切回智能自动双向互译，并持久化记忆用户选择。
+//      直选 10 种目标语种或切回智能自动双向互译，并持久化记忆用户选择；
+//   5. 「简繁互转」模式（Issue #152）：目标语种菜单可切换为本地离线简繁互转（自动方向 /
+//      仅转繁 / 仅转简），不调用任何翻译服务，即时预览结果，可一键复制或「替换原文」。
 // ─────────────────────────────────────────────────────────────────────────────
 
 #ifndef TOOLS3000_UI_QUICKTRANSLATEPOPUPWINDOW_H
 #define TOOLS3000_UI_QUICKTRANSLATEPOPUPWINDOW_H
 
+#include "core/text/ChineseScriptConverter.h"
 #include "core/translate/TranslationTypes.h"
 
 #include <windows.h>
@@ -52,6 +55,7 @@ public:
         SwapLang = 6,
         TargetLang = 7,
         ProviderBadge = 8,
+        Apply = 9,
     };
 
     struct LanguagePair {
@@ -121,6 +125,12 @@ public:
     /// 兼容旧契约：按序轮换快捷目标语种（"" 自动 -> "zh-CN" -> "en" -> "ja" -> ""）
     static std::string nextQuickTargetLanguage(std::string_view currentOverride) noexcept;
 
+    /// 规范化浮窗工作模式配置值："zh_convert"（简繁互转）或 "translate"（默认翻译）
+    static std::string normalizeQuickMode(std::string_view raw);
+
+    /// 简繁互转模式下「替换原文」是否可用：须来自划词（非剪贴板）、原窗口仍存在且结果确有变化
+    static bool canApplyChineseScriptResult(bool fromClipboard, bool sourceWindowValid, bool resultChanged) noexcept;
+
 private:
     QuickTranslatePopupWindow() = default;
     ~QuickTranslatePopupWindow();
@@ -169,9 +179,25 @@ private:
     void loadQuickLanguagePrefs(std::string& outSource, std::string& outTarget) const;
     void saveQuickLanguagePrefs(std::string_view sourcePref, std::string_view targetPref) const;
     void showSourceLanguageMenu();
-    void showTargetLanguageMenu();
+    void showTargetLanguageMenu(bool anchorAtSourcePill = false);
     void applyLanguageSelection(const std::string& nextSourcePref, const std::string& nextTargetPref, bool swapTextWithResult = false);
     void swapLanguages();
+
+    // ── 简繁互转模式（离线、不翻译） ──────────────────────────────────────────
+    bool loadChineseScriptModePref(tools3000::core::text::ChineseConvertDirection& outDirection) const;
+    void saveChineseScriptModePref(bool zhConvertMode, tools3000::core::text::ChineseConvertDirection direction) const;
+    void presentChineseScriptResultOnUiThread(
+        uint64_t requestId,
+        const std::string& rawSourceUtf8,
+        bool fromClipboard,
+        HWND sourceHwnd,
+        POINT anchorPt,
+        tools3000::core::text::ChineseConvertDirection direction);
+    void enterChineseScriptMode(tools3000::core::text::ChineseConvertDirection direction);
+    void runChineseScriptConversion(tools3000::core::text::ChineseConvertDirection direction);
+    void leaveChineseScriptModeAndTranslate(const std::string& targetPref);
+    bool canApplyChineseScriptResultNow() const noexcept;
+    void applyChineseScriptResultToSource();
 
     HINSTANCE m_hInstance = nullptr;
     std::atomic<HWND> m_hwnd{nullptr};
@@ -213,6 +239,17 @@ private:
     bool m_trackingMouseLeave = false;
     bool m_draggingWindowMove = false;
 
+    // 划词捕获上下文（供简繁互转与「替换原文」使用；仅 UI 线程读写）
+    std::string m_capturedRawUtf8;       // 原样选区/剪贴板文本（未裁剪、未截断）
+    HWND m_capturedSourceHwnd = nullptr; // 划词时的前台窗口（剪贴板来源时为空）
+
+    // 简繁互转模式状态（仅 UI 线程读写）
+    bool m_zhConvertMode = false;
+    tools3000::core::text::ChineseConvertDirection m_zhDirection =
+        tools3000::core::text::ChineseConvertDirection::Auto;
+    std::wstring m_zhFullResultW;        // 完整转换结果（复制与替换使用，不裁剪不截断）
+    bool m_zhResultChanged = false;
+
     // 按钮命中区（DIP）
     D2D1_RECT_F m_headerDragRect{};
     D2D1_RECT_F m_providerRect{};
@@ -223,6 +260,7 @@ private:
     D2D1_RECT_F m_closeBtnRect{};
     D2D1_RECT_F m_copyBtnRect{};
     D2D1_RECT_F m_retryBtnRect{};
+    D2D1_RECT_F m_applyBtnRect{};
     D2D1_RECT_F m_bodyViewportRect{};
     float m_bodyContentHeight = 0.0f;
 

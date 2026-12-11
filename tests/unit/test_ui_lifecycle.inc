@@ -2225,6 +2225,100 @@ TEST(QuickTranslatePopupContractTest, FormatsProviderLabelAndDirectionBadge) {
     EXPECT_EQ(TranslationService::detectDominantSourceLang({"简体中文测试"}), "zh-CN");
 }
 
+TEST(QuickTranslatePopupContractTest, ChineseScriptModePolicy) {
+    using tools3000::ui::QuickTranslatePopupWindow;
+
+    // 浮窗工作模式配置值规范化：未知值一律回落翻译模式
+    EXPECT_EQ(QuickTranslatePopupWindow::normalizeQuickMode("zh_convert"), "zh_convert");
+    EXPECT_EQ(QuickTranslatePopupWindow::normalizeQuickMode("ZH_CONVERT"), "zh_convert");
+    EXPECT_EQ(QuickTranslatePopupWindow::normalizeQuickMode("zh-convert"), "zh_convert");
+    EXPECT_EQ(QuickTranslatePopupWindow::normalizeQuickMode("translate"), "translate");
+    EXPECT_EQ(QuickTranslatePopupWindow::normalizeQuickMode(""), "translate");
+    EXPECT_EQ(QuickTranslatePopupWindow::normalizeQuickMode("garbage"), "translate");
+
+    // 「替换原文」仅在划词来源 + 原窗口仍存在 + 结果确有变化时可用
+    EXPECT_TRUE(QuickTranslatePopupWindow::canApplyChineseScriptResult(false, true, true));
+    EXPECT_FALSE(QuickTranslatePopupWindow::canApplyChineseScriptResult(true, true, true));
+    EXPECT_FALSE(QuickTranslatePopupWindow::canApplyChineseScriptResult(false, false, true));
+    EXPECT_FALSE(QuickTranslatePopupWindow::canApplyChineseScriptResult(false, true, false));
+}
+
+TEST(ChineseScriptSelectionConverterContractTest, LateClipboardImClientsGetLongerPasteHold) {
+    using tools3000::core::WinUtils;
+    using tools3000::ui::ChineseScriptSelectionConverter;
+
+    // 微信 3.x / 4.x、内置浏览器、企业微信、QQ / TIM、钉钉、飞书 / Lark 异步读取剪贴板，大小写不敏感
+    for (const wchar_t* exe : {L"WeChat.exe", L"Weixin.exe", L"weixin.exe", L"WeChatAppEx.exe", L"WXWork.exe",
+                               L"QQ.exe", L"TIM.exe", L"DingTalk.exe", L"Feishu.exe", L"Lark.exe"}) {
+        EXPECT_TRUE(WinUtils::isLateClipboardProcessName(exe)) << WinUtils::wstringToUtf8(exe);
+        EXPECT_EQ(ChineseScriptSelectionConverter::pasteHoldMsForProcess(exe), 1000u) << WinUtils::wstringToUtf8(exe);
+    }
+
+    // 其它应用保持原 250ms，不因本修复变慢；只按完整文件名匹配
+    for (const wchar_t* exe : {L"notepad.exe", L"chrome.exe", L"Code.exe", L"WINWORD.EXE", L"",
+                               L"weixin", L"myweixin.exe", L"qqmusic.exe", L"weixin.exe.bak"}) {
+        EXPECT_FALSE(WinUtils::isLateClipboardProcessName(exe)) << WinUtils::wstringToUtf8(exe);
+        EXPECT_EQ(ChineseScriptSelectionConverter::pasteHoldMsForProcess(exe), 250u) << WinUtils::wstringToUtf8(exe);
+    }
+}
+
+TEST(ChineseScriptSelectionConverterContractTest, ReplaceOnlyWhenOriginalSelectionStillPresent) {
+    using tools3000::ui::ChineseScriptSelectionConverter;
+
+    // 原选区仍在：允许粘贴替换；换行风格与尾部空白差异不影响判定
+    EXPECT_TRUE(ChineseScriptSelectionConverter::selectionStillMatches(L"\u982d\u9aee", L"\u982d\u9aee"));
+    EXPECT_TRUE(ChineseScriptSelectionConverter::selectionStillMatches(L"line1\r\nline2", L"line1\nline2"));
+    EXPECT_TRUE(ChineseScriptSelectionConverter::selectionStillMatches(L"line1\nline2", L"line1\rline2\r\n"));
+    EXPECT_TRUE(ChineseScriptSelectionConverter::selectionStillMatches(L"abc\x3000 ", L"abc"));
+
+    // 选区已丢失（重新抓取为空）、被改成别的内容、或整行被复制：一律不粘贴，避免插入后原文残留
+    EXPECT_FALSE(ChineseScriptSelectionConverter::selectionStillMatches(L"\u982d\u9aee", L""));
+    EXPECT_FALSE(ChineseScriptSelectionConverter::selectionStillMatches(L"\u982d\u9aee", L"\u5934\u53d1"));
+    EXPECT_FALSE(ChineseScriptSelectionConverter::selectionStillMatches(L"\u982d\u9aee", L"\u6211\u7684\u982d\u9aee"));
+    EXPECT_FALSE(ChineseScriptSelectionConverter::selectionStillMatches(L"  abc", L"abc"));
+
+    // 无原选区（剪贴板来源）或只有空白：不视为可替换
+    EXPECT_FALSE(ChineseScriptSelectionConverter::selectionStillMatches(L"", L""));
+    EXPECT_FALSE(ChineseScriptSelectionConverter::selectionStillMatches(L" \r\n", L" \r\n"));
+}
+
+TEST(ChineseScriptSelectionConverterContractTest, ClassifiesOutcomesAndFormatsToasts) {
+    using tools3000::core::text::ChineseScript;
+    using tools3000::core::text::ChineseScriptConversion;
+    using tools3000::ui::ChineseScriptSelectionConverter;
+    using Outcome = ChineseScriptSelectionConverter::Outcome;
+
+    ChineseScriptConversion conversion{};
+    EXPECT_EQ(ChineseScriptSelectionConverter::classifyOutcome(false, conversion), Outcome::NoSelection);
+    EXPECT_EQ(ChineseScriptSelectionConverter::classifyOutcome(true, conversion), Outcome::Failed);
+    conversion.success = true;
+    conversion.changedChars = 0;
+    EXPECT_EQ(ChineseScriptSelectionConverter::classifyOutcome(true, conversion), Outcome::Unchanged);
+    conversion.changedChars = 3;
+    EXPECT_EQ(ChineseScriptSelectionConverter::classifyOutcome(true, conversion), Outcome::Converted);
+    EXPECT_EQ(ChineseScriptSelectionConverter::classifyOutcome(false, conversion), Outcome::NoSelection);
+
+    // 「未选中」提示须嵌入实际热键；留空时回落默认 Alt+Shift+X
+    const std::wstring custom = ChineseScriptSelectionConverter::formatOutcomeToast(
+        Outcome::NoSelection, ChineseScript::Traditional, "Ctrl+Alt+J");
+    EXPECT_NE(custom.find(L"Ctrl+Alt+J"), std::wstring::npos);
+    const std::wstring fallback = ChineseScriptSelectionConverter::formatOutcomeToast(
+        Outcome::NoSelection, ChineseScript::Traditional, "");
+    EXPECT_NE(fallback.find(L"Alt+Shift+X"), std::wstring::npos);
+
+    const std::wstring toTrad = ChineseScriptSelectionConverter::formatOutcomeToast(
+        Outcome::Converted, ChineseScript::Traditional, "");
+    const std::wstring toSimp = ChineseScriptSelectionConverter::formatOutcomeToast(
+        Outcome::Converted, ChineseScript::Simplified, "");
+    EXPECT_FALSE(toTrad.empty());
+    EXPECT_FALSE(toSimp.empty());
+    EXPECT_NE(toTrad, toSimp);
+    EXPECT_FALSE(ChineseScriptSelectionConverter::formatOutcomeToast(
+        Outcome::Unchanged, ChineseScript::Traditional, "").empty());
+    EXPECT_FALSE(ChineseScriptSelectionConverter::formatOutcomeToast(
+        Outcome::Failed, ChineseScript::Traditional, "").empty());
+}
+
 TEST(CinemaZoomEngineContractTest, CriticallyDampedSpringConvergesWithoutOvershoot) {
     using tools3000::ui::CinemaZoomEngine;
 

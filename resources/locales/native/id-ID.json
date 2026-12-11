@@ -1379,5 +1379,22 @@
   "Select Folder for Pinned Search": "Pilih Folder untuk Pencarian Disematkan",
   "Last used in {0}": "Terakhir digunakan di {0}",
   "Recent folders": "Folder terbaru",
-  "No recent folders yet": "Belum ada folder terbaru"
+  "No recent folders yet": "Belum ada folder terbaru",
+  "Select text first, then press {0}": "Pilih teks terlebih dahulu, lalu tekan {0}",
+  "Select or copy the text to convert first, then press {0}": "Pilih atau salin teks yang akan dikonversi terlebih dahulu, lalu tekan {0}",
+  "No characters to convert": "Tidak ada karakter yang perlu dikonversi",
+  "Converted to Traditional Chinese": "Dikonversi ke Mandarin Tradisional",
+  "Converted to Simplified Chinese": "Dikonversi ke Mandarin Sederhana",
+  "Chinese conversion failed. The original text was not changed.": "Konversi Mandarin gagal. Teks asli tidak diubah.",
+  "Converted text copied to clipboard": "Teks hasil konversi disalin ke papan klip",
+  "Could not return to the original window. Converted text copied to clipboard.": "Tidak dapat kembali ke jendela asal. Teks hasil konversi disalin ke papan klip.",
+  "Local Chinese Conversion": "Konversi Mandarin Lokal",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter ganti · Ctrl+C salin · Esc",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C salin · Esc tutup",
+  "Replace": "Ganti",
+  "Copy Result": "Salin Hasil",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Konversi Aksara Mandarin · Arah Otomatis (luring, tanpa terjemahan)",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "Konversi ke Mandarin Tradisional Saja (luring, tanpa terjemahan)",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Konversi ke Mandarin Sederhana Saja (luring, tanpa terjemahan)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "Pilihan asli sudah tidak ada, jadi tidak ada yang diganti. Teks hasil konversi telah disalin: pilih teks asli lalu tekan Ctrl+V."
 }

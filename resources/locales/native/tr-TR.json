@@ -1379,5 +1379,22 @@
   "Select Folder for Pinned Search": "Sabitlenmiş Arama için Klasör Seç",
   "Last used in {0}": "{0} uygulamasında son kullanılan",
   "Recent folders": "Son klasörler",
-  "No recent folders yet": "Henüz son klasör yok"
+  "No recent folders yet": "Henüz son klasör yok",
+  "Select text first, then press {0}": "Önce metni seçin, ardından {0} tuşlarına basın",
+  "Select or copy the text to convert first, then press {0}": "Önce dönüştürülecek metni seçin veya kopyalayın, ardından {0} tuşlarına basın",
+  "No characters to convert": "Dönüştürülecek karakter yok",
+  "Converted to Traditional Chinese": "Geleneksel Çinceye dönüştürüldü",
+  "Converted to Simplified Chinese": "Basitleştirilmiş Çinceye dönüştürüldü",
+  "Chinese conversion failed. The original text was not changed.": "Çince dönüştürme başarısız oldu. Özgün metin değiştirilmedi.",
+  "Converted text copied to clipboard": "Dönüştürülen metin panoya kopyalandı",
+  "Could not return to the original window. Converted text copied to clipboard.": "Özgün pencereye dönülemedi. Dönüştürülen metin panoya kopyalandı.",
+  "Local Chinese Conversion": "Yerel Çince Dönüştürme",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter değiştir · Ctrl+C kopyala · Esc",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C kopyala · Esc kapat",
+  "Replace": "Değiştir",
+  "Copy Result": "Sonucu Kopyala",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Çince Yazı Dönüştürme · Otomatik Yön (çevrimdışı, çeviri yok)",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "Yalnızca Geleneksel Çinceye dönüştür (çevrimdışı, çeviri yok)",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Yalnızca Basitleştirilmiş Çinceye dönüştür (çevrimdışı, çeviri yok)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "Özgün seçim artık yok, bu nedenle hiçbir şey değiştirilmedi. Dönüştürülen metin kopyalandı: özgün metni seçip Ctrl+V tuşlarına basın."
 }

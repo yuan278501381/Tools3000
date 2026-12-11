@@ -1379,5 +1379,22 @@
   "Select Folder for Pinned Search": "Chọn thư mục cho tìm kiếm đã ghim",
   "Last used in {0}": "Dùng lần cuối trong {0}",
   "Recent folders": "Thư mục gần đây",
-  "No recent folders yet": "Chưa có thư mục gần đây"
+  "No recent folders yet": "Chưa có thư mục gần đây",
+  "Select text first, then press {0}": "Hãy chọn văn bản trước rồi nhấn {0}",
+  "Select or copy the text to convert first, then press {0}": "Hãy chọn hoặc sao chép văn bản cần chuyển đổi trước rồi nhấn {0}",
+  "No characters to convert": "Không có ký tự nào cần chuyển đổi",
+  "Converted to Traditional Chinese": "Đã chuyển sang tiếng Trung phồn thể",
+  "Converted to Simplified Chinese": "Đã chuyển sang tiếng Trung giản thể",
+  "Chinese conversion failed. The original text was not changed.": "Chuyển đổi tiếng Trung thất bại. Văn bản gốc không bị thay đổi.",
+  "Converted text copied to clipboard": "Đã sao chép văn bản đã chuyển đổi vào bảng nhớ tạm",
+  "Could not return to the original window. Converted text copied to clipboard.": "Không thể quay lại cửa sổ ban đầu. Đã sao chép văn bản đã chuyển đổi vào bảng nhớ tạm.",
+  "Local Chinese Conversion": "Chuyển đổi tiếng Trung cục bộ",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter thay thế · Ctrl+C sao chép · Esc",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C sao chép · Esc đóng",
+  "Replace": "Thay thế",
+  "Copy Result": "Sao chép kết quả",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Chuyển đổi chữ Trung giản / phồn · Tự động chọn chiều (ngoại tuyến, không dịch)",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "Chỉ chuyển sang tiếng Trung phồn thể (ngoại tuyến, không dịch)",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Chỉ chuyển sang tiếng Trung giản thể (ngoại tuyến, không dịch)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "Vùng chọn ban đầu không còn nữa nên chưa thay thế gì. Đã sao chép văn bản đã chuyển đổi: hãy chọn văn bản gốc rồi nhấn Ctrl+V."
 }

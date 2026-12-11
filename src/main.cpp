@@ -89,6 +89,7 @@
 #include "ui/FileLocksmithWindow.h"
 #include "ui/QuickLookWindow.h"
 #include "ui/QuickLookPreviewHost.h"
+#include "ui/ChineseScriptSelectionConverter.h"
 #include "ui/QuickTranslatePopupWindow.h"
 #include "clipboard/ClipboardManager.h"
 #include "text_expander/TextExpanderManager.h"
@@ -1634,6 +1635,17 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             cfg.set("/hotkeys/perHotkeyExcludedApps", rawPerHotkey);
             cfg.set("/hotkeys/appExclusionInitialized", true);
         }
+        // 「简繁互转选区」默认 Alt+Shift+X 与 Emacs 的 M-X 冲突：新老用户各补登记一次默认排除（用户之后可自由增删）
+        if (!cfg.get<bool>("/hotkeys/chineseScriptExclusionInitialized", false)) {
+            if (!rawPerHotkey.is_object()) {
+                rawPerHotkey = nlohmann::json::object();
+            }
+            if (!rawPerHotkey.contains("Convert Chinese Script")) {
+                rawPerHotkey["Convert Chinese Script"] = nlohmann::json::array({"emacs.exe", "runemacs.exe"});
+            }
+            cfg.set("/hotkeys/perHotkeyExcludedApps", rawPerHotkey);
+            cfg.set("/hotkeys/chineseScriptExclusionInitialized", true);
+        }
         if (rawPerHotkey.is_object()) {
             for (auto it = rawPerHotkey.begin(); it != rawPerHotkey.end(); ++it) {
                 if (!it.value().is_array()) continue;
@@ -1987,6 +1999,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             "Mute System Audio",
             "Mute Microphone",
             "Translate Selection",
+            "Convert Chinese Script",
         }, captureEnabledAtLaunch);
         hm.setHotkeyFeatureEnabled("Pause Gestures", pm.isEnabledAtLaunch("gesture"));
     }
@@ -2007,6 +2020,28 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             "/hotkeys/Translate Selection", "Alt+X");
         tools3000::ui::QuickTranslatePopupWindow::instance().triggerQuickTranslate(
             cursorPt, fg, configuredKey.empty() ? "Alt+X" : configuredKey);
+    });
+
+    // 注册「简繁互转选区」全局快捷键（Issue #152，默认 Alt+Shift+X）：选中文字后一键原地简繁互转，
+    // 按内容自动判定方向，本地离线完成、不调用翻译服务；与 Alt+X 同属划词能力，随 capture 主开关联动。
+    const tools3000::core::HotkeyDef chineseScriptFallback{
+        tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, 'X'};
+    const auto chineseScriptText = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/hotkeys/Convert Chinese Script", chineseScriptFallback.toString());
+    const auto chineseScriptHotkey = chineseScriptText.empty() ? tools3000::core::HotkeyDef{}
+        : tools3000::core::HotkeyDef::fromString(chineseScriptText).value_or(chineseScriptFallback);
+    tools3000::core::HotkeyManager::instance().registerHotkey("Convert Chinese Script", chineseScriptHotkey, []() {
+        HWND fg = GetForegroundWindow();
+        if (!fg ||
+            tools3000::core::WinUtils::shouldSuspendHotkeysForWindow(fg) ||
+            tools3000::core::WinUtils::isWindowGloballyExcluded(fg) ||
+            fg == tools3000::ui::QuickTranslatePopupWindow::instance().hwnd()) {
+            return;
+        }
+        const std::string configuredKey = tools3000::core::ConfigManager::instance().get<std::string>(
+            "/hotkeys/Convert Chinese Script", "Alt+Shift+X");
+        tools3000::ui::ChineseScriptSelectionConverter::instance().triggerInPlaceConvert(
+            fg, configuredKey.empty() ? "Alt+Shift+X" : configuredKey);
     });
 
     // 注册核心基础 IPC 处理器
@@ -4435,6 +4470,7 @@ void shutdownSubsystems() {
     tools3000::core::AppVolumeController::instance().shutdown();
     tools3000::core::ShellContextMenuService::instance().shutdown();
     tools3000::ui::QuickTranslatePopupWindow::instance().shutdown();
+    tools3000::ui::ChineseScriptSelectionConverter::instance().shutdown();
     tools3000::ui::PasteQueueOverlay::instance().shutdown();
     tools3000::ui::ToastOverlay::instance().shutdown();
     tools3000::ui::SpotlightOverlay::instance().shutdown();

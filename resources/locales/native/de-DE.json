@@ -1379,5 +1379,22 @@
   "Select Folder for Pinned Search": "Ordner für angeheftete Suche auswählen",
   "Last used in {0}": "Zuletzt verwendet in {0}",
   "Recent folders": "Zuletzt verwendete Ordner",
-  "No recent folders yet": "Noch keine zuletzt verwendeten Ordner"
+  "No recent folders yet": "Noch keine zuletzt verwendeten Ordner",
+  "Select text first, then press {0}": "Zuerst Text markieren, dann {0} drücken",
+  "Select or copy the text to convert first, then press {0}": "Zuerst den umzuwandelnden Text markieren oder kopieren, dann {0} drücken",
+  "No characters to convert": "Keine Zeichen zum Umwandeln",
+  "Converted to Traditional Chinese": "In traditionelles Chinesisch umgewandelt",
+  "Converted to Simplified Chinese": "In vereinfachtes Chinesisch umgewandelt",
+  "Chinese conversion failed. The original text was not changed.": "Chinesisch-Umwandlung fehlgeschlagen. Der Originaltext wurde nicht geändert.",
+  "Converted text copied to clipboard": "Umgewandelter Text in die Zwischenablage kopiert",
+  "Could not return to the original window. Converted text copied to clipboard.": "Rückkehr zum ursprünglichen Fenster nicht möglich. Umgewandelter Text in die Zwischenablage kopiert.",
+  "Local Chinese Conversion": "Lokale Chinesisch-Umwandlung",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter Ersetzen · Strg+C Kopieren · Esc",
+  "Ctrl+C Copy · Esc Close": "Strg+C Kopieren · Esc Schließen",
+  "Replace": "Ersetzen",
+  "Copy Result": "Ergebnis kopieren",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Chinesische Schrift umwandeln · Richtung automatisch (offline, keine Übersetzung)",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "Nur in traditionelles Chinesisch umwandeln (offline, keine Übersetzung)",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Nur in vereinfachtes Chinesisch umwandeln (offline, keine Übersetzung)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "Die ursprüngliche Auswahl ist nicht mehr vorhanden, daher wurde nichts ersetzt. Der umgewandelte Text wurde kopiert: Originaltext markieren und Strg+V drücken."
 }

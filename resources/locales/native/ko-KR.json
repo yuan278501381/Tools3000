@@ -1379,5 +1379,22 @@
   "Select Folder for Pinned Search": "고정 검색용 폴더 선택",
   "Last used in {0}": "{0}에서 마지막으로 사용한 위치",
   "Recent folders": "최근 폴더",
-  "No recent folders yet": "아직 최근 폴더가 없습니다"
+  "No recent folders yet": "아직 최근 폴더가 없습니다",
+  "Select text first, then press {0}": "먼저 텍스트를 선택한 다음 {0} 키를 누르세요",
+  "Select or copy the text to convert first, then press {0}": "변환할 텍스트를 먼저 선택하거나 복사한 다음 {0} 키를 누르세요",
+  "No characters to convert": "변환할 문자가 없습니다",
+  "Converted to Traditional Chinese": "번체 중국어로 변환했습니다",
+  "Converted to Simplified Chinese": "간체 중국어로 변환했습니다",
+  "Chinese conversion failed. The original text was not changed.": "중국어 간체 / 번체 변환에 실패했습니다. 원본 텍스트는 변경되지 않았습니다.",
+  "Converted text copied to clipboard": "변환 결과를 클립보드에 복사했습니다",
+  "Could not return to the original window. Converted text copied to clipboard.": "원래 창으로 돌아갈 수 없습니다. 변환 결과를 클립보드에 복사했습니다.",
+  "Local Chinese Conversion": "로컬 간체 / 번체 변환",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter 바꾸기 · Ctrl+C 복사 · Esc",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C 복사 · Esc 닫기",
+  "Replace": "바꾸기",
+  "Copy Result": "결과 복사",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "간체 / 번체 변환 · 자동 방향(오프라인, 번역 안 함)",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "번체 중국어로만 변환(오프라인, 번역 안 함)",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "간체 중국어로만 변환(오프라인, 번역 안 함)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "원래 선택 영역이 사라져 바꾸지 않았습니다. 변환된 텍스트를 복사했습니다. 원래 텍스트를 선택한 뒤 Ctrl+V를 누르세요."
 }

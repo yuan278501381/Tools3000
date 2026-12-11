@@ -236,7 +236,7 @@ export const OcrPage: FC = () => {
   const [inpaintBusy, setInpaintBusy] = useState(false);
   const [hotkeys, setHotkeys] = useState<HotkeyEntry[]>([]);
   const [shortcut, setShortcut] = useState('Ctrl+Shift+O');
-  const [translateExclusionsOpen, setTranslateExclusionsOpen] = useState(false);
+  const [exclusionsHotkeyName, setExclusionsHotkeyName] = useState<string | null>(null);
   const wasDownloadingRef = useRef(false);
   const wasDownloadingServerRef = useRef(false);
   const wasDownloadingScriptPackRef = useRef('');
@@ -801,6 +801,43 @@ export const OcrPage: FC = () => {
   const translateHotkeyEntry =
     hotkeys.find((h) => h.name === 'Quick Translate') ??
     hotkeys.find((h) => h.name === 'Translate Selection');
+  const chineseScriptHotkeyEntry = hotkeys.find((h) => h.name === 'Convert Chinese Script');
+  const exclusionsHotkeyEntry = exclusionsHotkeyName
+    ? hotkeys.find((h) => h.name === exclusionsHotkeyName)
+    : undefined;
+
+  const renderHotkeyActions = (entry: HotkeyEntry, recorderId: string) => {
+    const excludedCount = entry.excludedApps?.length ?? 0;
+    return (
+      <div className="ocr-page__hotkey-actions">
+        <button
+          type="button"
+          className={`ocr-page__exclude-btn ${excludedCount > 0 ? 'has-apps' : ''}`}
+          disabled={!entry.shortcut}
+          onClick={() => setExclusionsHotkeyName(entry.name)}
+          title={
+            excludedCount > 0
+              ? t('hotkeyExclusion.badgeTooltip', 'Disabled in: {{apps}}', {
+                  apps: entry.excludedApps!.join(', '),
+                })
+              : t('hotkeyExclusion.configurePerHotkeyTip', 'Exclude apps (avoid conflicts)')
+          }
+        >
+          <Ban size={13} aria-hidden="true" />
+          <span>
+            {excludedCount > 0
+              ? t('ocr.yieldAppsCountBtn', 'Excluded ({{count}})', { count: excludedCount })
+              : t('ocr.yieldAppsBtn', 'Exclude Apps')}
+          </span>
+        </button>
+        <HotkeyRecorder
+          id={recorderId}
+          value={entry.shortcut}
+          onChange={(v) => void rebindNamedShortcut(entry.name, v)}
+        />
+      </div>
+    );
+  };
 
   const tabs: TabItem<OcrPageSubTab>[] = [
     { id: 'recognize', label: t('ocr.tabRecognize', 'Text Recognition'), icon: <FileText size={16} /> },
@@ -1082,46 +1119,37 @@ export const OcrPage: FC = () => {
                   'Press this shortcut after selecting text or copying to open a quick translation popup',
                 )}
               >
-                <div className="ocr-page__hotkey-actions">
-                  <button
-                    type="button"
-                    className={`ocr-page__exclude-btn ${(translateHotkeyEntry.excludedApps?.length ?? 0) > 0 ? 'has-apps' : ''}`}
-                    disabled={!translateHotkeyEntry.shortcut}
-                    onClick={() => setTranslateExclusionsOpen(true)}
-                    title={
-                      (translateHotkeyEntry.excludedApps?.length ?? 0) > 0
-                        ? t('hotkeyExclusion.badgeTooltip', 'Disabled in: {{apps}}', {
-                            apps: translateHotkeyEntry.excludedApps!.join(', '),
-                          })
-                        : t('hotkeyExclusion.configurePerHotkeyTip', 'Exclude apps (avoid conflicts)')
-                    }
-                  >
-                    <Ban size={13} aria-hidden="true" />
-                    <span>
-                      {(translateHotkeyEntry.excludedApps?.length ?? 0) > 0
-                        ? t('ocr.yieldAppsCountBtn', 'Excluded ({{count}})', {
-                            count: translateHotkeyEntry.excludedApps!.length,
-                          })
-                        : t('ocr.yieldAppsBtn', 'Exclude Apps')}
-                    </span>
-                  </button>
-                  <HotkeyRecorder
-                    id="ocr-global-translate-shortcut"
-                    value={translateHotkeyEntry.shortcut}
-                    onChange={(v) => void rebindNamedShortcut(translateHotkeyEntry.name, v)}
-                  />
-                </div>
+                {renderHotkeyActions(translateHotkeyEntry, 'ocr-global-translate-shortcut')}
               </SettingRow>
             </Card>
           )}
 
-          {translateExclusionsOpen && translateHotkeyEntry && (
+          {chineseScriptHotkeyEntry && (
+            <Card>
+              <SettingRow
+                label={
+                  <div className="ocr-page__row-label">
+                    <span>{t('ocr.chineseScriptHotkey', 'Convert Selection Simplified / Traditional Chinese')}</span>
+                    <HotkeyStatusBadge entry={chineseScriptHotkeyEntry} />
+                  </div>
+                }
+                description={t(
+                  'ocr.chineseScriptHotkeyDesc',
+                  'Select Chinese text and press this shortcut to replace it in place with its Simplified or Traditional form (direction detected automatically, works offline, no translation). To preview first, choose Simplified / Traditional conversion from the target-language menu of the translation popup.',
+                )}
+              >
+                {renderHotkeyActions(chineseScriptHotkeyEntry, 'ocr-chinese-script-shortcut')}
+              </SettingRow>
+            </Card>
+          )}
+
+          {exclusionsHotkeyEntry && (
             <Modal
               open
               title={t('ocr.translateExcludedAppsTitle', 'Auto-Yield in Specific Apps')}
-              onClose={() => setTranslateExclusionsOpen(false)}
+              onClose={() => setExclusionsHotkeyName(null)}
               footer={
-                <Button variant="primary" onClick={() => setTranslateExclusionsOpen(false)}>
+                <Button variant="primary" onClick={() => setExclusionsHotkeyName(null)}>
                   {t('common.done', 'Done')}
                 </Button>
               }
@@ -1133,11 +1161,11 @@ export const OcrPage: FC = () => {
                 )}
               </p>
               <HotkeyAppExclusionBar
-                apps={translateHotkeyEntry.excludedApps ?? []}
-                disabled={!translateHotkeyEntry.shortcut}
+                apps={exclusionsHotkeyEntry.excludedApps ?? []}
+                disabled={!exclusionsHotkeyEntry.shortcut}
                 emptyText={t('hotkeyExclusion.emptyPerHotkey', 'Active in all apps; add process names to auto-yield')}
                 pickerTitle={t('hotkeyExclusion.pickerPerHotkeyTitle', 'Pick App to Auto-Yield This Shortcut')}
-                onChange={(nextApps) => void updateHotkeyExclusions(translateHotkeyEntry.name, nextApps)}
+                onChange={(nextApps) => void updateHotkeyExclusions(exclusionsHotkeyEntry.name, nextApps)}
               />
             </Modal>
           )}

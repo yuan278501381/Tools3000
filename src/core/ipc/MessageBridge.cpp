@@ -3036,6 +3036,7 @@ void MessageBridge::registerBuiltinHandlers() {
                 "Mute System Audio",
                 "Mute Microphone",
                 "Translate Selection",
+                "Convert Chinese Script",
             };
             HotkeyManager::instance().setHotkeysFeatureEnabled(kCaptureFeatureHotkeys, enabled);
         }
@@ -3307,7 +3308,7 @@ void MessageBridge::registerBuiltinHandlers() {
             });
         }
         auto hotkeyPriorityRank = [](std::string_view name) noexcept -> int {
-            static constexpr std::array<std::string_view, 24> kPriorityOrder = {
+            static constexpr std::array<std::string_view, 25> kPriorityOrder = {
                 "Screenshot",
                 "Repeat Last Capture",
                 "Toggle Clipboard",
@@ -3322,6 +3323,7 @@ void MessageBridge::registerBuiltinHandlers() {
                 "Pin Arrange",
                 "OCR",
                 "Translate Selection",
+                "Convert Chinese Script",
                 "Record",
                 "Record Pause",
                 "Record Snapshot",

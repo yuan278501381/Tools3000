@@ -1379,5 +1379,22 @@
   "Select Folder for Pinned Search": "Выберите папку для закреплённого поиска",
   "Last used in {0}": "Последнее место в {0}",
   "Recent folders": "Недавние папки",
-  "No recent folders yet": "Недавних папок пока нет"
+  "No recent folders yet": "Недавних папок пока нет",
+  "Select text first, then press {0}": "Сначала выделите текст, затем нажмите {0}",
+  "Select or copy the text to convert first, then press {0}": "Сначала выделите или скопируйте текст для преобразования, затем нажмите {0}",
+  "No characters to convert": "Нет символов для преобразования",
+  "Converted to Traditional Chinese": "Преобразовано в традиционный китайский",
+  "Converted to Simplified Chinese": "Преобразовано в упрощённый китайский",
+  "Chinese conversion failed. The original text was not changed.": "Не удалось преобразовать китайский текст. Исходный текст не изменён.",
+  "Converted text copied to clipboard": "Преобразованный текст скопирован в буфер обмена",
+  "Could not return to the original window. Converted text copied to clipboard.": "Не удалось вернуться в исходное окно. Преобразованный текст скопирован в буфер обмена.",
+  "Local Chinese Conversion": "Локальное преобразование китайского",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter заменить · Ctrl+C копировать · Esc",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C копировать · Esc закрыть",
+  "Replace": "Заменить",
+  "Copy Result": "Копировать результат",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Преобразование китайского письма · Авто-направление (офлайн, без перевода)",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "Только в традиционный китайский (офлайн, без перевода)",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Только в упрощённый китайский (офлайн, без перевода)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "Исходное выделение пропало, поэтому ничего не заменено. Преобразованный текст скопирован: выделите исходный текст и нажмите Ctrl+V."
 }

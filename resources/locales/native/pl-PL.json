@@ -1379,5 +1379,22 @@
   "Select Folder for Pinned Search": "Wybierz folder dla przypiętego wyszukiwania",
   "Last used in {0}": "Ostatnio używane w {0}",
   "Recent folders": "Ostatnie foldery",
-  "No recent folders yet": "Brak ostatnich folderów"
+  "No recent folders yet": "Brak ostatnich folderów",
+  "Select text first, then press {0}": "Najpierw zaznacz tekst, a następnie naciśnij {0}",
+  "Select or copy the text to convert first, then press {0}": "Najpierw zaznacz lub skopiuj tekst do konwersji, a następnie naciśnij {0}",
+  "No characters to convert": "Brak znaków do konwersji",
+  "Converted to Traditional Chinese": "Przekonwertowano na chiński tradycyjny",
+  "Converted to Simplified Chinese": "Przekonwertowano na chiński uproszczony",
+  "Chinese conversion failed. The original text was not changed.": "Konwersja chińskiego nie powiodła się. Oryginalny tekst nie został zmieniony.",
+  "Converted text copied to clipboard": "Przekonwertowany tekst skopiowano do schowka",
+  "Could not return to the original window. Converted text copied to clipboard.": "Nie można wrócić do pierwotnego okna. Przekonwertowany tekst skopiowano do schowka.",
+  "Local Chinese Conversion": "Lokalna konwersja chińskiego",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter zastąp · Ctrl+C kopiuj · Esc",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C kopiuj · Esc zamknij",
+  "Replace": "Zastąp",
+  "Copy Result": "Kopiuj wynik",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Konwersja pisma chińskiego · Kierunek automatyczny (offline, bez tłumaczenia)",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "Konwertuj tylko na chiński tradycyjny (offline, bez tłumaczenia)",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Konwertuj tylko na chiński uproszczony (offline, bez tłumaczenia)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "Oryginalne zaznaczenie zniknęło, więc nic nie zostało zastąpione. Przekonwertowany tekst skopiowano: zaznacz oryginalny tekst i naciśnij Ctrl+V."
 }

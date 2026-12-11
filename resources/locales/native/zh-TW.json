@@ -1379,5 +1379,22 @@
   "Select Folder for Pinned Search": "選擇固定搜尋資料夾",
   "Last used in {0}": "{0} 上次使用的位置",
   "Recent folders": "最近使用的資料夾",
-  "No recent folders yet": "尚無最近使用的資料夾"
+  "No recent folders yet": "尚無最近使用的資料夾",
+  "Select text first, then press {0}": "請先選取要轉換的文字後再按 {0}",
+  "Select or copy the text to convert first, then press {0}": "請先選取或複製要轉換的文字後再按 {0}",
+  "No characters to convert": "未發現需要轉換的字元",
+  "Converted to Traditional Chinese": "已轉換為繁體中文",
+  "Converted to Simplified Chinese": "已轉換為簡體中文",
+  "Chinese conversion failed. The original text was not changed.": "簡繁轉換失敗，原文未改動",
+  "Converted text copied to clipboard": "已複製轉換結果到剪貼簿",
+  "Could not return to the original window. Converted text copied to clipboard.": "無法切回原視窗，已將轉換結果複製到剪貼簿",
+  "Local Chinese Conversion": "本機簡繁轉換",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter 替換原文 · Ctrl+C 複製 · Esc",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C 複製結果 · Esc 關閉",
+  "Replace": "替換原文",
+  "Copy Result": "複製結果",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "簡繁互轉 · 自動方向（離線，不翻譯）",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "僅轉為繁體中文（離線，不翻譯）",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "僅轉為簡體中文（離線，不翻譯）",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "原選取範圍已不在，未直接取代（避免重複插入）；轉換結果已複製，請選取原文後按 Ctrl+V"
 }

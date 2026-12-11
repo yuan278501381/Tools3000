@@ -1379,5 +1379,22 @@
   "Select Folder for Pinned Search": "اختر مجلدًا للبحث المثبّت",
   "Last used in {0}": "آخر استخدام في {0}",
   "Recent folders": "المجلدات الأخيرة",
-  "No recent folders yet": "لا توجد مجلدات حديثة بعد"
+  "No recent folders yet": "لا توجد مجلدات حديثة بعد",
+  "Select text first, then press {0}": "حدّد النص أولًا ثم اضغط {0}",
+  "Select or copy the text to convert first, then press {0}": "حدّد النص المراد تحويله أو انسخه أولًا ثم اضغط {0}",
+  "No characters to convert": "لا توجد أحرف تحتاج إلى تحويل",
+  "Converted to Traditional Chinese": "تم التحويل إلى الصينية التقليدية",
+  "Converted to Simplified Chinese": "تم التحويل إلى الصينية المبسطة",
+  "Chinese conversion failed. The original text was not changed.": "فشل تحويل النص الصيني. لم يتم تغيير النص الأصلي.",
+  "Converted text copied to clipboard": "تم نسخ النص المحوَّل إلى الحافظة",
+  "Could not return to the original window. Converted text copied to clipboard.": "تعذّر الرجوع إلى النافذة الأصلية. تم نسخ النص المحوَّل إلى الحافظة.",
+  "Local Chinese Conversion": "تحويل صيني محلي",
+  "Enter Replace · Ctrl+C Copy · Esc": "Enter استبدال · Ctrl+C نسخ · Esc",
+  "Ctrl+C Copy · Esc Close": "Ctrl+C نسخ · Esc إغلاق",
+  "Replace": "استبدال",
+  "Copy Result": "نسخ النتيجة",
+  "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "تحويل الكتابة الصينية · اتجاه تلقائي (دون اتصال، دون ترجمة)",
+  "Convert to Traditional Chinese Only (Offline, No Translation)": "التحويل إلى الصينية التقليدية فقط (دون اتصال، دون ترجمة)",
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "التحويل إلى الصينية المبسطة فقط (دون اتصال، دون ترجمة)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "لم يعد التحديد الأصلي موجودًا، لذا لم يُستبدل شيء. تم نسخ النص المحوَّل: حدّد النص الأصلي واضغط Ctrl+V."
 }

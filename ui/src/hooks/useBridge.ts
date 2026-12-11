@@ -610,6 +610,7 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
         { name: 'Record', shortcut: 'Ctrl+Shift+R', excludedApps: [] },
         { name: 'OCR', shortcut: 'Ctrl+Shift+O', excludedApps: [] },
         { name: 'Translate Selection', shortcut: 'Alt+X', excludedApps: ['ssms.exe', 'emacs.exe', 'runemacs.exe'] },
+        { name: 'Convert Chinese Script', shortcut: 'Alt+Shift+X', excludedApps: ['emacs.exe', 'runemacs.exe'] },
         { name: 'Pause Gestures', shortcut: 'Ctrl+Alt+Shift+W', excludedApps: [] },
         { name: 'Toggle Search', shortcut: 'Alt+Space', excludedApps: [] },
         { name: 'Pin Toggle', shortcut: 'Ctrl+Alt+Shift+X', excludedApps: [] },
@@ -623,6 +624,7 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
         global: [],
         perHotkey: {
           'Translate Selection': ['ssms.exe', 'emacs.exe', 'runemacs.exe'],
+          'Convert Chinese Script': ['emacs.exe', 'runemacs.exe'],
         },
       };
 

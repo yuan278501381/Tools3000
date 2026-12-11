@@ -110,6 +110,9 @@ public:
         uint64_t expectedNonce,
         DWORD& outRestoredSeq);
 
+    /// 按目标窗口类型发送粘贴快捷键（普通窗口 Ctrl+V；现代终端 Ctrl+Shift+V；传统控制台 Shift+Insert）
+    static void sendPasteShortcutForWindow(HWND targetFgHwnd);
+
 private:
     TextExpanderManager() = default;
     ~TextExpanderManager();
@@ -150,7 +153,6 @@ private:
     static std::string generateRuleId();
     static void sendBackspaces(size_t count);
     static void sendDirectUnicodeExpansion(size_t backspaces, std::wstring_view text, size_t moveLeftSteps);
-    static void sendPasteShortcutForWindow(HWND targetFgHwnd);
     static void sendLeftArrows(size_t count);
     static void waitModifiersReleased(DWORD maxWaitMs);
 

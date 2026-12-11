@@ -17,6 +17,7 @@
 #include "ui/QuickLookNavigation.h"
 #include "ui/QuickLookLayout.h"
 #include "ui/QuickLookPreviewHost.h"
+#include "ui/ChineseScriptSelectionConverter.h"
 #include "ui/QuickTranslatePopupWindow.h"
 #include "ui/WebViewSuspend.h"
 #include "ui/KeyboardPipeline.h"
