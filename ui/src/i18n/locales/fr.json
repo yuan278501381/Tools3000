@@ -3082,6 +3082,8 @@
     "enableDesc": "Enrichit les boîtes de dialogue Ouvrir/Enregistrer avec la mémorisation des chemins et la navigation instantanée",
     "perAppMemory": "Mémorisation du chemin par application",
     "perAppMemoryDesc": "Mémorise le dernier dossier sélectionné pour chaque application (ex. Word, Excel, VS Code) et le restaure automatiquement",
+    "includeSystemRecent": "Inclure les emplacements récents de Windows dans Récent",
+    "includeSystemRecentDesc": "Affiche aussi le dernier dossier Ouvrir/Enregistrer de chaque application et les dossiers des fichiers récemment enregistrés ou ouverts mémorisés par Windows, afin que le menu Récent et la recherche rapide fonctionnent même pour les applications pas encore utilisées depuis l'installation de Tools3000. Lecture locale uniquement ; rien ne quitte votre PC.",
     "quickSwitch": "Accès rapide au dossier actif du gestionnaire de fichiers",
     "quickSwitchDesc": "Permet d'accéder d'une touche à l'onglet actif du dernier gestionnaire de fichiers utilisé dans les boîtes de dialogue Ouvrir/Enregistrer et affiche le raccourci de synchronisation sur la barre flottante",
     "ribbonGroup": "Barre d'outils de raccourcis des boîtes de dialogue",

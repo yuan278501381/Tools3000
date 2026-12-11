@@ -401,7 +401,7 @@ bool launchHiddenViaUnelevatedToken(
     GetWindowThreadProcessId(shellWnd, &shellPid);
     if (shellPid == 0) return false;
 
-    HANDLE shellProc = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, shellPid);
+    HANDLE shellProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shellPid);
     if (!shellProc) return false;
 
     HANDLE shellToken = nullptr;

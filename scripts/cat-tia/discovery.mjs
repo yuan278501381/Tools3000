@@ -518,6 +518,7 @@ export function discoverFrontendUnits(projectRoot) {
   const gateInputMap = {
     'check-i18n.js': () => [...uiSrcFiles, ...langManifestFiles],
     'check-native-i18n.js': () => [
+      ...cppSourceFiles,
       ...localeResourceFiles,
       ...walkFiles(path.join(projectRoot, 'src', 'core', 'i18n')),
       ...walkFiles(path.join(uiDir, 'src', 'i18n', 'locales')),

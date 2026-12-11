@@ -1266,11 +1266,24 @@ fn prepare_window_before_host_paste(hide_after: bool, auto_paste: bool) {
     }
 }
 
+fn resolve_effective_plain_text(item_kind: &str, plain_override: Option<bool>, plain_text_by_default: bool) -> bool {
+    if item_kind == "image" {
+        return false;
+    }
+    if let Some(explicit_plain) = plain_override {
+        return explicit_plain;
+    }
+    if item_kind == "files" {
+        return false;
+    }
+    plain_text_by_default
+}
+
 fn activate_item_index(idx: usize, plain_override: Option<bool>, auto_paste_override: Option<bool>) {
     let plan = with_state(|st| {
         let inner = st.list_model.inner.borrow();
         let item = inner.items.get(idx)?;
-        let plain = plain_override.unwrap_or(st.settings.plain_text_by_default);
+        let plain = resolve_effective_plain_text(&item.kind, plain_override, st.settings.plain_text_by_default);
         let auto_paste = auto_paste_override.unwrap_or(st.settings.auto_paste);
         let hide_after = st.settings.hide_on_paste && !st.window_state.pinned;
         Some((
@@ -1347,7 +1360,7 @@ fn copy_item_only_keep_open(idx: usize) {
     let plan = with_state(|st| {
         let inner = st.list_model.inner.borrow();
         let item = inner.items.get(idx)?;
-        let plain = st.settings.plain_text_by_default;
+        let plain = resolve_effective_plain_text(&item.kind, None, st.settings.plain_text_by_default);
         Some((
             json!({
                 "action": "pasteItem",
@@ -1477,7 +1490,7 @@ fn activate_selected_or_batch(plain_override: Option<bool>) {
             ));
         }
         let item = inner.items.get(inner.selection.active_index)?;
-        let plain = plain_override.unwrap_or(st.settings.plain_text_by_default);
+        let plain = resolve_effective_plain_text(&item.kind, plain_override, st.settings.plain_text_by_default);
         let hide_after = st.settings.hide_on_paste && !st.window_state.pinned;
         let auto_paste = st.settings.auto_paste;
         Some((
@@ -4049,6 +4062,21 @@ mod tests {
         assert_eq!(resolve_assign_group_item_ids(&inner, 3, 2), vec![303]);
         assert_eq!(resolve_assign_group_item_ids(&inner, 3, -1), Vec::<u64>::new());
         assert_eq!(resolve_assign_group_item_ids(&inner, 3, 99), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn resolve_effective_plain_text_never_downgrades_image_items_to_placeholder_text() {
+        // Issue #184 回归：开启默认纯文本粘贴时，图片条目绝不得退化为 "Image WxH" 占位文字
+        assert!(!resolve_effective_plain_text("image", None, true));
+        assert!(!resolve_effective_plain_text("image", Some(true), true));
+        assert!(!resolve_effective_plain_text("image", Some(false), false));
+        // 文件条目默认保持粘贴文件，仅显式纯文本覆写才贴路径
+        assert!(!resolve_effective_plain_text("files", None, true));
+        assert!(resolve_effective_plain_text("files", Some(true), true));
+        // 文本/富文本条目继续尊重默认纯文本设置
+        assert!(resolve_effective_plain_text("text", None, true));
+        assert!(!resolve_effective_plain_text("text", None, false));
+        assert!(resolve_effective_plain_text("text", Some(true), false));
     }
 
     #[test]

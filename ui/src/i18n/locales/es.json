@@ -3082,6 +3082,8 @@
     "enableDesc": "Mejora los diálogos Abrir/Guardar con memoria de rutas y salto rápido",
     "perAppMemory": "Memoria de rutas por aplicación",
     "perAppMemoryDesc": "Recuerda la última carpeta usada en cada programa (Word, Excel, VS Code...) y la restaura automáticamente",
+    "includeSystemRecent": "Incluir ubicaciones recientes de Windows en Recientes",
+    "includeSystemRecentDesc": "También muestra la última carpeta de Abrir/Guardar de cada aplicación y las carpetas de los archivos guardados o abiertos recientemente que Windows recuerda, para que el menú Recientes y la búsqueda rápida funcionen incluso con aplicaciones que aún no ha usado desde que instaló Tools3000. Se lee localmente; nada sale de su PC.",
     "quickSwitch": "Activar salto rápido a la carpeta del gestor de archivos",
     "quickSwitchDesc": "Permite saltar con un atajo a la pestaña activa del gestor de archivos usado más recientemente en diálogos Abrir/Guardar y muestra el acceso en la barra flotante",
     "ribbonGroup": "Barra de accesos en diálogos de archivo",

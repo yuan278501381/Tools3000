@@ -3082,6 +3082,8 @@
     "enableDesc": "Nâng cao hộp thoại Mở/Lưu tệp với tính năng ghi nhớ đường dẫn và điều hướng nhanh",
     "perAppMemory": "Ghi nhớ đường dẫn theo ứng dụng",
     "perAppMemoryDesc": "Ghi nhớ thư mục đã chọn gần nhất cho từng ứng dụng (như Word, Excel, VS Code) và tự động khôi phục",
+    "includeSystemRecent": "Bao gồm vị trí gần đây của Windows trong Gần đây",
+    "includeSystemRecentDesc": "Hiển thị thêm thư mục Mở/Lưu gần nhất của từng ứng dụng và thư mục chứa các tệp vừa lưu hoặc mở mà Windows ghi nhớ, để menu Gần đây và tìm kiếm nhanh hoạt động ngay cả với ứng dụng bạn chưa dùng kể từ khi cài Tools3000. Chỉ đọc cục bộ; không có gì rời khỏi máy tính của bạn.",
     "quickSwitch": "Chuyển nhanh đến thư mục trình quản lý tệp hiện tại",
     "quickSwitchDesc": "Cho phép nhấn một phím để nhảy đến tab đang mở của trình quản lý tệp dùng gần nhất trong hộp thoại Mở/Lưu và hiện phím tắt đồng bộ trên thanh nổi",
     "ribbonGroup": "Thanh công cụ phím tắt hộp thoại tệp",

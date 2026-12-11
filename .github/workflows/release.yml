@@ -90,18 +90,28 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           choco upgrade innosetup --yes --no-progress
-          $ISCC = if (Get-Command "ISCC.exe" -ErrorAction SilentlyContinue) {
-            (Get-Command "ISCC.exe").Source
-          } elseif (Test-Path -LiteralPath "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") {
-            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          } else {
-            throw "[ERROR] ISCC.exe not found after choco upgrade innosetup!"
+          # Chocolatey 会在 PATH 中放置 ISCC.exe 垫片 (C:\ProgramData\chocolatey\bin\ISCC.exe)，其同级目录没有 Default.isl / Languages，
+          # 直接取 Get-Command 结果会把垫片目录误当安装目录而误报缺失 Arabic.isl。
+          # 因此优先使用真实安装目录，PATH 命中仅作兜底，且只接受同级存在 Default.isl 的真实 Inno Setup 安装。
+          $Candidates = @(
+            if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe" }
+            if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe" }
+            Get-Command "ISCC.exe" -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }
+          )
+          $ISCC = $Candidates | Where-Object {
+            (Test-Path -LiteralPath $_ -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $_) "Default.isl") -PathType Leaf)
+          } | Select-Object -First 1
+          if (-not $ISCC) {
+            throw "[ERROR] No real Inno Setup installation found after choco upgrade innosetup (candidates: $($Candidates -join '; '))."
           }
           $InnoDir = Split-Path -Parent $ISCC
           $ArabicIsl = Join-Path $InnoDir "Languages\Arabic.isl"
           if (-not (Test-Path -LiteralPath $ArabicIsl -PathType Leaf)) {
             throw "[ERROR] Inno Setup at $InnoDir is missing Languages\Arabic.isl (requires Inno Setup 6.4.1+)."
           }
+          # 将已通过 Arabic.isl 校验的编译器路径透传给后续打包步骤，确保校验与实际编译使用同一个 ISCC.exe
+          "INNO_ISCC=$ISCC" >> $env:GITHUB_ENV
           Write-Host "[OK] Inno Setup ready ($ISCC) with Arabic.isl verified."
 
       - name: Setup MSVC & CMake Developer Command Prompt
@@ -494,12 +504,11 @@ jobs:
 
           Compress-Archive -Path "deploy_dist\*" -DestinationPath $PortablePath -CompressionLevel Optimal -Force
 
-          $ISCC = if (Get-Command "ISCC.exe" -ErrorAction SilentlyContinue) {
-            (Get-Command "ISCC.exe").Source
-          } else {
-            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          # 复用 "Setup Inno Setup Compiler" 步骤解析并校验过的真实 ISCC.exe（优先真实安装目录，避开 Chocolatey 垫片）
+          $ISCC = $env:INNO_ISCC
+          if (-not $ISCC -or -not (Test-Path -LiteralPath $ISCC -PathType Leaf)) {
+            throw "ISCC.exe not found (INNO_ISCC='$ISCC'); the 'Setup Inno Setup Compiler' step must resolve it first."
           }
-          if (-not (Test-Path -LiteralPath $ISCC)) { throw "ISCC.exe not found!" }
 
           $CompressionArg = "/DCompressionLevel=lzma2/ultra64"
           & $ISCC "/OOutput" "/DTools3000Version=$Ver" "/DTools3000Architecture=$ArchVal" "/DTools3000SetupBaseFilename=$SetupBaseName" "/DDeployDir=deploy_dist" $CompressionArg "packaging\installer\installer.iss"

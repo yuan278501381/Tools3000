@@ -52,7 +52,8 @@ public:
                                              const cv::Mat& cleanBaseImage = {},
                                              std::vector<MarkupElement> markupElements = {},
                                              bool autoStartLiveOcr = true,
-                                             std::vector<PinOcrBlock> precomputedTextBlocks = {});
+                                             std::vector<PinOcrBlock> precomputedTextBlocks = {},
+                                             float initialScale = 1.0f);
 
     /// 将剪贴板内容（图像 / 文本 / #颜色）智能贴成浮空贴图
     static std::shared_ptr<PinWindow> createFromClipboard();
@@ -488,6 +489,7 @@ private:
     void handleZoomStageMouseInterrupt(UINT msg, WPARAM wParam, POINT screenPt);
     void stopZoomAnimation(bool renderFinalSharpness = false, bool snapToTarget = false);
     void finishZoomAnimationAtScale(double finalScale, bool updateHudBadge);
+    void syncUploadedTextureResolutionIfNeeded(int targetW, int targetH);
     void applyScaleAtAnchor(float newScale, POINT anchorScreenPt, float relX, float relY, bool finalFrame);
     PinResizeDrag resizeDragAt(POINT screenPoint) const;
     void updateResizeDrag(POINT clientPoint);

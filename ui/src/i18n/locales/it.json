@@ -3082,6 +3082,8 @@
     "enableDesc": "Migliora le finestre di dialogo Apri/Salva con memoria dei percorsi e navigazione istantanea",
     "perAppMemory": "Memoria percorso per applicazione",
     "perAppMemoryDesc": "Memorizza l'ultima cartella selezionata per ogni app (es. Word, Excel, VS Code) e la ripristina automaticamente",
+    "includeSystemRecent": "Includi le posizioni recenti di Windows in Recenti",
+    "includeSystemRecentDesc": "Mostra anche l'ultima cartella Apri/Salva di ogni app e le cartelle dei file salvati o aperti di recente che Windows ricorda, così il menu Recenti e la ricerca rapida funzionano anche per le app che non hai ancora usato dopo l'installazione di Tools3000. Lettura solo locale; nulla lascia il tuo PC.",
     "quickSwitch": "Accesso rapido alla cartella attiva del gestore file",
     "quickSwitchDesc": "Consente di passare con un tasto alla scheda attiva del gestore file più recente nelle finestre Apri/Salva e mostra il pulsante di sincronizzazione nella barra mobile",
     "ribbonGroup": "Barra rapida della finestra di dialogo file",

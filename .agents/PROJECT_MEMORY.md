@@ -6,6 +6,14 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-10] 企业 EDR 最小权限主动降敏（零 `ReadProcessMemory` / 零 `PROCESS_QUERY_INFORMATION` / 免碰 `explorer.exe` 句柄）
+- **背景**：企业终端安全系统（如奇安信天擎「内存攻击防护」）对自签名全局钩子程序触碰 `explorer.exe` 进程句柄或使用 `PROCESS_VM_READ + ReadProcessMemory` 极为敏感；
+- **全仓极净安全基线落地**：
+  1. `WinUtils::queryWindowProcessAccess` & `isWindowHigherIntegrity`（`src/core/utils/WinUtils.cpp`）与 `GestureEngine::inspectForegroundIntegrity`（`src/gesture/GestureEngine.cpp`）：当前进程已提权时 0 `OpenProcess` 快路径秒返；对本进程窗口与桌面外壳 `explorer.exe`（`GetShellWindow()` PID）直接免跨进程句柄/令牌探测；其余目标严格仅申请 `PROCESS_QUERY_LIMITED_INFORMATION`（彻底移除 `PROCESS_QUERY_INFORMATION`）；
+  2. `WindowContextResolver.cpp`（`launchHiddenViaUnelevatedToken`）：同步将打开 Shell 进程句柄的权限从 `PROCESS_QUERY_INFORMATION` 降为 `PROCESS_QUERY_LIMITED_INFORMATION`；
+  3. `WindowKit` `query_process_command_line_args`（`src/window_kit/src/core/win_utils.rs`）：彻底移除 `PROCESS_VM_READ` 与全部 3 处 `ReadProcessMemory`，改用与 C++ 同源的 `NtQueryInformationProcess(ProcessCommandLineInformation = 60)` + `u64` 对齐缓冲与严格指针越界校验（原生支持 x64/ARM64）；
+  4. **全仓安全不变量**：`src/` 达成 **0 `ReadProcessMemory` / 0 `WriteProcessMemory` / 0 `VirtualAllocEx` / 0 `CreateRemoteThread` / 0 `PROCESS_VM_*` / 0 `PROCESS_QUERY_INFORMATION`**，补齐 `WinUtilsLeastPrivilegeTest` 与 `query_process_command_line_args_matches_current_process_without_vm_read` 防回退单测并通过 CAT-TIA 12/12 全绿（未发版，已 `--no-ff` 合入 `main`）。
+
 ### [2026-12-09] 回退 PR #143 快捷键浮窗纯 Alpha 半透明（恢复原版黑底白字高对比）+ 修复自定义手势残留旧说明 (#150) (`v1.6.42`)
 - **1. PR `#143` 回退复盘 (`ShortcutHintOverlay.{h,cpp}`, `CaptureHudPalette.h`, `CaptureOverlay.{h,cpp}`, `PluginEntry.cpp`, `CapturePage.tsx`, `CapturePage.feedbackSound.test.tsx`)**：
   - **实机视觉暗坑**：`ShortcutHintOverlay` 为 `UpdateLayeredWindow` 自绘分层窗、无 DWM Acrylic 高斯模糊，46% 纯 Alpha 穿透会让底层屏幕文字/表格/代码 1:1 锐利叠在前景按键文字上，且浅色灰底黑字在清晰度与高级感上明显逊于原版曜石深底白字 + 实心锐利键帽；

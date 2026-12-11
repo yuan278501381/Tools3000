@@ -6376,7 +6376,23 @@ TEST(UiI18nTest, StrictLazySingleCatalogLoadingFallbackMigrationAndLoggerBilingu
 TEST(UiI18nTest, CustomLanguagePackValidationOverrideExtensionAndHotReload) {
     using namespace tools3000::core;
 
-    const auto tempRoot = std::filesystem::temp_directory_path() /
+    // GitHub Runner 等环境的 %TEMP% 可能为 8.3 短路径（如 C:\Users\RUNNER~1），而 ConfigManager::initialize 经
+    // WinUtils::resolveTrustedDirectoryPath (std::filesystem::canonical) 解析后得到长路径（runneradmin）；
+    // 统一经 GetLongPathNameW 展开临时根目录，确保第 0 步默认自定义语言包目录比对跨环境严格一致。
+    const auto longTempDir = [] {
+        const std::wstring raw = std::filesystem::temp_directory_path().wstring();
+        const DWORD needed = GetLongPathNameW(raw.c_str(), nullptr, 0);
+        if (needed > 1 && needed < 32768) {
+            std::wstring out(static_cast<size_t>(needed), L'\0');
+            const DWORD written = GetLongPathNameW(raw.c_str(), out.data(), needed);
+            if (written > 0 && written < needed) {
+                out.resize(static_cast<size_t>(written));
+                return std::filesystem::path(out);
+            }
+        }
+        return std::filesystem::path(raw);
+    }();
+    const auto tempRoot = longTempDir /
         (L"Tools3000_UiI18nCustomPackTest_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
          std::to_wstring(GetTickCount64()));
     const auto tempCfgDir = tempRoot / L"config";
@@ -13153,4 +13169,40 @@ TEST(ClipboardManagerTest, AutoFocusSearchOnShowDefaultsFalseAndPersists) {
     mgr.updateSettings(updated);
     EXPECT_FALSE(mgr.getSettings().autoFocusSearchOnShow);
     EXPECT_FALSE(cfg.get<bool>("/clipboard/autoFocusSearchOnShow", true));
+}
+
+// EDR 最小权限降敏防回退：对自身窗口与桌面壳层 explorer.exe 免跨进程句柄探测，且查询仅用最小只读权限
+TEST(WinUtilsLeastPrivilegeTest, SkipsExplorerShellAndSelfCrossProcessHandleProbe) {
+    using tools3000::core::WinUtils;
+
+    // 1. 空句柄安全返回全 false
+    const auto nullQuery = WinUtils::queryWindowProcessAccess(nullptr);
+    EXPECT_FALSE(nullQuery.queryLimitedOk);
+    EXPECT_FALSE(nullQuery.queryInformationOk);
+    EXPECT_FALSE(nullQuery.tokenQueryOk);
+    EXPECT_FALSE(nullQuery.tokenElevated);
+    EXPECT_FALSE(WinUtils::isWindowHigherIntegrity(nullptr));
+
+    // 2. 本进程窗口快路径：不走跨进程句柄查询，权限状态与自身一致且绝非更高完整性
+    HWND selfWnd = CreateWindowExW(
+        0, L"STATIC", L"T3K_SelfIntegrityProbe", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(selfWnd, nullptr);
+    const auto selfQuery = WinUtils::queryWindowProcessAccess(selfWnd);
+    EXPECT_TRUE(selfQuery.queryLimitedOk);
+    EXPECT_TRUE(selfQuery.queryInformationOk);
+    EXPECT_TRUE(selfQuery.tokenQueryOk);
+    EXPECT_EQ(selfQuery.tokenElevated, WinUtils::isCurrentProcessElevated());
+    EXPECT_FALSE(WinUtils::isWindowHigherIntegrity(selfWnd));
+    DestroyWindow(selfWnd);
+
+    // 3. 桌面壳层 explorer.exe (GetShellWindow)：免 OpenProcess / OpenProcessToken 直接安全放行
+    if (HWND shellWnd = GetShellWindow(); shellWnd && IsWindow(shellWnd)) {
+        const auto shellQuery = WinUtils::queryWindowProcessAccess(shellWnd);
+        EXPECT_TRUE(shellQuery.queryLimitedOk);
+        EXPECT_TRUE(shellQuery.queryInformationOk);
+        EXPECT_TRUE(shellQuery.tokenQueryOk);
+        EXPECT_FALSE(shellQuery.tokenElevated);
+        EXPECT_FALSE(WinUtils::isWindowHigherIntegrity(shellWnd));
+    }
 }

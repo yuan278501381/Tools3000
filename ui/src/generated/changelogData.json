@@ -1,13 +1,257 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 86,
+  "totalKnownReleases": 88,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.44",
+      "tag": "v1.6.44",
+      "kind": "patch",
+      "publishedAt": "2026-12-11T01:00:25+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.44**（以已正式发布的 **v1.6.43** 为对比基线）。本次更新重点增强了文件对话框「最近」目录体验，并补齐了全部 16 种语言的原生提示翻译：",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 0,
+          "total": 2
+        },
+        "sections": [
+          {
+            "title": "文件对话框「最近」菜单合并 Windows 最近位置",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 175,
+              "label": "感谢 @joejoe168168 贡献 #175 解决 #174"
+            },
+            "items": [
+              "打开/保存文件对话框顶部的「最近」下拉菜单与快速搜索候选，现同步合并展示 Windows 本机记录的**各应用上次打开 / 保存的文件夹**以及**最近保存或打开的文件所在文件夹**，即使是安装 Tools3000 后首次打开的软件也能立刻直达历史目录。",
+              "Tools3000 自身的按应用独立记忆保持最高优先级；系统临时目录自动排除，网络盘/UNC/光驱绝不探测以防界面卡顿，并严格遵循 Windows 隐私开关与组策略；所有数据仅在本机读取，绝不上传。",
+              "可随时在 `设置 -> 文件对话框增强` 中通过 **「最近」中包含 Windows 记录的最近位置** 开关按需启停，零快捷键冲突。"
+            ]
+          },
+          {
+            "title": "16 语种原生提示全覆盖与构建门禁加固",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 193,
+              "label": "含 @joejoe168168 贡献 #193"
+            },
+            "items": [
+              "补齐远程模式进出提示、固定常用搜索目录选择框标题及对话框「最近」菜单等词条在全部 14 套海外/繁体原生词典中的地道翻译。",
+              "修复自动构建环境下的 Inno Setup 编译器识别与短路径用例校验问题，进一步提升全链路持续集成稳定性。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.44** (compared against **v1.6.43**). This release enriches the File Dialog Enhancer's **Recent** menu with Windows recent locations and completes full 16-language native localization coverage for the newest prompts:",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 0,
+          "total": 2
+        },
+        "sections": [
+          {
+            "title": "**File Dialog \"Recent\" Menu Now Merges Windows Recent Locations** *(Thanks to @joejoe168168 in #175 for #174)*",
+            "category": "improvement",
+            "items": [
+              "The **Recent** dropdown and inline quick search in Open/Save dialogs now also display each app's last Open/Save folder and folders of recently saved or opened files remembered by Windows—making **Recent** immediately useful even for apps you have not used since installing Tools3000.",
+              "Tools3000's own per-app memory remains highest priority, temporary directories are excluded, network/UNC/optical drives are never probed so the dialog never stalls, and Windows privacy / Group Policy settings are strictly honored. Everything is read locally only.",
+              "Added a dedicated toggle **Include Windows recent locations in Recent** under `Settings -> File Dialog Enhancer` so you can turn it off anytime."
+            ]
+          },
+          {
+            "title": "**Complete 16-Language Native Localization & Release Pipeline Reliability** *(Includes CI improvements by @joejoe168168 in #193)*",
+            "category": "improvement",
+            "items": [
+              "Completed native translations across all 14 non-Simplified-Chinese/English language catalogs for the remote-mode status toasts, pinned-search folder picker, and dialog recent-menu headers.",
+              "Hardened automated CI / release checks and Inno Setup compiler detection for cleaner builds across Windows runner environments."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.6.43",
+      "tag": "v1.6.43",
+      "kind": "patch",
+      "publishedAt": "2026-12-11T00:49:14+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.43**（以已正式发布的 **v1.6.42** 为对比基线）。本次更新集中修复了远程增强、长截图贴图、剪贴板历史、空格快速预览、文件搜索、鼠标手势与截图保存共 7 项社区高频反馈，并同步完成企业级安全防护兼容降敏优化：",
+        "counts": {
+          "feature": 0,
+          "improvement": 1,
+          "fix": 7,
+          "total": 8
+        },
+        "sections": [
+          {
+            "title": "修复远程主控增强误判 WSLg 导致热键与键盘映射失效",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 195,
+              "label": "感谢 @GH-HYL 反馈 #195"
+            },
+            "items": [
+              "精准过滤不可见、最小化及零面积后台代理窗口，并原生豁免 WSLg 后台 `msrdc.exe` 与 `RAIL_WINDOW` 代理宿主，启动 WSL 不再误触发「正在远控」挂起 `F1` 截图、CapsLock 键盘映射或强切英文输入法。",
+              "全面加固离开远控前台的恢复链路与周期一致性对账自愈机制，杜绝因状态竞态导致本机热键粘滞挂起；真实进入或退出远控热键直通模式时新增轻量非抢焦点提示。"
+            ]
+          },
+          {
+            "title": "修复长截图贴图初始模糊、滚轮缩放才清晰的问题",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 186,
+              "label": "感谢 @david830311 反馈 #186"
+            },
+            "items": [
+              "修复滚轮缩放动画结束交回贴图窗口时漏升级高清纹理导致的「滚轮动时清晰、松手立刻糊」问题，并优化长截图贴图的清晰度策略，让常规截图与长截图始终以原生高清晰度呈现、免去二次采样发虚。"
+            ]
+          },
+          {
+            "title": "修复剪贴板历史点击图片却粘贴出图片名称文字的问题",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 184,
+              "label": "感谢 @david830311 反馈 #184"
+            },
+            "items": [
+              "即使开启了「默认纯文本粘贴」，在剪贴板历史中点击、回车或使用粘贴队列粘贴图片条目时，现始终直接粘贴真实图片，不再误贴出 `Image 1001x681` 等占位名称文字；文件条目默认同样直接粘贴文件，仅在显式纯文本操作时粘贴路径。"
+            ]
+          },
+          {
+            "title": "修复空格快速预览窄窗顶底栏折行重叠及小图/竖式文件裁切",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 190,
+              "label": "感谢 @li362717991 反馈 #190 与 @agm129134-bit 反馈 #191"
+            },
+            "items": [
+              "合理提升图片及竖向文件的空格预览最小窗口尺寸，确保小图居中展示且竖向文件拥有充裕可视空间，不再把标题栏压扁或裁切预览内容。",
+              "顶栏与底栏全面升级容器自适应单行排版：窗口拉窄时自动收起次要文案并将次要操作平滑切换为图标按钮，彻底告别文件名重叠与底部快捷键折行。"
+            ]
+          },
+          {
+            "title": "修复 F1 截图后 `Ctrl+S` 与另存为默认重名覆盖旧文件",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 191,
+              "label": "感谢 @agm129134-bit 反馈 #191"
+            },
+            "items": [
+              "普通截图 `Ctrl+S` 另存为、长截图另存为与贴图另存为统一采用毫秒级唯一时间戳默认文件名（如 `Tools3000_20261210_140509_042.png`），并自动定位至你配置的截图保存目录，连续截图保存再也不会意外覆盖历史文件。"
+            ]
+          },
+          {
+            "title": "修复文件搜索「固定常用搜索 - 指定目录 - 浏览」点击无反应",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 176,
+              "label": "感谢 @7746351 反馈 #176"
+            },
+            "items": [
+              "为搜索窗口接入专属目录选择通道，点击「浏览」即可正常弹出系统目录选择框并回填路径，同时避免开启失焦自动隐藏时弹窗导致搜索窗被误关闭。"
+            ]
+          },
+          {
+            "title": "修复添加「边缘中间单击」手势时预览字体错乱竖排",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 180,
+              "label": "感谢 @GH-HYL 反馈 #180"
+            },
+            "items": [
+              "为屏幕边缘中键单击类手势打造专属矢量鼠标点击预览徽章，并清理冲突的固定宽度回退样式，弹窗与手势列表均清晰规整无溢出。"
+            ]
+          },
+          {
+            "title": "企业终端安全软件（EDR）最小权限兼容优化",
+            "category": "improvement",
+            "items": [
+              "全面收紧进程识别所需的系统查询权限并彻底消除跨进程内存读取行为，显著降低企业终端防护软件的误报拦截风险。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.43** (compared against **v1.6.42**). This release resolves seven community-reported issues across Remote Boost, Long Screenshot Pinning, Clipboard History, QuickLook Preview, Quick Search, Mouse Gestures, and Screenshot Saving, while also tightening Windows process access to reduce false alerts from enterprise security software:",
+        "counts": {
+          "feature": 1,
+          "improvement": 6,
+          "fix": 1,
+          "total": 8
+        },
+        "sections": [
+          {
+            "title": "**Fixed Remote Boost Misidentifying WSLg as Active Remote Desktop & Sticky Hotkey Suspension** *(Thanks to @GH-HYL in #195)*",
+            "category": "improvement",
+            "items": [
+              "Remote Boost now strictly ignores invisible, minimized, zero-area proxy windows and WSLg's built-in `msrdc.exe` / `RAIL_WINDOW` host processes, so starting WSL no longer suspends local global hotkeys (such as `F1` capture or CapsLock remapping) or forcibly switches your input method to US English.",
+              "Hardened foreground leave-detection and added automatic state reconciliation so local hotkeys and keyboard hooks always recover reliably when leaving real remote desktop sessions, paired with lightweight non-intrusive status toasts when remote hotkey passthrough engages or releases."
+            ]
+          },
+          {
+            "title": "**Fixed Blurry Long-Screenshot Pins Until Scrolling** *(Thanks to @david830311 in #186)*",
+            "category": "fix",
+            "items": [
+              "Fixed a rendering regression where pinned long screenshots appeared blurry at rest and only sharpened transiently during wheel zoom animations.",
+              "Standard and long screenshots now stay at crisp native resolution with single-pass hardware cubic filtering, and very large pinned canvases automatically upgrade back to full sharpness immediately when zooming finishes."
+            ]
+          },
+          {
+            "title": "**Fixed Clipboard History Pasting Image Title Text Instead of the Image** *(Thanks to @david830311 in #184)*",
+            "category": "improvement",
+            "items": [
+              "Clicking, pressing Enter on, or queueing an image entry in Clipboard History now always pastes the actual image—even when **Paste as plain text by default** is turned on—instead of pasting placeholder text such as `Image 1001x681`.",
+              "File entries also continue pasting real files by default while still honoring explicit plain-text path paste via Shift or the context menu."
+            ]
+          },
+          {
+            "title": "**Fixed QuickLook Wrapping/Overlap on Narrow Previews & Portrait/Small Image Clipping** *(Thanks to @li362717991 in #190 and @agm129134-bit in #191)*",
+            "category": "improvement",
+            "items": [
+              "Raised QuickLook's minimum preview window geometry for image and portrait files so small images and tall documents no longer crush the header or clip the preview canvas.",
+              "Added responsive container adaptation for both the header and footer bars so filenames, zoom controls, action buttons, and shortcut hints stay clean on a single line without wrapping or overlapping even when resizing the window narrow."
+            ]
+          },
+          {
+            "title": "**Unique Timestamped Default Filenames for Screenshot `Ctrl+S` & Save As** *(Thanks to @agm129134-bit in #191)*",
+            "category": "improvement",
+            "items": [
+              "Pressing `Ctrl+S` or clicking Save As after `F1` screenshots, long screenshots, or pinned images now pre-fills a unique millisecond-timestamped filename (`Tools3000_YYYYMMDD_HHMMSS_mmm.png`) in your configured screenshot folder so consecutive captures never accidentally overwrite previous files."
+            ]
+          },
+          {
+            "title": "**Fixed Pinned Search \"Browse\" Folder Button Not Responding** *(Thanks to @7746351 in #176)*",
+            "category": "improvement",
+            "items": [
+              "Connected the **Folder Scope -> Browse** button inside **Quick Search -> Pin Frequent Search** to a dedicated folder-picker action that keeps the search window open even when auto-hide on blur is enabled."
+            ]
+          },
+          {
+            "title": "**Fixed Vertical Text Overflow on Edge Middle-Click Gesture Preview** *(Thanks to @GH-HYL in #180)*",
+            "category": "feature",
+            "items": [
+              "Added a dedicated vector mouse-click badge with edge indicator for screen-edge middle-click gestures and removed a conflicting fixed-width fallback style so gesture previews never break into vertical overflowing text."
+            ]
+          },
+          {
+            "title": "Enterprise Security / EDR Compatibility Hardening",
+            "category": "improvement",
+            "items": [
+              "Migrated process inspection across Windows helpers to strict least-privilege queries without reading foreign process memory, greatly reducing false-positive memory-protection alerts in corporate EDR environments."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.42",
       "tag": "v1.6.42",
       "kind": "patch",
-      "publishedAt": "2026-12-09T15:40:51+08:00",
+      "publishedAt": "2026-12-09T15:50:23+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.42**（以已正式发布的 **v1.6.41** 为对比基线）。本补丁版本聚焦实机可读性与手势编辑体验收口：",
         "counts": {
@@ -4732,195 +4976,6 @@
             "items": [
               "Redesigned the shake-to-find cursor detector to eliminate accidental triggers during everyday fast diagonal cursor sweeps, tiny hand jitters, slow browsing, and click-and-drag selections or mouse gestures.",
               "Added a new **Minimum Move Distance** setting under `Settings -> Mouse Spotlight -> Shake Mouse` (`100–2000 px`, default `400 px`, automatically DPI-normalized across displays) so you can fine-tune exactly how vigorous a shake is required to summon the spotlight."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.5.3",
-      "tag": "v1.5.3",
-      "kind": "patch",
-      "publishedAt": "2026-11-27T14:24:47+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.5.3**。本版本以已正式发布的 **v1.5.2** 为对比基线，紧急修复了 `v1.5.2` 在开启鼠标点击光圈、鼠标轨迹或使用鼠标手势时可能拦截鼠标点击的问题，同时 100% 完整保留 `v1.5.2` 的零掉帧与低显存优化：",
-        "counts": {
-          "feature": 0,
-          "improvement": 0,
-          "fix": 2,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "紧急修复开启「显示点击光圈 / 鼠标轨迹」后鼠标左键被拦截失灵的问题",
-            "category": "fix",
-            "items": [
-              "彻底修复 `v1.5.2` 开启鼠标点击光圈或鼠标流光轨迹后，透明特效浮层未对跨进程窗口完全穿透，导致设置页开关点不回去、系统托盘菜单及其他软件点击无响应的问题；",
-              "同步修复鼠标手势轨迹浮层在淡出瞬间可能拦截跨应用点击的同类隐患；",
-              "修复后 100% 完整保留 `v1.5.2` 的硬件垂直同步零掉帧渲染管线与低显存占用，不会引入任何掉帧回退。"
-            ]
-          },
-          {
-            "title": "修复快速连点鼠标时点击光圈被提前中断的问题",
-            "category": "fix",
-            "items": [
-              "修复在点击光圈播放期间（约 380ms 内）连续点击左键或双击时，前一次光圈被误清、第二次点击波纹未正常显示的问题，现在每次连点与双击均能清晰独立呈现。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.5.3** (compared against **v1.5.2**). This urgent hotfix resolves a click-through regression introduced in `v1.5.2` when Mouse Click Ripples, Pointer Trails, or Mouse Gesture overlays are active, while preserving 100% of the `v1.5.2` zero-stutter performance and low-VRAM architecture:",
-        "counts": {
-          "feature": 0,
-          "improvement": 0,
-          "fix": 2,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "Fixed Mouse Clicks Being Blocked When Click Ripples or Pointer Trails Are Enabled",
-            "category": "fix",
-            "items": [
-              "Fixed a regression in `v1.5.2` where enabling **Show Click Ripple** or **Show Pointer Trail** caused the topmost effect overlay to intercept mouse button release and subsequent clicks across Settings, the system tray menu, and other applications.",
-              "Restored full cross-process mouse and touch click-through across both Mouse Effects and Mouse Gesture overlays while keeping the zero-stutter VSync hardware SwapChain and low-VRAM memory optimizations completely intact."
-            ]
-          },
-          {
-            "title": "Fixed Rapid Double-Clicks Cutting Off Click Ripple Animations",
-            "category": "fix",
-            "items": [
-              "Fixed an edge case where clicking a second time within the active ripple duration (~380 ms) prematurely dismissed the ripple overlay instead of rendering each rapid click cleanly."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.5.2",
-      "tag": "v1.5.2",
-      "kind": "patch",
-      "publishedAt": "2026-11-27T13:35:11+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.5.2**。本版本以已正式发布的 **v1.5.1** 为对比基线，重点根治桌面特效与鼠标手势掉帧、截图另存为假死、Windows 10/Server 离线识字为空与模型包下载偶发卡死等高频痛点，并全面上线识字与翻译深度链路实时进度反馈：",
-        "counts": {
-          "feature": 0,
-          "improvement": 3,
-          "fix": 2,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "鼠标聚光灯、全系列桌面特效与鼠标手势高负载零掉帧升级",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 33,
-              "label": "#33 · @LiangDongXing-cn"
-            },
-            "items": [
-              "**全系列桌面特效告别掉帧**：全面重构鼠标聚光灯、光环、点击水波纹、移动流光轨迹、按键回显、Toast 气泡提示与焦点缩放的渲染节奏与垂直同步机制，丝滑适配 60Hz / 120Hz / 144Hz / 240Hz 高刷显示器；",
-              "**全系统新老机型无缝自适应**：自动识别 Windows 10、Windows 11、Windows Server 2016–2025、远程桌面（RDP）以及早期核显与虚拟显卡环境，智能择优启用硬件合成或高兼容渲染管线，免手动配置；",
-              "**鼠标手势高负载顺滑且显存直降 94%**：升级局部动态画布与防 CPU 抢占调度机制，CPU 满载时绘制手势依然跟手不卡顿，活跃期显存占用较旧版直降约 94%，静默后自动彻底归零释放。"
-            ]
-          },
-          {
-            "title": "修复截图「另存为」程序无响应、强杀才弹出保存框的问题",
-            "category": "fix",
-            "attribution": {
-              "label": "感谢 Linux.do @Deepsea123"
-            },
-            "items": [
-              "彻底修复截图过程中点击「另存为」时，因系统文件保存对话框被截图置顶遮罩压住而导致界面看似卡死无响应、直到结束进程才弹出保存窗口的问题；",
-              "现在触发保存前截图选区会优雅让出置顶层级，系统保存对话框即点即弹，同时继续隔离第三方网盘或系统外壳扩展对主程序的干扰。"
-            ]
-          },
-          {
-            "title": "彻底修复 Windows 10 / Server 离线识字永远提示「未识别到文字」的问题",
-            "category": "fix",
-            "attribution": {
-              "label": "感谢 Linux.do @Deepsea123"
-            },
-            "items": [
-              "根治在未预装新版系统 GPU 推理运行时的 Windows 10、Windows Server 2016–2025 及早期 Windows 11 系统中，即便已下载全部离线模型包、无论如何截图均提示「未识别到文字」的兼容性问题；",
-              "无需增加安装包体积，不支持系统 GPU 加速的环境会自动无缝切换至高兼容性本地深度识别模式并支持自动容错恢复，让全系列 Windows 系统均可开箱稳定使用离线高精度文字识别与原位翻译。"
-            ]
-          },
-          {
-            "title": "全球双栈自适应离线模型下载引擎与透明进度显示",
-            "category": "improvement",
-            "items": [
-              "**海内外镜像自动竞速与智能切源**：下载离线文字识别包、多语种扩展包与 AI 背景修复模型时，自动根据当前网络环境在中国大陆与全球镜像源之间快速择优；",
-              "**防卡死看门狗、断点续传与秒级取消**：遇到单节点断流或龟速停滞时自动切换备用节点并支持断点续传，不再干等数分钟；点击取消时毫秒级响应中断；",
-              "**下载状态全透明**：设置页离线引擎区实时显示当前阶段、实时网速、已下载体积、当前镜像节点及自动切源提示，下载进度一目了然。"
-            ]
-          },
-          {
-            "title": "文字识别与翻译长耗时深度链路实时阶段反馈",
-            "category": "improvement",
-            "items": [
-              "常规快速识别与翻译依然保持零打扰瞬时出结果；",
-              "当任务进入离线引擎冷加载、老系统兼容深度识别、高精度/多行深度识字、低置信度精修、多语种扩展包自动复核，或翻译分批处理、网络波动自动重试、自动切换备用翻译源以及 AI 背景纹理修复等耗时环节时，识字结果窗、贴图等待胶囊与全局划词翻译浮窗（`Alt+X`）均会实时呈现清爽矢量加载动效与精确阶段说明，消除等待盲区。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.5.2** (compared against **v1.5.1**). This major smoothness, compatibility, and responsiveness release eliminates visual frame drops across desktop effects and mouse gestures, fixes Windows 10/Server offline OCR and Save As freezes, introduces a resilient global mirror downloader, and adds real-time stage feedback for deep OCR and translation pipelines:",
-        "counts": {
-          "feature": 0,
-          "improvement": 3,
-          "fix": 2,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "**Zero-Stutter Desktop Effects & Low-VRAM Mouse Gestures**",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 33,
-              "label": "#33 · @LiangDongXing-cn"
-            },
-            "items": [
-              "Rebuilt frame pacing and rendering across Mouse Spotlight, Halo, Click Ripples, Pointer Trails, Keycast, Toast Notifications, and Cinema Zoom with VSync-aligned scheduling for smooth 60Hz / 120Hz / 144Hz / 240Hz displays.",
-              "Added full automatic hardware-tier adaptation across Windows 10, Windows 11, Windows Server 2016–2025, Remote Desktop (RDP), legacy integrated GPUs, and software adapters without manual configuration.",
-              "Upgraded Mouse Gesture trails to a compact local dynamic canvas with non-spinning high-load pacing, staying fluid even under heavy CPU load while reducing active gesture VRAM usage by ~94% and releasing to zero when idle."
-            ]
-          },
-          {
-            "title": "**Fixed Screenshot \"Save As\" Unresponsive Freeze**",
-            "category": "fix",
-            "attribution": {
-              "label": "thanks to Linux.do @Deepsea123"
-            },
-            "items": [
-              "Fixed an issue where clicking Save As during screenshot capture could cause the system file dialog to be trapped behind the topmost capture overlay, making Tools3000 appear frozen until force-closed.",
-              "The capture overlay now cleanly yields topmost focus before launching the isolated system Save As dialog, ensuring instant response and full compatibility with third-party Explorer shell extensions."
-            ]
-          },
-          {
-            "title": "**Fixed Windows 10 / Server Offline OCR Always Returning \"No Text Detected\"**",
-            "category": "fix",
-            "attribution": {
-              "label": "thanks to Linux.do @Deepsea123"
-            },
-            "items": [
-              "Resolved a platform compatibility failure where users on Windows 10, Windows Server 2016–2025, or early Windows 11 builds without the newer system DirectML runtime received empty OCR results even after downloading all offline model packs.",
-              "Added a zero-bloat local CPU compatibility fallback engine that activates seamlessly when hardware acceleration is unavailable, delivering accurate offline PP-OCRv6 recognition across all supported Windows versions without increasing installer size."
-            ]
-          },
-          {
-            "title": "Global Dual-Stack Adaptive Model Downloader & Live Progress",
-            "category": "improvement",
-            "items": [
-              "Replaced single-endpoint blocking downloads with a resilient multi-mirror downloader that races domestic and global mirrors automatically, detects stalls or slow connections within seconds, switches mirrors seamlessly with HTTP resume support, and cancels almost instantaneously.",
-              "Settings now displays transparent live download status including current stage, real-time speed, downloaded size, active mirror host, and automatic mirror switching notices."
-            ]
-          },
-          {
-            "title": "Real-Time Stage Feedback for Deep OCR & Translation Pipelines",
-            "category": "improvement",
-            "items": [
-              "Everyday fast-path recognition and translation remain instant and unobtrusive; whenever a request enters a longer pipeline stage—such as cold-loading offline models, CPU compatibility depth mode, high-accuracy multi-line or low-confidence refinement, automatic script switching, batched translation, transient retry, automatic fallback provider switching, or AI background texture inpainting—the OCR Result window, Pinned Screenshot capsule, and Quick Translate popup (`Alt+X`) now display clean vector loading motion and exact live progress text."
             ]
           }
         ]

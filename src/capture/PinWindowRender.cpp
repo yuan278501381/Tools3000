@@ -463,12 +463,19 @@ void PinWindow::render() {
                 m_renderTarget->DrawBitmap(m_bitmap.Get(), srcSpaceRect, 1.0f, rtInterp);
             }
         } else {
+            // 若超大巨图处于超采样 LOD 瓦片态，将瓦片局部坐标等比映射回原图坐标系，杜绝坐标错位裁切
+            const float tileScaleX = (m_uploadedBitmapWidth > 0 && m_origWidth > 0)
+                ? (static_cast<float>(m_origWidth) / static_cast<float>(m_uploadedBitmapWidth))
+                : 1.0f;
+            const float tileScaleY = (m_uploadedBitmapHeight > 0 && m_origHeight > 0)
+                ? (static_cast<float>(m_origHeight) / static_cast<float>(m_uploadedBitmapHeight))
+                : 1.0f;
             for (const auto& tile : m_bitmapTiles) {
                 if (!tile.bitmap || tile.width <= 0 || tile.height <= 0) continue;
-                const float tx0 = static_cast<float>(tile.x);
-                const float ty0 = static_cast<float>(tile.y);
-                const float tx1 = static_cast<float>(tile.x + tile.width);
-                const float ty1 = static_cast<float>(tile.y + tile.height);
+                const float tx0 = static_cast<float>(tile.x) * tileScaleX;
+                const float ty0 = static_cast<float>(tile.y) * tileScaleY;
+                const float tx1 = static_cast<float>(tile.x + tile.width) * tileScaleX;
+                const float ty1 = static_cast<float>(tile.y + tile.height) * tileScaleY;
                 if (tx1 <= visLeft || ty1 <= visTop || tx0 >= visRight || ty0 >= visBottom) {
                     continue;
                 }

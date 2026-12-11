@@ -73,6 +73,8 @@ TEST(WebViewSecurityTest, AllowsTrayRequiredMethods) {
     EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.minimize\"}", Surface::Search));
     EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.showSystemMenu\"}", Surface::Search));
     EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.recordSearch\"}", Surface::Search));
+    EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"search.browseFolder\"}", Surface::Search));
+    EXPECT_FALSE(isBridgeMethodAllowed("{\"method\":\"windowManager.browseFolder\"}", Surface::Search));
     EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"general.getSettings\"}", Surface::Search));
     EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"quicklook.startDrag\"}", Surface::QuickLook));
     EXPECT_TRUE(isBridgeMethodAllowed("{\"method\":\"quicklook.stepSelection\"}", Surface::QuickLook));
@@ -3603,9 +3605,14 @@ TEST(QuickLookWorldClassUpgradeTest, AdaptiveSizingHtmlSandboxAndEnhancedOfficeP
         EXPECT_LE(bigImgRect.width, static_cast<int>(std::lround(1920 * 0.80)));
         EXPECT_LE(bigImgRect.height, static_cast<int>(std::lround(1032 * 0.84)));
 
-        // 竖屏图片 (600x1200) 应高大于宽，不再固定横框
+        // 竖屏图片 (600x1200) 应高大于宽，不再固定横框；同时小图/竖图最小宽 >=680dp 防顶底栏折行叠字 (#190/#191)
         const auto portraitRect = computeQuickLookWindowRect(work1080p, 1.0f, "image", 600, 1200);
         EXPECT_GT(portraitRect.height, portraitRect.width);
+        EXPECT_GE(portraitRect.width, 680);
+
+        const auto tinyImgRect = computeQuickLookWindowRect(work1080p, 1.0f, "image", 240, 160);
+        EXPECT_GE(tinyImgRect.width, 680);
+        EXPECT_GE(tinyImgRect.height, 340);
     }
 
     // 2. #72 HTML 安全沙箱路径规范化与目录穿越/脚本拦截校验

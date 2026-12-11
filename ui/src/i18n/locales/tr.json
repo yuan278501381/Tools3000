@@ -3082,6 +3082,8 @@
     "enableDesc": "Aç/Kaydet dosya iletişim kutularını yol hatırlama ve anında gezinme ile geliştirin",
     "perAppMemory": "Uygulama Başına Yol Belleği",
     "perAppMemoryDesc": "Her uygulama (ör. Word, Excel, VS Code) için son seçilen klasörü hatırlar ve otomatik olarak geri yükler",
+    "includeSystemRecent": "Son Kullanılanlar'a Windows'un son konumlarını ekle",
+    "includeSystemRecentDesc": "Windows'un hatırladığı her uygulamanın son Aç/Kaydet klasörünü ve son kaydedilen veya açılan dosyaların klasörlerini de listeler; böylece Son Kullanılanlar menüsü ve hızlı arama, Tools3000'i yükledikten sonra henüz kullanmadığınız uygulamalarda da çalışır. Yalnızca yerel olarak okunur; hiçbir şey bilgisayarınızdan çıkmaz.",
     "quickSwitch": "Etkin Dosya Yöneticisi Klasörüne Hızlı Atla",
     "quickSwitchDesc": "Aç/Kaydet iletişim kutularında en son kullanılan dosya yöneticisinin etkin sekmesine tek tuşla atlamayı sağlar ve kayan araç çubuğunda eşitleme kısayolunu gösterir",
     "ribbonGroup": "Dosya İletişim Kutusu Kısayol Araç Çubuğu",
