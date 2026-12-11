@@ -2243,6 +2243,25 @@ TEST(QuickTranslatePopupContractTest, ChineseScriptModePolicy) {
     EXPECT_FALSE(QuickTranslatePopupWindow::canApplyChineseScriptResult(false, true, false));
 }
 
+TEST(ChineseScriptSelectionConverterContractTest, LateClipboardImClientsGetLongerPasteHold) {
+    using tools3000::core::WinUtils;
+    using tools3000::ui::ChineseScriptSelectionConverter;
+
+    // 微信 3.x / 4.x、内置浏览器、企业微信、QQ / TIM、钉钉、飞书 / Lark 异步读取剪贴板，大小写不敏感
+    for (const wchar_t* exe : {L"WeChat.exe", L"Weixin.exe", L"weixin.exe", L"WeChatAppEx.exe", L"WXWork.exe",
+                               L"QQ.exe", L"TIM.exe", L"DingTalk.exe", L"Feishu.exe", L"Lark.exe"}) {
+        EXPECT_TRUE(WinUtils::isLateClipboardProcessName(exe)) << WinUtils::wstringToUtf8(exe);
+        EXPECT_EQ(ChineseScriptSelectionConverter::pasteHoldMsForProcess(exe), 1000u) << WinUtils::wstringToUtf8(exe);
+    }
+
+    // 其它应用保持原 250ms，不因本修复变慢；只按完整文件名匹配
+    for (const wchar_t* exe : {L"notepad.exe", L"chrome.exe", L"Code.exe", L"WINWORD.EXE", L"",
+                               L"weixin", L"myweixin.exe", L"qqmusic.exe", L"weixin.exe.bak"}) {
+        EXPECT_FALSE(WinUtils::isLateClipboardProcessName(exe)) << WinUtils::wstringToUtf8(exe);
+        EXPECT_EQ(ChineseScriptSelectionConverter::pasteHoldMsForProcess(exe), 250u) << WinUtils::wstringToUtf8(exe);
+    }
+}
+
 TEST(ChineseScriptSelectionConverterContractTest, ClassifiesOutcomesAndFormatsToasts) {
     using tools3000::core::text::ChineseScript;
     using tools3000::core::text::ChineseScriptConversion;

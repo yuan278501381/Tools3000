@@ -65,6 +65,10 @@ public:
         tools3000::core::text::ChineseScript targetScript,
         std::string_view hotkeyDisplay);
 
+    /// 发送 Ctrl+V 后保留转换结果在剪贴板上的时长（毫秒），过后才还原用户原剪贴板。
+    /// 微信等 IM 客户端异步读取剪贴板，还原过早会让它粘贴回原文（表现为「替换无效」），因此放宽到 1 秒。
+    static DWORD pasteHoldMsForProcess(std::wstring_view exeFileName) noexcept;
+
 private:
     ChineseScriptSelectionConverter() = default;
     ~ChineseScriptSelectionConverter();

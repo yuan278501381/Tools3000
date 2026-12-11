@@ -13,6 +13,7 @@
 #include "core/utils/WinUtils.h"
 #include "text_expander/TextExpanderManager.h"
 
+#include <filesystem>
 #include <utility>
 
 namespace tools3000::ui {
@@ -28,6 +29,8 @@ using tools3000::text_expander::TextExpanderManager;
 constexpr const char* kDefaultHotkeyDisplay = "Alt+Shift+X";
 // 目标应用消费 Ctrl+V 的等待窗口（Electron/Office 偏慢，略长于文本扩展器的 160ms）
 constexpr DWORD kPasteConsumeDelayMs = 250;
+// 微信等 IM 客户端异步读取剪贴板：250ms 后还原会被它读到原文，保留 1 秒
+constexpr DWORD kLateClipboardPasteHoldMs = 1000;
 // 浮窗「替换原文」后等待原窗口回到前台的上限
 constexpr DWORD kForegroundWaitMs = 600;
 constexpr DWORD kModifierReleaseWaitMs = 300;
@@ -92,10 +95,21 @@ bool waitForForegroundRoot(HWND root, DWORD timeoutMs) {
     }
 }
 
-/// 临时写入 text（附隐私标记与 Nonce）-> 向目标窗口发送粘贴 -> 等待消费 -> 仅当剪贴板仍是本次内容时还原快照
+/// 目标窗口所属进程的文件名（如 Weixin.exe）；取不到时返回空串
+std::wstring processFileNameForWindow(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return {};
+    }
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    const std::wstring path = tools3000::core::WinUtils::getProcessPathFromWindow(root ? root : hwnd);
+    return path.empty() ? std::wstring{} : std::filesystem::path(path).filename().wstring();
+}
+
+/// 临时写入 text（附隐私标记与 Nonce）-> 向目标窗口发送粘贴 -> 等待消费 holdMs -> 仅当剪贴板仍是本次内容时还原快照
 bool pasteWithSnapshotRestore(
     HWND targetHwnd,
     const std::wstring& text,
+    DWORD holdMs,
     const TextExpanderManager::ClipboardSnapshot& restoreTo,
     ScopedClipboardHistoryBypass& bypass) {
     const uint64_t nonce = nextClipboardNonce();
@@ -105,7 +119,7 @@ bool pasteWithSnapshotRestore(
     waitForModifierKeysReleased(kModifierReleaseWaitMs);
     Sleep(10);
     TextExpanderManager::sendPasteShortcutForWindow(targetHwnd);
-    Sleep(kPasteConsumeDelayMs);
+    Sleep(holdMs);
     DWORD restoredSeq = 0;
     if (TextExpanderManager::restoreClipboardSnapshotIfNonceMatches(restoreTo, nonce, restoredSeq)) {
         bypass.setFinalSequence(restoredSeq);
@@ -180,6 +194,11 @@ std::wstring ChineseScriptSelectionConverter::formatOutcomeToast(
     }
 }
 
+DWORD ChineseScriptSelectionConverter::pasteHoldMsForProcess(std::wstring_view exeFileName) noexcept {
+    return tools3000::core::WinUtils::isLateClipboardProcessName(exeFileName) ? kLateClipboardPasteHoldMs
+                                                                             : kPasteConsumeDelayMs;
+}
+
 template <typename Fn>
 bool ChineseScriptSelectionConverter::startWorker(Fn&& fn) {
     if (m_shuttingDown.load(std::memory_order_acquire)) {
@@ -244,8 +263,10 @@ void ChineseScriptSelectionConverter::runInPlaceConvert(HWND foregroundHwnd, con
     Outcome outcome = classifyOutcome(captured, conversion);
 
     // 3. 有变化才粘贴替换；否则仅把被 Ctrl+C 覆盖的剪贴板还原
+    const std::wstring targetExe = processFileNameForWindow(foregroundHwnd ? foregroundHwnd : GetForegroundWindow());
+    const DWORD holdMs = pasteHoldMsForProcess(targetExe);
     if (outcome == Outcome::Converted) {
-        if (!pasteWithSnapshotRestore(foregroundHwnd, conversion.text, snapshot, bypass)) {
+        if (!pasteWithSnapshotRestore(foregroundHwnd, conversion.text, holdMs, snapshot, bypass)) {
             LOG_WARN("Chinese script in-place conversion: clipboard unavailable, selection left unchanged");
             outcome = Outcome::Failed;
             if (clipboardTouched) {
@@ -256,10 +277,11 @@ void ChineseScriptSelectionConverter::runInPlaceConvert(HWND foregroundHwnd, con
         restoreSnapshotWithoutPaste(snapshot, selected, bypass);
     }
 
-    LOG_INFO("Chinese script in-place conversion finished: outcome={}, target={}, chars={}, changed={}",
+    LOG_INFO("Chinese script in-place conversion finished: outcome={}, target={}, chars={}, changed={}, app={}, holdMs={}",
              static_cast<int>(outcome),
              ChineseScriptConverter::scriptLanguageCode(conversion.targetScript),
-             selected.size(), conversion.changedChars);
+             selected.size(), conversion.changedChars,
+             tools3000::core::WinUtils::wstringToUtf8(targetExe), holdMs);
     if (!m_shuttingDown.load(std::memory_order_acquire)) {
         publishToast(formatOutcomeToast(outcome, conversion.targetScript, hotkeyDisplay));
     }
@@ -284,12 +306,15 @@ void ChineseScriptSelectionConverter::runReplaceSelection(HWND targetHwnd, const
 
     const TextExpanderManager::ClipboardSnapshot snapshot = TextExpanderManager::captureClipboardSnapshot();
     ScopedClipboardHistoryBypass bypass;
-    if (!pasteWithSnapshotRestore(targetHwnd, text, snapshot, bypass)) {
+    const std::wstring targetExe = processFileNameForWindow(targetHwnd);
+    const DWORD holdMs = pasteHoldMsForProcess(targetExe);
+    if (!pasteWithSnapshotRestore(targetHwnd, text, holdMs, snapshot, bypass)) {
         LOG_WARN("Chinese script replace: clipboard unavailable, original text left unchanged");
         publishToast(tools3000::core::trW(L"简繁转换失败，原文未改动", L"Chinese conversion failed. The original text was not changed."));
         return;
     }
-    LOG_INFO("Chinese script replace finished: chars={}", text.size());
+    LOG_INFO("Chinese script replace finished: chars={}, app={}, holdMs={}",
+             text.size(), tools3000::core::WinUtils::wstringToUtf8(targetExe), holdMs);
 }
 
 void ChineseScriptSelectionConverter::shutdown() {

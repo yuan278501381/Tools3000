@@ -440,6 +440,10 @@ public:
     /// 自动捕获当前选中的文本（释放多余修饰键后发送 Ctrl+C 并校验剪贴板序列号；若未产生新复制则返回空串，绝不泄露原有剪贴板隐私）
     static std::string captureSelectedText();
 
+    /// 剪贴板异步读写型应用（微信 / 企业微信 / QQ / 钉钉 / 飞书等 IM 客户端）：收到 Ctrl+C / Ctrl+V 后会延后读写剪贴板，
+    /// 抓取选区与「粘贴后还原剪贴板」都需要更长的等待窗口。参数为进程文件名（如 Weixin.exe，ASCII 大小写不敏感）。
+    static bool isLateClipboardProcessName(std::wstring_view exeFileName) noexcept;
+
     /// 判定当前进程是否运行在自动化测试 / CI 环境中（TOOLS3000_TEST_MODE=1 / CI=true / GITHUB_ACTIONS=true）
     static bool isAutomatedTestEnvironment();
 
