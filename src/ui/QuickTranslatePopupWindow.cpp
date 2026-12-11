@@ -1754,7 +1754,9 @@ void QuickTranslatePopupWindow::applyChineseScriptResultToSource() {
     if (!m_pinned && isVisible()) {
         hide();
     }
-    ChineseScriptSelectionConverter::instance().replaceSelectionInWindowAsync(target, text);
+    // 附带划词时的原样选区，粘贴前校验原窗口仍选中它（微信等输入框失焦后会清除选区）
+    ChineseScriptSelectionConverter::instance().replaceSelectionInWindowAsync(
+        target, text, tools3000::core::WinUtils::utf8ToWstring(m_capturedRawUtf8));
 }
 
 void QuickTranslatePopupWindow::render() {

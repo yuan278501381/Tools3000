@@ -1395,5 +1395,6 @@
   "Copy Result": "Copiar resultado",
   "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Conversión de escritura china · Dirección automática (sin conexión, sin traducir)",
   "Convert to Traditional Chinese Only (Offline, No Translation)": "Convertir solo a chino tradicional (sin conexión, sin traducir)",
-  "Convert to Simplified Chinese Only (Offline, No Translation)": "Convertir solo a chino simplificado (sin conexión, sin traducir)"
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Convertir solo a chino simplificado (sin conexión, sin traducir)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "La selección original ya no existe, así que no se reemplazó nada. Se copió el texto convertido: selecciona el texto original y pulsa Ctrl+V."
 }

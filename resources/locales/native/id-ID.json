@@ -1395,5 +1395,6 @@
   "Copy Result": "Salin Hasil",
   "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Konversi Aksara Mandarin · Arah Otomatis (luring, tanpa terjemahan)",
   "Convert to Traditional Chinese Only (Offline, No Translation)": "Konversi ke Mandarin Tradisional Saja (luring, tanpa terjemahan)",
-  "Convert to Simplified Chinese Only (Offline, No Translation)": "Konversi ke Mandarin Sederhana Saja (luring, tanpa terjemahan)"
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Konversi ke Mandarin Sederhana Saja (luring, tanpa terjemahan)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "Pilihan asli sudah tidak ada, jadi tidak ada yang diganti. Teks hasil konversi telah disalin: pilih teks asli lalu tekan Ctrl+V."
 }

@@ -45,7 +45,7 @@ public:
 
     /// 浮窗「替换原文」入口（主线程调用，调用前须已请求把 targetHwnd 切回前台）：
     /// 后台等待目标窗口回到前台后无痕粘贴 text 替换其当前选区；切回失败时改为复制到剪贴板并提示
-    void replaceSelectionInWindowAsync(HWND targetHwnd, std::wstring text);
+    void replaceSelectionInWindowAsync(HWND targetHwnd, std::wstring text, std::wstring expectedSelection = {});
 
     /// 宿主退出时等待后台任务结束
     void shutdown();
@@ -69,6 +69,10 @@ public:
     /// 微信等 IM 客户端异步读取剪贴板，还原过早会让它粘贴回原文（表现为「替换无效」），因此放宽到 1 秒。
     static DWORD pasteHoldMsForProcess(std::wstring_view exeFileName) noexcept;
 
+    /// 浮窗「替换原文」前的选区校验：重新抓取到的选区是否仍是划词时的原选区（统一换行、忽略尾部空白；原选区为空视为不匹配）。
+    /// 微信等输入框在浮窗夺焦后会清除选区，此时 Ctrl+V 只会在光标处插入、原文残留，必须改为复制结果。
+    static bool selectionStillMatches(std::wstring_view expected, std::wstring_view recaptured);
+
 private:
     ChineseScriptSelectionConverter() = default;
     ~ChineseScriptSelectionConverter();
@@ -80,7 +84,7 @@ private:
     bool startWorker(Fn&& fn);
 
     void runInPlaceConvert(HWND foregroundHwnd, const std::string& hotkeyDisplay);
-    void runReplaceSelection(HWND targetHwnd, const std::wstring& text);
+    void runReplaceSelection(HWND targetHwnd, const std::wstring& text, const std::wstring& expectedSelection);
 
     std::mutex m_workerMutex;
     std::jthread m_worker;

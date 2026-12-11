@@ -1395,5 +1395,6 @@
   "Copy Result": "結果をコピー",
   "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "簡体字 / 繁体字変換 · 方向自動（オフライン、翻訳なし）",
   "Convert to Traditional Chinese Only (Offline, No Translation)": "繁体字中国語にのみ変換（オフライン、翻訳なし）",
-  "Convert to Simplified Chinese Only (Offline, No Translation)": "簡体字中国語にのみ変換（オフライン、翻訳なし）"
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "簡体字中国語にのみ変換（オフライン、翻訳なし）",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "元の選択範囲がなくなったため、置き換えていません。変換結果をコピーしました。元のテキストを選択して Ctrl+V を押してください。"
 }

@@ -1395,5 +1395,6 @@
   "Copy Result": "Копировать результат",
   "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Преобразование китайского письма · Авто-направление (офлайн, без перевода)",
   "Convert to Traditional Chinese Only (Offline, No Translation)": "Только в традиционный китайский (офлайн, без перевода)",
-  "Convert to Simplified Chinese Only (Offline, No Translation)": "Только в упрощённый китайский (офлайн, без перевода)"
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Только в упрощённый китайский (офлайн, без перевода)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "Исходное выделение пропало, поэтому ничего не заменено. Преобразованный текст скопирован: выделите исходный текст и нажмите Ctrl+V."
 }

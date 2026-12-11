@@ -1395,5 +1395,6 @@
   "Copy Result": "Sao chép kết quả",
   "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Chuyển đổi chữ Trung giản / phồn · Tự động chọn chiều (ngoại tuyến, không dịch)",
   "Convert to Traditional Chinese Only (Offline, No Translation)": "Chỉ chuyển sang tiếng Trung phồn thể (ngoại tuyến, không dịch)",
-  "Convert to Simplified Chinese Only (Offline, No Translation)": "Chỉ chuyển sang tiếng Trung giản thể (ngoại tuyến, không dịch)"
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Chỉ chuyển sang tiếng Trung giản thể (ngoại tuyến, không dịch)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "Vùng chọn ban đầu không còn nữa nên chưa thay thế gì. Đã sao chép văn bản đã chuyển đổi: hãy chọn văn bản gốc rồi nhấn Ctrl+V."
 }

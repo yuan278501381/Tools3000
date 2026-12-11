@@ -14,6 +14,7 @@
 #include "text_expander/TextExpanderManager.h"
 
 #include <filesystem>
+#include <optional>
 #include <utility>
 
 namespace tools3000::ui {
@@ -199,6 +200,28 @@ DWORD ChineseScriptSelectionConverter::pasteHoldMsForProcess(std::wstring_view e
                                                                              : kPasteConsumeDelayMs;
 }
 
+bool ChineseScriptSelectionConverter::selectionStillMatches(std::wstring_view expected, std::wstring_view recaptured) {
+    const auto normalize = [](std::wstring_view s) {
+        std::wstring out;
+        out.reserve(s.size());
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == L'\r') {
+                out.push_back(L'\n');
+                if (i + 1 < s.size() && s[i + 1] == L'\n') {
+                    ++i;
+                }
+                continue;
+            }
+            out.push_back(s[i]);
+        }
+        const size_t last = out.find_last_not_of(L" \t\n\f\v\x3000");
+        out.erase(last == std::wstring::npos ? 0 : last + 1);
+        return out;
+    };
+    const std::wstring wanted = normalize(expected);
+    return !wanted.empty() && wanted == normalize(recaptured);
+}
+
 template <typename Fn>
 bool ChineseScriptSelectionConverter::startWorker(Fn&& fn) {
     if (m_shuttingDown.load(std::memory_order_acquire)) {
@@ -233,8 +256,11 @@ void ChineseScriptSelectionConverter::triggerInPlaceConvert(HWND foregroundHwnd,
     });
 }
 
-void ChineseScriptSelectionConverter::replaceSelectionInWindowAsync(HWND targetHwnd, std::wstring text) {
-    if (!startWorker([this, targetHwnd, text]() { runReplaceSelection(targetHwnd, text); })) {
+void ChineseScriptSelectionConverter::replaceSelectionInWindowAsync(
+    HWND targetHwnd, std::wstring text, std::wstring expectedSelection) {
+    if (!startWorker([this, targetHwnd, text, expectedSelection]() {
+            runReplaceSelection(targetHwnd, text, expectedSelection);
+        })) {
         // 忙碌时退化为复制，保证用户点击后总能拿到结果
         tools3000::core::WinUtils::copyToClipboard(text);
         publishToast(tools3000::core::trW(L"已复制转换结果到剪贴板", L"Converted text copied to clipboard"));
@@ -287,7 +313,8 @@ void ChineseScriptSelectionConverter::runInPlaceConvert(HWND foregroundHwnd, con
     }
 }
 
-void ChineseScriptSelectionConverter::runReplaceSelection(HWND targetHwnd, const std::wstring& text) {
+void ChineseScriptSelectionConverter::runReplaceSelection(
+    HWND targetHwnd, const std::wstring& text, const std::wstring& expectedSelection) {
     HWND root = (targetHwnd && IsWindow(targetHwnd)) ? GetAncestor(targetHwnd, GA_ROOT) : nullptr;
     if (!root) {
         root = targetHwnd;
@@ -305,10 +332,29 @@ void ChineseScriptSelectionConverter::runReplaceSelection(HWND targetHwnd, const
     }
 
     const TextExpanderManager::ClipboardSnapshot snapshot = TextExpanderManager::captureClipboardSnapshot();
-    ScopedClipboardHistoryBypass bypass;
+    std::optional<ScopedClipboardHistoryBypass> bypass;
+    bypass.emplace();
     const std::wstring targetExe = processFileNameForWindow(targetHwnd);
+
+    // 粘贴前确认原选区仍在：微信等输入框在浮窗夺焦后会清除选区，此时粘贴只会插入、原文残留，改为复制结果并提示
+    if (!expectedSelection.empty()) {
+        const std::wstring recaptured =
+            tools3000::core::WinUtils::utf8ToWstring(tools3000::core::WinUtils::captureSelectedText());
+        if (m_shuttingDown.load(std::memory_order_acquire)) {
+            return;
+        }
+        if (!selectionStillMatches(expectedSelection, recaptured)) {
+            LOG_WARN("Chinese script replace: original selection no longer present (app={}, recapturedChars={}), copying result instead",
+                     tools3000::core::WinUtils::wstringToUtf8(targetExe), recaptured.size());
+            bypass.reset();
+            tools3000::core::WinUtils::copyToClipboard(text);
+            publishToast(tools3000::core::trW(L"原选区已不在，未直接替换（避免重复插入）；转换结果已复制，请选中原文后按 Ctrl+V", L"The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V."));
+            return;
+        }
+    }
+
     const DWORD holdMs = pasteHoldMsForProcess(targetExe);
-    if (!pasteWithSnapshotRestore(targetHwnd, text, holdMs, snapshot, bypass)) {
+    if (!pasteWithSnapshotRestore(targetHwnd, text, holdMs, snapshot, *bypass)) {
         LOG_WARN("Chinese script replace: clipboard unavailable, original text left unchanged");
         publishToast(tools3000::core::trW(L"简繁转换失败，原文未改动", L"Chinese conversion failed. The original text was not changed."));
         return;

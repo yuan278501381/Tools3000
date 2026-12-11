@@ -1395,5 +1395,6 @@
   "Copy Result": "결과 복사",
   "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "간체 / 번체 변환 · 자동 방향(오프라인, 번역 안 함)",
   "Convert to Traditional Chinese Only (Offline, No Translation)": "번체 중국어로만 변환(오프라인, 번역 안 함)",
-  "Convert to Simplified Chinese Only (Offline, No Translation)": "간체 중국어로만 변환(오프라인, 번역 안 함)"
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "간체 중국어로만 변환(오프라인, 번역 안 함)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "원래 선택 영역이 사라져 바꾸지 않았습니다. 변환된 텍스트를 복사했습니다. 원래 텍스트를 선택한 뒤 Ctrl+V를 누르세요."
 }

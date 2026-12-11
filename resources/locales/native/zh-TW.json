@@ -1395,5 +1395,6 @@
   "Copy Result": "複製結果",
   "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "簡繁互轉 · 自動方向（離線，不翻譯）",
   "Convert to Traditional Chinese Only (Offline, No Translation)": "僅轉為繁體中文（離線，不翻譯）",
-  "Convert to Simplified Chinese Only (Offline, No Translation)": "僅轉為簡體中文（離線，不翻譯）"
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "僅轉為簡體中文（離線，不翻譯）",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "原選取範圍已不在，未直接取代（避免重複插入）；轉換結果已複製，請選取原文後按 Ctrl+V"
 }

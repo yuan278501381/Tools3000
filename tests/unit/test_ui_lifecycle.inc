@@ -2262,6 +2262,26 @@ TEST(ChineseScriptSelectionConverterContractTest, LateClipboardImClientsGetLonge
     }
 }
 
+TEST(ChineseScriptSelectionConverterContractTest, ReplaceOnlyWhenOriginalSelectionStillPresent) {
+    using tools3000::ui::ChineseScriptSelectionConverter;
+
+    // 原选区仍在：允许粘贴替换；换行风格与尾部空白差异不影响判定
+    EXPECT_TRUE(ChineseScriptSelectionConverter::selectionStillMatches(L"\u982d\u9aee", L"\u982d\u9aee"));
+    EXPECT_TRUE(ChineseScriptSelectionConverter::selectionStillMatches(L"line1\r\nline2", L"line1\nline2"));
+    EXPECT_TRUE(ChineseScriptSelectionConverter::selectionStillMatches(L"line1\nline2", L"line1\rline2\r\n"));
+    EXPECT_TRUE(ChineseScriptSelectionConverter::selectionStillMatches(L"abc\x3000 ", L"abc"));
+
+    // 选区已丢失（重新抓取为空）、被改成别的内容、或整行被复制：一律不粘贴，避免插入后原文残留
+    EXPECT_FALSE(ChineseScriptSelectionConverter::selectionStillMatches(L"\u982d\u9aee", L""));
+    EXPECT_FALSE(ChineseScriptSelectionConverter::selectionStillMatches(L"\u982d\u9aee", L"\u5934\u53d1"));
+    EXPECT_FALSE(ChineseScriptSelectionConverter::selectionStillMatches(L"\u982d\u9aee", L"\u6211\u7684\u982d\u9aee"));
+    EXPECT_FALSE(ChineseScriptSelectionConverter::selectionStillMatches(L"  abc", L"abc"));
+
+    // 无原选区（剪贴板来源）或只有空白：不视为可替换
+    EXPECT_FALSE(ChineseScriptSelectionConverter::selectionStillMatches(L"", L""));
+    EXPECT_FALSE(ChineseScriptSelectionConverter::selectionStillMatches(L" \r\n", L" \r\n"));
+}
+
 TEST(ChineseScriptSelectionConverterContractTest, ClassifiesOutcomesAndFormatsToasts) {
     using tools3000::core::text::ChineseScript;
     using tools3000::core::text::ChineseScriptConversion;

@@ -1395,5 +1395,6 @@
   "Copy Result": "نسخ النتيجة",
   "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "تحويل الكتابة الصينية · اتجاه تلقائي (دون اتصال، دون ترجمة)",
   "Convert to Traditional Chinese Only (Offline, No Translation)": "التحويل إلى الصينية التقليدية فقط (دون اتصال، دون ترجمة)",
-  "Convert to Simplified Chinese Only (Offline, No Translation)": "التحويل إلى الصينية المبسطة فقط (دون اتصال، دون ترجمة)"
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "التحويل إلى الصينية المبسطة فقط (دون اتصال، دون ترجمة)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "لم يعد التحديد الأصلي موجودًا، لذا لم يُستبدل شيء. تم نسخ النص المحوَّل: حدّد النص الأصلي واضغط Ctrl+V."
 }

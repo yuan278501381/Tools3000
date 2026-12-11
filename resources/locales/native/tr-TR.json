@@ -1395,5 +1395,6 @@
   "Copy Result": "Sonucu Kopyala",
   "Chinese Script Conversion · Auto Direction (Offline, No Translation)": "Çince Yazı Dönüştürme · Otomatik Yön (çevrimdışı, çeviri yok)",
   "Convert to Traditional Chinese Only (Offline, No Translation)": "Yalnızca Geleneksel Çinceye dönüştür (çevrimdışı, çeviri yok)",
-  "Convert to Simplified Chinese Only (Offline, No Translation)": "Yalnızca Basitleştirilmiş Çinceye dönüştür (çevrimdışı, çeviri yok)"
+  "Convert to Simplified Chinese Only (Offline, No Translation)": "Yalnızca Basitleştirilmiş Çinceye dönüştür (çevrimdışı, çeviri yok)",
+  "The original selection is gone, so nothing was replaced. The converted text is copied: select the original text and press Ctrl+V.": "Özgün seçim artık yok, bu nedenle hiçbir şey değiştirilmedi. Dönüştürülen metin kopyalandı: özgün metni seçip Ctrl+V tuşlarına basın."
 }
