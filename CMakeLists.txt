@@ -410,6 +410,9 @@ set(UI_OBJECT_SOURCES
     src/ui/PasteQueueOverlay.cpp
     src/text_expander/TextExpanderManager.cpp
     src/ui/QuickTranslatePopupWindow.cpp
+    src/ui/InPlaceTextReplacer.cpp
+    src/ui/NativeSuperPanelHost.cpp
+    src/ui/NativeUiHostClient.cpp
     src/ui/WebViewEnvironmentManager.cpp
     src/ui/WebViewSuspend.cpp
     src/ui/CinemaZoomEngine.cpp

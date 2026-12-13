@@ -70,6 +70,7 @@
 #include "core/crash/CrashHandler.h"
 #include "core/audio/AppVolumeController.h"
 #include "core/commands/BuiltinCommandBus.h"
+#include "core/commands/ActionPipelineEngine.h"
 #include "core/display/MonitorBrightnessController.h"
 #include "core/lua/LuaEngine.h"
 #include "core/plugin/PluginManager.h"
@@ -91,6 +92,10 @@
 #include "ui/QuickLookWindow.h"
 #include "ui/QuickLookPreviewHost.h"
 #include "ui/QuickTranslatePopupWindow.h"
+#include "ui/InPlaceTextReplacer.h"
+#include "ui/NativeSuperPanelHost.h"
+#include "ui/NativeUiHostClient.h"
+#include "ui/UiEnginePolicy.h"
 #include "clipboard/ClipboardManager.h"
 #include "text_expander/TextExpanderManager.h"
 #include "keyboard_remapper/KeyboardRemapper.h"
@@ -1596,6 +1601,45 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         cmdBus.registerHandler(BuiltinCommand::WindowKitRescueOffscreen, []() {
             tools3000::core::WindowKitController::instance().execAction("rescue_offscreen");
         });
+        cmdBus.registerHandler(BuiltinCommand::TranslateInPlaceReplace, []() {
+            POINT cursorPt{};
+            GetCursorPos(&cursorPt);
+            HWND fg = GetForegroundWindow();
+            tools3000::ui::InPlaceTextReplacer::instance().triggerSilentTranslateReplace(cursorPt, fg);
+        });
+        cmdBus.registerHandler(BuiltinCommand::OpenSuperPanel, []() {
+            POINT cursorPt{};
+            GetCursorPos(&cursorPt);
+            HWND fg = GetForegroundWindow();
+            tools3000::ui::NativeSuperPanelHost::instance().toggleAtCursor(cursorPt, fg);
+        });
+        cmdBus.registerHandler(BuiltinCommand::CaptureRegionOcr, []() {
+            tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerOcrEvent{});
+        });
+        cmdBus.registerHandler(BuiltinCommand::CaptureRegionTranslate, []() {
+            tools3000::core::EventBus::instance().publish(tools3000::core::ActionTriggerCaptureTranslateEvent{});
+        });
+        cmdBus.registerContextHandler(BuiltinCommand::ExecuteWorkflow, [](const tools3000::core::CommandExecutionContext& ctx) {
+            if (ctx.param.empty()) return;
+            POINT cursorPt{};
+            GetCursorPos(&cursorPt);
+            HWND targetHwnd = static_cast<HWND>(ctx.targetWindow);
+            HWND fg = (targetHwnd && IsWindow(targetHwnd)) ? targetHwnd : GetForegroundWindow();
+            auto snap = tools3000::ui::NativeSuperPanelHost::captureContextSnapshot(cursorPt, fg, false);
+            (void)tools3000::core::ActionPipelineEngine::instance().dispatchWorkflow(ctx.param, snap);
+        });
+        cmdBus.registerHandler(BuiltinCommand::OpenTodo, []() {
+            const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
+            if (!todoExe.empty()) {
+                ShellExecuteW(nullptr, L"open", todoExe.c_str(), nullptr, todoExe.parent_path().c_str(), SW_SHOWNORMAL);
+            } else if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
+                auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+                if (gpui.ensureConnected(4000)) {
+                    gpui.grantForegroundToHost();
+                    (void)gpui.sendCommand("todo", "show", nlohmann::json::object());
+                }
+            }
+        });
     }
 
     // 3. 发现插件。这里只读取元数据与启停配置；实际初始化要等核心服务就绪。
@@ -2012,8 +2056,175 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             cursorPt, fg, configuredKey.empty() ? "Alt+X" : configuredKey);
     });
 
+    // 无弹窗静默原位翻译替换全局热键（默认 Alt+Shift+X）
+    const tools3000::core::HotkeyDef replaceTranslateFallback{
+        tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, 'X'};
+    const auto replaceTranslateText = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/hotkeys/Translate In-Place", replaceTranslateFallback.toString());
+    const auto replaceTranslateHotkey = replaceTranslateText.empty() ? tools3000::core::HotkeyDef{}
+        : tools3000::core::HotkeyDef::fromString(replaceTranslateText).value_or(replaceTranslateFallback);
+    tools3000::core::HotkeyManager::instance().registerHotkey("Translate In-Place", replaceTranslateHotkey, []() {
+        HWND fg = GetForegroundWindow();
+        if (fg && (tools3000::core::WinUtils::shouldSuspendHotkeysForWindow(fg) ||
+                   tools3000::core::WinUtils::isWindowGloballyExcluded(fg))) {
+            return;
+        }
+        POINT cursorPt{};
+        GetCursorPos(&cursorPt);
+        tools3000::ui::InPlaceTextReplacer::instance().triggerSilentTranslateReplace(cursorPt, fg);
+    });
+
+    // 上下文感知原生超级面板全局热键（默认 Alt+Q）
+    const tools3000::core::HotkeyDef superPanelFallback{tools3000::core::ModKey::Alt, 'Q'};
+    const auto superPanelText = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/hotkeys/Super Panel", superPanelFallback.toString());
+    const auto superPanelHotkey = superPanelText.empty() ? tools3000::core::HotkeyDef{}
+        : tools3000::core::HotkeyDef::fromString(superPanelText).value_or(superPanelFallback);
+    tools3000::core::HotkeyManager::instance().registerHotkey("Super Panel", superPanelHotkey, []() {
+        HWND fg = GetForegroundWindow();
+        if (fg && (tools3000::core::WinUtils::shouldSuspendHotkeysForWindow(fg) ||
+                   tools3000::core::WinUtils::isWindowGloballyExcluded(fg))) {
+            return;
+        }
+        POINT cursorPt{};
+        GetCursorPos(&cursorPt);
+        tools3000::ui::NativeSuperPanelHost::instance().toggleAtCursor(cursorPt, fg);
+    });
+
+    // 独立待办应用全局热键（默认 Alt+Shift+D）
+    const tools3000::core::HotkeyDef openTodoFallback{
+        tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, 'D'};
+    const auto openTodoText = tools3000::core::ConfigManager::instance().get<std::string>(
+        "/hotkeys/Open To Do", openTodoFallback.toString());
+    const auto openTodoHotkey = openTodoText.empty() ? tools3000::core::HotkeyDef{}
+        : tools3000::core::HotkeyDef::fromString(openTodoText).value_or(openTodoFallback);
+    tools3000::core::HotkeyManager::instance().registerHotkey("Open To Do", openTodoHotkey, []() {
+        tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenTodo);
+    });
+
     // 注册核心基础 IPC 处理器
     tools3000::core::MessageBridge::instance().registerBuiltinHandlers();
+
+    // 注册多引擎 UI 切换查询/设置 IPC（WebView2 / Slint / GPUI 互不干扰切换）
+    tools3000::core::MessageBridge::instance().registerHostHandler("uiEngine.get", [](const nlohmann::json&) -> nlohmann::json {
+        const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
+        const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
+        const auto active = tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail);
+        return {
+            {"active", tools3000::ui::uiEngineToString(active)},
+            {"configured", tools3000::core::ConfigManager::instance().get<std::string>(tools3000::ui::kUiEngineConfigKey, "auto")},
+            {"envOverride", tools3000::ui::readUiEngineEnvOverride()},
+            {"available", {
+                {"webview2", true},
+                {"slint", slintAvail},
+                {"gpui", gpuiAvail}
+            }}
+        };
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("uiEngine.set", [](const nlohmann::json& params) -> nlohmann::json {
+        const std::string mode = tools3000::ui::toLowerAsciiTrimmed(jsonStringOr(params, "engine"));
+        tools3000::ui::UiEngineKind parsed = tools3000::ui::UiEngineKind::WebView2;
+        if (mode != "auto" && !tools3000::ui::parseUiEngineString(mode, parsed)) {
+            return {{"success", false}, {"error", "invalid_ui_engine"}};
+        }
+        tools3000::core::ConfigManager::instance().set(tools3000::ui::kUiEngineConfigKey, mode);
+        return {{"success", true}, {"configured", mode}};
+    });
+
+    // 注册统一多模态动作流、超级面板与待办联动 IPC 处理器
+    tools3000::core::MessageBridge::instance().registerHostHandler("workflow.getAll", [](const nlohmann::json&) -> nlohmann::json {
+        return tools3000::core::ActionPipelineEngine::instance().buildCatalogJson();
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("workflow.save", [](const nlohmann::json& params) -> nlohmann::json {
+        auto wf = tools3000::core::ActionPipelineEngine::workflowFromJson(params);
+        std::string err;
+        const bool ok = tools3000::core::ActionPipelineEngine::instance().saveUserWorkflow(wf, err);
+        return {{"success", ok}, {"error", err}, {"id", wf.id}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("workflow.delete", [](const nlohmann::json& params) -> nlohmann::json {
+        const std::string id = jsonStringOr(params, "id");
+        const bool ok = tools3000::core::ActionPipelineEngine::instance().deleteUserWorkflow(id);
+        return {{"success", ok}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("workflow.execute", [](const nlohmann::json& params) -> nlohmann::json {
+        const std::string id = jsonStringOr(params, "id");
+        POINT pt{};
+        GetCursorPos(&pt);
+        auto snap = tools3000::ui::NativeSuperPanelHost::captureContextSnapshot(pt, GetForegroundWindow(), false);
+        const bool ok = tools3000::core::ActionPipelineEngine::instance().dispatchWorkflow(id, snap);
+        return {{"success", ok}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("superPanel.getPayload", [](const nlohmann::json& params) -> nlohmann::json {
+        POINT pt{};
+        GetCursorPos(&pt);
+        const std::string query = jsonStringOr(params, "query");
+        const auto snap = tools3000::ui::NativeSuperPanelHost::captureContextSnapshot(pt, GetForegroundWindow(), false);
+        return tools3000::core::ActionPipelineEngine::instance().buildSuperPanelPayload(
+            snap, tools3000::core::isUiLanguageChinese(), query);
+    });
+    auto quickAddTodoViaBinary = [](const nlohmann::json& payload) -> bool {
+        const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
+        if (todoExe.empty()) return false;
+        const std::wstring jsonW = tools3000::core::WinUtils::utf8ToWstring(payload.dump());
+        std::wstring escaped;
+        escaped.reserve(jsonW.size() + 16);
+        for (wchar_t ch : jsonW) {
+            if (ch == L'"') escaped += L"\\\"";
+            else escaped += ch;
+        }
+        std::wstring cmdLine = L"\"" + todoExe.wstring() + L"\" --quick-add-json \"" + escaped + L"\"";
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(todoExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
+                            CREATE_NO_WINDOW, nullptr, todoExe.parent_path().c_str(), &si, &pi)) {
+            return false;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return true;
+    };
+    tools3000::core::MessageBridge::instance().registerHostHandler("todo.open", [](const nlohmann::json& params) -> nlohmann::json {
+        const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
+        const std::string view = jsonStringOr(params, "view");
+        if (!todoExe.empty()) {
+            const std::wstring args = view.empty() ? L"" : (L"--view " + tools3000::core::WinUtils::utf8ToWstring(view));
+            ShellExecuteW(nullptr, L"open", todoExe.c_str(), args.empty() ? nullptr : args.c_str(),
+                          todoExe.parent_path().c_str(), SW_SHOWNORMAL);
+            return {{"success", true}};
+        }
+        if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
+            auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+            if (gpui.ensureConnected(4000)) {
+                gpui.grantForegroundToHost();
+                (void)gpui.sendCommand("todo", "show", {{"view", view}});
+                return {{"success", true}};
+            }
+        }
+        return {{"success", false}, {"error", "todo_binary_missing"}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("todo.quickAdd", [quickAddTodoViaBinary](const nlohmann::json& params) -> nlohmann::json {
+        return {{"success", quickAddTodoViaBinary(params)}};
+    });
+    tools3000::core::EventBus::instance().subscribe<tools3000::core::ActionAddTodoEvent>(
+        [quickAddTodoViaBinary](const tools3000::core::ActionAddTodoEvent& ev) {
+            if (ev.title.empty()) return;
+            const bool ok = quickAddTodoViaBinary(nlohmann::json{
+                {"title", ev.title},
+                {"note", ev.note},
+                {"sourceApp", ev.sourceApp},
+                {"attachedPath", ev.attachedPath},
+                {"listId", ev.listId.empty() ? "my_day" : ev.listId},
+                {"inMyDay", true},
+            });
+            if (ok) {
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    tools3000::core::UiI18n::trW(L"已添加至 Tools3000 待办「我的一天」",
+                                                 L"Added to Tools3000 To Do (My Day)")});
+            }
+        });
 
     // 注册 QuickLook 快速预览 IPC 处理器
     tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.open", [](const nlohmann::json& params) -> nlohmann::json {
@@ -4289,6 +4500,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             });
     }
     tools3000::ui::QuickTranslatePopupWindow::instance().initialize(GetModuleHandleW(nullptr));
+    tools3000::ui::NativeSuperPanelHost::instance().initialize();
 
     tools3000::core::EventBus::instance().subscribe<tools3000::core::ThemeChangedEvent>(
         [](const tools3000::core::ThemeChangedEvent&) {
@@ -4428,6 +4640,10 @@ void shutdownSubsystems() {
     tools3000::ui::destroyAllClipboardPopupHosts();
     tools3000::ui::QuickLookWindow::instance().destroy();
     tools3000::ui::TrayWindow::instance().destroy();
+    tools3000::ui::NativeSuperPanelHost::instance().destroy();
+    tools3000::ui::NativeUiHostClient::instance().shutdown();
+    tools3000::ui::NativeUiHostClient::gpuiInstance().shutdown();
+    tools3000::ui::NativeUiHostClient::quickLookInstance().shutdown();
     tools3000::text_expander::TextExpanderManager::instance().shutdown();
     // 先卸载独立高优先级键盘钩子并回收输入线程，确保后续 KeyboardRemapper/插件析构时零并发回调进入
     tools3000::core::KeyboardHook::instance().uninstall();
@@ -4446,6 +4662,7 @@ void shutdownSubsystems() {
     tools3000::core::AppVolumeController::instance().shutdown();
     tools3000::core::ShellContextMenuService::instance().shutdown();
     tools3000::ui::QuickTranslatePopupWindow::instance().shutdown();
+    tools3000::ui::InPlaceTextReplacer::instance().shutdown();
     tools3000::ui::PasteQueueOverlay::instance().shutdown();
     tools3000::ui::ToastOverlay::instance().shutdown();
     tools3000::ui::SpotlightOverlay::instance().shutdown();

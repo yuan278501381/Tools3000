@@ -1695,6 +1695,7 @@ TEST(MouseHookTest, EventPipelineAndTriggerMode) {
 TEST(MouseHookWheelGestureTest, RightButtonHoldWheelScrollWorkflowAndSuppression) {
     auto& hook = tools3000::gesture::MouseHook::instance();
     hook.setPaused(false);
+    hook.setBypassState(false);
     hook.setTriggerMode(tools3000::gesture::TriggerMode::RightOnly);
     hook.setActiveTriggerMask(tools3000::gesture::GestureTriggerMask::Right);
     hook.setEventCallback(nullptr);
@@ -2136,6 +2137,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, MouseHookOrphanedTriggerAutoHealing
     using namespace tools3000::gesture;
     auto& hook = tools3000::gesture::MouseHook::instance();
     hook.setPaused(false);
+    hook.setBypassState(false);
     hook.setTriggerMode(TriggerMode::RightOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Right);
     hook.setEventCallback(nullptr);
@@ -2172,6 +2174,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, ContinuousMoveKeepsTrackingAndLeftC
     using namespace tools3000::gesture;
     auto& hook = tools3000::gesture::MouseHook::instance();
     hook.setPaused(false);
+    hook.setBypassState(false);
     hook.setTriggerMode(TriggerMode::RightOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Right);
     hook.setEventCallback(nullptr);
@@ -2229,6 +2232,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, HumanOperationSequenceAutoHealsEngi
     using namespace tools3000::gesture;
     auto& hook = tools3000::gesture::MouseHook::instance();
     hook.setPaused(false);
+    hook.setBypassState(false);
     hook.setTriggerMode(TriggerMode::RightOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Right);
     hook.setEventCallback(nullptr);
@@ -2384,6 +2388,7 @@ TEST(GestureModifierStuckAndAutoHealingTest, MiddleAndXButtonContinuousMoveAndAu
     using namespace tools3000::gesture;
     auto& hook = tools3000::gesture::MouseHook::instance();
     hook.setPaused(false);
+    hook.setBypassState(false);
     hook.setTriggerMode(TriggerMode::MiddleOnly);
     hook.setActiveTriggerMask(GestureTriggerMask::Middle);
     hook.setEventCallback(nullptr);
@@ -3675,7 +3680,7 @@ TEST(GestureAuditRegressionTest, B1_KeyStrokeOemPunctuationRoundTripAndModifierO
 }
 
 TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
-    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 50);
+    EXPECT_EQ(static_cast<int>(kMaxBuiltinCommand), 56);
     EXPECT_EQ(BuiltinCommand::PrevDesktop, BuiltinCommand::PrevVirtualDesktop);
     EXPECT_EQ(BuiltinCommand::NextDesktop, BuiltinCommand::NextVirtualDesktop);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitNextZone), 32);
@@ -3697,13 +3702,19 @@ TEST(GestureAuditRegressionTest, B2_BuiltinCommandFullRangeValidation0To43) {
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ScrollToTop), 48);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::ScrollToBottom), 49);
     EXPECT_EQ(static_cast<int>(BuiltinCommand::DisableGesturesForCurrentApp), 50);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::TranslateInPlaceReplace), 51);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::OpenSuperPanel), 52);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionOcr), 53);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::CaptureRegionTranslate), 54);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::ExecuteWorkflow), 55);
+    EXPECT_EQ(static_cast<int>(BuiltinCommand::OpenTodo), 56);
 
-    for (int idx = 0; idx <= 50; ++idx) {
+    for (int idx = 0; idx <= 56; ++idx) {
         EXPECT_TRUE(isValidBuiltinCommandIndex(idx)) << "Expected valid index: " << idx;
         EXPECT_TRUE(isValidBuiltinCommandValue(idx)) << "Expected valid value: " << idx;
     }
     EXPECT_FALSE(isValidBuiltinCommandIndex(-1));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(51));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(57));
     EXPECT_FALSE(isValidBuiltinCommandValue(100));
 }
 
@@ -4095,7 +4106,13 @@ TEST(GestureAuditRegressionTest, TrailFadeActionHintAndNewBuiltinCommands) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(48));
     EXPECT_TRUE(isValidBuiltinCommandIndex(49));
     EXPECT_TRUE(isValidBuiltinCommandIndex(50));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(51));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(51));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(52));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(53));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(54));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(55));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(56));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(57));
 
     // 1.1 验证窗口管理布局与工作区扩展内置命令（38..43）及 builtinParam 序列化/透传
     EXPECT_EQ(static_cast<int>(BuiltinCommand::WindowKitOpenLayoutEditor), 38);
@@ -6446,6 +6463,7 @@ TEST(GestureIssue80TriggerIsolationTest, MiddleXButtonLeftAndModifierNeverFallba
     const bool prevTrail = engine.trailVisible();
     const bool prevHint = engine.showActionHint();
     const bool prevPaused = engine.isPaused();
+    const bool prevAutoBypass = engine.autoBypassFullscreen();
     const int prevShapeThresh = engine.shapeMatchThreshold();
 
     std::atomic<int> rightActionHits{0};
@@ -6485,6 +6503,7 @@ TEST(GestureIssue80TriggerIsolationTest, MiddleXButtonLeftAndModifierNeverFallba
     prof.setTriggerState("xbutton1", TriggerModeState::Enabled);
 
     engine.setPaused(false);
+    engine.setAutoBypassFullscreen(false);
     engine.setTrailVisible(false);
     engine.setShowActionHint(false);
     engine.setSuppressReinjectForTesting(true);
@@ -6579,6 +6598,7 @@ TEST(GestureIssue80TriggerIsolationTest, MiddleXButtonLeftAndModifierNeverFallba
     engine.setTrailVisible(prevTrail);
     engine.setShowActionHint(prevHint);
     engine.setPaused(prevPaused);
+    engine.setAutoBypassFullscreen(prevAutoBypass);
     engine.setShapeMatchThreshold(prevShapeThresh);
     engine.setSuppressReinjectForTesting(false);
     engine.setDpiScaleForTesting(0.0);

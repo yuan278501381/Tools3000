@@ -652,6 +652,25 @@ std::optional<tools3000::core::BuiltinCommand> KeyboardRemapper::parseBuiltinCom
     const std::string& raw) noexcept {
     const std::string trimmed = trimAscii(raw);
     if (trimmed.empty()) return std::nullopt;
+    const std::string lower = toLowerAscii(trimmed);
+    if (lower == "translate_in_place" || lower == "preset.translate_replace") {
+        return tools3000::core::BuiltinCommand::TranslateInPlaceReplace;
+    }
+    if (lower == "super_panel" || lower == "superpanel") {
+        return tools3000::core::BuiltinCommand::OpenSuperPanel;
+    }
+    if (lower == "capture_ocr" || lower == "preset.capture_ocr_copy") {
+        return tools3000::core::BuiltinCommand::CaptureRegionOcr;
+    }
+    if (lower == "capture_translate" || lower == "preset.capture_translate") {
+        return tools3000::core::BuiltinCommand::CaptureRegionTranslate;
+    }
+    if (lower == "execute_workflow" || lower == "workflow") {
+        return tools3000::core::BuiltinCommand::ExecuteWorkflow;
+    }
+    if (lower == "open_todo" || lower == "todo") {
+        return tools3000::core::BuiltinCommand::OpenTodo;
+    }
     if (trimmed.size() > 1 && trimmed.front() == '0') return std::nullopt;
     for (char ch : trimmed) {
         if (ch < '0' || ch > '9') return std::nullopt;
