@@ -49,6 +49,8 @@ public:
     static bool shouldScheduleIdleDestroy(bool keepWindowResident, uint32_t idleDestroyMs) noexcept {
         return !keepWindowResident && idleDestroyMs > 0u;
     }
+    /// 按常驻配置 + 内存档位 + 介质计算隐藏态延迟挂起时长并（重新）挂接定时器；返回 0 表示常驻不挂起
+    void scheduleDeferredSuspend();
     void triggerQuickLookForSelection(bool fallbackMinimizeIfEmpty = false);
     void syncQuickLookForSelection();
     void stepQuickLookSelection(int delta);

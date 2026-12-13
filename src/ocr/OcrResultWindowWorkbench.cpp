@@ -12,6 +12,8 @@
 
 #include "OcrResultWindow.h"
 #include "OcrResultStyle.h"
+#include "ocr/DeepOcrEngine.h"
+#include "ocr/OcrModelGuidePolicy.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/i18n/UiI18n.h"
@@ -29,6 +31,7 @@ namespace {
 
 constexpr UINT CopyStateTimerIdWb = 2;
 constexpr UINT LoadingAnimTimerIdWb = 3;
+constexpr UINT DeepOcrPollTimerIdWb = 4;
 constexpr UINT FadeTimerIdWb = 1;
 constexpr UINT FadeIntervalMsWb = 16;
 constexpr UINT LoadingAnimIntervalMsWb = 33;
@@ -339,6 +342,18 @@ void OcrResultWindow::showWorkbenchLoading(const cv::Mat& previewImage,
     m_hoverCanvasQr = -1;
     m_onPinToDesktop = {};
     m_onRequestTranslate = {};
+    m_onRequestReRecognize = {};
+    m_engineSources.clear();
+    m_btnDeepGuideRect = {};
+    m_btnDeepGuideDismissRect = {};
+    m_hoverDeepGuide = false;
+    m_hoverDeepGuideDismiss = false;
+    m_pressedDeepGuide = false;
+    m_pressedDeepGuideDismiss = false;
+    m_waitingDeepOcrUpgrade = false;
+    m_deepOcrRerunInFlight = false;
+    ++m_deepOcrRerunGeneration;
+    if (m_hwnd) KillTimer(m_hwnd, DeepOcrPollTimerIdWb);
 
     const bool isZh = tools3000::core::isUiLanguageChinese();
     const std::string loadingLabel = tools3000::core::trUtf8CstrFor(isZh, "正在识别...", "Recognizing...");
@@ -426,6 +441,20 @@ void OcrResultWindow::showWorkbenchResult(const OcrWorkbenchPayload& payload, co
     m_translateRequestId = 0;
     m_onPinToDesktop = payload.onPinToDesktop;
     m_onRequestTranslate = payload.onRequestTranslate;
+    m_onRequestReRecognize = payload.onRequestReRecognize;
+    m_engineSources = payload.engineSources;
+    m_btnDeepGuideRect = {};
+    m_btnDeepGuideDismissRect = {};
+    m_hoverDeepGuide = false;
+    m_hoverDeepGuideDismiss = false;
+    m_pressedDeepGuide = false;
+    m_pressedDeepGuideDismiss = false;
+    const bool wasAutoRerun = m_deepOcrRerunInFlight;
+    m_deepOcrRerunInFlight = false;
+    if (!wasAutoRerun) {
+        ++m_deepOcrRerunGeneration;
+        m_waitingDeepOcrUpgrade = false;
+    }
     m_canvasZoom = 1.0f;
     m_canvasPanX = 0.0f;
     m_canvasPanY = 0.0f;
@@ -475,9 +504,24 @@ void OcrResultWindow::showWorkbenchResult(const OcrWorkbenchPayload& payload, co
     m_copiedWord = false;
     m_transientNotice.clear();
     m_transientNoticeUntil = 0;
+    if (wasAutoRerun && !OcrModelGuidePolicy::usedWindowsOcrFallback(m_engineSources)) {
+        m_transientNotice = tools3000::core::trW(
+            L"高精度离线引擎已就绪并已重新识别",
+            L"Offline HD OCR ready & re-recognized");
+        m_transientNoticeUntil = GetTickCount64() + 3200;
+        SetTimer(m_hwnd, CopyStateTimerIdWb, 3200, nullptr);
+    }
     resetColorBrushes();
     clearSelection();
-    KillTimer(m_hwnd, CopyStateTimerIdWb);
+    if (m_transientNotice.empty()) {
+        KillTimer(m_hwnd, CopyStateTimerIdWb);
+    }
+    if (DeepOcrEngine::instance().getModelStatus().downloading) {
+        m_waitingDeepOcrUpgrade = true;
+        SetTimer(m_hwnd, DeepOcrPollTimerIdWb, OcrModelGuidePolicy::kProgressPollIntervalMs, nullptr);
+    } else {
+        KillTimer(m_hwnd, DeepOcrPollTimerIdWb);
+    }
     uploadWorkbenchBitmaps();
 
     updatePlacement();
@@ -673,6 +717,212 @@ void OcrResultWindow::copyQrCode(int qrIndex) {
     if (m_hwnd) {
         SetTimer(m_hwnd, CopyStateTimerIdWb, CopyStateDurationMsWb, nullptr);
         if (IsWindowVisible(m_hwnd)) render();
+    }
+}
+
+bool OcrResultWindow::isDeepOcrGuideVisible() const {
+    if (m_isLoadingState || !hasWorkbenchImage() || isShowingTranslated()) return false;
+    if (m_deepOcrRerunInFlight) return true;
+    const auto status = DeepOcrEngine::instance().getModelStatus();
+    const bool dismissed = tools3000::core::ConfigManager::instance().get<bool>(
+        OcrModelGuidePolicy::kDismissConfigKey, false);
+    return OcrModelGuidePolicy::shouldOfferDeepOcrUpgrade(
+        status.installed, status.downloading, dismissed, m_engineSources);
+}
+
+bool OcrResultWindow::triggerDeepOcrUpgrade() {
+    if (m_deepOcrRerunInFlight) return false;
+    auto& engine = DeepOcrEngine::instance();
+    const auto st = engine.getModelStatus();
+    if (st.installed) {
+        if (m_onRequestReRecognize) {
+            m_waitingDeepOcrUpgrade = true;
+            pollDeepOcrDownload();
+            return true;
+        }
+        return false;
+    }
+    if (!st.downloading) {
+        if (!engine.startModelDownload(OcrModelGuidePolicy::kDefaultDownloadTier)) {
+            LOG_WARN("OcrResultWindow: failed to start DeepOCR model download");
+            return false;
+        }
+        LOG_INFO("OcrResultWindow: started one-click DeepOCR model download");
+    }
+    m_waitingDeepOcrUpgrade = true;
+    m_transientNotice = tools3000::core::trW(
+        L"已启动高精度离线 OCR 下载",
+        L"Started Offline HD OCR download");
+    m_transientNoticeUntil = GetTickCount64() + CopyStateDurationMsWb;
+    if (m_hwnd) {
+        SetTimer(m_hwnd, CopyStateTimerIdWb, CopyStateDurationMsWb, nullptr);
+        SetTimer(m_hwnd, DeepOcrPollTimerIdWb, OcrModelGuidePolicy::kProgressPollIntervalMs, nullptr);
+        if (IsWindowVisible(m_hwnd)) render();
+    }
+    return true;
+}
+
+void OcrResultWindow::dismissDeepOcrGuide() {
+    tools3000::core::ConfigManager::instance().set<bool>(
+        OcrModelGuidePolicy::kDismissConfigKey, true);
+    m_waitingDeepOcrUpgrade = false;
+    m_btnDeepGuideRect = {};
+    m_btnDeepGuideDismissRect = {};
+    m_hoverDeepGuide = false;
+    m_hoverDeepGuideDismiss = false;
+    if (m_hwnd) {
+        KillTimer(m_hwnd, DeepOcrPollTimerIdWb);
+        if (IsWindowVisible(m_hwnd)) render();
+    }
+}
+
+void OcrResultWindow::pollDeepOcrDownload() {
+    if (!m_hwnd || !IsWindowVisible(m_hwnd)) {
+        if (m_hwnd) KillTimer(m_hwnd, DeepOcrPollTimerIdWb);
+        return;
+    }
+    const auto st = DeepOcrEngine::instance().getModelStatus();
+    if (OcrModelGuidePolicy::shouldAutoRerunAfterDeepOcrReady(
+            m_waitingDeepOcrUpgrade, st.installed, static_cast<bool>(m_onRequestReRecognize))) {
+        KillTimer(m_hwnd, DeepOcrPollTimerIdWb);
+        m_waitingDeepOcrUpgrade = false;
+        m_deepOcrRerunInFlight = true;
+        const uint64_t expectedGen = ++m_deepOcrRerunGeneration;
+        auto rerunCb = m_onRequestReRecognize;
+        LOG_INFO("OcrResultWindow: DeepOCR model ready, auto re-recognizing current capture");
+        render();
+        rerunCb([this, expectedGen](OcrWorkbenchPayload refreshed) {
+            tools3000::core::MainThreadDispatcher::instance().post(
+                [this, expectedGen, refreshed = std::move(refreshed)]() mutable {
+                    if (expectedGen != m_deepOcrRerunGeneration || !m_hwnd || !IsWindowVisible(m_hwnd)) {
+                        return;
+                    }
+                    showWorkbenchResult(refreshed, nullptr);
+                });
+        });
+        return;
+    }
+    if (!st.downloading) {
+        KillTimer(m_hwnd, DeepOcrPollTimerIdWb);
+        if (st.installed) {
+            m_waitingDeepOcrUpgrade = false;
+        }
+    }
+    render();
+}
+
+void OcrResultWindow::renderDeepOcrGuide(
+    float left, float top, float maxRight, float height, bool /*chinese*/) {
+    m_btnDeepGuideRect = {};
+    m_btnDeepGuideDismissRect = {};
+    if (!m_renderTarget || !m_dwriteFactory || !m_hintFormat || !isDeepOcrGuideVisible()) {
+        return;
+    }
+    const float availW = maxRight - left;
+    if (availW < 116.0f * m_scale) return;
+
+    const float scale = m_scale;
+    const auto st = DeepOcrEngine::instance().getModelStatus();
+    const bool isDownloading = st.downloading && !m_deepOcrRerunInFlight;
+    const bool isError = (!st.installed && !st.downloading && st.state == "error" && !m_deepOcrRerunInFlight);
+    const int pct = OcrModelGuidePolicy::clampDownloadProgressPercent(st.progressPercent);
+
+    std::wstring label;
+    if (m_deepOcrRerunInFlight) {
+        label = tools3000::core::trW(L"高精度重识中...", L"Re-recognizing...");
+    } else if (isDownloading) {
+        label = tools3000::core::trW(L"下载中", L"Downloading") + L" " + std::to_wstring(pct) + L"%";
+    } else if (isError) {
+        label = tools3000::core::trW(L"下载失败 · 重试", L"Download Failed · Retry");
+    } else if (availW >= 240.0f * scale) {
+        label = tools3000::core::trW(L"启用高精度离线 OCR (~30MB)", L"Enable Offline HD OCR (~30MB)");
+    } else {
+        label = tools3000::core::trW(L"高精度 OCR (~30MB)", L"HD OCR (~30MB)");
+    }
+
+    const bool showDismiss = !isDownloading && !m_deepOcrRerunInFlight;
+    const float dismissW = showDismiss ? (22.0f * scale) : 0.0f;
+    const float padLeft = 10.0f * scale;
+    const float padRight = showDismiss ? (4.0f * scale) : (10.0f * scale);
+
+    float textW = 120.0f * scale;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+            label.c_str(), static_cast<UINT32>(label.size()),
+            m_hintFormat.Get(), (std::max)(40.0f, availW - padLeft - padRight - dismissW), height,
+            &layout)) && layout) {
+        DWRITE_TEXT_METRICS tm{};
+        if (SUCCEEDED(layout->GetMetrics(&tm))) {
+            textW = std::ceil(tm.widthIncludingTrailingWhitespace);
+        }
+    }
+
+    const float pillW = (std::min)(availW, padLeft + textW + padRight + dismissW);
+    const float pillH = (std::min)(height, 26.0f * scale);
+    const float pillTop = top + (height - pillH) * 0.5f;
+    const D2D1_RECT_F fullRc = D2D1::RectF(left, pillTop, left + pillW, pillTop + pillH);
+    const float pillR = pillH * 0.5f;
+    const auto pillRr = D2D1::RoundedRect(fullRc, pillR, pillR);
+
+    m_btnDeepGuideRect = showDismiss
+        ? D2D1::RectF(fullRc.left, fullRc.top, fullRc.right - dismissW, fullRc.bottom)
+        : fullRc;
+    if (showDismiss) {
+        m_btnDeepGuideDismissRect = D2D1::RectF(
+            fullRc.right - dismissW, fullRc.top, fullRc.right, fullRc.bottom);
+    }
+
+    ID2D1SolidColorBrush* bgBrush = isError
+        ? m_brushBtn.Get()
+        : (m_hoverDeepGuide ? m_brushBtnHover.Get() : m_brushAccentSubtle.Get());
+    if (bgBrush) {
+        m_renderTarget->FillRoundedRectangle(&pillRr, bgBrush);
+    }
+
+    // 下载中在胶囊内部渲染平滑进度填充条
+    if (isDownloading && pct > 0 && m_brushAccent) {
+        const float fillW = (fullRc.right - fullRc.left) * (static_cast<float>(pct) / 100.0f);
+        const D2D1_RECT_F fillRc = D2D1::RectF(fullRc.left, fullRc.top, fullRc.left + fillW, fullRc.bottom);
+        m_renderTarget->PushAxisAlignedClip(fillRc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        const float prevOp = m_brushAccent->GetOpacity();
+        m_brushAccent->SetOpacity(m_isDarkTheme ? 0.30f : 0.22f);
+        m_renderTarget->FillRoundedRectangle(&pillRr, m_brushAccent.Get());
+        m_brushAccent->SetOpacity(prevOp);
+        m_renderTarget->PopAxisAlignedClip();
+    }
+
+    ID2D1SolidColorBrush* borderBrush = isError ? m_brushError.Get() : m_brushAccent.Get();
+    if (borderBrush) {
+        const float prevOp = borderBrush->GetOpacity();
+        borderBrush->SetOpacity(m_hoverDeepGuide ? 0.90f : 0.58f);
+        m_renderTarget->DrawRoundedRectangle(&pillRr, borderBrush, 1.0f * scale);
+        borderBrush->SetOpacity(prevOp);
+    }
+
+    const D2D1_RECT_F textRc = D2D1::RectF(
+        fullRc.left + padLeft, fullRc.top,
+        (std::max)(fullRc.left + padLeft + 1.0f, fullRc.right - padRight - dismissW), fullRc.bottom);
+    ID2D1SolidColorBrush* textBrush = isError
+        ? m_brushError.Get()
+        : (m_isDarkTheme ? m_brushText.Get() : m_brushAccent.Get());
+    if (textBrush) {
+        m_renderTarget->DrawTextW(
+            label.c_str(), static_cast<UINT32>(label.size()),
+            m_hintFormat.Get(), textRc, textBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+
+    if (showDismiss && m_brushMuted) {
+        const float cx = (m_btnDeepGuideDismissRect.left + m_btnDeepGuideDismissRect.right) * 0.5f - 1.5f * scale;
+        const float cy = (m_btnDeepGuideDismissRect.top + m_btnDeepGuideDismissRect.bottom) * 0.5f;
+        const float half = 3.2f * scale;
+        ID2D1SolidColorBrush* xBrush = m_hoverDeepGuideDismiss && m_brushText
+            ? m_brushText.Get() : m_brushMuted.Get();
+        m_renderTarget->DrawLine(
+            D2D1::Point2F(cx - half, cy - half), D2D1::Point2F(cx + half, cy + half),
+            xBrush, 1.25f * scale);
+        m_renderTarget->DrawLine(
+            D2D1::Point2F(cx + half, cy - half), D2D1::Point2F(cx - half, cy + half),
+            xBrush, 1.25f * scale);
     }
 }
 

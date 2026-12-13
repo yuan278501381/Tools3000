@@ -20,6 +20,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 
 #include <format>
@@ -1234,7 +1235,10 @@ std::wstring RecordingIndicator::formatDuration(double seconds) const {
 // ─────────────────────────────────────────────────────────────────────────────
 
 LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    auto* self = reinterpret_cast<RecordingIndicator*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    return tools3000::core::invokeWndProcNoThrow(
+        "RecordingIndicator::indicatorWndProc", hwnd, msg, wParam, lParam,
+        [&]() -> LRESULT {
+            auto* self = reinterpret_cast<RecordingIndicator*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
     switch (msg) {
         case WM_LBUTTONDOWN: {
@@ -1510,6 +1514,7 @@ LRESULT CALLBACK RecordingIndicator::indicatorWndProc(HWND hwnd, UINT msg, WPARA
     }
 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+        });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

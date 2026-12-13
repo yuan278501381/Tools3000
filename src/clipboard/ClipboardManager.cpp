@@ -1126,14 +1126,16 @@ bool ClipboardManager::initialize(
     loaded.singleClickPaste = cfg.get<bool>("/clipboard/singleClickPaste", false);
     loaded.autoFocusSearchOnShow = cfg.get<bool>("/clipboard/autoFocusSearchOnShow", false);
     loaded.listDensity = normalizeListDensity(cfg.get<std::string>("/clipboard/listDensity", "comfortable"));
+    loaded.showPreviewPane = cfg.get<bool>("/clipboard/showPreviewPane", true);
+    loaded.minimalMode = cfg.get<bool>("/clipboard/minimalMode", false);
     loaded.windowPositionMode = cfg.get<std::string>("/clipboard/windowPositionMode", "follow_mouse");
     if (loaded.windowPositionMode != "follow_mouse" &&
         loaded.windowPositionMode != "remember_last" &&
         loaded.windowPositionMode != "fixed") {
         loaded.windowPositionMode = "follow_mouse";
     }
-    loaded.windowWidthDip = std::clamp(cfg.get<int>("/clipboard/windowWidthDip", 760), 560, 2400);
-    loaded.windowHeightDip = std::clamp(cfg.get<int>("/clipboard/windowHeightDip", 560), 420, 1600);
+    loaded.windowWidthDip = std::clamp(cfg.get<int>("/clipboard/windowWidthDip", 760), 380, 2400);
+    loaded.windowHeightDip = std::clamp(cfg.get<int>("/clipboard/windowHeightDip", 560), 360, 1600);
     loaded.hasFixedAnchor = cfg.get<bool>("/clipboard/hasFixedAnchor", false);
     loaded.fixedX = cfg.get<int>("/clipboard/fixedX", 0);
     loaded.fixedY = cfg.get<int>("/clipboard/fixedY", 0);
@@ -1326,6 +1328,16 @@ void ClipboardManager::ensureListenerRegistered(bool shouldListen) {
     }
 }
 
+void ClipboardManager::notifyPopupVisibilityHint(bool visible, uint64_t showEpoch) noexcept {
+    m_popupVisibleHint.store(visible, std::memory_order_release);
+    if (showEpoch > 0) {
+        uint64_t cur = m_popupShowEpochHint.load(std::memory_order_acquire);
+        while (showEpoch > cur &&
+               !m_popupShowEpochHint.compare_exchange_weak(cur, showEpoch, std::memory_order_acq_rel)) {
+        }
+    }
+}
+
 ClipboardSettings ClipboardManager::getSettings() const {
     std::lock_guard<std::mutex> lock(m_settingsMutex);
     return m_settings;
@@ -1350,8 +1362,8 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
         clamped.windowPositionMode != "fixed") {
         clamped.windowPositionMode = "follow_mouse";
     }
-    clamped.windowWidthDip = std::clamp(clamped.windowWidthDip, 560, 2400);
-    clamped.windowHeightDip = std::clamp(clamped.windowHeightDip, 420, 1600);
+    clamped.windowWidthDip = std::clamp(clamped.windowWidthDip, 380, 2400);
+    clamped.windowHeightDip = std::clamp(clamped.windowHeightDip, 360, 1600);
     clamped.fixedRelX = std::clamp(clamped.fixedRelX, 0.0, 1.0);
     clamped.fixedRelY = std::clamp(clamped.fixedRelY, 0.0, 1.0);
     clamped.pasteQueueTabDelayMs = std::clamp(clamped.pasteQueueTabDelayMs, 25, 500);
@@ -1381,6 +1393,8 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"singleClickPaste", clamped.singleClickPaste},
             {"autoFocusSearchOnShow", clamped.autoFocusSearchOnShow},
             {"listDensity", clamped.listDensity},
+            {"showPreviewPane", clamped.showPreviewPane},
+            {"minimalMode", clamped.minimalMode},
             {"windowPositionMode", clamped.windowPositionMode},
             {"windowWidthDip", clamped.windowWidthDip},
             {"windowHeightDip", clamped.windowHeightDip},
@@ -1421,6 +1435,8 @@ bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
             {"singleClickPaste", clamped.singleClickPaste},
             {"autoFocusSearchOnShow", clamped.autoFocusSearchOnShow},
             {"listDensity", clamped.listDensity},
+            {"showPreviewPane", clamped.showPreviewPane},
+            {"minimalMode", clamped.minimalMode},
             {"windowPositionMode", clamped.windowPositionMode},
             {"windowWidthDip", clamped.windowWidthDip},
             {"windowHeightDip", clamped.windowHeightDip},
@@ -3323,7 +3339,14 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
         }
     }
 
-    std::thread([resolvedTarget, sameProcess, targetExe, activationDone, alreadyActiveAtTarget]() {
+    const uint64_t launchPopupEpoch = m_popupShowEpochHint.load(std::memory_order_acquire);
+    const bool altDownAtLaunch = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+    const bool shiftDownAtLaunch = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool lwinDownAtLaunch = (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0;
+    const bool rwinDownAtLaunch = (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
+
+    std::thread([this, resolvedTarget, sameProcess, targetExe, activationDone, alreadyActiveAtTarget,
+                 launchPopupEpoch, altDownAtLaunch, shiftDownAtLaunch, lwinDownAtLaunch, rwinDownAtLaunch]() {
         constexpr DWORD kPollStepMs = 10;
         constexpr DWORD kMaxDispatchWaitMs = 150;
         constexpr DWORD kMaxForegroundWaitMs = 220;
@@ -3370,7 +3393,13 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
             Sleep(sameProcess ? kSameProcessWebViewSettleMs : kPostFocusSettleMs);
         }
 
-        // 安全守卫：若前台依然停留在剪贴板窗自身（含 WebView2 与 Slint 原生面板），绝不把 Ctrl+V 误贴进剪贴板搜索框
+        // 安全守卫：若等待期间用户已瞬间重新呼出剪贴板，或前台依然停留在剪贴板窗自身，
+        // 立刻安全中止自动注入，绝不往刚重开的新剪贴板里塞入 Ctrl+V 或弹起用户新按下的热键修饰键！
+        if (m_popupShowEpochHint.load(std::memory_order_acquire) > launchPopupEpoch) {
+            LOG_INFO("ClipboardManager: aborted auto Ctrl+V because clipboard reopened during settle (targetExe={})",
+                     targetExe);
+            return;
+        }
         const HWND fgNow = GetForegroundWindow();
         if (fgNow && isClipboardPopupHwnd(fgNow)) {
             LOG_WARN("ClipboardManager: aborted auto Ctrl+V because clipboard window still holds foreground (targetExe={})",
@@ -3378,8 +3407,8 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
             return;
         }
 
-        // 4. 仅释放当前实际处于按下态的残留修饰键（避免无故发送孤立 Alt KEYUP 误激活目标菜单栏），
-        //    随后附带真实硬件扫描码发送 Ctrl+V，通吃原生 Edit 重命名框与现代 Web/WinUI/IME 应用。
+        // 4. 仅软释放「启动粘贴瞬间本来就按住且此刻仍未松开」的残留修饰键（如 Alt+1 / Shift+Enter 尚未抬手），
+        //    绝不弹起用户在等待窗口期间新按下的下一轮呼出热键修饰键；同时通知 KeyboardHook 标记软释放态防状态失步。
         std::vector<INPUT> inputs;
         inputs.reserve(10);
         auto appendKey = [&inputs](WORD vk, DWORD flags) {
@@ -3391,10 +3420,26 @@ void ClipboardManager::sendCtrlVPasteAsync(HWND targetHwnd) {
             inputs.push_back(in);
         };
 
-        if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) appendKey(VK_MENU, KEYEVENTF_KEYUP);
-        if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) appendKey(VK_SHIFT, KEYEVENTF_KEYUP);
-        if ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) appendKey(VK_LWIN, KEYEVENTF_KEYUP);
-        if ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) appendKey(VK_RWIN, KEYEVENTF_KEYUP);
+        uint8_t softReleaseMask = 0;
+        if (altDownAtLaunch && (GetAsyncKeyState(VK_MENU) & 0x8000) != 0) {
+            appendKey(VK_MENU, KEYEVENTF_KEYUP);
+            softReleaseMask |= tools3000::core::KeyboardHook::kModMaskAlt;
+        }
+        if (shiftDownAtLaunch && (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) {
+            appendKey(VK_SHIFT, KEYEVENTF_KEYUP);
+            softReleaseMask |= tools3000::core::KeyboardHook::kModMaskShift;
+        }
+        if (lwinDownAtLaunch && (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) {
+            appendKey(VK_LWIN, KEYEVENTF_KEYUP);
+            softReleaseMask |= tools3000::core::KeyboardHook::kModMaskWin;
+        }
+        if (rwinDownAtLaunch && (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) {
+            appendKey(VK_RWIN, KEYEVENTF_KEYUP);
+            softReleaseMask |= tools3000::core::KeyboardHook::kModMaskWin;
+        }
+        if (softReleaseMask != 0) {
+            tools3000::core::KeyboardHook::instance().notifyModifiersSoftReleased(softReleaseMask);
+        }
 
         appendKey(VK_CONTROL, 0);
         appendKey('V', 0);

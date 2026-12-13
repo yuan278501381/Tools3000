@@ -36,7 +36,8 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, ReleaseCapture, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LWIN, VK_MENU,
+    VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -51,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_MOVING, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_SETCURSOR, WM_SIZE,
-    WM_SYSCOMMAND, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, SIZE_MINIMIZED,
+    WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, SIZE_MINIMIZED,
 };
 
 const CLIP_SUBCLASS_ID: usize = 0x5433_434C; // "T3CL"
@@ -66,11 +67,12 @@ const WM_IME_STARTCOMPOSITION_MSG: u32 = 0x010D;
 const WM_IME_ENDCOMPOSITION_MSG: u32 = 0x010E;
 const MK_LBUTTON_MASK: usize = 0x0001;
 
-const MIN_WINDOW_WIDTH_DIP: i32 = 560;
-const MIN_WINDOW_HEIGHT_DIP: i32 = 420;
+const MIN_WINDOW_WIDTH_DIP: i32 = 380;
+const MIN_WINDOW_HEIGHT_DIP: i32 = 360;
 
 static CLIP_NO_ACTIVATE_MODE: AtomicBool = AtomicBool::new(true);
 static CLIP_ACTIVE_HWND: AtomicIsize = AtomicIsize::new(0);
+static CLIP_SHOW_EPOCH: AtomicU64 = AtomicU64::new(0);
 static CLIP_IN_SIZE_MOVE: AtomicBool = AtomicBool::new(false);
 static CLIP_PENDING_MOVE_DRAG: AtomicBool = AtomicBool::new(false);
 static CLIP_DRAGGING_WINDOW: AtomicBool = AtomicBool::new(false);
@@ -106,6 +108,14 @@ pub enum LocalWin32Event {
     DpiChanged(u32),
     /// 模态循环（DoDragDrop / SC_MOVE / SC_SIZE）吞掉 WM_LBUTTONUP 后的原子指针捕获复位通知
     PointerGrabCancel,
+    /// Win32 硬件 VK 级窗内快捷键（绕过中文 IME 字符变换与 WM_SYSKEYDOWN 差异，0 双重触发）
+    KeyCommand {
+        key: &'static str,
+        digit: i32,
+        alt: bool,
+        ctrl: bool,
+        shift: bool,
+    },
 }
 
 #[derive(Default)]
@@ -331,6 +341,49 @@ pub(crate) fn should_emit_window_activated(active: bool, no_activate_mode: bool)
 #[inline]
 pub fn set_no_activate_flag(no_activate: bool) {
     CLIP_NO_ACTIVATE_MODE.store(no_activate, Ordering::Release);
+}
+
+#[inline]
+pub fn set_show_epoch(epoch: u64) {
+    if epoch > 0 {
+        CLIP_SHOW_EPOCH.store(epoch, Ordering::Release);
+    }
+}
+
+#[inline]
+pub fn current_show_epoch() -> u64 {
+    CLIP_SHOW_EPOCH.load(Ordering::Acquire)
+}
+
+/// 纯函数：将 Win32 硬件 VK 码 + 修饰键状态解析为与输入法/键盘布局无关的窗内快捷命令。
+/// 支持主键盘 1-9 与小键盘 Num1-Num9 的 Alt / Alt+Shift 速贴，以及 Ctrl+F / Ctrl+P。
+#[inline]
+pub(crate) fn resolve_win32_shortcut_command(
+    vk: u16,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    win_down: bool,
+) -> Option<(&'static str, i32)> {
+    if win_down {
+        return None;
+    }
+    if alt && !ctrl {
+        if (0x31..=0x39).contains(&vk) {
+            return Some(("AltDigit", (vk - 0x30) as i32));
+        }
+        if (0x61..=0x69).contains(&vk) {
+            return Some(("AltDigit", (vk - 0x60) as i32));
+        }
+    }
+    if ctrl && !alt && !shift {
+        match vk {
+            0x46 => return Some(("FocusSearch", 0)),
+            0x50 => return Some(("TogglePin", 0)),
+            _ => {}
+        }
+    }
+    None
 }
 
 #[inline]
@@ -1124,13 +1177,38 @@ unsafe fn clip_subclass_proc_inner(
                     f();
                 } else {
                     force_hide_hwnd(hwnd, false);
-                    emit_host_event(r#"{"action":"hideWindow"}"#);
+                    let payload = format!(
+                        r#"{{"action":"hideWindow","showEpoch":{}}}"#,
+                        current_show_epoch()
+                    );
+                    emit_host_event(&payload);
                 }
             }
             return LRESULT(0);
         }
-        WM_KEYDOWN => {
-            if wparam.0 == VK_ESCAPE.0 as usize && !is_ime_composing() {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if is_window_visible(hwnd) && !is_ime_composing() {
+                let vk = (wparam.0 & 0xFFFF) as u16;
+                let ctrl = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                let alt = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0
+                    || msg == WM_SYSKEYDOWN;
+                let shift = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                let win_down = (GetAsyncKeyState(VK_LWIN.0 as i32) as u16 & 0x8000) != 0
+                    || (GetAsyncKeyState(VK_RWIN.0 as i32) as u16 & 0x8000) != 0;
+                if let Some((cmd_key, digit)) =
+                    resolve_win32_shortcut_command(vk, ctrl, alt, shift, win_down)
+                {
+                    emit_local_state(LocalWin32Event::KeyCommand {
+                        key: cmd_key,
+                        digit,
+                        alt,
+                        ctrl,
+                        shift,
+                    });
+                    return LRESULT(0);
+                }
+            }
+            if msg == WM_KEYDOWN && wparam.0 == VK_ESCAPE.0 as usize && !is_ime_composing() {
                 ESCAPE_HANDLED_BY_SLINT.store(false, Ordering::Release);
                 let res = DefSubclassProc(hwnd, msg, wparam, lparam);
                 if !ESCAPE_HANDLED_BY_SLINT.load(Ordering::Acquire)
@@ -1152,7 +1230,11 @@ unsafe fn clip_subclass_proc_inner(
                 f();
             } else {
                 force_hide_hwnd(hwnd, false);
-                emit_host_event(r#"{"action":"hideWindow"}"#);
+                let payload = format!(
+                    r#"{{"action":"hideWindow","showEpoch":{}}}"#,
+                    current_show_epoch()
+                );
+                emit_host_event(&payload);
             }
             return LRESULT(0);
         }
@@ -1298,7 +1380,11 @@ unsafe fn clip_subclass_proc_inner(
                 if CLIP_IME_COMPOSING.swap(false, Ordering::AcqRel) {
                     emit_local_state(LocalWin32Event::ImeChanged(false));
                 }
-                emit_host_event(r#"{"action":"windowDeactivated"}"#);
+                let payload = format!(
+                    r#"{{"action":"windowDeactivated","showEpoch":{}}}"#,
+                    current_show_epoch()
+                );
+                emit_host_event(&payload);
             }
         }
         WM_ENTERSIZEMOVE => {
@@ -1555,6 +1641,9 @@ mod tests {
             "rows-2.svg",
             "rows-3.svg",
             "rows-4.svg",
+            "panel-right.svg",
+            "panel-right-close.svg",
+            "layout-list.svg",
         ] {
             let p = icons_dir.join(required);
             let svg = std::fs::read_to_string(&p)
@@ -1639,5 +1728,48 @@ mod tests {
         assert_eq!(devs[1].usUsage, 0x06);
         assert_eq!(devs[1].dwFlags, RIDEV_REMOVE);
         assert!(devs[1].hwndTarget.0.is_null());
+    }
+
+    #[test]
+    fn min_window_width_allows_compact_narrow_mode_and_preview_toggle() {
+        assert_eq!(MIN_WINDOW_WIDTH_DIP, 380);
+        assert_eq!(MIN_WINDOW_HEIGHT_DIP, 360);
+        let slint_src = include_str!("../ui/clipboard.slint");
+        assert!(
+            slint_src.contains("effective-show-preview"),
+            "ClipboardPopupWindow must drive preview visibility through effective-show-preview"
+        );
+        assert!(
+            slint_src.contains("toggle-preview-pane"),
+            "ClipboardPopupWindow header must expose explicit preview toggle button"
+        );
+        assert!(
+            slint_src.contains("toggle-minimal-mode"),
+            "ClipboardPopupWindow header must expose one-click minimal mode button"
+        );
+        let return_pos = slint_src
+            .find("if (ev.text == Key.Return)")
+            .expect("Key.Return handler missing in clipboard.slint");
+        let search_reject_pos = slint_src
+            .find("if (search-input.has-focus)")
+            .expect("search-input focus guard missing in clipboard.slint");
+        assert!(
+            return_pos < search_reject_pos,
+            "Key.Return (including Shift+Enter) must be handled before search-input.has-focus rejects it"
+        );
+    }
+
+    #[test]
+    fn win32_hardware_vk_shortcut_resolver_supports_main_numpad_and_ime_safe_combos() {
+        assert_eq!(resolve_win32_shortcut_command(0x31, false, true, false, false), Some(("AltDigit", 1)));
+        assert_eq!(resolve_win32_shortcut_command(0x39, false, true, true, false), Some(("AltDigit", 9)));
+        assert_eq!(resolve_win32_shortcut_command(0x61, false, true, false, false), Some(("AltDigit", 1)));
+        assert_eq!(resolve_win32_shortcut_command(0x69, false, true, true, false), Some(("AltDigit", 9)));
+        assert_eq!(resolve_win32_shortcut_command(0x46, true, false, false, false), Some(("FocusSearch", 0)));
+        assert_eq!(resolve_win32_shortcut_command(0x50, true, false, false, false), Some(("TogglePin", 0)));
+        // Ctrl+Alt+1 (AltGr) 或 Win+键不得误触发
+        assert_eq!(resolve_win32_shortcut_command(0x31, true, true, false, false), None);
+        assert_eq!(resolve_win32_shortcut_command(0x31, false, true, false, true), None);
+        assert_eq!(resolve_win32_shortcut_command(0x46, true, false, true, false), None);
     }
 }

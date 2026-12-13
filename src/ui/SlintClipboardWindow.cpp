@@ -617,6 +617,8 @@ void SlintClipboardWindow::pushSettingsNow() {
         {"keepOpenAfterDrag", s.keepOpenAfterDrag},
         {"singleClickPaste", s.singleClickPaste},
         {"listDensity", s.listDensity},
+        {"showPreviewPane", s.showPreviewPane},
+        {"minimalMode", s.minimalMode},
         {"windowPositionMode", s.windowPositionMode},
         {"lockWindowBounds", s.lockWindowBounds},
         {"pasteQueuePasteHotkey", s.pasteQueuePasteHotkey},
@@ -886,6 +888,7 @@ void SlintClipboardWindow::enterFocusPreservingMode() {
             std::string navKey;
             int digit = 0;
             bool needInteractiveFocus = false;
+            bool suppressAltMenu = false;
 
             if (!ctrl && !alt && !shift && vk == VK_ESCAPE) {
                 navKey = "Escape";
@@ -898,11 +901,31 @@ void SlintClipboardWindow::enterFocusPreservingMode() {
             } else if (ctrl && !alt && !shift && vk == 'F') {
                 navKey = "FocusSearch";
                 needInteractiveFocus = true;
-            } else if (alt && !ctrl && vk >= '1' && vk <= '9') {
+            } else if (ctrl && !alt && !shift && vk == 'P') {
+                navKey = "TogglePin";
+            } else if (alt && !ctrl &&
+                       ((vk >= '1' && vk <= '9') || (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9))) {
                 navKey = "AltDigit";
-                digit = static_cast<int>(vk - '0');
+                digit = (vk >= '1' && vk <= '9')
+                    ? static_cast<int>(vk - '0')
+                    : static_cast<int>(vk - VK_NUMPAD0);
+                suppressAltMenu = true;
+            } else if (!m_pinned && !ctrl && !alt && !shift && vk == VK_HOME) {
+                navKey = "Home";
+            } else if (!m_pinned && !ctrl && !alt && !shift && vk == VK_END) {
+                navKey = "End";
+            } else if (!m_pinned && !ctrl && !alt && !shift && vk == VK_DELETE) {
+                navKey = "Delete";
+            } else if (!m_pinned && ctrl && !alt && !shift && vk == 'A') {
+                navKey = "SelectAll";
             } else {
                 return false;
+            }
+
+            if (suppressAltMenu) {
+                // 关键修复：无焦点态 Alt+1..9 速贴消费数字键的同时中和 Alt 菜单激活，
+                // 彻底防止松开 Alt 时激活底层目标应用菜单栏并吞掉后续自动 Ctrl+V！
+                tools3000::core::KeyboardHook::suppressAltMenuActivation();
             }
 
             {
@@ -1221,6 +1244,7 @@ void SlintClipboardWindow::completeShowOnMainThread() {
     const bool autoFocusSearch = cfg.autoFocusSearchOnShow;
     const bool preserveFocus = !autoFocusSearch;
     const uint64_t showEpoch = m_showEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+    tools3000::clipboard::ClipboardManager::instance().notifyPopupVisibilityHint(true, showEpoch);
     json showPayload = {
         {"rect", {
             {"left", resolved.rect.left},
@@ -1266,6 +1290,8 @@ void SlintClipboardWindow::completeShowOnMainThread() {
         LOG_ERROR("SlintClipboardWindow: show failed even after self-heal reload");
         m_visible.store(false, std::memory_order_release);
         m_focusActivated.store(false, std::memory_order_release);
+        tools3000::clipboard::ClipboardManager::instance().notifyPopupVisibilityHint(
+            false, m_showEpoch.load(std::memory_order_acquire));
         leaveFocusPreservingMode();
         uninstallForegroundTracker();
         return;
@@ -1296,6 +1322,8 @@ void SlintClipboardWindow::completeShowOnMainThread() {
 void SlintClipboardWindow::hide() {
     m_pendingShowAfterLoad.store(false, std::memory_order_release);
     const bool wasVisible = m_visible.exchange(false, std::memory_order_acq_rel);
+    tools3000::clipboard::ClipboardManager::instance().notifyPopupVisibilityHint(
+        false, m_showEpoch.load(std::memory_order_acquire));
     cancelPasteTopmostTimer();
     m_activeSelectedImageId.store(0, std::memory_order_release);
     m_focusActivated.store(false, std::memory_order_release);
@@ -1433,8 +1461,10 @@ bool SlintClipboardWindow::captureCurrentBoundsAsFixed() {
     if (!mon || !GetMonitorInfoW(mon, &mi)) return false;
     const unsigned dpi = tools3000::core::dpi::effectiveDpiForMonitor(mon);
     const float scale = tools3000::core::dpi::scaleForDpi(dpi);
-    const int dipW = std::clamp(static_cast<int>(std::lround(physW / scale)), 560, 2400);
-    const int dipH = std::clamp(static_cast<int>(std::lround(physH / scale)), 420, 1600);
+    const int dipW = std::clamp(
+        static_cast<int>(std::lround(physW / scale)), ClipboardPopupPolicy::MIN_WINDOW_WIDTH_DIP, 2400);
+    const int dipH = std::clamp(
+        static_cast<int>(std::lround(physH / scale)), ClipboardPopupPolicy::MIN_WINDOW_HEIGHT_DIP, 1600);
     const double workW = (std::max)(1.0, static_cast<double>(mi.rcWork.right - mi.rcWork.left - physW));
     const double workH = (std::max)(1.0, static_cast<double>(mi.rcWork.bottom - mi.rcWork.top - physH));
 
@@ -1715,6 +1745,11 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         return;
     }
     if (action == "windowDeactivated") {
+        const uint64_t reqEpoch = msg.value("showEpoch", static_cast<uint64_t>(0));
+        const uint64_t curEpoch = m_showEpoch.load(std::memory_order_acquire);
+        if (!ClipboardPopupPolicy::isPopupActionEpochFresh(reqEpoch, curEpoch)) {
+            return;  // 丢弃旧显示代际的延迟失焦通知，彻底防止关窗后连按呼出被反手藏掉
+        }
         const HWND selfHwnd = m_hwnd.load(std::memory_order_acquire);
         const bool hideOnBlur = mgr.getSettings().hideOnBlur;
         if (!m_inSizeMove && !m_inNativeDrag.load(std::memory_order_acquire)) {
@@ -1735,10 +1770,10 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
                 m_api.setTopmost(0);
             }
         }
-        // 延迟一拍二次核验前台窗口，避免 IME 候选窗或子控件切换焦点引发瞬态误关（对齐 ClipboardWindow::WM_CLIPBOARD_VERIFY_DEACTIVATED）
+        // 延迟一拍二次核验前台窗口与 showEpoch，避免 IME 候选窗、子控件切焦或旧关闭态误关刚重开的新窗
         const uint64_t gen = m_generation.load();
-        tools3000::core::MainThreadDispatcher::instance().postDeferred([this, gen, hideOnBlur]() {
-            if (gen != m_generation.load()) return;
+        tools3000::core::MainThreadDispatcher::instance().postDeferred([this, gen, curEpoch, hideOnBlur]() {
+            if (gen != m_generation.load() || curEpoch != m_showEpoch.load(std::memory_order_acquire)) return;
             const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
             if (!ClipboardPopupPolicy::shouldAutoHideOnDeactivate(
                     m_visible.load(std::memory_order_acquire),
@@ -1789,8 +1824,14 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
             const float scale = tools3000::core::dpi::scaleForDpi(dpi);
             if (right - left >= 300 && bottom - top >= 240) {
                 auto s = mgr.getSettings();
-                const int dipW = std::clamp(static_cast<int>(std::lround((right - left) / scale)), 560, 2400);
-                const int dipH = std::clamp(static_cast<int>(std::lround((bottom - top) / scale)), 420, 1600);
+                const int dipW = std::clamp(
+                    static_cast<int>(std::lround((right - left) / scale)),
+                    ClipboardPopupPolicy::MIN_WINDOW_WIDTH_DIP,
+                    2400);
+                const int dipH = std::clamp(
+                    static_cast<int>(std::lround((bottom - top) / scale)),
+                    ClipboardPopupPolicy::MIN_WINDOW_HEIGHT_DIP,
+                    1600);
                 if (s.windowPositionMode == "remember_last" ||
                     (s.windowPositionMode == "fixed" && !s.lockWindowBounds)) {
                     // 记住上次模式 & 未锁定边界的固定位置模式：
@@ -1848,7 +1889,7 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
     }
     if (action == "hideWindow") {
         const uint64_t reqEpoch = msg.value("showEpoch", static_cast<uint64_t>(0));
-        if (reqEpoch != 0 && reqEpoch < m_showEpoch.load(std::memory_order_acquire)) {
+        if (!ClipboardPopupPolicy::isPopupActionEpochFresh(reqEpoch, m_showEpoch.load(std::memory_order_acquire))) {
             return;  // 丢弃上一次关闭队列中的陈旧 hideWindow，绝不误关刚刚瞬间重开的新弹窗
         }
         hide();
@@ -1901,6 +1942,35 @@ void SlintClipboardWindow::handleUiActionOnMainThread(const std::string& actionJ
         auto s = mgr.getSettings();
         if (s.listDensity != normalized) {
             s.listDensity = normalized;
+            (void)mgr.updateSettings(s);
+        }
+        pushSettingsNow();
+        return;
+    }
+    if (action == "setShowPreviewPane") {
+        const bool nextShow = msg.value("show", true);
+        auto s = mgr.getSettings();
+        bool changed = false;
+        if (s.showPreviewPane != nextShow) {
+            s.showPreviewPane = nextShow;
+            changed = true;
+        }
+        // 在简洁模式下用户显式点击「显示预览」时，顺带退出简洁模式让预览立即显现
+        if (nextShow && s.minimalMode) {
+            s.minimalMode = false;
+            changed = true;
+        }
+        if (changed) {
+            (void)mgr.updateSettings(s);
+        }
+        pushSettingsNow();
+        return;
+    }
+    if (action == "setMinimalMode") {
+        const bool nextMinimal = msg.value("minimal", false);
+        auto s = mgr.getSettings();
+        if (s.minimalMode != nextMinimal) {
+            s.minimalMode = nextMinimal;
             (void)mgr.updateSettings(s);
         }
         pushSettingsNow();

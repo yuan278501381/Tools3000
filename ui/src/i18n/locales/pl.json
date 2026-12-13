@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "Wyczyść historię (zachowaj przypięte)",
     "confirmClearHistoryBtn": "Potwierdź",
     "historyClearedToast": "Wyczyszczono nieprzypiętą historię",
-    "copiedToast": "Skopiowano do schowka"
+    "copiedToast": "Skopiowano do schowka",
+    "tipShowPreviewPane": "Pokaż panel podglądu",
+    "tipHidePreviewPane": "Ukryj panel podglądu",
+    "tipEnableMinimalMode": "Włącz tryb minimalistyczny (tylko wyszukiwanie i lista)",
+    "tipDisableMinimalMode": "Wyłącz tryb minimalistyczny (przywróć pasek)"
   },
   "clipboardPage": {
     "overviewGroup": "Trwała historia Schowka",
@@ -4123,7 +4127,7 @@
     "modeFixed": "Stałe położenie i rozmiar",
     "modeFixedDesc": "Zawsze otwiera się w dokładnych stałych współrzędnych ekranu i logicznym rozmiarze DIP.",
     "windowSizeTitle": "Rozmiar logiczny panelu (DIP)",
-    "windowSizeDesc": "Zapisywany w jednostkach niezależnych od DPI (560-2400 x 420-1600), dzięki czemu panel zachowuje spójny rozmiar na ekranach 100%, 150% i 200%.",
+    "windowSizeDesc": "Zapisywany w jednostkach niezależnych od DPI (380-2400 x 360-1600), dzięki czemu panel zachowuje spójny rozmiar na ekranach 100%, 150% i 200%.",
     "widthLabel": "Szerokość",
     "heightLabel": "Wysokość",
     "anchorActionsTitle": "Szybkie przechwycenie i resetowanie",

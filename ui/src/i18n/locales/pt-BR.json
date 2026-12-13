@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "Limpar histórico (manter fixados)",
     "confirmClearHistoryBtn": "Confirmar",
     "historyClearedToast": "Histórico não fixado limpo",
-    "copiedToast": "Copiado para a área de transferência"
+    "copiedToast": "Copiado para a área de transferência",
+    "tipShowPreviewPane": "Mostrar painel de visualização",
+    "tipHidePreviewPane": "Ocultar painel de visualização",
+    "tipEnableMinimalMode": "Ativar modo minimalista (apenas busca e lista)",
+    "tipDisableMinimalMode": "Sair do modo minimalista (restaurar barra)"
   },
   "clipboardPage": {
     "overviewGroup": "Histórico Persistente da Área de Transferência",
@@ -4123,7 +4127,7 @@
     "modeFixed": "Posição e tamanho fixos",
     "modeFixedDesc": "Abre sempre nas coordenadas exatas e no tamanho lógico DIP fixados.",
     "windowSizeTitle": "Tamanho lógico do painel (DIP)",
-    "windowSizeDesc": "Salvo em unidades independentes de DPI (560-2400 x 420-1600) para manter tamanho visual consistente em telas de 100%, 150% e 200%.",
+    "windowSizeDesc": "Salvo em unidades independentes de DPI (380-2400 x 360-1600) para manter tamanho visual consistente em telas de 100%, 150% e 200%.",
     "widthLabel": "Largura",
     "heightLabel": "Altura",
     "anchorActionsTitle": "Captura rápida e redefinição",

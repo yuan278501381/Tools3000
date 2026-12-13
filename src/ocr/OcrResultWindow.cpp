@@ -9,6 +9,7 @@
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/ThemeUtils.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 
 #include <algorithm>
@@ -31,6 +32,7 @@ constexpr wchar_t WindowClass[] = L"Tools3000_OcrResult";
 constexpr UINT FadeTimerId = 1;
 constexpr UINT CopyStateTimerId = 2;
 constexpr UINT LoadingAnimTimerId = 3;
+constexpr UINT DeepOcrPollTimerId = 4;
 constexpr UINT FadeIntervalMs = 16;
 constexpr UINT FadeDurationMs = 150;
 constexpr UINT LoadingAnimIntervalMs = 33;
@@ -433,7 +435,7 @@ bool OcrResultWindow::ensureSurface(int width, int height) {
 
 void OcrResultWindow::updatePlacement() {
     if (!m_hwnd || m_updatingPlacement) return;
-    m_updatingPlacement = true;
+    tools3000::core::ScopedFlagGuard placementGuard(m_updatingPlacement);
 
     HMONITOR monitor = nullptr;
     if (m_hasAnchorRect && m_anchorRect.right > m_anchorRect.left && m_anchorRect.bottom > m_anchorRect.top) {
@@ -443,6 +445,9 @@ void OcrResultWindow::updatePlacement() {
         monitor = tools3000::core::dpi::activeMonitor();
     }
     const RECT workArea = tools3000::core::dpi::workArea(monitor);
+    if (workArea.right <= workArea.left || workArea.bottom <= workArea.top) {
+        return;
+    }
     const unsigned dpi = tools3000::core::dpi::effectiveDpiForMonitor(monitor);
     const float scale = tools3000::core::dpi::scaleForDpi(dpi);
     SIZE size = OcrResultStyle::windowSizeForDpi(dpi);
@@ -520,7 +525,6 @@ void OcrResultWindow::updatePlacement() {
                  SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     if (dpiChanged) createTextResources(scale);
     rebuildTextLayout();
-    m_updatingPlacement = false;
 }
 
 void OcrResultWindow::rebuildTextLayout() {
@@ -1140,6 +1144,17 @@ void OcrResultWindow::showResult(const std::string& text, const RECT* anchorRect
     m_hoverCanvasQr = -1;
     m_onPinToDesktop = {};
     m_onRequestTranslate = {};
+    m_onRequestReRecognize = {};
+    m_engineSources.clear();
+    m_btnDeepGuideRect = {};
+    m_btnDeepGuideDismissRect = {};
+    m_hoverDeepGuide = false;
+    m_hoverDeepGuideDismiss = false;
+    m_pressedDeepGuide = false;
+    m_pressedDeepGuideDismiss = false;
+    m_waitingDeepOcrUpgrade = false;
+    m_deepOcrRerunInFlight = false;
+    ++m_deepOcrRerunGeneration;
     m_transientNotice.clear();
     m_transientNoticeUntil = 0;
 
@@ -1260,6 +1275,7 @@ void OcrResultWindow::hide() {
     KillTimer(m_hwnd, FadeTimerId);
     KillTimer(m_hwnd, CopyStateTimerId);
     KillTimer(m_hwnd, LoadingAnimTimerId);
+    KillTimer(m_hwnd, DeepOcrPollTimerId);
     m_isLoadingState = false;
     m_loadingStartTick = 0;
     m_statusBadge.clear();
@@ -1299,6 +1315,17 @@ void OcrResultWindow::hide() {
     m_isMarqueeSelecting = false;
     m_onPinToDesktop = {};
     m_onRequestTranslate = {};
+    m_onRequestReRecognize = {};
+    m_engineSources.clear();
+    m_btnDeepGuideRect = {};
+    m_btnDeepGuideDismissRect = {};
+    m_hoverDeepGuide = false;
+    m_hoverDeepGuideDismiss = false;
+    m_pressedDeepGuide = false;
+    m_pressedDeepGuideDismiss = false;
+    m_waitingDeepOcrUpgrade = false;
+    m_deepOcrRerunInFlight = false;
+    ++m_deepOcrRerunGeneration;
     m_transientNotice.clear();
     m_transientNoticeUntil = 0;
     clearSelection();
@@ -1322,6 +1349,11 @@ void OcrResultWindow::updateHover(POINT point) {
     const bool hoverCopyTable = (m_btnCopyTableRect.right > m_btnCopyTableRect.left) && contains(m_btnCopyTableRect, point);
     const bool hoverCopy = contains(m_btnCopyRect, point);
     const bool hoverClose = contains(m_btnCloseRect, point);
+    const bool hoverDeepGuideDismiss = (m_btnDeepGuideDismissRect.right > m_btnDeepGuideDismissRect.left) &&
+                                       contains(m_btnDeepGuideDismissRect, point);
+    const bool hoverDeepGuide = !hoverDeepGuideDismiss &&
+                                (m_btnDeepGuideRect.right > m_btnDeepGuideRect.left) &&
+                                contains(m_btnDeepGuideRect, point);
     const bool hoverStatusBadge = (!m_isLoadingState && !m_statusDetail.empty() &&
                                    m_statusBadgeRect.right > m_statusBadgeRect.left &&
                                    contains(m_statusBadgeRect, point));
@@ -1377,7 +1409,8 @@ void OcrResultWindow::updateHover(POINT point) {
                            hoverCanvasStyle || hoverViewTab >= 0;
     const bool inDragHeader = (point.y >= 0 && point.y < header && !anyTopBtn);
     const LPCWSTR cursorId =
-        (anyTopBtn || hoverCopyTable || hoverCopy || hoverClose || hoverScrollbar || hoverCopyBtn >= 0 ||
+        (anyTopBtn || hoverCopyTable || hoverCopy || hoverClose || hoverDeepGuide || hoverDeepGuideDismiss ||
+         hoverScrollbar || hoverCopyBtn >= 0 ||
          hoverCanvasQr >= 0 || (overLineIndex && hoverLine >= 0))
             ? IDC_HAND
             : ((hoverCanvasLine >= 0 || (inTextViewport && !m_lines.empty()))
@@ -1394,6 +1427,8 @@ void OcrResultWindow::updateHover(POINT point) {
         hoverCopyTable == m_hoverCopyTable &&
         hoverCopy == m_hoverCopy &&
         hoverClose == m_hoverClose &&
+        hoverDeepGuide == m_hoverDeepGuide &&
+        hoverDeepGuideDismiss == m_hoverDeepGuideDismiss &&
         hoverStatusBadge == m_hoverStatusBadge &&
         hoverScrollbar == m_hoverScrollbar &&
         hoverLine == m_hoverLineIndex &&
@@ -1411,6 +1446,8 @@ void OcrResultWindow::updateHover(POINT point) {
     m_hoverCopyTable = hoverCopyTable;
     m_hoverCopy = hoverCopy;
     m_hoverClose = hoverClose;
+    m_hoverDeepGuide = hoverDeepGuide;
+    m_hoverDeepGuideDismiss = hoverDeepGuideDismiss;
     m_hoverStatusBadge = hoverStatusBadge;
     m_hoverScrollbar = hoverScrollbar;
     m_hoverLineIndex = hoverLine;
@@ -2196,50 +2233,59 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
         m_buttonFormat.Get(), m_btnCloseRect, m_brushText.Get(),
         D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
-    const float hintLeft = padding;
     const float hintAnchorLeft = (m_btnCopyTableRect.right > m_btnCopyTableRect.left)
         ? m_btnCopyTableRect.left
         : m_btnCopyRect.left;
-    const float hintRight = (std::max)(hintLeft + 10.0f, hintAnchorLeft - buttonGap);
-    const float hintAvailW = hintRight - hintLeft;
-    const wchar_t* hint = nullptr;
-    if (effMode == OcrViewMode::InPlace) {
-        hint = chinese
-            ? (hasTranslation() ? L"框选/双击复制 · 滚轮缩放 · Tab 切译图 · Esc" : L"点击/框选/双击复制 · 滚轮缩放 · Esc")
-            : (hasTranslation() ? L"Drag/Dbl-click copy · Wheel zoom · Tab · Esc" : L"Click/Drag/Dbl-click copy · Wheel zoom · Esc");
-        const wchar_t* compactHint = chinese
-            ? (hasTranslation() ? L"框选复制 · Tab 切译图" : L"点击/框选复制 · 滚轮缩放")
-            : (hasTranslation() ? L"Drag copy · Tab toggle" : L"Click/Drag copy · Zoom");
-        if (m_dwriteFactory && m_hintFormat) {
-            Microsoft::WRL::ComPtr<IDWriteTextLayout> hintLayout;
-            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                    hint, static_cast<UINT32>(wcslen(hint)),
-                    m_hintFormat.Get(), 4000.0f, buttonHeight, &hintLayout)) && hintLayout) {
-                DWRITE_TEXT_METRICS hm{};
-                if (SUCCEEDED(hintLayout->GetMetrics(&hm)) && hm.width > hintAvailW) {
-                    hint = compactHint;
-                }
-            }
-        }
-    } else {
-        hint = footerHintText(chinese, false);
-        if (m_dwriteFactory && m_hintFormat) {
-            Microsoft::WRL::ComPtr<IDWriteTextLayout> hintLayout;
-            if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
-                    hint, static_cast<UINT32>(wcslen(hint)),
-                    m_hintFormat.Get(), 4000.0f, buttonHeight, &hintLayout)) && hintLayout) {
-                DWRITE_TEXT_METRICS hm{};
-                if (SUCCEEDED(hintLayout->GetMetrics(&hm)) && hm.width > hintAvailW) {
-                    hint = footerHintText(chinese, true);
-                }
-            }
-        }
+    const float hintRight = (std::max)(padding + 10.0f, hintAnchorLeft - buttonGap);
+    renderDeepOcrGuide(padding, height - padding - buttonHeight, hintRight, buttonHeight, chinese);
+    float hintLeft = padding;
+    if (m_btnDeepGuideRect.right > m_btnDeepGuideRect.left) {
+        const float guideRight = (m_btnDeepGuideDismissRect.right > m_btnDeepGuideDismissRect.left)
+            ? m_btnDeepGuideDismissRect.right
+            : m_btnDeepGuideRect.right;
+        hintLeft = guideRight + 10.0f * scale;
     }
-    m_renderTarget->DrawTextW(
-        hint, static_cast<UINT32>(wcslen(hint)), m_hintFormat.Get(),
-        D2D1::RectF(hintLeft, height - padding - buttonHeight,
-                    hintRight, height - padding),
-        m_brushMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    const float hintAvailW = hintRight - hintLeft;
+    if (hintAvailW >= 90.0f * scale) {
+        const wchar_t* hint = nullptr;
+        if (effMode == OcrViewMode::InPlace) {
+            hint = chinese
+                ? (hasTranslation() ? L"框选/双击复制 · 滚轮缩放 · Tab 切译图 · Esc" : L"点击/框选/双击复制 · 滚轮缩放 · Esc")
+                : (hasTranslation() ? L"Drag/Dbl-click copy · Wheel zoom · Tab · Esc" : L"Click/Drag/Dbl-click copy · Wheel zoom · Esc");
+            const wchar_t* compactHint = chinese
+                ? (hasTranslation() ? L"框选复制 · Tab 切译图" : L"点击/框选复制 · 滚轮缩放")
+                : (hasTranslation() ? L"Drag copy · Tab toggle" : L"Click/Drag copy · Zoom");
+            if (m_dwriteFactory && m_hintFormat) {
+                Microsoft::WRL::ComPtr<IDWriteTextLayout> hintLayout;
+                if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                        hint, static_cast<UINT32>(wcslen(hint)),
+                        m_hintFormat.Get(), 4000.0f, buttonHeight, &hintLayout)) && hintLayout) {
+                    DWRITE_TEXT_METRICS hm{};
+                    if (SUCCEEDED(hintLayout->GetMetrics(&hm)) && hm.width > hintAvailW) {
+                        hint = compactHint;
+                    }
+                }
+            }
+        } else {
+            hint = footerHintText(chinese, false);
+            if (m_dwriteFactory && m_hintFormat) {
+                Microsoft::WRL::ComPtr<IDWriteTextLayout> hintLayout;
+                if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                        hint, static_cast<UINT32>(wcslen(hint)),
+                        m_hintFormat.Get(), 4000.0f, buttonHeight, &hintLayout)) && hintLayout) {
+                    DWRITE_TEXT_METRICS hm{};
+                    if (SUCCEEDED(hintLayout->GetMetrics(&hm)) && hm.width > hintAvailW) {
+                        hint = footerHintText(chinese, true);
+                    }
+                }
+            }
+        }
+        m_renderTarget->DrawTextW(
+            hint, static_cast<UINT32>(wcslen(hint)), m_hintFormat.Get(),
+            D2D1::RectF(hintLeft, height - padding - buttonHeight,
+                        hintRight, height - padding),
+            m_brushMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
 
     // 悬停顶栏引擎微署名时，在顶栏正下方轻浮展示完整引擎明细气泡（移开即消，零常驻干扰）
     if (m_hoverStatusBadge && !m_isLoadingState && !m_statusDetail.empty() &&
@@ -2276,8 +2322,11 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
 
 LRESULT CALLBACK OcrResultWindow::wndProc(
     HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
-    OcrResultWindow* self = reinterpret_cast<OcrResultWindow*>(
-        GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    return tools3000::core::invokeWndProcNoThrow(
+        "OcrResultWindow::wndProc", hwnd, message, wParam, lParam,
+        [&]() -> LRESULT {
+            OcrResultWindow* self = reinterpret_cast<OcrResultWindow*>(
+                GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (message == WM_NCCREATE) {
         const auto* create = reinterpret_cast<CREATESTRUCTW*>(lParam);
         self = static_cast<OcrResultWindow*>(create->lpCreateParams);
@@ -2322,6 +2371,8 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 (self->m_btnTranslateRect.right > self->m_btnTranslateRect.left && contains(self->m_btnTranslateRect, point)) ||
                 (self->m_btnCanvasStyleRect.right > self->m_btnCanvasStyleRect.left && contains(self->m_btnCanvasStyleRect, point)) ||
                 (self->m_btnCopyTableRect.right > self->m_btnCopyTableRect.left && contains(self->m_btnCopyTableRect, point)) ||
+                (self->m_btnDeepGuideRect.right > self->m_btnDeepGuideRect.left && contains(self->m_btnDeepGuideRect, point)) ||
+                (self->m_btnDeepGuideDismissRect.right > self->m_btnDeepGuideDismissRect.left && contains(self->m_btnDeepGuideDismissRect, point)) ||
                 contains(self->m_btnCopyRect, point) ||
                 contains(self->m_btnCloseRect, point) ||
                 (!self->m_isLoadingState && !self->m_statusDetail.empty() &&
@@ -2499,7 +2550,19 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 return 0;
             }
 
-            // 2. 底部复制表格 / 复制 / 关闭按钮
+            // 2. 底部升级胶囊 / 复制表格 / 复制 / 关闭按钮
+            if (self->m_btnDeepGuideDismissRect.right > self->m_btnDeepGuideDismissRect.left &&
+                contains(self->m_btnDeepGuideDismissRect, point)) {
+                self->m_pressedDeepGuideDismiss = true;
+                SetCapture(hwnd);
+                return 0;
+            }
+            if (self->m_btnDeepGuideRect.right > self->m_btnDeepGuideRect.left &&
+                contains(self->m_btnDeepGuideRect, point)) {
+                self->m_pressedDeepGuide = true;
+                SetCapture(hwnd);
+                return 0;
+            }
             if (self->m_btnCopyTableRect.right > self->m_btnCopyTableRect.left &&
                 contains(self->m_btnCopyTableRect, point)) {
                 self->m_pressedCopyTableBtn = true;
@@ -2688,6 +2751,8 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             self->m_hoverCopyTable = false;
             self->m_hoverCopy = false;
             self->m_hoverClose = false;
+            self->m_hoverDeepGuide = false;
+            self->m_hoverDeepGuideDismiss = false;
             self->m_hoverStatusBadge = false;
             self->m_hoverScrollbar = false;
             self->m_hoverLineCopyBtn = -1;
@@ -2711,6 +2776,8 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             const bool wasPressedMerge = self->m_pressedMergeBtn;
             const bool wasPressedCopy = self->m_pressedCopyBtn;
             const bool wasPressedClose = self->m_pressedCloseBtn;
+            const bool wasPressedDeepGuide = self->m_pressedDeepGuide;
+            const bool wasPressedDeepGuideDismiss = self->m_pressedDeepGuideDismiss;
             const int wasPressedLineCopy = self->m_pressedLineCopyBtn;
             const bool wasSelectingText = self->m_isSelectingText;
 
@@ -2726,6 +2793,8 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             self->m_pressedMergeBtn = false;
             self->m_pressedCopyBtn = false;
             self->m_pressedCloseBtn = false;
+            self->m_pressedDeepGuide = false;
+            self->m_pressedDeepGuideDismiss = false;
             self->m_pressedLineCopyBtn = -1;
             self->m_isSelectingText = false;
 
@@ -2804,6 +2873,18 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 if (containsExpanded(self->m_btnCloseRect, point, clickSlop)) self->hide();
                 return 0;
             }
+            if (wasPressedDeepGuideDismiss) {
+                if (containsExpanded(self->m_btnDeepGuideDismissRect, point, clickSlop)) {
+                    self->dismissDeepOcrGuide();
+                }
+                return 0;
+            }
+            if (wasPressedDeepGuide) {
+                if (containsExpanded(self->m_btnDeepGuideRect, point, clickSlop)) {
+                    self->triggerDeepOcrUpgrade();
+                }
+                return 0;
+            }
             if (wasPressedLineCopy >= 0) {
                 RECT client{};
                 GetClientRect(hwnd, &client);
@@ -2838,6 +2919,8 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             self->m_pressedMergeBtn = false;
             self->m_pressedCopyBtn = false;
             self->m_pressedCloseBtn = false;
+            self->m_pressedDeepGuide = false;
+            self->m_pressedDeepGuideDismiss = false;
             self->m_pressedLineCopyBtn = -1;
             return 0;
         case WM_MOUSEWHEEL: {
@@ -2999,6 +3082,8 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 } else {
                     KillTimer(hwnd, LoadingAnimTimerId);
                 }
+            } else if (wParam == DeepOcrPollTimerId) {
+                self->pollDeepOcrDownload();
             }
             return 0;
         case WM_DPICHANGED: {
@@ -3011,14 +3096,13 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 self->createTextResources(newScale);
             }
             if (const auto* suggested = reinterpret_cast<const RECT*>(lParam)) {
-                self->m_updatingPlacement = true;
+                tools3000::core::ScopedFlagGuard placementGuard(self->m_updatingPlacement);
                 SetWindowPos(
                     hwnd, nullptr,
                     suggested->left, suggested->top,
                     (std::max)(1L, suggested->right - suggested->left),
                     (std::max)(1L, suggested->bottom - suggested->top),
                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-                self->m_updatingPlacement = false;
             }
             self->rebuildTextLayout();
             if (IsWindowVisible(hwnd)) {
@@ -3036,12 +3120,14 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             KillTimer(hwnd, FadeTimerId);
             KillTimer(hwnd, CopyStateTimerId);
             KillTimer(hwnd, LoadingAnimTimerId);
+            KillTimer(hwnd, DeepOcrPollTimerId);
             self->releaseSurface();
             if (self->m_hwnd == hwnd) self->m_hwnd = nullptr;
             return 0;
         default:
             return DefWindowProcW(hwnd, message, wParam, lParam);
     }
+        });
 }
 
 }  // namespace tools3000::ocr

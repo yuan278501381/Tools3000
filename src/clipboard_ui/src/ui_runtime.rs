@@ -884,6 +884,10 @@ fn apply_i18n_and_theme_to_window(win: &ClipboardPopupWindow) {
     tr.set_density_standard(SharedString::from(locale.tr("densityStandard")));
     tr.set_density_compact(SharedString::from(locale.tr("densityCompact")));
     tr.set_tooltip_list_density(SharedString::from(locale.tr("tooltipListDensity")));
+    tr.set_tip_show_preview_pane(SharedString::from(locale.tr("tipShowPreviewPane")));
+    tr.set_tip_hide_preview_pane(SharedString::from(locale.tr("tipHidePreviewPane")));
+    tr.set_tip_enable_minimal_mode(SharedString::from(locale.tr("tipEnableMinimalMode")));
+    tr.set_tip_disable_minimal_mode(SharedString::from(locale.tr("tipDisableMinimalMode")));
 
     let pin_img_label = if settings.pin_paste_hotkey.trim().is_empty() {
         locale.tr("actionPinImage")
@@ -1422,6 +1426,8 @@ fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
             st.filter_kind.clone(),
             st.settings.single_click_paste,
             list_density,
+            st.settings.show_preview_pane,
+            st.settings.minimal_mode,
             st.settings.hide_pinned_in_other_categories,
             show_toggle,
             has_clearable,
@@ -1435,6 +1441,8 @@ fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
         filter_kind,
         single_click_paste,
         list_density,
+        show_preview_pane,
+        minimal_mode,
         hide_pinned_active,
         show_toggle,
         has_clearable,
@@ -1447,6 +1455,8 @@ fn sync_all_state_to_window(win: &ClipboardPopupWindow) {
         win.set_filter_kind(SharedString::from(filter_kind));
         win.set_single_click_paste(single_click_paste);
         win.set_list_density(SharedString::from(list_density));
+        win.set_show_preview_pane(show_preview_pane);
+        win.set_minimal_mode(minimal_mode);
         win.set_hide_pinned_active(hide_pinned_active);
         win.set_show_hide_pinned_toggle(show_toggle);
         win.set_has_clearable_items(has_clearable);
@@ -1599,7 +1609,41 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         if let Some(w) = clone_window() {
             perform_local_hide(&w, true);
         } else {
-            emit_host_action(json!({"action": "hideWindow"}));
+            let epoch = CURRENT_SHOW_EPOCH.load(Ordering::Acquire);
+            emit_host_action(json!({"action": "hideWindow", "showEpoch": epoch}));
+        }
+    });
+
+    win.on_toggle_preview_pane(|| {
+        let next_state = with_state(|st| {
+            // 若当前处于简洁模式，点预览按钮直接退出简洁模式并打开预览面板；否则正常翻转预览显示开关
+            if st.settings.minimal_mode {
+                st.settings.minimal_mode = false;
+                st.settings.show_preview_pane = true;
+            } else {
+                st.settings.show_preview_pane = !st.settings.show_preview_pane;
+            }
+            (st.settings.show_preview_pane, st.settings.minimal_mode)
+        });
+        if let Some((show_preview, minimal)) = next_state {
+            if let Some(w) = clone_window() {
+                w.set_show_preview_pane(show_preview);
+                w.set_minimal_mode(minimal);
+            }
+            emit_host_action(json!({"action": "setShowPreviewPane", "show": show_preview}));
+        }
+    });
+
+    win.on_toggle_minimal_mode(|| {
+        let next_minimal = with_state(|st| {
+            st.settings.minimal_mode = !st.settings.minimal_mode;
+            st.settings.minimal_mode
+        });
+        if let Some(minimal) = next_minimal {
+            if let Some(w) = clone_window() {
+                w.set_minimal_mode(minimal);
+            }
+            emit_host_action(json!({"action": "setMinimalMode", "minimal": minimal}));
         }
     });
 
@@ -2797,7 +2841,7 @@ fn finalize_hwnd_setup(win: &ClipboardPopupWindow) {
     if let Some((rect, dark, no_activate, pinned, maximized, show_start)) = pending {
         let _ = win32_host::unregister_winit_raw_input_devices();
         win.window().with_winit_window(|ww| {
-            ww.set_min_inner_size(Some(LogicalSize::new(560.0_f64, 420.0_f64)));
+            ww.set_min_inner_size(Some(LogicalSize::new(380.0_f64, 360.0_f64)));
         });
         set_no_activate_mode(hwnd, no_activate);
         set_window_topmost(hwnd, true);
@@ -2992,7 +3036,8 @@ fn ensure_slint_thread() -> bool {
                 if let Some(w) = clone_window() {
                     perform_local_hide(&w, true);
                 } else {
-                    emit_host_action(json!({"action": "hideWindow"}));
+                    let epoch = CURRENT_SHOW_EPOCH.load(Ordering::Acquire);
+                    emit_host_action(json!({"action": "hideWindow", "showEpoch": epoch}));
                 }
             })));
             win32_host::set_escape_fallback_sink(Some(Rc::new(|| {
@@ -3029,6 +3074,30 @@ fn ensure_slint_thread() -> bool {
                             w.set_tooltip_text(SharedString::default());
                             w.window()
                                 .dispatch_event(slint::platform::WindowEvent::PointerExited);
+                        }
+                    }
+                    LocalWin32Event::KeyCommand {
+                        key,
+                        digit,
+                        alt,
+                        ctrl,
+                        shift,
+                    } => {
+                        if key == "TogglePin" {
+                            if let Some(w) = clone_window() {
+                                if w.get_detail_is_editing()
+                                    || w.get_creating_group()
+                                    || !w.get_renaming_group_id().is_empty()
+                                {
+                                    return;
+                                }
+                            }
+                        }
+                        if key == "AltDigit" && (1..=9).contains(&digit) {
+                            let cmd = format!("AltDigit:{digit}");
+                            handle_keyboard_command(&cmd, alt, ctrl, shift);
+                        } else {
+                            handle_keyboard_command(key, alt, ctrl, shift);
                         }
                     }
                 }
@@ -3243,6 +3312,7 @@ pub fn show_window(payload: ShowPayload) -> bool {
     let show_start = Instant::now();
     if payload.show_epoch > 0 {
         CURRENT_SHOW_EPOCH.store(payload.show_epoch, Ordering::Release);
+        win32_host::set_show_epoch(payload.show_epoch);
     }
     RUNTIME_VISIBLE.store(true, Ordering::Release);
     let posted = slint::invoke_from_event_loop(move || {
@@ -3407,7 +3477,14 @@ pub fn hide_window() {
     if !RUNTIME_STARTED.load(Ordering::Acquire) {
         return;
     }
-    let _ = slint::invoke_from_event_loop(|| {
+    let expected_epoch = CURRENT_SHOW_EPOCH.load(Ordering::Acquire);
+    let _ = slint::invoke_from_event_loop(move || {
+        // 防竞态：若在异步排队期间用户已经重新呼出了剪贴板，严禁旧 hide_window 反手把刚重开的新窗藏掉！
+        if RUNTIME_VISIBLE.load(Ordering::Acquire)
+            || CURRENT_SHOW_EPOCH.load(Ordering::Acquire) > expected_epoch
+        {
+            return;
+        }
         if let Some(w) = clone_window() {
             perform_local_hide(&w, false);
         } else {
@@ -3791,6 +3868,8 @@ pub fn set_settings(mut settings: SettingsPayload) {
         if let (Some((locale, queue, show_toggle)), Some(w)) = (res, clone_window()) {
             w.set_single_click_paste(settings.single_click_paste);
             w.set_list_density(SharedString::from(settings.list_density.as_str()));
+            w.set_show_preview_pane(settings.show_preview_pane);
+            w.set_minimal_mode(settings.minimal_mode);
             w.set_hide_pinned_active(settings.hide_pinned_in_other_categories);
             w.set_show_hide_pinned_toggle(show_toggle);
             let pin_img_label = if settings.pin_paste_hotkey.trim().is_empty() {

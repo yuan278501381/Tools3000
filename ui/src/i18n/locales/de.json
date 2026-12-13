@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "Verlauf leeren (Angeheftete behalten)",
     "confirmClearHistoryBtn": "Bestätigen",
     "historyClearedToast": "Nicht angehefteter Verlauf geleert",
-    "copiedToast": "In die Zwischenablage kopiert"
+    "copiedToast": "In die Zwischenablage kopiert",
+    "tipShowPreviewPane": "Vorschaubereich einblenden",
+    "tipHidePreviewPane": "Vorschaubereich ausblenden",
+    "tipEnableMinimalMode": "Minimalmodus aktivieren (nur Suche und Liste)",
+    "tipDisableMinimalMode": "Minimalmodus beenden (Symbolleiste wiederherstellen)"
   },
   "clipboardPage": {
     "overviewGroup": "Dauerhafter Zwischenablage-Verlauf",
@@ -4123,7 +4127,7 @@
     "modeFixed": "Feste Position & Größe",
     "modeFixedDesc": "Öffnet immer an den exakt festgelegten Bildschirmkoordinaten und der logischen DIP-Größe.",
     "windowSizeTitle": "Logische Panel-Größe (DIP)",
-    "windowSizeDesc": "Wird in DPI-unabhängigen Einheiten (560-2400 x 420-1600) gespeichert, damit das Panel bei 100 %, 150 % und 200 % Skalierung gleich groß bleibt.",
+    "windowSizeDesc": "Wird in DPI-unabhängigen Einheiten (380-2400 x 360-1600) gespeichert, damit das Panel bei 100 %, 150 % und 200 % Skalierung gleich groß bleibt.",
     "widthLabel": "Breite",
     "heightLabel": "Höhe",
     "anchorActionsTitle": "Schnellerfassung & Zurücksetzen",

@@ -1379,5 +1379,12 @@
   "Select Folder for Pinned Search": "Wybierz folder dla przypiętego wyszukiwania",
   "Last used in {0}": "Ostatnio używane w {0}",
   "Recent folders": "Ostatnie foldery",
-  "No recent folders yet": "Brak ostatnich folderów"
+  "No recent folders yet": "Brak ostatnich folderów",
+  "Downloading": "Pobieranie",
+  "HD OCR (~30MB)": "HD OCR (~30 MB)",
+  "Started Offline HD OCR download": "Rozpoczęto pobieranie silnika HD OCR offline",
+  "Offline HD OCR ready & re-recognized": "HD OCR offline gotowy i ponownie rozpoznano",
+  "Re-recognizing...": "Ponowne rozpoznawanie...",
+  "Download Failed · Retry": "Błąd pobierania · Ponów",
+  "Enable Offline HD OCR (~30MB)": "Włącz HD OCR offline (~30 MB)"
 }

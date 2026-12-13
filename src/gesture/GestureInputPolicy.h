@@ -470,6 +470,58 @@ inline constexpr int computeFullscreenAvoidanceSpan(int rawSpan) noexcept {
     return rawSpan > 1 ? (rawSpan - 1) : 1;
 }
 
+/// 虚拟屏显示拓扑几何快照（与手势全屏覆盖层坐标一致）
+struct DisplayTopologyGeometry {
+    int virtualX = 0;
+    int virtualY = 0;
+    int virtualW = 0;
+    int virtualH = 0;
+};
+
+/// 显示拓扑/DPI 变更时的无锁执行计划
+struct DisplayChangePlan {
+    bool ignoreInvalidDisplay = false;
+    bool geometryChanged = false;
+    bool needWindowReposition = false;
+    bool needSurfaceRelease = false;
+    DisplayTopologyGeometry nextGeometry{};
+};
+
+/// 规划 WM_DISPLAYCHANGE / WM_DPICHANGED 下的覆盖层拓扑同步动作：
+/// 1. 笔记本合盖、息屏或无有效输出时 GetSystemMetrics(SM_CXVIRTUALSCREEN/CY) 可能返回 0：
+///    必须忽略无效拓扑并保留原几何，严禁缩成 1x1 后在亮屏唤醒时引发剧烈跨 DPI 重入；
+/// 2. 仅当虚拟屏几何真实发生变化时才执行 SetWindowPos（消灭空闲释放表面后相同分辨率反复触发 SetWindowPos 的放大器缺陷）；
+/// 3. 仅当当前真实持有 DComp/SwapChain 表面且几何变化或显式要求重置时才释放旧表面。
+inline constexpr DisplayChangePlan planGestureDisplayTopologyUpdate(
+    int rawVirtualX,
+    int rawVirtualY,
+    int rawVirtualW,
+    int rawVirtualH,
+    const DisplayTopologyGeometry& currentGeometry,
+    bool hasLiveCompositorSurface,
+    bool forceSurfaceReset = false) noexcept {
+    DisplayChangePlan plan{};
+    if (rawVirtualW <= 0 || rawVirtualH <= 0) {
+        plan.ignoreInvalidDisplay = true;
+        plan.nextGeometry = currentGeometry;
+        return plan;
+    }
+
+    plan.nextGeometry.virtualX = rawVirtualX;
+    plan.nextGeometry.virtualY = rawVirtualY;
+    plan.nextGeometry.virtualW = computeFullscreenAvoidanceSpan(rawVirtualW);
+    plan.nextGeometry.virtualH = computeFullscreenAvoidanceSpan(rawVirtualH);
+
+    const bool changed = (currentGeometry.virtualX != plan.nextGeometry.virtualX) ||
+                         (currentGeometry.virtualY != plan.nextGeometry.virtualY) ||
+                         (currentGeometry.virtualW != plan.nextGeometry.virtualW) ||
+                         (currentGeometry.virtualH != plan.nextGeometry.virtualH);
+    plan.geometryChanged = changed;
+    plan.needWindowReposition = changed;
+    plan.needSurfaceRelease = hasLiveCompositorSurface && (changed || forceSurfaceReset);
+    return plan;
+}
+
 /// 松手结果卡片必须真正画出来，淡出时钟才能走。否则动作已经执行，用户只看到空白。
 inline bool gestureFrameReadyToFade(bool trailPresented, bool toastRequired,
                                     bool toastPresented) noexcept {

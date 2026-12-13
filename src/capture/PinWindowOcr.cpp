@@ -21,6 +21,7 @@
 #include "core/utils/WinUtils.h"
 #include "ocr/DeepOcrEngine.h"
 #include "ocr/OcrEngine.h"
+#include "ocr/OcrModelGuidePolicy.h"
 #include "ocr/OcrResultWindow.h"
 #include "ocr/OcrTableReconstructor.h"
 
@@ -420,6 +421,8 @@ void PinWindow::ensureOcrExecutedAsync(bool silentPreload) {
         }
         self->m_ocrEngineShort.clear();
         self->m_ocrEngineDetail.clear();
+        self->m_ocrCachedFromWindowsFallback =
+            tools3000::ocr::OcrModelGuidePolicy::usedWindowsOcrFallback(page.engineSources);
         if (!page.engineSources.empty()) {
             const bool zhNow = tools3000::core::isUiLanguageChinese();
             tools3000::ocr::OcrEngine::formatEngineProvenance(
@@ -650,6 +653,8 @@ void PinWindow::injectRecognizedPage(std::vector<tools3000::ocr::OcrResult> line
         }
         m_ocrEngineShort.clear();
         m_ocrEngineDetail.clear();
+        m_ocrCachedFromWindowsFallback =
+            tools3000::ocr::OcrModelGuidePolicy::usedWindowsOcrFallback(engineSources);
         if (!engineSources.empty()) {
             const bool isZh = tools3000::core::isUiLanguageChinese();
             tools3000::ocr::OcrEngine::formatEngineProvenance(
@@ -814,8 +819,18 @@ bool PinWindow::selectWordAtClientPoint(int clientX, int clientY) {
 
 void PinWindow::toggleTextSelectionMode() {
     m_textSelectionMode = !m_textSelectionMode;
-    if (m_textSelectionMode && !m_ocrReady.load()) {
-        ensureOcrExecutedAsync(false);
+    if (m_textSelectionMode) {
+        if (tools3000::ocr::OcrModelGuidePolicy::shouldInvalidatePinWindowsOcrCache(
+                m_ocrReady.load(std::memory_order_acquire),
+                m_ocrCachedFromWindowsFallback,
+                tools3000::ocr::DeepOcrEngine::instance().isModelInstalled())) {
+            m_ocrCachedFromWindowsFallback = false;
+            m_ocrReady.store(false, std::memory_order_release);
+            ++m_ocrVersion;
+        }
+        if (!m_ocrReady.load()) {
+            ensureOcrExecutedAsync(false);
+        }
     }
     if (!m_textSelectionMode) {
         clearTextSelection();
@@ -1031,6 +1046,16 @@ void PinWindow::extractText() {
     if (s_ocrShuttingDown.load(std::memory_order_acquire) || !isAlive()) return;
     ensureImagesMaterialized();
     if (m_sourceImage.empty()) return;
+
+    // 若此前缓存来自 Windows OCR 回退，而用户刚安装了离线高精度模型，则自动失效旧缓存按高精度引擎升级识别
+    if (tools3000::ocr::OcrModelGuidePolicy::shouldInvalidatePinWindowsOcrCache(
+            m_ocrReady.load(std::memory_order_acquire),
+            m_ocrCachedFromWindowsFallback,
+            tools3000::ocr::DeepOcrEngine::instance().isModelInstalled())) {
+        m_ocrCachedFromWindowsFallback = false;
+        m_ocrReady.store(false, std::memory_order_release);
+        ++m_ocrVersion;
+    }
 
     // 若贴图后台实景 OCR 已经就绪，0ms 直接复用内存版面块复制全文，彻底消灭重复深度学习推理
     if (m_ocrReady.load(std::memory_order_acquire)) {

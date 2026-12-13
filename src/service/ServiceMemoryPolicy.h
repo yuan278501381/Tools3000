@@ -1,20 +1,22 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace tools3000::service {
 
 /// 介质感知的搜索服务磁盘 I/O 与物理内存修剪单一事实源策略：
 /// - EASYDB03 零拷贝 mmap：只读文件映射页由内核文件缓存托管，OS 回收页帧直接丢弃，
 ///   对机械盘 pagefile.sys 写入恒为 0 字节；
-/// - SSD：保持 4 MiB 快速 USN 阈值与完整工作集收缩，兼顾极速扫描与任务管理器极致轻量；
+/// - SSD：32 MiB 增量 USN 阈值（日常半天到一天写盘量），彻底避免重启后首次搜索误触发全盘 MFT 重扫；
 /// - HDD（rotationalHdd=true）：大幅提升增量 USN 回放上限（128 MiB）避免动辄 80s 全盘 MFT 重扫；
 ///   自动闲置策略（isManualTrim == false）严禁强清工作集——即便全卷已零拷贝 mmap，
 ///   强清工作集也会将 200~300MB 只读索引页踢出物理工作集，导致下次搜索在机械盘上触发数万次硬缺页
 ///   （7~25s 卡顿与磁盘满载，Issue #59）；仅在用户显式点击「立即清理内存」(isManualTrim == true) 时放行。
 struct ServiceStoragePolicy {
-    static constexpr uint64_t kSsdMaxIncrementalUsnSpanBytes = 4ULL * 1024ULL * 1024ULL;
+    static constexpr uint64_t kSsdMaxIncrementalUsnSpanBytes = 32ULL * 1024ULL * 1024ULL;
     static constexpr uint64_t kHddMaxIncrementalUsnSpanBytes = 128ULL * 1024ULL * 1024ULL;
 
     static constexpr size_t kSsdMaxSyncCatchUpStatRefresh = 256u;
@@ -86,6 +88,95 @@ struct ServiceStoragePolicy {
         bool anyUnmappedPopulatedVolume) noexcept {
         return anyUnmappedPopulatedVolume || totalDeltaRecords >= kAutoDeltaCompactRecordThreshold;
     }
+
+    /// 卷扫描线程是否进入后台 I/O 模式：仅含机械盘的扫描组降级，纯 SSD 组全速构建（SSD 零影响红线）
+    static constexpr bool shouldUseBackgroundIoForVolumeScan(bool anyRotationalInGroup) noexcept {
+        return anyRotationalInGroup;
+    }
+
+    /// 是否按物理磁盘号串行同盘多分区：仅机械盘需要防磁头来回拉扯，SSD 卷各自独立并行
+    static constexpr bool shouldSerializeVolumesByPhysicalDisk(bool isRotationalDisk) noexcept {
+        return isRotationalDisk;
+    }
+
 };
+
+/// 全文内容候选的介质元数据（与 ContentCandidate 解耦，便于纯策略离线单测）
+struct ContentSliceCandidateMeta {
+    bool isRotationalDisk = false;
+    uint32_t physicalDiskNumber = 0;
+    bool hasPhysicalDiskNumber = false;
+};
+
+/// 单次渐进切片的介质感知执行计划
+struct ContentSliceExecutionPlan {
+    size_t sliceEndCursor = 0;       ///< 本切片可处理的候选上界（不含）
+    bool isRotationalSlice = false;  ///< 是否为机械盘切片
+    bool useBackgroundIo = false;    ///< 是否进入 THREAD_MODE_BACKGROUND_BEGIN
+    size_t workerCount = 1;          ///< 工作线程数（HDD = 物理盘数，SSD = 满血预算）
+    bool groupByPhysicalDisk = false;
+};
+
+/// 介质感知切片规划（SSOT）：
+/// - SSD 区间：严格截断于首个 HDD 候选之前，满血多线程 + 普通 I/O 优先级，绝不被机械盘连坐降级；
+/// - HDD 区间：截断于首个 SSD 候选或另一块物理盘之前，严格 1 线程顺序读 + 后台 I/O，杜绝同盘多线程争抢磁头。
+template <typename MetaAccessor>
+inline ContentSliceExecutionPlan planContentSliceExecution(
+    size_t totalCandidates,
+    size_t startCursor,
+    size_t ssdWorkerBudget,
+    MetaAccessor&& metaAt) {
+    ContentSliceExecutionPlan plan{};
+    plan.sliceEndCursor = startCursor;
+    if (startCursor >= totalCandidates) {
+        plan.workerCount = 0;
+        return plan;
+    }
+    const ContentSliceCandidateMeta first = metaAt(startCursor);
+    size_t end = startCursor;
+    if (!first.isRotationalDisk) {
+        while (end < totalCandidates && !metaAt(end).isRotationalDisk) ++end;
+        plan.sliceEndCursor = end;
+        plan.isRotationalSlice = false;
+        plan.useBackgroundIo = false;
+        plan.groupByPhysicalDisk = false;
+        plan.workerCount = (std::max)(static_cast<size_t>(1),
+                                      (std::min)(ssdWorkerBudget, end - startCursor));
+        return plan;
+    }
+    // 机械盘候选已按物理盘聚簇排列：本切片仅覆盖当前物理盘的连续区块，严格 1 线程顺序读，
+    // 既杜绝同盘多线程争抢磁头，又保证渐进 cursor 始终为连续前缀（下一片无缝衔接下一块物理盘）。
+    const uint64_t firstBucket = first.hasPhysicalDiskNumber
+        ? static_cast<uint64_t>(first.physicalDiskNumber)
+        : 0xFFFFFFFFFFFFFFFFULL;
+    while (end < totalCandidates) {
+        const ContentSliceCandidateMeta m = metaAt(end);
+        if (!m.isRotationalDisk) break;
+        const uint64_t bucket = m.hasPhysicalDiskNumber
+            ? static_cast<uint64_t>(m.physicalDiskNumber)
+            : 0xFFFFFFFFFFFFFFFFULL;
+        if (bucket != firstBucket) break;
+        ++end;
+    }
+    plan.sliceEndCursor = end;
+    plan.isRotationalSlice = true;
+    plan.useBackgroundIo = true;
+    plan.groupByPhysicalDisk = true;
+    plan.workerCount = 1;
+    return plan;
+}
+
+inline ContentSliceExecutionPlan planContentSliceExecution(
+    const std::vector<ContentSliceCandidateMeta>& candidates,
+    size_t startCursor,
+    size_t ssdWorkerBudget) {
+    return planContentSliceExecution(candidates.size(), startCursor, ssdWorkerBudget,
+                                     [&](size_t i) { return candidates[i]; });
+}
+
+/// 物理盘分桶键：未知盘号的机械盘统一归入保守桶
+inline uint64_t rotationalDiskBucketKey(const ContentSliceCandidateMeta& m) noexcept {
+    return m.hasPhysicalDiskNumber ? static_cast<uint64_t>(m.physicalDiskNumber) : 0xFFFFFFFFFFFFFFFFULL;
+}
 
 }  // namespace tools3000::service

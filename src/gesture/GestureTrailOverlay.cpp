@@ -20,6 +20,7 @@
 #include "core/utils/SystemResourceProfile.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/UiThreadJoin.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/config/ConfigManager.h"
@@ -545,6 +546,10 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
                 idleCompositorSince = {};
             }
 
+            if (m_displayChangePending.load(std::memory_order_acquire)) {
+                waitMs = 0;
+            }
+
             MsgWaitForMultipleObjectsEx(
                 m_wakeEvent ? 1 : 0,
                 m_wakeEvent ? &m_wakeEvent : nullptr,
@@ -576,6 +581,10 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+
+        if (m_displayChangePending.exchange(false, std::memory_order_acq_rel)) {
+            handleDisplayChange();
         }
 
         if (m_zOrderYieldRequested.exchange(false, std::memory_order_acq_rel)) {
@@ -1175,7 +1184,8 @@ bool GestureTrailOverlay::recreateBitmapLocked(int x, int y, int width, int heig
 }
 
 bool GestureTrailOverlay::presentLayeredLocked(HWND hwnd, HDC memDC, int x, int y,
-                                               int width, int height) {
+                                               int width, int height,
+                                               bool& outNeedLayeredShow) {
     if (!hwnd || !memDC || width <= 0 || height <= 0) return false;
     HDC hdcScreen = GetDC(nullptr);
     if (!hdcScreen) return false;
@@ -1191,8 +1201,15 @@ bool GestureTrailOverlay::presentLayeredLocked(HWND hwnd, HDC memDC, int x, int 
         LOG_WARN("手势覆盖层提交失败: {}x{} error={}", width, height, err);
         return false;
     }
+    outNeedLayeredShow = true;
+    return true;
+}
+
+void GestureTrailOverlay::presentLayeredShowUnlocked(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
     // HWND_BOTTOM 沉底后 WS_EX_TOPMOST 位经常还在，旧逻辑会跳过插队，轨迹画在
     // 最大化 Electron / CEF 窗下面。沉底过就必须无条件回到 TOPMOST 组。
+    // 严格在释放 m_renderMutex 后调用 SetWindowPos/ShowWindow，避免同步重入 WndProc 触发 EDEADLK。
     const bool yielded = m_zOrderYielded.load(std::memory_order_acquire);
     if (!yielded) {
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
@@ -1201,7 +1218,6 @@ bool GestureTrailOverlay::presentLayeredLocked(HWND hwnd, HDC memDC, int x, int 
     if (!IsWindowVisible(hwnd)) {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
-    return true;
 }
 
 void GestureTrailOverlay::hideToastWindow() {
@@ -1240,8 +1256,7 @@ bool GestureTrailOverlay::fitSurface(int left, int top, int right, int bottom,
         return true;
     }
 
-    // 2. GDI 降级管线（先确保窗口处于兼容 WS_EX_LAYERED 模式）
-    ensureGdiLayeredWindowStyleLocked();
+    // 2. GDI 降级管线（调用方已在释放 m_renderMutex 的安全状态下完成 WS_EX_LAYERED 窗口模式切换）
     const int neededW = (std::max)(1, right - left);
     const int neededH = (std::max)(1, bottom - top);
     if (m_strokeSurfaceLive.load(std::memory_order_relaxed)) {
@@ -1381,9 +1396,9 @@ bool GestureTrailOverlay::createOverlayWindow(HINSTANCE hInstance) {
     return true;
 }
 
-void GestureTrailOverlay::ensureGdiLayeredWindowStyleLocked() {
+void GestureTrailOverlay::ensureGdiLayeredWindowStyleUnlocked() {
     if (!m_hwnd || !m_usingNoRedirectionStyle) return;
-    // WS_EX_NOREDIRECTIONBITMAP 窗口不支持 UpdateLayeredWindow；降级到 GDI 管线时重建为标准分层窗口
+    // WS_EX_NOREDIRECTIONBITMAP 窗口不支持 UpdateLayeredWindow；降级到 GDI 管线时在无锁状态下重建为标准分层窗口
     DestroyWindow(m_hwnd);
     m_hwnd = nullptr;
     m_usingNoRedirectionStyle = false;
@@ -1431,13 +1446,11 @@ bool GestureTrailOverlay::ensureCompositorLocked() {
         d3d.GetAddressOf(), &featureLevel, nullptr, &isWarp);
     if (FAILED(hr) || !d3d) {
         m_lastCompositorFailTick = GetTickCount64();
-        ensureGdiLayeredWindowStyleLocked();
         return false;
     }
 
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
     if (FAILED(d3d.As(&dxgiDevice)) || !dxgiDevice) {
-        ensureGdiLayeredWindowStyleLocked();
         return false;
     }
 
@@ -1466,19 +1479,16 @@ bool GestureTrailOverlay::ensureCompositorLocked() {
         }
     }
     if (!m_d2dFactory1) {
-        ensureGdiLayeredWindowStyleLocked();
         return false;
     }
 
     Microsoft::WRL::ComPtr<ID2D1Device> d2dDevice;
     if (FAILED(m_d2dFactory1->CreateDevice(dxgiDevice.Get(), d2dDevice.GetAddressOf())) || !d2dDevice) {
-        ensureGdiLayeredWindowStyleLocked();
         return false;
     }
 
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> d2dContext;
     if (FAILED(d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, d2dContext.GetAddressOf())) || !d2dContext) {
-        ensureGdiLayeredWindowStyleLocked();
         return false;
     }
     d2dContext->SetDpi(96.0f, 96.0f);
@@ -1486,7 +1496,6 @@ bool GestureTrailOverlay::ensureCompositorLocked() {
     Microsoft::WRL::ComPtr<IDCompositionDevice> dcomp;
     hr = DCompositionCreateDevice(dxgiDevice.Get(), IID_PPV_ARGS(dcomp.GetAddressOf()));
     if (FAILED(hr) || !dcomp) {
-        ensureGdiLayeredWindowStyleLocked();
         return false;
     }
 
@@ -1503,7 +1512,6 @@ bool GestureTrailOverlay::ensureCompositorLocked() {
         FAILED(rootVisual->AddVisual(trailVisual.Get(), FALSE, nullptr)) ||
         FAILED(rootVisual->AddVisual(toastVisual.Get(), TRUE, trailVisual.Get())) ||
         FAILED(trailTarget->SetRoot(rootVisual.Get()))) {
-        ensureGdiLayeredWindowStyleLocked();
         return false;
     }
 
@@ -2779,7 +2787,41 @@ void GestureTrailOverlay::resetVisualOpacityLocked() {
 }
 
 bool GestureTrailOverlay::render() {
-    std::lock_guard lock(m_renderMutex);
+    std::unique_lock<std::mutex> lock(m_renderMutex);
+    bool postHideWindow = false;
+    bool postShowDcompTopmost = false;
+    bool postPresentLayeredShow = false;
+    HWND postActionHwnd = nullptr;
+
+    auto runDeferredWindowActions = [&]() {
+        if (lock.owns_lock()) {
+            lock.unlock();
+        }
+        if (!postActionHwnd || !IsWindow(postActionHwnd)) return;
+        if (postHideWindow) {
+            if (IsWindowVisible(postActionHwnd)) {
+                ShowWindow(postActionHwnd, SW_HIDE);
+            }
+            return;
+        }
+        if (postShowDcompTopmost) {
+            if (!IsWindowVisible(postActionHwnd)) {
+                SetWindowPos(postActionHwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+            }
+        } else if (postPresentLayeredShow) {
+            presentLayeredShowUnlocked(postActionHwnd);
+        }
+    };
+
+    auto ensureGdiWindowReady = [&]() {
+        if (!m_compositorReady && m_usingNoRedirectionStyle) {
+            lock.unlock();
+            ensureGdiLayeredWindowStyleUnlocked();
+            lock.lock();
+        }
+    };
+
     if (!m_fading.load(std::memory_order_relaxed)) {
         m_fadeAlpha.store(1.0f, std::memory_order_relaxed);
         m_pulseIntensity.store(0.0f, std::memory_order_relaxed);
@@ -2900,12 +2942,12 @@ bool GestureTrailOverlay::render() {
                 m_dcompDevice->Commit();
             }
             if (!m_fading.load(std::memory_order_relaxed)) {
-                if (m_hwnd && IsWindowVisible(m_hwnd)) {
-                    ShowWindow(m_hwnd, SW_HIDE);
-                }
+                postActionHwnd = m_hwnd;
+                postHideWindow = true;
                 m_wantVisible.store(false, std::memory_order_release);
                 m_visible.store(false, std::memory_order_release);
             }
+            runDeferredWindowActions();
             return false;
         }
         if (m_themeDirty.exchange(false, std::memory_order_acq_rel)) {
@@ -2919,6 +2961,7 @@ bool GestureTrailOverlay::render() {
             clearCanvasLocked();
         }
         if (!m_compositorReady) {
+            ensureGdiWindowReady();
             const int estW = static_cast<int>(std::ceil(420.0f * toastScale));
             const int estH = static_cast<int>(std::ceil(120.0f * toastScale));
             bool dummyAlready = false;
@@ -2937,17 +2980,21 @@ bool GestureTrailOverlay::render() {
         const bool toastOk = presentToastLocked(
             resultText, true, isExcessive,
             toastCenterX, toastCenterY, toastScale,
-            standaloneToast ? 0.0f : m_pulseIntensity.load(std::memory_order_relaxed));
+            standaloneToast ? 0.0f : m_pulseIntensity.load(std::memory_order_relaxed),
+            postPresentLayeredShow);
         if (m_compositorReady && m_dcompDevice && m_toastFrontCtx.surface) {
             m_dcompDevice->Commit();
-            if (toastOk && m_hwnd && !IsWindowVisible(m_hwnd)) {
-                SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+            if (toastOk && m_hwnd) {
+                postActionHwnd = m_hwnd;
+                postShowDcompTopmost = true;
             }
+        } else if (postPresentLayeredShow) {
+            postActionHwnd = m_hwnd;
         }
         if (toastOk) {
             m_visible.store(true, std::memory_order_release);
         }
+        runDeferredWindowActions();
         return toastOk;
     }
 
@@ -3006,11 +3053,13 @@ bool GestureTrailOverlay::render() {
             LOG_WARN("手势轨迹 SwapChain 渲染失败，降级兼容管线");
             deferredCleanup.release();
             releaseCompositorLocked();
+            ensureGdiWindowReady();
             if (!fitSurface(left, top, right, bottom, points, isRecognized, alreadyRendered)) {
                 return false;
             }
         }
     } else {
+        ensureGdiWindowReady();
         if (!fitSurface(left, top, right, bottom, points, isRecognized, alreadyRendered)) {
             return false;
         }
@@ -3038,9 +3087,11 @@ bool GestureTrailOverlay::render() {
 
         ensurePremultipliedAlpha(m_memoryBits, m_width, m_height, m_memoryPitch);
 
-        if (!presentLayeredLocked(m_hwnd, m_memoryDC, m_originX, m_originY, m_width, m_height)) {
+        if (!presentLayeredLocked(m_hwnd, m_memoryDC, m_originX, m_originY, m_width, m_height,
+                                  postPresentLayeredShow)) {
             return false;
         }
+        postActionHwnd = m_hwnd;
         m_visible.store(true, std::memory_order_release);
         renderedOk = true;
     }
@@ -3048,7 +3099,9 @@ bool GestureTrailOverlay::render() {
     bool toastOk = true;
     if (shouldShowToast) {
         toastOk = presentToastLocked(resultText, isRecognized, isExcessive,
-                                     toastCenterX, toastCenterY, toastScale, m_pulseIntensity.load(std::memory_order_relaxed));
+                                     toastCenterX, toastCenterY, toastScale,
+                                     m_pulseIntensity.load(std::memory_order_relaxed),
+                                     postPresentLayeredShow);
         if (m_compositorReady && m_toastFrontCtx.surface) {
             dcompTreeDirty = true;
         }
@@ -3065,9 +3118,11 @@ bool GestureTrailOverlay::render() {
     // 严格在 DComp::Commit() 之后释放被原子替换下来的旧 SwapChain / Waitable / Surface
     deferredCleanup.release();
 
-    if (dcompUsed && m_hwnd && !IsWindowVisible(m_hwnd)) {
-        SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+    if (dcompUsed && m_hwnd) {
+        postActionHwnd = m_hwnd;
+        postShowDcompTopmost = true;
+    } else if (postPresentLayeredShow && m_hwnd) {
+        postActionHwnd = m_hwnd;
     }
 
     const uint64_t epoch = m_trailEpoch.load(std::memory_order_relaxed);
@@ -3075,12 +3130,15 @@ bool GestureTrailOverlay::render() {
         m_loggedPresentEpoch = epoch;
         LOG_DEBUG("手势轨迹已提交: points={}, {}x{}, dcomp={}", points.size(), m_width, m_height, m_compositorReady);
     }
-    return gestureFrameReadyToFade(true, shouldShowToast, toastOk);
+    const bool frameReady = gestureFrameReadyToFade(true, shouldShowToast, toastOk);
+    runDeferredWindowActions();
+    return frameReady;
 }
 
 bool GestureTrailOverlay::presentToastLocked(const std::string& resultText, bool recognized,
                                              bool excessive, int toastCenterX, int toastCenterY,
-                                             float toastScale, float pulseIntensity) {
+                                             float toastScale, float pulseIntensity,
+                                             bool& outNeedLayeredShow) {
     int toastW = static_cast<int>(std::ceil(220.0f * toastScale));
     int toastH = static_cast<int>(std::ceil(104.0f * toastScale));
     if (!excessive && !resultText.empty() && updateTextFormat(toastScale) && m_dwriteFactory) {
@@ -3193,7 +3251,8 @@ bool GestureTrailOverlay::presentToastLocked(const std::string& resultText, bool
             m_renderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
             if (SUCCEEDED(m_renderTarget->EndDraw())) {
                 ensurePremultipliedAlpha(m_memoryBits, m_width, m_height, m_memoryPitch);
-                presentLayeredLocked(m_hwnd, m_memoryDC, m_originX, m_originY, m_width, m_height);
+                presentLayeredLocked(m_hwnd, m_memoryDC, m_originX, m_originY, m_width, m_height,
+                                     outNeedLayeredShow);
             }
         }
         return true;
@@ -3207,99 +3266,152 @@ bool GestureTrailOverlay::presentToastLocked(const std::string& resultText, bool
 // ─────────────────────────────────────────────────────────────────────────────
 
 LRESULT CALLBACK GestureTrailOverlay::overlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    auto* self = reinterpret_cast<GestureTrailOverlay*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    return tools3000::core::invokeWndProcNoThrow(
+        "GestureTrailOverlay::overlayWndProc", hwnd, msg, wParam, lParam,
+        [&]() -> LRESULT {
+            auto* self = reinterpret_cast<GestureTrailOverlay*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
-    switch (msg) {
-        case WM_ERASEBKGND:
-            return 1;
+            switch (msg) {
+                case WM_ERASEBKGND:
+                    return 1;
 
-        case WM_PAINT: {
-            PAINTSTRUCT ps{};
-            BeginPaint(hwnd, &ps);
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-
-        case WM_GETOBJECT:
-            return tools3000::core::accessibility::respondToOverlayUiaGetObject(
-                hwnd, wParam, lParam,
-                {L"Tools3000.GestureTrail", L"Mouse gesture trail",
-                 tools3000::core::accessibility::OverlayUiaRole::Pane, false});
-
-        case WM_GESTURE_ACCESSIBILITY_RESULT:
-            if (self) {
-                std::string result;
-                {
-                    std::lock_guard lock(self->m_trailMutex);
-                    result = self->m_resultText;
+                case WM_PAINT: {
+                    PAINTSTRUCT ps{};
+                    BeginPaint(hwnd, &ps);
+                    EndPaint(hwnd, &ps);
+                    return 0;
                 }
-                if (!result.empty()) {
-                    tools3000::core::accessibility::announceOverlay(
-                        hwnd, tools3000::core::WinUtils::utf8ToWstring(result));
+
+                case WM_GETOBJECT:
+                    return tools3000::core::accessibility::respondToOverlayUiaGetObject(
+                        hwnd, wParam, lParam,
+                        {L"Tools3000.GestureTrail", L"Mouse gesture trail",
+                         tools3000::core::accessibility::OverlayUiaRole::Pane, false});
+
+                case WM_GESTURE_ACCESSIBILITY_RESULT:
+                    if (self) {
+                        std::string result;
+                        {
+                            std::lock_guard lock(self->m_trailMutex);
+                            result = self->m_resultText;
+                        }
+                        if (!result.empty()) {
+                            tools3000::core::accessibility::announceOverlay(
+                                hwnd, tools3000::core::WinUtils::utf8ToWstring(result));
+                        }
+                    }
+                    return 0;
+
+                case WM_DISPLAYCHANGE:
+                case WM_DPICHANGED: {
+                    if (self) {
+                        self->m_pacer.invalidateCache();
+                        self->requestDisplayTopologySync(msg == WM_DPICHANGED);
+                    }
+                    return 0;
                 }
+
+                case WM_SETTINGCHANGE: {
+                    if (self) {
+                        self->m_pacer.invalidateCache();
+                        self->reloadThemeColors();
+                    }
+                    return 0;
+                }
+
+                case WM_NCHITTEST:
+                    return HTTRANSPARENT;
+
+                case WM_NCDESTROY:
+                    tools3000::core::accessibility::disconnectOverlayUiaProvider(hwnd);
+                    return DefWindowProcW(hwnd, msg, wParam, lParam);
+
+                default:
+                    return DefWindowProcW(hwnd, msg, wParam, lParam);
             }
-            return 0;
+        });
+}
 
-        case WM_DISPLAYCHANGE:
-        case WM_DPICHANGED: {
-            if (self) {
-                self->m_pacer.invalidateCache();
-                self->handleDisplayChange();
-            }
-            return 0;
-        }
-
-        case WM_SETTINGCHANGE: {
-            if (self) {
-                self->m_pacer.invalidateCache();
-                self->reloadThemeColors();
-            }
-            return 0;
-        }
-
-        case WM_NCHITTEST:
-            return HTTRANSPARENT;
-
-        case WM_NCDESTROY:
-            tools3000::core::accessibility::disconnectOverlayUiaProvider(hwnd);
-            return DefWindowProcW(hwnd, msg, wParam, lParam);
-
-        default:
-            return DefWindowProcW(hwnd, msg, wParam, lParam);
+void GestureTrailOverlay::requestDisplayTopologySync(bool dpiChanged) noexcept {
+    if (dpiChanged) {
+        m_displayDpiChangedPending.store(true, std::memory_order_release);
     }
+    // 自身 handleDisplayChange() 锁外执行 SetWindowPos 同步触发的 WM_DPICHANGED：
+    // 仅记录 DPI 变化，不再二次排入冗余 SetWindowPos。
+    if (m_applyingDisplayGeometry) {
+        return;
+    }
+    m_displayChangePending.store(true, std::memory_order_release);
+    wakeRender();
 }
 
 void GestureTrailOverlay::handleDisplayChange() {
-    std::lock_guard lock(m_renderMutex);
-    const int newVx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    const int newVy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    const int newVw = computeFullscreenAvoidanceSpan(GetSystemMetrics(SM_CXVIRTUALSCREEN));
-    const int newVh = computeFullscreenAvoidanceSpan(GetSystemMetrics(SM_CYVIRTUALSCREEN));
+    const bool dpiChanged = m_displayDpiChangedPending.exchange(false, std::memory_order_acq_rel);
+    const int rawVx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int rawVy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int rawVw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const int rawVh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 
-    if (m_virtualX == newVx && m_virtualY == newVy &&
-        m_virtualW == newVw && m_virtualH == newVh &&
-        (m_trailSwapChain || m_frontCtx.surface)) {
-        return;
+    DisplayChangePlan plan{};
+    HWND hwnd = nullptr;
+    {
+        std::lock_guard lock(m_renderMutex);
+        const DisplayTopologyGeometry current{m_virtualX, m_virtualY, m_virtualW, m_virtualH};
+        const bool hasLiveSurface =
+            m_compositorReady && m_dcompDevice && (m_trailSwapChain || m_frontCtx.surface);
+        plan = planGestureDisplayTopologyUpdate(
+            rawVx, rawVy, rawVw, rawVh, current, hasLiveSurface, false);
+
+        if (plan.ignoreInvalidDisplay) {
+            LOG_DEBUG("Display topology unavailable during sleep/screen-off ({}x{}), keeping ({},{}) {}x{}",
+                      rawVw, rawVh, m_virtualX, m_virtualY, m_virtualW, m_virtualH);
+            m_displayChangeAppliedCount.fetch_add(1, std::memory_order_release);
+            return;
+        }
+
+        if (dpiChanged) {
+            m_textScale = 0.0f;
+        }
+
+        if (plan.geometryChanged) {
+            m_virtualX = plan.nextGeometry.virtualX;
+            m_virtualY = plan.nextGeometry.virtualY;
+            m_virtualW = plan.nextGeometry.virtualW;
+            m_virtualH = plan.nextGeometry.virtualH;
+            m_originX = m_virtualX;
+            m_originY = m_virtualY;
+            m_width = m_virtualW;
+            m_height = m_virtualH;
+        }
+
+        if (plan.needSurfaceRelease && m_compositorReady && m_dcompDevice) {
+            releaseCompositorSurfacesLocked();
+            m_dcompDevice->Commit();
+        }
+        hwnd = m_hwnd;
     }
 
-    m_virtualX = newVx;
-    m_virtualY = newVy;
-    m_virtualW = newVw;
-    m_virtualH = newVh;
-    m_originX = newVx;
-    m_originY = newVy;
-    m_width = newVw;
-    m_height = newVh;
-
-    if (m_hwnd && IsWindow(m_hwnd)) {
-        SetWindowPos(m_hwnd, nullptr, m_originX, m_originY, m_width, m_height,
+    // 严禁在持有 m_renderMutex 期间调用 SetWindowPos：
+    // SetWindowPos 可能同步回调 WM_DPICHANGED 重入 overlayWndProc；锁外执行彻底消除 EDEADLK -> 0xC000041D。
+    if (plan.needWindowReposition && hwnd && IsWindow(hwnd)) {
+        tools3000::core::ScopedFlagGuard applyingGuard(m_applyingDisplayGeometry);
+        SetWindowPos(hwnd, nullptr,
+                     plan.nextGeometry.virtualX, plan.nextGeometry.virtualY,
+                     plan.nextGeometry.virtualW, plan.nextGeometry.virtualH,
                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
-    if (m_compositorReady && m_dcompDevice && (m_trailSwapChain || m_frontCtx.surface)) {
-        releaseCompositorSurfacesLocked();
-        m_dcompDevice->Commit();
+
+    if (m_displayDpiChangedPending.exchange(false, std::memory_order_acq_rel)) {
+        std::lock_guard lock(m_renderMutex);
+        m_textScale = 0.0f;
     }
-    LOG_INFO("Display topology change adapted: virtual screen ({},{}) {}x{}", newVx, newVy, newVw, newVh);
+
+    m_displayChangeAppliedCount.fetch_add(1, std::memory_order_release);
+    if (plan.geometryChanged || plan.needSurfaceRelease) {
+        LOG_INFO("Display topology change adapted: virtual screen ({},{}) {}x{}",
+                 plan.nextGeometry.virtualX, plan.nextGeometry.virtualY,
+                 plan.nextGeometry.virtualW, plan.nextGeometry.virtualH);
+    }
 }
 
 }  // namespace tools3000::gesture

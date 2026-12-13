@@ -1379,5 +1379,12 @@
   "Select Folder for Pinned Search": "Выберите папку для закреплённого поиска",
   "Last used in {0}": "Последнее место в {0}",
   "Recent folders": "Недавние папки",
-  "No recent folders yet": "Недавних папок пока нет"
+  "No recent folders yet": "Недавних папок пока нет",
+  "Downloading": "Загрузка",
+  "HD OCR (~30MB)": "Точный OCR (~30 МБ)",
+  "Started Offline HD OCR download": "Запущена загрузка офлайн-движка HD OCR",
+  "Offline HD OCR ready & re-recognized": "Офлайн HD OCR готов, текст распознан повторно",
+  "Re-recognizing...": "Повторное распознавание...",
+  "Download Failed · Retry": "Ошибка загрузки · Повторить",
+  "Enable Offline HD OCR (~30MB)": "Включить офлайн HD OCR (~30 МБ)"
 }

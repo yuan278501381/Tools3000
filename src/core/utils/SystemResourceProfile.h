@@ -629,6 +629,24 @@ inline DiskAwarePopupPolicy currentDiskAwarePopupPolicy(
     return resolveDiskAwarePopupPolicy(hw, exeOnHdd, dataOnHdd);
 }
 
+/// 搜索窗口隐藏后延迟挂起 WebView2 (TrySuspend) 的宽限时长纯策略（SSOT，100% 离线可单测）：
+/// - 开启「搜索窗口常驻秒开」：返回 0，永不挂起，真正兑现 0ms 瞬开；
+/// - Constrained (<=10GB)：维持 25s，低内存设备继续守住待机内存底线；
+/// - Balanced：SSD 120s / HDD 180s；HighCapacity：SSD 180s / HDD 300s，显著降低频繁呼出时的恢复等待。
+[[nodiscard]] inline constexpr uint32_t resolveSearchSuspendDelayMs(
+    bool keepWindowResident, MemoryTier tier, bool onHdd) noexcept {
+    if (keepWindowResident) return 0u;
+    switch (tier) {
+        case MemoryTier::Constrained:
+            return 25'000u;
+        case MemoryTier::Balanced:
+            return onHdd ? 180'000u : 120'000u;
+        case MemoryTier::HighCapacity:
+            return onHdd ? 300'000u : 180'000u;
+    }
+    return 25'000u;
+}
+
 /// 获取当前主机自适应资源治理预算单例（SSOT，冷启动 0 额外图形 DLL 加载）
 inline const AdaptiveResourceBudgets& currentAdaptiveResourceBudgets() noexcept {
     static const AdaptiveResourceBudgets s_budgets =

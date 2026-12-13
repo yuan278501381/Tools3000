@@ -1379,5 +1379,12 @@
   "Select Folder for Pinned Search": "اختر مجلدًا للبحث المثبّت",
   "Last used in {0}": "آخر استخدام في {0}",
   "Recent folders": "المجلدات الأخيرة",
-  "No recent folders yet": "لا توجد مجلدات حديثة بعد"
+  "No recent folders yet": "لا توجد مجلدات حديثة بعد",
+  "Downloading": "جارٍ التنزيل",
+  "HD OCR (~30MB)": "التعرف الدقيق على النص (~30MB)",
+  "Started Offline HD OCR download": "بدأ تنزيل محرك التعرف الدقيق دون اتصال",
+  "Offline HD OCR ready & re-recognized": "المحرك الدقيق دون اتصال جاهز وتمت إعادة التعرف",
+  "Re-recognizing...": "جارٍ إعادة التعرف...",
+  "Download Failed · Retry": "فشل التنزيل · إعادة المحاولة",
+  "Enable Offline HD OCR (~30MB)": "تفعيل التعرف الدقيق دون اتصال (~30MB)"
 }

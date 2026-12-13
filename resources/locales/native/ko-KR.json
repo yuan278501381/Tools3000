@@ -1379,5 +1379,12 @@
   "Select Folder for Pinned Search": "고정 검색용 폴더 선택",
   "Last used in {0}": "{0}에서 마지막으로 사용한 위치",
   "Recent folders": "최근 폴더",
-  "No recent folders yet": "아직 최근 폴더가 없습니다"
+  "No recent folders yet": "아직 최근 폴더가 없습니다",
+  "Downloading": "다운로드 중",
+  "HD OCR (~30MB)": "고정밀 OCR (~30MB)",
+  "Started Offline HD OCR download": "오프라인 고정밀 OCR 다운로드를 시작했습니다",
+  "Offline HD OCR ready & re-recognized": "오프라인 고정밀 OCR 준비 완료 및 재인식됨",
+  "Re-recognizing...": "재인식 중...",
+  "Download Failed · Retry": "다운로드 실패 · 재시도",
+  "Enable Offline HD OCR (~30MB)": "오프라인 고정밀 OCR 활성화 (~30MB)"
 }

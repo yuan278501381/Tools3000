@@ -159,6 +159,8 @@ private:
     PromotionSnapshot buildPromotionSnapshot() const;
     void showLanguageMenu(POINT screenPt);
     void updateHover(POINT clientPt);
+    void triggerDeepOcrUpgrade();
+    void pollDeepOcrDownload();
     void render(int retryDepth = 0);
     void renderToBoundTarget(int width, int height);
     int hitTestOcrLine(POINT clientPt) const noexcept;
@@ -178,6 +180,7 @@ private:
         OpenWorkbench   = 4,
         PinToDesktop    = 5,
         Close           = 6,
+        UpgradeDeepOcr  = 7,
     };
 
     struct BarButton {
@@ -213,6 +216,7 @@ private:
     std::wstring m_providerDetail;
     bool m_ocrDone = false;
     bool m_showingTranslation = false;
+    bool m_waitingDeepOcrUpgrade = false;
 
     float m_dpiScale = 1.0f;
     float m_zoom = 1.0f;

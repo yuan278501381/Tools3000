@@ -1787,7 +1787,9 @@ std::vector<ContentCandidate> MftParser::CollectContentCandidates(
                     .priorityScore = (std::max)(1.0, dirNode.basePriority + extOffset + recencyBoost),
                     .isHeavyFormat = heavyFormat,
                     .isRotationalDisk = m_IsRotationalDisk,
-                    .driveLetter = m_DriveLetter
+                    .driveLetter = m_DriveLetter,
+                    .physicalDiskNumber = m_PhysicalDiskNumber,
+                    .hasPhysicalDiskNumber = m_HasPhysicalDiskNumber
                 };
 
                 if (needsDeferredStat) {

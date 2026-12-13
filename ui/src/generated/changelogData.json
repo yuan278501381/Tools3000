@@ -1,13 +1,117 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 88,
+  "totalKnownReleases": 89,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.6.45",
+      "tag": "v1.6.45",
+      "kind": "patch",
+      "publishedAt": "2026-12-13T09:54:22+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.6.45**（以已正式发布的 **v1.6.44** 为对比基线）。本次更新重点根治了休眠息屏与全屏游戏下的静默自动退出问题，并集中升级了历史剪贴板精简布局与快捷键体验、机械硬盘搜索专项减负以及截图 OCR 一键启用高精度离线引擎流程：",
+        "counts": {
+          "feature": 0,
+          "improvement": 3,
+          "fix": 1,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "根治 Windows 11 息屏/合盖/睡眠及全屏游戏时的自动退出问题",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 212,
+              "label": "感谢 @xgeed 反馈 #212"
+            },
+            "items": [
+              "彻底修复笔记本合盖/开盖息屏、休眠唤醒、外接屏热插拔以及玩全屏游戏切换分辨率/刷新率时，鼠标手势覆盖层因显示拓扑与 DPI 变更重入触发系统回调异常，进而导致 Tools3000 无声退出的问题。",
+              "为息屏无有效显示输出瞬间补齐安全几何保护，并全面加固常驻系统窗口与事件回调的防崩溃防线，大幅提升长期后台驻留、频繁睡眠唤醒及全屏游戏场景的稳定性。"
+            ]
+          },
+          {
+            "title": "历史剪贴板精简进化与全套窗内快捷键修复",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 199,
+              "label": "感谢 @xyswordzoro 反馈 #199"
+            },
+            "items": [
+              "顶部工具栏新增**显隐预览面板**按钮与**一键简洁模式**（仅保留搜索栏与历史列表），窗口最小宽度放宽至 **380 px**（同步更新设置页尺寸下限）；未创建自定义分组时自动收起分组栏，界面更紧凑清爽。",
+              "彻底修复关闭剪贴板后短时间内连续按快捷键无法再次呼出的问题；全面修复 `Enter` / `Shift+Enter`、`Alt+1..9`（含小键盘数字键）、`Ctrl+F`、`Ctrl+P`、`Ctrl+A`、`Home`/`End`/`Delete` 在无焦点或中文输入法状态下的窗内快捷键异常。"
+            ]
+          },
+          {
+            "title": "机械硬盘（HDD）搜索专项减负（SSD 零影响）与搜索响应优化",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 198,
+              "label": "感谢 @hackwu-55 与 @idesign2018 反馈 #198"
+            },
+            "items": [
+              "自动识别物理磁盘介质：机械硬盘分区自动启用低优先级后台 I/O、同盘串行扫描与按目录聚簇顺序读取，显著降低机械盘建索引和正文内容检索时的磁头抖动；固态硬盘（SSD）全程满血并发，零性能损耗。",
+              "放宽 SSD 增量日志追踪上限至 32 MiB 以减少不必要全盘重扫；开启「搜索窗口常驻秒开」后不再 25 秒自动冻结渲染进程，并放宽搜索页文件变化自动刷新轮询频率与打字退避，搜索与切换更跟手。搜索服务继续严格保持按需启动，绝不拖慢开机。"
+            ]
+          },
+          {
+            "title": "截图 OCR 一键启用高精度离线引擎并自动重识",
+            "category": "improvement",
+            "items": [
+              "当本机尚未下载高精度离线 OCR 模型而临时回退系统 OCR 时，截图 OCR 工作台与快速原位浮层底栏直接提供克制的**「启用高精度离线 OCR (~30MB)」**一键引导按钮与实时下载进度条（支持点击关闭按钮永久不再打扰）。",
+              "模型下载完成后自动使用高精度引擎重新识别当前截图并刷新剪贴板结果；已贴图图片若此前缓存了系统 OCR 结果，模型就绪后再次选字亦自动升级重识，省去手动翻设置页和重新截图的麻烦。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.6.45** (compared against **v1.6.44**). This release eliminates the silent exit crash triggered by Windows 11 sleep / screen-off and fullscreen game resolution switches, delivers a cleaner and more responsive Clipboard History panel, optimizes file & content search for mechanical hard drives without slowing down SSDs, and introduces one-click Offline HD OCR activation right inside screenshot OCR results:",
+        "counts": {
+          "feature": 1,
+          "improvement": 2,
+          "fix": 1,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "**Fixed Silent Auto-Exit on Windows 11 Sleep / Lid Close / Screen-Off & Fullscreen Games** *(Thanks to @xgeed in #212)*",
+            "category": "fix",
+            "items": [
+              "Resolved a critical re-entrancy crash in the background gesture overlay whenever display resolution, DPI scaling, or monitor topology changed—such as closing/opening a Windows 11 laptop lid, entering/waking from Modern Standby screen-off, hot-plugging monitors, or launching/exiting exclusive fullscreen games.",
+              "Added invalid display geometry protection during screen-off (`0x0` virtual desktop) and unified exception containment across resident system callbacks, keeping Tools3000 rock-solid through sleep cycles, multi-monitor transitions, and gaming sessions."
+            ]
+          },
+          {
+            "title": "**Clipboard History: Preview Toggle, Compact Minimal Mode & Shortcut Fixes** *(Thanks to @xyswordzoro in #199)*",
+            "category": "feature",
+            "items": [
+              "Added dedicated top-bar toggles to **show/hide the preview pane** and enter **Minimal Mode** (search box and list only), lowered the minimum panel width to **380 px** (also synced in Settings), streamlined the top bar, and automatically collapsed the custom group bar when no custom groups exist.",
+              "Fixed rapid back-to-back hotkey reopening after closing the panel, and resolved in-window shortcut issues across unfocused and Chinese IME states (`Enter` / `Shift+Enter`, `Alt+1..9` including numpad keys, `Ctrl+F`, `Ctrl+P`, `Ctrl+A`, `Home`/`End`/`Delete`)."
+            ]
+          },
+          {
+            "title": "**HDD-Friendly File & Content Search (Zero SSD Impact) & Smoother Search Residency** *(Thanks to @hackwu-55 and @idesign2018 in #198)*",
+            "category": "improvement",
+            "items": [
+              "Mechanical hard drives (HDD) now automatically use background I/O priority, per-physical-disk serialized indexing, and directory-clustered sequential reads during content search to minimize seek thrashing, while SSDs stay at full multi-threaded speed with zero throttling.",
+              "Widened SSD incremental USN catch-up headroom to 32 MiB to avoid unnecessary full rescans, disabled 25-second auto-suspend when **Keep Search Window Resident** is enabled (and relaxed suspend delays by memory tier/media), and eased background live-refresh polling while typing. The search service remains strictly on-demand at boot."
+            ]
+          },
+          {
+            "title": "One-Click Offline HD OCR Upgrade & Automatic Re-Recognition",
+            "category": "improvement",
+            "items": [
+              "When screenshot OCR falls back to built-in Windows OCR because the offline high-accuracy model is not yet installed, the OCR workbench and transient OCR overlay now offer an unobtrusive one-click **Enable Offline HD OCR (~30MB)** pill with live download progress (and a persistent dismiss button).",
+              "Once the download completes, the current screenshot is automatically re-recognized with the high-accuracy offline engine and synced to the clipboard; existing pinned images cached from Windows OCR also seamlessly upgrade on next text selection."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.6.44",
       "tag": "v1.6.44",
       "kind": "patch",
-      "publishedAt": "2026-12-11T01:00:25+08:00",
+      "publishedAt": "2026-12-11T01:09:12+08:00",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.6.44**（以已正式发布的 **v1.6.43** 为对比基线）。本次更新重点增强了文件对话框「最近」目录体验，并补齐了全部 16 种语言的原生提示翻译：",
         "counts": {
@@ -4899,83 +5003,6 @@
             "items": [
               "Added **6 built-in mouse gesture commands** for Window Manager (Dual-Layer Layout Hub, Capture Workspace, Launch Workspace, Quick Switch, Toggle Always-on-Top, and Cycle Opacity).",
               "Engineered and verified across **Windows 10 (1809+), Windows 11, Windows Server 2019 / 2022 / 2025, RDP, x64, and ARM64**, with cold-path memory trimming returning idle working set to under `1 MB`."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.5.4",
-      "tag": "v1.5.4",
-      "kind": "patch",
-      "publishedAt": "2026-11-27T15:33:17+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.5.4**。本版本以已正式发布的 **v1.5.3** 为对比基线，围绕社区用户的实机视频与使用反馈，专项打磨了**鼠标聚光灯**的退场流畅度与摇晃唤醒抗误触体验：",
-        "counts": {
-          "feature": 0,
-          "improvement": 0,
-          "fix": 2,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "彻底解决取消聚光灯时退场放大特效掉帧问题",
-            "category": "fix",
-            "attribution": {
-              "issueNumber": 33,
-              "label": "感谢 GitHub #33 @LiangDongXing-cn"
-            },
-            "items": [
-              "彻底修复晃动鼠标或双击 `Ctrl` 唤出聚光灯后，取消退出时圆圈扩张放大特效偶发掉帧、帧率减半或末尾衔接不够柔顺的问题；",
-              "优化全屏聚光灯暗幕、扩散水波光环与垂直同步节拍，无论常规尺寸还是 4K 高分屏、大尺寸聚光灯下，退场放大过程全程保持屏幕原生高刷满帧丝滑过渡。"
-            ]
-          },
-          {
-            "title": "重构「摇晃鼠标寻光标」抗误触体验并新增最小移动距离设置",
-            "category": "fix",
-            "attribution": {
-              "issueNumber": 33,
-              "label": "感谢 GitHub #33 @LiangDongXing-cn"
-            },
-            "items": [
-              "彻底解决此前日常快速斜向移动鼠标或轻微手抖时，即使将摇晃阈值调高到 `10` 次仍容易误弹出聚焦圈的痛点；",
-              "在 `设置 -> 鼠标聚光灯 -> 摇晃鼠标` 中新增 **最小移动距离** 配置项（默认 `400 px`，支持 `100 ~ 2000 px` 自由调节，自动适配多屏 DPI 缩放），仅在快速、大幅度主动来回晃动鼠标时精准触发；",
-              "日常慢速移动、细微抖动以及按住鼠标按键框选、拖拽窗口或划动鼠标手势期间自动静默，告别误触打扰。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.5.4** (compared against **v1.5.3**). This release focuses on polishing the **Mouse Spotlight** experience based on real-world community feedback, making shake-to-find rock-solid against accidental triggers and ensuring the dismiss expansion animation runs at full native refresh rate with zero frame drops:",
-        "counts": {
-          "feature": 0,
-          "improvement": 2,
-          "fix": 0,
-          "total": 2
-        },
-        "sections": [
-          {
-            "title": "Zero-Stutter Spotlight Dismiss Expansion Animation",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 33,
-              "label": "#33 · thanks to @LiangDongXing-cn"
-            },
-            "items": [
-              "Completely eliminated frame drops, 30 FPS half-rate lockups, and abrupt final-frame flashes when dismissing the Mouse Spotlight (whether triggered by shaking the mouse or double-tapping `Ctrl`).",
-              "Rebuilt the fullscreen spotlight mask, expanding ripple rings, and VSync frame pacing so dismiss animations stay silky-smooth at your monitor's full native refresh rate — even on 4K high-DPI displays and with large spotlight sizes."
-            ]
-          },
-          {
-            "title": "Anti-False-Trigger Mouse Shake Detection & Configurable Minimum Shake Distance",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 33,
-              "label": "#33 · thanks to @LiangDongXing-cn"
-            },
-            "items": [
-              "Redesigned the shake-to-find cursor detector to eliminate accidental triggers during everyday fast diagonal cursor sweeps, tiny hand jitters, slow browsing, and click-and-drag selections or mouse gestures.",
-              "Added a new **Minimum Move Distance** setting under `Settings -> Mouse Spotlight -> Shake Mouse` (`100–2000 px`, default `400 px`, automatically DPI-normalized across displays) so you can fine-tune exactly how vigorous a shake is required to summon the spotlight."
             ]
           }
         ]

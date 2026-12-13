@@ -171,6 +171,12 @@ public:
     /// 冷路径闲置显存/表面立即释放入口（供单测验证回收与懒重建闭环）
     void releaseIdleSurfacesNow();
 
+    /// 供回归测试访问覆盖层句柄与显示拓扑同步计数
+    HWND overlayHwndForTesting() const noexcept { return m_hwnd; }
+    uint64_t displayChangeAppliedCountForTesting() const noexcept {
+        return m_displayChangeAppliedCount.load(std::memory_order_acquire);
+    }
+
 private:
     GestureTrailOverlay() = default;
     ~GestureTrailOverlay() = default;
@@ -190,7 +196,9 @@ private:
                     bool isRecognized,
                     bool& alreadyRendered);
     bool recreateBitmapLocked(int x, int y, int width, int height);
-    bool presentLayeredLocked(HWND hwnd, HDC memDC, int x, int y, int width, int height);
+    bool presentLayeredLocked(HWND hwnd, HDC memDC, int x, int y, int width, int height,
+                              bool& outNeedLayeredShow);
+    void presentLayeredShowUnlocked(HWND hwnd);
     void clearCanvasLocked();
 
     // ── DirectComposition + 局部滞回 DXGI Flip SwapChain 硬件合成管线 ──
@@ -216,7 +224,7 @@ private:
         ~DeferredTrailCleanup() { release(); }
     };
     bool ensureCompositorLocked();
-    void ensureGdiLayeredWindowStyleLocked();
+    void ensureGdiLayeredWindowStyleUnlocked();
     /// 离屏创建全新轻量化 DXGI Flip SwapChain（不触碰当前已绑定 Visual，彻底消除 ResizeBuffers 闪白与错拍）
     bool createOffscreenTrailSwapChainLocked(
         int width,
@@ -247,7 +255,9 @@ private:
     void setHighResTimerPeriod(bool active) noexcept;
     /// 清空 DirectComposition 表面全部或指定脏矩形区域 (严格在 EndDraw 前释放 IDXGISurface)
     bool clearDcompSurfaceLocked(IDCompositionSurface* surface, const RECT* pDirtyRect = nullptr);
-    /// 响应系统显示器拓扑变更 (WM_DISPLAYCHANGE 冷路径)
+    /// 无锁记录显示拓扑/DPI 变更并唤醒渲染线程统一合并应用（严禁在 WndProc 回调栈内加锁调 SetWindowPos）
+    void requestDisplayTopologySync(bool dpiChanged) noexcept;
+    /// 响应系统显示器拓扑变更 (renderLoop 无锁主循环冷路径)
     void handleDisplayChange();
     void releaseCompositorSurfacesLocked();
     void releaseCompositorLocked();
@@ -255,7 +265,7 @@ private:
 
     bool presentToastLocked(const std::string& resultText, bool recognized, bool excessive,
                             int toastCenterX, int toastCenterY, float toastScale,
-                            float pulseIntensity = 0.0f);
+                            float pulseIntensity, bool& outNeedLayeredShow);
     void hideToastWindow();
 
     struct GpuSurfaceContext {
@@ -383,6 +393,10 @@ private:
     std::atomic<bool> m_zOrderYielded{false};
     std::atomic<bool> m_zOrderYieldRequested{false};
     std::atomic<bool> m_zOrderRaiseRequested{false};
+    std::atomic<bool> m_displayChangePending{false};
+    std::atomic<bool> m_displayDpiChangedPending{false};
+    std::atomic<uint64_t> m_displayChangeAppliedCount{0};
+    bool m_applyingDisplayGeometry = false;
 
     // F13: 渲染循环活跃状态标志（原子无锁），用于 1000Hz 输入唤醒合并与节流
     std::atomic<bool> m_renderLoopActive{false};

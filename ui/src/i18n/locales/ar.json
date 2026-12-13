@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "مسح السجل (الاحتفاظ بالمثبتة)",
     "confirmClearHistoryBtn": "تأكيد المسح",
     "historyClearedToast": "تم مسح السجل غير المثبت",
-    "copiedToast": "تم النسخ إلى الحافظة"
+    "copiedToast": "تم النسخ إلى الحافظة",
+    "tipShowPreviewPane": "إظهار جزء المعاينة",
+    "tipHidePreviewPane": "إخفاء جزء المعاينة",
+    "tipEnableMinimalMode": "تفعيل الوضع البسيط (البحث والقائمة فقط)",
+    "tipDisableMinimalMode": "إنهاء الوضع البسيط (استعادة شريط الأدوات)"
   },
   "clipboardPage": {
     "overviewGroup": "سجل الحافظة الدائم",
@@ -4123,7 +4127,7 @@
     "modeFixed": "موضع وحجم ثابتان",
     "modeFixedDesc": "يفتح دائماً عند إحداثيات الشاشة المثبتة والحجم المنطقي DIP المحدد بدقة.",
     "windowSizeTitle": "الحجم المنطقي للوحة (DIP)",
-    "windowSizeDesc": "يُحفظ بوحدات مستقلة عن DPI (560-2400 × 420-1600) لتحتفظ اللوحة بحجم مرئي متسق عبر شاشات 100% و150% و200%.",
+    "windowSizeDesc": "يُحفظ بوحدات مستقلة عن DPI (380-2400 × 360-1600) لتحتفظ اللوحة بحجم مرئي متسق عبر شاشات 100% و150% و200%.",
     "widthLabel": "العرض",
     "heightLabel": "الارتفاع",
     "anchorActionsTitle": "الالتقاط السريع وإعادة التعيين",

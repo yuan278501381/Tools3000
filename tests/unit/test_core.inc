@@ -10302,6 +10302,17 @@ TEST(DragCursorUtilsTest, HighDpiGrabAndGrabbingCursorsValidAndCached) {
     if (ii.hbmMask) DeleteObject(ii.hbmMask);
 }
 
+TEST(HotkeyManagerTest, StalePressedHookVkAutoHealsAfterLostKeyUp) {
+    using tools3000::core::KeyboardHook;
+    // 丢失 KEYUP 后物理已松开再次按下（GetAsyncKeyState 尚为弹起）：立即自愈允许重新触发
+    EXPECT_TRUE(KeyboardHook::shouldAutoHealStalePressedHookVk(true, false, false, 1000, 100));
+    // 真实物理长按 Auto-Repeat：保持吞噬，绝不重复触发
+    EXPECT_FALSE(KeyboardHook::shouldAutoHealStalePressedHookVk(true, true, false, 1000, 100));
+    // 注入事件不参与自愈；未处于按压集合时无需自愈
+    EXPECT_FALSE(KeyboardHook::shouldAutoHealStalePressedHookVk(true, false, true, 1000, 100));
+    EXPECT_FALSE(KeyboardHook::shouldAutoHealStalePressedHookVk(false, false, false, 1000, 100));
+}
+
 TEST(HotkeyManagerTest, PhysicalModifierRepeatPreservesHoldAcrossSoftRelease) {
     using tools3000::core::KeyboardHook;
 
@@ -13205,4 +13216,35 @@ TEST(WinUtilsLeastPrivilegeTest, SkipsExplorerShellAndSelfCrossProcessHandleProb
         EXPECT_FALSE(shellQuery.tokenElevated);
         EXPECT_FALSE(WinUtils::isWindowHigherIntegrity(shellWnd));
     }
+}
+
+#include "core/utils/WinCallbackGuard.h"
+
+// 回归守护 (GitHub Issue #212 / 0xC000041D):
+// Win32 回调边界必须 100% 拦住 std::exception 与未知异常且可靠复位 ScopedFlagGuard，绝不穿出 KiUserCallbackDispatcher。
+TEST(WinCallbackGuardTest, CatchesExceptionsAndResetsScopedFlag) {
+    using namespace tools3000::core;
+
+    // 1. 正常返回路径零改变
+    EXPECT_EQ(invokeWinCallbackNoThrow<LRESULT>("TestNormal", -1, []() -> LRESULT { return 42; }), 42);
+
+    // 2. std::system_error (如 EDEADLK) 与未知异常被安全拦截并返回 fallback，不穿出边界
+    const LRESULT caughtStd = invokeWinCallbackNoThrow<LRESULT>("TestStdError", 7, []() -> LRESULT {
+        throw std::system_error(std::make_error_code(std::errc::resource_deadlock_would_occur));
+    });
+    EXPECT_EQ(caughtStd, 7);
+
+    const LRESULT caughtUnknown = invokeWinCallbackNoThrow<LRESULT>("TestUnknownError", 9, []() -> LRESULT {
+        throw 12345;
+    });
+    EXPECT_EQ(caughtUnknown, 9);
+
+    // 3. void 回调护栏 + ScopedFlagGuard 即使在异常栈展开时也必须可靠复位
+    bool busyFlag = false;
+    invokeVoidWinCallbackNoThrow("TestVoidScopeGuard", [&]() {
+        ScopedFlagGuard guard(busyFlag);
+        EXPECT_TRUE(busyFlag);
+        throw std::runtime_error("simulated callback error");
+    });
+    EXPECT_FALSE(busyFlag);
 }

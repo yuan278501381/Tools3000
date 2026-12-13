@@ -30,6 +30,8 @@
 namespace tools3000::ui {
 
 struct ClipboardPopupPolicy {
+    static constexpr int MIN_WINDOW_WIDTH_DIP = 380;
+    static constexpr int MIN_WINDOW_HEIGHT_DIP = 360;
     static constexpr uint64_t NATIVE_DRAG_HIDE_GRACE_MS = 1200;
     static constexpr uint64_t PASTE_KEEP_OPEN_GRACE_MS = 1200;
 
@@ -69,8 +71,8 @@ struct ClipboardPopupPolicy {
         const std::string& activeMonitorDevice) noexcept {
         ResolvedPlacement out{};
         if (monitors.empty()) {
-            out.rect = RECT{100, 100, 100 + std::clamp(input.widthDip, 560, 2400),
-                            100 + std::clamp(input.heightDip, 420, 1600)};
+            out.rect = RECT{100, 100, 100 + std::clamp(input.widthDip, MIN_WINDOW_WIDTH_DIP, 2400),
+                            100 + std::clamp(input.heightDip, MIN_WINDOW_HEIGHT_DIP, 1600)};
             out.targetDpi = 96;
             return out;
         }
@@ -121,13 +123,13 @@ struct ClipboardPopupPolicy {
         const RECT work = targetMon->workArea;
         const unsigned dpi = (targetMon->dpi >= 72) ? targetMon->dpi : 96u;
         const float scale = tools3000::core::dpi::scaleForDpi(dpi);
-        const int minW = tools3000::core::dpi::scaleMetric(560, scale);
-        const int minH = tools3000::core::dpi::scaleMetric(420, scale);
+        const int minW = tools3000::core::dpi::scaleMetric(MIN_WINDOW_WIDTH_DIP, scale);
+        const int minH = tools3000::core::dpi::scaleMetric(MIN_WINDOW_HEIGHT_DIP, scale);
         const int workW = (std::max)(minW, static_cast<int>(work.right - work.left));
         const int workH = (std::max)(minH, static_cast<int>(work.bottom - work.top));
 
-        const int desiredDipW = std::clamp(input.widthDip, 560, 2400);
-        const int desiredDipH = std::clamp(input.heightDip, 420, 1600);
+        const int desiredDipW = std::clamp(input.widthDip, MIN_WINDOW_WIDTH_DIP, 2400);
+        const int desiredDipH = std::clamp(input.heightDip, MIN_WINDOW_HEIGHT_DIP, 1600);
         int targetW = std::clamp(tools3000::core::dpi::scaleMetric(desiredDipW, scale), minW, workW);
         int targetH = std::clamp(tools3000::core::dpi::scaleMetric(desiredDipH, scale), minH, workH);
 
@@ -232,6 +234,11 @@ struct ClipboardPopupPolicy {
         bool foregroundMatchesSelf,
         bool hasNoActivateExStyle) noexcept {
         return visible && foregroundMatchesSelf && !hasNoActivateExStyle;
+    }
+
+    /// 判定异步 windowDeactivated / hideWindow 事件的 showEpoch 是否仍然有效（防止旧关闭态反杀刚重开的新窗口）
+    static constexpr bool isPopupActionEpochFresh(uint64_t requestEpoch, uint64_t currentEpoch) noexcept {
+        return requestEpoch == 0 || requestEpoch >= currentEpoch;
     }
 };
 

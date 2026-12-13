@@ -128,6 +128,41 @@ inline tools3000::ocr::OcrWorkbenchPayload buildOcrWorkbenchPayload(
         }).detach();
     };
 
+    payload.onRequestReRecognize = [sharedImg](
+                                       tools3000::ocr::OcrWorkbenchPayload::ReRecognizeDeliverFn deliver) {
+        if (!sharedImg || sharedImg->empty() || !deliver) return;
+        std::string traceId = tools3000::core::TraceId::current();
+        std::thread([sharedImg, deliver = std::move(deliver), traceId = std::move(traceId)]() mutable {
+            tools3000::core::TraceId::setCurrent(traceId);
+            auto newPage = tools3000::ocr::OcrEngine::instance().extractPage(*sharedImg);
+            std::string newFullText;
+            for (const auto& r : newPage.lines) {
+                if (!newFullText.empty()) newFullText += "\r\n";
+                newFullText += r.text;
+            }
+            if (newFullText.empty() && !newPage.qrCodes.empty()) {
+                for (const auto& q : newPage.qrCodes) {
+                    if (!newFullText.empty()) newFullText += "\r\n";
+                    newFullText += q.text;
+                }
+            }
+            const bool copy = tools3000::core::ConfigManager::instance().get<bool>("/ocr/copyResult", true);
+            if (!newFullText.empty() && copy) {
+                tools3000::core::WinUtils::copyToClipboard(newFullText);
+            }
+            const bool zhNow = isEffectiveUiChinese();
+            std::wstring badge;
+            std::wstring detail;
+            tools3000::ocr::OcrEngine::formatEngineProvenance(
+                newPage.engineSources, newPage.elapsedMs, zhNow, badge, detail);
+            auto refreshed = buildOcrWorkbenchPayload(
+                *sharedImg, std::move(newPage), std::move(newFullText),
+                std::move(badge), std::move(detail));
+            deliver(std::move(refreshed));
+            releaseTranslatedWorkbenchMemory();
+        }).detach();
+    };
+
     return payload;
 }
 
