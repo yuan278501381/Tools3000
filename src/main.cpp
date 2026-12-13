@@ -2195,6 +2195,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         return tools3000::core::ActionPipelineEngine::instance().buildSuperPanelPayload(
             snap, tools3000::core::isUiLanguageChinese(), query);
     });
+    tools3000::core::MessageBridge::instance().registerHostHandler("superPanel.show", [](const nlohmann::json&) -> nlohmann::json {
+        tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+            POINT pt{};
+            GetCursorPos(&pt);
+            tools3000::ui::NativeSuperPanelHost::instance().toggleAtCursor(pt, GetForegroundWindow());
+        });
+        return {{"success", true}};
+    });
     auto quickAddTodoViaBinary = [](const nlohmann::json& payload) -> bool {
         const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
         if (todoExe.empty()) return false;
@@ -2220,21 +2228,24 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         return true;
     };
     tools3000::core::MessageBridge::instance().registerHostHandler("todo.open", [](const nlohmann::json& params) -> nlohmann::json {
-        const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
         const std::string view = jsonStringOr(params, "view");
-        if (!todoExe.empty()) {
-            const std::wstring args = view.empty() ? L"" : (L"--view " + tools3000::core::WinUtils::utf8ToWstring(view));
-            ShellExecuteW(nullptr, L"open", todoExe.c_str(), args.empty() ? nullptr : args.c_str(),
-                          todoExe.parent_path().c_str(), SW_SHOWNORMAL);
-            return {{"success", true}};
-        }
-        if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
+        const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
+        const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
+        if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
+            gpuiAvail) {
             auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
             if (gpui.ensureConnected(4000)) {
                 gpui.grantForegroundToHost();
                 (void)gpui.sendCommand("todo", "show", {{"view", view}});
                 return {{"success", true}};
             }
+        }
+        const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
+        if (!todoExe.empty()) {
+            const std::wstring args = view.empty() ? L"" : (L"--view " + tools3000::core::WinUtils::utf8ToWstring(view));
+            ShellExecuteW(nullptr, L"open", todoExe.c_str(), args.empty() ? nullptr : args.c_str(),
+                          todoExe.parent_path().c_str(), SW_SHOWNORMAL);
+            return {{"success", true}};
         }
         return {{"success", false}, {"error", "todo_binary_missing"}};
     });

@@ -14,6 +14,7 @@
 
 mod host_router;
 mod theme_bridge;
+mod ui_primitives;
 mod views;
 mod window_shell;
 
@@ -106,9 +107,11 @@ fn open_or_focus_search(
     accent: String,
     cx: &mut App,
 ) {
-    if let Some((handle, _)) = wins.borrow().search.clone() {
+    if let Some((handle, view)) = wins.borrow().search.clone() {
+        let q_clone = initial_query.clone();
         if handle
-            .update(cx, |_, window, _| {
+            .update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.focus_and_apply_query(q_clone, window, cx));
                 window.activate_window();
             })
             .is_ok()
@@ -117,7 +120,7 @@ fn open_or_focus_search(
         }
         wins.borrow_mut().search = None;
     }
-    let opts = build_search_window_options(780.0, 540.0, cx);
+    let opts = build_search_window_options(920.0, 590.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| SearchAppView::new(initial_query, dark, accent, window, cx))
