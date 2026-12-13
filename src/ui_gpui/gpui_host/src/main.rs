@@ -162,16 +162,36 @@ fn open_or_focus_settings(
 fn open_or_focus_search(
     wins: Rc<RefCell<OpenWindows>>,
     initial_query: Option<String>,
+    folder_scope: Option<String>,
+    is_toggle: bool,
     dark: bool,
     accent: String,
     cx: &mut App,
 ) {
     let existing = wins.borrow().search.clone();
     if let Some((handle, view)) = existing {
+        // toggle 语义：若当前已可见且未携带新的目录作用域/查询，直接热隐藏归还前台
+        if is_toggle
+            && initial_query.is_none()
+            && folder_scope.is_none()
+            && is_own_window_visible(TITLE_SEARCH)
+        {
+            let _ = handle.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.on_hidden_by_toggle(window, cx));
+            });
+            hide_own_window_by_title(TITLE_SEARCH);
+            return;
+        }
         let q_clone = initial_query.clone();
+        let scope_clone = folder_scope.clone();
         if handle
             .update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.focus_and_apply_query(q_clone, window, cx));
+                view.update(cx, |v, cx| {
+                    if let Some(scope) = scope_clone {
+                        v.apply_folder_scope(Some(scope), window, cx);
+                    }
+                    v.focus_and_apply_query(q_clone, window, cx);
+                });
                 window.activate_window();
             })
             .is_ok()
@@ -186,10 +206,10 @@ fn open_or_focus_search(
     }
     wins.borrow_mut().opening_search = true;
 
-    let opts = build_search_window_options(TITLE_SEARCH, 920.0, 590.0, cx);
+    let opts = build_search_window_options(TITLE_SEARCH, 960.0, 620.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
-        cx.new(|cx| SearchAppView::new(initial_query, dark, accent, window, cx))
+        cx.new(|cx| SearchAppView::new(initial_query, folder_scope, dark, accent, window, cx))
     });
     cx.spawn(async move |_| {
         let res = task.await;
@@ -472,7 +492,7 @@ fn main() {
                     open_or_focus_todo(wins.clone(), None, initial_dark, initial_accent.clone(), cx);
                 }
                 "search" => {
-                    open_or_focus_search(wins.clone(), None, initial_dark, initial_accent.clone(), cx);
+                    open_or_focus_search(wins.clone(), None, None, false, initial_dark, initial_accent.clone(), cx);
                 }
                 "tray" => {
                     toggle_tray_window(
@@ -514,7 +534,7 @@ fn main() {
                         cx,
                     );
                     open_or_focus_todo(wins.clone(), None, initial_dark, initial_accent.clone(), cx);
-                    open_or_focus_search(wins.clone(), None, initial_dark, initial_accent.clone(), cx);
+                    open_or_focus_search(wins.clone(), None, None, false, initial_dark, initial_accent.clone(), cx);
                 }
                 "ipc" => {
                     // 托管模式静默就绪等待主进程下发窗口指令
@@ -549,12 +569,16 @@ fn main() {
                                     open_or_focus_settings(w, d, page, sub_tab, dk, a, cx);
                                 });
                             }
-                            HostUiCommand::ShowSearch { initial_query } => {
+                            HostUiCommand::ShowSearch {
+                                initial_query,
+                                folder_scope,
+                                is_toggle,
+                            } => {
                                 let w = wins.clone();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
                                 let _ = cx.update(|cx| {
-                                    open_or_focus_search(w, initial_query, dk, a, cx);
+                                    open_or_focus_search(w, initial_query, folder_scope, is_toggle, dk, a, cx);
                                 });
                             }
                             HostUiCommand::ShowTodo { view } => {
@@ -594,23 +618,33 @@ fn main() {
                             HostUiCommand::HostEvent { target: _, event, payload } => {
                                 let w = wins.clone();
                                 let _ = cx.update(|cx| {
-                                    if let Some((h, v)) = w.borrow().tray.clone() {
+                                    let tray_slot = w.borrow().tray.clone();
+                                    let settings_slot = w.borrow().settings.clone();
+                                    let search_slot = w.borrow().search.clone();
+                                    if let Some((h, v)) = tray_slot {
                                         let ev = event.clone();
                                         let pl = payload.clone();
                                         let _ = h.update(cx, |_, _, cx| {
                                             v.update(cx, |view, cx| view.handle_host_event(&ev, &pl, cx));
                                         });
                                     }
-                                    if let Some((h, v)) = w.borrow().settings.clone() {
+                                    if let Some((h, v)) = settings_slot {
                                         let ev = event.clone();
                                         let pl = payload.clone();
                                         let _ = h.update(cx, |_, _, cx| {
                                             v.update(cx, |view, cx| view.handle_host_event(&ev, pl, cx));
                                         });
                                     }
+                                    if let Some((h, v)) = search_slot {
+                                        let ev = event.clone();
+                                        let pl = payload.clone();
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            v.update(cx, |view, cx| view.handle_host_event(&ev, &pl, win, cx));
+                                        });
+                                    }
                                 });
                             }
-                            HostUiCommand::SetAppearance { dark, accent, .. } => {
+                            HostUiCommand::SetAppearance { dark, accent, lang } => {
                                 if let Some(d) = dark {
                                     cur_dark = d;
                                 }
@@ -619,30 +653,41 @@ fn main() {
                                 }
                                 let dk = cur_dark;
                                 let ac = cur_accent.clone();
+                                let lg = lang.clone();
                                 let w = wins.clone();
                                 let _ = cx.update(|cx| {
                                     apply_gpui_theme(dk, &ac, None, cx);
-                                    if let Some((h, v)) = w.borrow().settings.clone() {
+                                    let settings_slot = w.borrow().settings.clone();
+                                    let search_slot = w.borrow().search.clone();
+                                    let todo_slot = w.borrow().todo.clone();
+                                    let tray_slot = w.borrow().tray.clone();
+                                    let super_slot = w.borrow().superpanel.clone();
+                                    if let Some((h, v)) = settings_slot {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            v.update(cx, |view, cx| {
+                                                view.set_appearance(dk, ac.clone(), win, cx);
+                                                if let Some(ref lang_tag) = lg {
+                                                    view.apply_language_tag(lang_tag, cx);
+                                                }
+                                            });
+                                        });
+                                    }
+                                    if let Some((h, v)) = search_slot {
                                         let _ = h.update(cx, |_, win, cx| {
                                             v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
                                         });
                                     }
-                                    if let Some((h, v)) = w.borrow().search.clone() {
+                                    if let Some((h, v)) = todo_slot {
                                         let _ = h.update(cx, |_, win, cx| {
                                             v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
                                         });
                                     }
-                                    if let Some((h, v)) = w.borrow().todo.clone() {
+                                    if let Some((h, v)) = tray_slot {
                                         let _ = h.update(cx, |_, win, cx| {
                                             v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
                                         });
                                     }
-                                    if let Some((h, v)) = w.borrow().tray.clone() {
-                                        let _ = h.update(cx, |_, win, cx| {
-                                            v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
-                                        });
-                                    }
-                                    if let Some((h, v)) = w.borrow().superpanel.clone() {
+                                    if let Some((h, v)) = super_slot {
                                         let _ = h.update(cx, |_, win, cx| {
                                             v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
                                         });

@@ -124,6 +124,44 @@ pub fn is_own_window_visible(expected_title: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 按逻辑宽高 (DIP) 调整自有窗口尺寸并居中于当前显示器工作区（用于搜索窗尺寸预设与重置居中）
+pub fn resize_and_center_own_window_dip(
+    expected_title: &str,
+    width_dip: f32,
+    height_dip: f32,
+) -> bool {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    let Some(hwnd) = find_own_window_by_title(expected_title) else {
+        return false;
+    };
+    let scale = (window_dpi_scale(hwnd) as f64).max(1.0);
+    let phys_w = (width_dip as f64 * scale).round() as i32;
+    let phys_h = (height_dip as f64 * scale).round() as i32;
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let (wl, wt, wr, wb) = unsafe {
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            (
+                mi.rcWork.left,
+                mi.rcWork.top,
+                mi.rcWork.right,
+                mi.rcWork.bottom,
+            )
+        } else {
+            (0, 0, 1920, 1040)
+        }
+    };
+    let x = wl + ((wr - wl - phys_w) / 2).max(0);
+    let y = wt + ((wb - wt - phys_h) / 2).max(0);
+    apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, false);
+    true
+}
+
 /// 按锚点与工作区边界精确落位无边框悬浮弹窗（托盘/超级面板）并强制置顶激活
 pub fn place_and_focus_popup_window(
     expected_title: &str,
