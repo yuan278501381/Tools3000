@@ -80,13 +80,19 @@ enum class BuiltinCommand {
     ScrollToTop = 48,                 // 48: 回到顶部（跨应用智能滚顶）
     ScrollToBottom = 49,              // 49: 滚动到底部（跨应用智能滚底）
     DisableGesturesForCurrentApp = 50,// 50: 将当前应用加入手势免打扰黑名单
+    TranslateInPlaceReplace = 51,     // 51: 无弹窗静默原位翻译替换选中文本
+    OpenSuperPanel = 52,              // 52: 呼出上下文感知原生超级面板
+    CaptureRegionOcr = 53,            // 53: 框选区域一步离线 OCR 识字
+    CaptureRegionTranslate = 54,      // 54: 框选区域一步原位译图
+    ExecuteWorkflow = 55,             // 55: 执行指定多模态动作流 (param = workflowId/presetId)
+    OpenTodo = 56,                    // 56: 打开纯 Rust 独立任务栏待办中心
     PrevDesktop = PrevVirtualDesktop,
     NextDesktop = NextVirtualDesktop,
     SwitchDesktopLeft = PrevVirtualDesktop,
     SwitchDesktopRight = NextVirtualDesktop
 };
 
-inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::DisableGesturesForCurrentApp;
+inline constexpr BuiltinCommand kMaxBuiltinCommand = BuiltinCommand::OpenTodo;
 inline constexpr uint64_t kVolumeFeedbackSoundMinIntervalMs = 150;
 inline constexpr uint32_t kSystemVolumeFeedbackDelayMs = 25;
 

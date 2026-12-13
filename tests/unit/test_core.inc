@@ -957,6 +957,91 @@ TEST(UpdateCheckerTest, SemVerComparison) {
     EXPECT_FALSE(UpdateChecker::isNewerVersion("发行", "1.0.0"));
 }
 
+TEST(UpdateCheckerTest, SemVerPreReleaseChannelAndSafetyBackup) {
+    using tools3000::core::UpdateChecker;
+
+    // 1. SemVer 2.0 预发布全序比较（覆盖 v1.7.0-beta.x -> v1.7.0 毕业路径）
+    EXPECT_TRUE(UpdateChecker::isPreReleaseVersion("1.7.0-beta.1"));
+    EXPECT_TRUE(UpdateChecker::isPreReleaseVersion("v1.7.0-rc.2"));
+    EXPECT_FALSE(UpdateChecker::isPreReleaseVersion("v1.7.0"));
+    EXPECT_FALSE(UpdateChecker::isPreReleaseVersion("Tools3000-v1.6.45-Setup.exe"));
+
+    EXPECT_TRUE(UpdateChecker::isNewerVersion("v1.7.0-beta.1", "1.6.45"));
+    EXPECT_TRUE(UpdateChecker::isNewerVersion("v1.7.0-beta.2", "1.7.0-beta.1"));
+    EXPECT_TRUE(UpdateChecker::isNewerVersion("v1.7.0-beta.10", "1.7.0-beta.2"));
+    EXPECT_TRUE(UpdateChecker::isNewerVersion("v1.7.0-rc.1", "1.7.0-beta.9"));
+    EXPECT_TRUE(UpdateChecker::isNewerVersion("v1.7.0", "1.7.0-rc.1"));
+    EXPECT_FALSE(UpdateChecker::isNewerVersion("v1.7.0-beta.1", "1.7.0-beta.1"));
+    EXPECT_FALSE(UpdateChecker::isNewerVersion("v1.7.0-beta.1", "1.7.0-rc.1"));
+    EXPECT_FALSE(UpdateChecker::isNewerVersion("v1.6.45", "1.7.0-beta.1"));
+
+    // 2. GitHub Releases 列表按通道筛选（稳定通道屏蔽 prerelease；Beta 通道纳入 prerelease 且可无缝毕业）
+    const std::string releasesJson = R"([
+        {"tag_name":"v1.7.0-beta.3","draft":true,"prerelease":true,"name":"Draft Beta 3"},
+        {"tag_name":"v1.7.0-beta.2","draft":false,"prerelease":true,"name":"Beta 2"},
+        {"tag_name":"v1.7.0-beta.1","draft":false,"prerelease":true,"name":"Beta 1"},
+        {"tag_name":"v1.6.45","draft":false,"prerelease":false,"name":"Stable 1.6.45"}
+    ])";
+    const std::string stablePicked = UpdateChecker::selectBestReleaseJsonFromList(releasesJson, false);
+    ASSERT_FALSE(stablePicked.empty());
+    EXPECT_NE(stablePicked.find("v1.6.45"), std::string::npos);
+
+    const std::string betaPicked = UpdateChecker::selectBestReleaseJsonFromList(releasesJson, true);
+    ASSERT_FALSE(betaPicked.empty());
+    EXPECT_NE(betaPicked.find("v1.7.0-beta.2"), std::string::npos);
+
+    const std::string graduatedJson = R"([
+        {"tag_name":"v1.7.0","draft":false,"prerelease":false,"name":"Stable 1.7.0"},
+        {"tag_name":"v1.7.0-beta.4","draft":false,"prerelease":true,"name":"Beta 4"}
+    ])";
+    const std::string gradPicked = UpdateChecker::selectBestReleaseJsonFromList(graduatedJson, true);
+    ASSERT_FALSE(gradPicked.empty());
+    EXPECT_NE(gradPicked.find("\"v1.7.0\""), std::string::npos);
+
+    // 3. 跨次/主版本与进入预发布版自动冷备份触发判定与幂等落盘验证
+    EXPECT_FALSE(UpdateChecker::shouldCreatePreUpgradeBackup("1.6.44", "1.6.45"));
+    EXPECT_FALSE(UpdateChecker::shouldCreatePreUpgradeBackup("1.6.45", "1.6.45"));
+    EXPECT_TRUE(UpdateChecker::shouldCreatePreUpgradeBackup("1.6.45", "1.7.0-beta.1"));
+    EXPECT_TRUE(UpdateChecker::shouldCreatePreUpgradeBackup("1.7.0-beta.1", "1.7.0-beta.2"));
+    EXPECT_TRUE(UpdateChecker::shouldCreatePreUpgradeBackup("1.6.45", "1.7.0"));
+
+    wchar_t tempDir[MAX_PATH]{};
+    GetTempPathW(MAX_PATH, tempDir);
+    const std::filesystem::path dataRoot =
+        std::filesystem::path(tempDir) /
+        (L"Tools3000_PreUpgradeBackupTest_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(dataRoot, ec);
+    struct TempCleanup {
+        std::filesystem::path dir;
+        ~TempCleanup() {
+            std::error_code e;
+            std::filesystem::remove_all(dir, e);
+        }
+    } cleanup{dataRoot};
+
+    std::filesystem::create_directories(dataRoot / L"clipboard", ec);
+    {
+        std::ofstream cfgOut(dataRoot / L"config.json", std::ios::binary);
+        cfgOut << "{\"version\":\"1.6.45\"}";
+        std::ofstream clipOut(dataRoot / L"clipboard" / L"index.json", std::ios::binary);
+        clipOut << "{\"items\":[]}";
+    }
+
+    const auto first = UpdateChecker::ensurePreUpgradeSafetyBackup(dataRoot, "1.6.45", "1.7.0-beta.1");
+    EXPECT_TRUE(first.triggered);
+    EXPECT_TRUE(first.created);
+    EXPECT_EQ(first.copiedFiles, 2u);
+    EXPECT_TRUE(std::filesystem::exists(first.backupDir / L"config.json"));
+    EXPECT_TRUE(std::filesystem::exists(first.backupDir / L"clipboard" / L"index.json"));
+    EXPECT_TRUE(std::filesystem::exists(first.backupDir / L"backup_meta.json"));
+
+    // 第二次同版本启动必须幂等跳过，绝不重复拷盘
+    const auto second = UpdateChecker::ensurePreUpgradeSafetyBackup(dataRoot, "1.6.45", "1.7.0-beta.1");
+    EXPECT_TRUE(second.triggered);
+    EXPECT_FALSE(second.created);
+}
+
 TEST(UpdateCheckerTest, ZeroPiiGatewayPingAndDomainExpiryResilience) {
     using tools3000::core::UpdateChecker;
     using tools3000::core::UtcCalendarBuckets;
@@ -1439,15 +1524,29 @@ TEST(UpdateCheckerTest, EvaluateChangelogOnStartupContracts) {
         EXPECT_FALSE(downgrade.shouldPersistCurrentVersion);
     }
 
-    // 5. 跨 DLL 静态头 + 单 TU 版本号导出契约：运行期符号与 SemVer 三段严格一致
+    // 5. 跨 DLL 静态头 + 单 TU 版本号导出契约：运行期符号与 SemVer 核心三段及可选预发布标签严格一致
     {
         const std::string verStr = tools3000::version::string();
-        const std::string expected = std::to_string(tools3000::version::major()) + "." +
-                                     std::to_string(tools3000::version::minor()) + "." +
-                                     std::to_string(tools3000::version::patch());
-        EXPECT_EQ(verStr, expected);
+        const std::string coreExpected = std::to_string(tools3000::version::major()) + "." +
+                                         std::to_string(tools3000::version::minor()) + "." +
+                                         std::to_string(tools3000::version::patch());
+        const bool exactMatch = (verStr == coreExpected);
+        const bool preReleaseMatch = (verStr.size() > coreExpected.size() + 1 &&
+                                      verStr.compare(0, coreExpected.size(), coreExpected) == 0 &&
+                                      verStr[coreExpected.size()] == '-');
+        EXPECT_TRUE(exactMatch || preReleaseMatch)
+            << "Unexpected version string: " << verStr << " (core=" << coreExpected << ")";
         EXPECT_STREQ(UpdateChecker::currentVersion(), tools3000::version::string());
         EXPECT_GT(std::strlen(tools3000::version::buildDate()), 0u);
+
+        // 防回退：PluginManifest 必须完整支持 SemVer 预发布宿主版本号比较，严禁在 beta/rc 版拒载全部插件
+        EXPECT_LT(tools3000::core::comparePluginVersions("1.7.0-alpha.1", "1.7.0-beta.1"), 0);
+        EXPECT_LT(tools3000::core::comparePluginVersions("1.7.0-beta.1", "1.7.0-beta.2"), 0);
+        EXPECT_LT(tools3000::core::comparePluginVersions("1.7.0-beta.2", "1.7.0-beta.10"), 0);
+        EXPECT_LT(tools3000::core::comparePluginVersions("1.7.0-beta.10", "1.7.0-rc.1"), 0);
+        EXPECT_LT(tools3000::core::comparePluginVersions("1.7.0-rc.1", "1.7.0"), 0);
+        EXPECT_GT(tools3000::core::comparePluginVersions("1.7.0-beta.1", "1.0.0"), 0);
+        EXPECT_EQ(tools3000::core::comparePluginVersions("1.7.0-beta.1", "1.7.0-beta.1"), 0);
     }
 }
 
@@ -7145,6 +7244,19 @@ extern "C" char* t3k_clip_query_json_v2(
     uint32_t offset,
     int32_t exclude_pinned);
 
+TEST(ClipboardManagerTest, DefaultMaxItemsIs5000) {
+    using tools3000::clipboard::ClipboardSettings;
+    using tools3000::clipboard::kDefaultClipboardMaxItems;
+    using tools3000::clipboard::kMaxClipboardMaxItems;
+    using tools3000::clipboard::kMinClipboardMaxItems;
+
+    ClipboardSettings defaults{};
+    EXPECT_EQ(kDefaultClipboardMaxItems, 5000);
+    EXPECT_EQ(defaults.maxItems, 5000);
+    EXPECT_GE(defaults.maxItems, kMinClipboardMaxItems);
+    EXPECT_LE(defaults.maxItems, kMaxClipboardMaxItems);
+}
+
 TEST(ClipboardManagerTest, PrivacyBlocklistAndRustPersistenceAcrossRestart) {
     using tools3000::clipboard::ClipboardManager;
 
@@ -10358,7 +10470,13 @@ TEST(AppVolumeControllerTest, ProcessFamilyMatchingVolumeMathAndFeedbackText) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToTop)));
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToBottom)));
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::DisableGesturesForCurrentApp)));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::DisableGesturesForCurrentApp) + 1));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::TranslateInPlaceReplace)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::OpenSuperPanel)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::CaptureRegionOcr)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::CaptureRegionTranslate)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ExecuteWorkflow)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::OpenTodo)));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(tools3000::gesture::kMaxBuiltinCommand) + 1));
 
     // Issue #87: 音量调节提示音纯策略校验（关闭/静音静默、150ms 节流防连发、首次与时间回绕放行）
     using tools3000::core::BuiltinCommandBus;
@@ -11278,10 +11396,16 @@ TEST(BuiltinCommandBusAndRemapperTest, KeyboardRemapperBuiltinCommandRuleNormali
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("48"), BuiltinCommand::ScrollToTop);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("49"), BuiltinCommand::ScrollToBottom);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("50"), BuiltinCommand::DisableGesturesForCurrentApp);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("51"), BuiltinCommand::TranslateInPlaceReplace);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("52"), BuiltinCommand::OpenSuperPanel);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("53"), BuiltinCommand::CaptureRegionOcr);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("54"), BuiltinCommand::CaptureRegionTranslate);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("55"), BuiltinCommand::ExecuteWorkflow);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("56"), BuiltinCommand::OpenTodo);
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("03").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("-1").has_value());
-    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("51").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("57").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("abc").has_value());
 
     // 2. 规则持久化归一化（builtin 与 command 别名兼容 + commandParam 保留）

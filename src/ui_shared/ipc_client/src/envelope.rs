@@ -1,0 +1,248 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// host_bridge.rs — Tools3000_NativeUi.dll <-> Tools3000_UiHost.exe <-> Tools3000.exe
+// 全双工非阻塞统一信封总线 (OCP 多态分发 + 异步 RPC 响应关联 + 崩溃隔离)
+// ─────────────────────────────────────────────────────────────────────────────
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostEnvelope {
+    pub kind: String, // "hello" | "ping" | "pong" | "cmd" | "rpc" | "rpc_resp" | "event" | "shutdown"
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+pub type OutboundSendFn = Arc<dyn Fn(&str) + Send + Sync + 'static>;
+pub type RpcResponseFn = Box<dyn FnOnce(Value) + Send + 'static>;
+pub type TargetHandlerFn = Arc<dyn Fn(HostEnvelope) + Send + Sync + 'static>;
+
+static NEXT_RPC_ID: AtomicU64 = AtomicU64::new(1);
+
+fn outbound_slot() -> &'static Mutex<Option<OutboundSendFn>> {
+    static SLOT: OnceLock<Mutex<Option<OutboundSendFn>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn pending_rpcs() -> &'static Mutex<HashMap<u64, RpcResponseFn>> {
+    static MAP: OnceLock<Mutex<HashMap<u64, RpcResponseFn>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn target_handlers() -> &'static Mutex<HashMap<String, TargetHandlerFn>> {
+    static MAP: OnceLock<Mutex<HashMap<String, TargetHandlerFn>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 绑定上行发帧通道（由 Tools3000_UiHost.exe 或测试注入）
+pub fn set_outbound_sender(sender: Option<OutboundSendFn>) {
+    if let Ok(mut g) = outbound_slot().lock() {
+        *g = sender;
+    }
+}
+
+/// 按 target 注册模块分发器（如 "tray" / "search" / "settings" / "super_panel"）
+pub fn register_target_handler(target: impl Into<String>, handler: TargetHandlerFn) {
+    if let Ok(mut g) = target_handlers().lock() {
+        g.insert(target.into(), handler);
+    }
+}
+
+/// 发送原始信封给宿主进程（全双工非阻塞，写队列异步推送）
+pub fn send_envelope(env: &HostEnvelope) -> bool {
+    let Ok(json_str) = serde_json::to_string(env) else {
+        return false;
+    };
+    let sender = outbound_slot().lock().ok().and_then(|g| g.clone());
+    let Some(tx) = sender else {
+        return false;
+    };
+    catch_unwind(AssertUnwindSafe(|| tx(&json_str))).is_ok()
+}
+
+/// 向主进程发出单向事件通知
+pub fn emit_event(target: &str, method: &str, payload: Value) -> bool {
+    send_envelope(&HostEnvelope {
+        kind: "event".to_string(),
+        id: 0,
+        target: target.to_string(),
+        method: method.to_string(),
+        payload,
+    })
+}
+
+/// 向主进程 MessageBridge 发起全异步 RPC 请求（返回请求 ID；响应到达时自动回调）
+pub fn call_rpc<F>(target: &str, method: &str, payload: Value, on_response: F) -> u64
+where
+    F: FnOnce(Value) + Send + 'static,
+{
+    let id = NEXT_RPC_ID.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut map) = pending_rpcs().lock() {
+        map.insert(id, Box::new(on_response));
+    }
+    let sent = send_envelope(&HostEnvelope {
+        kind: "rpc".to_string(),
+        id,
+        target: target.to_string(),
+        method: method.to_string(),
+        payload,
+    });
+    if !sent {
+        if let Ok(mut map) = pending_rpcs().lock() {
+            if let Some(cb) = map.remove(&id) {
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    cb(serde_json::json!({"ok": false, "error": "host_bridge_disconnected"}));
+                }));
+            }
+        }
+        return 0;
+    }
+    id
+}
+
+/// 发起无需回包的 fire-and-forget RPC
+pub fn call_rpc_fire_and_forget(target: &str, method: &str, payload: Value) -> u64 {
+    let id = NEXT_RPC_ID.fetch_add(1, Ordering::AcqRel);
+    if send_envelope(&HostEnvelope {
+        kind: "rpc".to_string(),
+        id,
+        target: target.to_string(),
+        method: method.to_string(),
+        payload,
+    }) {
+        id
+    } else {
+        0
+    }
+}
+
+/// 清空全部未完成 RPC（在宿主断开或关闭时防止闭包泄漏）
+pub fn cancel_all_pending_rpcs() {
+    let drained: Vec<RpcResponseFn> = pending_rpcs()
+        .lock()
+        .map(|mut m| m.drain().map(|(_, cb)| cb).collect())
+        .unwrap_or_default();
+    for cb in drained {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            cb(serde_json::json!({"ok": false, "error": "host_bridge_closed"}));
+        }));
+    }
+}
+
+/// 处理来自主进程的一条下行 JSON 信封
+pub fn dispatch_inbound_json(raw_json: &str) -> bool {
+    let Ok(env) = serde_json::from_str::<HostEnvelope>(raw_json) else {
+        return false;
+    };
+    dispatch_inbound_envelope(env)
+}
+
+pub fn dispatch_inbound_envelope(env: HostEnvelope) -> bool {
+    match env.kind.as_str() {
+        "rpc_resp" => {
+            let cb_opt = pending_rpcs().lock().ok().and_then(|mut m| m.remove(&env.id));
+            if let Some(cb) = cb_opt {
+                let _ = catch_unwind(AssertUnwindSafe(|| cb(env.payload)));
+                return true;
+            }
+            false
+        }
+        "cmd" | "event" => {
+            if env.target == "*" || env.target == "broadcast" {
+                let handlers: Vec<TargetHandlerFn> = target_handlers()
+                    .lock()
+                    .map(|m| m.values().cloned().collect())
+                    .unwrap_or_default();
+                for h in handlers {
+                    let cloned = env.clone();
+                    let _ = catch_unwind(AssertUnwindSafe(|| h(cloned)));
+                }
+                return true;
+            }
+            let handler = target_handlers()
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&env.target).cloned());
+            if let Some(h) = handler {
+                let _ = catch_unwind(AssertUnwindSafe(|| h(env)));
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn rpc_roundtrip_and_target_dispatch_work_without_blocking() {
+        let captured = Arc::new(Mutex::new(Vec::<HostEnvelope>::new()));
+        let cap_clone = captured.clone();
+        set_outbound_sender(Some(Arc::new(move |raw| {
+            if let Ok(env) = serde_json::from_str::<HostEnvelope>(raw) {
+                cap_clone.lock().unwrap().push(env);
+            }
+        })));
+
+        let got_resp = Arc::new(AtomicBool::new(false));
+        let got_resp_clone = got_resp.clone();
+        let req_id = call_rpc(
+            "tray",
+            "tray.getStatus",
+            serde_json::json!({}),
+            move |val| {
+                if val["ok"] == true {
+                    got_resp_clone.store(true, Ordering::Release);
+                }
+            },
+        );
+        assert!(req_id > 0);
+        let sent = captured.lock().unwrap().pop().expect("rpc frame emitted");
+        assert_eq!(sent.kind, "rpc");
+        assert_eq!(sent.id, req_id);
+        assert_eq!(sent.method, "tray.getStatus");
+
+        let resp_json = serde_json::json!({
+            "kind": "rpc_resp",
+            "id": req_id,
+            "target": "tray",
+            "method": "tray.getStatus",
+            "payload": { "ok": true, "activeCount": 5 }
+        })
+        .to_string();
+        assert!(dispatch_inbound_json(&resp_json));
+        assert!(got_resp.load(Ordering::Acquire));
+
+        let cmd_hit = Arc::new(AtomicBool::new(false));
+        let cmd_hit_clone = cmd_hit.clone();
+        register_target_handler(
+            "unit_test_target",
+            Arc::new(move |env| {
+                if env.method == "show" {
+                    cmd_hit_clone.store(true, Ordering::Release);
+                }
+            }),
+        );
+        assert!(dispatch_inbound_json(
+            r#"{"kind":"cmd","id":0,"target":"unit_test_target","method":"show","payload":{}}"#
+        ));
+        assert!(cmd_hit.load(Ordering::Acquire));
+
+        set_outbound_sender(None);
+    }
+}

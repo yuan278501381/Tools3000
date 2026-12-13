@@ -6,6 +6,26 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-13] 跨 UI 引擎无关共享底座合入 `main` 与 A/B 双引擎验证拓扑 (`exp/ui-slint` + `exp/ui-gpui`)
+- **1. 实机验证复盘与战略升级（Slint 天花板 vs GPUI 0.3.0 + GPUI Kit 隔离验证）**：
+  - 实测 Slint 全量 24 页设置中心暴露 4 类典型问题：① 秒搜前端误发 `searchMode="filename"` 而服务端只认 `"name"|"both"|"content"` 致 0ms 静默返回空结果；② 无边框窗 `apply_universal_chrome` 未补回 `WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX` 致失去原生 8 向缩放与 Aero Snap，且 `To Do` 未接入无边框壳与深浅主题跟随；③ `WindowKit` 分屏字段与 `is_modified` 浮点比对错位；④ 纯 Slint 在 24 页复杂界面下视觉天花板偏低且 `Tools3000_NativeUi.dll` 单文件膨胀至 `42.11 MB`。
+  - 确立**「公共底层进 `main`、界面引擎分轨验证、彼此互不干扰可切换」**演进架构：
+    1. **`main` 沉淀 8 大 UI 无关共享底座**（保留原版 `ui/` WebView2 100% 绿灯无损）：Pre-release 双通道与冷备份、剪贴板默认 5000、锤子长截图实时全景卷轴、C++ 多模态动作流引擎与 5 护栏原位翻译替换、16 语种词典顶层 SSOT (`i18n/locales/*.json`)、多引擎策略路由 (`src/ui/UiEnginePolicy.h` + `NativeUiHostClient::gpuiInstance()`)、以及零 UI 引擎依赖的 5 crate 共享 Rust 工作空间 `src/ui_shared/`（`tools3000_ipc_client`、`tools3000_win32_shell` 含 8 向 `WS_THICKFRAME` 修复与 DXGI/VM/WARP 探测、`tools3000_design_tokens`、`tools3000_todo_engine`、`tools3000_settings_model` 含修复后的 `is_modified` 与编译期 16 语种零 I/O 词典）；
+    2. **`exp/ui-slint`**：基于最新 `main` 完整封存 Slint 全量探索方案，随时可切换对比；
+    3. **`exp/ui-gpui`**：基于最新 `main` 推进 GPUI 0.3.0 + `gpui-kit` 方案 B（先通过 Stage 1 垂直切片实机攻克 5 道 Windows 生死红线并交付 To Do / 秒搜 / 设置中心 3 复杂代表页，验货通过后再全量铺开并收口为单一原生引擎）。
+
+### [2026-12-13] Tools3000 v1.7.0 纯原生演进启动（Phase 0 地基与安全网：`next` 分支、`v1.7.0-beta.x` Pre-release 通道、剪贴板默认 5000）
+- **1. 总体战略与全仓 WebView2 零残留审计 (`docs/ARCHITECTURE_V2_NATIVE.md`)**：
+  - 经 `git grep` 全仓审计，现存 WebView2 仅限 4 个宿主窗口壳（`TrayWindow`、`SearchWindow`、`SettingsWindow` 含新手向导、`QuickLookWindow`），其余全模块均已 100% 原生；目标归口至 **`v1.7.0-beta.x` -> 合并发布统一正式版 `v1.7.0`**，完成后物理彻底删除所有历史 WebView2 / `WebView2Loader.dll` / React 构建产物债务；
+  - 选定单一共享原生 UI 内核 **`Tools3000_NativeUi.dll`（Rust Cargo Workspace + Slint）** + **5 进程物理隔离零连坐拓扑**（`Tools3000.exe` 核心微内核 + `Tools3000_UiHost.exe` + `Tools3000_QuickLook.exe` + 瘦身后的 `Tools3000_WindowKit.exe` + 纯 Rust 后端独立任务栏应用 `Tools3000_Todo.exe`），彻底消除 `ClipboardUi.dll` (13.87MB) 与 `WindowKit.exe` (10.10MB) 双份 Slint 重复体积；
+  - 规划统一触发（含键盘映射单键/组合键/CapsLock超键/分应用 Profile + 手势 + 热键 + 类 uTools 上下文超级面板 + 秒搜上下文胶囊）× 自由动作流（含无弹窗原位静默翻译替换）与锤子手机式实时长截图浮窗。
+- **2. 历史剪贴板默认上限统一升级至 `5000` (`ClipboardManager.{h,cpp}`, `src/clipboard/rust_clipboard/src/store.rs`, `ClipboardPage.tsx`, `useBridge.ts`)**：
+  - 收敛单一事实源常量 `kDefaultClipboardMaxItems = 5000`（`kMinClipboardMaxItems = 20`, `kMaxClipboardMaxItems = 5000`），同步 Rust 兜底上限、前端默认值与防回退单测 `ClipboardManagerTest.DefaultMaxItemsIs5000`。
+- **3. GitHub Pre-release 零污染发版通道与 `UpdateChecker` Beta/冷备份安全气囊 (`CMakeLists.txt`, `Version.cpp.in`, `VersionInfo.rc.in`, `deploy.ps1`, `verify-version.ps1`, `ReleasePromotion.ps1`, `publish-github-release.mjs`, `release.ps1`, `UpdateChecker.{h,cpp}`)**：
+  - 全链路支持 `X.Y.Z-(alpha|beta|rc).N` SemVer 预发布版本号：Windows `.rc` `FILEVERSION`/`PRODUCTVERSION`/`FileVersion` 与 `.manifest` `assemblyIdentity` 自动锚定四段纯数字 `X.Y.Z.0`，`ProductVersion`、`VERSION`、`Cargo.toml`、`package.json` 与 Git Tag 保留完整预发布版本；
+  - `release.ps1 -PreRelease` 强制 5 重防污染护栏：禁止在 `main` 发 Pre-release、禁止合并进 `main`、跳过 `docs/site/index.html` 稳定直链与 Scoop/Winget 稳定清单更新、强制 `publish-github-release.mjs --prerelease --no-latest` 并回查线上 `prerelease === true`、自动保留演进分支 `next`；
+  - `UpdateChecker` 升级完整 SemVer 2.0 预发布全序比较（保持 `parseStrictSemVerString` 纯稳定语义不干扰边缘统计网关）、新增 `/general/receiveBetaUpdates`（默认 `false`）可选 Beta 通道（支持 `v1.7.0-beta.x` 无缝毕业至 `v1.7.0` 正式版）及启动前跨次/主版本或进入预发布版自动幂等冷备份 `ensurePreUpgradeSafetyBackup()`；实跑 17 项核心 C++ 单测、6 项 Rust 剪贴板单测、前端 5 项单测 + `tsc`、8 重静态门禁与 PowerShell 发版门禁全绿。
+
 ### [2026-12-13] 根治休眠/全屏游戏 0xC000041D 闪退 (#212)、剪贴板精简与快捷键修复 (#199)、HDD 搜索 I/O 分流 (#198) 与 OCR 一键高精度引导 (`v1.6.45`)
 - **1. `#212` + 全屏游戏自动退出根因 (`GestureTrailOverlay.{h,cpp}`, `GestureInputPolicy.h`, `WinCallbackGuard.h`, `MouseFeedbackOverlayBase.cpp`, `SpotlightOverlayRenderer.cpp`, 14 处常驻 `WndProc`)**：
   - **实机 Minidump 铁证 (`Tools3000_crash_20261212_190003.dmp` + WER 4/4 同签名)**：`GestureTrailOverlay::overlayWndProc` 收到 `WM_DISPLAYCHANGE` 后进入 `handleDisplayChange()` 锁住非递归 `std::mutex m_renderMutex`，随后在锁内调用 `SetWindowPos` 同步重入同一线程 `overlayWndProc(WM_DPICHANGED)`，二次加锁抛出 `std::system_error(EDEADLK=36)` 穿出 `KiUserCallbackDispatcher`，触发 Windows x64 `0xC000041D (STATUS_FATAL_USER_CALLBACK_EXCEPTION)` 当场强杀进程；叠加两处放大器（空闲 15s 释放表面后早退条件 `&& (m_trailSwapChain || m_frontCtx.surface)` 为假导致同分辨率也强调 `SetWindowPos`；息屏/合盖 `SM_CXVIRTUALSCREEN == 0` 被钳成 `1x1` 致亮屏必然跨 DPI 重入）。

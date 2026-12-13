@@ -4169,3 +4169,73 @@ TEST(ClipboardPopupPolicyTest, CompactMinWidthAndShowEpochGuardRejectStaleHide) 
     const auto clampedNarrow = ClipboardPopupPolicy::resolveTargetPlacement(narrow, monitors, R"(\\.\DISPLAY1)");
     EXPECT_EQ(clampedNarrow.rect.right - clampedNarrow.rect.left, 380);
 }
+
+// 跨 UI 引擎共享核心单元测试 1：动作流策略链、上下文场景分类与推荐芯片矩阵
+TEST(ActionPipelineEngineTest, TransformsContextClassificationAndRecommendationMatrix) {
+    using namespace tools3000::core;
+
+    EXPECT_EQ(ActionPipelineEngine::cleanPdfNewlines("hello-\nworld\nnext line\n\npara2"), "helloworld next line\n\npara2");
+    EXPECT_EQ(ActionPipelineEngine::normalizeSpaces("a   b\t\tc"), "a b c");
+    const std::string b64 = ActionPipelineEngine::base64Encode("Tools3000-Shared");
+    EXPECT_EQ(b64, "VG9vbHMzMDAwLVNoYXJlZA==");
+    std::string decoded;
+    EXPECT_TRUE(ActionPipelineEngine::base64Decode(b64, decoded));
+    EXPECT_EQ(decoded, "Tools3000-Shared");
+    EXPECT_EQ(ActionPipelineEngine::urlDecodeUtf8("hello%20world+ok"), "hello world ok");
+    EXPECT_EQ(ActionPipelineEngine::extractUrls("Visit https://github.com/yuan278501381/tools3000. Done!"),
+              "https://github.com/yuan278501381/tools3000");
+
+    WorkflowDefinition wf;
+    wf.id = "workflow.test_chain";
+    wf.name = "Test Chain";
+    wf.steps = {"clean_newlines", "normalize_spaces", "trim_text", "to_uppercase"};
+    const auto chainRes = ActionPipelineEngine::instance().runTextSteps(wf, "  hello\n   world  ");
+    EXPECT_TRUE(chainRes.success);
+    EXPECT_EQ(chainRes.output, "HELLO WORLD");
+
+    wf.appBlacklist = {"notepad.exe"};
+    EXPECT_FALSE(ActionPipelineEngine::isAppAllowedForWorkflow(wf, "C:\\Windows\\NOTEPAD.EXE"));
+    EXPECT_TRUE(ActionPipelineEngine::isAppAllowedForWorkflow(wf, "code.exe"));
+    wf.appWhitelist = {"code.exe", "WeChat.exe"};
+    EXPECT_TRUE(ActionPipelineEngine::isAppAllowedForWorkflow(wf, "wechat.exe"));
+    EXPECT_FALSE(ActionPipelineEngine::isAppAllowedForWorkflow(wf, "chrome.exe"));
+
+    DetectedContextSnapshot urlCtx;
+    urlCtx.selectedText = "https://github.com/yuan278501381/tools3000";
+    urlCtx.isEditableFocus = false;
+    EXPECT_EQ(ActionPipelineEngine::classifyContext(urlCtx), ActionContextKind::UrlText);
+    const auto urlChips = ActionPipelineEngine::instance().buildRecommendedActions(urlCtx, true);
+    ASSERT_FALSE(urlChips.empty());
+    EXPECT_EQ(urlChips[0].actionId, "builtin.open_url");
+}
+
+// 跨 UI 引擎共享核心单元测试 2：无弹窗静默原位翻译替换 5 道安全护栏
+TEST(InPlaceTextReplacerTest, FiveGuardsFingerprintReadOnlyAndOutcomeMatrix) {
+    using namespace tools3000::ui;
+
+    const FocusFingerprint fpA{reinterpret_cast<HWND>(0x1001), reinterpret_cast<HWND>(0x2001), 42u};
+    const FocusFingerprint fpSame{reinterpret_cast<HWND>(0x1001), reinterpret_cast<HWND>(0x2001), 42u};
+    const FocusFingerprint fpOtherWin{reinterpret_cast<HWND>(0x1002), reinterpret_cast<HWND>(0x2001), 42u};
+    EXPECT_TRUE(InPlaceTextReplacer::verifyFocusFingerprint(fpA, fpSame));
+    EXPECT_FALSE(InPlaceTextReplacer::verifyFocusFingerprint(fpA, fpOtherWin));
+    EXPECT_TRUE(InPlaceTextReplacer::isLikelyReadOnlyControlType(50020));
+    EXPECT_FALSE(InPlaceTextReplacer::isLikelyReadOnlyControlType(50004));
+    EXPECT_EQ(InPlaceTextReplacer::decideReplaceOutcome(false, false, true, true), InPlaceReplaceOutcome::AbortEmpty);
+    EXPECT_EQ(InPlaceTextReplacer::decideReplaceOutcome(true, false, true, true), InPlaceReplaceOutcome::PasteInPlace);
+    EXPECT_EQ(InPlaceTextReplacer::decideReplaceOutcome(true, true, true, true), InPlaceReplaceOutcome::FallbackPopup);
+}
+
+// 跨 UI 引擎共享核心单元测试 3：多引擎切换策略 (WebView2 / Slint / GPUI) 解析与隔离
+TEST(UiEnginePolicyTest, ParsesAndNormalizesAllEngineModesCleanly) {
+    using namespace tools3000::ui;
+
+    UiEngineKind out = UiEngineKind::WebView2;
+    EXPECT_TRUE(parseUiEngineString("webview2", out));
+    EXPECT_EQ(out, UiEngineKind::WebView2);
+    EXPECT_TRUE(parseUiEngineString("SLINT", out));
+    EXPECT_EQ(out, UiEngineKind::Slint);
+    EXPECT_TRUE(parseUiEngineString("gpui-kit", out));
+    EXPECT_EQ(out, UiEngineKind::Gpui);
+    EXPECT_FALSE(parseUiEngineString("unknown_engine", out));
+    EXPECT_STREQ(uiEngineToString(UiEngineKind::Gpui), "gpui");
+}
