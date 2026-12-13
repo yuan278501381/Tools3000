@@ -2,7 +2,7 @@
 // model.rs — 纯 Rust 待办领域模型（完整覆盖 Microsoft To Do 核心数据结构）
 // ─────────────────────────────────────────────────────────────────────────────
 
-use chrono::{Datelike, Duration, Local, NaiveDate, Weekday};
+use chrono::{Datelike, Duration, Local, NaiveDate, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 
 pub const LIST_MY_DAY: &str = "my_day";
@@ -100,6 +100,8 @@ pub struct TodoList {
     pub icon: String,
     #[serde(default)]
     pub created_at: i64,
+    #[serde(default)]
+    pub position: String,
 }
 
 fn default_list_color() -> String {
@@ -146,6 +148,10 @@ pub struct TodoTask {
     pub updated_at: i64,
     #[serde(default)]
     pub completed_at: Option<i64>,
+    #[serde(default)]
+    pub position: String,
+    #[serde(default)]
+    pub attachments: Vec<String>,
 }
 
 fn default_tasks_list_id() -> String {
@@ -198,6 +204,10 @@ pub fn offset_iso_date(days: i64) -> String {
 
 pub fn now_unix_ms() -> i64 {
     Local::now().timestamp_millis()
+}
+
+pub fn now_utc_rfc3339() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
 /// 自动从任务标题中提取 #标签（中英文与数字/连字符）

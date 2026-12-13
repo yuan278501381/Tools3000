@@ -6,6 +6,26 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-14] GPUI 0.3.0 七大实机痛点根治（TitleBar 吞点击 / To Do 重开卡死 / MS To Do 全字段保序同步 / 24 页 RPC 闭环 / 按键统计·改键·手势全真复刻 / 左侧栏视觉平衡）(`exp/ui-gpui`)
+- **1. 根治「To Do 打开关闭再打开整进程永久卡死」与多窗重入 (`src/ui_gpui/gpui_host/src/main.rs`)**：
+  - **致命根因（Rust 2021 `if let` 临时 `Ref<T>` 生命周期暗坑）**：`open_or_focus_settings`/`search`/`todo`、`toggle_tray_window` 与 `show_superpanel_window` 5 处均写成 `if let Some(handle) = wins.borrow().todo.clone() { ... wins.borrow_mut().todo = None; }`；Rust 2021 中 `wins.borrow()` 临时 `Ref<OpenWindows>` 存活至整个 `if let` 块结束，窗口关闭后二次重开进入分支执行 `borrow_mut()` 立即触发 `BorrowMutError` panic，而 `gpui-pre` `App::update` 异常逃逸后残留 `pending_updates >= 1` 与 `wake_posted = true`，直接永久死锁全部 GPUI 界面与异步任务；
+  - **根治**：5 处全部提前解绑为 `let existing = wins.borrow().xxx.clone();`；补齐 `opening_*` 防重入守卫、`cx.on_window_closed` 主动清槽位、`cx.set_quit_mode(QuitMode::Explicit)`（受管 IPC 模式下关光所有窗不误杀宿主进程）及复用聚焦时 `v.switch_view(target_view, cx)` 刷新。实机连续 3 轮「打开 -> `Alt+F4` 关闭 -> 重开」同 PID 零卡死、零重启。
+- **2. 根治「Windows `TitleBar` 所有自定义按钮点击失灵」(`ui_primitives.rs`, `settings_view.rs`, `search_view.rs`, `todo_view.rs`)**：
+  - **致命根因**：`gpui-component` 的 `TitleBar` 为顶栏子区挂载 `WindowControlArea::Drag`（Win32 `WM_NCHITTEST -> HTCAPTION`），左键按下进入 `DefWindowProcW` 模态拖窗循环并吞噬 `MouseUp`，导致顶栏侧栏折叠钮、视图模式分段条（`简洁 | 标准 | 高级`）、语言/主题/导入/刷新钮全部点不动；
+  - **通用原语根治**：在 `ui_primitives.rs` 沉淀 `titlebar_clickable(el)`（`.occlude()` + `on_mouse_down(MouseButton::Left)` 执行 `prevent_default()` + `stop_propagation()`），内建进 `segmented_item` 并全量覆盖设置窗、秒搜窗、To Do 窗全部顶栏可交互按钮。
+- **3. 根治「设置中心慢 RPC / 文件对话框丢回调」与全量 24 页 RPC 契约对齐 (`settings_view.rs`, `settings_pages_{system,tools}.rs`, `schema.rs`, `WindowKitController.cpp`, `src/main.cpp`)**：
+  - **常驻零空转事件泵**：废除 0.6s–1.92s 短命倒计时轮询 `schedule_poll_pump`（文件选择对话框/长耗时 RPC 超过 2 秒即永久丢结果），替换为单条常驻 45ms `Arc<AtomicBool>` 脏标记泵（空闲态 0 锁 0 重绘，随窗销毁自动退出）；
+  - **全量 24 页真契约闭环**：修复 `config.get`/`config.set` `"path" -> "key"`（清零 `key must be a JSON pointer beginning with '/'` 错误日志）、`_wm_stats` `workingSetBytes / 1_048_576.0`、Workspaces `ws-capture-btn` 捕获后回写持久化、`WindowKitController::ensureFeatureEnabledForInteractiveAction` 补齐 `rescue_offscreen`/`restore_all_tray`、`src/main.cpp` 隐藏 GPUI 设置窗防 1:1 全屏编辑器遮挡、`capture.openSaveDirectory`/`pinImageFile` `"path"`、`system.openFileLocksmith` `"path"`、`fileManager` 6 预设 `{mode:"preset", presetId}`、云备份 ISO 时间与 `label`/`fileName`、屏幕触发角 `BuiltinCommandBus.h` 0..56 真枚举载荷、热键/短语导出/对话助手排除/OCR/秒搜/文件解锁等全量齐活。
+- **4. 1:1 复刻 WebView2 三大核心专业页 (`settings_pages_system.rs`, `settings_pages_tools.rs`)**：
+  - **按键统计 (`stats`)**：正确解析 `stats.getHistory` 日期对象 Map（`totalKeys`/`leftClicks+rightClicks`/`mouseDistance * 0.0254 / 96.0`/`scrolls`/十进制 VK `keyMap` 含 `269` NumEnter 与合并修饰键）与 `stats.getKeyboardLockStates`（`NUM/CAPS/SCR` 三灯），重建 104 全键盘 / 87 TKL / 60 紧凑物理机械键盘非线性热力图（`intensity^0.45`）、今日/近 7 天/本月/本年趋势柱图、Top 10 高频排行与两步确认清空今日；
+  - **键盘映射 (`keyboard_remapper`)**：对齐真实字段（`trigger`/`targetType`/`targetValue`/`commandParam`/`program`/`onlyWithoutModifiers`/`label`/`enabled`），支持全局 + 分应用 `appProfiles`（附运行中进程选择器）、3 规则页签（单键/快捷键/CapsLock 超键层）、3 套一键方向预设（`.flex_1().min_w_0()` 零裁切）、全 6 态目标完整增删改查 + 程序浏览/试跑、`passthroughShortcuts`、`excludedApps` 与熔断横幅；
+  - **鼠标手势 (`gesture`)**：默认选中 `default` 全局配置（绝不误选 `[0]` `browser`）、对齐 17 项真实 `trigger` 键名走 `gesture.setTriggerState`、移除 `.take(16)` 截断、解析 `gestureCode` 美观箭头与嵌套 `action`（0..4 类）、6 分类筛选 + 搜索 + 逐条开关/排序/编辑/新建（联动 `gesture.setRecordingMode` 录手势）+ 真实 `ScopeRule` 分应用克隆与 `proRightClickPresetApps`。
+- **5. Microsoft To Do 100% 原序无损导入与旧库幂等原地修复 (`todo_engine/src/{model.rs,store.rs,import_export.rs}`, `todo_view.rs`)**：
+  - **真实字段与原序**：新增 `TodoList.position`、`TodoTask.position`、`TodoTask.attachments`；`import_from_microsoft_todo_sqlite` 严格按 `task_folders.position DESC`（目录序）、`steps.position ASC`（子步骤序）、清单 `sorting_direction`（默认 `tasks.position DESC`）读取，并回退读取 `original_body_content`（解决新版客户端 `body_content` 全空导致丢备注）、`committed_date`（今日对齐 My Day）、真实 `created/completed/reminder/last_modified` 时间戳与 `linked_entities` 附件；`store.rs::query_tasks` 改回自定义清单严格按 `position DESC` 排序（不再被 `due_date` 搅乱）；
+  - **旧库幂等无损自愈**：`commit_parsed_batch` 重导时原地按源顺序重排既有清单，并为已存在任务原地补齐缺失的 `position`/`note`/`steps`/`attachments`/时间戳（0 重复）；真实 1.7MB `todosqlite.db` + 1056 条旧库沙箱实测：48 清单精确重排、备注 `0 -> 24`、附件 `0 -> 9`、步骤 `162`、二次重导 `imported=0 updated=0` 100% 幂等；详情区备注升级多行 `Textarea` + 附件展示区，列表行折叠孤立 `\r`/`\n` 保单行美观。
+- **6. 左侧栏克制视觉精修 (`settings_view.rs`, `todo_view.rs`)**：
+  - 消除未选中导航项全员加粗的视觉拥挤感（未选中回归 `FontWeight::NORMAL` + `pal.text_secondary`，仅激活项 `SEMIBOLD` + 极细左缘指示条）；顶部搜索框改浅灰内嵌槽并与导航严格共享 10px 网格；底部 4 枚割裂补丁按钮收敛为单行 34px 极简四联图标工具条（`待办 | 秒搜 | 反馈 | 引导`），同步统一 To Do 侧栏字重层级。
+
 ### [2026-12-14] GPUI 0.3.0 『Quiet Precision 静谧精密』视觉系统重构（对标 Arke × Argus × GPUI Kit）与 WebView2 双向热切闭环 (`exp/ui-gpui`)
 - **1. 根治 GPUI DirectWrite 字体失真与 `Theme::update` 投影同步暗坑 (`theme_bridge.rs`, `ui_primitives.rs`)**：
   - **经典坑 1（CSS 逗号字体栈失真）**：此前将 `"Noto Sans SC, Microsoft YaHei UI, Segoe UI Variable Text"` 写入 `theme.font_family`，但 GPUI/DirectWrite **不支持 CSS 逗号栈**，导致全界面查无此族每帧回退粗糙无 Hinting 兜底字体。现改用 O(1) DirectWrite 存在性探针（对比哨兵解析 ID，零枚举耗时）锁定单一真实已安装系统字族 **`Segoe UI Variable Text`**（兜底 `Microsoft YaHei UI` / `Segoe UI`）与 **`Cascadia Mono`**（兜底 `Consolas`），DirectWrite 自动按中文脚本回退清晰 `Microsoft YaHei UI`，全站字号收拢至精密桌面尺度 `13.0px`（等宽 `12.0px`）；

@@ -4270,6 +4270,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
                         tools3000::ui::SettingsWindow::instance().hide();
                     });
+                } else if (HWND gpuiSettings = FindWindowW(nullptr, L"Tools3000 设置中心");
+                           gpuiSettings && IsWindowVisible(gpuiSettings)) {
+                    arg["restoreSettingsHwnd"] = reinterpret_cast<int64_t>(gpuiSettings);
+                    tools3000::core::MainThreadDispatcher::instance().post([gpuiSettings]() {
+                        if (IsWindow(gpuiSettings)) {
+                            ShowWindow(gpuiSettings, SW_HIDE);
+                        }
+                    });
                 }
             }
             return tools3000::core::WindowKitController::instance().execAction(action, arg);
@@ -4291,6 +4299,14 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 arg["restoreSettingsHwnd"] = reinterpret_cast<int64_t>(settingsWnd.hwnd());
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
                     tools3000::ui::SettingsWindow::instance().hide();
+                });
+            } else if (HWND gpuiSettings = FindWindowW(nullptr, L"Tools3000 设置中心");
+                       gpuiSettings && IsWindowVisible(gpuiSettings)) {
+                arg["restoreSettingsHwnd"] = reinterpret_cast<int64_t>(gpuiSettings);
+                tools3000::core::MainThreadDispatcher::instance().post([gpuiSettings]() {
+                    if (IsWindow(gpuiSettings)) {
+                        ShowWindow(gpuiSettings, SW_HIDE);
+                    }
                 });
             }
             return tools3000::core::WindowKitController::instance().startWorkspaceCapture(arg);

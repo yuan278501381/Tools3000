@@ -34,7 +34,7 @@ use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
     animated_page_enter, desktop_status_bar, elevated_card, flat_divider, friendly_backend_error,
     paper_surface, pill_shadows, pulsing_status_pill, segmented_item, segmented_track,
-    svg_squircle, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL,
+    svg_squircle, titlebar_clickable, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL,
 };
 use crate::window_shell::find_own_window_by_title;
 
@@ -2311,95 +2311,101 @@ impl Render for SearchAppView {
                                     )),
                                 )
                                 .child(
-                                    div()
-                                        .id("search-syntax-toggle")
-                                        .h(px(BTN_H_COMPACT))
-                                        .px(px(9.0))
-                                        .rounded(px(R_CONTROL))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .bg(if self.syntax_help_open {
-                                            pal.control_active
-                                        } else {
-                                            gpui_kit::transparent_black()
-                                        })
-                                        .border_1()
-                                        .border_color(if self.syntax_help_open {
-                                            pal.border_strong
-                                        } else {
-                                            pal.border_hairline
-                                        })
-                                        .hover(|s| s.bg(pal.wash_strong))
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(if self.syntax_help_open {
-                                            pal.text_primary
-                                        } else {
-                                            pal.text_secondary
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.syntax_help_open = !this.syntax_help_open;
-                                            cx.notify();
-                                        }))
-                                        .child("?"),
+                                    titlebar_clickable(
+                                        div()
+                                            .id("search-syntax-toggle")
+                                            .h(px(BTN_H_COMPACT))
+                                            .px(px(9.0))
+                                            .rounded(px(R_CONTROL))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .bg(if self.syntax_help_open {
+                                                pal.control_active
+                                            } else {
+                                                gpui_kit::transparent_black()
+                                            })
+                                            .border_1()
+                                            .border_color(if self.syntax_help_open {
+                                                pal.border_strong
+                                            } else {
+                                                pal.border_hairline
+                                            })
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if self.syntax_help_open {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_secondary
+                                            }),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.syntax_help_open = !this.syntax_help_open;
+                                        cx.notify();
+                                    }))
+                                    .child("?"),
                                 )
                                 .child(
-                                    div()
-                                        .id("search-pin-toggle")
-                                        .size(px(BTN_H_COMPACT))
-                                        .rounded(px(R_CONTROL))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .bg(if self.pinned {
-                                            pal.wash_strong
-                                        } else {
-                                            gpui_kit::transparent_black()
-                                        })
-                                        .border_1()
-                                        .border_color(if self.pinned {
-                                            pal.border_subtle
-                                        } else {
-                                            gpui_kit::transparent_black()
-                                        })
-                                        .hover(|s| s.bg(pal.wash_strong))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_pinned(cx);
-                                        }))
-                                        .child(lucide_svg("pin", 14.0).text_color(if self.pinned {
-                                            pal.accent_text
-                                        } else {
-                                            pal.text_secondary
-                                        })),
+                                    titlebar_clickable(
+                                        div()
+                                            .id("search-pin-toggle")
+                                            .size(px(BTN_H_COMPACT))
+                                            .rounded(px(R_CONTROL))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .bg(if self.pinned {
+                                                pal.wash_strong
+                                            } else {
+                                                gpui_kit::transparent_black()
+                                            })
+                                            .border_1()
+                                            .border_color(if self.pinned {
+                                                pal.border_subtle
+                                            } else {
+                                                gpui_kit::transparent_black()
+                                            })
+                                            .hover(|s| s.bg(pal.wash_strong)),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_pinned(cx);
+                                    }))
+                                    .child(lucide_svg("pin", 14.0).text_color(if self.pinned {
+                                        pal.accent_text
+                                    } else {
+                                        pal.text_secondary
+                                    })),
                                 )
                                 .child(
-                                    div()
-                                        .id("search-toggle-theme")
-                                        .size(px(BTN_H_COMPACT))
-                                        .rounded(px(R_CONTROL))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(pal.wash_strong))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.set_appearance(
-                                                !this.dark,
-                                                this.accent.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        }))
-                                        .child(
-                                            lucide_svg(
-                                                if self.dark { "sun" } else { "moon" },
-                                                14.0,
-                                            )
-                                            .text_color(pal.text_secondary),
-                                        ),
+                                    titlebar_clickable(
+                                        div()
+                                            .id("search-toggle-theme")
+                                            .size(px(BTN_H_COMPACT))
+                                            .rounded(px(R_CONTROL))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(pal.wash_strong)),
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.set_appearance(
+                                            !this.dark,
+                                            this.accent.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(
+                                        lucide_svg(
+                                            if self.dark { "sun" } else { "moon" },
+                                            14.0,
+                                        )
+                                        .text_color(pal.text_secondary),
+                                    ),
                                 ),
                         ),
                 ),

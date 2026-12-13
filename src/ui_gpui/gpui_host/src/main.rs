@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, QuitMode, WindowId};
 use serde_json::{json, Value};
 
 use crate::assets_icons::Tools3000Assets;
@@ -83,6 +83,31 @@ struct OpenWindows {
     todo: Option<(AnyWindowHandle, Entity<TodoAppView>)>,
     tray: Option<(AnyWindowHandle, Entity<TrayMenuView>)>,
     superpanel: Option<(AnyWindowHandle, Entity<SuperPanelView>)>,
+    opening_settings: bool,
+    opening_search: bool,
+    opening_todo: bool,
+    opening_tray: bool,
+    opening_superpanel: bool,
+}
+
+impl OpenWindows {
+    fn clear_closed(&mut self, closed_id: WindowId) {
+        if self.settings.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
+            self.settings = None;
+        }
+        if self.search.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
+            self.search = None;
+        }
+        if self.todo.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
+            self.todo = None;
+        }
+        if self.tray.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
+            self.tray = None;
+        }
+        if self.superpanel.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
+            self.superpanel = None;
+        }
+    }
 }
 
 fn open_or_focus_settings(
@@ -94,7 +119,9 @@ fn open_or_focus_settings(
     accent: String,
     cx: &mut App,
 ) {
-    if let Some((handle, view)) = wins.borrow().settings.clone() {
+    // 严格先在独立语句中取出克隆并释放 Ref，杜绝 Rust 2021 if-let 临时借用存活期触发 BorrowMutError 瘫痪全局调度
+    let existing = wins.borrow().settings.clone();
+    if let Some((handle, view)) = existing {
         let ok = handle
             .update(cx, |_, window, cx| {
                 if let Some(p) = page.clone() {
@@ -109,6 +136,10 @@ fn open_or_focus_settings(
         }
         wins.borrow_mut().settings = None;
     }
+    if wins.borrow().opening_settings {
+        return;
+    }
+    wins.borrow_mut().opening_settings = true;
 
     let opts = build_app_window_options(TITLE_SETTINGS, 1180.0, 760.0, 820.0, 580.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
@@ -116,8 +147,12 @@ fn open_or_focus_settings(
         cx.new(|cx| SettingsAppView::new(diag, page, dark, accent, window, cx))
     });
     cx.spawn(async move |_| {
-        if let Ok(pair) = task.await {
-            wins.borrow_mut().settings = Some(pair);
+        let res = task.await;
+        let mut guard = wins.borrow_mut();
+        guard.opening_settings = false;
+        if let Ok(pair) = res {
+            guard.settings = Some(pair);
+            drop(guard);
             reveal_and_focus_own_window(TITLE_SETTINGS);
         }
     })
@@ -131,7 +166,8 @@ fn open_or_focus_search(
     accent: String,
     cx: &mut App,
 ) {
-    if let Some((handle, view)) = wins.borrow().search.clone() {
+    let existing = wins.borrow().search.clone();
+    if let Some((handle, view)) = existing {
         let q_clone = initial_query.clone();
         if handle
             .update(cx, |_, window, cx| {
@@ -145,14 +181,23 @@ fn open_or_focus_search(
         }
         wins.borrow_mut().search = None;
     }
+    if wins.borrow().opening_search {
+        return;
+    }
+    wins.borrow_mut().opening_search = true;
+
     let opts = build_search_window_options(TITLE_SEARCH, 920.0, 590.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| SearchAppView::new(initial_query, dark, accent, window, cx))
     });
     cx.spawn(async move |_| {
-        if let Ok(pair) = task.await {
-            wins.borrow_mut().search = Some(pair);
+        let res = task.await;
+        let mut guard = wins.borrow_mut();
+        guard.opening_search = false;
+        if let Ok(pair) = res {
+            guard.search = Some(pair);
+            drop(guard);
             reveal_and_focus_own_window(TITLE_SEARCH);
         }
     })
@@ -166,9 +211,12 @@ fn open_or_focus_todo(
     accent: String,
     cx: &mut App,
 ) {
-    if let Some((handle, _)) = wins.borrow().todo.clone() {
+    let existing = wins.borrow().todo.clone();
+    if let Some((handle, view)) = existing {
+        let target_view = view_name.clone();
         if handle
-            .update(cx, |_, window, _| {
+            .update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.switch_view(target_view, cx));
                 window.activate_window();
             })
             .is_ok()
@@ -178,14 +226,23 @@ fn open_or_focus_todo(
         }
         wins.borrow_mut().todo = None;
     }
+    if wins.borrow().opening_todo {
+        return;
+    }
+    wins.borrow_mut().opening_todo = true;
+
     let opts = build_app_window_options(TITLE_TODO, 1080.0, 700.0, 780.0, 520.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| TodoAppView::new(view_name, dark, accent, window, cx))
     });
     cx.spawn(async move |_| {
-        if let Ok(pair) = task.await {
-            wins.borrow_mut().todo = Some(pair);
+        let res = task.await;
+        let mut guard = wins.borrow_mut();
+        guard.opening_todo = false;
+        if let Ok(pair) = res {
+            guard.todo = Some(pair);
+            drop(guard);
             reveal_and_focus_own_window(TITLE_TODO);
         }
     })
@@ -199,7 +256,8 @@ fn toggle_tray_window(
     accent: String,
     cx: &mut App,
 ) {
-    if let Some((handle, view)) = wins.borrow().tray.clone() {
+    let existing = wins.borrow().tray.clone();
+    if let Some((handle, view)) = existing {
         if is_own_window_visible(TRAY_WINDOW_TITLE) {
             hide_own_window_by_title(TRAY_WINDOW_TITLE);
             return;
@@ -229,6 +287,10 @@ fn toggle_tray_window(
         }
         wins.borrow_mut().tray = None;
     }
+    if wins.borrow().opening_tray {
+        return;
+    }
+    wins.borrow_mut().opening_tray = true;
 
     let invoker = anchor.invoker_dock_hwnd;
     let opts = build_floating_popup_options(TRAY_WINDOW_TITLE, TRAY_WIDTH_DIP, TRAY_HEIGHT_DIP, cx);
@@ -237,7 +299,9 @@ fn toggle_tray_window(
         cx.new(|cx| TrayMenuView::new(dark, accent, invoker, window, cx))
     });
     cx.spawn(async move |cx| {
-        if let Ok((handle, view)) = task.await {
+        let res = task.await;
+        wins.borrow_mut().opening_tray = false;
+        if let Ok((handle, view)) = res {
             wins.borrow_mut().tray = Some((handle, view.clone()));
             let _ = place_and_focus_popup_window(
                 TRAY_WINDOW_TITLE,
@@ -275,7 +339,8 @@ fn show_superpanel_window(
     accent: String,
     cx: &mut App,
 ) {
-    if let Some((handle, view)) = wins.borrow().superpanel.clone() {
+    let existing = wins.borrow().superpanel.clone();
+    if let Some((handle, view)) = existing {
         let p_clone = payload.clone();
         let ok = handle
             .update(cx, |_, window, cx| {
@@ -301,6 +366,10 @@ fn show_superpanel_window(
         }
         wins.borrow_mut().superpanel = None;
     }
+    if wins.borrow().opening_superpanel {
+        return;
+    }
+    wins.borrow_mut().opening_superpanel = true;
 
     let opts = build_floating_popup_options(
         SUPERPANEL_WINDOW_TITLE,
@@ -313,8 +382,12 @@ fn show_superpanel_window(
         cx.new(|cx| SuperPanelView::new(payload, dark, accent, window, cx))
     });
     cx.spawn(async move |_| {
-        if let Ok(pair) = task.await {
-            wins.borrow_mut().superpanel = Some(pair);
+        let res = task.await;
+        let mut guard = wins.borrow_mut();
+        guard.opening_superpanel = false;
+        if let Ok(pair) = res {
+            guard.superpanel = Some(pair);
+            drop(guard);
             let _ = place_and_focus_popup_window(
                 SUPERPANEL_WINDOW_TITLE,
                 anchor_x,
@@ -374,10 +447,21 @@ fn main() {
         .with_assets(Tools3000Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            if ipc_ok {
+                // 托管宿主模式必须显式退出，严禁在用户关闭最后一个 GPUI 窗口时误杀常驻宿主进程
+                cx.set_quit_mode(QuitMode::Explicit);
+            }
             diag.bundled_font_loaded = register_bundled_fonts(cx);
             apply_gpui_theme(initial_dark, &initial_accent, None, cx);
 
             let wins = Rc::new(RefCell::new(OpenWindows::default()));
+            {
+                let wins_closed = wins.clone();
+                cx.on_window_closed(move |_cx, closed_id| {
+                    wins_closed.borrow_mut().clear_closed(closed_id);
+                })
+                .detach();
+            }
             let open_mode = standalone
                 .clone()
                 .unwrap_or_else(|| if ipc_ok { "ipc".into() } else { "settings".into() });

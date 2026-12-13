@@ -11,10 +11,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::model::{
-    extract_hashtags, today_iso_date, RecurrenceRule, TodoDatabase, TodoTask, LIST_TASKS,
+    extract_hashtags, now_unix_ms, now_utc_rfc3339, today_iso_date, RecurrenceRule, TodoDatabase,
+    TodoList, TodoStep, TodoTask, LIST_TASKS,
 };
-use crate::store::{QuickAddParams, TodoStore};
-use chrono::{DateTime, NaiveDate};
+use crate::store::{next_unique_id, TodoStore};
+use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -39,13 +40,24 @@ pub struct ImportSummary {
     pub tasks_imported: usize,
     pub steps_imported: usize,
     pub skipped_duplicates: usize,
+    #[serde(default)]
+    pub tasks_updated: usize,
+    #[serde(default)]
+    pub attachments_imported: usize,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ExplicitListSpec {
+    name: String,
+    position: String,
 }
 
 #[derive(Debug, Clone, Default)]
 struct ParsedStep {
     title: String,
     completed: bool,
+    position: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -56,10 +68,17 @@ struct ParsedTask {
     completed: bool,
     important: bool,
     in_my_day: bool,
+    my_day_date: String,
     due_date: String,
+    reminder_at: String,
     recurrence: RecurrenceRule,
     steps: Vec<ParsedStep>,
     attached_path: String,
+    attachments: Vec<String>,
+    position: String,
+    created_at: Option<i64>,
+    updated_at: Option<i64>,
+    completed_at: Option<i64>,
     source_app: String,
 }
 
@@ -142,10 +161,27 @@ fn pick_list_palette_color(index: usize) -> &'static str {
     PALETTE[index % PALETTE.len()]
 }
 
+fn dedup_nonempty_strings(items: Vec<String>) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for raw in items {
+        let clean = raw.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let key = clean.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(clean.to_string());
+        }
+    }
+    out
+}
+
 fn commit_parsed_batch(
     store: &mut TodoStore,
     source_label: &str,
-    explicit_list_names: &[String],
+    explicit_lists: &[ExplicitListSpec],
+    preserve_list_order: bool,
     tasks: Vec<ParsedTask>,
     mut warnings: Vec<String>,
 ) -> Result<ImportSummary, String> {
@@ -154,43 +190,91 @@ fn commit_parsed_batch(
         ..Default::default()
     };
 
-    // 现有清单名 -> 真实 list_id 映射（大小写不敏感）
-    let mut list_name_to_id: HashMap<String, String> = HashMap::new();
-    for existing in &store.database().lists {
-        list_name_to_id.insert(normalize_list_key(&existing.name), existing.id.clone());
+    let mut db = store.database().clone();
+    let now = now_unix_ms();
+    let today = today_iso_date();
+
+    // 现有清单名 -> db.lists 下标映射（大小写不敏感）
+    let mut list_name_to_idx: HashMap<String, usize> = HashMap::new();
+    for (idx, existing) in db.lists.iter().enumerate() {
+        list_name_to_idx.insert(normalize_list_key(&existing.name), idx);
     }
 
-    // 现有任务幂等去重集合
-    let mut existing_keys: HashSet<(String, String)> = store
-        .database()
-        .tasks
-        .iter()
-        .map(|t| normalize_dedup_key(&t.list_id, &t.title))
-        .collect();
+    let mut ordered_list_ids: Vec<String> = Vec::new();
+    let mut ordered_list_id_set: HashSet<String> = HashSet::new();
 
-    let mut ensure_list = |store: &mut TodoStore, raw_name: &str, summary: &mut ImportSummary| -> String {
-        let trimmed = raw_name.trim();
+    // 先处理显式声明清单（包含空清单与原始 position），确保已存在清单同步更新 position
+    for spec in explicit_lists {
+        let trimmed = spec.name.trim();
         if is_default_inbox_list_name(trimmed) {
-            return LIST_TASKS.to_string();
+            continue;
         }
         let key = normalize_list_key(trimmed);
-        if let Some(id) = list_name_to_id.get(&key) {
-            return id.clone();
-        }
-        let color = pick_list_palette_color(list_name_to_id.len());
-        match store.create_list(trimmed, color, "list") {
-            Ok(created) => {
-                list_name_to_id.insert(key, created.id.clone());
-                summary.lists_imported += 1;
-                created.id
+        let list_id = if let Some(&idx) = list_name_to_idx.get(&key) {
+            if !spec.position.is_empty() {
+                db.lists[idx].position = spec.position.clone();
             }
-            Err(_) => LIST_TASKS.to_string(),
+            db.lists[idx].id.clone()
+        } else {
+            let color = pick_list_palette_color(db.lists.len());
+            let new_list = TodoList {
+                id: next_unique_id("list"),
+                name: trimmed.to_string(),
+                color: color.to_string(),
+                icon: "list".to_string(),
+                created_at: now,
+                position: if spec.position.is_empty() {
+                    now_utc_rfc3339()
+                } else {
+                    spec.position.clone()
+                },
+            };
+            let id = new_list.id.clone();
+            let idx = db.lists.len();
+            db.lists.push(new_list);
+            list_name_to_idx.insert(key, idx);
+            summary.lists_imported += 1;
+            id
+        };
+        if ordered_list_id_set.insert(list_id.clone()) {
+            ordered_list_ids.push(list_id);
         }
-    };
+    }
 
-    // 先创建显式声明的清单（包含暂无任务的空清单）
-    for name in explicit_list_names {
-        let _ = ensure_list(store, name, &mut summary);
+    // 若导入源提供明确清单顺序，原地将匹配到的清单按导入源顺序重排在前，用户自建清单保留原相对顺序在后
+    if preserve_list_order && !ordered_list_ids.is_empty() {
+        let mut by_id: HashMap<String, TodoList> = db
+            .lists
+            .iter()
+            .cloned()
+            .map(|l| (l.id.clone(), l))
+            .collect();
+        let mut reordered: Vec<TodoList> = Vec::with_capacity(db.lists.len());
+        for id in &ordered_list_ids {
+            if let Some(list) = by_id.remove(id) {
+                reordered.push(list);
+            }
+        }
+        for orig in &db.lists {
+            if !ordered_list_id_set.contains(&orig.id) {
+                if let Some(list) = by_id.remove(&orig.id) {
+                    reordered.push(list);
+                }
+            }
+        }
+        db.lists = reordered;
+        list_name_to_idx.clear();
+        for (idx, existing) in db.lists.iter().enumerate() {
+            list_name_to_idx.insert(normalize_list_key(&existing.name), idx);
+        }
+    }
+
+    // 现有任务幂等去重索引：(list_id, title) -> db.tasks 下标
+    let mut existing_task_idx: HashMap<(String, String), usize> = HashMap::new();
+    for (idx, t) in db.tasks.iter().enumerate() {
+        existing_task_idx
+            .entry(normalize_dedup_key(&t.list_id, &t.title))
+            .or_insert(idx);
     }
 
     for parsed in tasks {
@@ -198,65 +282,237 @@ fn commit_parsed_batch(
         if title.is_empty() {
             continue;
         }
-        let target_list_id = ensure_list(store, &parsed.list_name, &mut summary);
+        let target_list_id = {
+            let trimmed = parsed.list_name.trim();
+            if is_default_inbox_list_name(trimmed) {
+                LIST_TASKS.to_string()
+            } else {
+                let key = normalize_list_key(trimmed);
+                if let Some(&idx) = list_name_to_idx.get(&key) {
+                    db.lists[idx].id.clone()
+                } else {
+                    let color = pick_list_palette_color(db.lists.len());
+                    let new_list = TodoList {
+                        id: next_unique_id("list"),
+                        name: trimmed.to_string(),
+                        color: color.to_string(),
+                        icon: "list".to_string(),
+                        created_at: now,
+                        position: now_utc_rfc3339(),
+                    };
+                    let id = new_list.id.clone();
+                    let idx = db.lists.len();
+                    db.lists.push(new_list);
+                    list_name_to_idx.insert(key, idx);
+                    summary.lists_imported += 1;
+                    id
+                }
+            }
+        };
+
         let dedup_key = normalize_dedup_key(&target_list_id, title);
-        if existing_keys.contains(&dedup_key) {
+        if let Some(&idx) = existing_task_idx.get(&dedup_key) {
+            // 命中已存在任务：不重复创建，原地同步/补齐关键字段（修复旧导入缺失的顺序、备注、步骤与附件）
             summary.skipped_duplicates += 1;
+            let existing = &mut db.tasks[idx];
+            let mut changed = false;
+
+            if !parsed.position.is_empty() && existing.position != parsed.position {
+                existing.position = parsed.position;
+                changed = true;
+            }
+            if existing.note.trim().is_empty() && !parsed.note.trim().is_empty() {
+                existing.note = parsed.note;
+                changed = true;
+            }
+
+            let clean_steps: Vec<ParsedStep> = parsed
+                .steps
+                .into_iter()
+                .filter(|s| !s.title.trim().is_empty())
+                .collect();
+            if existing.steps.is_empty() && !clean_steps.is_empty() {
+                for step in clean_steps {
+                    existing.steps.push(TodoStep {
+                        id: next_unique_id("step"),
+                        title: step.title.trim().to_string(),
+                        completed: step.completed,
+                    });
+                    summary.steps_imported += 1;
+                }
+                changed = true;
+            } else if !existing.steps.is_empty() && existing.steps.len() == clean_steps.len() {
+                // 若既有步骤与源步骤标题完全同集合但顺序错乱，原地按源顺序修正（保留已完成态与 ID）
+                let already_aligned = existing
+                    .steps
+                    .iter()
+                    .zip(clean_steps.iter())
+                    .all(|(a, b)| a.title.trim().eq_ignore_ascii_case(b.title.trim()));
+                if !already_aligned {
+                    let mut pool: Vec<Option<TodoStep>> =
+                        existing.steps.iter().cloned().map(Some).collect();
+                    let mut reordered = Vec::with_capacity(existing.steps.len());
+                    let mut all_matched = true;
+                    for want in &clean_steps {
+                        let wkey = want.title.trim();
+                        if let Some(slot) = pool.iter_mut().find(|item| {
+                            item.as_ref()
+                                .is_some_and(|s| s.title.trim().eq_ignore_ascii_case(wkey))
+                        }) {
+                            if let Some(st) = slot.take() {
+                                reordered.push(st);
+                            }
+                        } else {
+                            all_matched = false;
+                            break;
+                        }
+                    }
+                    if all_matched && reordered.len() == existing.steps.len() {
+                        existing.steps = reordered;
+                        changed = true;
+                    }
+                }
+            }
+
+            let incoming_attachments = dedup_nonempty_strings(parsed.attachments);
+            for att in incoming_attachments {
+                let exists = existing
+                    .attachments
+                    .iter()
+                    .any(|cur| cur.eq_ignore_ascii_case(&att));
+                if !exists {
+                    existing.attachments.push(att);
+                    summary.attachments_imported += 1;
+                    changed = true;
+                }
+            }
+
+            if existing.due_date.is_empty() && !parsed.due_date.is_empty() {
+                existing.due_date = parsed.due_date;
+                changed = true;
+            }
+            if existing.reminder_at.is_empty() && !parsed.reminder_at.is_empty() {
+                existing.reminder_at = parsed.reminder_at;
+                changed = true;
+            }
+            if existing.my_day_date.is_empty() && !parsed.my_day_date.is_empty() {
+                existing.my_day_date = parsed.my_day_date;
+                changed = true;
+            }
+            if !existing.in_my_day && parsed.in_my_day {
+                existing.in_my_day = true;
+                if existing.my_day_date.is_empty() {
+                    existing.my_day_date = today.clone();
+                }
+                changed = true;
+            }
+            if !existing.important && parsed.important {
+                existing.important = true;
+                changed = true;
+            }
+            if existing.recurrence == RecurrenceRule::None
+                && parsed.recurrence != RecurrenceRule::None
+            {
+                existing.recurrence = parsed.recurrence;
+                changed = true;
+            }
+            if let Some(ts) = parsed.created_at.filter(|&v| v > 0) {
+                if existing.created_at != ts {
+                    existing.created_at = ts;
+                    changed = true;
+                }
+            }
+            if existing.completed_at.is_none() {
+                if let Some(cts) = parsed.completed_at.filter(|&v| v > 0) {
+                    existing.completed_at = Some(cts);
+                    changed = true;
+                }
+            }
+            if existing.updated_at <= 0 {
+                if let Some(uts) = parsed.updated_at.filter(|&v| v > 0) {
+                    existing.updated_at = uts;
+                    changed = true;
+                }
+            }
+            if existing.attached_path.is_empty() && !parsed.attached_path.is_empty() {
+                existing.attached_path = parsed.attached_path;
+                changed = true;
+            }
+
+            if changed {
+                summary.tasks_updated += 1;
+            }
             continue;
         }
 
-        let created = store.add_task(QuickAddParams {
+        // 新任务直接构建完整领域实体，保留全部真实时间戳、排序键、备注、步骤与附件
+        let created_at = parsed.created_at.filter(|&v| v > 0).unwrap_or(now);
+        let updated_at = parsed.updated_at.filter(|&v| v > 0).unwrap_or(created_at);
+        let completed_at = if parsed.completed {
+            parsed.completed_at.filter(|&v| v > 0).or(Some(updated_at))
+        } else {
+            None
+        };
+        let my_day_date = if !parsed.my_day_date.is_empty() {
+            parsed.my_day_date
+        } else if parsed.in_my_day {
+            today.clone()
+        } else {
+            String::new()
+        };
+
+        let mut steps = Vec::new();
+        for step in parsed.steps {
+            let st = step.title.trim();
+            if st.is_empty() {
+                continue;
+            }
+            steps.push(TodoStep {
+                id: next_unique_id("step"),
+                title: st.to_string(),
+                completed: step.completed,
+            });
+            summary.steps_imported += 1;
+        }
+
+        let attachments = dedup_nonempty_strings(parsed.attachments);
+        summary.attachments_imported += attachments.len();
+
+        let task = TodoTask {
+            id: next_unique_id("task"),
+            list_id: target_list_id,
             title: title.to_string(),
-            list_id: target_list_id.clone(),
             note: parsed.note,
+            completed: parsed.completed,
             important: parsed.important,
             in_my_day: parsed.in_my_day,
+            my_day_date,
             due_date: parsed.due_date,
+            reminder_at: parsed.reminder_at,
+            recurrence: parsed.recurrence,
+            steps,
+            tags: extract_hashtags(title),
             attached_path: parsed.attached_path,
             source_app: if parsed.source_app.is_empty() {
                 source_label.to_string()
             } else {
                 parsed.source_app
             },
-        })?;
+            created_at,
+            updated_at,
+            completed_at,
+            position: parsed.position,
+            attachments,
+        };
 
-        if parsed.recurrence != RecurrenceRule::None {
-            let _ = store.update_task_details(&created.id, None, None, None, Some(parsed.recurrence));
-        }
-
-        for step in parsed.steps {
-            let st = step.title.trim();
-            if st.is_empty() {
-                continue;
-            }
-            if let Ok(Some(updated)) = store.add_step(&created.id, st) {
-                summary.steps_imported += 1;
-                if step.completed {
-                    if let Some(last) = updated.steps.last() {
-                        let _ = store.toggle_step(&created.id, &last.id);
-                    }
-                }
-            }
-        }
-
-        if parsed.completed {
-            // 若是已完成的重复任务，导入时不额外滚出新未来任务，先记为已完成后再恢复重复属性
-            if parsed.recurrence != RecurrenceRule::None {
-                let _ = store.update_task_details(&created.id, None, None, None, Some(RecurrenceRule::None));
-                let _ = store.toggle_completed(&created.id);
-                let _ = store.update_task_details(&created.id, None, None, None, Some(parsed.recurrence));
-            } else {
-                let _ = store.toggle_completed(&created.id);
-            }
-        }
-
-        existing_keys.insert(dedup_key);
-        let _ = extract_hashtags(title);
+        let new_idx = db.tasks.len();
+        db.tasks.push(task);
+        existing_task_idx.insert(dedup_key, new_idx);
         summary.tasks_imported += 1;
     }
 
     summary.warnings.append(&mut warnings);
-    let _ = store.compact_snapshot();
+    store.replace_all_and_compact(db)?;
     Ok(summary)
 }
 
@@ -264,22 +520,49 @@ fn commit_parsed_batch(
 // 日期 / HTML 备注 / 重复规则标准化工具
 // ─────────────────────────────────────────────────────────────────────────────
 
+fn looks_like_html_markup(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'<' && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            if next == b'/' || next.is_ascii_alphabetic() {
+                if bytes[i + 2..].contains(&b'>') {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn strip_simple_html(raw: &str) -> String {
-    let trimmed = raw.trim();
+    let line_normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let trimmed = line_normalized.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    if !trimmed.contains('<') || !trimmed.contains('>') {
-        return trimmed.to_string();
+    if !looks_like_html_markup(trimmed) {
+        return trimmed
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string();
     }
     let normalized = trimmed
         .replace("<br/>", "\n")
         .replace("<br />", "\n")
         .replace("<br>", "\n")
+        .replace("<BR/>", "\n")
+        .replace("<BR />", "\n")
         .replace("<BR>", "\n")
         .replace("</p>", "\n")
+        .replace("</P>", "\n")
         .replace("</div>", "\n")
-        .replace("</li>", "\n");
+        .replace("</DIV>", "\n")
+        .replace("</li>", "\n")
+        .replace("</LI>", "\n");
     let mut out = String::with_capacity(normalized.len());
     let mut in_tag = false;
     for ch in normalized.chars() {
@@ -296,12 +579,91 @@ fn strip_simple_html(raw: &str) -> String {
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
+        .replace("&#x27;", "'")
         .lines()
         .map(str::trim_end)
         .collect::<Vec<_>>()
         .join("\n")
         .trim()
         .to_string()
+}
+
+/// 将 Microsoft To Do / SQLite / Graph API 中的 ISO-8601 或数值时间戳解析为 Unix 毫秒
+fn parse_iso_timestamp_ms(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.is_empty() || s == "0" || s.eq_ignore_ascii_case("null") || s.eq_ignore_ascii_case("none")
+    {
+        return None;
+    }
+
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.timestamp_millis());
+    }
+
+    const NAIVE_FORMATS: &[&str] = &[
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+    ];
+    for fmt in NAIVE_FORMATS {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(s, fmt) {
+            return Some(ndt.and_utc().timestamp_millis());
+        }
+    }
+
+    if let Ok(num) = s.parse::<i64>() {
+        if num > 0 {
+            if (1_000_000_000..=4_102_444_800).contains(&num) {
+                return Some(num * 1000);
+            } else if (1_000_000_000_000..=4_102_444_800_000).contains(&num) {
+                return Some(num);
+            } else if (126_000_000_000_000_000..=158_000_000_000_000_000).contains(&num) {
+                return Some((num / 10_000) - 11_644_473_600_000);
+            } else if (630_000_000_000_000_000..=670_000_000_000_000_000).contains(&num) {
+                return Some((num / 10_000) - 62_135_596_800_000);
+            }
+        }
+    }
+
+    None
+}
+
+fn normalize_reminder_at(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() || s == "0" || s.eq_ignore_ascii_case("null") || s.eq_ignore_ascii_case("none")
+    {
+        return String::new();
+    }
+    if s.chars().all(|c| c.is_ascii_digit()) {
+        if let Some(ms) = parse_iso_timestamp_ms(s) {
+            if let Some(dt) = DateTime::from_timestamp_millis(ms) {
+                return dt.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            }
+        }
+        return String::new();
+    }
+    s.to_string()
+}
+
+/// 微软 To Do importance 列语义：非 0 整数（1/2）或 high/true/重要 均视为重要星标
+fn parse_ms_importance(raw: &str) -> bool {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty()
+        || matches!(
+            s.as_str(),
+            "0" | "false" | "normal" | "low" | "none" | "普通" | "低" | "否"
+        )
+    {
+        return false;
+    }
+    if let Ok(num) = s.parse::<i64>() {
+        return num != 0;
+    }
+    matches!(
+        s.as_str(),
+        "high" | "true" | "yes" | "y" | "important" | "高" | "重要" | "是"
+    )
 }
 
 /// 将 Microsoft To Do / Outlook / SQLite 中多种日期表示统一转为 `YYYY-MM-DD`
@@ -458,8 +820,12 @@ fn parse_ms_graph_task_item(item: &Value, default_list_name: &str) -> Option<Par
 
     let important = item
         .get("importance")
-        .and_then(Value::as_str)
-        .map(|s| s.eq_ignore_ascii_case("high") || s == "2")
+        .and_then(|v| {
+            v.as_str()
+                .map(parse_ms_importance)
+                .or_else(|| v.as_i64().map(|n| n != 0))
+                .or_else(|| v.as_bool())
+        })
         .or_else(|| item.get("important").and_then(Value::as_bool))
         .or_else(|| item.get("isImportant").and_then(Value::as_bool))
         .unwrap_or(false);
@@ -475,6 +841,13 @@ fn parse_ms_graph_task_item(item: &Value, default_list_name: &str) -> Option<Par
     let note_raw = item
         .get("body")
         .and_then(|b| b.get("content").and_then(Value::as_str).or_else(|| b.as_str()))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            item.get("original_body_content")
+                .or_else(|| item.get("originalBodyContent"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        })
         .or_else(|| item.get("note").and_then(Value::as_str))
         .or_else(|| item.get("notes").and_then(Value::as_str))
         .unwrap_or("");
@@ -488,18 +861,28 @@ fn parse_ms_graph_task_item(item: &Value, default_list_name: &str) -> Option<Par
         .unwrap_or("");
     let due_date = normalize_loose_date(due_raw);
 
+    let reminder_raw = item
+        .get("reminderDateTime")
+        .and_then(|d| d.get("dateTime").and_then(Value::as_str).or_else(|| d.as_str()))
+        .or_else(|| item.get("reminder_at").and_then(Value::as_str))
+        .unwrap_or("");
+    let reminder_at = normalize_reminder_at(reminder_raw);
+
     let today = today_iso_date();
+    let my_day_date = item
+        .get("committedDate")
+        .or_else(|| item.get("committed_date"))
+        .or_else(|| item.get("committedDay"))
+        .or_else(|| item.get("my_day_date"))
+        .and_then(Value::as_str)
+        .map(normalize_loose_date)
+        .unwrap_or_default();
     let in_my_day = item
         .get("inMyDay")
         .or_else(|| item.get("in_my_day"))
         .or_else(|| item.get("isInMyDay"))
         .and_then(Value::as_bool)
-        .unwrap_or_else(|| {
-            item.get("committedDay")
-                .and_then(Value::as_str)
-                .map(|d| normalize_loose_date(d) == today)
-                .unwrap_or(false)
-        });
+        .unwrap_or_else(|| !my_day_date.is_empty() && my_day_date == today);
 
     let recurrence = parse_ms_recurrence(item.get("recurrence"));
 
@@ -528,10 +911,62 @@ fn parse_ms_graph_task_item(item: &Value, default_list_name: &str) -> Option<Par
                 steps.push(ParsedStep {
                     title: st.to_string(),
                     completed: done,
+                    position: c
+                        .get("position")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string(),
                 });
             }
         }
     }
+
+    let mut attachments = Vec::new();
+    if let Some(att_arr) = item
+        .get("attachments")
+        .or_else(|| item.get("linkedResources"))
+        .and_then(Value::as_array)
+    {
+        for a in att_arr {
+            if let Some(name) = a.as_str().or_else(|| {
+                a.get("displayName")
+                    .or_else(|| a.get("display_name"))
+                    .or_else(|| a.get("name"))
+                    .and_then(Value::as_str)
+            }) {
+                let clean = name.trim();
+                if !clean.is_empty() {
+                    attachments.push(clean.to_string());
+                }
+            }
+        }
+    }
+
+    let position = item
+        .get("position")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let created_at = item
+        .get("createdDateTime")
+        .or_else(|| item.get("created_datetime"))
+        .and_then(Value::as_str)
+        .and_then(parse_iso_timestamp_ms)
+        .or_else(|| item.get("created_at").and_then(Value::as_i64));
+    let updated_at = item
+        .get("lastModifiedDateTime")
+        .or_else(|| item.get("last_modified_date_time"))
+        .and_then(Value::as_str)
+        .and_then(parse_iso_timestamp_ms)
+        .or_else(|| item.get("updated_at").and_then(Value::as_i64));
+    let completed_at = item
+        .get("completedDateTime")
+        .and_then(|d| d.get("dateTime").and_then(Value::as_str).or_else(|| d.as_str()))
+        .or_else(|| item.get("completed_datetime").and_then(Value::as_str))
+        .and_then(parse_iso_timestamp_ms)
+        .or_else(|| item.get("completed_at").and_then(Value::as_i64));
 
     Some(ParsedTask {
         list_name,
@@ -540,7 +975,9 @@ fn parse_ms_graph_task_item(item: &Value, default_list_name: &str) -> Option<Par
         completed,
         important,
         in_my_day,
+        my_day_date,
         due_date,
+        reminder_at,
         recurrence,
         steps,
         attached_path: item
@@ -548,6 +985,11 @@ fn parse_ms_graph_task_item(item: &Value, default_list_name: &str) -> Option<Par
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
+        attachments,
+        position,
+        created_at,
+        updated_at,
+        completed_at,
         source_app: "Microsoft To Do JSON".to_string(),
     })
 }
@@ -565,7 +1007,14 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                 .iter()
                 .map(|l| (l.id.clone(), l.name.clone()))
                 .collect();
-            let list_names: Vec<String> = parsed.lists.iter().map(|l| l.name.clone()).collect();
+            let explicit_lists: Vec<ExplicitListSpec> = parsed
+                .lists
+                .iter()
+                .map(|l| ExplicitListSpec {
+                    name: l.name.clone(),
+                    position: l.position.clone(),
+                })
+                .collect();
             let tasks: Vec<ParsedTask> = parsed
                 .tasks
                 .into_iter()
@@ -576,7 +1025,9 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                     completed: t.completed,
                     important: t.important,
                     in_my_day: t.in_my_day,
+                    my_day_date: t.my_day_date,
                     due_date: t.due_date,
+                    reminder_at: t.reminder_at,
                     recurrence: t.recurrence,
                     steps: t
                         .steps
@@ -584,9 +1035,15 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                         .map(|s| ParsedStep {
                             title: s.title,
                             completed: s.completed,
+                            position: String::new(),
                         })
                         .collect(),
                     attached_path: t.attached_path,
+                    attachments: t.attachments,
+                    position: t.position,
+                    created_at: if t.created_at > 0 { Some(t.created_at) } else { None },
+                    updated_at: if t.updated_at > 0 { Some(t.updated_at) } else { None },
+                    completed_at: t.completed_at,
                     source_app: if t.source_app.is_empty() {
                         "Tools3000 Backup".to_string()
                     } else {
@@ -594,7 +1051,14 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                     },
                 })
                 .collect();
-            return commit_parsed_batch(store, "Tools3000 JSON Backup", &list_names, tasks, Vec::new());
+            return commit_parsed_batch(
+                store,
+                "Tools3000 JSON Backup",
+                &explicit_lists,
+                true,
+                tasks,
+                Vec::new(),
+            );
         }
     }
 
@@ -616,7 +1080,7 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
         });
 
     if let Some(lists_arr) = nested_lists {
-        let mut list_names = Vec::new();
+        let mut explicit_lists = Vec::new();
         let mut tasks = Vec::new();
         for list_obj in lists_arr {
             let lname = list_obj
@@ -626,8 +1090,17 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
+            let lpos = list_obj
+                .get("position")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if !lname.is_empty() && !is_default_inbox_list_name(lname) {
-                list_names.push(lname.to_string());
+                explicit_lists.push(ExplicitListSpec {
+                    name: lname.to_string(),
+                    position: lpos,
+                });
             }
             if let Some(t_arr) = list_obj
                 .get("tasks")
@@ -641,7 +1114,14 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                 }
             }
         }
-        return commit_parsed_batch(store, "Microsoft To Do JSON", &list_names, tasks, Vec::new());
+        return commit_parsed_batch(
+            store,
+            "Microsoft To Do JSON",
+            &explicit_lists,
+            true,
+            tasks,
+            Vec::new(),
+        );
     }
 
     // 3. Microsoft Graph 单列表任务数组：{ "value": [ ... ] } / { "tasks": [ ... ] } / [ ... ]
@@ -658,7 +1138,7 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
             tasks.push(pt);
         }
     }
-    commit_parsed_batch(store, "Microsoft To Do JSON", &[], tasks, Vec::new())
+    commit_parsed_batch(store, "Microsoft To Do JSON", &[], false, tasks, Vec::new())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -835,6 +1315,7 @@ pub fn import_from_csv_str(store: &mut TodoStore, raw_csv: &str) -> Result<Impor
                     steps.push(ParsedStep {
                         title: st.to_string(),
                         completed: done,
+                        position: String::new(),
                     });
                 }
             }
@@ -850,12 +1331,12 @@ pub fn import_from_csv_str(store: &mut TodoStore, raw_csv: &str) -> Result<Impor
             due_date,
             recurrence,
             steps,
-            attached_path: String::new(),
             source_app: "Microsoft To Do / Outlook CSV".to_string(),
+            ..Default::default()
         });
     }
 
-    commit_parsed_batch(store, "Microsoft To Do CSV", &[], tasks, Vec::new())
+    commit_parsed_batch(store, "Microsoft To Do CSV", &[], false, tasks, Vec::new())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -865,7 +1346,7 @@ pub fn import_from_csv_str(store: &mut TodoStore, raw_csv: &str) -> Result<Impor
 pub fn import_from_markdown_str(store: &mut TodoStore, raw_md: &str) -> Result<ImportSummary, String> {
     let clean = raw_md.trim_start_matches('\u{feff}');
     let mut current_list = String::new();
-    let mut list_names = Vec::new();
+    let mut explicit_lists: Vec<ExplicitListSpec> = Vec::new();
     let mut tasks: Vec<ParsedTask> = Vec::new();
 
     for line in clean.lines() {
@@ -876,7 +1357,10 @@ pub fn import_from_markdown_str(store: &mut TodoStore, raw_md: &str) -> Result<I
         if let Some(heading) = trimmed.strip_prefix("## ") {
             let name = heading.trim().to_string();
             if !name.is_empty() && !is_default_inbox_list_name(&name) {
-                list_names.push(name.clone());
+                explicit_lists.push(ExplicitListSpec {
+                    name: name.clone(),
+                    position: String::new(),
+                });
             }
             current_list = name;
             continue;
@@ -892,6 +1376,7 @@ pub fn import_from_markdown_str(store: &mut TodoStore, raw_md: &str) -> Result<I
                     last.steps.push(ParsedStep {
                         title: rest.trim().to_string(),
                         completed: true,
+                        position: String::new(),
                     });
                     continue;
                 }
@@ -900,6 +1385,7 @@ pub fn import_from_markdown_str(store: &mut TodoStore, raw_md: &str) -> Result<I
                     last.steps.push(ParsedStep {
                         title: rest.trim().to_string(),
                         completed: false,
+                        position: String::new(),
                     });
                     continue;
                 }
@@ -948,15 +1434,11 @@ pub fn import_from_markdown_str(store: &mut TodoStore, raw_md: &str) -> Result<I
                 tasks.push(ParsedTask {
                     list_name: current_list.clone(),
                     title: body,
-                    note: String::new(),
                     completed,
                     important,
-                    in_my_day: false,
                     due_date,
-                    recurrence: RecurrenceRule::None,
-                    steps: Vec::new(),
-                    attached_path: String::new(),
                     source_app: "Markdown Checklist".to_string(),
+                    ..Default::default()
                 });
             }
         }
@@ -965,7 +1447,14 @@ pub fn import_from_markdown_str(store: &mut TodoStore, raw_md: &str) -> Result<I
     if tasks.is_empty() {
         return Err("markdown_no_tasks_found".to_string());
     }
-    commit_parsed_batch(store, "Markdown Checklist", &list_names, tasks, Vec::new())
+    commit_parsed_batch(
+        store,
+        "Markdown Checklist",
+        &explicit_lists,
+        !explicit_lists.is_empty(),
+        tasks,
+        Vec::new(),
+    )
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1489,15 +1978,25 @@ pub fn import_from_microsoft_todo_sqlite(
             &["subject", "title"],
             &excluded,
         );
+        if let Some((ref t, _)) = task_table {
+            excluded.push(t.as_str());
+        }
+
+        let linked_table = pick_table(
+            &["linked_entities", "attachments", "task_attachments"],
+            &["display_name", "name", "file_name", "title"],
+            &excluded,
+        );
 
         let mut warnings = Vec::new();
         let Some((task_table_name, _)) = task_table else {
             return Err("microsoft_todo_tasks_table_not_found".to_string());
         };
 
-        // 4. 解析清单表
+        // 4. 解析清单表（按 Microsoft To Do position DESC 还原 100% 原始目录顺序，未设 position 排最后）
         let mut folder_id_to_name: HashMap<String, String> = HashMap::new();
-        let mut explicit_list_names: Vec<String> = Vec::new();
+        let mut folder_id_to_sort_asc: HashMap<String, bool> = HashMap::new();
+        let mut raw_folders: Vec<(usize, String, String)> = Vec::new();
         if let Some((ref lt_name, _)) = list_table {
             let sql = format!("SELECT * FROM {}", quote_sqlite_ident(lt_name));
             if let Ok((cols, rows)) = conn.query_rows(&sql) {
@@ -1506,8 +2005,10 @@ pub fn import_from_microsoft_todo_sqlite(
                 let col_name = find_col_idx(&cols, &["name", "display_name", "title", "subject"]);
                 let col_del = find_col_idx(&cols, &["deleted", "is_deleted"]);
                 let col_wellknown = find_col_idx(&cols, &["wellknown_list_name", "wellknown_name", "is_default"]);
+                let col_pos = find_col_idx(&cols, &["position", "order_date_time", "order_index"]);
+                let col_sort_dir = find_col_idx(&cols, &["sorting_direction", "sort_direction"]);
 
-                for row in rows {
+                for (orig_idx, row) in rows.into_iter().enumerate() {
                     if let Some(di) = col_del {
                         if parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
                             continue;
@@ -1527,24 +2028,50 @@ pub fn import_from_microsoft_todo_sqlite(
                         .unwrap_or("")
                         .trim()
                         .to_ascii_lowercase();
+                    let pos = col_pos
+                        .and_then(|i| row.get(i))
+                        .map(String::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let sort_asc = col_sort_dir
+                        .and_then(|i| row.get(i))
+                        .map(String::as_str)
+                        .map(|s| {
+                            let low = s.trim().to_ascii_lowercase();
+                            low == "ascending" || low == "asc"
+                        })
+                        .unwrap_or(false);
                     let mapped_name = if wk == "defaultlist" || wk == "1" || wk == "true" {
                         String::new()
                     } else {
-                        explicit_list_names.push(raw_name.to_string());
+                        raw_folders.push((orig_idx, raw_name.to_string(), pos));
                         raw_name.to_string()
                     };
                     if let Some(id_val) = col_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
                         folder_id_to_name.insert(id_val.clone(), mapped_name.clone());
+                        folder_id_to_sort_asc.insert(id_val.clone(), sort_asc);
                     }
                     if let Some(alt_val) = col_alt_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
                         folder_id_to_name.insert(alt_val.clone(), mapped_name);
+                        folder_id_to_sort_asc.insert(alt_val.clone(), sort_asc);
                     }
                 }
             }
         }
+        raw_folders.sort_by(|a, b| {
+            a.2.is_empty()
+                .cmp(&b.2.is_empty())
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let explicit_lists: Vec<ExplicitListSpec> = raw_folders
+            .into_iter()
+            .map(|(_, name, position)| ExplicitListSpec { name, position })
+            .collect();
 
-        // 5. 解析子步骤表（按外键分组）
-        let mut steps_by_task: HashMap<String, Vec<ParsedStep>> = HashMap::new();
+        // 5. 解析子步骤表（按外键分组并按 steps.position ASC 排序，空 position 排后）
+        let mut raw_steps_by_task: HashMap<String, Vec<(usize, ParsedStep)>> = HashMap::new();
         if let Some((ref st_name, _)) = step_table {
             let sql = format!("SELECT * FROM {}", quote_sqlite_ident(st_name));
             if let Ok((cols, rows)) = conn.query_rows(&sql) {
@@ -1555,9 +2082,10 @@ pub fn import_from_microsoft_todo_sqlite(
                 let col_title = find_col_idx(&cols, &["subject", "title", "display_name"]);
                 let col_done = find_col_idx(&cols, &["completed", "is_completed", "is_checked", "status"]);
                 let col_del = find_col_idx(&cols, &["deleted", "is_deleted"]);
+                let col_pos = find_col_idx(&cols, &["position", "order_index", "created_datetime"]);
 
                 if let (Some(pi), Some(ti)) = (col_parent, col_title) {
-                    for row in rows {
+                    for (orig_idx, row) in rows.into_iter().enumerate() {
                         if let Some(di) = col_del {
                             if parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
                                 continue;
@@ -1572,19 +2100,73 @@ pub fn import_from_microsoft_todo_sqlite(
                             .and_then(|i| row.get(i))
                             .map(|v| parse_bool_loose(v))
                             .unwrap_or(false);
-                        steps_by_task
+                        let pos = col_pos
+                            .and_then(|i| row.get(i))
+                            .map(String::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        raw_steps_by_task
                             .entry(parent_id.to_string())
                             .or_default()
-                            .push(ParsedStep {
-                                title: st_title.to_string(),
-                                completed: done,
-                            });
+                            .push((
+                                orig_idx,
+                                ParsedStep {
+                                    title: st_title.to_string(),
+                                    completed: done,
+                                    position: pos,
+                                },
+                            ));
+                    }
+                }
+            }
+        }
+        let mut steps_by_task: HashMap<String, Vec<ParsedStep>> =
+            HashMap::with_capacity(raw_steps_by_task.len());
+        for (task_key, mut items) in raw_steps_by_task {
+            items.sort_by(|a, b| {
+                a.1.position
+                    .is_empty()
+                    .cmp(&b.1.position.is_empty())
+                    .then_with(|| a.1.position.cmp(&b.1.position))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            steps_by_task.insert(task_key, items.into_iter().map(|(_, s)| s).collect());
+        }
+
+        // 5.5 解析任务附件表 (linked_entities)
+        let mut attachments_by_task: HashMap<String, Vec<String>> = HashMap::new();
+        if let Some((ref le_name, _)) = linked_table {
+            let sql = format!("SELECT * FROM {}", quote_sqlite_ident(le_name));
+            if let Ok((cols, rows)) = conn.query_rows(&sql) {
+                let col_parent = find_col_idx(
+                    &cols,
+                    &["task_local_id", "task_id", "parent_id", "task_server_id"],
+                );
+                let col_name = find_col_idx(&cols, &["display_name", "name", "file_name", "title"]);
+                let col_del = find_col_idx(&cols, &["deleted", "is_deleted"]);
+                if let (Some(pi), Some(ni)) = (col_parent, col_name) {
+                    for row in rows {
+                        if let Some(di) = col_del {
+                            if parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
+                                continue;
+                            }
+                        }
+                        let parent_id = row.get(pi).map(String::as_str).unwrap_or("").trim();
+                        let display_name = row.get(ni).map(String::as_str).unwrap_or("").trim();
+                        if parent_id.is_empty() || display_name.is_empty() {
+                            continue;
+                        }
+                        let entry = attachments_by_task.entry(parent_id.to_string()).or_default();
+                        if !entry.iter().any(|x| x.eq_ignore_ascii_case(display_name)) {
+                            entry.push(display_name.to_string());
+                        }
                     }
                 }
             }
         }
 
-        // 6. 解析任务主表
+        // 6. 解析任务主表（补齐 original_body_content、committed_date、真实时间戳、position 与附件）
         let task_sql = format!("SELECT * FROM {}", quote_sqlite_ident(&task_table_name));
         let (cols, rows) = conn.query_rows(&task_sql)?;
         let col_id = find_col_idx(&cols, &["local_id", "id", "server_id"]);
@@ -1601,21 +2183,42 @@ pub fn import_from_microsoft_todo_sqlite(
             ],
         );
         let col_title = find_col_idx(&cols, &["subject", "title"]);
-        let col_note = find_col_idx(&cols, &["body_content", "note", "notes", "body"]);
+        let col_note_primary = find_col_idx(&cols, &["body_content", "note", "notes", "body"]);
+        let col_note_original = find_col_idx(&cols, &["original_body_content", "body_preview"]);
         let col_done = find_col_idx(&cols, &["completed", "is_completed", "status"]);
         let col_imp = find_col_idx(&cols, &["importance", "is_important", "starred", "priority"]);
         let col_due = find_col_idx(&cols, &["due_date", "due_datetime", "due_date_time", "due"]);
-        let col_my_day = find_col_idx(&cols, &["committed_day", "is_in_my_day", "my_day_date"]);
+        let col_my_day = find_col_idx(
+            &cols,
+            &["committed_date", "committed_day", "is_in_my_day", "my_day_date"],
+        );
         let col_recur = find_col_idx(&cols, &["recurrence_type", "recurrence"]);
         let col_del = find_col_idx(&cols, &["deleted", "is_deleted"]);
+        let col_pos = find_col_idx(&cols, &["position", "order_date_time"]);
+        let col_created = find_col_idx(
+            &cols,
+            &["created_datetime", "created_date_time", "created_at", "creation_time"],
+        );
+        let col_completed_at = find_col_idx(
+            &cols,
+            &["completed_datetime", "completed_date_time", "completed_at"],
+        );
+        let col_reminder = find_col_idx(
+            &cols,
+            &["reminder_datetime", "reminder_date_time", "reminder_at"],
+        );
+        let col_updated = find_col_idx(
+            &cols,
+            &["last_modified_date_time", "last_modified_datetime", "updated_at"],
+        );
 
         let Some(ti) = col_title else {
             return Err("microsoft_todo_title_column_missing".to_string());
         };
 
         let today = today_iso_date();
-        let mut parsed_tasks = Vec::new();
-        for row in rows {
+        let mut indexed_tasks: Vec<(usize, String, bool, ParsedTask)> = Vec::new();
+        for (orig_idx, row) in rows.into_iter().enumerate() {
             if let Some(di) = col_del {
                 if parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
                     continue;
@@ -1631,6 +2234,10 @@ pub fn import_from_microsoft_todo_sqlite(
                 .unwrap_or("")
                 .trim();
             let list_name = folder_id_to_name.get(folder_key).cloned().unwrap_or_default();
+            let sort_asc = folder_id_to_sort_asc
+                .get(folder_key)
+                .copied()
+                .unwrap_or(false);
 
             let completed = col_done
                 .and_then(|i| row.get(i))
@@ -1638,31 +2245,66 @@ pub fn import_from_microsoft_todo_sqlite(
                 .unwrap_or(false);
             let important = col_imp
                 .and_then(|i| row.get(i))
-                .map(|v| v.trim() == "2" || parse_bool_loose(v))
+                .map(|v| parse_ms_importance(v))
                 .unwrap_or(false);
-            let note = col_note
+
+            // 优先取 body_content，若为空回退至 original_body_content，再做 HTML 与 \r\n 清洗
+            let raw_note_primary = col_note_primary
                 .and_then(|i| row.get(i))
-                .map(|v| strip_simple_html(v))
-                .unwrap_or_default();
+                .map(String::as_str)
+                .unwrap_or("");
+            let raw_note = if !raw_note_primary.trim().is_empty() {
+                raw_note_primary
+            } else {
+                col_note_original
+                    .and_then(|i| row.get(i))
+                    .map(String::as_str)
+                    .unwrap_or("")
+            };
+            let note = strip_simple_html(raw_note);
+
             let due_date = col_due
                 .and_then(|i| row.get(i))
                 .map(|v| normalize_loose_date(v))
                 .unwrap_or_default();
-            let in_my_day = col_my_day
+
+            let (in_my_day, my_day_date) = col_my_day
                 .and_then(|i| row.get(i))
                 .map(|v| {
                     let norm_d = normalize_loose_date(v);
                     if !norm_d.is_empty() {
-                        norm_d == today
+                        (norm_d == today, norm_d)
+                    } else if parse_bool_loose(v) {
+                        (true, today.clone())
                     } else {
-                        parse_bool_loose(v)
+                        (false, String::new())
                     }
                 })
-                .unwrap_or(false);
+                .unwrap_or((false, String::new()));
+
             let recurrence = col_recur
                 .and_then(|i| row.get(i))
                 .map(|v| parse_recurrence_str(v))
                 .unwrap_or(RecurrenceRule::None);
+            let position = col_pos
+                .and_then(|i| row.get(i))
+                .map(String::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let created_at = col_created
+                .and_then(|i| row.get(i))
+                .and_then(|v| parse_iso_timestamp_ms(v));
+            let completed_at = col_completed_at
+                .and_then(|i| row.get(i))
+                .and_then(|v| parse_iso_timestamp_ms(v));
+            let reminder_at = col_reminder
+                .and_then(|i| row.get(i))
+                .map(|v| normalize_reminder_at(v))
+                .unwrap_or_default();
+            let updated_at = col_updated
+                .and_then(|i| row.get(i))
+                .and_then(|v| parse_iso_timestamp_ms(v));
 
             let mut steps = Vec::new();
             if let Some(tid) = col_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
@@ -1678,20 +2320,75 @@ pub fn import_from_microsoft_todo_sqlite(
                 }
             }
 
-            parsed_tasks.push(ParsedTask {
-                list_name,
-                title: title.to_string(),
-                note,
-                completed,
-                important,
-                in_my_day,
-                due_date,
-                recurrence,
-                steps,
-                attached_path: String::new(),
-                source_app: "Microsoft To Do Local".to_string(),
-            });
+            let mut attachments = Vec::new();
+            if let Some(tid) = col_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
+                if let Some(atts) = attachments_by_task.remove(tid) {
+                    attachments.extend(atts);
+                }
+            }
+            if attachments.is_empty() {
+                if let Some(tid) = col_alt_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
+                    if let Some(atts) = attachments_by_task.remove(tid) {
+                        attachments.extend(atts);
+                    }
+                }
+            }
+
+            indexed_tasks.push((
+                orig_idx,
+                folder_key.to_string(),
+                sort_asc,
+                ParsedTask {
+                    list_name,
+                    title: title.to_string(),
+                    note,
+                    completed,
+                    important,
+                    in_my_day,
+                    my_day_date,
+                    due_date,
+                    reminder_at,
+                    recurrence,
+                    steps,
+                    attached_path: String::new(),
+                    attachments,
+                    position,
+                    created_at,
+                    updated_at,
+                    completed_at,
+                    source_app: "Microsoft To Do Local".to_string(),
+                },
+            ));
         }
+
+        // 按所属清单分组及各自的 sorting_direction（默认 DESC，显式 ASCENDING 时 ASC）排序
+        let list_rank: HashMap<String, usize> = explicit_lists
+            .iter()
+            .enumerate()
+            .map(|(i, spec)| (normalize_list_key(&spec.name), i))
+            .collect();
+        indexed_tasks.sort_by(|a, b| {
+            let ra = list_rank
+                .get(&normalize_list_key(&a.3.list_name))
+                .copied()
+                .unwrap_or(usize::MAX);
+            let rb = list_rank
+                .get(&normalize_list_key(&b.3.list_name))
+                .copied()
+                .unwrap_or(usize::MAX);
+            ra.cmp(&rb)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.3.position.is_empty().cmp(&b.3.position.is_empty()))
+                .then_with(|| {
+                    if a.2 {
+                        a.3.position.cmp(&b.3.position)
+                    } else {
+                        b.3.position.cmp(&a.3.position)
+                    }
+                })
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let parsed_tasks: Vec<ParsedTask> = indexed_tasks.into_iter().map(|(_, _, _, t)| t).collect();
 
         if parsed_tasks.is_empty() {
             warnings.push(format!(
@@ -1702,7 +2399,8 @@ pub fn import_from_microsoft_todo_sqlite(
         commit_parsed_batch(
             store,
             "Microsoft To Do (本机数据库)",
-            &explicit_list_names,
+            &explicit_lists,
+            true,
             parsed_tasks,
             warnings,
         )
@@ -1783,4 +2481,360 @@ pub(crate) fn create_mock_microsoft_todo_sqlite(path: &Path) -> Result<(), Strin
         "#,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{LIST_ALL, LIST_PLANNED};
+    use crate::store::QuickAddParams;
+
+    fn temp_import_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "tools3000_todo_ie_{tag}_{}_{}",
+            std::process::id(),
+            now_unix_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir temp test dir");
+        dir
+    }
+
+    #[cfg(windows)]
+    fn build_realistic_ms_todo_db(path: &Path, today: &str) -> Result<(), String> {
+        let sqlite = win_sqlite_bridge::DynSqlite::load()?;
+        let conn = sqlite.open_readwrite_create(path)?;
+        let sql = format!(
+            r#"
+            CREATE TABLE task_folders (
+                local_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                wellknown_list_name TEXT,
+                position TEXT,
+                sorting_order TEXT DEFAULT 'STORED_POSITION',
+                sorting_direction TEXT DEFAULT 'DESCENDING',
+                deleted INTEGER DEFAULT 0
+            );
+            CREATE TABLE tasks (
+                local_id TEXT PRIMARY KEY,
+                task_folder_local_id TEXT,
+                subject TEXT NOT NULL,
+                body_content TEXT,
+                original_body_content TEXT,
+                completed INTEGER DEFAULT 0,
+                importance INTEGER DEFAULT 0,
+                due_date TEXT,
+                committed_date TEXT,
+                recurrence_type TEXT,
+                position TEXT,
+                created_datetime TEXT,
+                completed_datetime TEXT,
+                reminder_datetime TEXT,
+                last_modified_date_time TEXT,
+                deleted INTEGER DEFAULT 0
+            );
+            CREATE TABLE steps (
+                local_id TEXT PRIMARY KEY,
+                task_local_id TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                completed INTEGER DEFAULT 0,
+                position TEXT,
+                deleted INTEGER DEFAULT 0
+            );
+            CREATE TABLE linked_entities (
+                local_id TEXT PRIMARY KEY,
+                task_local_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                entity_type TEXT,
+                deleted INTEGER DEFAULT 0
+            );
+
+            INSERT INTO task_folders VALUES ('f_def', 'Tasks', 'defaultList', '2022-03-01T00:00:00Z', 'STORED_POSITION', 'DESCENDING', 0);
+            INSERT INTO task_folders VALUES ('f_untitled', '无标题列表', '', '', 'STORED_POSITION', 'DESCENDING', 0);
+            INSERT INTO task_folders VALUES ('f_jm', '江门', '', '2022-03-07T05:50:08Z', 'STORED_POSITION', 'DESCENDING', 0);
+            INSERT INTO task_folders VALUES ('f_chen', '陈总', '', '2022-03-09T11:18:50Z', 'STORED_POSITION', 'DESCENDING', 0);
+            INSERT INTO task_folders VALUES ('f_ch', '辅助平台', '', '2022-03-08T09:30:00Z', 'STORED_POSITION', 'DESCENDING', 0);
+
+            -- 故意以乱序插入任务：t_low position 最小，t_high position 最大，t_star 重要星标(importance=1)
+            INSERT INTO tasks VALUES (
+                't_low', 'f_chen', '排在底部的常规任务', '', '底部备注' || char(13) || char(10) || '数量 < 10 且 > 5',
+                0, 0, '2026-12-01', '2024-01-15T00:00:00Z', '',
+                '2022-04-01T08:00:00Z', '2022-04-01T08:00:00Z', '', '2026-12-01T09:00:00Z', '2022-04-02T08:00:00Z', 0
+            );
+            INSERT INTO tasks VALUES (
+                't_high', 'f_chen', '排在顶部的常规任务', '', '<p>核心说明<br/>第二行</p>',
+                0, 0, '2026-12-30', '{today}T00:00:00Z', '',
+                '2022-04-05T08:00:00Z', '2022-04-05T08:00:00Z', '', '', '2022-04-05T09:00:00Z', 0
+            );
+            INSERT INTO tasks VALUES (
+                't_star', 'f_chen', '星标置顶任务', '', '星标备注',
+                0, 1, '', '', '',
+                '2022-04-02T08:00:00Z', '2022-04-02T08:00:00Z', '', '', '2022-04-02T09:00:00Z', 0
+            );
+            INSERT INTO tasks VALUES (
+                't_done_old', 'f_chen', '较早完成任务', '', '',
+                1, 0, '', '', '',
+                '2022-04-09T08:00:00Z', '2022-04-01T01:00:00Z', '2023-05-01T10:00:00Z', '', '2023-05-01T10:00:00Z', 0
+            );
+            INSERT INTO tasks VALUES (
+                't_done_new', 'f_chen', '较晚完成任务', '', '',
+                1, 0, '', '', '',
+                '2022-04-01T08:00:00Z', '2022-04-01T02:00:00Z', '2025-08-12T18:30:00Z', '', '2025-08-12T18:30:00Z', 0
+            );
+
+            -- 子步骤乱序插入，必须按 position ASC 还原（空 position 排最后）
+            INSERT INTO steps VALUES ('st3', 't_high', '第三步', 0, '2022-04-05T08:03:00Z', 0);
+            INSERT INTO steps VALUES ('st_empty', 't_high', '无排序尾步', 0, '', 0);
+            INSERT INTO steps VALUES ('st1', 't_high', '第一步', 1, '2022-04-05T08:01:00Z', 0);
+            INSERT INTO steps VALUES ('st2', 't_high', '第二步', 0, '2022-04-05T08:02:00Z', 0);
+
+            -- 关联附件（包含 1 条已删除行应被忽略）
+            INSERT INTO linked_entities VALUES ('att1', 't_high', '禁用SAP_ID.png', 'File', 0);
+            INSERT INTO linked_entities VALUES ('att2', 't_high', '关联分录.docx', 'File', 0);
+            INSERT INTO linked_entities VALUES ('att_del', 't_high', '已删旧图.jpg', 'File', 1);
+            "#
+        );
+        conn.exec_batch(&sql)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ms_todo_sqlite_restores_exact_folder_task_step_order_and_all_fields() {
+        let dir = temp_import_dir("exact_order_and_fields");
+        let db_file = dir.join("todosqlite.db");
+        let today = today_iso_date();
+        build_realistic_ms_todo_db(&db_file, &today).expect("build realistic ms todo db");
+
+        let mut store = TodoStore::open(dir.join("store")).expect("open store");
+        let summary = import_from_microsoft_todo_sqlite(&mut store, &db_file).expect("import db");
+        assert_eq!(summary.lists_imported, 4);
+        assert_eq!(summary.tasks_imported, 5);
+        assert_eq!(summary.steps_imported, 4);
+        assert_eq!(summary.attachments_imported, 2);
+        assert_eq!(summary.skipped_duplicates, 0);
+
+        // 1. 清单严格按 position DESC 排列，无 position 的排最后
+        let list_names: Vec<&str> = store
+            .database()
+            .lists
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect();
+        assert_eq!(list_names, vec!["陈总", "辅助平台", "江门", "无标题列表"]);
+
+        // 2. 清单内任务严格按：未完成重要置顶 -> position DESC，已完成按 completed_at DESC
+        let chen_id = store.database().lists[0].id.clone();
+        let tasks = store.query_tasks(&chen_id, "");
+        let titles: Vec<&str> = tasks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "星标置顶任务",
+                "排在顶部的常规任务",
+                "排在底部的常规任务",
+                "较晚完成任务",
+                "较早完成任务",
+            ]
+        );
+
+        // 3. 验证 original_body_content、HTML + \r\n 清洗、committed_date、真实时间戳、步骤顺序、附件
+        let t_high = tasks.iter().find(|t| t.title == "排在顶部的常规任务").unwrap();
+        assert_eq!(t_high.note, "核心说明\n第二行");
+        assert!(t_high.in_my_day);
+        assert_eq!(t_high.my_day_date, today);
+        assert_eq!(t_high.position, "2022-04-05T08:00:00Z");
+        assert_eq!(
+            t_high.steps.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
+            vec!["第一步", "第二步", "第三步", "无排序尾步"]
+        );
+        assert_eq!(t_high.attachments, vec!["禁用SAP_ID.png", "关联分录.docx"]);
+
+        let t_low = tasks.iter().find(|t| t.title == "排在底部的常规任务").unwrap();
+        assert_eq!(t_low.note, "底部备注\n数量 < 10 且 > 5");
+        assert!(!t_low.important);
+        assert!(!t_low.in_my_day);
+        assert_eq!(t_low.my_day_date, "2024-01-15");
+        assert_eq!(t_low.reminder_at, "2026-12-01T09:00:00Z");
+        assert_eq!(
+            t_low.created_at,
+            parse_iso_timestamp_ms("2022-04-01T08:00:00Z").unwrap()
+        );
+
+        let t_star = tasks.iter().find(|t| t.title == "星标置顶任务").unwrap();
+        assert!(t_star.important);
+
+        let t_done_new = tasks.iter().find(|t| t.title == "较晚完成任务").unwrap();
+        assert_eq!(
+            t_done_new.completed_at,
+            parse_iso_timestamp_ms("2025-08-12T18:30:00Z")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reimport_repairs_legacy_out_of_order_lists_tasks_notes_steps_and_attachments_without_duplicates()
+    {
+        let dir = temp_import_dir("reimport_repair");
+        let db_file = dir.join("todosqlite.db");
+        let today = today_iso_date();
+        build_realistic_ms_todo_db(&db_file, &today).expect("build realistic ms todo db");
+
+        // 模拟用户旧版本乱序导入后的历史数据：目录颠倒、无 position、无备注、无附件、步骤倒序，外加用户自建清单
+        let mut store = TodoStore::open(dir.join("store")).expect("open store");
+        let _custom_local = store.create_list("我的本地自建清单", "rose", "folder").unwrap();
+        let _old_jm = store.create_list("江门", "blue", "list").unwrap();
+        let old_chen = store.create_list("陈总", "blue", "list").unwrap();
+        let mut legacy_db = store.database().clone();
+        for l in &mut legacy_db.lists {
+            l.position.clear();
+        }
+        legacy_db.tasks.push(TodoTask {
+            id: next_unique_id("task"),
+            list_id: old_chen.id.clone(),
+            title: "排在顶部的常规任务".into(),
+            note: String::new(),
+            completed: false,
+            important: false,
+            in_my_day: false,
+            my_day_date: String::new(),
+            due_date: String::new(),
+            reminder_at: String::new(),
+            recurrence: RecurrenceRule::None,
+            steps: vec![
+                TodoStep { id: "s_a".into(), title: "无排序尾步".into(), completed: false },
+                TodoStep { id: "s_b".into(), title: "第三步".into(), completed: false },
+                TodoStep { id: "s_c".into(), title: "第二步".into(), completed: false },
+                TodoStep { id: "s_d".into(), title: "第一步".into(), completed: true },
+            ],
+            tags: Vec::new(),
+            attached_path: String::new(),
+            source_app: "Microsoft To Do Local".into(),
+            created_at: 1000,
+            updated_at: 1000,
+            completed_at: None,
+            position: String::new(),
+            attachments: Vec::new(),
+        });
+        legacy_db.tasks.push(TodoTask {
+            id: next_unique_id("task"),
+            list_id: old_chen.id.clone(),
+            title: "排在底部的常规任务".into(),
+            note: String::new(),
+            completed: false,
+            important: false,
+            in_my_day: false,
+            my_day_date: String::new(),
+            due_date: String::new(),
+            reminder_at: String::new(),
+            recurrence: RecurrenceRule::None,
+            steps: Vec::new(),
+            tags: Vec::new(),
+            attached_path: String::new(),
+            source_app: "Microsoft To Do Local".into(),
+            created_at: 2000,
+            updated_at: 2000,
+            completed_at: None,
+            position: String::new(),
+            attachments: Vec::new(),
+        });
+        store.replace_all_and_compact(legacy_db).unwrap();
+
+        // 执行重导修复：原有 2 条任务应原地补齐（0 重复新增），其余 3 条任务新增
+        let repaired = import_from_microsoft_todo_sqlite(&mut store, &db_file).expect("repair import");
+        assert_eq!(repaired.tasks_imported, 3);
+        assert_eq!(repaired.skipped_duplicates, 2);
+        assert_eq!(repaired.tasks_updated, 2);
+        assert_eq!(repaired.attachments_imported, 2);
+
+        // 目录顺序已原地修正：导入清单按 position DESC 排在前，本地自建清单保序留在后
+        let names: Vec<&str> = store.database().lists.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["陈总", "辅助平台", "江门", "无标题列表", "我的本地自建清单"]
+        );
+
+        // 原旧任务备注、附件、position、倒序步骤均已被原地修正且无重复任务
+        let chen_tasks = store.query_tasks(&old_chen.id, "");
+        assert_eq!(chen_tasks.len(), 5);
+        assert_eq!(chen_tasks[1].title, "排在顶部的常规任务");
+        assert_eq!(chen_tasks[1].note, "核心说明\n第二行");
+        assert_eq!(chen_tasks[1].attachments, vec!["禁用SAP_ID.png", "关联分录.docx"]);
+        assert_eq!(
+            chen_tasks[1].steps.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
+            vec!["第一步", "第二步", "第三步", "无排序尾步"]
+        );
+        assert_eq!(chen_tasks[2].title, "排在底部的常规任务");
+        assert_eq!(chen_tasks[2].note, "底部备注\n数量 < 10 且 > 5");
+        assert_eq!(chen_tasks[2].reminder_at, "2026-12-01T09:00:00Z");
+
+        // 第 3 次重导应完全幂等（0 新增、0 更新）
+        let third = import_from_microsoft_todo_sqlite(&mut store, &db_file).expect("third import");
+        assert_eq!(third.tasks_imported, 0);
+        assert_eq!(third.skipped_duplicates, 5);
+        assert_eq!(third.tasks_updated, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn query_tasks_planned_vs_list_ordering_and_total_order_safety() {
+        let dir = temp_import_dir("sort_total_order");
+        let mut store = TodoStore::open(&dir).expect("open store");
+        let list = store.create_list("混合排序测试", "blue", "list").unwrap();
+        let _ = store
+            .add_task(QuickAddParams {
+                title: "A_早截止_低pos".into(),
+                list_id: list.id.clone(),
+                due_date: "2026-12-01".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let _ = store
+            .add_task(QuickAddParams {
+                title: "B_晚截止_高pos".into(),
+                list_id: list.id.clone(),
+                due_date: "2026-12-20".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let _ = store
+            .add_task(QuickAddParams {
+                title: "C_无pos_高created".into(),
+                list_id: list.id.clone(),
+                due_date: "2026-12-10".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let mut db = store.database().clone();
+        db.tasks[0].position = "2022-01-01T00:00:00Z".into();
+        db.tasks[0].created_at = 100;
+        db.tasks[1].position = "2025-01-01T00:00:00Z".into();
+        db.tasks[1].created_at = 50;
+        db.tasks[2].position.clear();
+        db.tasks[2].created_at = 999_999;
+        store.replace_all_and_compact(db).unwrap();
+
+        // 自定义清单按 position DESC（空 position 排后），不受 due_date 打乱
+        let by_list = store.query_tasks(&list.id, "");
+        assert_eq!(
+            by_list.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            vec!["B_晚截止_高pos", "A_早截止_低pos", "C_无pos_高created"]
+        );
+
+        // 已计划视图按 due_date ASC
+        let planned = store.query_tasks(LIST_PLANNED, "");
+        assert_eq!(
+            planned.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            vec!["A_早截止_低pos", "C_无pos_高created", "B_晚截止_高pos"]
+        );
+
+        // 搜索视图也能无 panic 稳定返回
+        let all = store.query_tasks(LIST_ALL, "pos");
+        assert_eq!(all.len(), 3);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
