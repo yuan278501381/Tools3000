@@ -460,7 +460,15 @@
     "uiFontTitle": "Carattere interfaccia",
     "uiFontDesc": "Usa il font integrato Noto Sans SC (isolato da font locali danneggiati) oppure passa ai font nativi di Windows.",
     "uiFontBundled": "Noto Sans SC integrato (Consigliato)",
-    "uiFontSystem": "Predefinito di sistema (Windows)"
+    "uiFontSystem": "Predefinito di sistema (Windows)",
+    "uiEngineTitle": "Motore di rendering dell’interfaccia",
+    "uiEngineDesc": "Attualmente in esecuzione con WebView2 Classico. Passa senza interruzioni a GPUI 0.3 Nativo senza riavviare Tools3000.",
+    "uiEngineWebView2": "WebView2 Classico",
+    "uiEngineCurrentTip": "Motore di rendering attualmente attivo",
+    "uiEngineSwitchToGpui": "Passa a GPUI 0.3 Nativo",
+    "uiEngineSwitchingBtn": "Cambio in corso...",
+    "uiEngineSwitchingGpui": "Passaggio fluido al motore GPUI 0.3 Nativo...",
+    "uiEngineSwitchFailed": "Impossibile cambiare il motore di rendering dell’interfaccia"
   },
   "plugins": {
     "capabilities": "Funzionalità del modulo",

@@ -460,7 +460,15 @@
     "uiFontTitle": "Oberflächenschrift",
     "uiFontDesc": "Verwendet die integrierte scharfe Noto Sans SC (isoliert von fehlerhaften lokalen Schriften) oder native Windows-Systemschriften.",
     "uiFontBundled": "Integrierte Noto Sans SC (Empfohlen)",
-    "uiFontSystem": "Systemstandard (Windows)"
+    "uiFontSystem": "Systemstandard (Windows)",
+    "uiEngineTitle": "Oberflächen-Rendering-Engine",
+    "uiEngineDesc": "Derzeit läuft WebView2 Klassisch. Wechseln Sie nahtlos zu GPUI 0.3 Nativ, ohne Tools3000 neu zu starten.",
+    "uiEngineWebView2": "WebView2 Klassisch",
+    "uiEngineCurrentTip": "Derzeit aktive Rendering-Engine",
+    "uiEngineSwitchToGpui": "Zu GPUI 0.3 Nativ wechseln",
+    "uiEngineSwitchingBtn": "Wird gewechselt...",
+    "uiEngineSwitchingGpui": "Wechsle nahtlos zur nativen GPUI 0.3 Engine...",
+    "uiEngineSwitchFailed": "Wechsel der Oberflächen-Rendering-Engine fehlgeschlagen"
   },
   "plugins": {
     "capabilities": "Modulfunktionen",

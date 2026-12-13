@@ -9,9 +9,9 @@
 //                                hotcorner/text_expander/window_manager/keyboard_remapper/search/
 //                                dialog_enhancer/file_locksmith/picasa_viewer/keycast/spotlight/remote_boost)。
 //
-// 视觉与体验铁律：
-//   1. 100% 官方 Lucide 矢量图标，0 原生 Unicode Emoji，0 彩虹糖花哨底块；
-//   2. 统一人体工学控件高度 (30px / 34px / 36px)，全面禁用压扁按钮；
+// 视觉与体验铁律（Arke × Argus 静谧精密桌面美学）：
+//   1. 纯中性外框 (#F3F3F3 / #101012) + 嵌入式 r_8 纸张 (#FBFBFB / #18191B) + 1px 扁平卡片，零厚重阴影；
+//   2. 100% 官方 Lucide 矢量图标，0 原生 Unicode Emoji，强调色面积严格克制 (<5%)，全分段器采用中性灰白槽；
 //   3. 100% 真实 C++ IPC 读写闭环，0 假只读、0 Choice 选项截断、0 裸英文错误码泄漏。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -27,9 +27,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, hsla, px, rgb, AnyElement, AppContext as _, Context, Div, Entity, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, hsla, px, rgb, AnyElement, AppContext as _, Context, Div, ElementId, Entity,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
@@ -49,11 +50,12 @@ use crate::assets_icons::{lucide_svg, nav_icon_name, t3k_icon_path};
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
 use crate::theme_bridge::{apply_gpui_theme, detect_system_dark_mode, GpuiPalette, ACCENT_PRESETS};
 use crate::ui_primitives::{
-    animated_page_enter, brand_logo_badge, elevated_card, floating_shadows, friendly_backend_error,
-    header_icon_badge, kbd_combo, mono_nav_icon, pill_shadows, pulsing_status_pill,
-    section_heading, status_pill, BTN_H_COMFORT, BTN_H_COMPACT, BTN_H_STANDARD, TAB_H_STANDARD,
+    animated_page_enter, brand_logo_badge, desktop_status_bar, elevated_card, flat_divider,
+    floating_shadows, friendly_backend_error, kbd_combo, mono_nav_icon, paper_surface,
+    pill_shadows, section_heading, segmented_item, segmented_track, BTN_H_COMFORT, BTN_H_COMPACT,
+    BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY, TAB_H_STANDARD, TITLEBAR_H,
 };
-use crate::window_shell::GpuiHostDiagnostics;
+use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
 
 #[path = "settings_pages_system.rs"]
 mod pages_system;
@@ -279,15 +281,16 @@ pub(super) fn tab_icon_name(icon_id: &str) -> &'static str {
     }
 }
 
-/// 统一构造人体工学标准高度按钮（采用 30px / 34px / 36px 显式高度，彻底杜绝压扁小按钮）
+/// 统一构造精密桌面高度按钮（26px / 30px / 32px，r_6 圆角）
 pub(super) fn std_button(id: impl Into<SharedString>, label: impl Into<SharedString>, height: f32) -> Button {
     Button::new(id.into())
         .h(px(height))
-        .px(px(13.0))
+        .px(px(11.0))
+        .rounded(px(R_CONTROL))
         .label(label.into())
 }
 
-/// 统一构造 36x36 或 34x34 图标按钮（带 tooltip）
+/// 统一构造中性幽灵图标按钮（带 tooltip，r_6 圆角）
 pub(super) fn icon_button(
     id: impl Into<SharedString>,
     lucide_name: &str,
@@ -297,8 +300,98 @@ pub(super) fn icon_button(
     Button::new(id.into())
         .ghost()
         .size(px(size_px))
+        .rounded(px(R_CONTROL))
         .icon(t3k_btn_icon(lucide_name))
         .tooltip(tip.into())
+}
+
+/// 多项可折行中性单选芯片（选中态白底 + 1.5px 细描边 + 勾选微图标，彻底消除实心纯蓝块）
+pub(super) fn selectable_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    active: bool,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let el = h_flex()
+        .id(id)
+        .h(px(BTN_H_COMPACT))
+        .px(px(10.0))
+        .rounded(px(R_CONTROL))
+        .gap(px(5.0))
+        .items_center()
+        .cursor_pointer()
+        .bg(pal.surface_bg)
+        .text_size(px(12.2))
+        .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+        .text_color(if active { pal.accent_text } else { pal.text_secondary });
+
+    if active {
+        el.border(px(1.5))
+            .border_color(pal.accent)
+            .child(lucide_svg("check", 12.0).text_color(pal.accent_text))
+            .child(label.into())
+    } else {
+        el.border_1()
+            .border_color(pal.border_subtle)
+            .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
+            .child(label.into())
+    }
+}
+
+/// 带单色图标的中性分段页签项（与 segmented_track / segmented_item 完全同源）
+pub(super) fn segmented_icon_item(
+    id: impl Into<ElementId>,
+    icon_name: &str,
+    label: impl Into<String>,
+    active: bool,
+    height_px: f32,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let fg = if active { pal.text_primary } else { pal.text_secondary };
+    let el = h_flex()
+        .id(id)
+        .h(px(height_px))
+        .px(px(11.0))
+        .rounded(px(5.0))
+        .gap(px(6.0))
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+        .text_color(fg);
+
+    let el = if active {
+        el.bg(pal.control_active)
+            .border_1()
+            .border_color(pal.border_hairline)
+            .shadow(pill_shadows(pal.dark))
+    } else {
+        el.hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
+    };
+
+    el.child(lucide_svg(icon_name, 13.5).text_color(fg))
+        .child(label.into())
+}
+
+/// Arke 扁平列表行尾极轻删除按钮（常态低噪点浅灰，hover 才显语义红）
+pub(super) fn flat_trash_button(
+    id: impl Into<ElementId>,
+    tip: &'static str,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(26.0))
+        .rounded(px(R_CONTROL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(pal.text_muted)
+        .hover(move |s| s.bg(pal.wash).text_color(pal.danger))
+        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+        .child(lucide_svg("trash-2", 13.5).text_color(pal.text_muted))
 }
 
 /// 将 GPUI KeyDownEvent 规范化为 C++ HotkeyDef 可解析的标准快捷键串（如 "Ctrl+Shift+A" / "F1"）
@@ -402,7 +495,7 @@ pub(super) fn parse_hex_color(raw: &str) -> Option<u32> {
     }
 }
 
-/// 通用指标小卡片（供系统页与工具页复用，保持统一克制高级质感）
+/// 通用扁平精密指标小卡（r_8 + 1px 细线 + 0 阴影，供系统页与工具页复用）
 pub(super) fn metric_tile(
     label: impl Into<String>,
     value: impl Into<String>,
@@ -412,14 +505,14 @@ pub(super) fn metric_tile(
 ) -> Div {
     v_flex()
         .flex_1()
-        .min_w(px(130.0))
+        .min_w(px(124.0))
         .px(px(14.0))
-        .py(px(12.0))
-        .rounded(px(11.0))
-        .bg(pal.surface_elevated)
+        .py(px(11.0))
+        .rounded(px(R_CARD))
+        .bg(pal.surface_bg)
         .border_1()
-        .border_color(pal.border_hairline)
-        .gap(px(4.0))
+        .border_color(pal.border_subtle)
+        .gap(px(3.0))
         .child(
             div()
                 .text_size(px(12.0))
@@ -429,16 +522,16 @@ pub(super) fn metric_tile(
         )
         .child(
             div()
-                .text_size(px(17.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(if accent_value { pal.accent } else { pal.text_primary })
+                .text_size(px(16.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if accent_value { pal.accent_text } else { pal.text_primary })
                 .child(value.into()),
         )
         .when_some(sub, |col, s| {
             col.child(
                 div()
                     .text_size(px(11.5))
-                    .text_color(pal.text_secondary)
+                    .text_color(pal.text_muted)
                     .child(s),
             )
         })
@@ -644,7 +737,7 @@ impl SettingsAppView {
             })
         };
 
-        let search_input = mk_input("搜索设置、模块或快捷键...", false, window, cx);
+        let search_input = mk_input("搜索设置或快捷键...", false, window, cx);
         let backup_folder_input = mk_input("选择本地同步盘目录（如 OneDrive / Dropbox 文件夹）", false, window, cx);
         let backup_webdav_url_input = mk_input("WebDAV 地址（如 https://dav.example.com/Tools3000）", false, window, cx);
         let backup_webdav_user_input = mk_input("WebDAV 用户名 / 邮箱", false, window, cx);
@@ -2183,13 +2276,13 @@ impl SettingsAppView {
         if def.kind == ControlKind::InfoBanner {
             return h_flex()
                 .w_full()
-                .px(px(18.0))
-                .py(px(14.0))
-                .when(!is_first, |r| r.border_t_1().border_color(pal.border_hairline))
+                .px(px(16.0))
+                .py(px(12.0))
+                .when(!is_first, |r| r.border_t_1().border_color(pal.divider))
                 .gap(px(10.0))
                 .items_start()
-                .bg(pal.accent_soft)
-                .child(lucide_svg("info", 16.0).text_color(pal.accent))
+                .bg(pal.surface_elevated)
+                .child(lucide_svg("info", 15.0).text_color(pal.accent_text))
                 .child(
                     v_flex()
                         .flex_1()
@@ -2204,8 +2297,8 @@ impl SettingsAppView {
                         .when(!def.desc_fallback_zh.is_empty(), |c| {
                             c.child(
                                 div()
-                                    .text_size(px(12.5))
-                                    .text_color(pal.text_secondary)
+                                    .text_size(px(12.0))
+                                    .text_color(pal.text_muted)
                                     .child(def.desc_fallback_zh),
                             )
                         }),
@@ -2215,8 +2308,11 @@ impl SettingsAppView {
 
         let val = resolve_domain_value(&self.domains, def);
         let modified = is_modified(&self.domains, def);
+        let choice_use_segmented = def.kind == ControlKind::Choice
+            && def.choices.len() <= 5
+            && !def.choices.iter().any(|o| o.fallback_zh.chars().count() > 8);
         let stacked_control = is_narrow
-            || (def.kind == ControlKind::Choice && def.choices.len() > 4)
+            || (def.kind == ControlKind::Choice && !choice_use_segmented)
             || matches!(
                 def.kind,
                 ControlKind::PathPicker | ControlKind::ColorPicker | ControlKind::TextInput
@@ -2242,13 +2338,14 @@ impl SettingsAppView {
                 let max_v = def.max_val as i64;
                 let unit = def.unit;
                 h_flex()
-                    .gap(px(6.0))
+                    .gap(px(5.0))
                     .items_center()
                     .child(
                         Button::new(SharedString::from(format!("dec-{}", def.id)))
                             .outline()
-                            .h(px(32.0))
-                            .w(px(34.0))
+                            .h(px(28.0))
+                            .w(px(28.0))
+                            .rounded(px(R_CONTROL))
                             .label("-")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next = (cur - step).clamp(min_v, max_v);
@@ -2257,17 +2354,17 @@ impl SettingsAppView {
                     )
                     .child(
                         div()
-                            .min_w(px(78.0))
-                            .h(px(32.0))
+                            .min_w(px(72.0))
+                            .h(px(28.0))
                             .px(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(pal.surface_elevated)
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.input_bg)
                             .border_1()
                             .border_color(pal.border_subtle)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(13.0))
+                            .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(if unit.is_empty() {
@@ -2279,8 +2376,9 @@ impl SettingsAppView {
                     .child(
                         Button::new(SharedString::from(format!("inc-{}", def.id)))
                             .outline()
-                            .h(px(32.0))
-                            .w(px(34.0))
+                            .h(px(28.0))
+                            .w(px(28.0))
+                            .rounded(px(R_CONTROL))
                             .label("+")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next = (cur + step).clamp(min_v, max_v);
@@ -2308,13 +2406,14 @@ impl SettingsAppView {
                     format!("{display_f:.2} {unit}")
                 };
                 h_flex()
-                    .gap(px(6.0))
+                    .gap(px(5.0))
                     .items_center()
                     .child(
                         Button::new(SharedString::from(format!("fdec-{}", def.id)))
                             .outline()
-                            .h(px(32.0))
-                            .w(px(34.0))
+                            .h(px(28.0))
+                            .w(px(28.0))
+                            .rounded(px(R_CONTROL))
                             .label("-")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next_h = (cur_h - step_h).clamp(def.min_val, def.max_val);
@@ -2324,17 +2423,17 @@ impl SettingsAppView {
                     )
                     .child(
                         div()
-                            .min_w(px(88.0))
-                            .h(px(32.0))
+                            .min_w(px(82.0))
+                            .h(px(28.0))
                             .px(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(pal.surface_elevated)
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.input_bg)
                             .border_1()
                             .border_color(pal.border_subtle)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(13.0))
+                            .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(formatted),
@@ -2342,8 +2441,9 @@ impl SettingsAppView {
                     .child(
                         Button::new(SharedString::from(format!("finc-{}", def.id)))
                             .outline()
-                            .h(px(32.0))
-                            .w(px(34.0))
+                            .h(px(28.0))
+                            .w(px(28.0))
+                            .rounded(px(R_CONTROL))
                             .label("+")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next_h = (cur_h + step_h).clamp(def.min_val, def.max_val);
@@ -2354,67 +2454,58 @@ impl SettingsAppView {
                     .into_any_element()
             }
             ControlKind::Choice => {
-                // 0 截断：<=4 项用饱满 32px 分段胶囊，>4 项用 flex_wrap() 多行清晰网格
+                // 2~5 项短选项：中性灰白分段器 (segmented_track + segmented_item)
+                // 6 项及以上或长选项：中性白底 + 1.5px 细描边可折行芯片 (selectable_chip)，零实心蓝块
                 let cur_s = val
                     .as_str()
                     .map(|s| s.to_string())
                     .or_else(|| val.as_i64().map(|n| n.to_string()))
                     .or_else(|| val.as_f64().map(|f| format!("{f}")))
                     .unwrap_or_default();
-                let many = def.choices.len() > 4;
-                let mut container = h_flex().gap(px(6.0)).items_center();
-                if many {
-                    container = container.w_full().flex_wrap();
-                } else {
-                    container = container
-                        .p(px(3.0))
-                        .rounded(px(10.0))
-                        .bg(pal.surface_elevated)
-                        .border_1()
-                        .border_color(pal.border_hairline)
-                        .gap(px(3.0));
-                }
-                container
-                    .children(def.choices.iter().enumerate().map(|(idx, opt)| {
-                        let active = cur_s.eq_ignore_ascii_case(opt.value)
-                            || (cur_s.parse::<f64>().ok().zip(opt.value.parse::<f64>().ok()))
-                                .map(|(a, b)| (a - b).abs() < 1e-6)
-                                .unwrap_or(false);
-                        let next_val = opt.value;
-                        div()
-                            .id(SharedString::from(format!("ch-{}-{idx}", def.id)))
-                            .h(px(32.0))
-                            .px(px(12.0))
-                            .rounded(px(8.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(if active {
-                                pal.accent
-                            } else if many {
-                                pal.surface_elevated
-                            } else {
-                                gpui_kit::transparent_black()
-                            })
-                            .border_1()
-                            .border_color(if active {
-                                pal.accent
-                            } else if many {
-                                pal.border_hairline
-                            } else {
-                                gpui_kit::transparent_black()
-                            })
-                            .when(!active, |el| el.hover(|s| s.bg(pal.surface_hover)))
-                            .text_size(px(12.5))
-                            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                            .text_color(if active { pal.on_accent } else { pal.text_primary })
+                if choice_use_segmented {
+                    segmented_track(pal)
+                        .children(def.choices.iter().enumerate().map(|(idx, opt)| {
+                            let active = cur_s.eq_ignore_ascii_case(opt.value)
+                                || (cur_s.parse::<f64>().ok().zip(opt.value.parse::<f64>().ok()))
+                                    .map(|(a, b)| (a - b).abs() < 1e-6)
+                                    .unwrap_or(false);
+                            let next_val = opt.value;
+                            segmented_item(
+                                SharedString::from(format!("ch-{}-{idx}", def.id)),
+                                opt.fallback_zh,
+                                active,
+                                24.0,
+                                pal,
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.commit_setting(def, json!(next_val), cx);
                             }))
-                            .child(opt.fallback_zh)
-                    }))
-                    .into_any_element()
+                        }))
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .w_full()
+                        .gap(px(6.0))
+                        .flex_wrap()
+                        .items_center()
+                        .children(def.choices.iter().enumerate().map(|(idx, opt)| {
+                            let active = cur_s.eq_ignore_ascii_case(opt.value)
+                                || (cur_s.parse::<f64>().ok().zip(opt.value.parse::<f64>().ok()))
+                                    .map(|(a, b)| (a - b).abs() < 1e-6)
+                                    .unwrap_or(false);
+                            let next_val = opt.value;
+                            selectable_chip(
+                                SharedString::from(format!("ch-{}-{idx}", def.id)),
+                                opt.fallback_zh,
+                                active,
+                                pal,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.commit_setting(def, json!(next_val), cx);
+                            }))
+                        }))
+                        .into_any_element()
+                }
             }
             ControlKind::TextInput => {
                 let cur_str = val.as_str().unwrap_or("").to_string();
@@ -2459,7 +2550,7 @@ impl SettingsAppView {
                 };
                 h_flex()
                     .w_full()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
                     .items_center()
                     .flex_wrap()
                     .child(
@@ -2519,6 +2610,11 @@ impl SettingsAppView {
             }
             ControlKind::ColorPicker => {
                 let cur_col = val.as_str().unwrap_or("auto").to_string();
+                let active_label = COLOR_PICKER_SWATCHES
+                    .iter()
+                    .find(|(hv, _, _)| cur_col.eq_ignore_ascii_case(hv))
+                    .map(|(_, zh, _)| *zh)
+                    .unwrap_or("自定义");
                 h_flex()
                     .w_full()
                     .gap(px(8.0))
@@ -2528,36 +2624,42 @@ impl SettingsAppView {
                         let active = cur_col.eq_ignore_ascii_case(hex_val);
                         let swatch_hex = if *hex_val == "auto" { pal.accent_hex } else { *preview_hex };
                         let next_val = *hex_val;
-                        h_flex()
+                        let tip_lbl = *name_zh;
+                        div()
                             .id(SharedString::from(format!("col-{}-{}", def.id, hex_val)))
-                            .h(px(32.0))
-                            .px(px(10.0))
+                            .size(px(26.0))
                             .rounded(px(99.0))
-                            .gap(px(6.0))
+                            .flex()
                             .items_center()
+                            .justify_center()
                             .cursor_pointer()
-                            .bg(if active { pal.accent_soft } else { pal.surface_elevated })
-                            .border_1()
-                            .border_color(if active { pal.accent } else { pal.border_hairline })
+                            .when(active, |el| el.border_2().border_color(pal.accent))
+                            .when(!active, |el| {
+                                el.border_1()
+                                    .border_color(gpui_kit::transparent_black())
+                                    .hover(move |s| s.border_color(pal.border_strong))
+                            })
+                            .tooltip(move |w, cx| Tooltip::new(tip_lbl).build(w, cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.commit_setting(def, json!(next_val), cx);
                             }))
                             .child(
                                 div()
-                                    .size(px(13.0))
+                                    .size(px(18.0))
                                     .rounded(px(99.0))
                                     .bg(rgb(swatch_hex))
                                     .border_1()
-                                    .border_color(pal.border_strong),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                    .text_color(if active { pal.accent } else { pal.text_primary })
-                                    .child(*name_zh),
+                                    .border_color(pal.border_subtle),
                             )
                     }))
+                    .child(
+                        div()
+                            .pl(px(4.0))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_muted)
+                            .child(active_label),
+                    )
                     .into_any_element()
             }
             ControlKind::HotkeyRow => {
@@ -2574,17 +2676,17 @@ impl SettingsAppView {
 
                 v_flex()
                     .items_end()
-                    .gap(px(6.0))
+                    .gap(px(5.0))
                     .child(
                         h_flex()
-                            .gap(px(8.0))
+                            .gap(px(6.0))
                             .items_center()
                             .child(if is_rec {
                                 div()
                                     .id(SharedString::from(format!("hk-rec-{}", def.id)))
                                     .h(px(BTN_H_STANDARD))
-                                    .px(px(14.0))
-                                    .rounded(px(9.0))
+                                    .px(px(12.0))
+                                    .rounded(px(R_CONTROL))
                                     .bg(pal.accent_soft)
                                     .border_1()
                                     .border_color(pal.accent)
@@ -2595,12 +2697,12 @@ impl SettingsAppView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.cancel_hotkey_recording(cx);
                                     }))
-                                    .child(lucide_svg("keyboard", 14.0).text_color(pal.accent))
+                                    .child(lucide_svg("keyboard", 13.5).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(px(12.2))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.accent)
+                                            .text_color(pal.accent_text)
                                             .child("请按下快捷键... (Esc 取消)"),
                                     )
                                     .into_any_element()
@@ -2608,8 +2710,8 @@ impl SettingsAppView {
                                 div()
                                     .id(SharedString::from(format!("hk-btn-{}", def.id)))
                                     .h(px(BTN_H_STANDARD))
-                                    .px(px(10.0))
-                                    .rounded(px(9.0))
+                                    .px(px(9.0))
+                                    .rounded(px(R_CONTROL))
                                     .bg(pal.surface_elevated)
                                     .border_1()
                                     .border_color(if conflict.is_some() {
@@ -2617,7 +2719,7 @@ impl SettingsAppView {
                                     } else {
                                         pal.border_subtle
                                     })
-                                    .hover(|s| s.bg(pal.surface_hover).border_color(pal.accent_border))
+                                    .hover(move |s| s.bg(pal.wash).border_color(pal.border_strong))
                                     .flex()
                                     .items_center()
                                     .cursor_pointer()
@@ -2634,7 +2736,7 @@ impl SettingsAppView {
                                         SharedString::from(format!("hk-clr-{}", def.id)),
                                         "x",
                                         "清空此快捷键绑定",
-                                        BTN_H_STANDARD,
+                                        BTN_H_COMPACT,
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.apply_hotkey_binding(&hk_clear, "", cx);
@@ -2647,10 +2749,10 @@ impl SettingsAppView {
                             h_flex()
                                 .gap(px(4.0))
                                 .items_center()
-                                .child(lucide_svg("circle-alert", 13.0).text_color(pal.danger))
+                                .child(lucide_svg("circle-alert", 12.5).text_color(pal.danger))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(px(11.8))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.danger)
                                         .child(format!("冲突：{msg}")),
@@ -2668,7 +2770,7 @@ impl SettingsAppView {
                     "执行"
                 };
                 h_flex()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
                     .items_center()
                     .child(
                         std_button(
@@ -2677,7 +2779,7 @@ impl SettingsAppView {
                             BTN_H_STANDARD,
                         )
                         .when(def.danger_action, |b| b.danger())
-                        .when(!def.danger_action, |b| b.primary())
+                        .when(!def.danger_action, |b| b.outline())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.trigger_schema_action(def, false, cx);
                         })),
@@ -2702,16 +2804,16 @@ impl SettingsAppView {
 
         let label_block = v_flex()
             .flex_1()
-            .min_w(px(200.0))
-            .gap(px(3.0))
+            .min_w(px(180.0))
+            .gap(px(2.0))
             .child(
                 h_flex()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
                     .items_center()
                     .flex_wrap()
                     .child(
                         div()
-                            .text_size(px(13.8))
+                            .text_size(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(def.fallback_zh),
@@ -2719,13 +2821,13 @@ impl SettingsAppView {
                     .when(modified, |r| {
                         r.child(
                             div()
-                                .px(px(7.5))
-                                .py(px(1.5))
-                                .rounded(px(99.0))
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(R_CHIP))
                                 .bg(pal.accent_soft)
                                 .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.accent)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.accent_text)
                                 .child("已修改"),
                         )
                         .child(
@@ -2733,7 +2835,7 @@ impl SettingsAppView {
                                 SharedString::from(format!("rst-{}", def.id)),
                                 "rotate-ccw",
                                 "恢复默认设置",
-                                28.0,
+                                24.0,
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let dft = default_value(def);
@@ -2749,8 +2851,8 @@ impl SettingsAppView {
             .when(!def.desc_fallback_zh.is_empty(), |col| {
                 col.child(
                     div()
-                        .text_size(px(12.5))
-                        .text_color(pal.text_secondary)
+                        .text_size(px(12.0))
+                        .text_color(pal.text_muted)
                         .child(def.desc_fallback_zh),
                 )
             });
@@ -2758,29 +2860,29 @@ impl SettingsAppView {
         if stacked_control {
             v_flex()
                 .w_full()
-                .px(px(18.0))
-                .py(px(14.0))
-                .when(!is_first, |row| row.border_t_1().border_color(pal.border_hairline))
-                .gap(px(10.0))
+                .px(px(16.0))
+                .py(px(12.0))
+                .when(!is_first, |row| row.border_t_1().border_color(pal.divider))
+                .gap(px(9.0))
                 .child(label_block)
                 .child(control_el)
                 .into_any_element()
         } else {
             h_flex()
                 .w_full()
-                .px(px(18.0))
-                .py(px(14.0))
-                .when(!is_first, |row| row.border_t_1().border_color(pal.border_hairline))
+                .px(px(16.0))
+                .py(px(12.0))
+                .when(!is_first, |row| row.border_t_1().border_color(pal.divider))
                 .items_center()
                 .justify_between()
-                .gap(px(18.0))
+                .gap(px(16.0))
                 .child(label_block)
                 .child(control_el)
                 .into_any_element()
         }
     }
 
-    // ── 可折叠响应式左侧导航栏（232px 展开态 / 64px 精巧图标导轨） ──────────
+    // ── Arke 纯净外框左侧导航栏（218px 展开态 / 52px 紧凑图标导轨，无右侧粗线） ──
     fn render_sidebar(
         &self,
         pal: GpuiPalette,
@@ -2801,28 +2903,20 @@ impl SettingsAppView {
 
         if collapsed {
             return v_flex()
-                .w(px(64.0))
+                .w(px(52.0))
                 .h_full()
                 .bg(pal.sidebar_bg)
-                .border_r_1()
-                .border_color(pal.border_hairline)
-                .py(px(12.0))
-                .px(px(10.0))
-                .gap(px(10.0))
+                .pt(px(4.0))
+                .pb(px(8.0))
+                .px(px(6.0))
+                .gap(px(6.0))
                 .items_center()
-                .child(
-                    icon_button("sidebar-expand-rail", "panel-left-open", "展开侧边栏 (Ctrl+B)", 36.0)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sidebar_user_collapsed = Some(false);
-                            cx.notify();
-                        })),
-                )
                 .child(
                     v_flex()
                         .flex_1()
                         .w_full()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(2.0))
                         .children(visible_pages.into_iter().map(|page| {
                             let pid = page.id.to_string();
                             let active = self.active_page == page.id && self.search_query.trim().is_empty();
@@ -2830,21 +2924,14 @@ impl SettingsAppView {
                             div()
                                 .id(SharedString::from(format!("rail-{}", page.id)))
                                 .relative()
-                                .size(px(40.0))
-                                .rounded(px(10.0))
+                                .size(px(34.0))
+                                .rounded(px(R_CONTROL))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .bg(if active { pal.surface_bg } else { gpui_kit::transparent_black() })
-                                .border_1()
-                                .border_color(if active {
-                                    pal.border_subtle
-                                } else {
-                                    gpui_kit::transparent_black()
-                                })
-                                .when(active, |el| el.shadow(pill_shadows(pal.dark)))
-                                .hover(|s| s.bg(if active { pal.surface_bg } else { pal.surface_hover }))
+                                .bg(if active { pal.wash_strong } else { gpui_kit::transparent_black() })
+                                .hover(move |s| s.bg(if active { pal.wash_strong } else { pal.wash }))
                                 .tooltip(move |w, cx| Tooltip::new(tip_text).build(w, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.navigate(&pid, None, cx);
@@ -2854,27 +2941,25 @@ impl SettingsAppView {
                                         div()
                                             .absolute()
                                             .left(px(0.0))
-                                            .top(px(9.0))
-                                            .bottom(px(9.0))
+                                            .top(px(10.0))
                                             .w(px(3.0))
-                                            .rounded(px(99.0))
+                                            .h(px(14.0))
+                                            .rounded(px(2.0))
                                             .bg(pal.accent),
                                     )
                                 })
-                                .child(mono_nav_icon(nav_icon_name(page.id), active, pal, 18.0))
+                                .child(mono_nav_icon(nav_icon_name(page.id), active, pal, 16.0))
                         }))
                         .overflow_y_scrollbar(),
                 )
+                .child(flat_divider(pal))
                 .child(
                     v_flex()
-                        .pt(px(8.0))
-                        .border_t_1()
-                        .border_color(pal.border_hairline)
-                        .gap(px(6.0))
+                        .gap(px(4.0))
                         .items_center()
                         .when(show_todo, |col| {
                             col.child(
-                                icon_button("rail-launch-todo", "square-check", "打开独立待办清单", 36.0)
+                                icon_button("rail-launch-todo", "square-check", "打开独立待办清单", 30.0)
                                     .on_click(|_, _, _| {
                                         push_host_command(HostUiCommand::ShowTodo { view: None });
                                     }),
@@ -2882,14 +2967,14 @@ impl SettingsAppView {
                         })
                         .when(show_search, |col| {
                             col.child(
-                                icon_button("rail-launch-search", "search", "呼出全局秒搜", 36.0)
+                                icon_button("rail-launch-search", "search", "呼出全局秒搜", 30.0)
                                     .on_click(|_, _, _| {
                                         push_host_command(HostUiCommand::ShowSearch { initial_query: None });
                                     }),
                             )
                         })
                         .child(
-                            icon_button("rail-feedback", "message-square-plus", "问题反馈与诊断", 36.0)
+                            icon_button("rail-feedback", "message-square-plus", "问题反馈与诊断", 30.0)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.feedback_result = None;
                                     this.active_modal = Some(ActiveModal::Feedback);
@@ -2897,7 +2982,7 @@ impl SettingsAppView {
                                 })),
                         )
                         .child(
-                            icon_button("rail-onboarding", "compass", "打开使用引导", 36.0)
+                            icon_button("rail-onboarding", "compass", "打开使用引导", 30.0)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_onboarding_modal(cx);
                                 })),
@@ -2906,54 +2991,55 @@ impl SettingsAppView {
                 .into_any_element();
         }
 
-        // 展开态 232px 优雅丝绒石板导航栏
+        // 展开态 218px Arke 纯净外框侧栏（无右侧粗竖线，与顶栏、外壳自然一体）
         v_flex()
-            .w(px(232.0))
+            .w(px(218.0))
             .h_full()
             .bg(pal.sidebar_bg)
-            .border_r_1()
-            .border_color(pal.border_hairline)
-            .p(px(12.0))
-            .gap(px(10.0))
-            // 极净无嵌套边框搜索胶囊
+            .px(px(8.0))
+            .pt(px(4.0))
+            .pb(px(8.0))
+            .gap(px(8.0))
+            // 30px 精修搜索框
             .child(
                 h_flex()
-                    .h(px(36.0))
+                    .h(px(30.0))
                     .items_center()
-                    .gap(px(7.0))
-                    .px(px(10.0))
-                    .rounded(px(10.0))
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .rounded(px(R_CONTROL))
                     .bg(pal.surface_bg)
                     .border_1()
                     .border_color(pal.border_subtle)
-                    .child(lucide_svg("search", 15.0).text_color(pal.text_muted))
+                    .child(lucide_svg("search", 13.5).text_color(pal.text_muted))
                     .child(
-                        div().flex_1().child(
+                        div().flex_1().min_w_0().child(
                             Input::new(&self.search_input)
                                 .appearance(false)
                                 .cleanable(true),
                         ),
                     ),
             )
-            // 克制单色 Lucide 官方 24 页导航列表
+            // 24 页克制单色 Lucide 导航列表
             .child(
                 v_flex()
                     .flex_1()
-                    .gap(px(12.0))
-                    .children(groups.iter().map(|(grp, title)| {
+                    .gap(px(10.0))
+                    .children(groups.iter().enumerate().map(|(g_idx, (grp, title))| {
                         let items: Vec<_> = visible_pages
                             .iter()
                             .copied()
                             .filter(|p| p.category == *grp)
                             .collect();
                         v_flex()
-                            .gap(px(2.5))
+                            .gap(px(1.5))
+                            .when(g_idx > 0, |c| c.pt(px(2.0)))
                             .child(
                                 div()
-                                    .px(px(10.0))
-                                    .pb(px(3.0))
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .px(px(8.0))
+                                    .pb(px(2.5))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(*title),
                             )
@@ -2963,21 +3049,14 @@ impl SettingsAppView {
                                 h_flex()
                                     .id(SharedString::from(format!("nav-{}", page.id)))
                                     .relative()
-                                    .h(px(36.0))
-                                    .px(px(10.0))
-                                    .rounded(px(10.0))
+                                    .h(px(30.0))
+                                    .px(px(8.0))
+                                    .rounded(px(R_CONTROL))
                                     .items_center()
-                                    .gap(px(10.0))
+                                    .gap(px(8.0))
                                     .cursor_pointer()
-                                    .bg(if active { pal.surface_bg } else { gpui_kit::transparent_black() })
-                                    .border_1()
-                                    .border_color(if active {
-                                        pal.border_subtle
-                                    } else {
-                                        gpui_kit::transparent_black()
-                                    })
-                                    .when(active, |el| el.shadow(pill_shadows(pal.dark)))
-                                    .hover(|s| s.bg(if active { pal.surface_bg } else { pal.surface_hover }))
+                                    .bg(if active { pal.wash_strong } else { gpui_kit::transparent_black() })
+                                    .hover(move |s| s.bg(if active { pal.wash_strong } else { pal.wash }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.navigate(&pid, None, cx);
                                     }))
@@ -2987,16 +3066,18 @@ impl SettingsAppView {
                                                 .absolute()
                                                 .left(px(0.0))
                                                 .top(px(8.0))
-                                                .bottom(px(8.0))
                                                 .w(px(3.0))
-                                                .rounded(px(99.0))
+                                                .h(px(14.0))
+                                                .rounded(px(2.0))
                                                 .bg(pal.accent),
                                         )
                                     })
-                                    .child(mono_nav_icon(nav_icon_name(page.id), active, pal, 17.0))
+                                    .child(mono_nav_icon(nav_icon_name(page.id), active, pal, 15.0))
                                     .child(
                                         div()
                                             .flex_1()
+                                            .min_w_0()
+                                            .truncate()
                                             .text_size(px(13.0))
                                             .font_weight(if active {
                                                 FontWeight::SEMIBOLD
@@ -3010,63 +3091,104 @@ impl SettingsAppView {
                     }))
                     .overflow_y_scrollbar(),
             )
-            // 侧栏底部标准快捷舱（全部 34px 舒适高度，待办/秒搜严格随启用态显隐）
+            // 侧栏底部克制快捷舱（28px，轻细边/纯幽灵 hover）
             .child(
                 v_flex()
-                    .pt(px(10.0))
-                    .border_t_1()
-                    .border_color(pal.border_hairline)
-                    .gap(px(7.0))
+                    .gap(px(5.0))
+                    .child(flat_divider(pal))
                     .when(show_todo || show_search, |col| {
                         col.child(
                             h_flex()
-                                .gap(px(7.0))
+                                .pt(px(3.0))
+                                .gap(px(5.0))
                                 .when(show_todo, |r| {
                                     r.child(
-                                        std_button("launch-todo-quick", "待办", BTN_H_STANDARD)
-                                            .outline()
+                                        h_flex()
+                                            .id("launch-todo-quick")
                                             .flex_1()
-                                            .icon(t3k_btn_icon("square-check"))
+                                            .h(px(28.0))
+                                            .px(px(8.0))
+                                            .rounded(px(R_CONTROL))
+                                            .bg(pal.surface_bg)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .hover(move |s| s.bg(pal.wash))
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(px(5.0))
+                                            .cursor_pointer()
                                             .on_click(|_, _, _| {
                                                 push_host_command(HostUiCommand::ShowTodo { view: None });
-                                            }),
+                                            })
+                                            .child(lucide_svg("square-check", 13.5).text_color(pal.text_secondary))
+                                            .child(div().text_size(px(12.2)).font_weight(FontWeight::MEDIUM).text_color(pal.text_primary).child("待办")),
                                     )
                                 })
                                 .when(show_search, |r| {
                                     r.child(
-                                        std_button("launch-search-quick", "秒搜", BTN_H_STANDARD)
-                                            .outline()
+                                        h_flex()
+                                            .id("launch-search-quick")
                                             .flex_1()
-                                            .icon(t3k_btn_icon("search"))
+                                            .h(px(28.0))
+                                            .px(px(8.0))
+                                            .rounded(px(R_CONTROL))
+                                            .bg(pal.surface_bg)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .hover(move |s| s.bg(pal.wash))
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(px(5.0))
+                                            .cursor_pointer()
                                             .on_click(|_, _, _| {
                                                 push_host_command(HostUiCommand::ShowSearch { initial_query: None });
-                                            }),
+                                            })
+                                            .child(lucide_svg("search", 13.5).text_color(pal.text_secondary))
+                                            .child(div().text_size(px(12.2)).font_weight(FontWeight::MEDIUM).text_color(pal.text_primary).child("秒搜")),
                                     )
                                 }),
                         )
                     })
                     .child(
                         h_flex()
-                            .gap(px(7.0))
+                            .gap(px(5.0))
                             .child(
-                                std_button("open-feedback-modal", "问题反馈", BTN_H_STANDARD)
-                                    .ghost()
+                                h_flex()
+                                    .id("open-feedback-modal")
                                     .flex_1()
-                                    .icon(t3k_btn_icon("message-square-plus"))
+                                    .h(px(28.0))
+                                    .px(px(6.0))
+                                    .rounded(px(R_CONTROL))
+                                    .hover(move |s| s.bg(pal.wash))
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(5.0))
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.feedback_result = None;
                                         this.active_modal = Some(ActiveModal::Feedback);
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .child(lucide_svg("message-square-plus", 13.0).text_color(pal.text_muted))
+                                    .child(div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("问题反馈")),
                             )
                             .child(
-                                std_button("open-onboarding-modal", "使用引导", BTN_H_STANDARD)
-                                    .ghost()
+                                h_flex()
+                                    .id("open-onboarding-modal")
                                     .flex_1()
-                                    .icon(t3k_btn_icon("compass"))
+                                    .h(px(28.0))
+                                    .px(px(6.0))
+                                    .rounded(px(R_CONTROL))
+                                    .hover(move |s| s.bg(pal.wash))
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(5.0))
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_onboarding_modal(cx);
-                                    })),
+                                    }))
+                                    .child(lucide_svg("compass", 13.0).text_color(pal.text_muted))
+                                    .child(div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("使用引导")),
                             ),
                     ),
             )
@@ -3095,7 +3217,7 @@ impl SettingsAppView {
                 .id("global-modal-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(hsla(0.61, 0.35, 0.05, if pal.dark { 0.68 } else { 0.42 }))
+                .bg(hsla(0.0, 0.0, 0.0, if pal.dark { 0.62 } else { 0.36 }))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -3107,10 +3229,10 @@ impl SettingsAppView {
                 .child(
                     div()
                         .id("global-modal-card-stop")
-                        .w(px(640.0))
+                        .w(px(600.0))
                         .max_w_full()
                         .max_h(px(620.0))
-                        .rounded(px(16.0))
+                        .rounded(px(R_OVERLAY))
                         .bg(pal.surface_bg)
                         .border_1()
                         .border_color(pal.border_subtle)
@@ -3138,40 +3260,39 @@ impl SettingsAppView {
             "核心快捷键与托盘入口速览",
         ];
         let step_idx = (step as usize).min(3);
+        let ob_accent_label = ACCENT_PRESETS
+            .iter()
+            .find(|s| s.id == self.onboarding_accent)
+            .map(|s| s.label_zh)
+            .unwrap_or("沉静蓝");
 
         v_flex()
             .w_full()
-            .p(px(24.0))
-            .gap(px(18.0))
+            .p(px(20.0))
+            .gap(px(16.0))
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
                     .child(
-                        h_flex()
-                            .gap(px(12.0))
-                            .items_center()
-                            .child(header_icon_badge("compass", pal, 38.0, 19.0))
+                        v_flex()
+                            .gap(px(2.0))
                             .child(
-                                v_flex()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(16.5))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(pal.text_primary)
-                                            .child(step_titles[step_idx]),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(pal.text_muted)
-                                            .child(format!("步骤 {} / 4", step_idx + 1)),
-                                    ),
+                                div()
+                                    .text_size(px(16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(step_titles[step_idx]),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(pal.text_muted)
+                                    .child(format!("步骤 {} / 4", step_idx + 1)),
                             ),
                     )
                     .child(
-                        icon_button("close-onboarding", "x", "关闭引导 (Esc)", BTN_H_STANDARD)
+                        icon_button("close-onboarding", "x", "关闭引导 (Esc)", BTN_H_COMPACT)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_modal = None;
                                 cx.notify();
@@ -3185,9 +3306,9 @@ impl SettingsAppView {
                     .children((0..4u8).map(|i| {
                         div()
                             .flex_1()
-                            .h(px(4.0))
+                            .h(px(3.0))
                             .rounded(px(99.0))
-                            .bg(if i <= step { pal.accent } else { pal.surface_elevated })
+                            .bg(if i <= step { pal.accent } else { pal.control_track })
                     })),
             )
             // 步骤主体内容
@@ -3196,50 +3317,54 @@ impl SettingsAppView {
                     .gap(px(12.0))
                     .child(
                         div()
-                            .text_size(px(13.5))
+                            .text_size(px(13.0))
                             .text_color(pal.text_secondary)
                             .child("Tools3000 是基于纯原生 GPUI 与 C++ 微内核打造的桌面效率套件，全工具按需启动、极致省内存，且完全开源免费。"),
                     )
                     .child(
-                        h_flex()
-                            .gap(px(10.0))
+                        elevated_card(pal)
+                            .overflow_hidden()
                             .children([
                                 ("camera", "截图贴图与录屏", "Direct2D 毫秒选区、原位实况选字与演播室运镜"),
                                 ("search", "全局极速秒搜", "NTFS MFT 全盘检索，按需启动绝不偷跑"),
                                 ("square-check", "独立原生待办", "WAL 零丢失本地待办，支持 Microsoft To Do 无损导入"),
-                            ].into_iter().map(|(ic, title, desc)| {
-                                v_flex()
-                                    .flex_1()
-                                    .p(px(14.0))
-                                    .rounded(px(12.0))
-                                    .bg(pal.surface_elevated)
-                                    .border_1()
-                                    .border_color(pal.border_hairline)
-                                    .gap(px(8.0))
-                                    .child(header_icon_badge(ic, pal, 34.0, 17.0))
-                                    .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(title))
-                                    .child(div().text_size(px(12.0)).text_color(pal.text_secondary).child(desc))
+                            ].into_iter().enumerate().map(|(i, (ic, title, desc))| {
+                                h_flex()
+                                    .px(px(14.0))
+                                    .py(px(11.0))
+                                    .when(i > 0, |r| r.border_t_1().border_color(pal.divider))
+                                    .gap(px(10.0))
+                                    .items_center()
+                                    .child(lucide_svg(ic, 15.0).text_color(pal.text_secondary))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .gap(px(1.5))
+                                            .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+                                            .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(desc)),
+                                    )
                             })),
                     )
                     .into_any_element(),
                 1 => v_flex()
-                    .gap(px(12.0))
+                    .gap(px(10.0))
                     .child(
                         h_flex()
-                            .p(px(12.0))
-                            .rounded(px(10.0))
-                            .bg(pal.accent_soft)
+                            .px(px(12.0))
+                            .py(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.surface_elevated)
                             .border_1()
-                            .border_color(pal.accent_border)
+                            .border_color(pal.border_hairline)
                             .gap(px(8.0))
                             .items_center()
-                            .child(lucide_svg("info", 15.0).text_color(pal.accent))
+                            .child(lucide_svg("info", 14.0).text_color(pal.accent_text))
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(12.5))
+                                    .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_primary)
+                                    .text_color(pal.text_secondary)
                                     .child("界面展示层级仅控制设置项的展开详略，绝不擅自开关您已启用或停用的任何功能模块。"),
                             ),
                     )
@@ -3254,12 +3379,16 @@ impl SettingsAppView {
                                 let active = self.onboarding_view_mode == vm;
                                 h_flex()
                                     .id(SharedString::from(format!("ob-vm-{}", vm.as_str())))
-                                    .p(px(14.0))
-                                    .rounded(px(12.0))
+                                    .p(px(12.0))
+                                    .rounded(px(R_CARD))
                                     .cursor_pointer()
-                                    .bg(if active { pal.accent_soft } else { pal.surface_elevated })
-                                    .border_1()
-                                    .border_color(if active { pal.accent } else { pal.border_hairline })
+                                    .bg(pal.surface_bg)
+                                    .when(active, |el| el.border(px(1.5)).border_color(pal.accent))
+                                    .when(!active, |el| {
+                                        el.border_1()
+                                            .border_color(pal.border_subtle)
+                                            .hover(move |s| s.bg(pal.wash))
+                                    })
                                     .items_center()
                                     .justify_between()
                                     .gap(px(12.0))
@@ -3270,14 +3399,20 @@ impl SettingsAppView {
                                     .child(
                                         v_flex()
                                             .flex_1()
-                                            .gap(px(3.0))
-                                            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-                                            .child(div().text_size(px(12.0)).text_color(pal.text_secondary).child(desc)),
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.2))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(if active { pal.accent_text } else { pal.text_primary })
+                                                    .child(title),
+                                            )
+                                            .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(desc)),
                                     )
                                     .child(if active {
-                                        lucide_svg("check", 18.0).text_color(pal.accent).into_any_element()
+                                        lucide_svg("check", 16.0).text_color(pal.accent_text).into_any_element()
                                     } else {
-                                        div().size(px(18.0)).into_any_element()
+                                        div().size(px(16.0)).into_any_element()
                                     })
                             })),
                     )
@@ -3298,13 +3433,17 @@ impl SettingsAppView {
                                     .id(SharedString::from(format!("ob-theme-{tid}")))
                                     .flex_1()
                                     .p(px(14.0))
-                                    .rounded(px(12.0))
+                                    .rounded(px(R_CARD))
                                     .cursor_pointer()
                                     .items_center()
-                                    .gap(px(8.0))
-                                    .bg(if active { pal.accent_soft } else { pal.surface_elevated })
-                                    .border_1()
-                                    .border_color(if active { pal.accent } else { pal.border_hairline })
+                                    .gap(px(7.0))
+                                    .bg(pal.surface_bg)
+                                    .when(active, |el| el.border(px(1.5)).border_color(pal.accent))
+                                    .when(!active, |el| {
+                                        el.border_1()
+                                            .border_color(pal.border_subtle)
+                                            .hover(move |s| s.bg(pal.wash))
+                                    })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.onboarding_theme = next_t.clone();
                                         let dark = match next_t.as_str() {
@@ -3315,39 +3454,68 @@ impl SettingsAppView {
                                         this.theme_mode = next_t.clone();
                                         this.set_appearance(dark, this.onboarding_accent.clone(), window, cx);
                                     }))
-                                    .child(lucide_svg(ic, 22.0).text_color(if active { pal.accent } else { pal.text_secondary }))
-                                    .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(label))
+                                    .child(lucide_svg(ic, 20.0).text_color(if active { pal.accent_text } else { pal.text_secondary }))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.8))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if active { pal.accent_text } else { pal.text_primary })
+                                            .child(label),
+                                    )
                             })),
                     )
                     .child(
                         h_flex()
-                            .gap(px(8.0))
-                            .flex_wrap()
-                            .children(ACCENT_PRESETS.iter().map(|spec| {
-                                let active = self.onboarding_accent == spec.id;
-                                let aid = spec.id.to_string();
+                            .pt(px(10.0))
+                            .border_t_1()
+                            .border_color(pal.divider)
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(div().text_size(px(12.8)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("主题强调色"))
+                            .child(
                                 h_flex()
-                                    .id(SharedString::from(format!("ob-acc-{}", spec.id)))
-                                    .h(px(34.0))
-                                    .px(px(12.0))
-                                    .rounded(px(99.0))
-                                    .gap(px(7.0))
+                                    .gap(px(8.0))
                                     .items_center()
-                                    .cursor_pointer()
-                                    .bg(if active { pal.accent_soft } else { pal.surface_elevated })
-                                    .border_1()
-                                    .border_color(if active { pal.accent } else { pal.border_hairline })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.onboarding_accent = aid.clone();
-                                        this.set_appearance(this.dark, aid.clone(), window, cx);
+                                    .children(ACCENT_PRESETS.iter().map(|spec| {
+                                        let active = self.onboarding_accent == spec.id;
+                                        let aid = spec.id.to_string();
+                                        let dot_hex = if pal.dark { spec.dark_hex } else { spec.hex };
+                                        let tip_s = spec.label_zh;
+                                        div()
+                                            .id(SharedString::from(format!("ob-acc-{}", spec.id)))
+                                            .size(px(26.0))
+                                            .rounded(px(99.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .when(active, |el| el.border_2().border_color(rgb(dot_hex)))
+                                            .when(!active, |el| {
+                                                el.border_1()
+                                                    .border_color(gpui_kit::transparent_black())
+                                                    .hover(move |s| s.border_color(pal.border_strong))
+                                            })
+                                            .tooltip(move |w, cx| Tooltip::new(tip_s).build(w, cx))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.onboarding_accent = aid.clone();
+                                                this.set_appearance(this.dark, aid.clone(), window, cx);
+                                            }))
+                                            .child(div().size(px(18.0)).rounded(px(99.0)).bg(rgb(dot_hex)))
                                     }))
-                                    .child(div().size(px(12.0)).rounded(px(99.0)).bg(rgb(spec.hex)))
-                                    .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(spec.label_zh))
-                            })),
+                                    .child(
+                                        div()
+                                            .pl(px(4.0))
+                                            .text_size(px(12.2))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(ob_accent_label),
+                                    ),
+                            ),
                     )
                     .into_any_element(),
-                _ => v_flex()
-                    .gap(px(8.0))
+                _ => elevated_card(pal)
+                    .overflow_hidden()
                     .children([
                         ("区域截图与标注", "F1"),
                         ("剪贴板直接贴图", "F3"),
@@ -3355,17 +3523,14 @@ impl SettingsAppView {
                         ("呼出历史剪贴板", "Alt+V"),
                         ("唤起上下文超级面板", "Alt+Q"),
                         ("折叠/展开设置左侧栏", "Ctrl+B"),
-                    ].into_iter().map(|(label, combo)| {
+                    ].into_iter().enumerate().map(|(i, (label, combo))| {
                         h_flex()
+                            .h(px(36.0))
                             .px(px(14.0))
-                            .py(px(10.0))
-                            .rounded(px(10.0))
-                            .bg(pal.surface_elevated)
-                            .border_1()
-                            .border_color(pal.border_hairline)
+                            .when(i > 0, |r| r.border_t_1().border_color(pal.divider))
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).child(label))
+                            .child(div().text_size(px(12.8)).font_weight(FontWeight::MEDIUM).child(label))
                             .child(kbd_combo(combo, pal))
                     }))
                     .into_any_element(),
@@ -3373,9 +3538,9 @@ impl SettingsAppView {
             // 底部按钮栏
             .child(
                 h_flex()
-                    .pt(px(8.0))
+                    .pt(px(10.0))
                     .border_t_1()
-                    .border_color(pal.border_hairline)
+                    .border_color(pal.divider)
                     .items_center()
                     .justify_between()
                     .child(
@@ -3459,80 +3624,75 @@ impl SettingsAppView {
 
         v_flex()
             .w_full()
-            .p(px(24.0))
+            .p(px(20.0))
             .gap(px(14.0))
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
                     .child(
-                        h_flex()
-                            .gap(px(12.0))
-                            .items_center()
-                            .child(header_icon_badge("message-square-plus", pal, 38.0, 19.0))
-                            .child(
-                                v_flex()
-                                    .gap(px(2.0))
-                                    .child(div().text_size(px(16.5)).font_weight(FontWeight::BOLD).child("问题反馈与诊断打包"))
-                                    .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("自动脱敏隐私路径与凭据，生成可直接提交至 GitHub Issues 的诊断报告")),
-                            ),
+                        v_flex()
+                            .gap(px(2.0))
+                            .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child("问题反馈与诊断打包"))
+                            .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("自动脱敏隐私路径与凭据，生成可直接提交至 GitHub Issues 的诊断报告")),
                     )
                     .child(
-                        icon_button("close-feedback", "x", "关闭 (Esc)", BTN_H_STANDARD)
+                        icon_button("close-feedback", "x", "关闭 (Esc)", BTN_H_COMPACT)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_modal = None;
                                 cx.notify();
                             })),
                     ),
             )
-            // 反馈类型 3 选 1
+            // 反馈类型 3 选 1（中性灰白分段器）
             .child(
-                h_flex()
-                    .gap(px(8.0))
+                segmented_track(pal)
+                    .w_full()
                     .children(types.iter().map(|(tid, lbl)| {
                         let active = self.feedback_type == *tid;
                         let next_t = *tid;
-                        std_button(SharedString::from(format!("fb-type-{tid}")), *lbl, BTN_H_STANDARD)
-                            .flex_1()
-                            .when(active, |b| b.primary())
-                            .when(!active, |b| b.outline())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.feedback_type = next_t;
-                                cx.notify();
-                            }))
+                        segmented_item(
+                            SharedString::from(format!("fb-type-{tid}")),
+                            *lbl,
+                            active,
+                            26.0,
+                            pal,
+                        )
+                        .flex_1()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.feedback_type = next_t;
+                            cx.notify();
+                        }))
                     })),
             )
             .child(
                 v_flex()
                     .gap(px(5.0))
-                    .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("问题标题"))
+                    .child(div().text_size(px(12.2)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("问题标题"))
                     .child(Input::new(&self.feedback_title_input).cleanable(true)),
             )
             .child(
                 v_flex()
                     .gap(px(5.0))
-                    .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("详细说明与复现步骤"))
+                    .child(div().text_size(px(12.2)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("详细说明与复现步骤"))
                     .child(Input::new(&self.feedback_body_input)),
             )
             .child(
                 v_flex()
                     .gap(px(5.0))
-                    .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("联系方式（可选）"))
+                    .child(div().text_size(px(12.2)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("联系方式（可选）"))
                     .child(Input::new(&self.feedback_contact_input).cleanable(true)),
             )
             .child(
                 h_flex()
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(pal.divider)
                     .items_center()
                     .justify_between()
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .rounded(px(10.0))
-                    .bg(pal.surface_elevated)
-                    .border_1()
-                    .border_color(pal.border_hairline)
                     .child(
                         v_flex()
-                            .gap(px(2.0))
+                            .gap(px(1.5))
                             .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child("附带自动脱敏诊断日志包"))
                             .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("自动剥离用户名与敏感字段，包含硬件与最近日志")),
                     )
@@ -3552,10 +3712,10 @@ impl SettingsAppView {
                 col.child(
                     v_flex()
                         .p(px(12.0))
-                        .rounded(px(10.0))
-                        .bg(pal.accent_soft)
+                        .rounded(px(R_CARD))
+                        .bg(pal.surface_elevated)
                         .border_1()
-                        .border_color(pal.accent_border)
+                        .border_color(pal.border_subtle)
                         .gap(px(8.0))
                         .child(
                             div()
@@ -3588,7 +3748,7 @@ impl SettingsAppView {
                                 })
                                 .child(
                                     std_button("fb-open-issue", "前往 GitHub 提交 Issue", BTN_H_COMPACT)
-                                        .primary()
+                                        .outline()
                                         .icon(t3k_btn_icon("external-link"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.invoke_host_action(
@@ -3604,9 +3764,9 @@ impl SettingsAppView {
             })
             .child(
                 h_flex()
-                    .pt(px(8.0))
+                    .pt(px(10.0))
                     .border_t_1()
-                    .border_color(pal.border_hairline)
+                    .border_color(pal.divider)
                     .justify_between()
                     .gap(px(10.0))
                     .child(
@@ -3669,26 +3829,20 @@ impl SettingsAppView {
         v_flex()
             .w_full()
             .max_h(px(600.0))
-            .p(px(24.0))
+            .p(px(20.0))
             .gap(px(14.0))
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
                     .child(
-                        h_flex()
-                            .gap(px(12.0))
-                            .items_center()
-                            .child(header_icon_badge("sparkles", pal, 38.0, 19.0))
-                            .child(
-                                v_flex()
-                                    .gap(px(2.0))
-                                    .child(div().text_size(px(16.5)).font_weight(FontWeight::BOLD).child("版本更新日志"))
-                                    .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(format!("离线内置最近 {} 个正式发行版本变更记录", OFFLINE_RELEASE_NOTES.len()))),
-                            ),
+                        v_flex()
+                            .gap(px(2.0))
+                            .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child("版本更新日志"))
+                            .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(format!("离线内置最近 {} 个正式发行版本变更记录", OFFLINE_RELEASE_NOTES.len()))),
                     )
                     .child(
-                        icon_button("close-whatsnew", "x", "关闭 (Esc)", BTN_H_STANDARD)
+                        icon_button("close-whatsnew", "x", "关闭 (Esc)", BTN_H_COMPACT)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_modal = None;
                                 cx.notify();
@@ -3699,51 +3853,50 @@ impl SettingsAppView {
                 v_flex()
                     .flex_1()
                     .max_h(px(450.0))
-                    .gap(px(12.0))
+                    .rounded(px(R_CARD))
+                    .border_1()
+                    .border_color(pal.border_subtle)
                     .children(OFFLINE_RELEASE_NOTES.iter().enumerate().map(|(idx, note)| {
                         v_flex()
-                            .p(px(16.0))
-                            .rounded(px(12.0))
-                            .bg(pal.surface_elevated)
-                            .border_1()
-                            .border_color(if idx == 0 { pal.accent_border } else { pal.border_hairline })
-                            .gap(px(8.0))
+                            .p(px(14.0))
+                            .when(idx > 0, |r| r.border_t_1().border_color(pal.divider))
+                            .gap(px(6.0))
                             .child(
                                 h_flex()
                                     .gap(px(8.0))
                                     .items_center()
                                     .child(
                                         div()
-                                            .px(px(9.0))
-                                            .py(px(2.5))
-                                            .rounded(px(99.0))
-                                            .bg(if idx == 0 { pal.accent } else { pal.surface_bg })
+                                            .px(px(7.5))
+                                            .py(px(1.5))
+                                            .rounded(px(R_CHIP))
+                                            .bg(if idx == 0 { pal.accent_soft } else { pal.control_track })
                                             .border_1()
-                                            .border_color(if idx == 0 { pal.accent } else { pal.border_subtle })
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(if idx == 0 { pal.on_accent } else { pal.text_primary })
+                                            .border_color(if idx == 0 { pal.accent_border } else { pal.border_hairline })
+                                            .text_size(px(11.8))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if idx == 0 { pal.accent_text } else { pal.text_primary })
                                             .child(note.version),
                                     )
                                     .when(idx == 0, |r| {
                                         r.child(
                                             div()
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.accent)
+                                                .text_size(px(11.8))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
                                                 .child("最新版本"),
                                         )
                                     }),
                             )
                             .child(
                                 v_flex()
-                                    .gap(px(4.0))
+                                    .gap(px(3.5))
                                     .children(note.body.lines().filter(|l| !l.trim().is_empty()).take(18).map(|line| {
                                         let trimmed = line.trim();
                                         let is_h = trimmed.starts_with('#');
                                         let clean = trimmed.trim_start_matches('#').trim();
                                         div()
-                                            .text_size(if is_h { px(13.0) } else { px(12.2) })
+                                            .text_size(if is_h { px(12.8) } else { px(12.2) })
                                             .font_weight(if is_h { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                                             .text_color(if is_h { pal.text_primary } else { pal.text_secondary })
                                             .child(clean.to_string())
@@ -3918,25 +4071,30 @@ impl Render for SettingsAppView {
         let inner_canvas = v_flex()
             .w_full()
             .min_w_0()
-            .max_w(px(1040.0))
+            .max_w(px(840.0))
             .mx_auto()
-            .gap(px(18.0))
-            .pb(px(64.0))
-            // 搜索命中已停用模块一键启用卡片
+            .px(px(if is_narrow { 20.0 } else { 28.0 }))
+            .pt(px(14.0))
+            .pb(px(48.0))
+            .gap(px(16.0))
+            // 搜索命中已停用模块一键启用卡片（扁平无套盒）
             .when(!disabled_hit_pages.is_empty(), |col| {
                 col.child(
                     elevated_card(pal)
-                        .p(px(16.0))
-                        .gap(px(10.0))
+                        .overflow_hidden()
                         .child(
                             h_flex()
+                                .px(px(16.0))
+                                .py(px(10.0))
                                 .gap(px(8.0))
                                 .items_center()
-                                .child(lucide_svg("boxes", 16.0).text_color(pal.accent))
+                                .bg(pal.surface_elevated)
+                                .child(lucide_svg("boxes", 14.0).text_color(pal.text_secondary))
                                 .child(
                                     div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::BOLD)
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_secondary)
                                         .child("以下匹配的效率模块当前已停用"),
                                 ),
                         )
@@ -3944,24 +4102,22 @@ impl Render for SettingsAppView {
                             let req = p.requires_plugin.unwrap_or(p.id).to_string();
                             let pid = p.id.to_string();
                             h_flex()
-                                .px(px(12.0))
-                                .py(px(10.0))
-                                .rounded(px(10.0))
-                                .bg(pal.surface_elevated)
-                                .border_1()
-                                .border_color(pal.border_hairline)
+                                .px(px(16.0))
+                                .py(px(11.0))
+                                .border_t_1()
+                                .border_color(pal.divider)
                                 .items_center()
                                 .justify_between()
                                 .gap(px(10.0))
                                 .child(
                                     v_flex()
-                                        .gap(px(2.0))
-                                        .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(p.fallback_zh))
-                                        .child(div().text_size(px(12.0)).text_color(pal.text_secondary).child(p.sub_fallback_zh)),
+                                        .gap(px(1.5))
+                                        .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(p.fallback_zh))
+                                        .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(p.sub_fallback_zh)),
                                 )
                                 .child(
-                                    std_button(SharedString::from(format!("en-open-{}", p.id)), "启用并打开", BTN_H_STANDARD)
-                                        .primary()
+                                    std_button(SharedString::from(format!("en-open-{}", p.id)), "启用并打开", BTN_H_COMPACT)
+                                        .outline()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_plugin_enabled(&req, true, cx);
                                             this.navigate(&pid, None, cx);
@@ -3980,18 +4136,18 @@ impl Render for SettingsAppView {
                     elevated_card(pal)
                         .p(px(28.0))
                         .items_center()
-                        .gap(px(10.0))
-                        .child(header_icon_badge("search", pal, 44.0, 20.0))
+                        .gap(px(8.0))
+                        .child(lucide_svg("search", 22.0).text_color(pal.text_muted))
                         .child(
                             div()
-                                .text_size(px(14.5))
+                                .text_size(px(14.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("未找到匹配的设置项或功能模块"),
                         )
                         .child(
                             div()
-                                .text_size(px(12.5))
-                                .text_color(pal.text_secondary)
+                                .text_size(px(12.2))
+                                .text_color(pal.text_muted)
                                 .child("可尝试搜索拼音首字母、中文关键词（如：截图 / 热键 / 托盘 / 水波纹）"),
                         ),
                 )
@@ -4030,6 +4186,8 @@ impl Render for SettingsAppView {
                 },
             );
 
+        let gpui_ram_mb = current_working_set_mb();
+
         v_flex()
             .id("settings-root-container")
             .size_full()
@@ -4037,156 +4195,170 @@ impl Render for SettingsAppView {
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
             .on_key_down(cx.listener(Self::handle_key_down))
-            // 1. 极净静谧品牌顶栏
+            // 1. 极净 36px 外框一体顶栏（状态与权限信息优雅下沉至底部 24px 状态栏）
             .child(
-                TitleBar::new().child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .pr(px(10.0))
-                        .child(
-                            h_flex()
-                                .gap(px(9.0))
-                                .items_center()
-                                .child(
-                                    icon_button(
-                                        "top-toggle-sidebar",
-                                        if collapsed { "panel-left-open" } else { "panel-left-close" },
-                                        if collapsed { "展开侧边栏 (Ctrl+B)" } else { "收起侧边栏 (Ctrl+B)" },
-                                        BTN_H_COMPACT,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.sidebar_user_collapsed = Some(!collapsed);
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(brand_logo_badge(pal, "T", 22.0))
-                                .child(
-                                    div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::BOLD)
-                                        .child("Tools3000"),
-                                )
-                                .child(if ipc_online {
-                                    pulsing_status_pill("ipc-online-dot", pal.success, "已连接主引擎", pal)
-                                } else {
-                                    status_pill(pal.warning, "独立预览模式", pal)
-                                })
-                                .when(self.elevated, |r| {
-                                    r.child(
-                                        div()
-                                            .px(px(8.0))
-                                            .py(px(2.5))
-                                            .rounded(px(99.0))
-                                            .bg(pal.accent_soft)
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.accent)
-                                            .child("管理员"),
-                                    )
-                                }),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(px(8.0))
-                                .items_center()
-                                // 视图模式三段切换（简洁 / 标准 / 高级，高度 >= 30px）
-                                .child(
-                                    h_flex()
-                                        .p(px(2.5))
-                                        .rounded(px(9.0))
-                                        .bg(pal.surface_elevated)
-                                        .border_1()
-                                        .border_color(pal.border_hairline)
-                                        .gap(px(2.0))
-                                        .children(view_modes.iter().map(|(vm, lbl)| {
-                                            let active = self.view_mode == *vm;
-                                            let next_vm = *vm;
-                                            Button::new(SharedString::from(format!("vm-{}", vm.as_str())))
-                                                .h(px(BTN_H_COMPACT))
-                                                .px(px(10.0))
-                                                .when(active, |b| b.primary())
-                                                .when(!active, |b| b.ghost())
-                                                .tooltip("切换设置展示层级，不影响任何功能模块的启用或停用")
-                                                .label(*lbl)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.view_mode = next_vm;
-                                                    this.advanced_expanded = matches!(next_vm, SettingsViewMode::Advanced);
-                                                    if is_ipc_connected() {
-                                                        call_rpc_fire_and_forget(
-                                                            "settings",
-                                                            "config.set",
-                                                            json!({ "path": "/settings/viewMode", "value": next_vm.as_str() }),
-                                                        );
-                                                    }
-                                                    cx.notify();
-                                                }))
-                                        })),
-                                )
-                                // 快速语言切换按钮
-                                .child(
-                                    Button::new("top-cycle-lang")
-                                        .ghost()
-                                        .h(px(BTN_H_COMPACT))
-                                        .px(px(10.0))
-                                        .icon(t3k_btn_icon("globe"))
-                                        .label(cur_lang_short)
-                                        .tooltip(format!("当前语言：{cur_lang_name}（点击快速切换）"))
+                TitleBar::new()
+                    .h(px(TITLEBAR_H))
+                    .bg(pal.titlebar_bg)
+                    .border_0()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .pr(px(8.0))
+                            .child(
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .child(
+                                        icon_button(
+                                            "top-toggle-sidebar",
+                                            if collapsed { "panel-left-open" } else { "panel-left-close" },
+                                            if collapsed { "展开侧边栏 (Ctrl+B)" } else { "收起侧边栏 (Ctrl+B)" },
+                                            BTN_H_COMPACT,
+                                        )
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.lang = next_lang_code.to_string();
-                                            let dom = this.domains.entry("general".to_string()).or_insert_with(|| json!({}));
-                                            write_dotted_value(dom, "language", json!(next_lang_code));
-                                            if is_ipc_connected() {
-                                                call_rpc_fire_and_forget(
-                                                    "settings",
-                                                    "general.updateSettings",
-                                                    json!({ "language": next_lang_code }),
-                                                );
-                                            }
-                                            this.toast_text = Some((format!("界面语言已切换：{next_lang_code}"), false));
+                                            this.sidebar_user_collapsed = Some(!collapsed);
                                             cx.notify();
                                         })),
-                                )
-                                // 主题快速三态循环切换（跟随系统 -> 浅色 -> 深色）
-                                .child(
-                                    Button::new("top-cycle-theme")
-                                        .ghost()
-                                        .h(px(BTN_H_COMPACT))
-                                        .px(px(10.0))
-                                        .icon(t3k_btn_icon(theme_icon))
-                                        .label(theme_label)
-                                        .tooltip("点击切换主题模式（跟随系统 / 浅色 / 深色）")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            let next_mode = match this.theme_mode.as_str() {
-                                                "system" => "light",
-                                                "light" => "dark",
-                                                _ => "system",
-                                            };
-                                            this.theme_mode = next_mode.to_string();
-                                            let dark = match next_mode {
-                                                "dark" => true,
-                                                "light" => false,
-                                                _ => detect_system_dark_mode(),
-                                            };
-                                            this.set_appearance(dark, this.accent.clone(), window, cx);
-                                            if is_ipc_connected() {
-                                                call_rpc_fire_and_forget(
-                                                    "settings",
-                                                    "general.updateSettings",
-                                                    json!({ "theme": next_mode }),
-                                                );
-                                            }
+                                    )
+                                    .child(brand_logo_badge(pal, "T", 20.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child("Tools3000"),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    // 视图模式中性灰白分段器（简洁 | 标准 | 高级，零刺眼蓝块）
+                                    .child(
+                                        segmented_track(pal).children(view_modes.iter().map(|(vm, lbl)| {
+                                            let active = self.view_mode == *vm;
+                                            let next_vm = *vm;
+                                            segmented_item(
+                                                SharedString::from(format!("vm-{}", vm.as_str())),
+                                                *lbl,
+                                                active,
+                                                22.0,
+                                                pal,
+                                            )
+                                            .px(px(9.0))
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new("切换设置展示层级，不影响任何功能模块的启用或停用")
+                                                    .build(w, cx)
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.view_mode = next_vm;
+                                                this.advanced_expanded = matches!(next_vm, SettingsViewMode::Advanced);
+                                                if is_ipc_connected() {
+                                                    call_rpc_fire_and_forget(
+                                                        "settings",
+                                                        "config.set",
+                                                        json!({ "path": "/settings/viewMode", "value": next_vm.as_str() }),
+                                                    );
+                                                }
+                                                cx.notify();
+                                            }))
                                         })),
-                                ),
-                        ),
-                ),
+                                    )
+                                    // 快速语言切换（26px 轻幽灵，hover 仅 pal.wash）
+                                    .child(
+                                        h_flex()
+                                            .id("top-cycle-lang")
+                                            .h(px(BTN_H_COMPACT))
+                                            .px(px(7.0))
+                                            .rounded(px(R_CONTROL))
+                                            .gap(px(4.5))
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_color(pal.text_secondary)
+                                            .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
+                                            .tooltip(move |w, cx| {
+                                                Tooltip::new(format!("当前语言：{cur_lang_name}（点击快速切换）"))
+                                                    .build(w, cx)
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.lang = next_lang_code.to_string();
+                                                let dom = this.domains.entry("general".to_string()).or_insert_with(|| json!({}));
+                                                write_dotted_value(dom, "language", json!(next_lang_code));
+                                                if is_ipc_connected() {
+                                                    call_rpc_fire_and_forget(
+                                                        "settings",
+                                                        "general.updateSettings",
+                                                        json!({ "language": next_lang_code }),
+                                                    );
+                                                }
+                                                this.toast_text = Some((format!("界面语言已切换：{next_lang_code}"), false));
+                                                cx.notify();
+                                            }))
+                                            .child(lucide_svg("globe", 13.5).text_color(pal.text_secondary))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(cur_lang_short),
+                                            ),
+                                    )
+                                    // 主题快速三态循环切换（26px 轻幽灵图标+标签按钮，直观易找）
+                                    .child(
+                                        h_flex()
+                                            .id("top-cycle-theme")
+                                            .h(px(BTN_H_COMPACT))
+                                            .px(px(7.0))
+                                            .rounded(px(R_CONTROL))
+                                            .gap(px(4.5))
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_color(pal.text_secondary)
+                                            .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
+                                            .tooltip(move |w, cx| {
+                                                Tooltip::new(format!("当前主题：{theme_label}（点击循环切换跟随系统/浅色/深色）"))
+                                                    .build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let next_mode = match this.theme_mode.as_str() {
+                                                    "system" => "light",
+                                                    "light" => "dark",
+                                                    _ => "system",
+                                                };
+                                                this.theme_mode = next_mode.to_string();
+                                                let dark = match next_mode {
+                                                    "dark" => true,
+                                                    "light" => false,
+                                                    _ => detect_system_dark_mode(),
+                                                };
+                                                this.set_appearance(dark, this.accent.clone(), window, cx);
+                                                if is_ipc_connected() {
+                                                    call_rpc_fire_and_forget(
+                                                        "settings",
+                                                        "general.updateSettings",
+                                                        json!({ "theme": next_mode }),
+                                                    );
+                                                }
+                                            }))
+                                            .child(lucide_svg(theme_icon, 13.5).text_color(pal.text_secondary))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(theme_label),
+                                            ),
+                                    ),
+                            ),
+                    ),
             )
-            // 2. 主工作区：左侧可折叠单色导航 + 右侧 max_w(1040px) 居中内容画布
+            // 2. 主工作区：左侧无竖线纯净导航 + 右侧 Arke 嵌入式 r_8 纸张 (paper_gap = 4px)
             .child(
                 h_flex()
                     .flex_1()
                     .w_full()
+                    .min_h_0()
                     .overflow_hidden()
                     .child(self.render_sidebar(pal, collapsed, cx))
                     .child(
@@ -4195,108 +4367,132 @@ impl Render for SettingsAppView {
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            .pb(px(4.0))
+                            .pr(px(4.0))
                             .overflow_hidden()
                             .child(
-                                v_flex()
+                                paper_surface(pal)
                                     .size_full()
-                                    .min_w_0()
-                                    .px(px(if is_narrow { 20.0 } else { 32.0 }))
-                                    .py(px(22.0))
-                                    .gap(px(16.0))
-                                    // 页头（单一全局主题色微晶徽章 + 标题 + 仅看已修改）
+                                    // 极净页头区（移除占空间大图标，保留干练排版与中性已修改筛选）
                                     .child(
                                         h_flex()
                                             .w_full()
-                                            .max_w(px(1040.0))
+                                            .max_w(px(840.0))
                                             .mx_auto()
+                                            .px(px(if is_narrow { 20.0 } else { 28.0 }))
+                                            .pt(px(20.0))
+                                            .pb(px(if !searching && !page_tabs.is_empty() { 12.0 } else { 8.0 }))
                                             .items_center()
                                             .justify_between()
                                             .gap(px(12.0))
                                             .flex_wrap()
                                             .child(
-                                                h_flex()
-                                                    .gap(px(14.0))
-                                                    .items_center()
-                                                    .child(header_icon_badge(
-                                                        nav_icon_name(&self.active_page),
-                                                        pal,
-                                                        40.0,
-                                                        20.0,
-                                                    ))
+                                                v_flex()
+                                                    .gap(px(2.5))
                                                     .child(
-                                                        v_flex()
-                                                            .gap(px(2.5))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(22.0))
-                                                                    .font_weight(FontWeight::BOLD)
-                                                                    .child(if !searching {
-                                                                        page_meta.fallback_zh.to_string()
-                                                                    } else {
-                                                                        format!("全局搜索：{}", self.search_query.trim())
-                                                                    }),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(13.0))
-                                                                    .text_color(pal.text_secondary)
-                                                                    .child(page_meta.sub_fallback_zh),
-                                                            ),
+                                                        div()
+                                                            .text_size(px(18.0))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(pal.text_primary)
+                                                            .child(if !searching {
+                                                                page_meta.fallback_zh.to_string()
+                                                            } else {
+                                                                format!("全局搜索：{}", self.search_query.trim())
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .text_color(pal.text_muted)
+                                                            .child(page_meta.sub_fallback_zh),
                                                     ),
                                             )
-                                            .child(
-                                                std_button(
-                                                    "toggle-modified-only",
-                                                    if modified_count > 0 {
-                                                        format!("仅看已修改 ({modified_count})")
+                                            .child({
+                                                let mod_only = self.modified_only;
+                                                h_flex()
+                                                    .id("toggle-modified-only")
+                                                    .h(px(28.0))
+                                                    .px(px(10.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .gap(px(5.5))
+                                                    .items_center()
+                                                    .cursor_pointer()
+                                                    .bg(if mod_only { pal.accent_soft } else { pal.surface_bg })
+                                                    .border_1()
+                                                    .border_color(if mod_only {
+                                                        pal.accent_border
                                                     } else {
-                                                        "仅看已修改".to_string()
-                                                    },
-                                                    BTN_H_STANDARD,
-                                                )
-                                                .when(self.modified_only, |b| b.primary())
-                                                .when(!self.modified_only, |b| b.outline())
-                                                .icon(t3k_btn_icon("list-filter"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.modified_only = !this.modified_only;
-                                                    cx.notify();
-                                                })),
-                                            ),
+                                                        pal.border_subtle
+                                                    })
+                                                    .hover(move |s| {
+                                                        s.bg(if mod_only { pal.accent_soft } else { pal.wash })
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.modified_only = !this.modified_only;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        lucide_svg("list-filter", 13.0).text_color(if mod_only {
+                                                            pal.accent_text
+                                                        } else {
+                                                            pal.text_secondary
+                                                        }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.2))
+                                                            .font_weight(if mod_only {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::MEDIUM
+                                                            })
+                                                            .text_color(if mod_only {
+                                                                pal.accent_text
+                                                            } else {
+                                                                pal.text_secondary
+                                                            })
+                                                            .child(if modified_count > 0 {
+                                                                format!("仅看已修改 ({modified_count})")
+                                                            } else {
+                                                                "仅看已修改".to_string()
+                                                            }),
+                                                    )
+                                            }),
                                     )
-                                    // 子分页胶囊分段条（高度统一 36px TAB_H_STANDARD）
+                                    // 子分页中性灰白分段条（彻底消灭大蓝块！）
                                     .when(!searching && !page_tabs.is_empty(), |col| {
                                         col.child(
-                                            h_flex()
+                                            div()
                                                 .w_full()
-                                                .max_w(px(1040.0))
+                                                .max_w(px(840.0))
                                                 .mx_auto()
-                                                .p(px(4.0))
-                                                .rounded(px(12.0))
-                                                .bg(pal.surface_bg)
-                                                .border_1()
-                                                .border_color(pal.border_hairline)
-                                                .shadow(pill_shadows(pal.dark))
-                                                .gap(px(4.0))
-                                                .children(page_tabs.iter().map(|tab| {
-                                                    let active = self.active_sub_tab == tab.id;
-                                                    let next_t = tab.id.to_string();
-                                                    Button::new(SharedString::from(format!("subtab-{}", tab.id)))
-                                                        .h(px(TAB_H_STANDARD))
-                                                        .px(px(14.0))
-                                                        .flex_1()
-                                                        .when(active, |b| b.primary())
-                                                        .when(!active, |b| b.ghost())
-                                                        .icon(t3k_btn_icon(tab_icon_name(tab.icon_id)))
-                                                        .label(tab.label_zh)
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.active_sub_tab = next_t.clone();
-                                                            this.page_anim_seq = this.page_anim_seq.wrapping_add(1);
-                                                            cx.notify();
-                                                        }))
-                                                })),
+                                                .px(px(if is_narrow { 20.0 } else { 28.0 }))
+                                                .pb(px(6.0))
+                                                .child(
+                                                    segmented_track(pal)
+                                                        .w_full()
+                                                        .children(page_tabs.iter().map(|tab| {
+                                                            let active = self.active_sub_tab == tab.id;
+                                                            let next_t = tab.id.to_string();
+                                                            segmented_icon_item(
+                                                                SharedString::from(format!("subtab-{}", tab.id)),
+                                                                tab_icon_name(tab.icon_id),
+                                                                tab.label_zh,
+                                                                active,
+                                                                TAB_H_STANDARD,
+                                                                pal,
+                                                            )
+                                                            .flex_1()
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.active_sub_tab = next_t.clone();
+                                                                this.page_anim_seq = this.page_anim_seq.wrapping_add(1);
+                                                                cx.notify();
+                                                            }))
+                                                        })),
+                                                ),
                                         )
                                     })
-                                    // 主滚动内容画布（含 140ms GPU 轻柔滑入淡入微动画）
+                                    // 主滚动内容画布（滚动条贴合纸张右侧，animated_page_enter 严禁加 size_full）
                                     .child(
                                         v_flex()
                                             .flex_1()
@@ -4310,40 +4506,40 @@ impl Render for SettingsAppView {
                                             .overflow_y_scrollbar(),
                                     ),
                             )
-                            // 右下角空气感悬浮 Toast（限宽 440px + 真实浮层阴影）
+                            // 右下角空气感悬浮 Toast（限宽 420px）
                             .when_some(self.toast_text.clone(), |overlay, (msg, is_err)| {
                                 overlay.child(
                                     h_flex()
                                         .absolute()
-                                        .right(px(24.0))
-                                        .bottom(px(20.0))
-                                        .max_w(px(440.0))
-                                        .px(px(14.0))
-                                        .py(px(10.0))
-                                        .rounded(px(12.0))
+                                        .right(px(20.0))
+                                        .bottom(px(16.0))
+                                        .max_w(px(420.0))
+                                        .px(px(12.0))
+                                        .py(px(9.0))
+                                        .rounded(px(R_CARD))
                                         .bg(pal.surface_bg)
                                         .border_1()
-                                        .border_color(if is_err { pal.danger } else { pal.accent_border })
+                                        .border_color(if is_err { pal.danger } else { pal.border_strong })
                                         .shadow(floating_shadows(pal.dark))
-                                        .gap(px(10.0))
+                                        .gap(px(9.0))
                                         .items_center()
                                         .child(
                                             lucide_svg(
                                                 if is_err { "circle-alert" } else { "square-check" },
-                                                16.0,
+                                                15.0,
                                             )
-                                            .text_color(if is_err { pal.danger } else { pal.accent }),
+                                            .text_color(if is_err { pal.danger } else { pal.accent_text }),
                                         )
                                         .child(
                                             div()
                                                 .flex_1()
-                                                .text_size(px(12.5))
+                                                .text_size(px(12.2))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_primary)
                                                 .child(msg),
                                         )
                                         .child(
-                                            icon_button("dismiss-toast", "x", "关闭提示", 30.0)
+                                            icon_button("dismiss-toast", "x", "关闭提示", 24.0)
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.toast_text = None;
                                                     cx.notify();
@@ -4353,7 +4549,68 @@ impl Render for SettingsAppView {
                             }),
                     ),
             )
-            // 3. 全局内嵌模态窗层 (Onboarding / Feedback / WhatsNew)
+            // 3. Argus 同款底部 24px 极细状态栏（连接态 / 权限 / 引擎 / 实时物理内存 / 快捷键提示）
+            .child(
+                desktop_status_bar(pal)
+                    .child(
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(
+                                h_flex()
+                                    .gap(px(5.5))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .size(px(6.0))
+                                            .rounded(px(99.0))
+                                            .bg(if ipc_online { pal.success } else { pal.text_muted }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(if ipc_online { pal.text_secondary } else { pal.text_muted })
+                                            .child(if ipc_online { "主引擎已连接" } else { "独立预览模式" }),
+                                    ),
+                            )
+                            .child(div().w(px(1.0)).h(px(11.0)).bg(pal.divider))
+                            .child(
+                                h_flex()
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .child(
+                                        lucide_svg("shield", 11.5).text_color(if self.elevated {
+                                            pal.text_secondary
+                                        } else {
+                                            pal.text_muted
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(if self.elevated {
+                                                pal.text_secondary
+                                            } else {
+                                                pal.text_muted
+                                            })
+                                            .child(if self.elevated { "管理员" } else { "标准用户" }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child("GPUI 0.3")
+                            .child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
+                            .child(format!("物理内存 {gpui_ram_mb:.1} MB"))
+                            .when(!is_narrow, |r| {
+                                r.child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
+                                    .child("Ctrl+K 搜索")
+                                    .child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
+                                    .child("Ctrl+B 侧栏")
+                            }),
+                    ),
+            )
+            // 4. 全局内嵌模态窗层 (Onboarding / Feedback / WhatsNew)
             .when_some(self.render_active_modal(pal, cx), |root, modal_el| {
                 root.child(modal_el)
             })

@@ -284,6 +284,89 @@
   box-shadow: var(--thumb-shadow);
 }
 
+/* ── 界面渲染引擎双向热切控件 (WebView2 经典 / GPUI 0.3 原生) ───────────────── */
+.general-page__engine-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.general-page__engine-icon {
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.general-page__engine-switcher {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--well-bg);
+  border: 1px solid var(--well-border);
+  box-shadow: var(--well-shadow);
+  box-sizing: border-box;
+}
+
+.general-page__engine-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 550;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    transform 110ms ease;
+}
+
+.general-page__engine-btn.is-active {
+  background: var(--thumb-bg);
+  border-color: var(--thumb-border);
+  color: var(--text-primary);
+  font-weight: 650;
+  box-shadow: var(--thumb-shadow);
+  cursor: default;
+}
+
+.general-page__engine-check {
+  color: var(--success);
+  flex-shrink: 0;
+}
+
+.general-page__engine-btn.is-switch {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.general-page__engine-btn.is-switch:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  border-color: color-mix(in srgb, var(--primary) 30%, transparent);
+  color: var(--text-primary);
+}
+
+.general-page__engine-btn.is-switch:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.general-page__engine-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* ── 主题强调色选择器 (悬浮双环精工色珠 · 告别宽大白矩形药丸) ─────────────── */
 .general-accent-swatches {
   display: grid;

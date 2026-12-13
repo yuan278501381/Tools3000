@@ -1,10 +1,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // tray_view.rs — Tools3000 原生 GPUI 托盘右键控制中心 (TrayMenuView)
 //
-// 视觉与体验基准：
-//   - 332px 精巧三段式高定浮层（吸顶状态头 + 弹性滚动主体 + 吸底权限/退出栏）；
-//   - 14 模块克制单色 Bento 控制舱（13 枚紧凑胶囊 + 满宽远控增强 Switch 卡，含独立待办模块）；
-//   - 完整快捷工具动作流（附真实快捷键键帽）+ 贴图分组管理专区（带二次确认防误触）；
+// 视觉与体验基准（对标 macOS Control Center × Windows 11 Flyout × Arke）：
+//   - 338×560 一屏优雅纯中性浮层（38px 精巧顶栏 + 4×3 无蓝框快控瓷砖 + 2 条扁平 Switch +
+//     高频快捷动作流 + 44px 克制中性底栏，常态零溢出、零滚动条、零刺眼大蓝条）；
+//   - 完整保留 14 模块实时启停、快捷工具动作流（附真实键帽）、贴图分组管理与二次确认防误触；
 //   - 300ms 宽限期后 80ms 外点/失焦自动收起看门狗（豁免任务栏/托盘溢出区）+ Esc 即刻收起。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -31,8 +31,8 @@ use crate::assets_icons::{lucide_svg, t3k_icon_path};
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
 use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    animated_popup_enter, brand_logo_badge, floating_shadows, kbd_cap, BTN_H_COMFORT,
-    BTN_H_COMPACT, BTN_H_STANDARD,
+    animated_popup_enter, brand_logo_badge, flat_divider, floating_shadows, kbd_cap, pill_shadows,
+    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL, R_OVERLAY,
 };
 use crate::window_shell::{
     hide_own_window_by_title, is_own_window_visible, should_auto_dismiss_popup,
@@ -48,7 +48,6 @@ struct TrayModuleSpec {
     plugin_id: &'static str,
     aliases: &'static [&'static str],
     label: &'static str,
-    sub_label: Option<&'static str>,
     icon: &'static str,
     wide: bool,
 }
@@ -58,8 +57,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         id: "capture",
         plugin_id: "capture",
         aliases: &[],
-        label: "截图录屏",
-        sub_label: None,
+        label: "截图",
         icon: "camera",
         wide: false,
     },
@@ -68,7 +66,6 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         plugin_id: "clipboard",
         aliases: &[],
         label: "剪贴板",
-        sub_label: None,
         icon: "clipboard-list",
         wide: false,
     },
@@ -76,8 +73,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         id: "gesture",
         plugin_id: "gesture",
         aliases: &[],
-        label: "鼠标手势",
-        sub_label: None,
+        label: "手势",
         icon: "mouse",
         wide: false,
     },
@@ -85,8 +81,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         id: "text_expander",
         plugin_id: "text_expander",
         aliases: &["textexpander"],
-        label: "快捷短语",
-        sub_label: None,
+        label: "短语",
         icon: "text-cursor-input",
         wide: false,
     },
@@ -94,8 +89,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         id: "window_manager",
         plugin_id: "window_manager",
         aliases: &["windowmanager"],
-        label: "窗口管理",
-        sub_label: None,
+        label: "窗口",
         icon: "layout-grid",
         wide: false,
     },
@@ -103,8 +97,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         id: "keyboard_remapper",
         plugin_id: "keyboard_remapper",
         aliases: &["keyboardremapper"],
-        label: "按键改键",
-        sub_label: None,
+        label: "改键",
         icon: "keyboard-remap",
         wide: false,
     },
@@ -112,8 +105,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         id: "search",
         plugin_id: "search",
         aliases: &[],
-        label: "全局秒搜",
-        sub_label: None,
+        label: "秒搜",
         icon: "search",
         wide: false,
     },
@@ -121,8 +113,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         id: "dialogenhancer",
         plugin_id: "dialogenhancer",
         aliases: &["dialog_enhancer"],
-        label: "文件跳转",
-        sub_label: None,
+        label: "跳转",
         icon: "folder-symlink",
         wide: false,
     },
@@ -130,8 +121,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         id: "file_locksmith",
         plugin_id: "file_locksmith",
         aliases: &["filelocksmith"],
-        label: "解锁占用",
-        sub_label: None,
+        label: "解锁",
         icon: "lock-open",
         wide: false,
     },
@@ -139,8 +129,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         id: "quick_look",
         plugin_id: "quick_look",
         aliases: &["quicklook"],
-        label: "空格预览",
-        sub_label: None,
+        label: "预览",
         icon: "eye",
         wide: false,
     },
@@ -148,8 +137,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         id: "keycast",
         plugin_id: "keycast",
         aliases: &[],
-        label: "按键回显",
-        sub_label: None,
+        label: "回显",
         icon: "keyboard",
         wide: false,
     },
@@ -157,8 +145,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         id: "spotlight",
         plugin_id: "spotlight",
         aliases: &[],
-        label: "鼠标特效",
-        sub_label: None,
+        label: "特效",
         icon: "sparkles",
         wide: false,
     },
@@ -167,7 +154,6 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         plugin_id: "todo",
         aliases: &[],
         label: "待办清单",
-        sub_label: Some("My Day 每日待办与 Microsoft To Do 导入"),
         icon: "square-check",
         wide: true,
     },
@@ -176,7 +162,6 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         plugin_id: "remote_boost",
         aliases: &["remote"],
         label: "远控增强",
-        sub_label: Some("远程桌面热键透传与防卡键"),
         icon: "cast",
         wide: true,
     },
@@ -635,6 +620,10 @@ impl TrayMenuView {
     }
 
     fn start_auto_dismiss_watchdog(&mut self, cx: &mut Context<Self>) {
+        // 独立 --standalone=tray 预览模式无宿主托盘焦点接力，保留 Esc 关闭但不因失焦 300ms 自藏
+        if !is_ipc_connected() {
+            return;
+        }
         self.watchdog_gen = self.watchdog_gen.wrapping_add(1);
         let my_gen = self.watchdog_gen;
         cx.spawn(async move |this, cx| loop {
@@ -1262,21 +1251,18 @@ impl TrayMenuView {
         };
 
         v_flex()
-            .mt(px(8.0))
-            .p(px(10.0))
-            .rounded(px(10.0))
-            .bg(if ready {
-                hex_alpha(0x10B981, if pal.dark { 0x24 } else { 0x14 })
-            } else {
-                pal.accent_soft
-            })
+            .mx(px(10.0))
+            .mb(px(8.0))
+            .p(px(8.0))
+            .rounded(px(R_CARD))
+            .bg(pal.surface_elevated)
             .border_1()
             .border_color(if ready {
-                hex_alpha(0x10B981, if pal.dark { 0x60 } else { 0x45 })
+                hex_alpha(0x16803C, if pal.dark { 0x55 } else { 0x3A })
             } else {
-                pal.accent_border
+                pal.border_subtle
             })
-            .gap(px(8.0))
+            .gap(px(6.0))
             .child(
                 h_flex()
                     .items_center()
@@ -1286,8 +1272,9 @@ impl TrayMenuView {
                         h_flex()
                             .id("tray-update-open-about")
                             .flex_1()
+                            .min_w_0()
                             .overflow_hidden()
-                            .gap(px(8.0))
+                            .gap(px(7.0))
                             .items_center()
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1296,22 +1283,23 @@ impl TrayMenuView {
                             .child(if downloading {
                                 Spinner::new().color(pal.accent).into_any_element()
                             } else if ready {
-                                lucide_svg("check", 15.0)
+                                lucide_svg("check", 14.0)
                                     .text_color(pal.success)
                                     .into_any_element()
                             } else {
-                                lucide_svg("download", 15.0)
-                                    .text_color(pal.accent)
+                                lucide_svg("download", 14.0)
+                                    .text_color(pal.accent_text)
                                     .into_any_element()
                             })
                             .child(
                                 v_flex()
                                     .flex_1()
+                                    .min_w_0()
                                     .overflow_hidden()
-                                    .gap(px(1.5))
+                                    .gap(px(1.0))
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(px(12.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .truncate()
@@ -1319,17 +1307,18 @@ impl TrayMenuView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.5))
-                                            .text_color(pal.text_secondary)
+                                            .text_size(px(11.0))
+                                            .text_color(pal.text_muted)
                                             .child("点击查看更新日志"),
                                     ),
                             ),
                     )
                     .child(
                         Button::new("tray-update-action")
-                            .primary()
+                            .when(ready, |b| b.primary())
+                            .when(!ready, |b| b.outline())
                             .h(px(BTN_H_COMPACT))
-                            .px(px(12.0))
+                            .px(px(10.0))
                             .label(btn_label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if downloading {
@@ -1361,21 +1350,22 @@ impl TrayMenuView {
 
     fn render_restart_banner(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
-            .mt(px(8.0))
-            .px(px(10.0))
-            .py(px(7.0))
-            .rounded(px(10.0))
-            .bg(hex_alpha(0xD97706, if pal.dark { 0x26 } else { 0x14 }))
+            .mx(px(10.0))
+            .mb(px(8.0))
+            .px(px(9.0))
+            .py(px(6.0))
+            .rounded(px(R_CARD))
+            .bg(pal.surface_elevated)
             .border_1()
-            .border_color(hex_alpha(0xD97706, if pal.dark { 0x60 } else { 0x45 }))
+            .border_color(hex_alpha(0xD97706, if pal.dark { 0x55 } else { 0x3D }))
             .items_center()
             .justify_between()
             .gap(px(8.0))
             .child(
                 h_flex()
-                    .gap(px(7.0))
+                    .gap(px(6.0))
                     .items_center()
-                    .child(lucide_svg("refresh-cw", 14.0).text_color(pal.warning))
+                    .child(lucide_svg("refresh-cw", 13.5).text_color(pal.warning))
                     .child(
                         div()
                             .text_size(px(12.0))
@@ -1388,7 +1378,7 @@ impl TrayMenuView {
                 Button::new("tray-restart-now")
                     .outline()
                     .h(px(BTN_H_COMPACT))
-                    .px(px(10.0))
+                    .px(px(9.0))
                     .label("立即重启")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pending_restart = false;
@@ -1407,200 +1397,157 @@ impl TrayMenuView {
         let wide_items: Vec<TrayModuleSpec> =
             TRAY_MODULES.iter().copied().filter(|m| m.wide).collect();
 
-        let mut grid_rows = v_flex().gap(px(6.0));
-        for row_chunk in grid_items.chunks(3) {
-            let mut row = h_flex().gap(px(6.0)).w_full();
+        // 1. 4×3 无蓝框极简快控瓷砖（12 个模块一屏优雅尽收眼底）
+        let mut grid_rows = v_flex().w_full().px(px(10.0)).py(px(7.0)).gap(px(5.0));
+        for row_chunk in grid_items.chunks(4) {
+            let mut row = h_flex().gap(px(5.0)).w_full();
             for spec in row_chunk {
                 let spec_copy = *spec;
                 let active = self.is_module_active(spec);
                 let paused = spec.id == "gesture" && self.is_gesture_paused_visual();
-                let dot_color: Hsla = if paused {
-                    pal.warning
-                } else if active {
-                    pal.success
-                } else {
-                    pal.border_strong
-                };
 
-                row = row.child(
-                    v_flex()
-                        .id(SharedString::from(format!("tray-mod-{}", spec.id)))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .h(px(54.0))
-                        .px(px(7.0))
-                        .py(px(6.0))
-                        .rounded(px(10.0))
-                        .justify_between()
-                        .cursor_pointer()
-                        .bg(if active {
-                            pal.accent_soft
-                        } else if paused {
-                            hex_alpha(0xD97706, if pal.dark { 0x20 } else { 0x12 })
-                        } else {
-                            pal.surface_elevated
-                        })
-                        .border_1()
-                        .border_color(if active {
-                            pal.accent_border
-                        } else if paused {
-                            hex_alpha(0xD97706, if pal.dark { 0x55 } else { 0x42 })
-                        } else {
-                            pal.border_hairline
-                        })
-                        .hover(|s| {
-                            s.bg(if active {
-                                pal.accent_soft
-                            } else {
-                                pal.surface_hover
-                            })
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_module(spec_copy, cx);
-                        }))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    lucide_svg(spec.icon, 15.0).text_color(if active {
-                                        pal.accent
-                                    } else if paused {
-                                        pal.warning
-                                    } else {
-                                        pal.text_muted
-                                    }),
-                                )
-                                .child(div().size(px(6.5)).rounded(px(99.0)).bg(dot_color)),
+                let tile = v_flex()
+                    .id(SharedString::from(format!("tray-mod-{}", spec.id)))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(43.0))
+                    .px(px(4.0))
+                    .py(px(4.0))
+                    .rounded(px(7.0))
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.0))
+                    .cursor_pointer()
+                    .bg(if active || paused {
+                        pal.surface_elevated
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .border_1()
+                    .border_color(if paused {
+                        hex_alpha(0xD97706, if pal.dark { 0x55 } else { 0x3D })
+                    } else if active {
+                        pal.border_hairline
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .when(!active && !paused, |el| el.opacity(0.65))
+                    .hover(|s| s.bg(pal.wash_strong).opacity(1.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_module(spec_copy, cx);
+                    }))
+                    .when(active || paused, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(5.0))
+                                .right(px(5.0))
+                                .size(px(5.5))
+                                .rounded(px(99.0))
+                                .bg(if paused { pal.warning } else { pal.success }),
                         )
+                    })
+                    .child(lucide_svg(spec.icon, 15.0).text_color(if paused {
+                        pal.warning
+                    } else if active {
+                        pal.text_primary
+                    } else {
+                        pal.text_muted
+                    }))
                     .child(
                         div()
                             .w_full()
-                            .text_size(px(12.0))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(if active {
-                                pal.text_primary
-                            } else if paused {
+                            .text_center()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if paused {
                                 pal.warning
+                            } else if active {
+                                pal.text_primary
                             } else {
-                                pal.text_secondary
+                                pal.text_muted
                             })
                             .truncate()
-                            .child(if paused { "手势已停" } else { spec.label }),
-                    ),
-                );
+                            .child(if paused { "已暂停" } else { spec.label }),
+                    );
+
+                row = row.child(tile);
             }
-            for _ in row_chunk.len()..3 {
-                row = row.child(div().flex_1().min_w(px(0.0)));
+            for _ in row_chunk.len()..4 {
+                row = row.child(div().flex_1().min_w_0());
             }
             grid_rows = grid_rows.child(row);
         }
 
+        // 2. 2 条扁平无外框 Switch 行（待办清单 / 远控增强）
+        let mut switch_rows = v_flex().w_full().px(px(6.0)).py(px(3.0)).gap(px(1.0));
         for spec in wide_items {
+            let spec_copy = spec;
             let active = self.is_module_active(&spec);
-            grid_rows = grid_rows.child(
+            switch_rows = switch_rows.child(
                 h_flex()
                     .id(SharedString::from(format!("tray-wide-{}", spec.id)))
                     .w_full()
-                    .px(px(11.0))
-                    .py(px(9.0))
-                    .rounded(px(11.0))
+                    .h(px(29.0))
+                    .px(px(6.0))
+                    .rounded(px(R_CONTROL))
                     .items_center()
                     .justify_between()
-                    .gap(px(10.0))
-                    .bg(if active {
-                        pal.accent_soft
-                    } else {
-                        pal.surface_elevated
-                    })
-                    .border_1()
-                    .border_color(if active {
-                        pal.accent_border
-                    } else {
-                        pal.border_hairline
-                    })
-                    .hover(|s| {
-                        s.bg(if active {
-                            pal.accent_soft
-                        } else {
-                            pal.surface_hover
-                        })
-                    })
+                    .gap(px(8.0))
+                    .hover(|s| s.bg(pal.wash))
                     .child(
                         h_flex()
                             .id(SharedString::from(format!("tray-wide-body-{}", spec.id)))
                             .flex_1()
+                            .min_w_0()
                             .overflow_hidden()
-                            .gap(px(9.0))
+                            .gap(px(8.0))
                             .items_center()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_remote_boost(!active, cx);
+                                this.toggle_module(spec_copy, cx);
+                            }))
+                            .child(lucide_svg(spec.icon, 14.0).text_color(if active {
+                                pal.text_primary
+                            } else {
+                                pal.text_muted
                             }))
                             .child(
                                 div()
-                                    .size(px(30.0))
-                                    .rounded(px(8.0))
-                                    .bg(if active {
-                                        pal.surface_bg
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if active {
+                                        pal.text_primary
                                     } else {
-                                        pal.surface_hover
+                                        pal.text_secondary
                                     })
-                                    .border_1()
-                                    .border_color(if active {
-                                        pal.accent_border
-                                    } else {
-                                        pal.border_hairline
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(lucide_svg(spec.icon, 15.0).text_color(if active {
-                                        pal.accent
-                                    } else {
-                                        pal.text_muted
-                                    })),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .overflow_hidden()
-                                    .gap(px(1.5))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .truncate()
-                                            .child(spec.label),
-                                    )
-                                    .when_some(spec.sub_label, |col, sub| {
-                                        col.child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(pal.text_muted)
-                                                .truncate()
-                                                .child(sub),
-                                        )
-                                    }),
+                                    .truncate()
+                                    .child(spec.label),
                             ),
                     )
                     .child(
-                        Switch::new("tray-remote-boost-switch")
-                            .checked(active)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        Switch::new(SharedString::from(format!(
+                            "tray-wide-switch-{}",
+                            spec.id
+                        )))
+                        .checked(active)
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            if spec_copy.id == "remote_boost" {
                                 this.toggle_remote_boost(*checked, cx);
-                            })),
+                            } else if *checked != this.is_module_active(&spec_copy) {
+                                this.toggle_module(spec_copy, cx);
+                            }
+                        })),
                     ),
             );
         }
 
-        grid_rows
+        v_flex()
+            .w_full()
+            .child(grid_rows)
+            .child(flat_divider(pal))
+            .child(switch_rows)
     }
 
     fn render_action_row(
@@ -1618,25 +1565,26 @@ impl TrayMenuView {
         h_flex()
             .id(SharedString::from(format!("tray-act-{id}")))
             .w_full()
-            .h(px(BTN_H_COMFORT))
-            .px(px(10.0))
-            .rounded(px(9.0))
+            .h(px(26.0))
+            .px(px(8.0))
+            .rounded(px(R_CONTROL))
             .items_center()
             .justify_between()
             .gap(px(8.0))
             .cursor_pointer()
-            .hover(|s| s.bg(pal.surface_hover))
+            .hover(|s| s.bg(pal.wash))
             .on_click(cx.listener(on_click))
             .child(
                 h_flex()
                     .flex_1()
+                    .min_w_0()
                     .overflow_hidden()
-                    .gap(px(9.0))
+                    .gap(px(8.0))
                     .items_center()
-                    .child(lucide_svg(icon, 15.5).text_color(pal.text_secondary))
+                    .child(lucide_svg(icon, 14.0).text_color(pal.text_secondary))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_primary)
                             .truncate()
@@ -1667,24 +1615,21 @@ impl TrayMenuView {
 
         v_flex()
             .w_full()
-            .rounded(px(11.0))
-            .bg(pal.surface_elevated)
-            .border_1()
-            .border_color(pal.border_hairline)
-            .p(px(8.0))
-            .gap(px(8.0))
-            // 折叠头
+            .px(px(6.0))
+            .py(px(2.0))
+            .gap(px(6.0))
+            // 极简扁平折叠头
             .child(
                 h_flex()
                     .id("tray-pin-toggle-expand")
                     .w_full()
-                    .h(px(BTN_H_COMPACT))
-                    .px(px(6.0))
-                    .rounded(px(8.0))
+                    .h(px(25.0))
+                    .px(px(8.0))
+                    .rounded(px(R_CONTROL))
                     .items_center()
                     .justify_between()
                     .cursor_pointer()
-                    .hover(|s| s.bg(pal.surface_hover))
+                    .hover(|s| s.bg(pal.wash))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pin_expanded = !this.pin_expanded;
                         cx.notify();
@@ -1693,30 +1638,24 @@ impl TrayMenuView {
                         h_flex()
                             .gap(px(8.0))
                             .items_center()
-                            .child(lucide_svg("layers", 15.0).text_color(pal.accent))
+                            .child(lucide_svg("layers", 14.0).text_color(pal.text_secondary))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_primary)
                                     .child("贴图与分组"),
                             ),
                     )
                     .child(
                         h_flex()
-                            .gap(px(6.0))
+                            .gap(px(5.0))
                             .items_center()
                             .child(
                                 div()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(px(99.0))
-                                    .bg(pal.surface_bg)
-                                    .border_1()
-                                    .border_color(pal.border_hairline)
-                                    .text_size(px(11.5))
+                                    .text_size(px(11.0))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_secondary)
+                                    .text_color(pal.text_muted)
                                     .child(summary),
                             )
                             .child(
@@ -1726,17 +1665,24 @@ impl TrayMenuView {
                                     } else {
                                         "chevron-right"
                                     },
-                                    14.0,
+                                    13.0,
                                 )
                                 .text_color(pal.text_muted),
                             ),
                     ),
             )
-            // 展开详情区
+            // 展开详情区（克制中性扁平纸面）
             .when(self.pin_expanded, |col| {
                 col.child(
                     v_flex()
-                        .gap(px(8.0))
+                        .mx(px(4.0))
+                        .mb(px(4.0))
+                        .p(px(8.0))
+                        .rounded(px(R_CARD))
+                        .bg(pal.surface_elevated)
+                        .border_1()
+                        .border_color(pal.border_hairline)
+                        .gap(px(7.0))
                         // 顶部新建 / 自动归组行
                         .child(
                             h_flex()
@@ -1744,7 +1690,7 @@ impl TrayMenuView {
                                 .items_center()
                                 .child(
                                     Button::new("tray-pin-new-group")
-                                        .primary()
+                                        .outline()
                                         .flex_1()
                                         .h(px(BTN_H_COMPACT))
                                         .px(px(10.0))
@@ -1781,7 +1727,7 @@ impl TrayMenuView {
                                     )
                                 }),
                         )
-                        // 分组筛选胶囊
+                        // 分组筛选中性芯片
                         .when(has_any, |inner| {
                             let all_active = st.active_filter == -1;
                             let ungrouped_active = st.active_filter == 0;
@@ -1792,25 +1738,31 @@ impl TrayMenuView {
                                     .child(
                                         div()
                                             .id("tray-pin-filter-all")
-                                            .px(px(9.0))
-                                            .py(px(4.5))
-                                            .rounded(px(99.0))
+                                            .px(px(8.0))
+                                            .py(px(3.5))
+                                            .rounded(px(R_CONTROL))
                                             .cursor_pointer()
                                             .bg(if all_active {
-                                                pal.accent
+                                                pal.control_active
                                             } else {
-                                                pal.surface_bg
+                                                gpui_kit::transparent_black()
                                             })
                                             .border_1()
                                             .border_color(if all_active {
-                                                pal.accent
+                                                pal.border_strong
                                             } else {
                                                 pal.border_hairline
                                             })
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .when(all_active, |el| el.shadow(pill_shadows(pal.dark)))
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .text_size(px(11.5))
+                                            .font_weight(if all_active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
                                             .text_color(if all_active {
-                                                pal.on_accent
+                                                pal.text_primary
                                             } else {
                                                 pal.text_secondary
                                             })
@@ -1829,23 +1781,25 @@ impl TrayMenuView {
                                         let dot = Hsla::from(rgb(grp.color_hex));
                                         h_flex()
                                             .id(SharedString::from(format!("tray-pin-grp-{gid}")))
-                                            .px(px(9.0))
-                                            .py(px(4.5))
-                                            .rounded(px(99.0))
+                                            .px(px(8.0))
+                                            .py(px(3.5))
+                                            .rounded(px(R_CONTROL))
                                             .gap(px(5.0))
                                             .items_center()
                                             .cursor_pointer()
                                             .bg(if active {
-                                                pal.accent_soft
+                                                pal.control_active
                                             } else {
-                                                pal.surface_bg
+                                                gpui_kit::transparent_black()
                                             })
                                             .border_1()
                                             .border_color(if active {
-                                                pal.accent_border
+                                                pal.border_strong
                                             } else {
                                                 pal.border_hairline
                                             })
+                                            .when(active, |el| el.shadow(pill_shadows(pal.dark)))
+                                            .hover(|s| s.bg(pal.wash_strong))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.pending_pin_confirm = None;
                                                 let next = if active { -1 } else { gid };
@@ -1854,19 +1808,19 @@ impl TrayMenuView {
                                                     cx,
                                                 );
                                             }))
-                                            .child(div().size(px(7.0)).rounded(px(99.0)).bg(dot))
+                                            .child(div().size(px(6.5)).rounded(px(99.0)).bg(dot))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.0))
+                                                    .text_size(px(11.5))
                                                     .font_weight(if active {
                                                         FontWeight::SEMIBOLD
                                                     } else {
                                                         FontWeight::MEDIUM
                                                     })
                                                     .text_color(if active {
-                                                        pal.accent
-                                                    } else {
                                                         pal.text_primary
+                                                    } else {
+                                                        pal.text_secondary
                                                     })
                                                     .child(format!("{} {}", grp.short_label, grp.count)),
                                             )
@@ -1875,25 +1829,33 @@ impl TrayMenuView {
                                         row.child(
                                             div()
                                                 .id("tray-pin-filter-ungrouped")
-                                                .px(px(9.0))
-                                                .py(px(4.5))
-                                                .rounded(px(99.0))
+                                                .px(px(8.0))
+                                                .py(px(3.5))
+                                                .rounded(px(R_CONTROL))
                                                 .cursor_pointer()
                                                 .bg(if ungrouped_active {
-                                                    pal.accent_soft
+                                                    pal.control_active
                                                 } else {
-                                                    pal.surface_bg
+                                                    gpui_kit::transparent_black()
                                                 })
                                                 .border_1()
                                                 .border_color(if ungrouped_active {
-                                                    pal.accent_border
+                                                    pal.border_strong
                                                 } else {
                                                     pal.border_hairline
                                                 })
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
+                                                .when(ungrouped_active, |el| {
+                                                    el.shadow(pill_shadows(pal.dark))
+                                                })
+                                                .hover(|s| s.bg(pal.wash_strong))
+                                                .text_size(px(11.5))
+                                                .font_weight(if ungrouped_active {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
                                                 .text_color(if ungrouped_active {
-                                                    pal.accent
+                                                    pal.text_primary
                                                 } else {
                                                     pal.text_secondary
                                                 })
@@ -2029,13 +1991,13 @@ impl TrayMenuView {
                             };
                             inner.child(
                                 h_flex()
-                                    .p(px(8.0))
-                                    .rounded(px(9.0))
-                                    .bg(hex_alpha(0xE11D48, if pal.dark { 0x24 } else { 0x12 }))
+                                    .p(px(7.0))
+                                    .rounded(px(R_CONTROL))
+                                    .bg(hex_alpha(0xE11D48, if pal.dark { 0x20 } else { 0x0F }))
                                     .border_1()
                                     .border_color(hex_alpha(
                                         0xE11D48,
-                                        if pal.dark { 0x5A } else { 0x45 },
+                                        if pal.dark { 0x4E } else { 0x3A },
                                     ))
                                     .items_center()
                                     .justify_between()
@@ -2043,7 +2005,7 @@ impl TrayMenuView {
                                     .child(
                                         div()
                                             .flex_1()
-                                            .text_size(px(12.0))
+                                            .text_size(px(11.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.danger)
                                             .child(prompt),
@@ -2055,7 +2017,7 @@ impl TrayMenuView {
                                                 Button::new("tray-pin-confirm-ok")
                                                     .danger()
                                                     .h(px(BTN_H_COMPACT))
-                                                    .px(px(10.0))
+                                                    .px(px(9.0))
                                                     .label("确认")
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.pending_pin_confirm = None;
@@ -2069,7 +2031,7 @@ impl TrayMenuView {
                                                 Button::new("tray-pin-confirm-cancel")
                                                     .ghost()
                                                     .h(px(BTN_H_COMPACT))
-                                                    .px(px(8.0))
+                                                    .px(px(7.0))
                                                     .label("取消")
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.pending_pin_confirm = None;
@@ -2098,57 +2060,73 @@ impl Render for TrayMenuView {
         let panel = v_flex()
             .id("tray-menu-shell")
             .size_full()
-            .rounded(px(14.0))
-            .bg(pal.surface_bg)
+            .rounded(px(R_OVERLAY))
+            .bg(pal.overlay_bg)
             .border_1()
-            .border_color(if pal.dark {
-                pal.border_subtle
-            } else {
-                pal.border_strong
-            })
+            .border_color(pal.border_subtle)
             .shadow(floating_shadows(pal.dark))
             .text_color(pal.text_primary)
             .overflow_hidden()
-            // 1. 吸顶固定头部
+            // 1. 精巧顶栏（38px，克制中性计数胶囊 + 偏好设置直达齿轮）
             .child(
                 v_flex()
                     .w_full()
-                    .px(px(12.0))
-                    .pt(px(12.0))
-                    .pb(px(10.0))
-                    .bg(pal.titlebar_bg)
-                    .border_b_1()
-                    .border_color(pal.border_hairline)
+                    .bg(pal.overlay_bg)
                     .child(
                         h_flex()
                             .w_full()
+                            .h(px(38.0))
+                            .px(px(12.0))
                             .items_center()
                             .justify_between()
                             .child(
                                 h_flex()
-                                    .gap(px(8.0))
+                                    .gap(px(7.0))
                                     .items_center()
-                                    .child(brand_logo_badge(pal, "T", 22.0))
+                                    .child(brand_logo_badge(pal, "T", 18.0))
                                     .child(
                                         div()
-                                            .text_size(px(14.0))
-                                            .font_weight(FontWeight::BOLD)
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child("Tools3000"),
                                     ),
                             )
                             .child(
-                                div()
-                                    .px(px(9.0))
-                                    .py(px(3.0))
-                                    .rounded(px(99.0))
-                                    .bg(pal.accent_soft)
-                                    .border_1()
-                                    .border_color(pal.accent_border)
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.accent)
-                                    .child(format!("{active_cnt} / {total_cnt}")),
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .px(px(7.5))
+                                            .py(px(2.0))
+                                            .rounded(px(99.0))
+                                            .bg(pal.control_track)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(format!("{active_cnt}/{total_cnt}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("tray-header-settings")
+                                            .size(px(24.0))
+                                            .rounded(px(R_CONTROL))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.run_tray_action("openSettings", cx);
+                                            }))
+                                            .child(
+                                                lucide_svg("settings", 14.0)
+                                                    .text_color(pal.text_secondary),
+                                            ),
+                                    ),
                             ),
                     )
                     .when(
@@ -2159,23 +2137,25 @@ impl Render for TrayMenuView {
                     )
                     .when(self.pending_restart, |hdr| {
                         hdr.child(self.render_restart_banner(pal, cx))
-                    }),
+                    })
+                    .child(flat_divider(pal)),
             )
-            // 2. 中央弹性可滚动区
+            // 2. 中央一屏主体（常态零溢出；贴图展开或更新横幅出现时平滑滚动）
             .child(
                 v_flex()
                     .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .p(px(10.0))
-                    .gap(px(10.0))
-                    // 13 模块 Bento 控制舱
+                    // 4×3 无蓝框极简快控瓷砖 + 2 条扁平无外框 Switch 行
                     .child(self.render_bento_controls(pal, cx))
-                    // 细分隔线
-                    .child(div().h(px(1.0)).w_full().bg(pal.border_hairline))
-                    // 快捷工具动作区
+                    .child(flat_divider(pal))
+                    // 高频快捷动作流（直显主视口）
                     .child(
                         v_flex()
-                            .gap(px(2.0))
+                            .w_full()
+                            .px(px(6.0))
+                            .py(px(4.0))
+                            .gap(px(1.0))
                             .child(self.render_action_row(
                                 "settings",
                                 "settings",
@@ -2189,7 +2169,7 @@ impl Render for TrayMenuView {
                                 col.child(self.render_action_row(
                                     "todo",
                                     "square-check",
-                                    "待办清单 To Do",
+                                    "待办清单 (To Do)",
                                     "",
                                     pal,
                                     |this, _, _, cx| this.run_tray_action("todo", cx),
@@ -2259,54 +2239,101 @@ impl Render for TrayMenuView {
                                 ))
                             }),
                     )
-                    // 贴图与分组管理专区
+                    // 贴图与分组管理专区（扁平折叠行）
                     .when(capture_active, |col| {
-                        col.child(div().h(px(1.0)).w_full().bg(pal.border_hairline))
+                        col.child(flat_divider(pal))
                             .child(self.render_pin_group_section(pal, cx))
                     })
                     .overflow_y_scrollbar(),
             )
-            // 3. 吸底固定底栏
+            // 3. 克制底栏（44px，纯中性微描边双按钮，彻底消灭巨宽大蓝条）
             .child(
-                h_flex()
+                v_flex()
                     .w_full()
-                    .px(px(10.0))
-                    .py(px(10.0))
-                    .bg(pal.titlebar_bg)
-                    .border_t_1()
-                    .border_color(pal.border_hairline)
-                    .gap(px(8.0))
-                    .items_center()
+                    .flex_shrink_0()
+                    .bg(pal.overlay_bg)
+                    .child(flat_divider(pal))
                     .child(
-                        Button::new("tray-elevate-toggle")
-                            .when(self.elevated, |b| b.primary())
-                            .when(!self.elevated, |b| b.outline())
-                            .flex_1()
-                            .h(px(BTN_H_STANDARD))
+                        h_flex()
+                            .w_full()
+                            .h(px(43.0))
                             .px(px(10.0))
-                            .icon(t3k_btn_icon("shield"))
-                            .label(if self.elevating {
-                                "正在切换权限..."
-                            } else if self.elevated {
-                                "降权标准运行"
-                            } else {
-                                "以管理员重启"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_elevated(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("tray-quit-btn")
-                            .danger()
-                            .outline()
-                            .h(px(BTN_H_STANDARD))
-                            .px(px(12.0))
-                            .icon(t3k_btn_icon("log-out"))
-                            .label("退出")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.run_tray_action("exit", cx);
-                            })),
+                            .py(px(6.5))
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(
+                                h_flex()
+                                    .id("tray-elevate-toggle")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(BTN_H_STANDARD))
+                                    .px(px(10.0))
+                                    .rounded(px(R_CONTROL))
+                                    .bg(pal.surface_elevated)
+                                    .border_1()
+                                    .border_color(pal.border_subtle)
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.wash_strong))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_elevated(cx);
+                                    }))
+                                    .child(lucide_svg("shield", 13.5).text_color(if self.elevated {
+                                        pal.text_primary
+                                    } else {
+                                        pal.text_secondary
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .truncate()
+                                            .child(if self.elevating {
+                                                "正在切换权限..."
+                                            } else if self.elevated {
+                                                "降权标准运行"
+                                            } else {
+                                                "以管理员重启"
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .id("tray-quit-btn")
+                                    .w(px(76.0))
+                                    .flex_shrink_0()
+                                    .h(px(BTN_H_STANDARD))
+                                    .px(px(8.0))
+                                    .rounded(px(R_CONTROL))
+                                    .bg(pal.surface_bg)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .gap(px(5.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| {
+                                        s.bg(hex_alpha(0xE11D48, if pal.dark { 0x22 } else { 0x10 }))
+                                            .border_color(hex_alpha(
+                                                0xE11D48,
+                                                if pal.dark { 0x4A } else { 0x38 },
+                                            ))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.run_tray_action("exit", cx);
+                                    }))
+                                    .child(lucide_svg("log-out", 13.5).text_color(pal.danger))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.danger)
+                                            .child("退出"),
+                                    ),
+                            ),
                     ),
             );
 

@@ -1,15 +1,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// search_view.rs — Tools3000 生产级全局秒搜 (Raycast × Spotlight 2026 双栏指挥台)
+// search_view.rs — Tools3000 生产级全局秒搜 (Raycast × Argus × Arke 双栏指挥台)
 //
 // 核心架构与世界级体验：
-//   1. 冷唤醒零红框体验：
+//   1. 纯中性静谧壳体 + 嵌入式双栏 paper_surface 纸面 + Argus 同款 24px 极细状态栏；
+//   2. 冷唤醒零红框体验：
 //      - 窗口显式打开/获焦时顺序发 search.windowShown + search.warmup（严格遵守 DEMAND_START 契约）；
 //      - 收到 initializing/starting 时绝不弹刺眼红框，展示脉冲呼吸加载条并 450ms 自动重查（最长 25s），
 //        就绪瞬间自动呈现全盘结果；
-//   2. 零依赖离线即时计算器与进制/单位换算引擎：
-//      - 纯 Rust 递归下降求值器，支持科学函数、括号、百分比、0x/0b/0o、to hex/bin/oct/dec、
-//        存储/温度/长度/重量/时间换算，严格屏蔽日期/IP/版本号/纯数字/路径误判；
-//   3. 11 完整分类胶囊 + 内嵌可点击语法速查卡片 + 置顶图钉 + 全功能 34px Live Inspector。
+//   3. 零依赖离线即时计算器与进制/单位换算引擎 + 11 完整分类中性过滤条 + 语法速查 + Live Inspector。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::path::PathBuf;
@@ -34,8 +32,9 @@ use crate::assets_icons::{lucide_svg, t3k_icon_path};
 use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    animated_page_enter, elevated_card, friendly_backend_error, kbd_cap, pill_shadows,
-    pulsing_status_pill, svg_squircle, BTN_H_COMPACT, BTN_H_STANDARD,
+    animated_page_enter, desktop_status_bar, elevated_card, flat_divider, friendly_backend_error,
+    paper_surface, pill_shadows, pulsing_status_pill, segmented_item, segmented_track,
+    svg_squircle, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL,
 };
 use crate::window_shell::find_own_window_by_title;
 
@@ -1969,20 +1968,15 @@ impl SearchAppView {
         let disp_val = calc.display_value.clone();
 
         v_flex()
-            .p(px(12.0))
-            .rounded(px(12.0))
-            .bg(if is_primary {
-                pal.accent_soft
-            } else {
-                pal.surface_bg
-            })
+            .p(px(11.0))
+            .rounded(px(R_CARD))
+            .bg(pal.surface_bg)
             .border_1()
             .border_color(if is_primary {
-                pal.accent_border
+                pal.border_strong
             } else {
                 pal.border_subtle
             })
-            .shadow(pill_shadows(pal.dark))
             .gap(px(8.0))
             .child(
                 h_flex()
@@ -1993,13 +1987,29 @@ impl SearchAppView {
                     .child(
                         h_flex()
                             .flex_1()
+                            .min_w_0()
                             .overflow_hidden()
                             .gap(px(10.0))
                             .items_center()
-                            .child(svg_squircle("calculator", pal.accent_hex, pal.dark, 34.0, 17.0))
+                            .child(
+                                div()
+                                    .size(px(32.0))
+                                    .rounded(px(R_CONTROL))
+                                    .bg(pal.surface_elevated)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        lucide_svg("calculator", 16.0).text_color(pal.accent_text),
+                                    ),
+                            )
                             .child(
                                 v_flex()
                                     .flex_1()
+                                    .min_w_0()
                                     .overflow_hidden()
                                     .gap(px(2.0))
                                     .child(
@@ -2008,7 +2018,7 @@ impl SearchAppView {
                                             .items_center()
                                             .child(
                                                 div()
-                                                    .text_size(px(12.5))
+                                                    .text_size(px(12.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .truncate()
@@ -2016,21 +2026,21 @@ impl SearchAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .px(px(7.0))
+                                                    .px(px(6.5))
                                                     .py(px(1.5))
-                                                    .rounded(px(99.0))
-                                                    .bg(pal.surface_elevated)
+                                                    .rounded(px(4.0))
+                                                    .bg(pal.control_track)
                                                     .border_1()
                                                     .border_color(pal.border_hairline)
                                                     .text_size(px(11.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.accent)
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_secondary)
                                                     .child(kind_label),
                                             ),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(19.0))
+                                            .text_size(px(18.0))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(pal.text_primary)
                                             .child(format!("= {}", calc.display_value)),
@@ -2041,8 +2051,8 @@ impl SearchAppView {
                         Button::new("calc-copy-main")
                             .when(is_primary, |b| b.primary())
                             .when(!is_primary, |b| b.outline())
-                            .h(px(BTN_H_STANDARD))
-                            .px(px(14.0))
+                            .h(px(BTN_H_COMPACT))
+                            .px(px(12.0))
                             .icon(t3k_btn_icon("copy"))
                             .label(if is_primary { "回车复制" } else { "复制结果" })
                             .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
@@ -2070,22 +2080,22 @@ impl SearchAppView {
                 ];
                 col.child(
                     h_flex()
-                        .gap(px(8.0))
+                        .gap(px(6.0))
                         .flex_wrap()
                         .children(items.into_iter().map(|(tag, val)| {
                             let val_copy = val.clone();
                             h_flex()
                                 .id(SharedString::from(format!("calc-base-{tag}")))
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .rounded(px(8.0))
-                                .bg(pal.surface_bg)
+                                .px(px(9.0))
+                                .py(px(4.0))
+                                .rounded(px(R_CONTROL))
+                                .bg(pal.surface_elevated)
                                 .border_1()
                                 .border_color(pal.border_hairline)
                                 .gap(px(6.0))
                                 .items_center()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(pal.surface_hover))
+                                .hover(|s| s.bg(pal.wash_strong))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.copy_text(
                                         val_copy.clone(),
@@ -2095,14 +2105,14 @@ impl SearchAppView {
                                 }))
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(px(11.0))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.accent)
+                                        .text_color(pal.text_muted)
                                         .child(tag),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(px(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .child(val),
@@ -2117,19 +2127,19 @@ impl SearchAppView {
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut grid = v_flex().gap(px(6.0));
+        let mut grid = v_flex().gap(px(5.0));
         for pair in SYNTAX_GUIDE_ITEMS.chunks(2) {
-            let mut row = h_flex().gap(px(8.0)).w_full();
+            let mut row = h_flex().gap(px(6.0)).w_full();
             for item in pair {
                 let example = item.example;
                 row = row.child(
                     h_flex()
                         .id(SharedString::from(format!("syn-{}", item.group)))
                         .flex_1()
-                        .min_w(px(0.0))
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(9.0))
+                        .min_w_0()
+                        .px(px(9.0))
+                        .py(px(6.0))
+                        .rounded(px(R_CONTROL))
                         .bg(pal.surface_elevated)
                         .border_1()
                         .border_color(pal.border_hairline)
@@ -2137,13 +2147,14 @@ impl SearchAppView {
                         .items_center()
                         .justify_between()
                         .cursor_pointer()
-                        .hover(|s| s.bg(pal.surface_hover))
+                        .hover(|s| s.bg(pal.wash_strong))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.apply_syntax_example(example, window, cx);
                         }))
                         .child(
                             v_flex()
                                 .flex_1()
+                                .min_w_0()
                                 .overflow_hidden()
                                 .gap(px(2.0))
                                 .child(
@@ -2153,17 +2164,17 @@ impl SearchAppView {
                                         .child(
                                             div()
                                                 .px(px(6.0))
-                                                .py(px(1.5))
-                                                .rounded(px(5.0))
-                                                .bg(pal.accent_soft)
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(pal.control_track)
                                                 .text_size(px(11.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.accent)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
                                                 .child(item.group),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(12.5))
+                                                .text_size(px(12.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .truncate()
@@ -2178,37 +2189,37 @@ impl SearchAppView {
                                         .child(item.desc),
                                 ),
                         )
-                        .child(lucide_svg("arrow-up-right", 13.5).text_color(pal.text_muted)),
+                        .child(lucide_svg("arrow-up-right", 13.0).text_color(pal.text_muted)),
                 );
             }
             grid = grid.child(row);
         }
 
         let card = elevated_card(pal)
-            .p(px(12.0))
-            .gap(px(10.0))
+            .p(px(10.0))
+            .gap(px(8.0))
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
                     .child(
                         h_flex()
-                            .gap(px(7.0))
+                            .gap(px(6.0))
                             .items_center()
-                            .child(lucide_svg("sparkles", 15.0).text_color(pal.accent))
+                            .child(lucide_svg("sparkles", 14.0).text_color(pal.text_secondary))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
-                                    .child("高级检索语法速查（点击任意示例一键填入）"),
+                                    .child("高级检索语法速查（点击示例一键填入）"),
                             ),
                     )
                     .child(
                         Button::new("close-syntax-help")
                             .ghost()
                             .h(px(BTN_H_COMPACT))
-                            .px(px(8.0))
+                            .px(px(7.0))
                             .icon(t3k_btn_icon("x"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.syntax_help_open = false;
@@ -2239,6 +2250,14 @@ impl Render for SearchAppView {
             ("both", "智能混合"),
         ];
         let selected_hit = self.results.get(self.selected_idx).cloned();
+        let results_len = self.results.len();
+        let status_dot_color = if self.service_initializing {
+            pal.accent
+        } else if ipc_online {
+            pal.success
+        } else {
+            pal.warning
+        };
 
         v_flex()
             .id("search-root")
@@ -2246,7 +2265,7 @@ impl Render for SearchAppView {
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
             .on_key_down(cx.listener(Self::handle_key_down))
-            // 1. 极简静谧顶栏：品牌标识 + 呼吸状态灯 + 舒适 30px 模式/语法/置顶/主题工具栏
+            // 1. 精简 36px 中性顶栏（中性灰白分段器 + 轻量图标工具）
             .child(
                 TitleBar::new().child(
                     h_flex()
@@ -2256,94 +2275,116 @@ impl Render for SearchAppView {
                         .pr(px(8.0))
                         .child(
                             h_flex()
-                                .gap(px(9.0))
+                                .gap(px(8.0))
                                 .items_center()
-                                .child(svg_squircle("search", pal.accent_hex, pal.dark, 24.0, 13.5))
+                                .child(lucide_svg("search", 14.5).text_color(pal.text_secondary))
                                 .child(
                                     div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::BOLD)
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_primary)
                                         .child(SEARCH_WINDOW_TITLE),
                                 )
-                                .child(if self.service_initializing {
-                                    pulsing_status_pill(
-                                        "search-init-dot",
-                                        pal.accent,
-                                        "索引服务唤醒中",
-                                        pal,
-                                    )
-                                } else if ipc_online {
-                                    pulsing_status_pill(
-                                        "search-online-dot",
-                                        pal.success,
-                                        "全盘索引在线",
-                                        pal,
-                                    )
-                                } else {
-                                    pulsing_status_pill(
-                                        "search-offline-dot",
-                                        pal.warning,
-                                        "离线预览 · 仅扫常用目录",
-                                        pal,
-                                    )
-                                }),
+                                .child(div().size(px(6.0)).rounded(px(99.0)).bg(status_dot_color)),
                         )
                         .child(
                             h_flex()
                                 .gap(px(6.0))
                                 .items_center()
                                 .child(
-                                    h_flex()
-                                        .p(px(2.0))
-                                        .rounded(px(9.0))
-                                        .bg(pal.surface_elevated)
-                                        .border_1()
-                                        .border_color(pal.border_hairline)
-                                        .gap(px(2.0))
-                                        .children(modes.iter().map(|(mid, label)| {
+                                    segmented_track(pal).children(modes.iter().map(
+                                        |(mid, label)| {
                                             let active = self.search_mode == *mid;
                                             let target = *mid;
-                                            Button::new(SharedString::from(format!("mode-{mid}")))
-                                                .h(px(BTN_H_COMPACT))
-                                                .px(px(10.0))
-                                                .when(active, |b| b.primary())
-                                                .when(!active, |b| b.ghost())
-                                                .label(*label)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.search_mode = target;
-                                                    this.trigger_search(cx);
-                                                }))
-                                        })),
+                                            segmented_item(
+                                                SharedString::from(format!("mode-{mid}")),
+                                                *label,
+                                                active,
+                                                22.0,
+                                                pal,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.search_mode = target;
+                                                this.trigger_search(cx);
+                                            }))
+                                        },
+                                    )),
                                 )
                                 .child(
-                                    Button::new("search-syntax-toggle")
+                                    div()
+                                        .id("search-syntax-toggle")
                                         .h(px(BTN_H_COMPACT))
-                                        .px(px(10.0))
-                                        .when(self.syntax_help_open, |b| b.primary())
-                                        .when(!self.syntax_help_open, |b| b.outline())
-                                        .label("?")
+                                        .px(px(9.0))
+                                        .rounded(px(R_CONTROL))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .bg(if self.syntax_help_open {
+                                            pal.control_active
+                                        } else {
+                                            gpui_kit::transparent_black()
+                                        })
+                                        .border_1()
+                                        .border_color(if self.syntax_help_open {
+                                            pal.border_strong
+                                        } else {
+                                            pal.border_hairline
+                                        })
+                                        .hover(|s| s.bg(pal.wash_strong))
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if self.syntax_help_open {
+                                            pal.text_primary
+                                        } else {
+                                            pal.text_secondary
+                                        })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.syntax_help_open = !this.syntax_help_open;
                                             cx.notify();
-                                        })),
+                                        }))
+                                        .child("?"),
                                 )
                                 .child(
-                                    Button::new("search-pin-toggle")
-                                        .h(px(BTN_H_COMPACT))
-                                        .px(px(9.0))
-                                        .when(self.pinned, |b| b.primary())
-                                        .when(!self.pinned, |b| b.ghost())
-                                        .icon(t3k_btn_icon("pin"))
+                                    div()
+                                        .id("search-pin-toggle")
+                                        .size(px(BTN_H_COMPACT))
+                                        .rounded(px(R_CONTROL))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .bg(if self.pinned {
+                                            pal.wash_strong
+                                        } else {
+                                            gpui_kit::transparent_black()
+                                        })
+                                        .border_1()
+                                        .border_color(if self.pinned {
+                                            pal.border_subtle
+                                        } else {
+                                            gpui_kit::transparent_black()
+                                        })
+                                        .hover(|s| s.bg(pal.wash_strong))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_pinned(cx);
+                                        }))
+                                        .child(lucide_svg("pin", 14.0).text_color(if self.pinned {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_secondary
                                         })),
                                 )
                                 .child(
-                                    Button::new("search-toggle-theme")
-                                        .ghost()
-                                        .h(px(BTN_H_COMPACT))
-                                        .px(px(9.0))
-                                        .icon(t3k_btn_icon(if self.dark { "sun" } else { "moon" }))
+                                    div()
+                                        .id("search-toggle-theme")
+                                        .size(px(BTN_H_COMPACT))
+                                        .rounded(px(R_CONTROL))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(pal.wash_strong))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.set_appearance(
                                                 !this.dark,
@@ -2351,32 +2392,38 @@ impl Render for SearchAppView {
                                                 window,
                                                 cx,
                                             );
-                                        })),
+                                        }))
+                                        .child(
+                                            lucide_svg(
+                                                if self.dark { "sun" } else { "moon" },
+                                                14.0,
+                                            )
+                                            .text_color(pal.text_secondary),
+                                        ),
                                 ),
                         ),
                 ),
             )
-            // 2. Raycast 级命令搜索栏 + 离线计算横幅 + 语法速查 + 11 大分类胶囊 + 冷唤醒脉冲条
+            // 2. 42px 精密单栏纸面搜索框 + 计算横幅 + 语法速查 + 11 分类中性过滤条 + 冷唤醒条
             .child(
                 v_flex()
-                    .px(px(18.0))
-                    .pt(px(12.0))
-                    .pb(px(10.0))
-                    .gap(px(9.0))
+                    .px(px(14.0))
+                    .pt(px(8.0))
+                    .pb(px(8.0))
+                    .gap(px(8.0))
                     .child(
                         h_flex()
+                            .h(px(42.0))
                             .items_center()
-                            .gap(px(10.0))
-                            .px(px(14.0))
-                            .py(px(7.0))
-                            .rounded(px(14.0))
+                            .gap(px(9.0))
+                            .px(px(12.0))
+                            .rounded(px(R_CARD))
                             .bg(pal.surface_bg)
                             .border_1()
-                            .border_color(pal.accent_border)
-                            .shadow(pill_shadows(pal.dark))
-                            .child(lucide_svg("search", 18.5).text_color(pal.accent))
+                            .border_color(pal.border_subtle)
+                            .child(lucide_svg("search", 16.0).text_color(pal.text_muted))
                             .child(
-                                div().flex_1().child(
+                                div().flex_1().min_w_0().text_size(px(14.5)).child(
                                     Input::new(&self.query_input)
                                         .appearance(false)
                                         .cleanable(true)
@@ -2386,13 +2433,15 @@ impl Render for SearchAppView {
                             .when(query_requests_path_match(&self.query), |row| {
                                 row.child(
                                     div()
-                                        .px(px(8.0))
-                                        .py(px(3.5))
-                                        .rounded(px(7.0))
-                                        .bg(pal.accent_soft)
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.accent)
+                                        .px(px(7.0))
+                                        .py(px(2.5))
+                                        .rounded(px(4.0))
+                                        .bg(pal.control_track)
+                                        .border_1()
+                                        .border_color(pal.border_hairline)
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_primary)
                                         .child("路径模式"),
                                 )
                             }),
@@ -2405,43 +2454,47 @@ impl Render for SearchAppView {
                     .when(self.syntax_help_open, |col| {
                         col.child(self.render_syntax_help_card(pal, cx))
                     })
-                    // 11 完整分类胶囊栏
+                    // 11 完整分类中性过滤条（彻底告别刺眼大蓝丸）
                     .child(
                         h_flex()
-                            .gap(px(6.0))
+                            .gap(px(4.0))
                             .flex_wrap()
                             .children(SEARCH_CATEGORIES.iter().map(|spec| {
                                 let active = self.category == spec.id;
                                 let target = spec.id;
                                 h_flex()
                                     .id(SharedString::from(format!("cat-{}", spec.id)))
-                                    .h(px(BTN_H_COMPACT))
-                                    .px(px(11.0))
-                                    .rounded(px(99.0))
+                                    .h(px(24.0))
+                                    .px(px(9.0))
+                                    .rounded(px(R_CONTROL))
                                     .gap(px(5.0))
                                     .items_center()
                                     .cursor_pointer()
-                                    .bg(if active { pal.accent } else { pal.surface_bg })
+                                    .bg(if active {
+                                        pal.control_active
+                                    } else {
+                                        gpui_kit::transparent_black()
+                                    })
                                     .border_1()
                                     .border_color(if active {
-                                        pal.accent
+                                        pal.border_strong
                                     } else {
-                                        pal.border_hairline
+                                        gpui_kit::transparent_black()
                                     })
                                     .when(active, |el| el.shadow(pill_shadows(pal.dark)))
                                     .hover(|s| {
                                         s.bg(if active {
-                                            pal.accent_hover
+                                            pal.control_active
                                         } else {
-                                            pal.surface_hover
+                                            pal.wash
                                         })
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.category = target;
                                         this.trigger_search(cx);
                                     }))
-                                    .child(lucide_svg(spec.icon, 13.0).text_color(if active {
-                                        pal.on_accent
+                                    .child(lucide_svg(spec.icon, 12.5).text_color(if active {
+                                        pal.text_primary
                                     } else {
                                         pal.text_muted
                                     }))
@@ -2454,7 +2507,7 @@ impl Render for SearchAppView {
                                                 FontWeight::MEDIUM
                                             })
                                             .text_color(if active {
-                                                pal.on_accent
+                                                pal.text_primary
                                             } else {
                                                 pal.text_secondary
                                             })
@@ -2462,16 +2515,16 @@ impl Render for SearchAppView {
                                     )
                             })),
                     )
-                    // 冷唤醒脉冲呼吸加载条（彻底替代刺眼红框！）
+                    // 冷唤醒脉冲呼吸加载条（扁平中性纸面，零刺眼红框/大蓝框）
                     .when(self.service_initializing, |col| {
                         col.child(
                             h_flex()
-                                .px(px(12.0))
-                                .py(px(8.0))
-                                .rounded(px(10.0))
-                                .bg(pal.accent_soft)
+                                .px(px(10.0))
+                                .py(px(7.0))
+                                .rounded(px(R_CARD))
+                                .bg(pal.surface_bg)
                                 .border_1()
-                                .border_color(pal.accent_border)
+                                .border_color(pal.border_subtle)
                                 .items_center()
                                 .justify_between()
                                 .gap(px(10.0))
@@ -2482,7 +2535,7 @@ impl Render for SearchAppView {
                                         .child(Spinner::new().color(pal.accent))
                                         .child(
                                             div()
-                                                .text_size(px(12.5))
+                                                .text_size(px(12.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_primary)
                                                 .child("全盘索引服务正在极速加载，就绪后自动刷新结果…"),
@@ -2506,21 +2559,21 @@ impl Render for SearchAppView {
                         |col, err| {
                             col.child(
                                 h_flex()
-                                    .px(px(12.0))
-                                    .py(px(8.0))
-                                    .rounded(px(10.0))
-                                    .bg(hex_alpha(0xD97706, if pal.dark { 0x22 } else { 0x12 }))
+                                    .px(px(10.0))
+                                    .py(px(7.0))
+                                    .rounded(px(R_CARD))
+                                    .bg(pal.surface_bg)
                                     .border_1()
                                     .border_color(hex_alpha(
                                         0xD97706,
-                                        if pal.dark { 0x55 } else { 0x42 },
+                                        if pal.dark { 0x55 } else { 0x3E },
                                     ))
                                     .gap(px(8.0))
                                     .items_center()
-                                    .child(lucide_svg("circle-alert", 15.0).text_color(pal.warning))
+                                    .child(lucide_svg("circle-alert", 14.5).text_color(pal.warning))
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(px(12.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_primary)
                                             .child(err),
@@ -2529,181 +2582,190 @@ impl Render for SearchAppView {
                         },
                     ),
             )
-            // 3. 左右黄金双栏主舞台（左侧结果流 + 右侧全功能 Live Inspector）
+            // 3. 左右双栏嵌入式 paper_surface 扁平纸面主舞台
             .child(
                 h_flex()
                     .flex_1()
-                    .px(px(18.0))
-                    .pb(px(12.0))
-                    .gap(px(12.0))
+                    .min_h_0()
+                    .px(px(14.0))
+                    .pb(px(10.0))
+                    .gap(px(10.0))
                     .overflow_hidden()
-                    // 左栏：结果列表
+                    // 左栏：结果列表（paper_surface + 40px 精密行 + flat_divider 轻分隔）
                     .child(
-                        elevated_card(pal)
-                            .flex_1()
-                            .h_full()
-                            .overflow_hidden()
-                            .child(
-                                v_flex()
-                                    .size_full()
-                                    .p(px(8.0))
-                                    .gap(px(4.0))
-                                    .when(self.results.is_empty(), |col| {
-                                        let empty_title = if self.service_initializing {
-                                            "全盘索引服务正在极速加载，就绪后自动刷新结果…"
-                                        } else if self.searching {
-                                            "正在极速检索..."
-                                        } else if self.calc_result.is_some() {
-                                            "上方已呈现实时计算结果，按 Enter 直接复制"
-                                        } else if self.query.trim().is_empty() && ipc_online {
-                                            "输入文件名、拼音、路径或算式即刻秒搜全盘"
-                                        } else if !ipc_online {
-                                            "离线常用目录未命中（请从 Tools3000.exe 启动以启用全盘 MFT 索引）"
-                                        } else {
-                                            "未找到匹配的文件或应用，试试切换「智能混合」或精简关键词"
-                                        };
-                                        col.child(
-                                            v_flex()
-                                                .flex_1()
-                                                .items_center()
-                                                .justify_center()
-                                                .px(px(24.0))
-                                                .gap(px(10.0))
-                                                .child(if self.service_initializing || self.searching {
-                                                    Spinner::new()
-                                                        .color(pal.accent)
-                                                        .into_any_element()
-                                                } else {
-                                                    svg_squircle(
-                                                        "search",
-                                                        pal.accent_hex,
-                                                        pal.dark,
-                                                        44.0,
-                                                        22.0,
+                        paper_surface(pal).child(
+                            v_flex()
+                                .size_full()
+                                .when(self.results.is_empty(), |col| {
+                                    let empty_title = if self.service_initializing {
+                                        "全盘索引服务正在极速加载，就绪后自动刷新结果…"
+                                    } else if self.searching {
+                                        "正在极速检索..."
+                                    } else if self.calc_result.is_some() {
+                                        "上方已呈现实时计算结果，按 Enter 直接复制"
+                                    } else if self.query.trim().is_empty() && ipc_online {
+                                        "输入文件名、拼音、路径或算式即刻秒搜全盘"
+                                    } else if !ipc_online {
+                                        "离线常用目录未命中（请从 Tools3000.exe 启动以启用全盘 MFT 索引）"
+                                    } else {
+                                        "未找到匹配的文件或应用，试试切换「智能混合」或精简关键词"
+                                    };
+                                    col.child(
+                                        v_flex()
+                                            .flex_1()
+                                            .items_center()
+                                            .justify_center()
+                                            .px(px(24.0))
+                                            .gap(px(10.0))
+                                            .child(if self.service_initializing || self.searching {
+                                                Spinner::new()
+                                                    .color(pal.accent)
+                                                    .into_any_element()
+                                            } else {
+                                                div()
+                                                    .size(px(38.0))
+                                                    .rounded(px(R_CARD))
+                                                    .bg(pal.surface_elevated)
+                                                    .border_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(
+                                                        lucide_svg("search", 18.0)
+                                                            .text_color(pal.text_muted),
                                                     )
                                                     .into_any_element()
-                                                })
-                                                .child(
-                                                    div()
-                                                        .text_center()
-                                                        .text_size(px(13.5))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_secondary)
-                                                        .child(empty_title),
-                                                ),
-                                        )
-                                    })
-                                    .children(self.results.iter().enumerate().map(|(idx, hit)| {
-                                        let selected = idx == self.selected_idx;
-                                        let (ic, tint, _) =
-                                            visual_for_category(hit.category, pal.dark);
-                                        h_flex()
-                                            .id(SharedString::from(format!("hit-{idx}")))
-                                            .relative()
-                                            .px(px(10.0))
-                                            .py(px(8.0))
-                                            .rounded(px(10.0))
-                                            .gap(px(10.0))
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .bg(if selected {
-                                                pal.accent_soft
-                                            } else {
-                                                gpui_kit::transparent_black()
                                             })
-                                            .border_1()
-                                            .border_color(if selected {
-                                                pal.accent_border
-                                            } else {
-                                                gpui_kit::transparent_black()
-                                            })
-                                            .hover(|s| {
-                                                s.bg(if selected {
-                                                    pal.accent_soft
-                                                } else {
-                                                    pal.surface_hover
-                                                })
-                                            })
-                                            .on_click(cx.listener(
-                                                move |this, ev: &gpui_kit::ClickEvent, _, cx| {
-                                                    this.selected_idx = idx;
-                                                    if ev.click_count() >= 2 {
-                                                        this.open_selected(false, cx);
-                                                    }
-                                                    cx.notify();
-                                                },
-                                            ))
-                                            .when(selected, |row| {
-                                                row.child(
-                                                    div()
-                                                        .absolute()
-                                                        .left(px(0.0))
-                                                        .top(px(8.0))
-                                                        .bottom(px(8.0))
-                                                        .w(px(3.0))
-                                                        .rounded(px(99.0))
-                                                        .bg(pal.accent),
-                                                )
-                                            })
-                                            .child(svg_squircle(ic, tint, pal.dark, 32.0, 16.0))
-                                            .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .overflow_hidden()
-                                                    .gap(px(2.0))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(13.5))
-                                                            .font_weight(if selected {
-                                                                FontWeight::SEMIBOLD
-                                                            } else {
-                                                                FontWeight::MEDIUM
-                                                            })
-                                                            .text_color(pal.text_primary)
-                                                            .truncate()
-                                                            .child(hit.name.clone()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.0))
-                                                            .text_color(pal.text_muted)
-                                                            .truncate()
-                                                            .child(
-                                                                hit.snippet_preview
-                                                                    .clone()
-                                                                    .unwrap_or_else(|| {
-                                                                        hit.parent_dir.clone()
-                                                                    }),
-                                                            ),
-                                                    ),
-                                            )
                                             .child(
                                                 div()
-                                                    .px(px(7.0))
-                                                    .py(px(2.5))
-                                                    .rounded(px(6.0))
-                                                    .bg(pal.surface_elevated)
-                                                    .text_size(px(11.5))
+                                                    .text_center()
+                                                    .text_size(px(13.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
-                                                    .child(format_size(
-                                                        hit.size_bytes,
-                                                        hit.is_dir,
-                                                        &hit.result_type,
-                                                    )),
-                                            )
-                                    }))
-                                    .overflow_y_scrollbar(),
-                            ),
+                                                    .child(empty_title),
+                                            ),
+                                    )
+                                })
+                                .children(self.results.iter().enumerate().map(|(idx, hit)| {
+                                    let selected = idx == self.selected_idx;
+                                    let (ic, tint, _) =
+                                        visual_for_category(hit.category, pal.dark);
+                                    let show_divider = idx + 1 < results_len;
+                                    v_flex()
+                                        .w_full()
+                                        .child(
+                                            h_flex()
+                                                .id(SharedString::from(format!("hit-{idx}")))
+                                                .relative()
+                                                .w_full()
+                                                .h(px(40.0))
+                                                .px(px(10.0))
+                                                .gap(px(9.0))
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .bg(if selected {
+                                                    pal.wash_strong
+                                                } else {
+                                                    gpui_kit::transparent_black()
+                                                })
+                                                .hover(|s| {
+                                                    s.bg(if selected {
+                                                        pal.wash_strong
+                                                    } else {
+                                                        pal.wash
+                                                    })
+                                                })
+                                                .on_click(cx.listener(
+                                                    move |this,
+                                                          ev: &gpui_kit::ClickEvent,
+                                                          _,
+                                                          cx| {
+                                                        this.selected_idx = idx;
+                                                        if ev.click_count() >= 2 {
+                                                            this.open_selected(false, cx);
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                                .when(selected, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .absolute()
+                                                            .left(px(0.0))
+                                                            .top(px(8.0))
+                                                            .bottom(px(8.0))
+                                                            .w(px(3.0))
+                                                            .rounded(px(99.0))
+                                                            .bg(pal.accent),
+                                                    )
+                                                })
+                                                .child(svg_squircle(ic, tint, pal.dark, 26.0, 14.0))
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .gap(px(1.5))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(13.0))
+                                                                .font_weight(if selected {
+                                                                    FontWeight::SEMIBOLD
+                                                                } else {
+                                                                    FontWeight::MEDIUM
+                                                                })
+                                                                .text_color(pal.text_primary)
+                                                                .truncate()
+                                                                .child(hit.name.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.5))
+                                                                .text_color(pal.text_muted)
+                                                                .truncate()
+                                                                .child(
+                                                                    hit.snippet_preview
+                                                                        .clone()
+                                                                        .unwrap_or_else(|| {
+                                                                            hit.parent_dir.clone()
+                                                                        }),
+                                                                ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_size(px(11.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_muted)
+                                                        .child(format_size(
+                                                            hit.size_bytes,
+                                                            hit.is_dir,
+                                                            &hit.result_type,
+                                                        )),
+                                                ),
+                                        )
+                                        .when(show_divider, |c| {
+                                            c.child(div().px(px(10.0)).child(flat_divider(pal)))
+                                        })
+                                }))
+                                .overflow_y_scrollbar(),
+                        ),
                     )
-                    // 右栏：Live Inspector 全功能实时文件检视器
+                    // 右栏：嵌入式扁平纸面 Live Inspector 实时文件检视区
                     .child(
-                        elevated_card(pal)
-                            .w(px(326.0))
+                        v_flex()
+                            .w(px(312.0))
                             .h_full()
-                            .p(px(14.0))
-                            .justify_between()
+                            .flex_shrink_0()
+                            .min_h_0()
+                            .rounded(px(R_CARD))
+                            .bg(pal.paper_bg)
+                            .border_1()
+                            .border_color(pal.border_subtle)
                             .overflow_hidden()
+                            .justify_between()
                             .when_some(selected_hit, |card, hit| {
                                 let (ic, tint, cat_zh) =
                                     visual_for_category(hit.category, pal.dark);
@@ -2714,68 +2776,68 @@ impl Render for SearchAppView {
                                     v_flex()
                                         .flex_1()
                                         .min_h_0()
-                                        .gap(px(10.0))
-                                        // 大视觉图标舞台
+                                        // 精炼文件头（零盒中套盒）
                                         .child(
                                             v_flex()
                                                 .flex_shrink_0()
-                                                .py(px(10.0))
-                                                .px(px(12.0))
-                                                .rounded(px(12.0))
-                                                .bg(pal.surface_elevated)
-                                                .border_1()
-                                                .border_color(pal.border_hairline)
+                                                .p(px(14.0))
                                                 .items_center()
                                                 .gap(px(6.0))
-                                                .child(svg_squircle(ic, tint, pal.dark, 40.0, 20.0))
+                                                .child(svg_squircle(ic, tint, pal.dark, 36.0, 18.0))
                                                 .child(
                                                     div()
                                                         .w_full()
                                                         .text_center()
-                                                        .text_size(px(14.0))
-                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_size(px(13.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_primary)
                                                         .truncate()
                                                         .child(hit.name.clone()),
                                                 )
                                                 .child(
                                                     h_flex()
-                                                        .gap(px(6.0))
+                                                        .gap(px(5.0))
                                                         .child(
                                                             div()
-                                                                .px(px(8.0))
-                                                                .py(px(2.0))
-                                                                .rounded(px(99.0))
-                                                                .bg(pal.accent_soft)
-                                                                .text_size(px(11.5))
+                                                                .px(px(7.0))
+                                                                .py(px(1.5))
+                                                                .rounded(px(4.0))
+                                                                .bg(pal.control_track)
+                                                                .border_1()
+                                                                .border_color(pal.border_hairline)
+                                                                .text_size(px(11.0))
                                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(pal.accent)
+                                                                .text_color(pal.text_primary)
                                                                 .child(hit.ext_label.clone()),
                                                         )
                                                         .child(
                                                             div()
-                                                                .px(px(8.0))
-                                                                .py(px(2.0))
-                                                                .rounded(px(99.0))
-                                                                .bg(pal.surface_bg)
+                                                                .px(px(7.0))
+                                                                .py(px(1.5))
+                                                                .rounded(px(4.0))
+                                                                .bg(pal.surface_elevated)
                                                                 .border_1()
                                                                 .border_color(pal.border_hairline)
-                                                                .text_size(px(11.5))
+                                                                .text_size(px(11.0))
                                                                 .text_color(pal.text_secondary)
                                                                 .child(cat_zh),
                                                         ),
                                                 ),
                                         )
+                                        .child(flat_divider(pal))
                                         // 完整路径、全文摘录与元信息
                                         .child(
                                             v_flex()
-                                                .gap(px(8.0))
+                                                .flex_1()
+                                                .min_h_0()
+                                                .p(px(12.0))
+                                                .gap(px(10.0))
                                                 .child(
                                                     v_flex()
                                                         .gap(px(4.0))
                                                         .child(
                                                             div()
-                                                                .text_size(px(12.0))
+                                                                .text_size(px(11.5))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(pal.text_muted)
                                                                 .child("完整路径"),
@@ -2783,11 +2845,11 @@ impl Render for SearchAppView {
                                                         .child(
                                                             div()
                                                                 .p(px(8.0))
-                                                                .rounded(px(8.0))
+                                                                .rounded(px(R_CONTROL))
                                                                 .bg(pal.surface_elevated)
                                                                 .border_1()
                                                                 .border_color(pal.border_hairline)
-                                                                .text_size(px(12.0))
+                                                                .text_size(px(11.5))
                                                                 .text_color(pal.text_secondary)
                                                                 .child(hit.path.clone()),
                                                         ),
@@ -2798,7 +2860,7 @@ impl Render for SearchAppView {
                                                             .gap(px(4.0))
                                                             .child(
                                                                 div()
-                                                                    .text_size(px(12.0))
+                                                                    .text_size(px(11.5))
                                                                     .font_weight(
                                                                         FontWeight::SEMIBOLD,
                                                                     )
@@ -2807,14 +2869,34 @@ impl Render for SearchAppView {
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .p(px(8.0))
-                                                                    .rounded(px(8.0))
-                                                                    .bg(pal.accent_soft)
+                                                                    .relative()
+                                                                    .pl(px(10.0))
+                                                                    .pr(px(8.0))
+                                                                    .py(px(7.0))
+                                                                    .rounded(px(R_CONTROL))
+                                                                    .bg(pal.wash)
                                                                     .border_1()
-                                                                    .border_color(pal.accent_border)
-                                                                    .text_size(px(12.0))
-                                                                    .text_color(pal.text_primary)
-                                                                    .child(snip),
+                                                                    .border_color(
+                                                                        pal.border_hairline,
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .absolute()
+                                                                            .left(px(0.0))
+                                                                            .top(px(5.0))
+                                                                            .bottom(px(5.0))
+                                                                            .w(px(2.5))
+                                                                            .rounded(px(99.0))
+                                                                            .bg(pal.accent),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(px(11.5))
+                                                                            .text_color(
+                                                                                pal.text_primary,
+                                                                            )
+                                                                            .child(snip),
+                                                                    ),
                                                             ),
                                                     )
                                                 })
@@ -2825,18 +2907,20 @@ impl Render for SearchAppView {
                                                             v_flex()
                                                                 .flex_1()
                                                                 .p(px(8.0))
-                                                                .rounded(px(8.0))
+                                                                .rounded(px(R_CONTROL))
                                                                 .bg(pal.surface_elevated)
+                                                                .border_1()
+                                                                .border_color(pal.border_hairline)
                                                                 .gap(px(2.0))
                                                                 .child(
                                                                     div()
-                                                                        .text_size(px(11.5))
+                                                                        .text_size(px(11.0))
                                                                         .text_color(pal.text_muted)
                                                                         .child("体积"),
                                                                 )
                                                                 .child(
                                                                     div()
-                                                                        .text_size(px(12.5))
+                                                                        .text_size(px(12.0))
                                                                         .font_weight(
                                                                             FontWeight::SEMIBOLD,
                                                                         )
@@ -2854,18 +2938,20 @@ impl Render for SearchAppView {
                                                             v_flex()
                                                                 .flex_1()
                                                                 .p(px(8.0))
-                                                                .rounded(px(8.0))
+                                                                .rounded(px(R_CONTROL))
                                                                 .bg(pal.surface_elevated)
+                                                                .border_1()
+                                                                .border_color(pal.border_hairline)
                                                                 .gap(px(2.0))
                                                                 .child(
                                                                     div()
-                                                                        .text_size(px(11.5))
+                                                                        .text_size(px(11.0))
                                                                         .text_color(pal.text_muted)
                                                                         .child("来源"),
                                                                 )
                                                                 .child(
                                                                     div()
-                                                                        .text_size(px(12.5))
+                                                                        .text_size(px(12.0))
                                                                         .font_weight(
                                                                             FontWeight::SEMIBOLD,
                                                                         )
@@ -2879,179 +2965,196 @@ impl Render for SearchAppView {
                                                                         ),
                                                                 ),
                                                         ),
-                                                ),
-                                        )
-                                        .overflow_y_scrollbar(),
+                                                )
+                                                .overflow_y_scrollbar(),
+                                        ),
                                 )
-                                // 底部全功能 34px 舒适动作矩阵
+                                // 底部全功能动作矩阵
                                 .child(
                                     v_flex()
-                                        .pt(px(10.0))
-                                        .border_t_1()
-                                        .border_color(pal.border_hairline)
-                                        .gap(px(6.0))
+                                        .flex_shrink_0()
+                                        .child(flat_divider(pal))
                                         .child(
-                                            h_flex()
-                                                .gap(px(6.0))
+                                            v_flex()
+                                                .p(px(10.0))
+                                                .gap(px(5.0))
                                                 .child(
-                                                    Button::new("insp-open")
-                                                        .primary()
-                                                        .flex_1()
-                                                        .h(px(BTN_H_STANDARD))
-                                                        .px(px(12.0))
-                                                        .icon(t3k_btn_icon("external-link"))
-                                                        .label("立即打开")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.open_selected(false, cx);
-                                                        })),
+                                                    h_flex()
+                                                        .gap(px(5.0))
+                                                        .child(
+                                                            Button::new("insp-open")
+                                                                .primary()
+                                                                .flex_1()
+                                                                .h(px(BTN_H_STANDARD))
+                                                                .px(px(10.0))
+                                                                .icon(t3k_btn_icon("external-link"))
+                                                                .label("立即打开")
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        this.open_selected(
+                                                                            false, cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        )
+                                                        .when(is_disk_item, |row| {
+                                                            row.child(
+                                                                Button::new("insp-quicklook")
+                                                                    .outline()
+                                                                    .flex_1()
+                                                                    .h(px(BTN_H_STANDARD))
+                                                                    .px(px(10.0))
+                                                                    .icon(t3k_btn_icon("eye"))
+                                                                    .label("空格预览")
+                                                                    .on_click(cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.quick_look_selected(
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    )),
+                                                            )
+                                                        }),
                                                 )
-                                                .when(is_disk_item, |row| {
-                                                    row.child(
-                                                        Button::new("insp-quicklook")
+                                                .child(
+                                                    h_flex()
+                                                        .gap(px(5.0))
+                                                        .when(is_disk_item, |row| {
+                                                            row.child(
+                                                                Button::new("insp-reveal")
+                                                                    .outline()
+                                                                    .flex_1()
+                                                                    .h(px(BTN_H_COMPACT))
+                                                                    .px(px(9.0))
+                                                                    .icon(t3k_btn_icon(
+                                                                        "folder-open",
+                                                                    ))
+                                                                    .label("定位目录")
+                                                                    .on_click(cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.open_selected(
+                                                                                true, cx,
+                                                                            );
+                                                                        },
+                                                                    )),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            Button::new("insp-copy-path")
+                                                                .outline()
+                                                                .flex_1()
+                                                                .h(px(BTN_H_COMPACT))
+                                                                .px(px(9.0))
+                                                                .icon(t3k_btn_icon("copy"))
+                                                                .label("复制路径")
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        this.copy_selected_path(cx);
+                                                                    },
+                                                                )),
+                                                        ),
+                                                )
+                                                .when(is_disk_item, |col| {
+                                                    col.child(
+                                                        h_flex()
+                                                            .gap(px(5.0))
+                                                            .child(
+                                                                Button::new("insp-copy-file")
+                                                                    .outline()
+                                                                    .flex_1()
+                                                                    .h(px(BTN_H_COMPACT))
+                                                                    .px(px(9.0))
+                                                                    .icon(t3k_btn_icon("file"))
+                                                                    .label("复制文件")
+                                                                    .on_click(cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.copy_selected_file_entity(cx);
+                                                                        },
+                                                                    )),
+                                                            )
+                                                            .child(
+                                                                Button::new("insp-admin")
+                                                                    .outline()
+                                                                    .flex_1()
+                                                                    .h(px(BTN_H_COMPACT))
+                                                                    .px(px(9.0))
+                                                                    .icon(t3k_btn_icon("shield"))
+                                                                    .label("管理员运行")
+                                                                    .on_click(cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.open_selected_as_admin(cx);
+                                                                        },
+                                                                    )),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(5.0))
+                                                            .when(!hit.is_dir, |row| {
+                                                                row.child(
+                                                                    Button::new("insp-notepad")
+                                                                        .outline()
+                                                                        .flex_1()
+                                                                        .h(px(BTN_H_COMPACT))
+                                                                        .px(px(9.0))
+                                                                        .icon(t3k_btn_icon(
+                                                                            "pencil",
+                                                                        ))
+                                                                        .label("记事本编辑")
+                                                                        .on_click(cx.listener(
+                                                                            |this, _, _, cx| {
+                                                                                this.open_selected_with_notepad(cx);
+                                                                            },
+                                                                        )),
+                                                                )
+                                                            })
+                                                            .child(
+                                                                Button::new("insp-props")
+                                                                    .outline()
+                                                                    .flex_1()
+                                                                    .h(px(BTN_H_COMPACT))
+                                                                    .px(px(9.0))
+                                                                    .icon(t3k_btn_icon("info"))
+                                                                    .label("属性")
+                                                                    .on_click(cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.show_selected_properties(cx);
+                                                                        },
+                                                                    )),
+                                                            ),
+                                                    )
+                                                })
+                                                .when(is_image_file, |col| {
+                                                    col.child(
+                                                        Button::new("insp-pin-image")
                                                             .outline()
-                                                            .flex_1()
-                                                            .h(px(BTN_H_STANDARD))
+                                                            .w_full()
+                                                            .h(px(BTN_H_COMPACT))
                                                             .px(px(10.0))
-                                                            .icon(t3k_btn_icon("eye"))
-                                                            .label("空格预览")
+                                                            .icon(t3k_btn_icon("pin"))
+                                                            .label("一键贴图到桌面")
                                                             .on_click(cx.listener(
                                                                 |this, _, _, cx| {
-                                                                    this.quick_look_selected(cx);
+                                                                    this.pin_selected_image(cx);
                                                                 },
                                                             )),
                                                     )
                                                 }),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .gap(px(6.0))
-                                                .when(is_disk_item, |row| {
-                                                    row.child(
-                                                        Button::new("insp-reveal")
-                                                            .outline()
-                                                            .flex_1()
-                                                            .h(px(BTN_H_STANDARD))
-                                                            .px(px(10.0))
-                                                            .icon(t3k_btn_icon("folder-open"))
-                                                            .label("定位目录")
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.open_selected(true, cx);
-                                                                },
-                                                            )),
-                                                    )
-                                                })
-                                                .child(
-                                                    Button::new("insp-copy-path")
-                                                        .outline()
-                                                        .flex_1()
-                                                        .h(px(BTN_H_STANDARD))
-                                                        .px(px(10.0))
-                                                        .icon(t3k_btn_icon("copy"))
-                                                        .label("复制路径")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.copy_selected_path(cx);
-                                                        })),
-                                                ),
-                                        )
-                                        .when(is_disk_item, |col| {
-                                            col.child(
-                                                h_flex()
-                                                    .gap(px(6.0))
-                                                    .child(
-                                                        Button::new("insp-copy-file")
-                                                            .outline()
-                                                            .flex_1()
-                                                            .h(px(BTN_H_STANDARD))
-                                                            .px(px(10.0))
-                                                            .icon(t3k_btn_icon("file"))
-                                                            .label("复制文件")
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.copy_selected_file_entity(
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                    )
-                                                    .child(
-                                                        Button::new("insp-admin")
-                                                            .outline()
-                                                            .flex_1()
-                                                            .h(px(BTN_H_STANDARD))
-                                                            .px(px(10.0))
-                                                            .icon(t3k_btn_icon("shield"))
-                                                            .label("管理员运行")
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.open_selected_as_admin(cx);
-                                                                },
-                                                            )),
-                                                    ),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(6.0))
-                                                    .when(!hit.is_dir, |row| {
-                                                        row.child(
-                                                            Button::new("insp-notepad")
-                                                                .outline()
-                                                                .flex_1()
-                                                                .h(px(BTN_H_STANDARD))
-                                                                .px(px(10.0))
-                                                                .icon(t3k_btn_icon("pencil"))
-                                                                .label("记事本编辑")
-                                                                .on_click(cx.listener(
-                                                                    |this, _, _, cx| {
-                                                                        this.open_selected_with_notepad(cx);
-                                                                    },
-                                                                )),
-                                                        )
-                                                    })
-                                                    .child(
-                                                        Button::new("insp-props")
-                                                            .outline()
-                                                            .flex_1()
-                                                            .h(px(BTN_H_STANDARD))
-                                                            .px(px(10.0))
-                                                            .icon(t3k_btn_icon("info"))
-                                                            .label("属性")
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.show_selected_properties(
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                    ),
-                                            )
-                                        })
-                                        .when(is_image_file, |col| {
-                                            col.child(
-                                                Button::new("insp-pin-image")
-                                                    .outline()
-                                                    .w_full()
-                                                    .h(px(BTN_H_STANDARD))
-                                                    .px(px(12.0))
-                                                    .icon(t3k_btn_icon("pin"))
-                                                    .label("一键贴图到桌面")
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.pin_selected_image(cx);
-                                                    })),
-                                            )
-                                        }),
+                                        ),
                                 )
                             })
                             .when(self.results.is_empty(), |card| {
-                                card.items_center().justify_center().child(
+                                card.items_center().justify_center().p(px(16.0)).child(
                                     v_flex()
                                         .items_center()
                                         .gap(px(8.0))
-                                        .child(lucide_svg("compass", 24.0).text_color(pal.text_muted))
+                                        .child(
+                                            lucide_svg("compass", 22.0).text_color(pal.text_muted),
+                                        )
                                         .child(
                                             div()
                                                 .text_center()
-                                                .text_size(px(12.5))
+                                                .text_size(px(12.0))
                                                 .text_color(pal.text_muted)
                                                 .child("选中任意检索结果\n即可检视元信息与执行快捷动作"),
                                         ),
@@ -3059,100 +3162,54 @@ impl Render for SearchAppView {
                             }),
                     ),
             )
-            // 4. 底部极简键盘动作指引条
+            // 4. Argus 同款 24px 极细底部状态栏
             .child(
-                h_flex()
-                    .px(px(18.0))
-                    .py(px(9.0))
-                    .bg(pal.titlebar_bg)
-                    .border_t_1()
-                    .border_color(pal.border_hairline)
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.text_secondary)
-                            .child(if let Some(note) = &self.action_notice {
-                                note.clone()
-                            } else if self.service_initializing {
-                                "索引服务正在极速加载，完成后自动呈现命中结果".to_string()
-                            } else if self.total_indexed > 0 {
-                                format!(
-                                    "命中 {} 项 · {} ms · 索引总量 {} 条",
-                                    self.results.len(),
-                                    self.elapsed_ms,
-                                    self.total_indexed
-                                )
-                            } else {
-                                format!("命中 {} 项 · {} ms", self.results.len(), self.elapsed_ms)
-                            }),
-                    )
+                desktop_status_bar(pal)
                     .child(
                         h_flex()
-                            .gap(px(10.0))
+                            .gap(px(6.0))
                             .items_center()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(div().size(px(6.0)).rounded(px(99.0)).bg(status_dot_color))
                             .child(
-                                h_flex()
-                                    .gap(px(4.0))
-                                    .items_center()
-                                    .child(kbd_cap("↑↓", pal))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(pal.text_muted)
-                                            .child("选择"),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(4.0))
-                                    .items_center()
-                                    .child(kbd_cap("Enter", pal))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(pal.text_muted)
-                                            .child("打开"),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(4.0))
-                                    .items_center()
-                                    .child(kbd_cap("Alt+P", pal))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(pal.text_muted)
-                                            .child("预览"),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(4.0))
-                                    .items_center()
-                                    .child(kbd_cap("Ctrl+Enter", pal))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(pal.text_muted)
-                                            .child("定位"),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(4.0))
-                                    .items_center()
-                                    .child(kbd_cap("Esc", pal))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(pal.text_muted)
-                                            .child("关闭"),
-                                    ),
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .truncate()
+                                    .child(if let Some(note) = &self.action_notice {
+                                        note.clone()
+                                    } else if self.service_initializing {
+                                        "索引服务唤醒中 · 完成后自动刷新结果".to_string()
+                                    } else if ipc_online && self.total_indexed > 0 {
+                                        format!(
+                                            "全盘索引在线 · 命中 {} 项 · {} ms · 总索引 {} 条",
+                                            self.results.len(),
+                                            self.elapsed_ms,
+                                            self.total_indexed
+                                        )
+                                    } else if ipc_online {
+                                        format!(
+                                            "全盘索引在线 · 命中 {} 项 · {} ms",
+                                            self.results.len(),
+                                            self.elapsed_ms
+                                        )
+                                    } else {
+                                        format!(
+                                            "离线预览 · 命中 {} 项 · {} ms",
+                                            self.results.len(),
+                                            self.elapsed_ms
+                                        )
+                                    }),
                             ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .text_color(pal.text_muted)
+                            .child("↑↓ 选择 · Enter 打开 · Alt+P 预览 · Ctrl+Enter 定位 · Esc 关闭"),
                     ),
             )
     }

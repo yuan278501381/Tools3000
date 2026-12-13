@@ -1,10 +1,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // superpanel_view.rs — Tools3000 原生 GPUI 上下文超级面板 (SuperPanelView)
 //
-// 视觉与体验基准：
-//   - 克制静谧浮层卡（380px 黄金指令流宽度 + 140ms GPU 柔和入场动效）；
-//   - 顶部上下文摘要胶囊（来源应用、选区文本预览或选中文件计数）；
-//   - 实时模糊过滤 Input + 舒适 36px+ 动作流列表热区（支持 Up/Down/Enter/Esc 全键盘驾驭）；
+// 视觉与体验基准（Quiet Precision 静谧精密浮层）：
+//   - 纯中性浮窗壳（R_OVERLAY 12px + overlay_bg + 1px border_subtle + floating_shadows）；
+//   - 顶部紧凑 surface_elevated 上下文预览条 + 无蓝框精密模糊过滤输入框；
+//   - 34px 精密扁平动作流列表（14px 单色 Lucide 图标 + 选中态 wash_strong + 2.5px 强调竖条 + 精巧键帽）；
 //   - 优先渲染宿主推送的上下文动作，缺省时无缝回退 workflow.getAll；失焦或外点自动收起。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -27,7 +27,8 @@ use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{apply_gpui_theme, GpuiPalette};
 use crate::ui_primitives::{
-    animated_popup_enter, floating_shadows, header_icon_badge, kbd_cap, BTN_H_COMFORT,
+    animated_popup_enter, desktop_status_bar, flat_divider, floating_shadows, kbd_cap, R_CONTROL,
+    R_OVERLAY,
 };
 use crate::window_shell::{
     hide_own_window_by_title, is_own_window_visible, should_auto_dismiss_popup,
@@ -489,6 +490,9 @@ impl SuperPanelView {
     }
 
     fn start_auto_dismiss_watchdog(&mut self, cx: &mut Context<Self>) {
+        if !is_ipc_connected() {
+            return;
+        }
         self.watchdog_gen = self.watchdog_gen.wrapping_add(1);
         let my_gen = self.watchdog_gen;
         cx.spawn(async move |this, cx| loop {
@@ -595,28 +599,23 @@ impl Render for SuperPanelView {
         let panel = v_flex()
             .id("superpanel-shell")
             .size_full()
-            .rounded(px(14.0))
-            .bg(pal.surface_bg)
+            .rounded(px(R_OVERLAY))
+            .bg(pal.overlay_bg)
             .border_1()
-            .border_color(if pal.dark {
-                pal.border_subtle
-            } else {
-                pal.border_strong
-            })
+            .border_color(pal.border_subtle)
             .shadow(floating_shadows(pal.dark))
             .text_color(pal.text_primary)
             .overflow_hidden()
-            // 1. 顶部上下文摘要头部
+            // 1. 顶部纯中性上下文摘要与过滤区
             .child(
                 v_flex()
                     .w_full()
-                    .px(px(12.0))
-                    .pt(px(12.0))
-                    .pb(px(10.0))
-                    .gap(px(8.0))
-                    .bg(pal.titlebar_bg)
-                    .border_b_1()
-                    .border_color(pal.border_hairline)
+                    .flex_shrink_0()
+                    .px(px(10.0))
+                    .pt(px(10.0))
+                    .pb(px(8.0))
+                    .gap(px(7.0))
+                    .bg(pal.overlay_bg)
                     .child(
                         h_flex()
                             .w_full()
@@ -625,54 +624,46 @@ impl Render for SuperPanelView {
                             .gap(px(8.0))
                             .child(
                                 h_flex()
-                                    .gap(px(8.0))
+                                    .gap(px(7.0))
                                     .items_center()
+                                    .min_w_0()
                                     .overflow_hidden()
-                                    .child(header_icon_badge(ctx_icon, pal, 28.0, 14.5))
+                                    .child(lucide_svg(ctx_icon, 14.0).text_color(pal.text_secondary))
                                     .child(
-                                        h_flex()
-                                            .gap(px(6.0))
-                                            .items_center()
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .px(px(8.0))
-                                                    .py(px(2.5))
-                                                    .rounded(px(99.0))
-                                                    .bg(pal.accent_soft)
-                                                    .border_1()
-                                                    .border_color(pal.accent_border)
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.accent)
-                                                    .child(self.context.badge.clone()),
-                                            )
-                                            .when(has_source, |row| {
-                                                row.child(
-                                                    div()
-                                                        .px(px(7.0))
-                                                        .py(px(2.5))
-                                                        .rounded(px(6.0))
-                                                        .bg(pal.surface_elevated)
-                                                        .border_1()
-                                                        .border_color(pal.border_hairline)
-                                                        .text_size(px(11.5))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_secondary)
-                                                        .truncate()
-                                                        .child(self.context.source_app.clone()),
-                                                )
-                                            }),
-                                    ),
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .truncate()
+                                            .child(self.context.badge.clone()),
+                                    )
+                                    .when(has_source, |row| {
+                                        row.child(
+                                            div()
+                                                .px(px(6.5))
+                                                .py(px(1.5))
+                                                .rounded(px(4.0))
+                                                .bg(pal.control_track)
+                                                .border_1()
+                                                .border_color(pal.border_hairline)
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .truncate()
+                                                .child(self.context.source_app.clone()),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(format!("{} 项", filtered.len())),
                             ),
                     )
+                    // 紧凑 surface_elevated 纸面上下文预览条（1px 细线，无厚重阴影）
                     .when(has_preview || self.context.selected_file_count > 0, |hdr| {
                         let preview_line = if has_preview {
                             self.context.preview.clone()
@@ -682,10 +673,10 @@ impl Render for SuperPanelView {
                         hdr.child(
                             div()
                                 .w_full()
-                                .px(px(9.0))
+                                .px(px(8.0))
                                 .py(px(5.0))
-                                .rounded(px(8.0))
-                                .bg(pal.surface_bg)
+                                .rounded(px(R_CONTROL))
+                                .bg(pal.surface_elevated)
                                 .border_1()
                                 .border_color(pal.border_hairline)
                                 .text_size(px(12.0))
@@ -694,20 +685,20 @@ impl Render for SuperPanelView {
                                 .child(preview_line),
                         )
                     })
-                    // 实时过滤输入框
+                    // 实时模糊过滤输入框（纯中性细边框）
                     .child(
                         h_flex()
+                            .h(px(32.0))
                             .items_center()
-                            .gap(px(8.0))
-                            .px(px(10.0))
-                            .py(px(3.0))
-                            .rounded(px(10.0))
+                            .gap(px(7.0))
+                            .px(px(9.0))
+                            .rounded(px(R_CONTROL))
                             .bg(pal.input_bg)
                             .border_1()
-                            .border_color(pal.accent_border)
-                            .child(lucide_svg("search", 15.0).text_color(pal.accent))
+                            .border_color(pal.border_subtle)
+                            .child(lucide_svg("search", 14.0).text_color(pal.text_muted))
                             .child(
-                                div().flex_1().child(
+                                div().flex_1().min_w_0().child(
                                     Input::new(&self.filter_input)
                                         .appearance(false)
                                         .cleanable(true),
@@ -715,13 +706,15 @@ impl Render for SuperPanelView {
                             ),
                     ),
             )
-            // 2. 动作流列表区
+            .child(flat_divider(pal))
+            // 2. 动作流列表区（34px 精密扁平项 + 14px 单色图标 + 左侧 2.5px 强调条）
             .child(
                 v_flex()
                     .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .p(px(8.0))
-                    .gap(px(4.0))
+                    .p(px(6.0))
+                    .gap(px(2.0))
                     .when(filtered.is_empty(), |col| {
                         let empty_msg = if self.loading_fallback {
                             "正在加载可用动作流..."
@@ -735,10 +728,10 @@ impl Render for SuperPanelView {
                                 .items_center()
                                 .justify_center()
                                 .gap(px(8.0))
-                                .child(lucide_svg("zap", 22.0).text_color(pal.text_muted))
+                                .child(lucide_svg("zap", 20.0).text_color(pal.text_muted))
                                 .child(
                                     div()
-                                        .text_size(px(13.0))
+                                        .text_size(px(12.5))
                                         .text_color(pal.text_secondary)
                                         .child(empty_msg),
                                 ),
@@ -748,33 +741,28 @@ impl Render for SuperPanelView {
                         let selected = idx == self.selected_idx;
                         let action_id = item.id.clone();
                         let has_sub = !item.subtitle.is_empty();
+                        let has_cat = !item.category.is_empty();
                         h_flex()
                             .id(SharedString::from(format!("sp-act-{idx}")))
                             .relative()
                             .w_full()
-                            .min_h(px(if has_sub { 46.0 } else { BTN_H_COMFORT }))
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(10.0))
-                            .gap(px(10.0))
+                            .min_h(px(if has_sub { 40.0 } else { 34.0 }))
+                            .px(px(9.0))
+                            .py(px(if has_sub { 5.0 } else { 4.0 }))
+                            .rounded(px(R_CONTROL))
+                            .gap(px(9.0))
                             .items_center()
                             .cursor_pointer()
                             .bg(if selected {
-                                pal.accent_soft
-                            } else {
-                                gpui_kit::transparent_black()
-                            })
-                            .border_1()
-                            .border_color(if selected {
-                                pal.accent_border
+                                pal.wash_strong
                             } else {
                                 gpui_kit::transparent_black()
                             })
                             .hover(|s| {
                                 s.bg(if selected {
-                                    pal.accent_soft
+                                    pal.wash_strong
                                 } else {
-                                    pal.surface_hover
+                                    pal.wash
                                 })
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -786,45 +774,27 @@ impl Render for SuperPanelView {
                                     div()
                                         .absolute()
                                         .left(px(0.0))
-                                        .top(px(8.0))
-                                        .bottom(px(8.0))
-                                        .w(px(3.0))
+                                        .top(px(7.0))
+                                        .bottom(px(7.0))
+                                        .w(px(2.5))
                                         .rounded(px(99.0))
                                         .bg(pal.accent),
                                 )
                             })
-                            .child(
-                                div()
-                                    .size(px(30.0))
-                                    .rounded(px(8.0))
-                                    .bg(if selected {
-                                        pal.surface_bg
-                                    } else {
-                                        pal.surface_elevated
-                                    })
-                                    .border_1()
-                                    .border_color(if selected {
-                                        pal.accent_border
-                                    } else {
-                                        pal.border_hairline
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(lucide_svg(item.icon, 15.0).text_color(if selected {
-                                        pal.accent
-                                    } else {
-                                        pal.text_secondary
-                                    })),
-                            )
+                            .child(lucide_svg(item.icon, 14.0).text_color(if selected {
+                                pal.text_primary
+                            } else {
+                                pal.text_secondary
+                            }))
                             .child(
                                 v_flex()
                                     .flex_1()
+                                    .min_w_0()
                                     .overflow_hidden()
-                                    .gap(px(2.0))
+                                    .gap(px(1.5))
                                     .child(
                                         div()
-                                            .text_size(px(13.0))
+                                            .text_size(px(12.5))
                                             .font_weight(if selected {
                                                 FontWeight::SEMIBOLD
                                             } else {
@@ -837,7 +807,7 @@ impl Render for SuperPanelView {
                                     .when(has_sub, |c| {
                                         c.child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(px(11.0))
                                                 .text_color(pal.text_muted)
                                                 .truncate()
                                                 .child(item.subtitle),
@@ -845,60 +815,32 @@ impl Render for SuperPanelView {
                                     }),
                             )
                             .when(selected, |row| row.child(kbd_cap("Enter", pal)))
+                            .when(!selected && has_cat, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.0))
+                                        .text_color(pal.text_muted)
+                                        .child(item.category),
+                                )
+                            })
                     }))
                     .overflow_y_scrollbar(),
             )
-            // 3. 底部极简键盘指引
+            // 3. 底部极简 24px 键盘指引栏
             .child(
-                h_flex()
-                    .w_full()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .bg(pal.titlebar_bg)
-                    .border_t_1()
-                    .border_color(pal.border_hairline)
-                    .items_center()
-                    .justify_between()
+                desktop_status_bar(pal)
                     .child(
-                        h_flex()
-                            .gap(px(8.0))
-                            .items_center()
-                            .child(
-                                h_flex()
-                                    .gap(px(4.0))
-                                    .items_center()
-                                    .child(kbd_cap("↑↓", pal))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(pal.text_muted)
-                                            .child("选择"),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(4.0))
-                                    .items_center()
-                                    .child(kbd_cap("Enter", pal))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(pal.text_muted)
-                                            .child("执行"),
-                                    ),
-                            ),
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(pal.text_muted)
+                            .child("↑↓ 选择 · Enter 执行"),
                     )
                     .child(
-                        h_flex()
-                            .gap(px(4.0))
-                            .items_center()
-                            .child(kbd_cap("Esc", pal))
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(pal.text_muted)
-                                    .child("关闭"),
-                            ),
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(pal.text_muted)
+                            .child("Esc 关闭"),
                     ),
             );
 

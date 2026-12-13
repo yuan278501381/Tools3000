@@ -460,7 +460,15 @@
     "uiFontTitle": "Phông chữ giao diện",
     "uiFontDesc": "Sử dụng phông Noto Sans SC tích hợp sắc nét (tách biệt khỏi phông lỗi trên máy) hoặc chuyển sang phông hệ thống Windows.",
     "uiFontBundled": "Noto Sans SC tích hợp (Khuyên dùng)",
-    "uiFontSystem": "Mặc định hệ thống (Windows)"
+    "uiFontSystem": "Mặc định hệ thống (Windows)",
+    "uiEngineTitle": "Công cụ kết xuất giao diện",
+    "uiEngineDesc": "Hiện đang chạy WebView2 Cổ điển. Chuyển đổi mượt mà sang GPUI 0.3 Gốc mà không cần khởi động lại Tools3000.",
+    "uiEngineWebView2": "WebView2 Cổ điển",
+    "uiEngineCurrentTip": "Công cụ kết xuất đang hoạt động",
+    "uiEngineSwitchToGpui": "Chuyển sang GPUI 0.3 Gốc",
+    "uiEngineSwitchingBtn": "Đang chuyển...",
+    "uiEngineSwitchingGpui": "Đang chuyển mượt mà sang công cụ GPUI 0.3 Gốc...",
+    "uiEngineSwitchFailed": "Không thể chuyển công cụ kết xuất giao diện"
   },
   "plugins": {
     "capabilities": "Tính năng mô-đun",

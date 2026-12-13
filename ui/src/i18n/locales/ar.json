@@ -460,7 +460,15 @@
     "uiFontTitle": "خط الواجهة",
     "uiFontDesc": "استخدم خط Noto Sans SC المدمج والواضح (المعزول عن الخطوط المحلية التالفة) أو انتقل إلى خطوط نظام Windows الأصلية.",
     "uiFontBundled": "Noto Sans SC المدمج (موصى به)",
-    "uiFontSystem": "الخط الافتراضي للنظام (Windows)"
+    "uiFontSystem": "الخط الافتراضي للنظام (Windows)",
+    "uiEngineTitle": "محرك عرض الواجهة",
+    "uiEngineDesc": "يعمل حالياً بمحرك WebView2 الكلاسيكي. يمكنك التبديل بسلاسة إلى GPUI 0.3 الأصلي دون إعادة تشغيل Tools3000.",
+    "uiEngineWebView2": "WebView2 الكلاسيكي",
+    "uiEngineCurrentTip": "محرك العرض النشط حالياً",
+    "uiEngineSwitchToGpui": "التبديل إلى GPUI 0.3 الأصلي",
+    "uiEngineSwitchingBtn": "جارٍ التبديل...",
+    "uiEngineSwitchingGpui": "جارٍ التبديل بسلاسة إلى محرك GPUI 0.3 الأصلي...",
+    "uiEngineSwitchFailed": "فشل تبديل محرك عرض الواجهة"
   },
   "plugins": {
     "capabilities": "قدرات الوحدة",

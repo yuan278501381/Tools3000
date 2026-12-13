@@ -476,6 +476,24 @@ function getMockResponse(method: string, params: Record<string, unknown> = {}): 
         logLevel: 'trace', minimizeToTray: true, checkUpdates: true,
       };
 
+    case 'uiEngine.get':
+      return {
+        active: 'webview2',
+        configured: 'webview2',
+        envOverride: '',
+        available: {
+          webview2: true,
+          slint: false,
+          gpui: true,
+        },
+      };
+
+    case 'uiEngine.set':
+      return {
+        success: true,
+        configured: typeof params.engine === 'string' ? params.engine : 'gpui',
+      };
+
     case 'ocr.getSettings':
       return {
         engine: 'windows', language: 'system', copyResult: true,

@@ -460,7 +460,15 @@
     "uiFontTitle": "Czcionka interfejsu",
     "uiFontDesc": "Używa wbudowanej czcionki Noto Sans SC (odizolowanej od uszkodzonych czcionek lokalnych) lub natywnych czcionek systemu Windows.",
     "uiFontBundled": "Wbudowana Noto Sans SC (Zalecana)",
-    "uiFontSystem": "Domyślna systemowa (Windows)"
+    "uiFontSystem": "Domyślna systemowa (Windows)",
+    "uiEngineTitle": "Silnik renderowania interfejsu",
+    "uiEngineDesc": "Obecnie działa klasyczny WebView2. Przełącz się płynnie na natywny GPUI 0.3 bez ponownego uruchamiania Tools3000.",
+    "uiEngineWebView2": "WebView2 Klasyczny",
+    "uiEngineCurrentTip": "Aktualnie aktywny silnik renderowania",
+    "uiEngineSwitchToGpui": "Przełącz na GPUI 0.3 Natywny",
+    "uiEngineSwitchingBtn": "Przełączanie...",
+    "uiEngineSwitchingGpui": "Płynne przełączanie na natywny silnik GPUI 0.3...",
+    "uiEngineSwitchFailed": "Nie udało się przełączyć silnika renderowania interfejsu"
   },
   "plugins": {
     "capabilities": "Możliwości modułu",

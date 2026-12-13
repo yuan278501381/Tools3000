@@ -460,7 +460,15 @@
     "uiFontTitle": "介面字體",
     "uiFontDesc": "預設使用與本機損壞字體完全隔離的內建無損思源黑體，也可切換為系統原生字體",
     "uiFontBundled": "內建思源黑體（推薦）",
-    "uiFontSystem": "系統預設字體（微軟正黑體 / 雅黑）"
+    "uiFontSystem": "系統預設字體（微軟正黑體 / 雅黑）",
+    "uiEngineTitle": "介面算繪引擎",
+    "uiEngineDesc": "目前執行 WebView2 經典引擎，可隨時一鍵熱切至 GPUI 0.3 原生引擎，無需重啟主程式且互不干擾",
+    "uiEngineWebView2": "WebView2 經典",
+    "uiEngineCurrentTip": "目前啟用的介面算繪引擎",
+    "uiEngineSwitchToGpui": "切換至 GPUI 0.3 原生",
+    "uiEngineSwitchingBtn": "正在切換...",
+    "uiEngineSwitchingGpui": "正在無縫切換至 GPUI 0.3 原生引擎...",
+    "uiEngineSwitchFailed": "切換介面算繪引擎失敗"
   },
   "plugins": {
     "capabilities": "模組能力",

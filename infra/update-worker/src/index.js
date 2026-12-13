@@ -55,6 +55,7 @@ export const MODULE_CATALOG = Object.freeze({
   rb:  { since: 1, zh: '远程协助增强', en: 'Remote Boost' },
   fl:  { since: 1, zh: '文件占用解锁', en: 'File Locksmith' },
   pv:  { since: 1, zh: 'Picasa 图片查看器', en: 'Picasa Viewer' },
+  td:  { since: 3, zh: '待办清单 (To Do)', en: 'To Do List' },
   // 窗口管理套件 (WindowKit) 8 大细分子模块开关（since: 2，按 c>=2 样本独立计算分母，零跨版本稀释）
   wm_sz:   { since: 2, parent: 'wm', zh: '屏幕分区停靠 (SnapZones)', en: 'SnapZones' },
   wm_ws:   { since: 2, parent: 'wm', zh: '工作区快照 (Workspaces)', en: 'Workspaces' },
@@ -65,7 +66,7 @@ export const MODULE_CATALOG = Object.freeze({
   wm_fb:   { since: 2, parent: 'wm', zh: '焦点窗口高亮边框', en: 'Focus Border' },
   wm_mm:   { since: 2, parent: 'wm', zh: '多屏与新窗自动居中', en: 'Multi-Monitor & Auto-Center' },
 });
-export const CURRENT_MODULE_CATALOG_REV = 2;
+export const CURRENT_MODULE_CATALOG_REV = 3;
 export const ALLOWED_MODULES = new Set(Object.keys(MODULE_CATALOG));
 export const ALLOWED_OCR = new Set(['none', 'winml_gpu', 'winml_cpu', 'opencv']);
 export const ALLOWED_INDEX = new Set(['off', 'lt500k', '500k_2m', 'gt2m']);

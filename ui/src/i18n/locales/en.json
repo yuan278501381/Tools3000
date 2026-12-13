@@ -460,7 +460,15 @@
     "uiFontTitle": "Interface Font",
     "uiFontDesc": "Uses the built-in crisp Noto Sans SC (isolated from broken local fonts) or switches to native Windows system fonts (Microsoft YaHei UI / Segoe UI).",
     "uiFontBundled": "Built-in Noto Sans SC (Recommended)",
-    "uiFontSystem": "System Default (Microsoft YaHei UI)"
+    "uiFontSystem": "System Default (Microsoft YaHei UI)",
+    "uiEngineTitle": "Interface Rendering Engine",
+    "uiEngineDesc": "Currently running WebView2 Classic. Switch seamlessly to GPUI 0.3 Native without restarting Tools3000.",
+    "uiEngineWebView2": "WebView2 Classic",
+    "uiEngineCurrentTip": "Currently active rendering engine",
+    "uiEngineSwitchToGpui": "Switch to GPUI 0.3 Native",
+    "uiEngineSwitchingBtn": "Switching...",
+    "uiEngineSwitchingGpui": "Seamlessly switching to GPUI 0.3 Native engine...",
+    "uiEngineSwitchFailed": "Failed to switch interface rendering engine"
   },
   "plugins": {
     "capabilities": "Module capabilities",

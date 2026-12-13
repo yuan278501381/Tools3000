@@ -460,7 +460,15 @@
     "uiFontTitle": "Шрифт интерфейса",
     "uiFontDesc": "Использует встроенный чёткий Noto Sans SC (изолированный от повреждённых локальных шрифтов) или системные шрифты Windows.",
     "uiFontBundled": "Встроенный Noto Sans SC (рекомендуется)",
-    "uiFontSystem": "Системный шрифт по умолчанию"
+    "uiFontSystem": "Системный шрифт по умолчанию",
+    "uiEngineTitle": "Движок отрисовки интерфейса",
+    "uiEngineDesc": "Сейчас используется классический WebView2. Вы можете мгновенно переключиться на нативный GPUI 0.3 без перезапуска Tools3000.",
+    "uiEngineWebView2": "WebView2 Классический",
+    "uiEngineCurrentTip": "Текущий активный движок отрисовки",
+    "uiEngineSwitchToGpui": "Перейти на GPUI 0.3 Native",
+    "uiEngineSwitchingBtn": "Переключение...",
+    "uiEngineSwitchingGpui": "Плавное переключение на нативный движок GPUI 0.3...",
+    "uiEngineSwitchFailed": "Не удалось переключить движок отрисовки интерфейса"
   },
   "plugins": {
     "capabilities": "Возможности модуля",
