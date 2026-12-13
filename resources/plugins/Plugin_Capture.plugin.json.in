@@ -3,7 +3,7 @@
   "abiVersion": 1,
   "id": "capture",
   "name": "Capture",
-  "version": "@PROJECT_VERSION@",
+  "version": "@TOOLS3000_VERSION@",
   "minimumHostVersion": "1.0.0",
   "entryPoint": "CreatePlugin",
   "executionModel": "trusted-native-in-process",

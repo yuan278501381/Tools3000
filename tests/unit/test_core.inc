@@ -1524,15 +1524,29 @@ TEST(UpdateCheckerTest, EvaluateChangelogOnStartupContracts) {
         EXPECT_FALSE(downgrade.shouldPersistCurrentVersion);
     }
 
-    // 5. 跨 DLL 静态头 + 单 TU 版本号导出契约：运行期符号与 SemVer 三段严格一致
+    // 5. 跨 DLL 静态头 + 单 TU 版本号导出契约：运行期符号与 SemVer 核心三段及可选预发布标签严格一致
     {
         const std::string verStr = tools3000::version::string();
-        const std::string expected = std::to_string(tools3000::version::major()) + "." +
-                                     std::to_string(tools3000::version::minor()) + "." +
-                                     std::to_string(tools3000::version::patch());
-        EXPECT_EQ(verStr, expected);
+        const std::string coreExpected = std::to_string(tools3000::version::major()) + "." +
+                                         std::to_string(tools3000::version::minor()) + "." +
+                                         std::to_string(tools3000::version::patch());
+        const bool exactMatch = (verStr == coreExpected);
+        const bool preReleaseMatch = (verStr.size() > coreExpected.size() + 1 &&
+                                      verStr.compare(0, coreExpected.size(), coreExpected) == 0 &&
+                                      verStr[coreExpected.size()] == '-');
+        EXPECT_TRUE(exactMatch || preReleaseMatch)
+            << "Unexpected version string: " << verStr << " (core=" << coreExpected << ")";
         EXPECT_STREQ(UpdateChecker::currentVersion(), tools3000::version::string());
         EXPECT_GT(std::strlen(tools3000::version::buildDate()), 0u);
+
+        // 防回退：PluginManifest 必须完整支持 SemVer 预发布宿主版本号比较，严禁在 beta/rc 版拒载全部插件
+        EXPECT_LT(tools3000::core::comparePluginVersions("1.7.0-alpha.1", "1.7.0-beta.1"), 0);
+        EXPECT_LT(tools3000::core::comparePluginVersions("1.7.0-beta.1", "1.7.0-beta.2"), 0);
+        EXPECT_LT(tools3000::core::comparePluginVersions("1.7.0-beta.2", "1.7.0-beta.10"), 0);
+        EXPECT_LT(tools3000::core::comparePluginVersions("1.7.0-beta.10", "1.7.0-rc.1"), 0);
+        EXPECT_LT(tools3000::core::comparePluginVersions("1.7.0-rc.1", "1.7.0"), 0);
+        EXPECT_GT(tools3000::core::comparePluginVersions("1.7.0-beta.1", "1.0.0"), 0);
+        EXPECT_EQ(tools3000::core::comparePluginVersions("1.7.0-beta.1", "1.7.0-beta.1"), 0);
     }
 }
 
