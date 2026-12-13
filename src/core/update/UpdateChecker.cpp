@@ -46,6 +46,8 @@ constexpr int ModSlotStaggerDelayMs = 1800;
 constexpr wchar_t ApiHost[] = L"api.github.com";
 constexpr wchar_t LatestReleasePath[] =
     L"/repos/yuan278501381/Tools3000/releases/latest";
+constexpr wchar_t AllReleasesPath[] =
+    L"/repos/yuan278501381/Tools3000/releases?per_page=15";
 constexpr wchar_t ReleaseWebHost[] = L"github.com";
 constexpr wchar_t ReleaseWebLatestPath[] =
     L"/yuan278501381/Tools3000/releases/latest";
@@ -64,7 +66,9 @@ constexpr uint64_t MaxInstallerBytes = 512ULL * 1024ULL * 1024ULL;
 constexpr const char* DismissedVersionConfigKey = "/update/dismissedVersion";
 constexpr const char* LastSeenVersionConfigKey = "/app/lastSeenVersion";
 constexpr const char* ShowChangelogOnUpdateConfigKey = "/general/showChangelogOnUpdate";
+constexpr const char* ReceiveBetaUpdatesConfigKey = "/general/receiveBetaUpdates";
 constexpr const char* AnonymousUpdatePingConfigKey = "/general/anonymousUpdatePing";
+constexpr uint64_t MaxPreUpgradeBackupSingleFileBytes = 32ULL * 1024ULL * 1024ULL;
 constexpr const char* FirstSeenUnixConfigKey = "/app/firstSeenUnix";
 constexpr const char* LastPingDayConfigKey = "/update/lastPingDay";
 constexpr const char* LastPingDayVersionConfigKey = "/update/lastPingDayVersion";
@@ -182,12 +186,29 @@ std::string trimAscii(std::string_view sv) {
     return std::string(sv.substr(s, e - s));
 }
 
-std::string extractVersionString(const std::string& input) {
-    if (input.empty()) return {};
+struct ParsedSemVer {
+    std::vector<int> numeric;
+    bool isPreRelease = false;
+    int preChannelRank = 0; // 1 = alpha, 2 = beta, 3 = rc
+    std::string preChannel;
+    int preNumber = 0;
+    std::string canonical;
+};
+
+int preReleaseChannelRank(std::string_view channelLower) noexcept {
+    if (channelLower == "alpha") return 1;
+    if (channelLower == "beta") return 2;
+    if (channelLower == "rc") return 3;
+    return 0;
+}
+
+ParsedSemVer parseSemVerFull(std::string_view input) {
+    ParsedSemVer out{};
+    if (input.empty()) return out;
     size_t i = 0;
     while (i < input.size()) {
         if (std::isdigit(static_cast<unsigned char>(input[i]))) {
-            size_t start = i;
+            const size_t start = i;
             size_t end = i;
             while (end < input.size() &&
                    (std::isdigit(static_cast<unsigned char>(input[end])) || input[end] == '.')) {
@@ -196,41 +217,79 @@ std::string extractVersionString(const std::string& input) {
             while (end > start && input[end - 1] == '.') {
                 --end;
             }
-            const std::string candidate = input.substr(start, end - start);
-            if (!candidate.empty()) {
-                return candidate;
+            const std::string numericStr(input.substr(start, end - start));
+            std::vector<int> parts;
+            size_t pStart = 0;
+            bool ok = !numericStr.empty();
+            while (ok && pStart < numericStr.size()) {
+                const size_t pEnd = numericStr.find('.', pStart);
+                const std::string part = numericStr.substr(pStart, pEnd - pStart);
+                if (part.empty() || !std::all_of(part.begin(), part.end(), [](unsigned char ch) {
+                        return std::isdigit(ch) != 0;
+                    })) {
+                    ok = false;
+                    break;
+                }
+                try {
+                    parts.push_back(std::stoi(part));
+                } catch (...) {
+                    ok = false;
+                    break;
+                }
+                if (pEnd == std::string::npos) break;
+                pStart = pEnd + 1;
+            }
+            if (ok && !parts.empty()) {
+                out.numeric = std::move(parts);
+                out.canonical = numericStr;
+
+                // 严格识别标准预发布后缀: -(alpha|beta|rc).<digits>（不误吞 -Setup/-win-x64 等构建标识）
+                if (end < input.size() && input[end] == '-') {
+                    size_t chStart = end + 1;
+                    size_t chEnd = chStart;
+                    while (chEnd < input.size() &&
+                           std::isalpha(static_cast<unsigned char>(input[chEnd]))) {
+                        ++chEnd;
+                    }
+                    const std::string chanLower =
+                        toLowerAscii(input.substr(chStart, chEnd - chStart));
+                    const int rank = preReleaseChannelRank(chanLower);
+                    if (rank > 0 && chEnd < input.size() && input[chEnd] == '.') {
+                        size_t numStart = chEnd + 1;
+                        size_t numEnd = numStart;
+                        while (numEnd < input.size() &&
+                               std::isdigit(static_cast<unsigned char>(input[numEnd]))) {
+                            ++numEnd;
+                        }
+                        if (numEnd > numStart) {
+                            try {
+                                out.preNumber =
+                                    std::stoi(std::string(input.substr(numStart, numEnd - numStart)));
+                                out.isPreRelease = true;
+                                out.preChannelRank = rank;
+                                out.preChannel = chanLower;
+                                out.canonical += "-" + chanLower + "." + std::to_string(out.preNumber);
+                            } catch (...) {
+                            }
+                        }
+                    }
+                }
+                return out;
             }
             i = end;
         } else {
             ++i;
         }
     }
-    return {};
+    return out;
+}
+
+std::string extractVersionString(const std::string& input) {
+    return parseSemVerFull(input).canonical;
 }
 
 std::vector<int> parseVersion(std::string version) {
-    const std::string verStr = extractVersionString(version);
-    if (verStr.empty()) return {};
-
-    std::vector<int> parts;
-    size_t start = 0;
-    while (start < verStr.size()) {
-        const size_t end = verStr.find('.', start);
-        const std::string part = verStr.substr(start, end - start);
-        if (part.empty() || !std::all_of(part.begin(), part.end(), [](unsigned char ch) {
-                return std::isdigit(ch) != 0;
-            })) {
-            return {};
-        }
-        try {
-            parts.push_back(std::stoi(part));
-        } catch (...) {
-            return {};
-        }
-        if (end == std::string::npos) break;
-        start = end + 1;
-    }
-    return parts;
+    return parseSemVerFull(version).numeric;
 }
 
 std::string normalizeVersionTag(std::string_view raw) {
@@ -1495,14 +1554,194 @@ UpdateChecker& UpdateChecker::instance() {
     return checker;
 }
 
+bool UpdateChecker::isPreReleaseVersion(std::string_view version) noexcept {
+    try {
+        return parseSemVerFull(version).isPreRelease;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool UpdateChecker::isNewerVersion(std::string_view candidate, std::string_view current) {
-    auto left = parseVersion(std::string(candidate));
-    auto right = parseVersion(std::string(current));
-    if (left.empty() || right.empty()) return false;
-    const size_t count = std::max(left.size(), right.size());
-    left.resize(count, 0);
-    right.resize(count, 0);
-    return left > right;
+    auto left = parseSemVerFull(candidate);
+    auto right = parseSemVerFull(current);
+    if (left.numeric.empty() || right.numeric.empty()) return false;
+
+    const size_t count = std::max(left.numeric.size(), right.numeric.size());
+    left.numeric.resize(count, 0);
+    right.numeric.resize(count, 0);
+    if (left.numeric != right.numeric) {
+        return left.numeric > right.numeric;
+    }
+
+    // SemVer 2.0: 相同数字段时，正式版 > 预发布版；同为预发布版按 alpha < beta < rc 及序号递增比较
+    if (!left.isPreRelease && !right.isPreRelease) return false;
+    if (!left.isPreRelease && right.isPreRelease) return true;
+    if (left.isPreRelease && !right.isPreRelease) return false;
+    if (left.preChannelRank != right.preChannelRank) {
+        return left.preChannelRank > right.preChannelRank;
+    }
+    return left.preNumber > right.preNumber;
+}
+
+std::string UpdateChecker::selectBestReleaseJsonFromList(
+    std::string_view releasesArrayJson,
+    bool includePreReleases) {
+    if (releasesArrayJson.empty() || releasesArrayJson.size() > MaxResponseBytes) {
+        return {};
+    }
+    try {
+        const auto list = json::parse(releasesArrayJson);
+        if (!list.is_array()) return {};
+        const json* best = nullptr;
+        std::string bestVersion;
+        for (const auto& item : list) {
+            if (!item.is_object()) continue;
+            if (item.value("draft", false)) continue;
+            const std::string tagName = item.value("tag_name", "");
+            const std::string releaseName = item.value("name", "");
+            std::string ver = extractVersionString(tagName);
+            if (ver.empty()) ver = extractVersionString(releaseName);
+            if (ver.empty()) continue;
+
+            const bool isPre = item.value("prerelease", false) || isPreReleaseVersion(ver);
+            if (isPre && !includePreReleases) continue;
+
+            if (!best || isNewerVersion(ver, bestVersion)) {
+                best = &item;
+                bestVersion = std::move(ver);
+            }
+        }
+        return best ? best->dump() : std::string{};
+    } catch (...) {
+        return {};
+    }
+}
+
+bool UpdateChecker::shouldCreatePreUpgradeBackup(
+    std::string_view previousVersion,
+    std::string_view currentVersion) noexcept {
+    try {
+        const auto prev = parseSemVerFull(previousVersion);
+        const auto cur = parseSemVerFull(currentVersion);
+        if (prev.numeric.empty() || cur.numeric.empty()) return false;
+        if (prev.canonical == cur.canonical) return false;
+        const int prevMajor = prev.numeric[0];
+        const int curMajor = cur.numeric[0];
+        const int prevMinor = prev.numeric.size() > 1 ? prev.numeric[1] : 0;
+        const int curMinor = cur.numeric.size() > 1 ? cur.numeric[1] : 0;
+        const bool majorOrMinorTransition = (curMajor != prevMajor) || (curMinor != prevMinor);
+        return majorOrMinorTransition || cur.isPreRelease;
+    } catch (...) {
+        return false;
+    }
+}
+
+PreUpgradeBackupResult UpdateChecker::ensurePreUpgradeSafetyBackup(
+    const std::filesystem::path& dataRoot,
+    std::string_view previousVersion,
+    std::string_view currentVersion) {
+    PreUpgradeBackupResult result{};
+    if (dataRoot.empty() || !shouldCreatePreUpgradeBackup(previousVersion, currentVersion)) {
+        return result;
+    }
+
+    const auto prev = parseSemVerFull(previousVersion);
+    const auto cur = parseSemVerFull(currentVersion);
+    result.triggered = true;
+
+    auto sanitizeSegment = [](const std::string& raw) {
+        std::string safe;
+        safe.reserve(raw.size());
+        for (unsigned char ch : raw) {
+            if (std::isalnum(ch) || ch == '.' || ch == '-' || ch == '_') {
+                safe.push_back(static_cast<char>(ch));
+            } else {
+                safe.push_back('_');
+            }
+        }
+        return safe;
+    };
+
+    const std::string folderName =
+        "pre-upgrade-v" + sanitizeSegment(prev.canonical) + "-to-v" + sanitizeSegment(cur.canonical);
+    result.backupDir = dataRoot / L"backups" / WinUtils::utf8ToWstring(folderName);
+
+    std::error_code ec;
+    const auto metaPath = result.backupDir / L"backup_meta.json";
+    if (std::filesystem::exists(metaPath, ec)) {
+        return result;
+    }
+
+    try {
+        std::filesystem::create_directories(result.backupDir, ec);
+        if (ec) {
+            LOG_WARN("UpdateChecker: failed to create pre-upgrade backup dir: {}", ec.message());
+            return result;
+        }
+
+        const std::array<std::filesystem::path, 5> candidates = {
+            std::filesystem::path(L"config.json"),
+            std::filesystem::path(L"clipboard") / L"clipboard.db",
+            std::filesystem::path(L"clipboard") / L"history.bin",
+            std::filesystem::path(L"clipboard") / L"index.json",
+            std::filesystem::path(L"todo") / L"todo.db",
+        };
+
+        json copiedList = json::array();
+        for (const auto& rel : candidates) {
+            const auto src = dataRoot / rel;
+            std::error_code fileEc;
+            if (!std::filesystem::is_regular_file(src, fileEc)) continue;
+            const uint64_t sz = std::filesystem::file_size(src, fileEc);
+            if (fileEc || sz == 0 || sz > MaxPreUpgradeBackupSingleFileBytes) continue;
+
+            const auto dst = result.backupDir / rel;
+            if (dst.has_parent_path()) {
+                std::filesystem::create_directories(dst.parent_path(), fileEc);
+            }
+            if (std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, fileEc) &&
+                !fileEc) {
+                ++result.copiedFiles;
+                copiedList.push_back(WinUtils::wstringToUtf8(rel.generic_wstring()));
+            }
+        }
+
+        if (result.copiedFiles == 0) {
+            std::filesystem::remove_all(result.backupDir, ec);
+            return result;
+        }
+
+        const json meta = {
+            {"schemaVersion", 1},
+            {"previousVersion", prev.canonical},
+            {"currentVersion", cur.canonical},
+            {"createdUnix", unixNow()},
+            {"files", copiedList},
+        };
+        const auto tmpMetaPath = result.backupDir / L"backup_meta.json.tmp";
+        {
+            std::ofstream ofs(tmpMetaPath, std::ios::binary | std::ios::trunc);
+            if (!ofs) return result;
+            const std::string dump = meta.dump(2) + "\n";
+            ofs.write(dump.data(), static_cast<std::streamsize>(dump.size()));
+            ofs.flush();
+            if (!ofs.good()) return result;
+        }
+        std::filesystem::rename(tmpMetaPath, metaPath, ec);
+        if (ec) {
+            std::filesystem::copy_file(tmpMetaPath, metaPath, std::filesystem::copy_options::overwrite_existing, ec);
+            std::filesystem::remove(tmpMetaPath, ec);
+        }
+        result.created = !ec;
+        if (result.created) {
+            LOG_INFO("UpdateChecker: created pre-upgrade safety backup ({} files) from v{} to v{}",
+                     result.copiedFiles, prev.canonical, cur.canonical);
+        }
+    } catch (const std::exception& e) {
+        LOG_WARN("UpdateChecker: pre-upgrade safety backup failed: {}", e.what());
+    }
+    return result;
 }
 
 bool UpdateChecker::isTrustedReleaseDownloadUrl(std::string_view url) noexcept {
@@ -1670,6 +1909,9 @@ std::string UpdateChecker::getStateJsonString() const {
         {"progress", s.progress},
         {"readyToInstall", readyToInstall},
         {"autoDownloadUpdates", ConfigManager::instance().get<bool>("/general/autoDownloadUpdates", true)},
+        {"receiveBetaUpdates", ConfigManager::instance().get<bool>(ReceiveBetaUpdatesConfigKey, false)},
+        {"isPreRelease", isPreReleaseVersion(s.latestVersion)},
+        {"currentIsPreRelease", isPreReleaseVersion(s.currentVersion)},
         {"error", s.error}
     };
     return payload.dump(-1, ' ', false, json::error_handler_t::replace);
@@ -1698,6 +1940,9 @@ void UpdateChecker::broadcastStateLocked(bool emitLegacyResult, bool emitToast) 
         {"progress", s.progress},
         {"readyToInstall", readyToInstall},
         {"autoDownloadUpdates", ConfigManager::instance().get<bool>("/general/autoDownloadUpdates", true)},
+        {"receiveBetaUpdates", ConfigManager::instance().get<bool>(ReceiveBetaUpdatesConfigKey, false)},
+        {"isPreRelease", isPreReleaseVersion(s.latestVersion)},
+        {"currentIsPreRelease", isPreReleaseVersion(s.currentVersion)},
         {"error", s.error}
     };
     MessageBridge::instance().pushEvent("update.state", statePayload);
@@ -2534,8 +2779,38 @@ void UpdateChecker::workerMain(std::stop_token stopToken, bool autoDownloadIfAva
         }
     };
 
+    // Pre-release / Beta 测试通道：仅在用户显式启用 /general/receiveBetaUpdates 或当前运行预发布版本时启用，
+    // 查询 /releases 列表并按 SemVer 2.0 选取最高发行版（涵盖 Pre-release 与未来正式版无缝毕业），绝不污染正式版用户。
+    const bool wantPreReleaseChannel =
+        ConfigManager::instance().get<bool>(ReceiveBetaUpdatesConfigKey, false) ||
+        isPreReleaseVersion(currentVersion());
+
+    if (wantPreReleaseChannel && !stopToken.stop_requested()) {
+        const auto ghListRes = fetchHttpsJsonGet(
+            ApiHost,
+            AllReleasesPath,
+            RequestHeaders,
+            RequestTimeoutMs,
+            stopToken,
+            m_requestMutex,
+            m_activeRequest);
+        primaryStatusCode = ghListRes.statusCode;
+        if (ghListRes.statusCode == 200 && ghListRes.error.empty() && !stopToken.stop_requested()) {
+            const std::string pickedReleaseJson = selectBestReleaseJsonFromList(ghListRes.body, true);
+            if (!pickedReleaseJson.empty()) {
+                primaryResolved = applyReleaseJsonResponse(pickedReleaseJson);
+                if (primaryResolved) {
+                    LOG_INFO("UpdateChecker: resolved release via Beta/Pre-release channel ({})", next.latestVersion);
+                }
+            }
+        } else if (!stopToken.stop_requested()) {
+            LOG_INFO("UpdateChecker: Beta/Pre-release channel unavailable (http={}, err={}), falling back to stable channels",
+                     ghListRes.statusCode, ghListRes.error);
+        }
+    }
+
     // 第 1 级通道：api.tools3000.org 边缘缓存网关（消除 GitHub 403 限流，并在用户开启开关时附带零隐私本地去重计数）
-    if (!stopToken.stop_requested()) {
+    if (!primaryResolved && !stopToken.stop_requested()) {
         auto& cfg = ConfigManager::instance();
         const bool allowPing = isProductionPingBuild() &&
                                !isAutomatedTestEnvironment() &&
@@ -3188,6 +3463,10 @@ void UpdateChecker::initializeStartupChangelogState() {
     const bool showOnUpdate = cfg.get<bool>(ShowChangelogOnUpdateConfigKey, true);
     const ChangelogLaunchDecision decision =
         evaluateChangelogOnStartup(currentVersion(), lastSeen, showOnUpdate);
+
+    if (!lastSeen.empty() && shouldCreatePreUpgradeBackup(lastSeen, currentVersion())) {
+        (void)ensurePreUpgradeSafetyBackup(WinUtils::getAppDataDirectory(), lastSeen, currentVersion());
+    }
 
     if (decision.shouldPersistCurrentVersion && !decision.currentVersion.empty()) {
         cfg.set<std::string>(LastSeenVersionConfigKey, decision.currentVersion);

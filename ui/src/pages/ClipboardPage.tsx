@@ -89,7 +89,7 @@ interface ClipboardStats {
 const DEFAULT_SETTINGS: ClipboardSettings = {
   enabled: true,
   hotkey: 'Alt+V',
-  maxItems: 500,
+  maxItems: 5000,
   maxDays: 30,
   maxImageMb: 16,
   autoPaste: true,

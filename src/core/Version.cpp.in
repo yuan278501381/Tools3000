@@ -2,7 +2,7 @@
 
 namespace tools3000::version {
 
-const char* string() noexcept { return "@PROJECT_VERSION@"; }
+const char* string() noexcept { return "@TOOLS3000_VERSION@"; }
 const char* buildDate() noexcept { return "@TOOLS3000_BUILD_DATE@"; }
 int major() noexcept { return @PROJECT_VERSION_MAJOR@; }
 int minor() noexcept { return @PROJECT_VERSION_MINOR@; }

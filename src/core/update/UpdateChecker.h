@@ -15,6 +15,14 @@
 
 namespace tools3000::core {
 
+/// 跨主版本/预发布版本启动前自动冷备份结果（保障大重构公测期 100% 无损回滚）
+struct PreUpgradeBackupResult {
+    bool triggered = false;
+    bool created = false;
+    std::filesystem::path backupDir;
+    size_t copiedFiles = 0;
+};
+
 /// 启动期升级更新日志（What's New）展示决策快照
 struct ChangelogLaunchDecision {
     bool shouldShow = false;
@@ -201,7 +209,18 @@ public:
         int64_t lastSuccessUnix) noexcept;
     /// 强校验边缘网关响应（防域名到期停放页或第三方抢注伪造 JSON，未通过时自动静默回退 GitHub 官方源）
     static bool isTrustedGatewayReleasePayload(std::string_view jsonBody);
+    static bool isPreReleaseVersion(std::string_view version) noexcept;
     static bool isNewerVersion(std::string_view candidate, std::string_view current);
+    static std::string selectBestReleaseJsonFromList(
+        std::string_view releasesArrayJson,
+        bool includePreReleases);
+    static bool shouldCreatePreUpgradeBackup(
+        std::string_view previousVersion,
+        std::string_view currentVersion) noexcept;
+    static PreUpgradeBackupResult ensurePreUpgradeSafetyBackup(
+        const std::filesystem::path& dataRoot,
+        std::string_view previousVersion,
+        std::string_view currentVersion);
     static bool isTrustedReleaseDownloadUrl(std::string_view url) noexcept;
     static std::string parseReleaseTagFromRedirectLocation(std::string_view location);
     static std::string parseLatestVersionFromScoopManifest(std::string_view manifestJson);

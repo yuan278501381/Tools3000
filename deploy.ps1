@@ -127,9 +127,11 @@ if (-not (Test-Path -LiteralPath $VersionFile)) {
     throw "缺少唯一版本源: $VersionFile"
 }
 $ProjectVersion = (Get-Content -LiteralPath $VersionFile -Raw).Trim()
-if ($ProjectVersion -notmatch '^\d+\.\d+\.\d+$') {
-    throw "VERSION 必须是稳定 SemVer（例如 1.2.3），当前值: $ProjectVersion"
+if ($ProjectVersion -notmatch '^(\d+\.\d+\.\d+)(?:-(alpha|beta|rc)\.\d+)?$') {
+    throw "VERSION 必须是合规 SemVer（例如 1.2.3 或 2.0.0-beta.1），当前值: $ProjectVersion"
 }
+$ProjectIsPreRelease = -not [string]::IsNullOrEmpty($Matches[2])
+$ProjectProductVersionStr = if ($ProjectIsPreRelease) { $ProjectVersion } else { "$ProjectVersion.0" }
 # ARM64 is a real target, not a relabelled x64 artifact. Fail before dependency
 # installation when the cross-compiler workload is absent.
 if ($Arch -eq "arm64") {
@@ -575,7 +577,7 @@ try {
     $GeneratedVersionRc = Join-Path $BuildDir "generated\Tools3000_version.rc"
     $GeneratedVersionMatched = (Test-Path -LiteralPath $GeneratedVersionCpp) -and (Test-Path -LiteralPath $GeneratedVersionRc) -and
         ((Get-Content -LiteralPath $GeneratedVersionCpp -Raw -ErrorAction SilentlyContinue) -match ("return\s+`"" + [regex]::Escape($ProjectVersion) + "`"")) -and
-        ((Get-Content -LiteralPath $GeneratedVersionRc -Raw -ErrorAction SilentlyContinue) -match ("ProductVersion`",\s*`"" + [regex]::Escape($ProjectVersion) + "\.0\\0`""))
+        ((Get-Content -LiteralPath $GeneratedVersionRc -Raw -ErrorAction SilentlyContinue) -match ("ProductVersion`",\s*`"" + [regex]::Escape($ProjectProductVersionStr) + "\\0`""))
 
     if ($CleanBuild -or -not (Test-Path -LiteralPath $CMakeCachePath) -or ($SavedConfigureFingerprint -ne $ConfigureFingerprint) -or -not $GeneratedVersionMatched) {
         Write-Log "执行 CMake Configure (检测到配置/源码清单/生成版本资源变化或首次构建)..."
