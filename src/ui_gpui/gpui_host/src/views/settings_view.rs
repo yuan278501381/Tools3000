@@ -1,12 +1,16 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// settings_view.rs — Tools3000 设置中心 (GPUI 0.3.0 + GPUI Kit 世界级高颜值重构)
+// settings_view.rs — Tools3000 控制中心 (『Luminous Craft 澄澈工坊』世界级重构)
 //
-// 正面解决 Slint 实机 10 张截图暴露的全部丑陋与契约硬伤：
-//   1. 顶栏无缝 TitleBar + 简洁/标准/高级三档分段控制器 + 语言/主题/6色强调色 + 原生 8 向缩放；
-//   2. 常规设置：真实微缩主题卡 + UI 引擎切换卡 (GPUI / WebView2 互不干扰) + 带清晰标签/Placeholder 云备份 + 限宽中文 Toast；
-//   3. 窗口管理：按 C++ 真实 rows/columns/rowPercents/colPercents/cellMap 精确绘制 16:9 彩色 SnapZones 预览画布（告别 0 zones 死灰框）；
-//   4. 按键回显：16:9 真实虚拟显示器 6 方位停靠预览沙盘（告别 6 条满宽丑灰条）；
-//   5. 全量 24 页通过共享 tools3000_settings_model 声明式直连真 RPC，修复 is_modified 告别满屏假蓝徽章。
+// 视觉与体验基准（对标 macOS Sequoia × Linear × Raycast）：
+//   1. 极净顶栏：3D 渐变品牌徽章 + 在线呼吸状态灯 + 精巧视口密度分段控制器 + 主题切键；
+//   2. 丝绒石板侧栏：彩色半透明 Squircle 24 页图标 + 浮起投影选中卡 + 3px 品牌指示条；
+//   3. macOS Grouped Card 分组大卡片容器 + 真实 GPU 双层弥散阴影 + 极细 1px hairline 行分隔；
+//   4. 旗舰精雕页：
+//      - 常规设置：仿真窗口骨架微缩主题卡 + 6 色强调珠 + 双引擎热切卡 + 分组常规项 + 云备份卡；
+//      - 动作流与超级面板：GPU 渐变 Hero 横幅 + 彩色 Squircle + 实体 3D 键帽 + 彩色节点流水线；
+//      - 窗口管理：仿真桌面显示器窄边框 16:9 SnapZones 预览舞台 + 精确 open_layout_editor/show_zones_preview 协议；
+//      - 按键回显：仿真桌面显示器 6 方位停靠沙盘 + 实体机械键帽 [Ctrl][Shift][S] 预览 HUD；
+//   5. 零静默死按钮：所有联机动作完整回显真实结果，离线模式清晰提示从 Tools3000.exe 启动联机。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::collections::{HashMap, HashSet};
@@ -19,9 +23,9 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex, Icon, IconName, Sizable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    div, hsla, linear_color_stop, linear_gradient, px, rgb, AppContext as _, Context, Entity,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
@@ -32,7 +36,12 @@ use tools3000_settings_model::{
 };
 
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
-use crate::theme_bridge::{apply_gpui_theme, GpuiPalette};
+use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette, ACCENT_PRESETS};
+use crate::ui_primitives::{
+    brand_logo_badge, card_shadows, elevated_card, floating_shadows, gradient_hero_card,
+    icon_squircle, kbd_cap, kbd_combo, pill_shadows, pipeline_flow_chips, section_heading,
+    status_pill,
+};
 use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
 
 #[derive(Debug, Clone)]
@@ -52,7 +61,26 @@ struct SnapLayoutModel {
     zones: Vec<SnapZoneRect>,
 }
 
-/// 解析 C++ WindowKitController 真实返回的 Grid/Focus/Canvas 分屏布局（彻底消灭 0 zones！）
+/// 精确规范化 WindowManager 动作名（严格对齐 C++ WindowKitController 蛇形协议）
+pub fn canonical_wm_action(action: &str) -> &'static str {
+    match action {
+        "openLayoutEditor" | "open_layout_editor" => "open_layout_editor",
+        "showZonesPreview" | "show_zones_preview" => "show_zones_preview",
+        "openWorkspaceHub" | "open_workspace_hub" => "open_workspace_hub",
+        "openQuickSwitch" | "open_quick_switch" => "open_quick_switch",
+        _ => "open_layout_editor",
+    }
+}
+
+/// 从 windowManager.getSettings 响应中提取布局数组（同时兼容 /settings/snapZones/layouts 与 /snapZones/layouts）
+pub fn extract_snap_layouts_array(domain_val: &Value) -> Option<&Vec<Value>> {
+    domain_val
+        .pointer("/settings/snapZones/layouts")
+        .or_else(|| domain_val.pointer("/snapZones/layouts"))
+        .and_then(Value::as_array)
+}
+
+/// 解析 C++ WindowKitController 真实返回的 Grid/Focus/Canvas 分屏布局
 fn resolve_snap_layout_zones(lay: &Value) -> Vec<SnapZoneRect> {
     if let Some(arr) = lay.get("zones").and_then(Value::as_array) {
         if !arr.is_empty() {
@@ -110,7 +138,6 @@ fn resolve_snap_layout_zones(lay: &Value) -> Vec<SnapZoneRect> {
         col_starts[c + 1] = (col_starts[c] + col_pcts[c]).min(1.0);
     }
 
-    // 合并 cellMap 中同 zone_id 的矩形包围盒
     let mut bounds: HashMap<usize, (f32, f32, f32, f32)> = HashMap::new();
     if let Some(cm) = lay.get("cellMap").and_then(Value::as_array) {
         for (r, row_val) in cm.iter().enumerate().take(rows) {
@@ -218,32 +245,31 @@ fn nav_icon(page_id: &str) -> IconName {
     }
 }
 
-fn nav_icon_tint(page_id: &str, pal: GpuiPalette) -> gpui_kit::Hsla {
-    let hex = match page_id {
+fn nav_icon_tint_hex(page_id: &str, dark: bool) -> u32 {
+    match page_id {
         "general" | "hotkeys" | "todo" | "window_manager" | "search" => {
-            if pal.dark { 0x60A5FA } else { 0x2563EB }
+            if dark { 0x60A5FA } else { 0x2563EB }
         }
         "plugins" | "workflows" | "gesture" | "keyboard_remapper" => {
-            if pal.dark { 0xA78BFA } else { 0x7C3AED }
+            if dark { 0xA78BFA } else { 0x7C3AED }
         }
         "capture" | "spotlight" => {
-            if pal.dark { 0xFB7185 } else { 0xE11D48 }
+            if dark { 0xFB7185 } else { 0xE11D48 }
         }
         "history" | "clipboard" | "dialog_enhancer" => {
-            if pal.dark { 0x22D3EE } else { 0x0891B2 }
+            if dark { 0x22D3EE } else { 0x0891B2 }
         }
         "ocr" | "remote_boost" | "stats" => {
-            if pal.dark { 0x34D399 } else { 0x059669 }
+            if dark { 0x34D399 } else { 0x059669 }
         }
         "hotcorner" | "file_locksmith" | "picasa_viewer" | "keycast" => {
-            if pal.dark { 0xFBBF24 } else { 0xD97706 }
+            if dark { 0xFBBF24 } else { 0xD97706 }
         }
         "text_expander" | "performance" => {
-            if pal.dark { 0x818CF8 } else { 0x4F46E5 }
+            if dark { 0x818CF8 } else { 0x4F46E5 }
         }
-        _ => return pal.text_secondary,
-    };
-    gpui_kit::Hsla::from(gpui_kit::rgb(hex))
+        _ => if dark { 0x94A3B8 } else { 0x64748B },
+    }
 }
 
 pub struct SettingsAppView {
@@ -258,15 +284,13 @@ pub struct SettingsAppView {
     search_query: String,
     modified_only: bool,
     advanced_expanded: bool,
-    configured_engine: String, // "gpui" | "webview2" | "auto"
+    configured_engine: String,
     toast_text: Option<(String, bool)>, // (message, is_error)
-
-    // 分域真实配置缓存（托管模式由 C++ RPC 拉取，独立模式使用干净默认态）
     domains: HashMap<String, Value>,
     disabled_plugins: HashSet<String>,
     pending_domain_updates: Arc<Mutex<Vec<(String, Value)>>>,
+    pending_toasts: Arc<Mutex<Vec<(String, bool)>>>,
 
-    // 3 大精雕代表页状态
     backup_provider: &'static str,
     selected_snap_layout_id: String,
     keycast_position: &'static str,
@@ -275,7 +299,6 @@ pub struct SettingsAppView {
     wm_pid: i64,
     wm_ram_mb: f64,
 
-    // 输入框实体
     search_input: Entity<InputState>,
     webdav_url_input: Entity<InputState>,
     webdav_user_input: Entity<InputState>,
@@ -327,6 +350,7 @@ impl SettingsAppView {
             domains: HashMap::new(),
             disabled_plugins: HashSet::new(),
             pending_domain_updates: Arc::new(Mutex::new(Vec::new())),
+            pending_toasts: Arc::new(Mutex::new(Vec::new())),
             backup_provider: "webdav",
             selected_snap_layout_id: "template_priority_grid".into(),
             keycast_position: "bottom_center",
@@ -376,9 +400,17 @@ impl SettingsAppView {
                         if let Some(en) = v.get("enabled").and_then(Value::as_bool) {
                             self.wm_enabled = en;
                         }
+                        if let Some(run) = v.get("running").and_then(Value::as_bool) {
+                            self.wm_running = run;
+                        }
                     }
                     self.domains.insert(k, v);
                 }
+            }
+        }
+        if let Ok(mut toasts) = self.pending_toasts.lock() {
+            if let Some(last) = toasts.drain(..).last() {
+                self.toast_text = Some(last);
             }
         }
     }
@@ -430,13 +462,64 @@ impl SettingsAppView {
             }
         });
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(90))
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                v.drain_pending_domains();
-                cx.notify();
-            });
+            for _ in 0..8 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(60))
+                    .await;
+                let _ = this.update(cx, |v, cx| {
+                    v.drain_pending_domains();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn invoke_host_action(
+        &mut self,
+        rpc_method: &'static str,
+        payload: Value,
+        success_msg: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_ipc_connected() {
+            self.toast_text = Some((
+                "当前为独立预览模式，请通过 Tools3000.exe 主程序打开以执行此联机操作".into(),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+        let q = self.pending_toasts.clone();
+        call_rpc("settings", rpc_method, payload, move |val| {
+            let ok = val
+                .get("success")
+                .or_else(|| val.get("ok"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let err_raw = val
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let msg = if !ok || !err_raw.is_empty() {
+                (translate_backend_error_zh(err_raw), true)
+            } else {
+                (success_msg, false)
+            };
+            if let Ok(mut g) = q.lock() {
+                g.push(msg);
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            for _ in 0..15 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                let _ = this.update(cx, |v, cx| {
+                    v.drain_pending_domains();
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
@@ -451,8 +534,10 @@ impl SettingsAppView {
             if let Some((method, payload)) = build_domain_update_rpc(def, val) {
                 call_rpc_fire_and_forget("settings", &method, payload);
             }
+            self.toast_text = Some((format!("已同步保存：{}", def.fallback_zh), false));
+        } else {
+            self.toast_text = Some((format!("已预览变更：{}（从主程序启动即可持久化）", def.fallback_zh), false));
         }
-        self.toast_text = Some((format!("已保存：{}", def.fallback_zh), false));
         cx.notify();
     }
 
@@ -464,14 +549,19 @@ impl SettingsAppView {
                 "uiEngine.set",
                 json!({ "engine": engine, "reopen": true }),
             );
+            self.toast_text = Some((
+                format!(
+                    "正在原地切换至「{}」（两套引擎完全互不干扰）",
+                    if engine == "gpui" { "GPUI 0.3.0 原生引擎" } else { "WebView2 经典引擎" }
+                ),
+                false,
+            ));
+        } else {
+            self.toast_text = Some((
+                "当前为独立预览模式；通过 Tools3000.exe 主程序打开即可一键原地互切 GPUI 与 WebView2".into(),
+                true,
+            ));
         }
-        self.toast_text = Some((
-            format!(
-                "已将界面渲染引擎切换为「{}」，正在为你切换窗口（两套引擎完全互不干扰）",
-                if engine == "gpui" { "GPUI 0.3.0 原生引擎" } else { "WebView2 经典引擎" }
-            ),
-            false,
-        ));
         cx.notify();
     }
 
@@ -485,24 +575,45 @@ impl SettingsAppView {
             })
             .collect();
         let groups: &[(PageCategory, &str)] = &[
-            (PageCategory::System, "系统"),
-            (PageCategory::CoreTools, "效率工具"),
-            (PageCategory::Insights, "统计与关于"),
+            (PageCategory::System, "系统与工作流"),
+            (PageCategory::CoreTools, "效率工具矩阵"),
+            (PageCategory::Insights, "洞察与关于"),
         ];
 
         v_flex()
-            .w(px(244.0))
+            .w(px(252.0))
             .h_full()
             .bg(pal.sidebar_bg)
             .border_r_1()
-            .border_color(pal.border_subtle)
-            .p(px(12.0))
-            .gap(px(10.0))
-            .child(Input::new(&self.search_input).cleanable(true).small())
+            .border_color(pal.border_hairline)
+            .p(px(14.0))
+            .gap(px(12.0))
+            // 极净无嵌套边框搜索胶囊
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(10.0))
+                    .py(px(3.0))
+                    .rounded(px(10.0))
+                    .bg(pal.surface_bg)
+                    .border_1()
+                    .border_color(pal.border_hairline)
+                    .child(Icon::new(IconName::Search).size(px(14.0)).text_color(pal.text_muted))
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&self.search_input)
+                                .appearance(false)
+                                .cleanable(true)
+                                .small(),
+                        ),
+                    ),
+            )
+            // 24 页彩色 Squircle 导航列表
             .child(
                 v_flex()
                     .flex_1()
-                    .gap(px(12.0))
+                    .gap(px(14.0))
                     .children(groups.iter().map(|(grp, title)| {
                         let items: Vec<_> = visible_pages
                             .iter()
@@ -513,29 +624,34 @@ impl SettingsAppView {
                             .gap(px(3.0))
                             .child(
                                 div()
-                                    .px(px(8.0))
-                                    .pb(px(2.0))
+                                    .px(px(10.0))
+                                    .pb(px(3.0))
                                     .text_size(px(12.0))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_muted)
                                     .child(*title),
                             )
                             .children(items.into_iter().map(|page| {
                                 let pid = page.id.to_string();
                                 let active = self.active_page == page.id && self.search_query.trim().is_empty();
-                                let semantic_tint = nav_icon_tint(page.id, pal);
+                                let tint_hex = nav_icon_tint_hex(page.id, pal.dark);
                                 h_flex()
                                     .id(SharedString::from(format!("nav-{}", page.id)))
                                     .relative()
-                                    .h(px(34.0))
+                                    .h(px(36.0))
                                     .px(px(10.0))
-                                    .rounded(px(8.0))
+                                    .rounded(px(10.0))
                                     .items_center()
-                                    .gap(px(9.0))
+                                    .gap(px(10.0))
                                     .cursor_pointer()
                                     .bg(if active { pal.surface_bg } else { gpui_kit::transparent_black() })
                                     .border_1()
-                                    .border_color(if active { pal.accent_border } else { gpui_kit::transparent_black() })
+                                    .border_color(if active {
+                                        pal.border_subtle
+                                    } else {
+                                        gpui_kit::transparent_black()
+                                    })
+                                    .when(active, |el| el.shadow(pill_shadows(pal.dark)))
                                     .hover(|s| s.bg(if active { pal.surface_bg } else { pal.surface_hover }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.navigate(&pid, None, cx);
@@ -545,26 +661,22 @@ impl SettingsAppView {
                                             div()
                                                 .absolute()
                                                 .left(px(0.0))
-                                                .top(px(7.0))
-                                                .bottom(px(7.0))
+                                                .top(px(8.0))
+                                                .bottom(px(8.0))
                                                 .w(px(3.0))
                                                 .rounded(px(99.0))
                                                 .bg(pal.accent),
                                         )
                                     })
-                                    .child(
-                                        Icon::new(nav_icon(page.id))
-                                            .size(px(15.0))
-                                            .text_color(if active { pal.accent } else { semantic_tint }),
-                                    )
+                                    .child(icon_squircle(nav_icon(page.id), tint_hex, pal.dark, 22.0, 12.5))
                                     .child(
                                         div()
                                             .flex_1()
                                             .text_size(px(13.0))
                                             .font_weight(if active {
-                                                gpui_kit::FontWeight::SEMIBOLD
+                                                FontWeight::SEMIBOLD
                                             } else {
-                                                gpui_kit::FontWeight::MEDIUM
+                                                FontWeight::MEDIUM
                                             })
                                             .text_color(if active { pal.text_primary } else { pal.text_secondary })
                                             .child(page.fallback_zh),
@@ -573,97 +685,133 @@ impl SettingsAppView {
                     }))
                     .overflow_y_scrollbar(),
             )
+            // 底部双拼快捷启动器（零调试感）
             .child(
-                v_flex()
-                    .pt(px(8.0))
+                h_flex()
+                    .pt(px(10.0))
                     .border_t_1()
-                    .border_color(pal.border_subtle)
-                    .gap(px(6.0))
+                    .border_color(pal.border_hairline)
+                    .gap(px(8.0))
                     .child(
-                        h_flex()
-                            .gap(px(6.0))
-                            .child(
-                                Button::new("launch-todo-demo")
-                                    .outline()
-                                    .xsmall()
-                                    .flex_1()
-                                    .icon(IconName::CircleCheck)
-                                    .label("待办")
-                                    .on_click(|_, _, _| {
-                                        push_host_command(HostUiCommand::ShowTodo { view: None });
-                                    }),
-                            )
-                            .child(
-                                Button::new("launch-search-demo")
-                                    .outline()
-                                    .xsmall()
-                                    .flex_1()
-                                    .icon(IconName::Search)
-                                    .label("秒搜")
-                                    .on_click(|_, _, _| {
-                                        push_host_command(HostUiCommand::ShowSearch { initial_query: None });
-                                    }),
-                            ),
+                        Button::new("launch-todo-demo")
+                            .outline()
+                            .small()
+                            .flex_1()
+                            .icon(IconName::CircleCheck)
+                            .label("待办")
+                            .on_click(|_, _, _| {
+                                push_host_command(HostUiCommand::ShowTodo { view: None });
+                            }),
                     )
                     .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(6.0))
-                            .bg(pal.surface_elevated)
-                            .text_size(px(11.5))
-                            .text_color(pal.text_muted)
-                            .child(format!(
-                                "GPUI 0.3 · {:.1} MB · {}",
-                                current_working_set_mb(),
-                                if self.diag.warp_env_hint_applied { "WARP 软渲染" } else { "DX11 硬件加速" }
-                            )),
+                        Button::new("launch-search-demo")
+                            .outline()
+                            .small()
+                            .flex_1()
+                            .icon(IconName::Search)
+                            .label("秒搜")
+                            .on_click(|_, _, _| {
+                                push_host_command(HostUiCommand::ShowSearch { initial_query: None });
+                            }),
                     ),
             )
     }
 
     fn render_general_hero(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
-        let accents: &[(&str, &str, u32)] = &[
-            ("blue", "深海蓝", 0x2563EB),
-            ("cyan", "冰川青", 0x06B6D4),
-            ("violet", "极光紫", 0x8B5CF6),
-            ("emerald", "翡翠绿", 0x10B981),
-            ("amber", "琥珀橙", 0xF59E0B),
-            ("rose", "绯红玫", 0xF43F5E),
-        ];
-        let theme_cards: &[(&str, &str, bool, bool)] = &[
-            ("system", "跟随系统", false, true),
-            ("light", "浅色模式", false, false),
-            ("dark", "深色模式", true, false),
+        let theme_cards: &[(&str, &str, &str, bool, bool)] = &[
+            ("system", "跟随系统", "日夜自动同步", false, true),
+            ("light", "雪花石浅色", "通透明净工坊", false, false),
+            ("dark", "黑曜微晶深色", "低眩光专注夜空", true, false),
         ];
 
         v_flex()
-            .gap(px(14.0))
-            // 1. 外观与主题精雕大卡
+            .gap(px(18.0))
+            // 1. 旗舰外观工作台卡片（带真实双层投影 + 仿真桌面窗口骨架预览 + 6 色强调珠）
             .child(
-                v_flex()
-                    .p(px(18.0))
-                    .rounded(px(12.0))
-                    .bg(pal.surface_bg)
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .gap(px(14.0))
+                elevated_card(pal)
+                    .p(px(20.0))
+                    .gap(px(16.0))
                     .child(
                         h_flex()
-                            .gap(px(12.0))
-                            .children(theme_cards.iter().map(|(mid, label, is_dark, is_split)| {
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                v_flex()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(15.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .child("外观与材质"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(pal.text_secondary)
+                                            .child("深浅双主题与 6 款高定强调色全域即时联动"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(14.0))
+                            .children(theme_cards.iter().map(|(mid, label, sub, is_dark, is_split)| {
                                 let selected = self.theme_mode == *mid;
                                 let mode_id = (*mid).to_string();
+                                let render_mini_pane = |dark_side: bool| {
+                                    let bg = if dark_side { rgb(0x0E131E) } else { rgb(0xF3F5F9) };
+                                    let side_bg = if dark_side { rgb(0x141B29) } else { rgb(0xE6EAF2) };
+                                    let card_bg = if dark_side { rgb(0x1B2334) } else { rgb(0xFFFFFF) };
+                                    let line_col = if dark_side { rgb(0x334155) } else { rgb(0xCBD5E1) };
+                                    h_flex()
+                                        .flex_1()
+                                        .h_full()
+                                        .bg(bg)
+                                        .child(
+                                            v_flex()
+                                                .w(px(28.0))
+                                                .h_full()
+                                                .bg(side_bg)
+                                                .p(px(6.0))
+                                                .gap(px(4.0))
+                                                .child(div().w(px(14.0)).h(px(4.0)).rounded(px(2.0)).bg(pal.accent))
+                                                .child(div().w(px(12.0)).h(px(3.0)).rounded(px(2.0)).bg(line_col))
+                                                .child(div().w(px(10.0)).h(px(3.0)).rounded(px(2.0)).bg(line_col)),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .p(px(7.0))
+                                                .gap(px(5.0))
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .h(px(22.0))
+                                                        .rounded(px(5.0))
+                                                        .bg(card_bg)
+                                                        .p(px(5.0))
+                                                        .child(div().w(px(28.0)).h(px(5.0)).rounded(px(3.0)).bg(pal.accent)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex_1()
+                                                        .rounded(px(5.0))
+                                                        .bg(card_bg),
+                                                ),
+                                        )
+                                };
+
                                 v_flex()
                                     .id(SharedString::from(format!("theme-card-{mid}")))
                                     .flex_1()
                                     .p(px(10.0))
-                                    .rounded(px(10.0))
+                                    .rounded(px(12.0))
                                     .cursor_pointer()
                                     .bg(if selected { pal.accent_soft } else { pal.surface_elevated })
                                     .border_2()
-                                    .border_color(if selected { pal.accent } else { pal.border_subtle })
-                                    .gap(px(8.0))
+                                    .border_color(if selected { pal.accent } else { pal.border_hairline })
+                                    .gap(px(9.0))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.theme_mode = mode_id.clone();
                                         let dark = match mode_id.as_str() {
@@ -682,134 +830,130 @@ impl SettingsAppView {
                                     }))
                                     .child(
                                         h_flex()
-                                            .h(px(54.0))
+                                            .h(px(68.0))
                                             .w_full()
-                                            .rounded(px(7.0))
+                                            .rounded(px(8.0))
                                             .overflow_hidden()
                                             .border_1()
-                                            .border_color(pal.border_strong)
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .h_full()
-                                                    .bg(gpui_kit::rgb(if *is_dark { 0x0F172A } else { 0xF8FAFC }))
-                                                    .p(px(8.0))
-                                                    .child(
-                                                        div()
-                                                            .w(px(36.0))
-                                                            .h(px(6.0))
-                                                            .rounded(px(3.0))
-                                                            .bg(pal.accent),
-                                                    ),
-                                            )
-                                            .when(*is_split, |r| {
-                                                r.child(
-                                                    div()
-                                                        .flex_1()
-                                                        .h_full()
-                                                        .bg(gpui_kit::rgb(0x0F172A))
-                                                        .p(px(8.0))
-                                                        .child(
-                                                            div()
-                                                                .w(px(32.0))
-                                                                .h(px(6.0))
-                                                                .rounded(px(3.0))
-                                                                .bg(gpui_kit::rgb(0x334155)),
-                                                        ),
-                                                )
-                                            }),
+                                            .border_color(pal.border_subtle)
+                                            .child(render_mini_pane(*is_dark))
+                                            .when(*is_split, |r| r.child(render_mini_pane(true))),
                                     )
                                     .child(
-                                        div()
-                                            .w_full()
-                                            .text_center()
-                                            .text_size(px(13.0))
-                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .text_color(if selected { pal.accent } else { pal.text_primary })
-                                            .child(*label),
+                                        v_flex()
+                                            .items_center()
+                                            .gap(px(1.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(if selected { pal.accent } else { pal.text_primary })
+                                                    .child(*label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(pal.text_muted)
+                                                    .child(*sub),
+                                            ),
                                     )
                             })),
                     )
                     .child(
                         h_flex()
+                            .pt(px(6.0))
+                            .border_t_1()
+                            .border_color(pal.border_hairline)
                             .items_center()
-                            .gap(px(10.0))
+                            .justify_between()
                             .flex_wrap()
+                            .gap(px(10.0))
                             .child(
                                 div()
                                     .text_size(px(13.0))
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
-                                    .child("全局主题强调色："),
+                                    .child("全局主题强调色"),
                             )
-                            .children(accents.iter().map(|(aid, label, hex)| {
-                                let active = self.accent == *aid;
-                                let aid_s = (*aid).to_string();
+                            .child(
                                 h_flex()
-                                    .id(SharedString::from(format!("accent-{aid}")))
-                                    .px(px(11.0))
-                                    .py(px(5.0))
-                                    .rounded(px(99.0))
-                                    .gap(px(6.0))
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .bg(if active { pal.accent_soft } else { pal.surface_elevated })
-                                    .border_1()
-                                    .border_color(if active { pal.accent } else { pal.border_subtle })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.set_appearance(this.dark, aid_s.clone(), window, cx);
-                                        if is_ipc_connected() {
-                                            call_rpc_fire_and_forget(
-                                                "settings",
-                                                "general.updateSettings",
-                                                json!({ "accentColor": this.accent }),
-                                            );
-                                        }
-                                    }))
-                                    .child(div().size(px(10.0)).rounded(px(99.0)).bg(gpui_kit::rgb(*hex)))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                            .text_color(if active { pal.accent } else { pal.text_primary })
-                                            .child(*label),
-                                    )
-                            })),
+                                    .gap(px(8.0))
+                                    .flex_wrap()
+                                    .children(ACCENT_PRESETS.iter().map(|spec| {
+                                        let active = self.accent == spec.id;
+                                        let aid_s = spec.id.to_string();
+                                        h_flex()
+                                            .id(SharedString::from(format!("accent-{}", spec.id)))
+                                            .px(px(11.0))
+                                            .py(px(5.0))
+                                            .rounded(px(99.0))
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .bg(if active { pal.accent_soft } else { pal.surface_elevated })
+                                            .border_1()
+                                            .border_color(if active { pal.accent } else { pal.border_hairline })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.set_appearance(this.dark, aid_s.clone(), window, cx);
+                                                if is_ipc_connected() {
+                                                    call_rpc_fire_and_forget(
+                                                        "settings",
+                                                        "general.updateSettings",
+                                                        json!({ "accentColor": aid_s }),
+                                                    );
+                                                }
+                                            }))
+                                            .child(
+                                                div()
+                                                    .size(px(11.0))
+                                                    .rounded(px(99.0))
+                                                    .bg(rgb(spec.hex)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                                    .text_color(if active { pal.accent } else { pal.text_primary })
+                                                    .child(spec.label_zh),
+                                            )
+                                    })),
+                            ),
                     ),
             )
-            // 2. UI 界面引擎热切与硬件诊断卡（WebView2 / GPUI 互不干扰）
+            // 2. 界面渲染引擎热切卡片（GPUI 原生 vs WebView2 经典互不干扰）
             .child(
-                v_flex()
-                    .p(px(16.0))
-                    .rounded(px(12.0))
-                    .bg(pal.surface_bg)
-                    .border_1()
-                    .border_color(pal.accent_border)
-                    .gap(px(10.0))
+                elevated_card(pal)
+                    .p(px(18.0))
                     .child(
                         h_flex()
                             .items_center()
                             .justify_between()
+                            .gap(px(16.0))
                             .child(
-                                v_flex()
-                                    .gap(px(2.0))
+                                h_flex()
+                                    .gap(px(12.0))
+                                    .items_center()
+                                    .child(icon_squircle(IconName::Settings2, pal.accent_hex, pal.dark, 38.0, 18.0))
                                     .child(
-                                        div()
-                                            .text_size(px(14.5))
-                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child("界面渲染引擎切换与硬件实况（互不干扰）"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(pal.text_secondary)
-                                            .child(format!(
-                                                "显卡：{} · 管线：{} · 当前进程内存：{:.1} MB",
-                                                self.diag.gpu.primary_adapter_name,
-                                                if self.diag.warp_env_hint_applied { "WARP 软渲染回退" } else { "Direct3D 11 硬件加速" },
-                                                current_working_set_mb()
-                                            )),
+                                        v_flex()
+                                            .gap(px(3.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.5))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .child("界面渲染引擎切换（零重启互不干扰）"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .text_color(pal.text_secondary)
+                                                    .child(format!(
+                                                        "{} · {} · 当前宿主内存 {:.1} MB",
+                                                        self.diag.gpu.primary_adapter_name,
+                                                        if self.diag.warp_env_hint_applied { "WARP 软渲染" } else { "Direct3D 11 硬件加速" },
+                                                        current_working_set_mb()
+                                                    )),
+                                            ),
                                     ),
                             )
                             .child(
@@ -820,7 +964,7 @@ impl SettingsAppView {
                                             .small()
                                             .when(self.configured_engine == "gpui", |b| b.primary())
                                             .when(self.configured_engine != "gpui", |b| b.outline())
-                                            .label("GPUI 0.3.0 原生")
+                                            .label("GPUI 0.3 原生")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.switch_ui_engine("gpui", cx);
                                             })),
@@ -838,35 +982,53 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 3. 规范云端配置备份区（清晰字段标签 + Placeholder，告别光秃空白灰框！）
+            // 3. 云端配置备份与加密同步大卡
             .child(
-                v_flex()
-                    .p(px(18.0))
-                    .rounded(px(12.0))
-                    .bg(pal.surface_bg)
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .gap(px(12.0))
+                elevated_card(pal)
+                    .p(px(20.0))
+                    .gap(px(14.0))
                     .child(
                         h_flex()
                             .items_center()
                             .justify_between()
                             .child(
-                                div()
-                                    .text_size(px(14.5))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_primary)
-                                    .child("云端配置备份与加密同步 (AES-256-GCM)"),
+                                h_flex()
+                                    .gap(px(10.0))
+                                    .items_center()
+                                    .child(icon_squircle(IconName::Globe, if pal.dark { 0x34D399 } else { 0x059669 }, pal.dark, 34.0, 17.0))
+                                    .child(
+                                        v_flex()
+                                            .gap(px(1.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.5))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .child("云端配置备份与加密同步"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(pal.text_muted)
+                                                    .child("端到端 AES-256-GCM 加密，多机无缝漫游全部偏好与动作流"),
+                                            ),
+                                    ),
                             )
                             .child(
                                 h_flex()
-                                    .gap(px(6.0))
-                                    .children([("folder", "同步盘文件夹"), ("webdav", "WebDAV"), ("s3", "S3 / R2 / OSS")].into_iter().map(|(pid, lbl)| {
+                                    .p(px(3.0))
+                                    .rounded(px(9.0))
+                                    .bg(pal.surface_elevated)
+                                    .gap(px(2.0))
+                                    .children([
+                                        ("folder", "同步盘"),
+                                        ("webdav", "WebDAV"),
+                                        ("s3", "S3 / R2"),
+                                    ].into_iter().map(|(pid, lbl)| {
                                         let active = self.backup_provider == pid;
                                         Button::new(SharedString::from(format!("bak-{pid}")))
                                             .xsmall()
                                             .when(active, |b| b.primary())
-                                            .when(!active, |b| b.outline())
+                                            .when(!active, |b| b.ghost())
                                             .label(lbl)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.backup_provider = pid;
@@ -881,7 +1043,7 @@ impl SettingsAppView {
                             .child(
                                 v_flex()
                                     .gap(px(4.0))
-                                    .child(div().text_size(px(12.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("服务器地址 (URL)"))
+                                    .child(div().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("服务器地址 (URL)"))
                                     .child(Input::new(&self.webdav_url_input).cleanable(true)),
                             )
                             .child(
@@ -891,20 +1053,21 @@ impl SettingsAppView {
                                         v_flex()
                                             .flex_1()
                                             .gap(px(4.0))
-                                            .child(div().text_size(px(12.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("账号"))
-                                            .child(Input::new(&self.webdav_user_input)),
+                                            .child(div().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("账号"))
+                                            .child(Input::new(&self.webdav_user_input).cleanable(true)),
                                     )
                                     .child(
                                         v_flex()
                                             .flex_1()
                                             .gap(px(4.0))
-                                            .child(div().text_size(px(12.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("应用密码"))
-                                            .child(Input::new(&self.webdav_pass_input)),
+                                            .child(div().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("应用密码"))
+                                            .child(Input::new(&self.webdav_pass_input).cleanable(true)),
                                     ),
                             )
                             .child(
                                 h_flex()
                                     .gap(px(8.0))
+                                    .pt(px(2.0))
                                     .child(
                                         Button::new("bak-test")
                                             .outline()
@@ -912,12 +1075,17 @@ impl SettingsAppView {
                                             .label("测试连接")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 let url = this.webdav_url_input.read(cx).value().trim().to_string();
-                                                if !url.starts_with("http://") && !url.starts_with("https://") {
+                                                if url.is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
                                                     this.toast_text = Some((translate_backend_error_zh("invalid_webdav_url"), true));
-                                                } else {
-                                                    this.toast_text = Some(("连接校验通过，可以立即执行加密备份".into(), false));
+                                                    cx.notify();
+                                                    return;
                                                 }
-                                                cx.notify();
+                                                this.invoke_host_action(
+                                                    "backup.testConnection",
+                                                    json!({ "provider": this.backup_provider, "url": url }),
+                                                    "云端存储连接测试通过".into(),
+                                                    cx,
+                                                );
                                             })),
                                     )
                                     .child(
@@ -926,13 +1094,12 @@ impl SettingsAppView {
                                             .small()
                                             .label("立即备份")
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                let url = this.webdav_url_input.read(cx).value().trim().to_string();
-                                                if url.is_empty() {
-                                                    this.toast_text = Some((translate_backend_error_zh("invalid_webdav_url"), true));
-                                                } else {
-                                                    this.toast_text = Some(("已触发加密配置快照上传".into(), false));
-                                                }
-                                                cx.notify();
+                                                this.invoke_host_action(
+                                                    "backup.runNow",
+                                                    json!({ "provider": this.backup_provider }),
+                                                    "已开始执行加密云端配置备份".into(),
+                                                    cx,
+                                                );
                                             })),
                                     ),
                             ),
@@ -944,7 +1111,7 @@ impl SettingsAppView {
         let layouts: Vec<SnapLayoutModel> = self
             .domains
             .get("window_manager")
-            .and_then(|v| v.pointer("/snapZones/layouts").and_then(Value::as_array))
+            .and_then(extract_snap_layouts_array)
             .map(|arr| {
                 arr.iter()
                     .map(|l| SnapLayoutModel {
@@ -968,177 +1135,228 @@ impl SettingsAppView {
         let zone_colors = [0x3B82F6u32, 0x8B5CF6, 0x06B6D4, 0x10B981, 0xF59E0B, 0xF43F5E];
 
         v_flex()
-            .gap(px(14.0))
-            // 1. 引擎健康卡片（开关与状态 100% 一致）
+            .gap(px(16.0))
+            // 1. 引擎遥测仪表大卡
             .child(
-                v_flex()
-                    .p(px(16.0))
-                    .rounded(px(12.0))
-                    .bg(pal.surface_bg)
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .gap(px(12.0))
+                elevated_card(pal)
+                    .p(px(18.0))
+                    .gap(px(14.0))
                     .child(
                         h_flex()
                             .items_center()
                             .justify_between()
                             .child(
                                 h_flex()
-                                    .gap(px(10.0))
+                                    .gap(px(12.0))
                                     .items_center()
+                                    .child(icon_squircle(IconName::LayoutDashboard, pal.accent_hex, pal.dark, 36.0, 18.0))
                                     .child(
-                                        div()
-                                            .text_size(px(14.5))
-                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .child("WindowKit 窗口管理引擎（独立纯 Rust 进程）"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(8.0))
-                                            .py(px(2.0))
-                                            .rounded(px(99.0))
-                                            .bg(if self.wm_enabled { pal.accent_soft } else { pal.surface_elevated })
-                                            .text_size(px(12.0))
-                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .text_color(if self.wm_enabled { pal.accent } else { pal.text_muted })
-                                            .child(if self.wm_running {
-                                                "子进程在线"
-                                            } else if self.wm_enabled {
-                                                "已启用（按需待机）"
-                                            } else {
-                                                "已停用 (0 MB)"
-                                            }),
+                                        v_flex()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.5))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .child("WindowKit 独立纯 Rust 窗口引擎"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(pal.text_muted)
+                                                    .child("物理进程隔离，停用时 0 MB 内存与零钩子驻留"),
+                                            ),
                                     ),
                             )
                             .child(
-                                Switch::new("wm-master-toggle")
-                                    .checked(self.wm_enabled)
-                                    .on_change(cx.listener(|this, checked, _, cx| {
-                                        this.wm_enabled = *checked;
-                                        if is_ipc_connected() {
-                                            call_rpc_fire_and_forget(
-                                                "settings",
-                                                "windowManager.updateSettings",
-                                                json!({ "enabled": *checked }),
-                                            );
-                                        }
-                                        cx.notify();
-                                    })),
+                                h_flex()
+                                    .gap(px(10.0))
+                                    .items_center()
+                                    .child(if self.wm_running {
+                                        status_pill(pal.success, "子进程在线", pal)
+                                    } else if self.wm_enabled {
+                                        status_pill(pal.accent, "按需待机", pal)
+                                    } else {
+                                        status_pill(pal.text_muted, "已停用 (0 MB)", pal)
+                                    })
+                                    .child(
+                                        Switch::new("wm-master-toggle")
+                                            .checked(self.wm_enabled)
+                                            .on_change(cx.listener(|this, checked, _, cx| {
+                                                this.wm_enabled = *checked;
+                                                this.invoke_host_action(
+                                                    "windowManager.updateSettings",
+                                                    json!({ "enabled": *checked }),
+                                                    if *checked { "已启用 WindowKit 窗口引擎".into() } else { "已停用 WindowKit 窗口引擎".into() },
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     )
                     .child(
                         h_flex()
                             .gap(px(10.0))
                             .children([
-                                ("PID", if self.wm_pid > 0 { self.wm_pid.to_string() } else { "按需启动".into() }),
-                                ("物理内存", format!("{:.1} MB", self.wm_ram_mb)),
-                                ("分屏模板", format!("{} 套", layouts.len())),
+                                ("进程 PID", if self.wm_pid > 0 { self.wm_pid.to_string() } else { "按需拉起".into() }),
+                                ("物理工作集", format!("{:.1} MB", self.wm_ram_mb)),
+                                ("可用分屏模板", format!("{} 套", layouts.len())),
                                 ("当前分区数", format!("{} 区", active_layout.as_ref().map(|l| l.zones.len()).unwrap_or(0))),
                             ].into_iter().map(|(k, v)| {
                                 v_flex()
                                     .flex_1()
-                                    .p(px(10.0))
-                                    .rounded(px(8.0))
+                                    .px(px(12.0))
+                                    .py(px(10.0))
+                                    .rounded(px(10.0))
                                     .bg(pal.surface_elevated)
                                     .border_1()
-                                    .border_color(pal.border_subtle)
+                                    .border_color(pal.border_hairline)
                                     .gap(px(3.0))
-                                    .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(k))
-                                    .child(div().text_size(px(15.0)).font_weight(gpui_kit::FontWeight::BOLD).text_color(pal.text_primary).child(v))
+                                    .child(div().text_size(px(11.5)).text_color(pal.text_muted).child(k))
+                                    .child(div().text_size(px(15.0)).font_weight(FontWeight::BOLD).text_color(pal.text_primary).child(v))
                             })),
                     ),
             )
-            // 2. 真正的 16:9 高颜值彩色 SnapZones 分屏预览舞台
+            // 2. 仿真显示器 16:9 彩色 SnapZones 分屏预览舞台
             .when(self.active_sub_tab == "snap_zones" || self.active_sub_tab.is_empty(), |col| {
                 let stage_w = 560.0f32;
-                let stage_h = 240.0f32;
+                let stage_h = 248.0f32;
                 col.child(
-                    v_flex()
-                        .p(px(18.0))
-                        .rounded(px(12.0))
-                        .bg(pal.surface_bg)
-                        .border_1()
-                        .border_color(pal.border_subtle)
-                        .gap(px(14.0))
+                    elevated_card(pal)
+                        .p(px(20.0))
+                        .gap(px(16.0))
                         .child(
                             h_flex()
                                 .items_center()
                                 .justify_between()
                                 .child(
-                                    div()
-                                        .text_size(px(14.5))
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .child(format!(
-                                            "实时分屏拓扑预览：{}",
-                                            active_layout.as_ref().map(|l| l.name.as_str()).unwrap_or("三列主屏")
-                                        )),
+                                    v_flex()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(15.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .child(format!(
+                                                    "实时分屏拓扑：{}",
+                                                    active_layout.as_ref().map(|l| l.name.as_str()).unwrap_or("三列主屏")
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(pal.text_muted)
+                                                .child("点击下方布局模板即时切换，支持启动全屏 1:1 交互式画布微调"),
+                                        ),
                                 )
                                 .child(
-                                    Button::new("open-snap-editor")
-                                        .primary()
-                                        .small()
-                                        .label("启动 1:1 全屏桌面编辑器")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if is_ipc_connected() {
-                                                call_rpc_fire_and_forget(
-                                                    "settings",
-                                                    "windowManager.execAction",
-                                                    json!({ "action": "openLayoutEditor" }),
-                                                );
-                                            }
-                                            this.toast_text = Some(("已请求打开全屏桌面分屏编辑器".into(), false));
-                                            cx.notify();
-                                        })),
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .child(
+                                            Button::new("preview-snap-zones")
+                                                .outline()
+                                                .small()
+                                                .icon(IconName::Eye)
+                                                .label("预览叠层")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.invoke_host_action(
+                                                        "windowManager.execAction",
+                                                        json!({ "action": canonical_wm_action("show_zones_preview") }),
+                                                        "已在当前屏幕触发 SnapZones 分屏叠层预览".into(),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("open-snap-editor")
+                                                .primary()
+                                                .small()
+                                                .icon(IconName::Maximize)
+                                                .label("启动 1:1 全屏编辑器")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.invoke_host_action(
+                                                        "windowManager.execAction",
+                                                        json!({ "action": canonical_wm_action("open_layout_editor") }),
+                                                        "已拉起 WindowKit 1:1 全屏桌面分屏编辑器".into(),
+                                                        cx,
+                                                    );
+                                                })),
+                                        ),
                                 ),
                         )
+                        // 仿真窄边框显示器 + 支架
                         .child(
-                            div()
-                                .relative()
-                                .w(px(stage_w))
-                                .h(px(stage_h))
-                                .mx_auto()
-                                .rounded(px(12.0))
-                                .bg(pal.window_bg)
-                                .border_2()
-                                .border_color(pal.border_strong)
-                                .overflow_hidden()
-                                .when_some(active_layout.clone(), |stage, lay| {
-                                    stage.children(lay.zones.into_iter().map(|z| {
-                                        let gap = 6.0f32;
-                                        let x = z.x_pct * stage_w + gap;
-                                        let y = z.y_pct * stage_h + gap;
-                                        let w = (z.w_pct * stage_w - gap * 2.0).max(28.0);
-                                        let h = (z.h_pct * stage_h - gap * 2.0).max(28.0);
-                                        let base = zone_colors[(z.index - 1) % zone_colors.len()];
-                                        let border_col = gpui_kit::rgb(base);
-                                        let fill_col = gpui_kit::rgba((base << 8) | if pal.dark { 0x3A } else { 0x22 });
-                                        div()
-                                            .absolute()
-                                            .left(px(x))
-                                            .top(px(y))
-                                            .w(px(w))
-                                            .h(px(h))
-                                            .rounded(px(8.0))
-                                            .bg(fill_col)
-                                            .border_2()
-                                            .border_color(border_col)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(
-                                                div()
-                                                    .px(px(10.0))
-                                                    .py(px(4.0))
-                                                    .rounded(px(99.0))
-                                                    .bg(border_col)
-                                                    .text_size(px(13.0))
-                                                    .font_weight(gpui_kit::FontWeight::BOLD)
-                                                    .text_color(gpui_kit::rgb(0xFFFFFF))
-                                                    .child(format!("分区 #{}", z.index)),
-                                            )
-                                    }))
-                                }),
+                            v_flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .p(px(8.0))
+                                        .rounded(px(16.0))
+                                        .bg(if pal.dark { rgb(0x06080E) } else { rgb(0x1E293B) })
+                                        .border_1()
+                                        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+                                        .shadow(card_shadows(pal.dark))
+                                        .child(
+                                            div()
+                                                .relative()
+                                                .w(px(stage_w))
+                                                .h(px(stage_h))
+                                                .rounded(px(10.0))
+                                                .bg(linear_gradient(
+                                                    135.0,
+                                                    linear_color_stop(
+                                                        if pal.dark { rgb(0x101829) } else { rgb(0xE2E8F0) },
+                                                        0.0,
+                                                    ),
+                                                    linear_color_stop(
+                                                        if pal.dark { rgb(0x19233B) } else { rgb(0xEFF6FF) },
+                                                        1.0,
+                                                    ),
+                                                ))
+                                                .overflow_hidden()
+                                                .when_some(active_layout.clone(), |stage, lay| {
+                                                    stage.children(lay.zones.into_iter().map(|z| {
+                                                        let gap = 7.0f32;
+                                                        let x = z.x_pct * stage_w + gap;
+                                                        let y = z.y_pct * stage_h + gap;
+                                                        let w = (z.w_pct * stage_w - gap * 2.0).max(30.0);
+                                                        let h = (z.h_pct * stage_h - gap * 2.0).max(30.0);
+                                                        let base = zone_colors[(z.index - 1) % zone_colors.len()];
+                                                        let border_col = rgb(base);
+                                                        let fill_col = hex_alpha(base, if pal.dark { 0x42 } else { 0x2B });
+                                                        div()
+                                                            .absolute()
+                                                            .left(px(x))
+                                                            .top(px(y))
+                                                            .w(px(w))
+                                                            .h(px(h))
+                                                            .rounded(px(10.0))
+                                                            .bg(fill_col)
+                                                            .border_2()
+                                                            .border_color(border_col)
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .child(
+                                                                div()
+                                                                    .px(px(12.0))
+                                                                    .py(px(4.5))
+                                                                    .rounded(px(99.0))
+                                                                    .bg(border_col)
+                                                                    .shadow(pill_shadows(true))
+                                                                    .text_size(px(12.5))
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .text_color(rgb(0xFFFFFF))
+                                                                    .child(format!("分区 #{}", z.index)),
+                                                            )
+                                                    }))
+                                                }),
+                                        ),
+                                )
+                                // 显示器支架与底座
+                                .child(div().w(px(58.0)).h(px(10.0)).bg(if pal.dark { rgb(0x1E293B) } else { rgb(0x475569) }))
+                                .child(div().w(px(120.0)).h(px(5.0)).rounded(px(99.0)).bg(if pal.dark { rgb(0x334155) } else { rgb(0x64748B) })),
                         )
+                        // 模板切换胶囊列表
                         .child(
                             h_flex()
                                 .gap(px(8.0))
@@ -1150,13 +1368,13 @@ impl SettingsAppView {
                                         .id(SharedString::from(format!("snap-lay-{}", lay.id)))
                                         .px(px(12.0))
                                         .py(px(8.0))
-                                        .rounded(px(8.0))
+                                        .rounded(px(10.0))
                                         .gap(px(8.0))
                                         .items_center()
                                         .cursor_pointer()
                                         .bg(if active { pal.accent_soft } else { pal.surface_elevated })
                                         .border_1()
-                                        .border_color(if active { pal.accent } else { pal.border_subtle })
+                                        .border_color(if active { pal.accent } else { pal.border_hairline })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.selected_snap_layout_id = lid.clone();
                                             cx.notify();
@@ -1164,15 +1382,15 @@ impl SettingsAppView {
                                         .child(
                                             div()
                                                 .text_size(px(13.0))
-                                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                                .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(if active { pal.accent } else { pal.text_primary })
                                                 .child(lay.name),
                                         )
                                         .child(
                                             div()
-                                                .px(px(6.0))
-                                                .py(px(1.0))
-                                                .rounded(px(4.0))
+                                                .px(px(7.0))
+                                                .py(px(1.5))
+                                                .rounded(px(5.0))
                                                 .bg(pal.surface_bg)
                                                 .text_size(px(11.5))
                                                 .text_color(pal.text_secondary)
@@ -1182,25 +1400,40 @@ impl SettingsAppView {
                         ),
                 )
             })
-            // 3. Workspaces 清晰带 Placeholder 快捷快照区
+            // 3. Workspaces 快照捕获卡片
             .when(self.active_sub_tab == "workspaces", |col| {
                 col.child(
-                    v_flex()
-                        .p(px(16.0))
-                        .rounded(px(12.0))
-                        .bg(pal.surface_bg)
-                        .border_1()
-                        .border_color(pal.border_subtle)
-                        .gap(px(10.0))
+                    elevated_card(pal)
+                        .p(px(20.0))
+                        .gap(px(12.0))
                         .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .child("快速捕获当前桌面为工作区快照"),
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(14.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child("快速捕获当前桌面为工作区快照"),
+                                )
+                                .child(
+                                    Button::new("open-ws-hub")
+                                        .outline()
+                                        .small()
+                                        .label("打开工作区中枢")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.invoke_host_action(
+                                                "windowManager.execAction",
+                                                json!({ "action": canonical_wm_action("open_workspace_hub") }),
+                                                "已打开工作区快速中枢".into(),
+                                                cx,
+                                            );
+                                        })),
+                                ),
                         )
                         .child(
                             h_flex()
-                                .gap(px(8.0))
+                                .gap(px(10.0))
                                 .child(div().flex_1().child(Input::new(&self.workspace_name_input).cleanable(true)))
                                 .child(
                                     Button::new("ws-capture-btn")
@@ -1208,18 +1441,13 @@ impl SettingsAppView {
                                         .label("立即快照捕获")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             let name = this.workspace_name_input.read(cx).value().trim().to_string();
-                                            if is_ipc_connected() {
-                                                call_rpc_fire_and_forget(
-                                                    "settings",
-                                                    "windowManager.captureWorkspace",
-                                                    json!({ "name": if name.is_empty() { "新工作区" } else { &name } }),
-                                                );
-                                            }
-                                            this.toast_text = Some((
-                                                format!("已请求捕获工作区「{}」", if name.is_empty() { "新工作区" } else { &name }),
-                                                false,
-                                            ));
-                                            cx.notify();
+                                            let final_name = if name.is_empty() { "新工作区".to_string() } else { name };
+                                            this.invoke_host_action(
+                                                "windowManager.captureWorkspace",
+                                                json!({ "name": final_name.clone() }),
+                                                format!("已捕获工作区快照「{final_name}」"),
+                                                cx,
+                                            );
                                         })),
                                 ),
                         ),
@@ -1243,15 +1471,16 @@ impl SettingsAppView {
             let active = self.keycast_position == pid;
             let pill = div()
                 .id(SharedString::from(format!("kc-pos-{pid}")))
-                .px(px(12.0))
+                .px(px(13.0))
                 .py(px(7.0))
-                .rounded(px(8.0))
+                .rounded(px(9.0))
                 .cursor_pointer()
                 .bg(if active { pal.accent } else { pal.surface_bg })
                 .border_1()
-                .border_color(if active { pal.accent } else { pal.border_strong })
+                .border_color(if active { pal.accent } else { pal.border_subtle })
+                .when(active, |el| el.shadow(pill_shadows(pal.dark)))
                 .text_size(px(12.5))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if active { pal.on_accent } else { pal.text_primary })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.keycast_position = pid;
@@ -1274,22 +1503,28 @@ impl SettingsAppView {
             }
         };
 
-        v_flex()
-            .p(px(18.0))
-            .rounded(px(12.0))
-            .bg(pal.surface_bg)
-            .border_1()
-            .border_color(pal.border_subtle)
-            .gap(px(12.0))
+        elevated_card(pal)
+            .p(px(20.0))
+            .gap(px(16.0))
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .text_size(px(14.5))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("屏幕 6 方位停靠实时沙盘（点击屏幕落点即时切换）"),
+                        v_flex()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("屏幕 6 方位停靠实时沙盘"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(pal.text_muted)
+                                    .child("点击下方仿真显示器中的任意落点，实时预览键帽停靠位置"),
+                            ),
                     )
                     .child(
                         Button::new("kc-preview")
@@ -1297,162 +1532,304 @@ impl SettingsAppView {
                             .small()
                             .label("立即演示键帽 HUD")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if is_ipc_connected() {
-                                    call_rpc_fire_and_forget("settings", "keycast.preview", json!({}));
-                                }
-                                this.toast_text = Some(("已触发屏幕按键回显演示".into(), false));
-                                cx.notify();
+                                this.invoke_host_action(
+                                    "keycast.preview",
+                                    json!({}),
+                                    "已在屏幕触发实体按键回显 HUD 演示".into(),
+                                    cx,
+                                );
                             })),
                     ),
             )
+            // 仿真窄边框显示器沙盘 + 真实实体 3D 机械键帽 HUD 预览
             .child(
                 v_flex()
-                    .w(px(520.0))
-                    .h(px(210.0))
-                    .mx_auto()
-                    .p(px(16.0))
-                    .justify_between()
-                    .rounded(px(12.0))
-                    .bg(pal.window_bg)
-                    .border_2()
-                    .border_color(pal.border_strong)
+                    .items_center()
                     .child(
-                        h_flex()
-                            .w_full()
-                            .gap(px(10.0))
-                            .children(
-                                top_row
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, (pid, lbl))| render_spot(pid, lbl, i, cx)),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .justify_center()
-                            .items_center()
+                        div()
+                            .p(px(8.0))
+                            .rounded(px(16.0))
+                            .bg(if pal.dark { rgb(0x06080E) } else { rgb(0x1E293B) })
+                            .border_1()
+                            .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+                            .shadow(card_shadows(pal.dark))
                             .child(
-                                h_flex()
-                                    .px(px(14.0))
-                                    .py(px(6.0))
-                                    .rounded(px(99.0))
-                                    .bg(pal.accent_soft)
-                                    .border_1()
-                                    .border_color(pal.accent_border)
-                                    .gap(px(8.0))
-                                    .items_center()
+                                v_flex()
+                                    .w(px(540.0))
+                                    .h(px(224.0))
+                                    .p(px(18.0))
+                                    .justify_between()
+                                    .rounded(px(10.0))
+                                    .bg(linear_gradient(
+                                        140.0,
+                                        linear_color_stop(
+                                            if pal.dark { rgb(0x101829) } else { rgb(0xE8EEF8) },
+                                            0.0,
+                                        ),
+                                        linear_color_stop(
+                                            if pal.dark { rgb(0x1A2238) } else { rgb(0xF5F7FC) },
+                                            1.0,
+                                        ),
+                                    ))
                                     .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .text_color(pal.accent)
-                                            .child("实时键帽预览"),
+                                        h_flex()
+                                            .w_full()
+                                            .gap(px(10.0))
+                                            .children(
+                                                top_row
+                                                    .iter()
+                                                    .enumerate()
+                                                    .map(|(i, (pid, lbl))| render_spot(pid, lbl, i, cx)),
+                                            ),
                                     )
                                     .child(
-                                        div()
-                                            .px(px(8.0))
-                                            .py(px(2.0))
-                                            .rounded(px(5.0))
-                                            .bg(pal.surface_bg)
-                                            .border_1()
-                                            .border_color(pal.border_strong)
-                                            .text_size(px(12.0))
-                                            .font_weight(gpui_kit::FontWeight::BOLD)
-                                            .text_color(pal.text_primary)
-                                            .child("Ctrl + Shift + S"),
+                                        h_flex()
+                                            .w_full()
+                                            .justify_center()
+                                            .items_center()
+                                            .child(
+                                                h_flex()
+                                                    .px(px(16.0))
+                                                    .py(px(9.0))
+                                                    .rounded(px(12.0))
+                                                    .bg(rgb(0x111827))
+                                                    .border_1()
+                                                    .border_color(hsla(0.0, 0.0, 1.0, 0.16))
+                                                    .shadow(floating_shadows(true))
+                                                    .gap(px(7.0))
+                                                    .items_center()
+                                                    .child(kbd_cap("Ctrl", GpuiPalette::from_tokens(true, &self.accent)))
+                                                    .child(div().text_size(px(12.0)).text_color(rgb(0x64748B)).child("+"))
+                                                    .child(kbd_cap("Shift", GpuiPalette::from_tokens(true, &self.accent)))
+                                                    .child(div().text_size(px(12.0)).text_color(rgb(0x64748B)).child("+"))
+                                                    .child(kbd_cap("S", GpuiPalette::from_tokens(true, &self.accent))),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .gap(px(10.0))
+                                            .children(
+                                                bottom_row
+                                                    .iter()
+                                                    .enumerate()
+                                                    .map(|(i, (pid, lbl))| render_spot(pid, lbl, i, cx)),
+                                            ),
                                     ),
                             ),
                     )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap(px(10.0))
-                            .children(
-                                bottom_row
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, (pid, lbl))| render_spot(pid, lbl, i, cx)),
-                            ),
-                    ),
+                    .child(div().w(px(56.0)).h(px(10.0)).bg(if pal.dark { rgb(0x1E293B) } else { rgb(0x475569) }))
+                    .child(div().w(px(116.0)).h(px(5.0)).rounded(px(99.0)).bg(if pal.dark { rgb(0x334155) } else { rgb(0x64748B) })),
             )
     }
 
     fn render_workflows_stage(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
-        let presets = [
-            ("无弹窗原位翻译替换", "选中文本", "智能双向翻译 -> 5 护栏安全原位替换（只读自动降级浮窗）", "Alt+Shift+X"),
-            ("去除 PDF 换行并净化复制", "选中文本", "合并硬换行 -> 归一化空白 -> 写入剪贴板", "超级面板"),
-            ("框选一步识字并复制", "框选截图", "离线 DeepOCR 识别 -> 自动复制纯文本", "Ctrl+Shift+O"),
-            ("框选一步原位译图", "框选截图", "离线 OCR -> 翻译 -> 原位悬浮译文覆盖", "超级面板"),
-            ("选中内容一键转待办", "智能上下文", "提取选中文字或文件路径 -> 追加至 To Do「我的一天」", "Alt+Shift+D"),
+        struct FlowPreset {
+            id: &'static str,
+            title: &'static str,
+            subtitle: &'static str,
+            hotkey: &'static str,
+            icon: IconName,
+            tint: u32,
+            steps: &'static [(&'static str, u32)],
+        }
+
+        let presets: &[FlowPreset] = &[
+            FlowPreset {
+                id: "builtin_inplace_translate",
+                title: "无弹窗原位翻译替换",
+                subtitle: "选中文本即刻双语互译并经 5 重剪贴板护栏静默回填（只读应用自动降级浮窗）",
+                hotkey: "Alt+Shift+X",
+                icon: IconName::Globe,
+                tint: if pal.dark { 0x60A5FA } else { 0x2563EB },
+                steps: &[("选中文本", 0x3B82F6), ("智能双语翻译", 0x8B5CF6), ("5 护栏原位替换", 0x10B981)],
+            },
+            FlowPreset {
+                id: "builtin_clean_text_copy",
+                title: "去除 PDF 换行并净化复制",
+                subtitle: "自动合并 PDF / 网页硬换行与冗余空白，输出干净段落直接写入剪贴板",
+                hotkey: "超级面板",
+                icon: IconName::File,
+                tint: if pal.dark { 0x22D3EE } else { 0x0891B2 },
+                steps: &[("选中文本", 0x3B82F6), ("合并硬换行", 0x06B6D4), ("空白归一化", 0x8B5CF6), ("写入剪贴板", 0x10B981)],
+            },
+            FlowPreset {
+                id: "builtin_capture_ocr_copy",
+                title: "框选一步识字并复制",
+                subtitle: "拉起任意截屏选区后直连离线 DeepOCR 引擎高精度识别，零弹窗复制结果",
+                hotkey: "Ctrl+Shift+O",
+                icon: IconName::Frame,
+                tint: if pal.dark { 0x34D399 } else { 0x059669 },
+                steps: &[("框选截屏", 0xF43F5E), ("离线 DeepOCR", 0x10B981), ("写入剪贴板", 0x3B82F6)],
+            },
+            FlowPreset {
+                id: "builtin_capture_ocr_translate",
+                title: "框选一步原位译图",
+                subtitle: "无需贴图即可对屏幕任意区域执行离线识字并 1:1 悬浮覆盖双语译文",
+                hotkey: "超级面板",
+                icon: IconName::Eye,
+                tint: if pal.dark { 0xA78BFA } else { 0x7C3AED },
+                steps: &[("框选截屏", 0xF43F5E), ("离线 OCR", 0x10B981), ("智能翻译", 0x8B5CF6), ("1:1 悬浮译文", 0xF59E0B)],
+            },
+            FlowPreset {
+                id: "builtin_selection_to_todo",
+                title: "选中内容一键转待办",
+                subtitle: "自动捕获当前选中文字或文件路径，瞬间追加至 Tools3000 To Do「我的一天」",
+                hotkey: "Alt+Shift+D",
+                icon: IconName::CircleCheck,
+                tint: if pal.dark { 0xFBBF24 } else { 0xD97706 },
+                steps: &[("智能上下文", 0x3B82F6), ("清洗摘要", 0x06B6D4), ("写入 To Do 我的一天", 0xF59E0B)],
+            },
         ];
 
         v_flex()
-            .gap(px(10.0))
-            .children(presets.into_iter().enumerate().map(|(i, (title, src, chain, trigger))| {
-                h_flex()
-                    .p(px(14.0))
-                    .rounded(px(10.0))
-                    .bg(pal.surface_bg)
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .gap(px(4.0))
+            .gap(px(16.0))
+            // 旗舰 GPU 渐变 Hero 横幅
+            .child(
+                gradient_hero_card(pal).child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.0))
+                        .child(
+                            h_flex()
+                                .gap(px(14.0))
+                                .items_center()
+                                .child(icon_squircle(IconName::Star, pal.accent_hex, pal.dark, 48.0, 24.0))
+                                .child(
+                                    v_flex()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(16.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .child("多模态动作流引擎 & 上下文超级面板"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .text_color(pal.text_secondary)
+                                                .child("自由串联「输入源 → 清洗/OCR/翻译 → 原位替换/贴图/入待办」，支持快捷键、手势与超级面板复用"),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(10.0))
+                                .items_center()
+                                .child(kbd_combo("Alt+Q", pal))
+                                .child(
+                                    Button::new("wf-open-superpanel")
+                                        .primary()
+                                        .small()
+                                        .label("立即体验超级面板")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.invoke_host_action(
+                                                "superPanel.show",
+                                                json!({}),
+                                                "已在光标位置唤起上下文超级面板".into(),
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        ),
+                ),
+            )
+            // 可视化流水线动作流卡片矩阵
+            .child(section_heading("内置精选动作流（5）", pal))
+            .child(
+                v_flex()
+                    .gap(px(10.0))
+                    .children(presets.iter().map(|wf| {
+                        let wfid = wf.id;
+                        let title = wf.title;
+                        elevated_card(pal)
+                            .p(px(16.0))
                             .child(
                                 h_flex()
-                                    .gap(px(8.0))
                                     .items_center()
-                                    .child(div().text_size(px(14.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title))
+                                    .justify_between()
+                                    .gap(px(16.0))
                                     .child(
-                                        div()
-                                            .px(px(7.0))
-                                            .py(px(1.5))
-                                            .rounded(px(4.0))
-                                            .bg(pal.accent_soft)
-                                            .text_size(px(11.5))
-                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .text_color(pal.accent)
-                                            .child(trigger),
+                                        h_flex()
+                                            .flex_1()
+                                            .gap(px(14.0))
+                                            .items_start()
+                                            .child(icon_squircle(wf.icon.clone(), wf.tint, pal.dark, 40.0, 19.0))
+                                            .child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .gap(px(6.0))
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(10.0))
+                                                            .items_center()
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(14.5))
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .child(wf.title),
+                                                            )
+                                                            .child(if wf.hotkey.contains('+') {
+                                                                kbd_combo(wf.hotkey, pal)
+                                                            } else {
+                                                                div()
+                                                                    .px(px(8.0))
+                                                                    .py(px(2.0))
+                                                                    .rounded(px(99.0))
+                                                                    .bg(pal.accent_soft)
+                                                                    .text_size(px(11.5))
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(pal.accent)
+                                                                    .child(wf.hotkey)
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .text_color(pal.text_secondary)
+                                                            .child(wf.subtitle),
+                                                    )
+                                                    .child(pipeline_flow_chips(wf.steps, pal)),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("run-wf-{wfid}")))
+                                            .outline()
+                                            .small()
+                                            .label("立即运行")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "workflow.execute",
+                                                    json!({ "id": wfid }),
+                                                    format!("已执行动作流「{title}」"),
+                                                    cx,
+                                                );
+                                            })),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(pal.text_secondary)
-                                    .child(format!("{src}  ->  {chain}")),
-                            ),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("wf-run-{i}")))
-                            .outline()
-                            .small()
-                            .label("立即运行")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toast_text = Some((format!("已触发动作流「{title}」"), false));
-                                cx.notify();
-                            })),
-                    )
-            }))
+                    })),
+            )
     }
 
-    fn render_setting_row(&self, def: &'static SettingDef, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_setting_row(
+        &self,
+        def: &'static SettingDef,
+        pal: GpuiPalette,
+        is_first: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let val = resolve_domain_value(&self.domains, def);
         let modified = is_modified(&self.domains, def);
 
         h_flex()
-            .p(px(14.0))
-            .rounded(px(10.0))
-            .bg(pal.surface_bg)
-            .border_1()
-            .border_color(if modified { pal.accent_border } else { pal.border_subtle })
+            .w_full()
+            .px(px(18.0))
+            .py(px(14.0))
+            .when(!is_first, |row| row.border_t_1().border_color(pal.border_hairline))
             .items_center()
             .justify_between()
-            .gap(px(14.0))
+            .gap(px(16.0))
             .child(
                 v_flex()
                     .flex_1()
@@ -1463,20 +1840,20 @@ impl SettingsAppView {
                             .items_center()
                             .child(
                                 div()
-                                    .text_size(px(13.5))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_size(px(13.8))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(def.fallback_zh),
                             )
                             .when(modified, |r| {
                                 r.child(
                                     div()
-                                        .px(px(6.0))
-                                        .py(px(1.0))
-                                        .rounded(px(4.0))
+                                        .px(px(7.0))
+                                        .py(px(1.5))
+                                        .rounded(px(99.0))
                                         .bg(pal.accent_soft)
                                         .text_size(px(11.5))
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.accent)
                                         .child("已修改"),
                                 )
@@ -1522,16 +1899,16 @@ impl SettingsAppView {
                         )
                         .child(
                             div()
-                                .min_w(px(64.0))
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(6.0))
+                                .min_w(px(68.0))
+                                .px(px(9.0))
+                                .py(px(4.0))
+                                .rounded(px(7.0))
                                 .bg(pal.surface_elevated)
                                 .border_1()
-                                .border_color(pal.border_subtle)
+                                .border_color(pal.border_hairline)
                                 .text_center()
                                 .text_size(px(12.5))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .child(if unit.is_empty() {
                                     cur.to_string()
                                 } else {
@@ -1557,14 +1934,19 @@ impl SettingsAppView {
                         .or_else(|| val.as_i64().map(|n| n.to_string()))
                         .unwrap_or_default();
                     h_flex()
-                        .gap(px(4.0))
+                        .p(px(2.5))
+                        .rounded(px(9.0))
+                        .bg(pal.surface_elevated)
+                        .border_1()
+                        .border_color(pal.border_hairline)
+                        .gap(px(2.0))
                         .children(def.choices.iter().take(4).map(|opt| {
                             let active = cur_s == opt.value;
                             let next_val = opt.value;
                             Button::new(SharedString::from(format!("ch-{}-{}", def.id, opt.value)))
                                 .xsmall()
                                 .when(active, |b| b.primary())
-                                .when(!active, |b| b.outline())
+                                .when(!active, |b| b.ghost())
                                 .label(opt.fallback_zh)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.commit_setting(def, json!(next_val), cx);
@@ -1572,9 +1954,12 @@ impl SettingsAppView {
                         }))
                         .into_any_element()
                 }
+                ControlKind::HotkeyRow => {
+                    let raw = val.as_str().map(str::trim).unwrap_or("");
+                    kbd_combo(raw, pal).into_any_element()
+                }
                 _ => {
                     let fallback = match def.kind {
-                        ControlKind::HotkeyRow => "未绑定",
                         ControlKind::PathPicker => "默认路径",
                         ControlKind::ColorPicker => "主题默认色",
                         ControlKind::ActionRow => "打开配置",
@@ -1590,14 +1975,14 @@ impl SettingsAppView {
                         .min_w(px(76.0))
                         .text_center()
                         .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
+                        .py(px(4.5))
+                        .rounded(px(7.0))
                         .bg(pal.surface_elevated)
                         .border_1()
-                        .border_color(pal.border_subtle)
+                        .border_color(pal.border_hairline)
                         .text_size(px(12.5))
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(if text_val == "未绑定" { pal.text_muted } else { pal.text_secondary })
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_secondary)
                         .child(text_val)
                         .into_any_element()
                 }
@@ -1607,40 +1992,60 @@ impl SettingsAppView {
 
 impl Render for SettingsAppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 双保险：确保左侧搜索框中文 IME 输入即时过滤 24 页设置项
+        let live_search = self.search_input.read(cx).value().to_string();
+        if live_search != self.search_query {
+            self.search_query = live_search;
+        }
         self.drain_pending_domains();
+
         let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
+        let ipc_online = is_ipc_connected();
         let i18n = SettingsI18n::from_tag(&self.lang);
         let page_meta = find_page_by_id(&self.active_page).unwrap_or(&PAGES[0]);
-        let modified_cnt = count_modified_settings(&self.domains);
-
-        let filtered = query_settings(
-            &self.domains,
-            &i18n,
-            &QueryFilter {
-                page_id: &self.active_page,
-                sub_tab: &self.active_sub_tab,
-                search_query: &self.search_query,
-                view_mode: self.view_mode,
-                modified_only: self.modified_only,
-                page_advanced_expanded: self.advanced_expanded,
-            },
-        );
-        let page_sub_tabs: Vec<_> = PAGE_TABS
+        let page_tabs: Vec<_> = PAGE_TABS
             .iter()
-            .filter(|t| t.page_id == page_meta.id)
+            .filter(|t| t.page_id == self.active_page)
             .collect();
+        let modified_count = count_modified_settings(&self.domains);
+
+        let filter = QueryFilter {
+            page_id: &self.active_page,
+            sub_tab: if page_tabs.is_empty() { "" } else { &self.active_sub_tab },
+            search_query: &self.search_query,
+            modified_only: self.modified_only,
+            view_mode: self.view_mode,
+            page_advanced_expanded: self.advanced_expanded,
+        };
+        let query_res = query_settings(&self.domains, &i18n, &filter);
+
+        // 按 section_fallback_zh 归组，打造 macOS Sequoia Grouped Card 高级视觉层次
+        let mut grouped_sections: Vec<(&'static str, Vec<&'static SettingDef>)> = Vec::new();
+        for def in query_res.primary_items.iter().chain(query_res.advanced_items.iter()) {
+            let sec = if def.section_zh.is_empty() {
+                "常用配置"
+            } else {
+                def.section_zh
+            };
+            if let Some(last) = grouped_sections.last_mut().filter(|(name, _)| *name == sec) {
+                last.1.push(*def);
+            } else {
+                grouped_sections.push((sec, vec![*def]));
+            }
+        }
 
         let view_modes: &[(SettingsViewMode, &str)] = &[
             (SettingsViewMode::Simple, "简洁"),
             (SettingsViewMode::Standard, "标准"),
             (SettingsViewMode::Advanced, "高级"),
         ];
+        let page_tint = nav_icon_tint_hex(&self.active_page, pal.dark);
 
         v_flex()
             .size_full()
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
-            // 1. 顶部沉浸式 TitleBar（含原生 Windows 8 向缩放与控制按钮）
+            // 1. 极净静谧品牌顶栏（零广告/零调试块）
             .child(
                 TitleBar::new().child(
                     h_flex()
@@ -1650,50 +2055,32 @@ impl Render for SettingsAppView {
                         .pr(px(10.0))
                         .child(
                             h_flex()
-                                .gap(px(8.0))
+                                .gap(px(10.0))
                                 .items_center()
-                                .child(
-                                    div()
-                                        .size(px(20.0))
-                                        .rounded(px(5.0))
-                                        .bg(pal.accent)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(px(12.0))
-                                        .font_weight(gpui_kit::FontWeight::BOLD)
-                                        .text_color(pal.on_accent)
-                                        .child("T"),
-                                )
+                                .child(brand_logo_badge(pal, "T", 22.0))
                                 .child(
                                     div()
                                         .text_size(px(13.5))
-                                        .font_weight(gpui_kit::FontWeight::BOLD)
+                                        .font_weight(FontWeight::BOLD)
                                         .child("Tools3000"),
                                 )
-                                .child(
-                                    div()
-                                        .px(px(6.0))
-                                        .py(px(1.5))
-                                        .rounded(px(4.0))
-                                        .bg(pal.accent_soft)
-                                        .text_size(px(11.5))
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .text_color(pal.accent)
-                                        .child("GPUI 0.3.0 验证版"),
-                                ),
+                                .child(if ipc_online {
+                                    status_pill(pal.success, "已连接主引擎", pal)
+                                } else {
+                                    status_pill(pal.warning, "独立预览模式", pal)
+                                }),
                         )
                         .child(
                             h_flex()
-                                .gap(px(8.0))
+                                .gap(px(10.0))
                                 .items_center()
                                 .child(
                                     h_flex()
-                                        .p(px(2.0))
-                                        .rounded(px(7.0))
+                                        .p(px(2.5))
+                                        .rounded(px(8.0))
                                         .bg(pal.surface_elevated)
                                         .border_1()
-                                        .border_color(pal.border_subtle)
+                                        .border_color(pal.border_hairline)
                                         .gap(px(2.0))
                                         .children(view_modes.iter().map(|(vm, lbl)| {
                                             let active = self.view_mode == *vm;
@@ -1725,7 +2112,7 @@ impl Render for SettingsAppView {
                         ),
                 ),
             )
-            // 2. 主工作区：左侧 244px 导航 + 右侧滚动画布
+            // 2. 主工作区：左侧 252px 丝绒石板导航 + 右侧宽敞呼吸画布
             .child(
                 h_flex()
                     .flex_1()
@@ -1740,42 +2127,53 @@ impl Render for SettingsAppView {
                             .child(
                                 v_flex()
                                     .size_full()
-                                    .px(px(28.0))
-                                    .py(px(20.0))
-                                    .gap(px(14.0))
+                                    .px(px(32.0))
+                                    .py(px(24.0))
+                                    .gap(px(16.0))
+                                    // 页头：彩色 Squircle 图标 + 24px 粗体标题 + 仅看已修改
                                     .child(
                                         h_flex()
-                                            .items_end()
+                                            .items_center()
                                             .justify_between()
                                             .child(
-                                                v_flex()
-                                                    .gap(px(3.0))
+                                                h_flex()
+                                                    .gap(px(14.0))
+                                                    .items_center()
+                                                    .child(icon_squircle(
+                                                        nav_icon(&self.active_page),
+                                                        page_tint,
+                                                        pal.dark,
+                                                        42.0,
+                                                        20.0,
+                                                    ))
                                                     .child(
-                                                        div()
-                                                            .text_size(px(22.0))
-                                                            .font_weight(gpui_kit::FontWeight::BOLD)
-                                                            .child(if self.search_query.trim().is_empty() {
-                                                                page_meta.fallback_zh.to_string()
-                                                            } else {
-                                                                format!("全局搜索：{}", self.search_query.trim())
-                                                            }),
-                                                    )
-                                                    .when(self.search_query.trim().is_empty(), |c| {
-                                                        c.child(
-                                                            div()
-                                                                .text_size(px(13.0))
-                                                                .text_color(pal.text_secondary)
-                                                                .child(page_meta.sub_fallback_zh),
-                                                        )
-                                                    }),
+                                                        v_flex()
+                                                            .gap(px(3.0))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(23.0))
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .child(if self.search_query.trim().is_empty() {
+                                                                        page_meta.fallback_zh.to_string()
+                                                                    } else {
+                                                                        format!("全局搜索：{}", self.search_query.trim())
+                                                                    }),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(13.0))
+                                                                    .text_color(pal.text_secondary)
+                                                                    .child(page_meta.sub_fallback_zh),
+                                                            ),
+                                                    ),
                                             )
                                             .child(
                                                 Button::new("toggle-modified-only")
                                                     .small()
                                                     .when(self.modified_only, |b| b.primary())
                                                     .when(!self.modified_only, |b| b.outline())
-                                                    .label(if modified_cnt > 0 {
-                                                        format!("仅看已修改 ({modified_cnt})")
+                                                    .label(if modified_count > 0 {
+                                                        format!("仅看已修改 ({modified_count})")
                                                     } else {
                                                         "仅看已修改".into()
                                                     })
@@ -1785,38 +2183,40 @@ impl Render for SettingsAppView {
                                                     })),
                                             ),
                                     )
-                                    .when(self.search_query.trim().is_empty() && !page_sub_tabs.is_empty(), |col| {
+                                    // 子分页胶囊分段条（如 WindowKit 4 个 Tab）
+                                    .when(self.search_query.trim().is_empty() && !page_tabs.is_empty(), |col| {
                                         col.child(
                                             h_flex()
                                                 .p(px(4.0))
-                                                .rounded(px(10.0))
-                                                .bg(pal.surface_elevated)
+                                                .rounded(px(12.0))
+                                                .bg(pal.surface_bg)
                                                 .border_1()
-                                                .border_color(pal.border_subtle)
+                                                .border_color(pal.border_hairline)
+                                                .shadow(pill_shadows(pal.dark))
                                                 .gap(px(4.0))
-                                                .children(page_sub_tabs.into_iter().map(|st| {
-                                                    let active = self.active_sub_tab == st.id;
-                                                    let sid = st.id.to_string();
-                                                    Button::new(SharedString::from(format!("stab-{}", st.id)))
+                                                .children(page_tabs.iter().map(|tab| {
+                                                    let active = self.active_sub_tab == tab.id;
+                                                    let next_t = tab.id.to_string();
+                                                    Button::new(SharedString::from(format!("subtab-{}", tab.id)))
                                                         .small()
                                                         .flex_1()
                                                         .when(active, |b| b.primary())
                                                         .when(!active, |b| b.ghost())
-                                                        .label(st.label_zh)
+                                                        .label(tab.label_zh)
                                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.active_sub_tab = sid.clone();
+                                                            this.active_sub_tab = next_t.clone();
                                                             cx.notify();
                                                         }))
                                                 })),
                                         )
                                     })
+                                    // 主滚动内容画布
                                     .child(
                                         v_flex()
                                             .flex_1()
-                                            .gap(px(10.0))
-                                            .pr(px(8.0))
-                                            .pb(px(54.0))
-                                            .when(self.search_query.trim().is_empty() && !self.modified_only && self.active_page == "general", |c| {
+                                            .gap(px(18.0))
+                                            .pb(px(56.0))
+                                            .when(self.search_query.trim().is_empty() && self.active_page == "general", |c| {
                                                 c.child(self.render_general_hero(pal, cx))
                                             })
                                             .when(self.search_query.trim().is_empty() && self.active_page == "window_manager", |c| {
@@ -1828,54 +2228,62 @@ impl Render for SettingsAppView {
                                             .when(self.search_query.trim().is_empty() && self.active_page == "workflows", |c| {
                                                 c.child(self.render_workflows_stage(pal, cx))
                                             })
-                                            .children(filtered.primary_items.into_iter().map(|def| self.render_setting_row(def, pal, cx)))
-                                            .when(filtered.hidden_advanced_count > 0 && !self.advanced_expanded, |col| {
-                                                let cnt = filtered.hidden_advanced_count;
-                                                col.child(
-                                                    Button::new("expand-adv")
+                                            // macOS Sequoia Grouped Card 分组大卡片渲染全部声明式设置
+                                            .children(grouped_sections.into_iter().map(|(sec_name, defs)| {
+                                                v_flex()
+                                                    .gap(px(8.0))
+                                                    .child(section_heading(sec_name, pal))
+                                                    .child(
+                                                        elevated_card(pal)
+                                                            .overflow_hidden()
+                                                            .children(defs.into_iter().enumerate().map(|(i, def)| {
+                                                                self.render_setting_row(def, pal, i == 0, cx)
+                                                            })),
+                                                    )
+                                            }))
+                                            .when(query_res.hidden_advanced_count > 0 && !self.advanced_expanded, |c| {
+                                                c.child(
+                                                    Button::new("expand-advanced")
                                                         .outline()
                                                         .w_full()
-                                                        .icon(IconName::ChevronDown)
-                                                        .label(format!("展开更多高级选项 ({cnt})"))
+                                                        .label(format!("展开高级选项 ({} 项)", query_res.hidden_advanced_count))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.advanced_expanded = true;
                                                             cx.notify();
                                                         })),
                                                 )
                                             })
-                                            .when(self.advanced_expanded, |col| {
-                                                col.children(filtered.advanced_items.into_iter().map(|def| self.render_setting_row(def, pal, cx)))
-                                            })
                                             .overflow_y_scrollbar(),
                                     ),
                             )
-                            // 优雅限宽底部悬浮 Toast（彻底告别横穿整屏的丑灰栏与裸英文错误码！）
-                            .when_some(self.toast_text.clone(), |wrapper, (msg, is_err)| {
-                                wrapper.child(
+                            // 右下角空气感悬浮 Toast（限宽 420px + 真实浮层阴影）
+                            .when_some(self.toast_text.clone(), |overlay, (msg, is_err)| {
+                                overlay.child(
                                     h_flex()
                                         .absolute()
-                                        .bottom(px(18.0))
-                                        .right(px(28.0))
-                                        .max_w(px(460.0))
+                                        .right(px(24.0))
+                                        .bottom(px(20.0))
+                                        .max_w(px(420.0))
                                         .px(px(14.0))
-                                        .py(px(9.0))
-                                        .rounded(px(10.0))
+                                        .py(px(10.0))
+                                        .rounded(px(12.0))
                                         .bg(pal.surface_bg)
                                         .border_1()
-                                        .border_color(if is_err { pal.danger } else { pal.accent })
-                                        .items_center()
+                                        .border_color(if is_err { pal.danger } else { pal.accent_border })
+                                        .shadow(floating_shadows(pal.dark))
                                         .gap(px(10.0))
+                                        .items_center()
                                         .child(
                                             Icon::new(if is_err { IconName::Info } else { IconName::CircleCheck })
-                                                .size(px(15.0))
+                                                .size(px(16.0))
                                                 .text_color(if is_err { pal.danger } else { pal.accent }),
                                         )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .text_size(px(12.5))
-                                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                                .text_color(if is_err { pal.danger } else { pal.text_primary })
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_primary)
                                                 .child(msg),
                                         )
                                         .child(
@@ -1902,19 +2310,20 @@ mod tests {
     #[test]
     fn snap_layout_grid_parser_resolves_real_cpp_zone_geometry_never_zero() {
         let lay = json!({
-            "id": "template_columns",
-            "name": "Columns",
+            "id": "priority_grid",
+            "name": "Priority Grid",
             "type": "grid",
             "rows": 1,
             "columns": 3,
             "rowPercents": [100],
-            "colPercents": [33.3, 33.4, 33.3],
+            "colPercents": [25, 50, 25],
             "cellMap": [[0, 1, 2]]
         });
         let zones = resolve_snap_layout_zones(&lay);
         assert_eq!(zones.len(), 3);
-        assert!(zones[0].w_pct > 0.30);
-        assert!(zones[1].x_pct > 0.30);
+        assert!((zones[0].w_pct - 0.25).abs() < 0.01);
+        assert!((zones[1].w_pct - 0.50).abs() < 0.01);
+        assert!((zones[2].w_pct - 0.25).abs() < 0.01);
     }
 
     #[test]
@@ -1922,5 +2331,23 @@ mod tests {
         let msg = translate_backend_error_zh("invalid_webdav_url");
         assert!(msg.contains("WebDAV"));
         assert!(!msg.contains("invalid_webdav_url"));
+    }
+
+    #[test]
+    fn window_manager_action_and_nested_layout_contract_match_cpp() {
+        assert_eq!(canonical_wm_action("openLayoutEditor"), "open_layout_editor");
+        assert_eq!(canonical_wm_action("showZonesPreview"), "show_zones_preview");
+        let nested = json!({
+            "enabled": true,
+            "settings": {
+                "snapZones": {
+                    "layouts": [
+                        { "id": "col3", "name": "三列", "type": "grid", "rows": 1, "columns": 3 }
+                    ]
+                }
+            }
+        });
+        let arr = extract_snap_layouts_array(&nested).expect("must read /settings/snapZones/layouts");
+        assert_eq!(arr.len(), 1);
     }
 }
