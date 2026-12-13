@@ -566,7 +566,7 @@ try {
             Where-Object { $_.FullName -notlike "*\src\viewer\*" -and $_.FullName -notlike "*\src\cli\*" -and $_.FullName -notlike "*\src\window_kit\*" -and $_.FullName -notlike "*\src\clipboard_ui\*" } |
             ForEach-Object { $_.FullName.Substring($ScriptDir.Length) }
     ) + @(
-        Get-ChildItem -Path (Join-Path $ScriptDir "plugins") -Filter "*.in" -File -ErrorAction SilentlyContinue |
+        Get-ChildItem -Path (Join-Path $ScriptDir "resources\plugins") -Filter "*.in" -File -ErrorAction SilentlyContinue |
             ForEach-Object { $_.FullName.Substring($ScriptDir.Length) }
     ) | Sort-Object
     $ConfigureFingerprint = Get-StringSha256Hex -Text (
