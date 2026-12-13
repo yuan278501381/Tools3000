@@ -1748,6 +1748,27 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 // 普通全局呼出且未开启自动限定：主动清零上次可能由专属热键注入的文件夹作用域，确保纯净全盘秒搜
                 searchWnd.applyFolderScope("");
             }
+            // 若当前策略路由至 GPUI 0.3.0 原生宿主，直接经双向管道呼出 GPUI 全局秒搜（完整保留全屏免打扰与 DEMAND_START 契约）
+            const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
+            const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
+            if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
+                gpuiAvail) {
+                std::string initialQuery;
+                if (forceCurrentFolderScope || autoScopeEnabled) {
+                    const std::string detectedFolder =
+                        tools3000::core::detectActiveFolderForWindow(prevFg, 80);
+                    if (!detectedFolder.empty()) {
+                        initialQuery = detectedFolder + " ";
+                    }
+                }
+                searchWnd.hide();
+                auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+                if (gpui.ensureConnected(4000)) {
+                    gpui.grantForegroundToHost();
+                    gpui.sendCommand("search", "show", {{"initialQuery", initialQuery}});
+                    return;
+                }
+            }
             // 无论窗口处于隐藏、最小化在任务栏还是被其他应用遮挡，一律毫秒还原并置前聚焦搜索框
             searchWnd.show(GetModuleHandleW(nullptr));
         };
@@ -2128,6 +2149,18 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             return {{"success", false}, {"error", "invalid_ui_engine"}};
         }
         tools3000::core::ConfigManager::instance().set(tools3000::ui::kUiEngineConfigKey, mode);
+        const bool reopen = params.value("reopen", false);
+        if (reopen) {
+            tools3000::core::MainThreadDispatcher::instance().postDeferred([mode]() {
+                if (mode == "webview2") {
+                    tools3000::ui::NativeUiHostClient::gpuiInstance().shutdown();
+                } else if (mode == "gpui") {
+                    tools3000::ui::SettingsWindow::instance().hide();
+                    tools3000::ui::SearchWindow::instance().hide();
+                }
+                showSettingsWindow();
+            });
+        }
         return {{"success", true}, {"configured", mode}};
     });
 
@@ -4679,6 +4712,18 @@ void shutdownSubsystems() {
 
 void showSettingsWindow() {
     tools3000::tray::TrayIcon::instance().ensureCreated();
+    const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
+    const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
+    if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
+        gpuiAvail) {
+        tools3000::ui::SettingsWindow::instance().hide();
+        auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+        if (gpui.ensureConnected(4000)) {
+            gpui.grantForegroundToHost();
+            gpui.sendCommand("settings", "show", nlohmann::json::object());
+            return;
+        }
+    }
     auto& settingsWnd = tools3000::ui::SettingsWindow::instance();
     tools3000::ui::SettingsWindowConfig config;
     int wx = -1, wy = -1, ww = -1, wh = -1;

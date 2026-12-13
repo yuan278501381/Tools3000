@@ -229,6 +229,16 @@ function Invoke-BuildArch {
 
     Write-Host "[OK] 构建完成: $TargetArch / $BuildConfig" -ForegroundColor Green
 
+    $BuiltBinDir = Join-Path $BuildDir "bin\$BuildConfig"
+    if (-not (Test-Path -LiteralPath $BuiltBinDir)) {
+        $BuiltBinDir = Join-Path $BuildDir "bin"
+    }
+    $GpuiReleaseExe = Join-Path $ProjectRoot "src\ui_gpui\target\release\Tools3000_GpuiHost.exe"
+    if ($TargetArch -eq "x64" -and (Test-Path -LiteralPath $GpuiReleaseExe -PathType Leaf)) {
+        Copy-Item -LiteralPath $GpuiReleaseExe -Destination (Join-Path $BuiltBinDir "Tools3000_GpuiHost.exe") -Force
+        Write-Host "[OK] 已同步 GPUI 0.3.0 原生宿主至输出目录: $BuiltBinDir\Tools3000_GpuiHost.exe" -ForegroundColor Cyan
+    }
+
     $BuiltExe = Join-Path $BuildDir "bin\$BuildConfig\Tools3000.exe"
     if (-not (Test-Path -LiteralPath $BuiltExe)) {
         $BuiltExe = Join-Path $BuildDir "bin\Tools3000.exe"
@@ -301,6 +311,12 @@ function Invoke-BuildArch {
                 Write-Error-Exit "打包缺少必需文件: $sourceBinary"
             }
             Copy-Item -LiteralPath $sourceBinary -Destination $PackageDir -Force
+        }
+        foreach ($optionalHost in @("Tools3000_GpuiHost.exe", "Tools3000_WindowKit.exe", "Tools3000_Picasa_Viewer.exe")) {
+            $optSource = Join-Path $OutDir $optionalHost
+            if (Test-Path -LiteralPath $optSource -PathType Leaf) {
+                Copy-Item -LiteralPath $optSource -Destination $PackageDir -Force
+            }
         }
         Get-ChildItem -LiteralPath $OutDir -Filter "*.dll" -File | Where-Object {
             $_.Name -notlike "gtest*.dll" -and $_.Name -notlike "gmock*.dll"
