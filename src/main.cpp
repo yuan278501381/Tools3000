@@ -23,6 +23,7 @@
 #endif
 
 #include <windows.h>
+#include <commdlg.h>
 #include "core/i18n/UiI18n.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/backup/ConfigBackupService.h"
@@ -1626,6 +1627,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             (void)tools3000::core::ActionPipelineEngine::instance().dispatchWorkflow(ctx.param, snap);
         });
         cmdBus.registerHandler(BuiltinCommand::OpenTodo, []() {
+            if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
+                return;
+            }
             const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
             if (!todoExe.empty()) {
                 ShellExecuteW(nullptr, L"open", todoExe.c_str(), nullptr, todoExe.parent_path().c_str(), SW_SHOWNORMAL);
@@ -2122,6 +2126,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     const auto openTodoHotkey = openTodoText.empty() ? tools3000::core::HotkeyDef{}
         : tools3000::core::HotkeyDef::fromString(openTodoText).value_or(openTodoFallback);
     tools3000::core::HotkeyManager::instance().registerHotkey("Open To Do", openTodoHotkey, []() {
+        if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
+            return;
+        }
         tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenTodo);
     });
 
@@ -2197,14 +2204,16 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         return tools3000::core::ActionPipelineEngine::instance().buildSuperPanelPayload(
             snap, tools3000::core::isUiLanguageChinese(), query);
     });
-    tools3000::core::MessageBridge::instance().registerHostHandler("superPanel.show", [](const nlohmann::json&) -> nlohmann::json {
+    auto showSuperPanelRpc = [](const nlohmann::json&) -> nlohmann::json {
         tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
             POINT pt{};
             GetCursorPos(&pt);
             tools3000::ui::NativeSuperPanelHost::instance().toggleAtCursor(pt, GetForegroundWindow());
         });
         return {{"success", true}};
-    });
+    };
+    tools3000::core::MessageBridge::instance().registerHostHandler("superPanel.show", showSuperPanelRpc);
+    tools3000::core::MessageBridge::instance().registerHostHandler("workflow.showSuperPanel", showSuperPanelRpc);
     auto quickAddTodoViaBinary = [](const nlohmann::json& payload) -> bool {
         const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
         if (todoExe.empty()) return false;
@@ -2230,6 +2239,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         return true;
     };
     tools3000::core::MessageBridge::instance().registerHostHandler("todo.open", [](const nlohmann::json& params) -> nlohmann::json {
+        if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
+            return {{"success", false}, {"error", "todo_module_disabled"}};
+        }
         const std::string view = jsonStringOr(params, "view");
         const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
         const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
@@ -2250,6 +2262,43 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             return {{"success", true}};
         }
         return {{"success", false}, {"error", "todo_binary_missing"}};
+    });
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler("todo.browseImportFile", [](const nlohmann::json&) -> nlohmann::json {
+        // 在异步工作线程中以 STA 初始化 COM 并弹出原生打开文件对话框，绝不阻塞主消息泵且不改动进程当前目录
+        const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        const bool needCoUninit = SUCCEEDED(comHr);
+
+        static constexpr wchar_t kTodoImportFilter[] =
+            L"Microsoft To Do / Backup (*.json;*.csv;*.md;*.db;*.sqlite)\0"
+            L"*.json;*.csv;*.md;*.db;*.sqlite\0"
+            L"All Files (*.*)\0"
+            L"*.*\0";
+
+        std::vector<wchar_t> fileBuf(32768, L'\0');
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = nullptr;
+        ofn.lpstrFilter = kTodoImportFilter;
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = fileBuf.data();
+        ofn.nMaxFile = static_cast<DWORD>(fileBuf.size());
+        ofn.lpstrTitle = tools3000::core::trWCstr(
+            L"选择待办导入文件",
+            L"Select To Do Import File");
+        ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+
+        const BOOL accepted = GetOpenFileNameW(&ofn);
+        if (needCoUninit) {
+            CoUninitialize();
+        }
+        if (accepted && fileBuf[0] != L'\0') {
+            return {
+                {"success", true},
+                {"canceled", false},
+                {"path", tools3000::core::WinUtils::wstringToUtf8(fileBuf.data())}
+            };
+        }
+        return {{"success", true}, {"canceled", true}, {"path", ""}};
     });
     tools3000::core::MessageBridge::instance().registerHostHandler("todo.quickAdd", [quickAddTodoViaBinary](const nlohmann::json& params) -> nlohmann::json {
         return {{"success", quickAddTodoViaBinary(params)}};
@@ -2846,8 +2895,11 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     tools3000::core::MessageBridge::instance().registerHostHandler("tray.action", [hwnd](const nlohmann::json& params) -> nlohmann::json {
         const std::string action = jsonStringOr(params, "action");
         
-        // 执行前先隐藏托盘菜单
+        // 执行前先隐藏托盘菜单（兼容 WebView2 与 GPUI 双引擎）
         tools3000::ui::TrayWindow::instance().hide();
+        if (auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance(); gpui.isConnected()) {
+            (void)gpui.sendCommand("tray", "hide", nlohmann::json::object());
+        }
 
         if (action == "openSettings") {
             const std::string page = jsonStringOr(params, "page");
@@ -2868,6 +2920,19 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             }
         } else if (action == "search") {
             showSearchWindowForActiveEngine("", true);
+        } else if (action == "todo") {
+            if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
+                return {{"success", false}, {"error", "todo_module_disabled"}};
+            }
+            if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
+                auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+                if (gpui.ensureConnected(4000)) {
+                    gpui.grantForegroundToHost();
+                    (void)gpui.sendCommand("todo", "show", nlohmann::json::object());
+                    return {{"success", true}};
+                }
+            }
+            tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::OpenTodo);
         } else if (action == "clipboard") {
             tools3000::ui::activeClipboardPopupHost().show(GetModuleHandleW(nullptr));
         } else if (action == "screenshot") {
@@ -2924,6 +2989,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
 
     tools3000::core::MessageBridge::instance().registerHostHandler("tray.hide", [](const nlohmann::json&) -> nlohmann::json {
         tools3000::ui::TrayWindow::instance().hide();
+        if (auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance(); gpui.isConnected()) {
+            (void)gpui.sendCommand("tray", "hide", nlohmann::json::object());
+        }
         return {{"success", true}};
     });
 
@@ -4610,7 +4678,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     //    - 历史剪贴板原生 Slint 面板仅在其功能总开关启用时，按内存/盘符(SSD vs HDD)/OS 三维画像错峰低优预热，绝不触碰搜索服务。
     const auto& startupResBudgets = tools3000::core::currentAdaptiveResourceBudgets();
     tools3000::ui::SlintClipboardWindow::instance().scheduleStartupWarmupIfEnabled();
-    if (startupResBudgets.preloadTrayWebViewOnStartup) {
+    const bool gpuiTrayActive =
+        tools3000::ui::NativeUiHostClient::isGpuiHostAvailable() &&
+        tools3000::ui::resolveConfiguredUiEngine(
+            true,
+            tools3000::ui::NativeUiHostClient::isHostAvailable()) == tools3000::ui::UiEngineKind::Gpui;
+    if (startupResBudgets.preloadTrayWebViewOnStartup && !gpuiTrayActive) {
         tools3000::ui::TrayWindow::instance().preload(GetModuleHandleW(nullptr));
     }
 

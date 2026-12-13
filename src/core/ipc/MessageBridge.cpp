@@ -1920,7 +1920,8 @@ bool isCoreBuiltinPlugin(const std::string& id) {
            id == "window_manager" || id == "windowmanager" ||
            id == "keyboard_remapper" || id == "keyboardremapper" ||
            id == "file_locksmith" || id == "filelocksmith" ||
-           id == "quick_look" || id == "quicklook";
+           id == "quick_look" || id == "quicklook" ||
+           id == "todo" || id == "todo_list" || id == "todolist";
 }
 
 constexpr wchar_t PicasaViewerExeName[] = L"Tools3000_Picasa_Viewer.exe";
@@ -2779,6 +2780,28 @@ void MessageBridge::registerBuiltinHandlers() {
             {"isExtension", false}
         });
         existingIds.insert("keyboard_remapper");
+
+        // 内置核心模块：待办清单 (todo，纯 Rust WAL 本地事务引擎 + Microsoft To Do 无损导入，默认开启)
+        const bool todoEnabled = ConfigManager::instance().has("/plugins/todo/enabled")
+            ? ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)
+            : ConfigManager::instance().get<bool>("/todo/enabled", true);
+        plugins.push_back({
+            {"id", "todo"},
+            {"name", "待办清单"},
+            {"version", tools3000::version::string()},
+            {"fileName", "Tools3000_GpuiHost.exe"},
+            {"abiVersion", 1},
+            {"capabilities", {"my-day", "smart-lists", "recurrence", "microsoft-todo-import", "local-wal"}},
+            {"permissions", {"local-storage", "global-hotkey"}},
+            {"executionModel", "standalone-rust-process"},
+            {"enabled", todoEnabled},
+            {"active", todoEnabled},
+            {"restartRequired", false},
+            {"state", todoEnabled ? "running" : "disabled"},
+            {"error", ""},
+            {"isExtension", false}
+        });
+        existingIds.insert("todo");
         return plugins;
     });
 
@@ -2855,6 +2878,15 @@ void MessageBridge::registerBuiltinHandlers() {
                 MessageBridge::instance().pushEvent("keyboardRemapper:stateChanged", {{"enabled", enabled}});
                 MessageBridge::instance().pushEvent("plugins:changed", {{"id", "keyboard_remapper"}, {"enabled", enabled}});
             }
+            releasePluginResourcesAndTrim();
+            return {{"success", true}, {"restartRequired", false}};
+        }
+
+        if (id == "todo" || id == "todo_list" || id == "todolist") {
+            ConfigManager::instance().set<bool>("/todo/enabled", enabled);
+            ConfigManager::instance().set<bool>("/plugins/todo/enabled", enabled);
+            MessageBridge::instance().pushEvent("todo:stateChanged", {{"enabled", enabled}});
+            MessageBridge::instance().pushEvent("plugins:changed", {{"id", "todo"}, {"enabled", enabled}});
             releasePluginResourcesAndTrim();
             return {{"success", true}, {"restartRequired", false}};
         }

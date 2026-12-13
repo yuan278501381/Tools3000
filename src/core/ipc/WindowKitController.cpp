@@ -1189,17 +1189,18 @@ HWND WindowKitController::waitForManagedControlWindowLocked(DWORD maxWaitMs) con
     return nullptr;
 }
 
-void WindowKitController::postControlMessageLocked(UINT msg, WPARAM wp, LPARAM lp, bool waitIfJustStarted) const noexcept {
-    if (!isProcessAliveLocked()) return;
-    HWND ctrl = waitIfJustStarted ? waitForManagedControlWindowLocked(450) : findManagedControlWindowLocked();
+bool WindowKitController::postControlMessageLocked(UINT msg, WPARAM wp, LPARAM lp, bool waitIfJustStarted) const noexcept {
+    if (!isProcessAliveLocked()) return false;
+    HWND ctrl = waitIfJustStarted ? waitForManagedControlWindowLocked(2500) : findManagedControlWindowLocked();
     if (ctrl && IsWindow(ctrl)) {
         // 派发交互动作前显式授予子进程前台焦点切换权，彻底打通 Windows 11 跨进程 ForegroundLock
         if (msg == kWindowKitMsgExecAction && m_processId != 0) {
             AllowSetForegroundWindow(m_processId);
         }
         // 铁律：永远仅用异步 PostMessageW，绝不调用 SendMessageW 造成宿主阻塞连坐
-        PostMessageW(ctrl, msg, wp, lp);
+        return PostMessageW(ctrl, msg, wp, lp) != FALSE;
     }
+    return false;
 }
 
 bool WindowKitController::launchManagedProcessLocked(const std::string& traceId) {
@@ -1811,15 +1812,44 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
             loadFromConfigLocked();
             m_initialized = true;
         }
-        if ((code == kWindowKitActionOpenWorkspaceHub || code == kWindowKitActionLaunchWorkspaceItem) &&
-            (!m_masterEnabled || !m_settings["features"].value("workspaces", false))) {
-            m_masterEnabled = true;
-            m_settings["features"]["workspaces"] = true;
-            saveToConfigLocked();
-            m_shouldRun.store(true, std::memory_order_release);
-            m_circuitBreakerTripped = false;
-            shouldPushEvents = true;
+        // 交互式预览 / 编辑器 / 工作区入口：用户显式触发时自动启用对应子能力并按需拉起 WindowKit 进程，
+        // 彻底根除「总开关已开但按需待机」导致的 window kit is not running 假报错。
+        auto ensureFeatureEnabledForInteractiveAction = [&](const char* featureKey) {
+            if (!m_settings.contains("features") || !m_settings["features"].is_object()) {
+                m_settings["features"] = nlohmann::json::object();
+            }
+            if (!m_masterEnabled || !m_settings["features"].value(featureKey, false)) {
+                m_masterEnabled = true;
+                m_settings["features"][featureKey] = true;
+                saveToConfigLocked();
+                m_shouldRun.store(true, std::memory_order_release);
+                m_circuitBreakerTripped = false;
+                syncHotkeysLocked();
+                shouldPushEvents = true;
+            }
+        };
+
+        if (code == kWindowKitActionOpenWorkspaceHub ||
+            code == kWindowKitActionLaunchWorkspaceItem ||
+            code == kWindowKitActionStartWorkspaceCapture ||
+            code == kWindowKitActionLaunchWorkspace) {
+            ensureFeatureEnabledForInteractiveAction("workspaces");
+        } else if (code == kWindowKitActionShowZonesPreview ||
+                   code == kWindowKitActionOpenLayoutEditor ||
+                   code == kWindowKitActionOpenLayoutEditorDirect ||
+                   code == kWindowKitActionApplyLayoutById ||
+                   code == kWindowKitActionApplyLayoutHotkeyDigit) {
+            ensureFeatureEnabledForInteractiveAction("snapZones");
+        } else if (code == kWindowKitActionOpenQuickSwitch) {
+            ensureFeatureEnabledForInteractiveAction("quickSwitch");
+        } else if (code == kWindowKitActionPreviewBorderStyle) {
+            const std::string kind = (arg.is_object() && arg.contains("kind") && arg["kind"].is_string())
+                ? arg["kind"].get<std::string>()
+                : std::string{};
+            const char* key = (kind == "alwaysOnTop" || kind == "pin") ? "alwaysOnTop" : "focusBorder";
+            ensureFeatureEnabledForInteractiveAction(key);
         }
+
         if (code == kWindowKitActionMinimizeToTray) {
             const bool mmEnabled = m_settings.contains("features") &&
                                    m_settings["features"].is_object() &&
@@ -1832,24 +1862,21 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
             }
         }
         if (!isProcessAliveLocked()) {
-            if (m_shouldRun.load(std::memory_order_acquire) && !m_circuitBreakerTripped) {
+            if (!isBinaryInstalled()) {
+                return {{"success", false}, {"error", "window_kit_binary_missing"}};
+            }
+            if (m_shouldRun.load(std::memory_order_acquire)) {
+                if (m_circuitBreakerTripped) {
+                    m_circuitBreakerTripped = false;
+                }
                 justLaunched = launchManagedProcessLocked(TraceId::generate());
                 if (justLaunched) {
                     shouldStartWatchdog = true;
+                } else {
+                    return {{"success", false}, {"error", "window_kit_launch_failed"}};
                 }
             }
-            if (code == kWindowKitActionMinimizeToTray) {
-            const bool mmEnabled = m_settings.contains("features") &&
-                                   m_settings["features"].is_object() &&
-                                   m_settings["features"].value("multiMonitor", false);
-            const bool trayMinEnabled = !m_settings.contains("multiMonitor") ||
-                                        !m_settings["multiMonitor"].is_object() ||
-                                        m_settings["multiMonitor"].value("enableTrayMinimize", true);
-            if (!m_masterEnabled || !mmEnabled || !trayMinEnabled) {
-                return {{"success", false}, {"error", "tray_minimize_disabled"}};
-            }
-        }
-        if (!isProcessAliveLocked()) {
+            if (!isProcessAliveLocked()) {
                 return {{"success", false}, {"error", "window kit is not running"}};
             }
         }
@@ -2012,7 +2039,10 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
             WinUtils::atomicWriteFileWithFlush(resolveActionPayloadPath().wstring(), payload.dump());
         }
 
-        postControlMessageLocked(kWindowKitMsgExecAction, code, lParam, justLaunched);
+        const bool delivered = postControlMessageLocked(kWindowKitMsgExecAction, code, lParam, justLaunched);
+        if (!delivered) {
+            return {{"success", false}, {"error", "window_kit_control_not_ready"}};
+        }
     }
 
     if (shouldStartWatchdog) {

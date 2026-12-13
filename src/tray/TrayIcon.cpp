@@ -12,10 +12,13 @@
 #include "core/hotkey/HotkeyManager.h"
 #include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
+#include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
+#include "ui/NativeUiHostClient.h"
 #include "ui/TrayWindow.h"
+#include "ui/UiEnginePolicy.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -31,6 +34,13 @@
 #endif
 
 namespace tools3000::tray {
+
+static void hideGpuiTrayIfConnected() {
+    auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+    if (gpui.isConnected()) {
+        (void)gpui.sendCommand("tray", "hide", nlohmann::json::object());
+    }
+}
 
 static HICON loadThemeAppropriateIcon(UINT* outIconId = nullptr, HWND hwnd = nullptr) {
     const std::string themePref = tools3000::core::ConfigManager::instance().get<std::string>("/general/trayIconTheme", "system");
@@ -653,6 +663,7 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
                 m_lastLeftClickMsg = 0;
                 m_lastLeftClickTick = 0;
                 tools3000::ui::TrayWindow::instance().hide();
+                hideGpuiTrayIfConnected();
                 break;
             }
 
@@ -675,6 +686,7 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
                 m_lastLeftClickMsg = msg;
                 m_lastLeftClickTick = now;
                 m_lastLeftClickActionTick = now;
+                hideGpuiTrayIfConnected();
                 fireCallback(TrayMenuId::OpenSettings);
                 break;
             }
@@ -706,6 +718,9 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
                 fireQuickFeature(feature);
                 break;
             }
+
+            // 若 GPUI 托盘卡片当前展开，左键单击平滑收起
+            hideGpuiTrayIfConnected();
 
             // 默认模式 ("double_click")：
             //   - 单次左键点击严格保持静默，不弹出菜单；
@@ -749,6 +764,7 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
             if (tools3000::ui::TrayWindow::instance().isVisible()) {
                 tools3000::ui::TrayWindow::instance().hide();
             }
+            hideGpuiTrayIfConnected();
             fireCallback(TrayMenuId::OpenSettings);
             break;
         }
@@ -758,6 +774,7 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
             if (tools3000::ui::TrayWindow::instance().isVisible()) {
                 tools3000::ui::TrayWindow::instance().hide();
             }
+            hideGpuiTrayIfConnected();
             fireCallback(TrayMenuId::OpenSettings);
             break;
         }
@@ -847,9 +864,46 @@ void TrayIcon::showContextMenu(int x, int y) {
     POINT pt = resolvedAnchor.anchor;
 
     // 1. 如果用户按住 Shift 键，显式呼出 Windows 原生右键菜单
-    // 2. 自愈降级双保险链路：支持 WebView2 托盘卡片按需冷启动（DWMWA_CLOAK 原子揭幕）；
+    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) {
+        hideGpuiTrayIfConnected();
+        showNativeContextMenu(pt);
+        return;
+    }
+
+    // 2. 若当前界面引擎解析为 GPUI 且 GPUI 宿主可用，优先路由至纯原生 GPUI 托盘菜单卡片
+    //    （失败时平滑回退至 WebView2 卡片或原生菜单，保障零断链）
+    const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
+    const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
+    if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
+        gpuiAvail) {
+        const HMONITOR mon = resolveMonitorForTrayAnchor(pt);
+        const RECT workArea = tools3000::core::dpi::workArea(mon);
+        const double scale = static_cast<double>(tools3000::core::dpi::scaleForMonitor(mon));
+        HWND invokerDock = WindowFromPoint(pt);
+        auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+        if (gpui.ensureConnected(4000)) {
+            gpui.grantForegroundToHost();
+            if (gpui.sendCommand("tray", "toggle", {
+                    {"anchorX", pt.x},
+                    {"anchorY", pt.y},
+                    {"workLeft", workArea.left},
+                    {"workTop", workArea.top},
+                    {"workRight", workArea.right},
+                    {"workBottom", workArea.bottom},
+                    {"scale", scale},
+                    {"invokerDockHwnd", reinterpret_cast<int64_t>(invokerDock)}
+                })) {
+                if (m_hwnd) {
+                    PostMessageW(m_hwnd, WM_NULL, 0, 0);
+                }
+                return;
+            }
+        }
+    }
+
+    // 3. 自愈降级双保险链路：支持 WebView2 托盘卡片按需冷启动（DWMWA_CLOAK 原子揭幕）；
     //    仅当缺失 WebView2 运行时或初始化故障时 0ms 自动平滑降级原生菜单。
-    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) || !tools3000::ui::TrayWindow::instance().canUseWebViewMenu()) {
+    if (!tools3000::ui::TrayWindow::instance().canUseWebViewMenu()) {
         showNativeContextMenu(pt);
         return;
     }
@@ -1042,6 +1096,7 @@ void TrayIcon::fireQuickFeature(const std::string& feature) {
     if (tools3000::ui::TrayWindow::instance().isVisible()) {
         tools3000::ui::TrayWindow::instance().hide();
     }
+    hideGpuiTrayIfConnected();
     auto cb = m_quickFeatureCallback;
     if (!cb) return;
 

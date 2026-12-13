@@ -4504,7 +4504,7 @@ TEST(MftParserConcurrencyRegressionTest, NestedParallelForAndConcurrentSearchWri
         r.fileReferenceNumber = 100 + i;
         r.parentFileReferenceNumber = 5;
         r.fileName = (i % 97 == 0)
-            ? (L"建邦_账号密码_" + std::to_wstring(i) + L".txt")
+            ? (L"星云_配置文档_" + std::to_wstring(i) + L".txt")
             : (L"file_item_" + std::to_wstring(i) + L".log");
         r.isDirectory = false;
         r.fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
@@ -4528,7 +4528,7 @@ TEST(MftParserConcurrencyRegressionTest, NestedParallelForAndConcurrentSearchWri
             for (int iter = 0; iter < 15; ++iter) {
                 tools3000::service::QueryThreadPool::instance().parallelFor(2, [&](size_t slot) {
                     const std::wstring q = ((iter + t + slot) % 2 == 0)
-                        ? L"建邦 账号密码"
+                        ? L"星云 配置文档"
                         : L"file_item_10";
                     auto hits = parser.Search(q, 50, noExcludes, nullptr, opts);
                     EXPECT_FALSE(hits.empty());

@@ -111,7 +111,7 @@ describe('useSearchEngine service wakeup stopwatch & recovery', () => {
           throw new Error('IPC timeout: search.query (20000ms)');
         }
         return {
-          results: [{ name: '建邦账号密码.txt', path: 'D:\\docs\\建邦账号密码.txt', isDirectory: false }],
+          results: [{ name: '星云配置文档.txt', path: 'D:\\docs\\星云配置文档.txt', isDirectory: false }],
           available: true,
           status: 'ready',
           totalIndexedFiles: 2880000,
@@ -135,7 +135,7 @@ describe('useSearchEngine service wakeup stopwatch & recovery', () => {
           customContentFormats: [],
           disabledContentFormats: [],
         }),
-      { initialProps: { q: '建邦 账号密码' } },
+      { initialProps: { q: '星云 配置文档' } },
     );
 
     await act(async () => {
@@ -148,7 +148,7 @@ describe('useSearchEngine service wakeup stopwatch & recovery', () => {
     expect(queryCalls).toBe(1);
 
     // Switching to a fresh query must immediately start cleanly without stale starting banner
-    rerender({ q: '建邦' });
+    rerender({ q: '星云' });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(200);
     });
@@ -158,8 +158,8 @@ describe('useSearchEngine service wakeup stopwatch & recovery', () => {
   });
 
   it('classifies unbounded full-disk content queries vs scoped queries accurately', () => {
-    expect(isUnboundedFullDiskContentQuery('content:建邦 content:账号密码')).toBe(true);
-    expect(isUnboundedFullDiskContentQuery('content:合同 path:D:\\Chosen')).toBe(false);
+    expect(isUnboundedFullDiskContentQuery('content:星云 content:配置文档')).toBe(true);
+    expect(isUnboundedFullDiskContentQuery('content:合同 path:D:\\Workspace')).toBe(false);
     expect(isUnboundedFullDiskContentQuery('content:合同 ext:docx')).toBe(false);
     expect(isUnboundedFullDiskContentQuery('content:合同 D:\\docs\\')).toBe(false);
     expect(isUnboundedFullDiskContentQuery('content:合同 *.md')).toBe(false);
