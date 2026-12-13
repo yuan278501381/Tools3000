@@ -6,6 +6,22 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-13] GPUI 0.3.0 + GPUI Kit `0.13.0` Stage 1 垂直切片落地、5 道红线实机通关与 WebView2 零重启热切 (`exp/ui-gpui`)
+- **1. 单进程多窗原生宿主 (`src/ui_gpui/gpui_host/` -> `Tools3000_GpuiHost.exe`) 与工具链约束**：
+  - 锁定 `rustc 1.100.1` 于 `src/ui_gpui/rust-toolchain.toml`（满足 `gpui-pre-macros 0.3.16` 对 `str::trim_prefix` 的依赖），全量复用 `main` 的 5 大跨引擎共享 Rust 底座 (`src/ui_shared/`)，零 UI 业务逻辑重复；
+  - 交付三大核心高颜值原生窗口（深/浅双主题 + 6 色强调色全实时联动）：**Tools3000 To Do**（三栏应用，直连共享 WAL）、**全局秒搜 (`Alt+Space`)**（修正 `"name"|"both"|"content"` 协议、打开即触发 `search.windowShown` 严守 `DEMAND_START`、6s 早退防冷启动漏刷新、`CREATE_NO_WINDOW` 零黑框打开文件）、**24 页声明式设置中心**（彩色语义矢量导航 + 3px 左侧指示条 + 微缩主题卡 + 引擎零重启热切卡 + WindowKit 16:9 彩色 SnapZones 分屏预览 + 按键回显弹性 2x3 无碰撞显示器沙盘 + 动作流卡片）。
+- **2. 5 道 Windows 生死红线实机真测硬数据（本机 `Intel(R) UHD Graphics` · 150% DPI 高分屏）**：
+  - **单二进制体积**：**`22.55 MB`**（对比 Slint `Tools3000_NativeUi.dll` `42.11 MB` 直接瘦身近 20 MB）；
+  - **真实物理内存**：单窗稳定 **`102.1 ~ 109.8 MB`**（Private `90.1 ~ 97.8 MB`）；单进程**三窗齐开**（设置 `1792x1151` + To Do `1642x1061` + 秒搜 `1192x821`）总工作集仅 **`144.45 MB`**（每增开一大窗仅 +17 MB）；
+  - **原生 8 向缩放 & Aero Snap**：全部窗口 `GWL_STYLE = 0x14CF0000`（`WS_THICKFRAME=True | WS_MAXIMIZEBOX=True | WS_MINIMIZEBOX=True`），实测 OS 拖拽缩放 100% 响应，无绿标题栏；
+  - **中文 IME 与无独显/虚拟机 WARP 回退**：`gpui-pre-windows 0.3.16` 原生支持 `WM_IME_STARTCOMPOSITION / WM_IME_COMPOSITION`；`gpui-pre-d3d11 0.3.16` 原生支持 `DXGI` 枚举回退 `Microsoft Basic Render Driver (WARP)` 并识别 `DXGI_ADAPTER_FLAG_SOFTWARE`。
+- **3. 实机肉眼审图与构建期关键排坑沉淀**：
+  - **`gpui-component 0.13` `ThemeTokens` 同步陷阱**：`Button::primary()` 读的是 `theme.tokens.button_primary*` 而非仅读 `theme.colors.primary`，只改 `theme.colors` 会导致深色模式主按钮呈现“白底白字”；必须在改完 `theme.colors` 后执行 **`theme.tokens = ThemeTokens::from(&theme.colors);`** 一次性同步全套组件令牌；
+  - **高分屏截图脚本 DPI 虚拟化陷阱**：PowerShell 进程默认非 Per-Monitor DPI Aware，在 150% 缩放下对 Per-Monitor DPI v2 窗口调用 `GetWindowRect` + `PrintWindow` 只会截取左上角 `2/3`；自动化视觉验收脚本必须先调用 `SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)` (`-4`)；
+  - **跨版本 Rust 静态库 `LNK2005` (`rust_eh_personality`) 排坑**：`build/lib/tools3000_*_rs.lib` 若存在跨 `rustc` 升级残留的旧 `.lib` 与新编 `.lib` 混链，会触发 `std-<hash>` 重复定义；全删 `build/lib/tools3000_*_rs.lib` 同工具链统一重编即解。
+- **4. C++ 主程序多引擎零重启互不干扰切换 (`UiEnginePolicy.h`, `src/main.cpp`, `scripts/build.ps1`)**：
+  - 完整保留 `ui/` 原版 WebView2 100% 不删；在 `exp/ui-gpui` 中 `auto` 模式优先路由 GPUI，点击设置页「WebView2 经典」按钮或配置 `/general/uiEngine = "webview2"` / `TOOLS3000_UI_ENGINE=webview2` 时经 `uiEngine.set(reopen=true)` 原地零重启无缝切换；`scripts/build.ps1` 自动同步 `Tools3000_GpuiHost.exe` 至输出目录与发布包；CAT-TIA 12/12 全绿（含 `rust:ui_gpui`、`rust:tools3000_gpui_host`、C++ 1,035 用例与 5 项静态门禁）。
+
 ### [2026-12-13] 跨 UI 引擎无关共享底座合入 `main` 与 A/B 双引擎验证拓扑 (`exp/ui-slint` + `exp/ui-gpui`)
 - **1. 实机验证复盘与战略升级（Slint 天花板 vs GPUI 0.3.0 + GPUI Kit 隔离验证）**：
   - 实测 Slint 全量 24 页设置中心暴露 4 类典型问题：① 秒搜前端误发 `searchMode="filename"` 而服务端只认 `"name"|"both"|"content"` 致 0ms 静默返回空结果；② 无边框窗 `apply_universal_chrome` 未补回 `WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX` 致失去原生 8 向缩放与 Aero Snap，且 `To Do` 未接入无边框壳与深浅主题跟随；③ `WindowKit` 分屏字段与 `is_modified` 浮点比对错位；④ 纯 Slint 在 24 页复杂界面下视觉天花板偏低且 `Tools3000_NativeUi.dll` 单文件膨胀至 `42.11 MB`。

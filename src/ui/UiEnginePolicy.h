@@ -95,9 +95,12 @@ inline UiEngineKind resolveConfiguredUiEngine(bool gpuiBinaryAvailable, bool sli
         return parsed;
     }
 
-    // auto 模式：优先保持 main 稳定 WebView2；若用户仅部署某原生宿主且无 Web 资源则自动启用
-    (void)gpuiBinaryAvailable;
+    // auto 模式（exp/ui-gpui 分支）：存在 Tools3000_GpuiHost.exe 时优先路由至 GPUI 0.3.0；
+    // 用户随时可通过 /general/uiEngine="webview2" 或 TOOLS3000_UI_ENGINE=webview2 零干扰切回原版 WebView2。
     (void)slintBinaryAvailable;
+    if (gpuiBinaryAvailable) {
+        return UiEngineKind::Gpui;
+    }
     return UiEngineKind::WebView2;
 }
 
