@@ -113,6 +113,11 @@ pub fn query_requests_path_match(query: &str) -> bool {
     query.contains('\\') || query.contains('/')
 }
 
+/// 判断按键是否为无修饰键的 Esc（用于即刻收起/关闭搜索指挥台，不误伤 Ctrl+Esc 等系统组合键）
+pub fn should_dismiss_on_escape(key: &str, ctrl: bool, alt: bool, platform: bool) -> bool {
+    key.eq_ignore_ascii_case("escape") && !ctrl && !alt && !platform
+}
+
 /// 将多词 / 反斜杠路径拆分为标准化词元（支持 "建邦\账号密码"、"建邦 账号密码"）
 pub fn tokenize_search_query(query: &str) -> Vec<String> {
     query
@@ -301,6 +306,24 @@ impl SearchAppView {
 
         let pending_ipc_results = Arc::new(Mutex::new(None));
         let mut subs = Vec::new();
+        let search_win_handle = window.window_handle();
+        subs.push(cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle() == search_win_handle
+                && should_dismiss_on_escape(
+                    ev.keystroke.key.as_str(),
+                    ev.keystroke.modifiers.control,
+                    ev.keystroke.modifiers.alt,
+                    ev.keystroke.modifiers.platform,
+                )
+            {
+                if is_ipc_connected() {
+                    // 仅取消在途查询与通知窗口隐藏，绝不终止索引服务（严格遵守 DEMAND_START 常驻契约）
+                    call_rpc("search", "search.windowHidden", json!({}), |_| {});
+                }
+                window.remove_window();
+                cx.stop_propagation();
+            }
+        }));
         subs.push(cx.subscribe_in(&query_input, window, |this, state, ev: &InputEvent, _, cx| {
             match ev {
                 InputEvent::Change => {
@@ -1130,6 +1153,13 @@ impl Render for SearchAppView {
                                     .items_center()
                                     .child(kbd_cap("Ctrl+Shift+C", pal))
                                     .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("复制")),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .child(kbd_cap("Esc", pal))
+                                    .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("关闭")),
                             ),
                     ),
             )
@@ -1160,5 +1190,14 @@ mod tests {
             tokenize_search_query("建邦\\账号密码"),
             vec!["建邦".to_string(), "账号密码".to_string()]
         );
+    }
+
+    #[test]
+    fn escape_dismiss_requires_unmodified_escape_key() {
+        assert!(should_dismiss_on_escape("escape", false, false, false));
+        assert!(should_dismiss_on_escape("Escape", false, false, false));
+        assert!(!should_dismiss_on_escape("escape", true, false, false));
+        assert!(!should_dismiss_on_escape("escape", false, true, false));
+        assert!(!should_dismiss_on_escape("enter", false, false, false));
     }
 }

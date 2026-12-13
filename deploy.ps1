@@ -904,6 +904,28 @@ if (Test-Path $ExePath) {
     Assert-PeMachineArchitecture -FilePath $StagedClipboardUiDll -ExpectedArch $Arch
     Write-Log "已复制并校验 Rust/Slint 剪贴板原生界面动态库: $ClipboardUiDllName"
 
+    $GpuiHostExeName = "Tools3000_GpuiHost.exe"
+    $GpuiHostCandidates = @(
+        (Join-Path $ScriptDir "src\ui_gpui\target\$ViewerRustTarget\release\$GpuiHostExeName"),
+        (Join-Path $ScriptDir "src\ui_gpui\target\release\$GpuiHostExeName"),
+        (Join-Path $ExeDir $GpuiHostExeName)
+    )
+    # 严防历史产物逆向覆盖：在所有真实存在的候选产物中按 LastWriteTimeUtc 降序消费最新编译版本
+    $BuiltGpuiHostItem = $GpuiHostCandidates |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        ForEach-Object { Get-Item -LiteralPath $_ } |
+        Sort-Object LastWriteTimeUtc -Descending |
+        Select-Object -First 1
+    $BuiltGpuiHostExe = if ($BuiltGpuiHostItem) { $BuiltGpuiHostItem.FullName } else { $null }
+    if ($BuiltGpuiHostExe) {
+        $StagedGpuiHostExe = Join-Path $StagingDir $GpuiHostExeName
+        Copy-Item -LiteralPath $BuiltGpuiHostExe -Destination $StagedGpuiHostExe -Force
+        Assert-PeMachineArchitecture -FilePath $StagedGpuiHostExe -ExpectedArch $Arch
+        Write-Log "已复制并校验 GPUI 0.3.0 原生多窗宿主: $GpuiHostExeName ($BuiltGpuiHostExe)"
+    } else {
+        Write-Log "未找到预编译 $GpuiHostExeName，将仅打包经典 WebView2 界面。" "WARN"
+    }
+
     # 基于全量自有 EXE + Core + Plugin_*.dll 的 PE 常规导入表与 /DELAYLOAD 延迟导入表递归可达闭包，
     # 100% 精准拉取生产真实依赖的第三方运行库（零漏缺、零死库冗余、同步加速签名/解压/安装）。
     $DelaySyncScript = Join-Path $ScriptDir "scripts\sync-delayed-dlls.ps1"
@@ -1037,6 +1059,8 @@ $ServiceExeArtifact = "Tools3000_Service.exe"
 $ViewerExeArtifact = "Tools3000_Picasa_Viewer.exe"
 $WindowKitExeArtifact = "Tools3000_WindowKit.exe"
 $ClipboardUiDllArtifact = "Tools3000_ClipboardUi.dll"
+$GpuiHostExeArtifact = "Tools3000_GpuiHost.exe"
+$HasGpuiHostStaged = Test-Path -LiteralPath (Join-Path $StagingDir $GpuiHostExeArtifact) -PathType Leaf
 
 $RequiredArtifacts = @(
     $MainExeArtifact, $ServiceExeArtifact, $ViewerExeArtifact, $WindowKitExeArtifact, $ClipboardUiDllArtifact, $CliExeName, "Tools3000Core.dll",
@@ -1093,7 +1117,7 @@ $OwnedArtifacts = @(
     (Join-Path $StagingDir $ClipboardUiDllArtifact),
     (Join-Path $StagingDir $CliExeName),
     (Join-Path $StagingDir "Tools3000Core.dll")
-) + @(Get-ChildItem -LiteralPath (Join-Path $StagingDir "plugins") -Filter "Plugin_*.dll" -File |
+) + @(if ($HasGpuiHostStaged) { Join-Path $StagingDir $GpuiHostExeArtifact }) + @(Get-ChildItem -LiteralPath (Join-Path $StagingDir "plugins") -Filter "Plugin_*.dll" -File |
     Select-Object -ExpandProperty FullName)
 
 $FirstPassSignTargets = [System.Collections.Generic.List[string]]::new()
@@ -1209,6 +1233,9 @@ if (Get-Process -Name "Tools3000*", "Tools3000_Service*" -ErrorAction SilentlyCo
     taskkill /F /T /IM Tools3000_Service.exe 2>$null | Out-Null
     taskkill /F /T /IM Tools3000_Picasa_Viewer.exe 2>$null | Out-Null
     taskkill /F /T /IM Tools3000_WindowKit.exe 2>$null | Out-Null
+    taskkill /F /T /IM Tools3000_GpuiHost.exe 2>$null | Out-Null
+    taskkill /F /T /IM Tools3000_UiHost.exe 2>$null | Out-Null
+    taskkill /F /T /IM Tools3000_Todo.exe 2>$null | Out-Null
     taskkill /F /T /IM tools3000-cli.exe 2>$null | Out-Null
     Get-Process -Name "Tools3000*", "Tools3000_Service*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 250
@@ -1409,7 +1436,7 @@ if ((Test-Path -LiteralPath $MpCmdRun) -and $env:CI -ne 'true' -and $env:GITHUB_
     $AvGateDir = Join-Path ([System.IO.Path]::GetTempPath()) "tools3000_av_gate_$TraceID"
     New-Item -ItemType Directory -Path $AvGateDir -Force | Out-Null
     try {
-        foreach ($CoreBin in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000_Picasa_Viewer.exe", "Tools3000_WindowKit.exe", "Tools3000_ClipboardUi.dll", "Tools3000Core.dll")) {
+        foreach ($CoreBin in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000_Picasa_Viewer.exe", "Tools3000_WindowKit.exe", "Tools3000_GpuiHost.exe", "Tools3000_ClipboardUi.dll", "Tools3000Core.dll")) {
             $SrcBin = Join-Path $DeployDir $CoreBin
             if (Test-Path -LiteralPath $SrcBin) {
                 Copy-Item -LiteralPath $SrcBin -Destination (Join-Path $AvGateDir $CoreBin) -Force

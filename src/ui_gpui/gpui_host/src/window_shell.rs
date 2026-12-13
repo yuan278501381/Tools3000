@@ -58,6 +58,7 @@ pub fn configure_gpu_fallback_before_app_start() -> (GpuEnvironmentReport, bool)
 
 /// 构造支持原生 Windows 8 向缩放 + Aero Snap + 自定义沉浸式 TitleBar 的标准应用窗选项
 pub fn build_app_window_options(
+    title: &str,
     width_px: f32,
     height_px: f32,
     min_width_px: f32,
@@ -66,7 +67,10 @@ pub fn build_app_window_options(
 ) -> WindowOptions {
     let win_size = size(px(width_px), px(height_px));
     let bounds = WindowBounds::Windowed(Bounds::centered(None, win_size, cx));
+    let mut titlebar = TitleBar::title_bar_options();
+    titlebar.title = Some(title.to_string().into());
     WindowOptions {
+        titlebar: Some(titlebar),
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(min_width_px), px(min_height_px))),
         is_resizable: true,
@@ -80,10 +84,13 @@ pub fn build_app_window_options(
 }
 
 /// 构造轻量悬浮搜索窗选项（支持 8 向调整尺寸 + 置顶聚焦 + 无原生绿标题栏）
-pub fn build_search_window_options(width_px: f32, height_px: f32, cx: &App) -> WindowOptions {
+pub fn build_search_window_options(title: &str, width_px: f32, height_px: f32, cx: &App) -> WindowOptions {
     let win_size = size(px(width_px), px(height_px));
     let bounds = WindowBounds::Windowed(Bounds::centered(None, win_size, cx));
+    let mut titlebar = TitleBar::title_bar_options();
+    titlebar.title = Some(title.to_string().into());
     WindowOptions {
+        titlebar: Some(titlebar),
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(620.0), px(420.0))),
         is_resizable: true,
