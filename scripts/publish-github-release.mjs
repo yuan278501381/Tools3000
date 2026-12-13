@@ -23,6 +23,7 @@ function parseArgs(argv) {
     title: '',
     notesFile: '',
     makeLatest: true,
+    preRelease: false,
     assets: [],
   };
   for (let i = 0; i < argv.length; i++) {
@@ -33,9 +34,17 @@ function parseArgs(argv) {
       case '--title': opts.title = argv[++i]; break;
       case '--notes-file': opts.notesFile = argv[++i]; break;
       case '--no-latest': opts.makeLatest = false; break;
+      case '--prerelease':
+        opts.preRelease = true;
+        opts.makeLatest = false;
+        break;
       case '--asset': opts.assets.push(argv[++i]); break;
       default: break;
     }
+  }
+  if (/-(?:alpha|beta|rc)\.\d+$/i.test(opts.tag)) {
+    opts.preRelease = true;
+    opts.makeLatest = false;
   }
   return opts;
 }
@@ -120,12 +129,12 @@ async function main() {
       token,
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: title, body: notesBody, draft: true }),
+      body: JSON.stringify({ name: title, body: notesBody, draft: true, prerelease: opts.preRelease }),
     });
     if (!upd.ok) throw new Error(`更新草稿发行版失败 (HTTP ${upd.status}): ${upd.text}`);
     draft = upd.json;
   } else {
-    console.log(`[INFO] [Step 1/3] 创建草稿 GitHub Release: ${opts.tag} (draft=true)...`);
+    console.log(`[INFO] [Step 1/3] 创建草稿 GitHub Release: ${opts.tag} (draft=true, prerelease=${opts.preRelease})...`);
     const created = await ghApi(`${apiBase}/releases`, {
       token,
       method: 'POST',
@@ -135,7 +144,7 @@ async function main() {
         name: title,
         body: notesBody,
         draft: true,
-        prerelease: false,
+        prerelease: opts.preRelease,
       }),
     });
     if (!created.ok) throw new Error(`创建草稿发行版失败 (HTTP ${created.status}): ${created.text}`);
@@ -193,27 +202,32 @@ async function main() {
     }
   }
 
-  // 3. 原子切换为正式版并锁定不可变资产
-  console.log(`[INFO] [Step 3/3] 原子发布并锁定 ${opts.tag} (draft=false, make_latest=${opts.makeLatest})...`);
+  // 3. 原子切换为发布态并锁定不可变资产（Pre-release 强制 prerelease=true, make_latest=false 绝不污染正式通道）
+  const effectiveMakeLatest = opts.preRelease ? false : opts.makeLatest;
+  console.log(`[INFO] [Step 3/3] 原子发布并锁定 ${opts.tag} (draft=false, prerelease=${opts.preRelease}, make_latest=${effectiveMakeLatest})...`);
   const pubRes = await ghApi(`${apiBase}/releases/${draft.id}`, {
     token,
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       draft: false,
-      make_latest: opts.makeLatest ? 'true' : 'false',
+      prerelease: opts.preRelease,
+      make_latest: effectiveMakeLatest ? 'true' : 'false',
     }),
   });
   if (!pubRes.ok || !pubRes.json || pubRes.json.draft !== false) {
     throw new Error(`原子发布失败 (HTTP ${pubRes.status}): ${pubRes.text}`);
   }
 
-  // 3.5 回查线上正式 Tag 验真
+  // 3.5 回查线上 Tag 验真（核验资产数量与 prerelease 标志严格吻合）
   const finalCheck = await ghApi(`${apiBase}/releases/tags/${encodeURIComponent(opts.tag)}`, { token });
   if (!finalCheck.ok || !finalCheck.json || (finalCheck.json.assets || []).length < localAssets.length) {
     throw new Error(`发布后线上验真异常: ${finalCheck.status}`);
   }
-  console.log(`[OK] GitHub Release ${opts.tag} 原子发布并验真成功: ${finalCheck.json.html_url} (assets=${finalCheck.json.assets.length}, immutable=${finalCheck.json.immutable})`);
+  if (Boolean(finalCheck.json.prerelease) !== Boolean(opts.preRelease)) {
+    throw new Error(`发布后线上 prerelease 标志不匹配: expected=${opts.preRelease}, actual=${finalCheck.json.prerelease}`);
+  }
+  console.log(`[OK] GitHub Release ${opts.tag} 原子发布并验真成功: ${finalCheck.json.html_url} (prerelease=${finalCheck.json.prerelease}, assets=${finalCheck.json.assets.length}, immutable=${finalCheck.json.immutable})`);
 }
 
 main().catch((err) => {

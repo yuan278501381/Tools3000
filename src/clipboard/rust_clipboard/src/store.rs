@@ -588,10 +588,13 @@ impl ClipboardStore {
         }
 
         // 2. 按最大条数上限淘汰最旧的普通未置顶未归组条目
+        const MIN_CLIPBOARD_MAX_ITEMS: usize = 20;
+        const MAX_CLIPBOARD_MAX_ITEMS: usize = 5000;
+        const DEFAULT_CLIPBOARD_MAX_ITEMS: usize = 5000;
         let cap = if max_items == 0 {
-            500usize
+            DEFAULT_CLIPBOARD_MAX_ITEMS
         } else {
-            (max_items as usize).clamp(20, 5000)
+            (max_items as usize).clamp(MIN_CLIPBOARD_MAX_ITEMS, MAX_CLIPBOARD_MAX_ITEMS)
         };
         let mut transient_seen = 0usize;
         self.entries.retain(|e| {

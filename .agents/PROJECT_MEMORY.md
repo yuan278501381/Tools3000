@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-13] Tools3000 v1.7.0 纯原生演进启动（Phase 0 地基与安全网：`next` 分支、`v1.7.0-beta.x` Pre-release 通道、剪贴板默认 5000）
+- **1. 总体战略与全仓 WebView2 零残留审计 (`docs/ARCHITECTURE_V2_NATIVE.md`)**：
+  - 经 `git grep` 全仓审计，现存 WebView2 仅限 4 个宿主窗口壳（`TrayWindow`、`SearchWindow`、`SettingsWindow` 含新手向导、`QuickLookWindow`），其余全模块均已 100% 原生；目标归口至 **`v1.7.0-beta.x` -> 合并发布统一正式版 `v1.7.0`**，完成后物理彻底删除所有历史 WebView2 / `WebView2Loader.dll` / React 构建产物债务；
+  - 选定单一共享原生 UI 内核 **`Tools3000_NativeUi.dll`（Rust Cargo Workspace + Slint）** + **5 进程物理隔离零连坐拓扑**（`Tools3000.exe` 核心微内核 + `Tools3000_UiHost.exe` + `Tools3000_QuickLook.exe` + 瘦身后的 `Tools3000_WindowKit.exe` + 纯 Rust 后端独立任务栏应用 `Tools3000_Todo.exe`），彻底消除 `ClipboardUi.dll` (13.87MB) 与 `WindowKit.exe` (10.10MB) 双份 Slint 重复体积；
+  - 规划统一触发（含键盘映射单键/组合键/CapsLock超键/分应用 Profile + 手势 + 热键 + 类 uTools 上下文超级面板 + 秒搜上下文胶囊）× 自由动作流（含无弹窗原位静默翻译替换）与锤子手机式实时长截图浮窗。
+- **2. 历史剪贴板默认上限统一升级至 `5000` (`ClipboardManager.{h,cpp}`, `src/clipboard/rust_clipboard/src/store.rs`, `ClipboardPage.tsx`, `useBridge.ts`)**：
+  - 收敛单一事实源常量 `kDefaultClipboardMaxItems = 5000`（`kMinClipboardMaxItems = 20`, `kMaxClipboardMaxItems = 5000`），同步 Rust 兜底上限、前端默认值与防回退单测 `ClipboardManagerTest.DefaultMaxItemsIs5000`。
+- **3. GitHub Pre-release 零污染发版通道与 `UpdateChecker` Beta/冷备份安全气囊 (`CMakeLists.txt`, `Version.cpp.in`, `VersionInfo.rc.in`, `deploy.ps1`, `verify-version.ps1`, `ReleasePromotion.ps1`, `publish-github-release.mjs`, `release.ps1`, `UpdateChecker.{h,cpp}`)**：
+  - 全链路支持 `X.Y.Z-(alpha|beta|rc).N` SemVer 预发布版本号：Windows `.rc` `FILEVERSION`/`PRODUCTVERSION`/`FileVersion` 与 `.manifest` `assemblyIdentity` 自动锚定四段纯数字 `X.Y.Z.0`，`ProductVersion`、`VERSION`、`Cargo.toml`、`package.json` 与 Git Tag 保留完整预发布版本；
+  - `release.ps1 -PreRelease` 强制 5 重防污染护栏：禁止在 `main` 发 Pre-release、禁止合并进 `main`、跳过 `docs/site/index.html` 稳定直链与 Scoop/Winget 稳定清单更新、强制 `publish-github-release.mjs --prerelease --no-latest` 并回查线上 `prerelease === true`、自动保留演进分支 `next`；
+  - `UpdateChecker` 升级完整 SemVer 2.0 预发布全序比较（保持 `parseStrictSemVerString` 纯稳定语义不干扰边缘统计网关）、新增 `/general/receiveBetaUpdates`（默认 `false`）可选 Beta 通道（支持 `v1.7.0-beta.x` 无缝毕业至 `v1.7.0` 正式版）及启动前跨次/主版本或进入预发布版自动幂等冷备份 `ensurePreUpgradeSafetyBackup()`；实跑 17 项核心 C++ 单测、6 项 Rust 剪贴板单测、前端 5 项单测 + `tsc`、8 重静态门禁与 PowerShell 发版门禁全绿。
+
 ### [2026-12-13] 根治休眠/全屏游戏 0xC000041D 闪退 (#212)、剪贴板精简与快捷键修复 (#199)、HDD 搜索 I/O 分流 (#198) 与 OCR 一键高精度引导 (`v1.6.45`)
 - **1. `#212` + 全屏游戏自动退出根因 (`GestureTrailOverlay.{h,cpp}`, `GestureInputPolicy.h`, `WinCallbackGuard.h`, `MouseFeedbackOverlayBase.cpp`, `SpotlightOverlayRenderer.cpp`, 14 处常驻 `WndProc`)**：
   - **实机 Minidump 铁证 (`Tools3000_crash_20261212_190003.dmp` + WER 4/4 同签名)**：`GestureTrailOverlay::overlayWndProc` 收到 `WM_DISPLAYCHANGE` 后进入 `handleDisplayChange()` 锁住非递归 `std::mutex m_renderMutex`，随后在锁内调用 `SetWindowPos` 同步重入同一线程 `overlayWndProc(WM_DPICHANGED)`，二次加锁抛出 `std::system_error(EDEADLK=36)` 穿出 `KiUserCallbackDispatcher`，触发 Windows x64 `0xC000041D (STATUS_FATAL_USER_CALLBACK_EXCEPTION)` 当场强杀进程；叠加两处放大器（空闲 15s 释放表面后早退条件 `&& (m_trailSwapChain || m_frontCtx.surface)` 为假导致同分辨率也强调 `SetWindowPos`；息屏/合盖 `SM_CXVIRTUALSCREEN == 0` 被钳成 `1x1` 致亮屏必然跨 DPI 重入）。

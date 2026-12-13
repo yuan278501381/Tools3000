@@ -19,13 +19,13 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Yy1 (GitHub yuan278501381)\0"
             VALUE "FileDescription", "@TOOLS3000_FILE_DESCRIPTION@\0"
-            VALUE "FileVersion", "@PROJECT_VERSION@.0\0"
+            VALUE "FileVersion", "@TOOLS3000_NUMERIC_VERSION@.0\0"
             VALUE "InternalName", "@TARGET@\0"
             VALUE "LegalCopyright", "Copyright (C) @TOOLS3000_COPYRIGHT_YEAR@ Yy1 (GitHub yuan278501381) <https://github.com/yuan278501381> & Tools3000 contributors\0"
             VALUE "LegalTrademarks", "Tools3000 by Yy1 (GitHub yuan278501381)\0"
             VALUE "OriginalFilename", "@TOOLS3000_ORIGINAL_FILENAME@\0"
             VALUE "ProductName", "Tools3000\0"
-            VALUE "ProductVersion", "@PROJECT_VERSION@.0\0"
+            VALUE "ProductVersion", "@TOOLS3000_PRODUCT_VERSION_STR@\0"
         END
     END
     BLOCK "VarFileInfo"
