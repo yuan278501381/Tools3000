@@ -1386,5 +1386,9 @@
   "Offline HD OCR ready & re-recognized": "오프라인 고정밀 OCR 준비 완료 및 재인식됨",
   "Re-recognizing...": "재인식 중...",
   "Download Failed · Retry": "다운로드 실패 · 재시도",
-  "Enable Offline HD OCR (~30MB)": "오프라인 고정밀 OCR 활성화 (~30MB)"
+  "Enable Offline HD OCR (~30MB)": "오프라인 고정밀 OCR 활성화 (~30MB)",
+  "Long Preview": "긴 미리보기",
+  "Reset": "초기화",
+  "Copy": "복사",
+  "Annotate": "주석"
 }

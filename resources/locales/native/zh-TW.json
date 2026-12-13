@@ -1386,5 +1386,9 @@
   "Offline HD OCR ready & re-recognized": "高精度離線引擎已就緒並已重新辨識",
   "Re-recognizing...": "高精度重辨識中...",
   "Download Failed · Retry": "下載失敗 · 重試",
-  "Enable Offline HD OCR (~30MB)": "啟用高精度離線 OCR (~30MB)"
+  "Enable Offline HD OCR (~30MB)": "啟用高精度離線 OCR (~30MB)",
+  "Long Preview": "長圖預覽",
+  "Reset": "重設",
+  "Copy": "複製",
+  "Annotate": "標註"
 }

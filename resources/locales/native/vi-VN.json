@@ -1386,5 +1386,9 @@
   "Offline HD OCR ready & re-recognized": "OCR HD ngoại tuyến đã sẵn sàng và nhận dạng lại",
   "Re-recognizing...": "Đang nhận dạng lại...",
   "Download Failed · Retry": "Tải thất bại · Thử lại",
-  "Enable Offline HD OCR (~30MB)": "Bật OCR HD ngoại tuyến (~30MB)"
+  "Enable Offline HD OCR (~30MB)": "Bật OCR HD ngoại tuyến (~30MB)",
+  "Long Preview": "Xem trước dài",
+  "Reset": "Đặt lại",
+  "Copy": "Sao chép",
+  "Annotate": "Chú thích"
 }

@@ -68,6 +68,10 @@ public:
     /// 在主线程打开统一 SSOT 长截图裁切与全功能后置精修工作台
     bool show(const cv::Mat& stitchedImage, int frameCount, FinishCallback onFinish);
 
+    /// 为紧随其后的 show() 预置非破坏性初始裁切区间（由实时胶片舱传入，零破坏既有 ShowDelegate 签名）
+    void setPendingInitialCropRange(ScrollCropRange cropRange) noexcept;
+    bool consumePendingInitialCropRange(ScrollCropRange& outRange) noexcept;
+
     /// 关闭长截图精修工作台并释放 GPU 瓦片与重型缓冲区
     void hide();
 
@@ -116,6 +120,8 @@ private:
     ShowDelegate m_showDelegate;
     HideDelegate m_hideDelegate;
     IsVisibleDelegate m_isVisibleDelegate;
+    ScrollCropRange m_pendingInitialCrop{};
+    bool m_hasPendingInitialCrop = false;
 };
 
 } // namespace tools3000::capture

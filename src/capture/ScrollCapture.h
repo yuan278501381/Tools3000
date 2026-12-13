@@ -48,12 +48,13 @@ enum class ScrollRuntimeState {
 
 /// 长截图结束动作意图
 enum class ScrollFinishAction {
-    Confirm,    // 完成并按默认设置复制/自动保存
+    Confirm,    // 完成并按默认设置复制/自动保存（零切屏直出）
     Copy,       // 显式完成并强制复制到剪贴板 (Ctrl+C)
     Pin,        // 完成并立即置顶贴图 (Ctrl+T)
     SaveAs,     // 完成并弹出另存为对话框 (Ctrl+S)
     QuickSave,  // 一键快速保存到默认目录 (Ctrl+Shift+S)
     Cancelled,  // 用户主动取消并丢弃本次采集 (Esc)
+    Annotate,   // 按需打开全功能长图精修与标注工作台（保留完整原图与当前首尾裁切点）
 };
 
 /// 长截图选项
@@ -82,9 +83,19 @@ struct ScrollCaptureResult {
     bool success = false;
     bool cancelled = false;
     ScrollFinishAction action = ScrollFinishAction::Confirm;
-    cv::Mat stitchedImage;          // 拼接后的完整图像
+    cv::Mat stitchedImage;          // 拼接后的最终图像（Annotate 模式保留完整未裁切原图）
     int frameCount = 0;             // 实际捕获帧数
+    int cropTopRow = 0;             // 实时胶片舱原位首尾裁切起始行（0 表示未修改顶部）
+    int cropBottomRow = 0;          // 实时胶片舱原位首尾裁切结束行（0 表示完整到底部）
     std::string errorMessage;
+};
+
+/// 实时全景缩略胶片快照（恒定窄宽 + 有界高度，不破坏 32 MiB 分段暂存与有界尾部预览契约）
+struct ScrollFilmstripSnapshot {
+    cv::Mat bgra;                   // BGRA 全景缩略带（从第 1 行到当前最后 1 行）
+    int fullWidth = 0;              // 对应原图总宽度
+    int fullHeight = 0;             // 对应原图总高度
+    std::uint64_t revision = 0;     // 增量变更代际号
 };
 
 /// 相邻两帧滚动过渡分析结果
@@ -160,6 +171,13 @@ public:
     bool wasPausedByUserWheel() const noexcept { return m_pausedByUserWheel.load(std::memory_order_acquire); }
     SIZE stitchedDimensions() const;
 
+    /// 获取当前实时全景缩略胶片快照（若 revision 未变化则直接返回 false，零拷贝）
+    bool copyFilmstripSnapshot(ScrollFilmstripSnapshot& outSnapshot, std::uint64_t knownRevision = 0) const;
+
+    /// 同步侧边胶片舱原位顶/底裁切区间（原图像素行号，[0, 0] 表示未裁切）
+    void setPendingCropRows(int topRow, int bottomRow) noexcept;
+    std::pair<int, int> pendingCropRows() const noexcept;
+
 private:
     ScrollCapture() = default;
     ~ScrollCapture() {
@@ -192,7 +210,11 @@ private:
     void deliverCompletion(const std::string& error = {});
     bool spillResidentSegments();
     bool appendSpilledSegment(const cv::Mat& segment);
+    void appendFilmstripSegmentLocked(const cv::Mat& segment, int trimPrevRows, int totalRowsAfter);
     void clearStorage();
+
+    static constexpr int kFilmstripMaxWidthPx = 220;
+    static constexpr int kFilmstripMaxHeightPx = 4096;
 
     struct SpilledSegment {
         std::uint64_t offset = 0;
@@ -228,6 +250,10 @@ private:
     std::atomic<bool> m_pausedByUserWheel{false};
     std::atomic<bool> m_completionDelivered{false};
     std::atomic<bool> m_suppressCompletion{false};
+    cv::Mat m_filmstripBgra;
+    std::uint64_t m_filmstripRevision = 0;
+    std::atomic<int> m_pendingCropTopRow{0};
+    std::atomic<int> m_pendingCropBottomRow{0};
     ScrollProgressCallback m_progressCb;
     std::function<void(const ScrollCaptureResult&)> m_completionCb;
 };

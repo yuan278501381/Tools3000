@@ -1386,5 +1386,9 @@
   "Offline HD OCR ready & re-recognized": "المحرك الدقيق دون اتصال جاهز وتمت إعادة التعرف",
   "Re-recognizing...": "جارٍ إعادة التعرف...",
   "Download Failed · Retry": "فشل التنزيل · إعادة المحاولة",
-  "Enable Offline HD OCR (~30MB)": "تفعيل التعرف الدقيق دون اتصال (~30MB)"
+  "Enable Offline HD OCR (~30MB)": "تفعيل التعرف الدقيق دون اتصال (~30MB)",
+  "Long Preview": "معاينة طويلة",
+  "Reset": "إعادة تعيين",
+  "Copy": "نسخ",
+  "Annotate": "تعليق توضيحي"
 }

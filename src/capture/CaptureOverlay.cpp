@@ -1072,6 +1072,15 @@ bool CaptureOverlay::startEditLongImage(
     m_state.lastMousePos = m_state.currentCursor;
     m_state.dragStart = {0, 0};
     m_state.dragEnd = {m_state.frozenScreen.cols, m_state.frozenScreen.rows};
+    ScrollCropRange initialCrop{};
+    if (ScrollCaptureEditorOverlay::instance().consumePendingInitialCropRange(initialCrop)) {
+        const auto clamped = ScrollCaptureEditorOverlay::clampScrollCropRange(
+            initialCrop, m_state.frozenScreen.cols, m_state.frozenScreen.rows);
+        if (clamped.croppedWidth() > 0 && clamped.croppedHeight() > 0) {
+            m_state.dragStart = {clamped.leftCol, clamped.topRow};
+            m_state.dragEnd = {clamped.rightCol, clamped.bottomRow};
+        }
+    }
 
     m_state.longCanvas.active = true;
     m_state.longCanvas.frameCount = std::max(1, frameCount);
