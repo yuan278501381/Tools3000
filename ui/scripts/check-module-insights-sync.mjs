@@ -24,6 +24,8 @@ const ALIAS_TO_CANONICAL = new Map([
   ['keyboardremapper', 'keyboard_remapper'],
   ['filelocksmith', 'file_locksmith'],
   ['quicklook', 'quick_look'],
+  ['todo_list', 'todo'],
+  ['todolist', 'todo'],
 ]);
 
 function readUtf8(relPath) {

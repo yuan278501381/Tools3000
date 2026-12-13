@@ -26,15 +26,16 @@ use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
 use tools3000_settings_model::normalize_plugin_id;
 
 use super::{
-    icon_button, metric_tile, std_button, t3k_btn_icon, ActiveModal, SettingsAppView,
+    flat_trash_button, icon_button, metric_tile, selectable_chip, std_button, t3k_btn_icon,
+    ActiveModal, SettingsAppView,
 };
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{detect_system_dark_mode, hex_alpha, GpuiPalette, ACCENT_PRESETS};
 use crate::ui_primitives::{
-    elevated_card, gradient_hero_card, header_icon_badge, kbd_combo, mono_nav_icon,
-    pipeline_flow_chips, pulsing_status_pill, section_heading, status_pill, BTN_H_COMPACT,
-    BTN_H_STANDARD,
+    brand_logo_badge, elevated_card, flat_divider, gradient_hero_card, kbd_combo, mono_nav_icon,
+    pipeline_flow_chips, pulsing_status_pill, section_heading, segmented_item, segmented_track,
+    status_pill, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
 };
 use crate::window_shell::current_working_set_mb;
 
@@ -190,11 +191,16 @@ impl SettingsAppView {
         is_narrow: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme_cards: &[(&str, &str, &str, bool, bool)] = &[
-            ("system", "跟随系统", "日夜自动同步", false, true),
-            ("light", "雪花石浅色", "通透明净工坊", false, false),
-            ("dark", "黑曜微晶深色", "低眩光专注夜空", true, false),
+        let theme_cards: &[(&str, &str, bool, bool)] = &[
+            ("system", "跟随系统", false, true),
+            ("light", "浅色模式", false, false),
+            ("dark", "深色模式", true, false),
         ];
+        let active_accent_label = ACCENT_PRESETS
+            .iter()
+            .find(|s| s.id == self.accent)
+            .map(|s| s.label_zh)
+            .unwrap_or("沉静蓝");
 
         let data_dir = self
             .domains
@@ -227,12 +233,12 @@ impl SettingsAppView {
             .unwrap_or_default();
 
         v_flex()
-            .gap(px(18.0))
-            // 1. 外观与材质（3 仿真窗体预览卡 + 6 色强调珠）
+            .gap(px(16.0))
+            // 1. 外观与材质（Arke 精致中性主题小方卡 + 单行 20px 强调色点）
             .child(
                 elevated_card(pal)
-                    .p(px(20.0))
-                    .gap(px(16.0))
+                    .p(px(16.0))
+                    .gap(px(14.0))
                     .child(
                         h_flex()
                             .items_center()
@@ -242,8 +248,8 @@ impl SettingsAppView {
                             .child(
                                 v_flex()
                                     .gap(px(2.0))
-                                    .child(div().text_size(px(15.0)).font_weight(FontWeight::BOLD).child("外观与材质"))
-                                    .child(div().text_size(px(12.5)).text_color(pal.text_secondary).child("深浅双主题与 6 款高定主题强调色全域即时联动")),
+                                    .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("外观与材质"))
+                                    .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("深浅纯中性纸张双主题与 6 款工程强调色全域即时联动")),
                             )
                             .child(
                                 std_button("gen-reopen-onboarding", "重开新手引导", BTN_H_COMPACT)
@@ -259,58 +265,69 @@ impl SettingsAppView {
                             .flex()
                             .when(is_narrow, |d| d.flex_col())
                             .when(!is_narrow, |d| d.flex_row())
-                            .gap(px(12.0))
-                            .children(theme_cards.iter().map(|(mid, label, sub, is_dark, is_split)| {
+                            .gap(px(10.0))
+                            .children(theme_cards.iter().map(|(mid, label, is_dark, is_split)| {
                                 let selected = self.theme_mode == *mid;
                                 let mode_id = (*mid).to_string();
                                 let render_mini_pane = |dark_side: bool| {
-                                    let bg = if dark_side { rgb(0x0E131E) } else { rgb(0xF3F5F9) };
-                                    let side_bg = if dark_side { rgb(0x141B29) } else { rgb(0xE6EAF2) };
-                                    let card_bg = if dark_side { rgb(0x1B2334) } else { rgb(0xFFFFFF) };
-                                    let line_col = if dark_side { rgb(0x334155) } else { rgb(0xCBD5E1) };
+                                    let frame_bg = if dark_side { rgb(0x101012) } else { rgb(0xF3F3F3) };
+                                    let paper_bg = if dark_side { rgb(0x18191B) } else { rgb(0xFBFBFB) };
+                                    let card_bg = if dark_side { rgb(0x1F2024) } else { rgb(0xFFFFFF) };
+                                    let line_col = if dark_side { rgb(0x3F3F46) } else { rgb(0xD4D4D4) };
                                     h_flex()
                                         .flex_1()
                                         .h_full()
-                                        .bg(bg)
+                                        .bg(frame_bg)
+                                        .p(px(4.0))
+                                        .gap(px(4.0))
                                         .child(
                                             v_flex()
-                                                .w(px(28.0))
+                                                .w(px(20.0))
                                                 .h_full()
-                                                .bg(side_bg)
-                                                .p(px(6.0))
-                                                .gap(px(4.0))
-                                                .child(div().w(px(14.0)).h(px(4.0)).rounded(px(2.0)).bg(pal.accent))
-                                                .child(div().w(px(12.0)).h(px(3.0)).rounded(px(2.0)).bg(line_col))
-                                                .child(div().w(px(10.0)).h(px(3.0)).rounded(px(2.0)).bg(line_col)),
+                                                .pt(px(2.0))
+                                                .gap(px(3.5))
+                                                .child(div().w(px(14.0)).h(px(3.5)).rounded(px(1.5)).bg(pal.accent))
+                                                .child(div().w(px(12.0)).h(px(2.5)).rounded(px(1.5)).bg(line_col))
+                                                .child(div().w(px(10.0)).h(px(2.5)).rounded(px(1.5)).bg(line_col)),
                                         )
                                         .child(
                                             v_flex()
                                                 .flex_1()
-                                                .p(px(7.0))
-                                                .gap(px(5.0))
+                                                .h_full()
+                                                .rounded(px(4.0))
+                                                .bg(paper_bg)
+                                                .p(px(4.5))
+                                                .gap(px(3.5))
                                                 .child(
                                                     div()
                                                         .w_full()
-                                                        .h(px(22.0))
-                                                        .rounded(px(5.0))
+                                                        .h(px(14.0))
+                                                        .rounded(px(3.0))
                                                         .bg(card_bg)
-                                                        .p(px(5.0))
-                                                        .child(div().w(px(28.0)).h(px(5.0)).rounded(px(3.0)).bg(pal.accent)),
+                                                        .px(px(4.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .child(div().w(px(22.0)).h(px(3.5)).rounded(px(2.0)).bg(line_col)),
                                                 )
-                                                .child(div().w_full().flex_1().rounded(px(5.0)).bg(card_bg)),
+                                                .child(div().w_full().flex_1().rounded(px(3.0)).bg(card_bg)),
                                         )
                                 };
 
                                 v_flex()
                                     .id(SharedString::from(format!("theme-card-{mid}")))
+                                    .relative()
                                     .flex_1()
-                                    .p(px(10.0))
-                                    .rounded(px(12.0))
+                                    .p(px(8.0))
+                                    .rounded(px(R_CARD))
                                     .cursor_pointer()
-                                    .bg(if selected { pal.accent_soft } else { pal.surface_elevated })
-                                    .border_2()
-                                    .border_color(if selected { pal.accent } else { pal.border_hairline })
-                                    .gap(px(8.0))
+                                    .bg(pal.surface_bg)
+                                    .when(selected, |el| el.border(px(1.5)).border_color(pal.accent))
+                                    .when(!selected, |el| {
+                                        el.border_1()
+                                            .border_color(pal.border_subtle)
+                                            .hover(move |s| s.border_color(pal.border_strong))
+                                    })
+                                    .gap(px(7.0))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.theme_mode = mode_id.clone();
                                         let dark = match mode_id.as_str() {
@@ -329,58 +346,75 @@ impl SettingsAppView {
                                     }))
                                     .child(
                                         h_flex()
-                                            .h(px(64.0))
+                                            .h(px(48.0))
                                             .w_full()
-                                            .rounded(px(8.0))
+                                            .rounded(px(5.0))
                                             .overflow_hidden()
                                             .border_1()
-                                            .border_color(pal.border_subtle)
+                                            .border_color(pal.border_hairline)
                                             .child(render_mini_pane(*is_dark))
                                             .when(*is_split, |r| r.child(render_mini_pane(true))),
                                     )
                                     .child(
-                                        v_flex()
+                                        h_flex()
+                                            .w_full()
                                             .items_center()
-                                            .gap(px(1.0))
+                                            .justify_center()
+                                            .gap(px(5.0))
+                                            .when(selected, |r| {
+                                                r.child(
+                                                    div()
+                                                        .size(px(14.0))
+                                                        .rounded(px(99.0))
+                                                        .bg(pal.accent)
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(lucide_svg("check", 9.0).text_color(pal.on_accent)),
+                                                )
+                                            })
                                             .child(
                                                 div()
-                                                    .text_size(px(13.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(if selected { pal.accent } else { pal.text_primary })
+                                                    .text_size(px(12.5))
+                                                    .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                                    .text_color(if selected { pal.accent_text } else { pal.text_primary })
                                                     .child(*label),
-                                            )
-                                            .child(div().text_size(px(11.8)).text_color(pal.text_muted).child(*sub)),
+                                            ),
                                     )
                             })),
                     )
+                    .child(flat_divider(pal))
                     .child(
                         h_flex()
-                            .pt(px(8.0))
-                            .border_t_1()
-                            .border_color(pal.border_hairline)
                             .items_center()
                             .justify_between()
                             .flex_wrap()
                             .gap(px(10.0))
-                            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("全局主题强调色"))
+                            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).text_color(pal.text_primary).child("主题强调色"))
                             .child(
                                 h_flex()
-                                    .gap(px(8.0))
-                                    .flex_wrap()
+                                    .gap(px(6.0))
+                                    .items_center()
                                     .children(ACCENT_PRESETS.iter().map(|spec| {
                                         let active = self.accent == spec.id;
                                         let aid_s = spec.id.to_string();
-                                        h_flex()
+                                        let dot_hex = if pal.dark { spec.dark_hex } else { spec.hex };
+                                        let tip_lbl = spec.label_zh;
+                                        div()
                                             .id(SharedString::from(format!("accent-{}", spec.id)))
-                                            .h(px(32.0))
-                                            .px(px(11.0))
+                                            .size(px(26.0))
                                             .rounded(px(99.0))
-                                            .gap(px(6.0))
+                                            .flex()
                                             .items_center()
+                                            .justify_center()
                                             .cursor_pointer()
-                                            .bg(if active { pal.accent_soft } else { pal.surface_elevated })
-                                            .border_1()
-                                            .border_color(if active { pal.accent } else { pal.border_hairline })
+                                            .when(active, |el| el.border_2().border_color(rgb(dot_hex)))
+                                            .when(!active, |el| {
+                                                el.border_1()
+                                                    .border_color(gpui_kit::transparent_black())
+                                                    .hover(move |s| s.border_color(pal.border_strong))
+                                            })
+                                            .tooltip(move |w, cx| Tooltip::new(tip_lbl).build(w, cx))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.set_appearance(this.dark, aid_s.clone(), window, cx);
                                                 if is_ipc_connected() {
@@ -391,51 +425,46 @@ impl SettingsAppView {
                                                     );
                                                 }
                                             }))
-                                            .child(div().size(px(11.0)).rounded(px(99.0)).bg(rgb(spec.hex)))
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.5))
-                                                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                                    .text_color(if active { pal.accent } else { pal.text_primary })
-                                                    .child(spec.label_zh),
-                                            )
-                                    })),
+                                            .child(div().size(px(18.0)).rounded(px(99.0)).bg(rgb(dot_hex)))
+                                    }))
+                                    .child(
+                                        div()
+                                            .pl(px(6.0))
+                                            .text_size(px(12.2))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(active_accent_label),
+                                    ),
                             ),
                     ),
             )
-            // 2. 默认文件管理器与渲染引擎卡片
+            // 2. 默认文件管理器协同卡片（中性白底细描边芯片组，零蓝块）
             .child(
                 elevated_card(pal)
-                    .p(px(18.0))
-                    .gap(px(14.0))
+                    .p(px(16.0))
+                    .gap(px(12.0))
                     .child(
                         h_flex()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
-                            .gap(px(12.0))
+                            .gap(px(10.0))
                             .child(
-                                h_flex()
-                                    .gap(px(12.0))
-                                    .items_center()
-                                    .child(header_icon_badge("folder-open", pal, 36.0, 18.0))
-                                    .child(
-                                        v_flex()
-                                            .gap(px(2.0))
-                                            .child(div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child("默认文件管理器协同"))
-                                            .child(div().text_size(px(12.2)).text_color(pal.text_secondary).child(if fm_custom_exe.is_empty() {
-                                                format!("当前模式：{fm_mode}（用于秒搜、截图历史与目录定位打开）")
-                                            } else {
-                                                format!("当前自定义程序：{fm_custom_exe}")
-                                            })),
-                                    ),
+                                v_flex()
+                                    .gap(px(2.0))
+                                    .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("默认文件管理器协同"))
+                                    .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(if fm_custom_exe.is_empty() {
+                                        format!("当前模式：{fm_mode}（用于秒搜、截图历史与目录定位打开）")
+                                    } else {
+                                        format!("当前自定义程序：{fm_custom_exe}")
+                                    })),
                             )
                             .child(
                                 h_flex()
-                                    .gap(px(8.0))
+                                    .gap(px(6.0))
                                     .flex_wrap()
                                     .child(
-                                        std_button("fm-browse-exe", "浏览自定义 EXE", BTN_H_STANDARD)
+                                        std_button("fm-browse-exe", "浏览自定义 EXE", BTN_H_COMPACT)
                                             .outline()
                                             .icon(t3k_btn_icon("folder"))
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -454,7 +483,7 @@ impl SettingsAppView {
                                             })),
                                     )
                                     .child(
-                                        std_button("fm-test-open", "测试打开", BTN_H_STANDARD)
+                                        std_button("fm-test-open", "测试打开", BTN_H_COMPACT)
                                             .outline()
                                             .icon(t3k_btn_icon("external-link"))
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -470,7 +499,7 @@ impl SettingsAppView {
                     )
                     .child(
                         h_flex()
-                            .gap(px(8.0))
+                            .gap(px(6.0))
                             .flex_wrap()
                             .children(
                                 [
@@ -488,13 +517,12 @@ impl SettingsAppView {
                                         d.get("id").and_then(Value::as_str).map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
                                     });
                                     let next_id = id.to_string();
-                                    std_button(
+                                    selectable_chip(
                                         SharedString::from(format!("fm-mode-{id}")),
                                         if detected { format!("{lbl} · 已探测") } else { lbl.to_string() },
-                                        BTN_H_COMPACT,
+                                        active,
+                                        pal,
                                     )
-                                    .when(active, |b| b.primary())
-                                    .when(!active, |b| b.outline())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.invoke_host_action_and_refresh(
                                             "general.updateFileManagerConfig",
@@ -508,73 +536,72 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 3. 界面渲染引擎热切卡片 + 数据目录信息
+            // 3. 界面渲染引擎热切卡片 + 数据目录信息（中性分段器）
             .child(
                 elevated_card(pal)
-                    .p(px(18.0))
+                    .p(px(16.0))
                     .gap(px(12.0))
                     .child(
                         h_flex()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
-                            .gap(px(12.0))
+                            .gap(px(10.0))
                             .child(
-                                h_flex()
-                                    .gap(px(12.0))
-                                    .items_center()
-                                    .child(header_icon_badge("cpu", pal, 36.0, 18.0))
-                                    .child(
-                                        v_flex()
-                                            .gap(px(2.0))
-                                            .child(div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child("界面渲染引擎（原生 GPUI 与 WebView2 热切）"))
-                                            .child(div().text_size(px(12.2)).text_color(pal.text_secondary).child(format!(
-                                                "{} · {} · 当前宿主内存 {:.1} MB",
-                                                self.diag.gpu.primary_adapter_name,
-                                                if self.diag.warp_env_hint_applied { "WARP 软渲染" } else { "Direct3D 11 硬件加速" },
-                                                current_working_set_mb()
-                                            ))),
-                                    ),
+                                v_flex()
+                                    .gap(px(2.0))
+                                    .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("界面渲染引擎"))
+                                    .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(format!(
+                                        "{} · {} · 当前宿主内存 {:.1} MB",
+                                        self.diag.gpu.primary_adapter_name,
+                                        if self.diag.warp_env_hint_applied { "WARP 软渲染" } else { "D3D11 硬件加速" },
+                                        current_working_set_mb()
+                                    ))),
                             )
                             .child(
-                                h_flex()
-                                    .gap(px(8.0))
+                                segmented_track(pal)
                                     .child(
-                                        std_button("engine-gpui", "GPUI 0.3 原生", BTN_H_STANDARD)
-                                            .when(self.configured_engine == "gpui", |b| b.primary())
-                                            .when(self.configured_engine != "gpui", |b| b.outline())
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.switch_ui_engine("gpui", cx);
-                                            })),
+                                        segmented_item(
+                                            "engine-gpui",
+                                            "GPUI 0.3 原生",
+                                            self.configured_engine == "gpui",
+                                            26.0,
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.switch_ui_engine("gpui", cx);
+                                        })),
                                     )
                                     .child(
-                                        std_button("engine-webview2", "WebView2 经典", BTN_H_STANDARD)
-                                            .when(self.configured_engine == "webview2", |b| b.primary())
-                                            .when(self.configured_engine != "webview2", |b| b.outline())
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.switch_ui_engine("webview2", cx);
-                                            })),
+                                        segmented_item(
+                                            "engine-webview2",
+                                            "WebView2 经典",
+                                            self.configured_engine == "webview2",
+                                            26.0,
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.switch_ui_engine("webview2", cx);
+                                        })),
                                     ),
                             ),
                     )
+                    .child(flat_divider(pal))
                     .child(
                         h_flex()
-                            .pt(px(10.0))
-                            .border_t_1()
-                            .border_color(pal.border_hairline)
                             .items_center()
                             .justify_between()
                             .flex_wrap()
-                            .gap(px(10.0))
+                            .gap(px(8.0))
                             .child(
                                 h_flex()
-                                    .gap(px(8.0))
+                                    .gap(px(7.0))
                                     .items_center()
-                                    .child(lucide_svg("hard-drive", 15.0).text_color(pal.text_muted))
+                                    .child(lucide_svg("hard-drive", 14.0).text_color(pal.text_muted))
                                     .child(div().text_size(px(12.2)).text_color(pal.text_secondary).child(format!("配置与数据目录：{data_dir}"))),
                             )
                             .child(
-                                std_button("gen-open-datadir", "打开数据目录", BTN_H_COMPACT)
+                                std_button("gen-open-datadir", "打开目录", BTN_H_COMPACT)
                                     .ghost()
                                     .icon(t3k_btn_icon("external-link"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -607,35 +634,29 @@ impl SettingsAppView {
         ];
 
         elevated_card(pal)
-            .p(px(20.0))
-            .gap(px(14.0))
+            .p(px(16.0))
+            .gap(px(12.0))
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
                     .flex_wrap()
-                    .gap(px(12.0))
+                    .gap(px(10.0))
                     .child(
-                        h_flex()
-                            .gap(px(12.0))
-                            .items_center()
-                            .child(header_icon_badge("cloud", pal, 38.0, 19.0))
-                            .child(
-                                v_flex()
-                                    .gap(px(2.0))
-                                    .child(div().text_size(px(15.0)).font_weight(FontWeight::BOLD).child("三通道云端配置备份与加密同步"))
-                                    .child(div().text_size(px(12.2)).text_color(pal.text_secondary).child(
-                                        self.backup_last_status
-                                            .clone()
-                                            .unwrap_or_else(|| "支持本地同步盘 / WebDAV / S3·R2·OSS，端到端 AES-256-GCM 加密".into()),
-                                    )),
-                            ),
+                        v_flex()
+                            .gap(px(2.0))
+                            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("三通道云端配置备份与加密同步"))
+                            .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(
+                                self.backup_last_status
+                                    .clone()
+                                    .unwrap_or_else(|| "支持本地同步盘 / WebDAV / S3·R2·OSS，端到端 AES-256-GCM 加密".into()),
+                            )),
                     )
                     .child(
                         h_flex()
-                            .gap(px(10.0))
+                            .gap(px(8.0))
                             .items_center()
-                            .child(div().text_size(px(12.5)).text_color(pal.text_secondary).child("启用云备份"))
+                            .child(div().text_size(px(12.2)).text_color(pal.text_secondary).child("启用云备份"))
                             .child(
                                 Switch::new("bak-master-en")
                                     .checked(self.backup_enabled)
@@ -646,26 +667,25 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 三通道切换条
+            // 三通道中性灰白分段切换条（彻底消灭超宽刺眼蓝条）
             .child(
-                h_flex()
-                    .p(px(3.5))
-                    .rounded(px(10.0))
-                    .bg(pal.surface_elevated)
-                    .border_1()
-                    .border_color(pal.border_hairline)
-                    .gap(px(4.0))
+                segmented_track(pal)
+                    .w_full()
                     .children(providers.iter().map(|(pid, lbl)| {
                         let active = self.backup_provider == *pid;
                         let next_p = (*pid).to_string();
-                        std_button(SharedString::from(format!("bak-prov-{pid}")), *lbl, BTN_H_COMPACT)
-                            .flex_1()
-                            .when(active, |b| b.primary())
-                            .when(!active, |b| b.ghost())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.backup_provider = next_p.clone();
-                                cx.notify();
-                            }))
+                        segmented_item(
+                            SharedString::from(format!("bak-prov-{pid}")),
+                            *lbl,
+                            active,
+                            26.0,
+                            pal,
+                        )
+                        .flex_1()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.backup_provider = next_p.clone();
+                            cx.notify();
+                        }))
                     })),
             )
             // 通道表单主体
@@ -848,15 +868,11 @@ impl SettingsAppView {
                     )
                     .into_any_element(),
             })
-            // 端到端加密与保留策略
+            // 端到端加密与保留策略（扁平细线分隔，零盒中套盒）
+            .child(flat_divider(pal))
             .child(
                 v_flex()
-                    .p(px(12.0))
-                    .rounded(px(10.0))
-                    .bg(pal.surface_elevated)
-                    .border_1()
-                    .border_color(pal.border_hairline)
-                    .gap(px(10.0))
+                    .gap(px(9.0))
                     .child(
                         h_flex()
                             .items_center()
@@ -865,10 +881,10 @@ impl SettingsAppView {
                             .gap(px(10.0))
                             .child(
                                 h_flex()
-                                    .gap(px(8.0))
+                                    .gap(px(7.0))
                                     .items_center()
-                                    .child(lucide_svg("shield", 15.0).text_color(pal.accent))
-                                    .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child("AES-256-GCM 端到端加密备份")),
+                                    .child(lucide_svg("shield", 14.0).text_color(pal.text_secondary))
+                                    .child(div().text_size(px(12.8)).font_weight(FontWeight::SEMIBOLD).child("AES-256-GCM 端到端加密备份")),
                             )
                             .child(
                                 h_flex()
@@ -878,7 +894,7 @@ impl SettingsAppView {
                                         h_flex()
                                             .gap(px(6.0))
                                             .items_center()
-                                            .child(div().text_size(px(12.2)).text_color(pal.text_secondary).child("退出自动备份"))
+                                            .child(div().text_size(px(12.0)).text_color(pal.text_secondary).child("退出自动备份"))
                                             .child(
                                                 Switch::new("bak-auto-exit")
                                                     .checked(self.backup_auto_on_exit)
@@ -902,10 +918,10 @@ impl SettingsAppView {
                         col.child(Input::new(&self.backup_passphrase_input).cleanable(true).mask_toggle())
                     }),
             )
-            // 操作按钮条
+            // 操作按钮条（唯一主色按钮「保存备份配置」，其余中性描边）
             .child(
                 h_flex()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
                     .flex_wrap()
                     .child(
                         std_button("bak-save-btn", "保存备份配置", BTN_H_STANDARD)
@@ -962,26 +978,30 @@ impl SettingsAppView {
                             })),
                     ),
             )
-            // 已拉取的云端快照列表（支持一键恢复）
+            // 已拉取的云端快照列表（1px 扁平无嵌套行）
             .when(!self.backup_snapshots.is_empty(), |col| {
                 col.child(
                     v_flex()
-                        .gap(px(6.0))
-                        .pt(px(8.0))
-                        .border_t_1()
-                        .border_color(pal.border_hairline)
-                        .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child(format!("可用云端快照 ({})", self.backup_snapshots.len())))
+                        .pt(px(4.0))
+                        .child(flat_divider(pal))
+                        .child(
+                            div()
+                                .py(px(8.0))
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_muted)
+                                .child(format!("可用云端快照 ({})", self.backup_snapshots.len())),
+                        )
                         .children(self.backup_snapshots.iter().enumerate().map(|(i, snap)| {
                             let sid = snap.get("id").or_else(|| snap.get("snapshotId")).and_then(Value::as_str).unwrap_or("").to_string();
                             let title = snap.get("createdAt").or_else(|| snap.get("name")).and_then(Value::as_str).unwrap_or(&sid).to_string();
                             let sid_btn = sid.clone();
                             h_flex()
-                                .px(px(12.0))
-                                .py(px(8.0))
-                                .rounded(px(9.0))
-                                .bg(pal.surface_elevated)
-                                .border_1()
-                                .border_color(pal.border_hairline)
+                                .h(px(36.0))
+                                .px(px(6.0))
+                                .rounded(px(R_CONTROL))
+                                .when(i > 0, |r| r.border_t_1().border_color(pal.divider))
+                                .hover(move |s| s.bg(pal.wash))
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.0))
@@ -989,7 +1009,7 @@ impl SettingsAppView {
                                     h_flex()
                                         .gap(px(8.0))
                                         .items_center()
-                                        .child(lucide_svg("archive", 15.0).text_color(pal.accent))
+                                        .child(lucide_svg("archive", 14.0).text_color(pal.text_muted))
                                         .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(title)),
                                 )
                                 .child(
@@ -1039,24 +1059,13 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         elevated_card(pal)
-            .p(px(18.0))
+            .p(px(16.0))
             .gap(px(12.0))
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .gap(px(10.0))
-                            .items_center()
-                            .child(header_icon_badge("shield", pal, 34.0, 17.0))
-                            .child(
-                                v_flex()
-                                    .gap(px(2.0))
-                                    .child(div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child("全局免打扰排除应用名单"))
-                                    .child(div().text_size(px(12.0)).text_color(pal.text_secondary).child("当以下进程位于前台时，自动静默全局热键与输入钩子（如全屏竞技游戏、专业软件）")),
-                            ),
-                    ),
+                v_flex()
+                    .gap(px(2.0))
+                    .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("全局免打扰排除应用名单"))
+                    .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("当以下进程位于前台时，自动静默全局热键与输入钩子（如全屏竞技游戏、专业软件）")),
             )
             .child(
                 h_flex()
@@ -1064,7 +1073,7 @@ impl SettingsAppView {
                     .child(div().flex_1().child(Input::new(&self.global_excl_input).cleanable(true)))
                     .child(
                         std_button("add-global-excl", "添加排除进程", BTN_H_STANDARD)
-                            .primary()
+                            .outline()
                             .icon(t3k_btn_icon("plus"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let proc_name = this.global_excl_input.read(cx).value().trim().to_string();
@@ -1088,42 +1097,48 @@ impl SettingsAppView {
             )
             .child(if self.global_exclusions.is_empty() {
                 div()
-                    .text_size(px(12.2))
+                    .text_size(px(12.0))
                     .text_color(pal.text_muted)
                     .child("暂无自定义排除应用；在上方输入进程名（例如 game.exe）即可添加")
                     .into_any_element()
             } else {
-                h_flex()
-                    .gap(px(8.0))
-                    .flex_wrap()
+                v_flex()
+                    .child(flat_divider(pal))
                     .children(self.global_exclusions.iter().enumerate().map(|(i, app)| {
                         let app_rm = app.clone();
                         h_flex()
-                            .h(px(30.0))
-                            .px(px(10.0))
-                            .rounded(px(99.0))
-                            .bg(pal.surface_elevated)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .gap(px(6.0))
+                            .h(px(34.0))
+                            .px(px(6.0))
+                            .rounded(px(R_CONTROL))
+                            .when(i > 0, |r| r.border_t_1().border_color(pal.divider))
+                            .hover(move |s| s.bg(pal.wash))
                             .items_center()
-                            .child(div().text_size(px(12.2)).font_weight(FontWeight::MEDIUM).child(app.clone()))
+                            .justify_between()
+                            .gap(px(8.0))
                             .child(
-                                div()
-                                    .id(SharedString::from(format!("rm-gexcl-{i}")))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.global_exclusions.retain(|a| !a.eq_ignore_ascii_case(&app_rm));
-                                        let next_list = this.global_exclusions.clone();
-                                        this.invoke_host_action(
-                                            "hotkey.setGlobalExclusions",
-                                            json!({ "apps": next_list }),
-                                            "已移除全局排除应用".into(),
-                                            cx,
-                                        );
-                                        cx.notify();
-                                    }))
-                                    .child(lucide_svg("x", 13.0).text_color(pal.text_muted)),
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .child(lucide_svg("shield", 13.5).text_color(pal.text_muted))
+                                    .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(app.clone())),
+                            )
+                            .child(
+                                flat_trash_button(
+                                    SharedString::from(format!("rm-gexcl-{i}")),
+                                    "移除此排除应用",
+                                    pal,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.global_exclusions.retain(|a| !a.eq_ignore_ascii_case(&app_rm));
+                                    let next_list = this.global_exclusions.clone();
+                                    this.invoke_host_action(
+                                        "hotkey.setGlobalExclusions",
+                                        json!({ "apps": next_list }),
+                                        "已移除全局排除应用".into(),
+                                        cx,
+                                    );
+                                    cx.notify();
+                                })),
                             )
                     }))
                     .into_any_element()
@@ -1164,8 +1179,8 @@ impl SettingsAppView {
             .when(self.plugins_restart_required, |col| {
                 col.child(
                     h_flex()
-                        .p(px(14.0))
-                        .rounded(px(12.0))
+                        .p(px(12.0))
+                        .rounded(px(R_CARD))
                         .bg(pal.accent_soft)
                         .border_1()
                         .border_color(pal.accent_border)
@@ -1174,13 +1189,13 @@ impl SettingsAppView {
                         .gap(px(12.0))
                         .child(
                             h_flex()
-                                .gap(px(10.0))
+                                .gap(px(8.0))
                                 .items_center()
-                                .child(lucide_svg("circle-alert", 18.0).text_color(pal.accent))
-                                .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child("部分底层模块变更需要重启 Tools3000 主程序后完全生效")),
+                                .child(lucide_svg("circle-alert", 16.0).text_color(pal.accent_text))
+                                .child(div().text_size(px(12.8)).font_weight(FontWeight::SEMIBOLD).child("部分底层模块变更需要重启 Tools3000 主程序后完全生效")),
                         )
                         .child(
-                            std_button("plugins-restart-app", "立即重启生效", BTN_H_STANDARD)
+                            std_button("plugins-restart-app", "立即重启生效", BTN_H_COMPACT)
                                 .primary()
                                 .icon(t3k_btn_icon("refresh-cw"))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1189,7 +1204,7 @@ impl SettingsAppView {
                         ),
                 )
             })
-            // 顶部统计与筛选栏
+            // 顶部统计与中性分段筛选栏（零蓝块）
             .child(
                 h_flex()
                     .items_center()
@@ -1197,25 +1212,27 @@ impl SettingsAppView {
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(
-                        h_flex()
-                            .gap(px(8.0))
-                            .children([
-                                ("all", format!("全部 ({total_count})")),
-                                ("enabled", format!("已启用 ({enabled_count})")),
-                                ("disabled", format!("已停用 ({})", total_count.saturating_sub(enabled_count))),
-                            ].into_iter().map(|(fid, lbl)| {
-                                let active = self.plugins_filter == fid;
-                                std_button(SharedString::from(format!("plg-flt-{fid}")), lbl, BTN_H_STANDARD)
-                                    .when(active, |b| b.primary())
-                                    .when(!active, |b| b.outline())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.plugins_filter = fid;
-                                        cx.notify();
-                                    }))
-                            })),
+                        segmented_track(pal).children([
+                            ("all", format!("全部 ({total_count})")),
+                            ("enabled", format!("已启用 ({enabled_count})")),
+                            ("disabled", format!("已停用 ({})", total_count.saturating_sub(enabled_count))),
+                        ].into_iter().map(|(fid, lbl)| {
+                            let active = self.plugins_filter == fid;
+                            segmented_item(
+                                SharedString::from(format!("plg-flt-{fid}")),
+                                lbl,
+                                active,
+                                26.0,
+                                pal,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.plugins_filter = fid;
+                                cx.notify();
+                            }))
+                        })),
                     )
                     .child(
-                        std_button("plg-refresh", "刷新模块状态", BTN_H_STANDARD)
+                        std_button("plg-refresh", "刷新模块状态", BTN_H_COMPACT)
                             .ghost()
                             .icon(t3k_btn_icon("refresh-cw"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1242,7 +1259,7 @@ impl SettingsAppView {
                 }
                 Some(
                     v_flex()
-                        .gap(px(8.0))
+                        .gap(px(7.0))
                         .child(section_heading(*dom_title, pal))
                         .child(
                             elevated_card(pal).overflow_hidden().children(items.into_iter().enumerate().map(|(idx, m)| {
@@ -1254,49 +1271,49 @@ impl SettingsAppView {
 
                                 v_flex()
                                     .w_full()
-                                    .px(px(18.0))
-                                    .py(px(14.0))
-                                    .when(idx > 0, |el| el.border_t_1().border_color(pal.border_hairline))
-                                    .gap(px(12.0))
+                                    .px(px(16.0))
+                                    .py(px(12.0))
+                                    .when(idx > 0, |el| el.border_t_1().border_color(pal.divider))
+                                    .gap(px(10.0))
                                     .child(
                                         h_flex()
                                             .items_center()
                                             .justify_between()
                                             .flex_wrap()
-                                            .gap(px(12.0))
+                                            .gap(px(10.0))
                                             .child(
                                                 h_flex()
                                                     .flex_1()
-                                                    .min_w(px(240.0))
-                                                    .gap(px(12.0))
+                                                    .min_w(px(220.0))
+                                                    .gap(px(10.0))
                                                     .items_center()
-                                                    .child(mono_nav_icon(m.icon, enabled, pal, 19.0))
+                                                    .child(mono_nav_icon(m.icon, enabled, pal, 16.0))
                                                     .child(
                                                         v_flex()
                                                             .flex_1()
-                                                            .gap(px(2.5))
+                                                            .gap(px(2.0))
                                                             .child(
                                                                 h_flex()
-                                                                    .gap(px(8.0))
+                                                                    .gap(px(7.0))
                                                                     .items_center()
-                                                                    .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child(m.name_zh))
+                                                                    .child(div().text_size(px(13.2)).font_weight(FontWeight::SEMIBOLD).child(m.name_zh))
                                                                     .child(status_pill(
                                                                         if enabled { pal.success } else { pal.text_muted },
                                                                         if enabled { "运行中" } else { "已停用" },
                                                                         pal,
                                                                     )),
                                                             )
-                                                            .child(div().text_size(px(12.2)).text_color(pal.text_secondary).child(m.desc_zh)),
+                                                            .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(m.desc_zh)),
                                                     ),
                                             )
                                             .child(
                                                 h_flex()
-                                                    .gap(px(10.0))
+                                                    .gap(px(8.0))
                                                     .items_center()
                                                     .when(enabled && page_target.is_some(), |r| {
                                                         let target = page_target.unwrap();
                                                         r.child(
-                                                            std_button(SharedString::from(format!("plg-go-{mod_id}")), "直达配置", BTN_H_COMPACT)
+                                                            std_button(SharedString::from(format!("plg-go-{mod_id}")), "配置", BTN_H_COMPACT)
                                                                 .outline()
                                                                 .icon(t3k_btn_icon("arrow-up-right"))
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1313,23 +1330,27 @@ impl SettingsAppView {
                                                     ),
                                             ),
                                     )
-                                    // QuickLook 专属内嵌 4 第三方文件管理器适配开关
+                                    // QuickLook 4 第三方文件管理器适配开关（扁平细线分隔，彻底去除双层盒中套盒）
                                     .when(is_ql && enabled, |card| {
                                         card.child(
                                             v_flex()
-                                                .p(px(12.0))
-                                                .rounded(px(10.0))
-                                                .bg(pal.surface_elevated)
-                                                .border_1()
-                                                .border_color(pal.border_hairline)
-                                                .gap(px(8.0))
-                                                .child(div().text_size(px(12.2)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("第三方文件管理器空格预览适配"))
+                                                .pl(px(28.0))
+                                                .gap(px(6.0))
+                                                .child(flat_divider(pal))
+                                                .child(
+                                                    div()
+                                                        .pt(px(2.0))
+                                                        .text_size(px(11.8))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_muted)
+                                                        .child("第三方文件管理器空格预览适配"),
+                                                )
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .when(is_narrow, |d| d.flex_col())
                                                         .when(!is_narrow, |d| d.flex_row().flex_wrap())
-                                                        .gap(px(10.0))
+                                                        .gap(px(14.0))
                                                         .children(ql_adapters.iter().map(|(key, lbl)| {
                                                             let checked = self
                                                                 .quicklook_adapters
@@ -1338,15 +1359,9 @@ impl SettingsAppView {
                                                                 .unwrap_or(true);
                                                             let k_str = *key;
                                                             h_flex()
-                                                                .px(px(12.0))
-                                                                .py(px(8.0))
-                                                                .rounded(px(8.0))
-                                                                .bg(pal.surface_bg)
-                                                                .border_1()
-                                                                .border_color(pal.border_hairline)
-                                                                .gap(px(10.0))
+                                                                .gap(px(8.0))
                                                                 .items_center()
-                                                                .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(*lbl))
+                                                                .child(div().text_size(px(12.2)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child(*lbl))
                                                                 .child(
                                                                     Switch::new(SharedString::from(format!("ql-ad-{k_str}")))
                                                                         .checked(checked)
@@ -1451,79 +1466,79 @@ impl SettingsAppView {
         }
 
         v_flex()
-            .gap(px(16.0))
-            // 健康概览 KPI 行 + 操作栏
+            .gap(px(14.0))
+            // 4 张扁平健康概览 KPI 卡（不再盒中套盒）
             .child(
-                elevated_card(pal)
-                    .p(px(18.0))
-                    .gap(px(14.0))
+                div()
+                    .flex()
+                    .when(is_narrow, |d| d.flex_col())
+                    .when(!is_narrow, |d| d.flex_row())
+                    .gap(px(10.0))
+                    .child(metric_tile("已生效热键", format!("{active_cnt} 条"), None, true, pal))
+                    .child(metric_tile("冲突告警", format!("{conflict_cnt} 条"), None, conflict_cnt > 0, pal))
+                    .child(metric_tile("未绑定", format!("{unbound_cnt} 条"), None, false, pal))
+                    .child(metric_tile("全局排除应用", format!("{} 个", self.global_exclusions.len()), None, false, pal)),
+            )
+            // 域筛选芯片条 + 操作按钮（零大蓝块）
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(8.0))
                     .child(
-                        div()
-                            .flex()
-                            .when(is_narrow, |d| d.flex_col())
-                            .when(!is_narrow, |d| d.flex_row())
-                            .gap(px(10.0))
-                            .child(metric_tile("已生效热键", format!("{active_cnt} 条"), None, true, pal))
-                            .child(metric_tile("冲突告警", format!("{conflict_cnt} 条"), None, conflict_cnt > 0, pal))
-                            .child(metric_tile("未绑定", format!("{unbound_cnt} 条"), None, false, pal))
-                            .child(metric_tile("全局排除应用", format!("{} 个", self.global_exclusions.len()), None, false, pal)),
+                        h_flex()
+                            .gap(px(6.0))
+                            .flex_wrap()
+                            .children(domain_tabs.iter().map(|(did, lbl)| {
+                                let active = self.hotkey_filter_domain == *did;
+                                selectable_chip(
+                                    SharedString::from(format!("hk-dom-{did}")),
+                                    *lbl,
+                                    active,
+                                    pal,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.hotkey_filter_domain = did;
+                                    cx.notify();
+                                }))
+                            })),
                     )
                     .child(
                         h_flex()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
+                            .gap(px(6.0))
                             .child(
-                                h_flex()
-                                    .gap(px(6.0))
-                                    .flex_wrap()
-                                    .children(domain_tabs.iter().map(|(did, lbl)| {
-                                        let active = self.hotkey_filter_domain == *did;
-                                        std_button(SharedString::from(format!("hk-dom-{did}")), *lbl, BTN_H_COMPACT)
-                                            .when(active, |b| b.primary())
-                                            .when(!active, |b| b.outline())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.hotkey_filter_domain = did;
-                                                cx.notify();
-                                            }))
+                                std_button("hk-recheck", "重新检测冲突", BTN_H_COMPACT)
+                                    .outline()
+                                    .icon(t3k_btn_icon("refresh-cw"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.fetch_domain_for_page("hotkeys", cx);
+                                        this.toast_text = Some(("已重新扫描全站快捷键注册与冲突状态".into(), false));
+                                        cx.notify();
                                     })),
                             )
                             .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .child(
-                                        std_button("hk-recheck", "重新检测冲突", BTN_H_STANDARD)
-                                            .outline()
-                                            .icon(t3k_btn_icon("refresh-cw"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.fetch_domain_for_page("hotkeys", cx);
-                                                this.toast_text = Some(("已重新扫描全站快捷键注册与冲突状态".into(), false));
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        std_button(
-                                            "hk-toggle-excl",
-                                            if self.hotkey_exclusions_open { "收起排除应用" } else { "管理排除应用" },
-                                            BTN_H_STANDARD,
-                                        )
-                                        .outline()
-                                        .icon(t3k_btn_icon("shield"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.hotkey_exclusions_open = !this.hotkey_exclusions_open;
-                                            cx.notify();
-                                        })),
-                                    ),
+                                std_button(
+                                    "hk-toggle-excl",
+                                    if self.hotkey_exclusions_open { "收起排除应用" } else { "管理排除应用" },
+                                    BTN_H_COMPACT,
+                                )
+                                .outline()
+                                .icon(t3k_btn_icon("shield"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.hotkey_exclusions_open = !this.hotkey_exclusions_open;
+                                    cx.notify();
+                                })),
                             ),
                     ),
             )
             .when(self.hotkey_exclusions_open, |col| {
                 col.child(self.render_global_exclusions_card(pal, cx))
             })
-            // 7 大业务域热键卡片
+            // 7 大业务域热键卡片（1px 扁平分隔行）
             .children(grouped.into_iter().map(|(title, list)| {
                 v_flex()
-                    .gap(px(8.0))
+                    .gap(px(7.0))
                     .child(section_heading(format!("{title} ({})", list.len()), pal))
                     .child(
                         elevated_card(pal).overflow_hidden().children(list.into_iter().enumerate().map(|(idx, it)| {
@@ -1537,21 +1552,22 @@ impl SettingsAppView {
 
                             h_flex()
                                 .w_full()
-                                .px(px(18.0))
-                                .py(px(12.0))
-                                .when(idx > 0, |r| r.border_t_1().border_color(pal.border_hairline))
+                                .px(px(16.0))
+                                .py(px(10.0))
+                                .when(idx > 0, |r| r.border_t_1().border_color(pal.divider))
+                                .hover(move |s| s.bg(pal.wash))
                                 .items_center()
                                 .justify_between()
                                 .gap(px(12.0))
                                 .child(
                                     v_flex()
                                         .flex_1()
-                                        .gap(px(2.0))
-                                        .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                                        .gap(px(1.5))
+                                        .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).child(name.clone()))
                                         .when(conflict, |c| {
                                             c.child(
                                                 div()
-                                                    .text_size(px(12.0))
+                                                    .text_size(px(11.8))
                                                     .text_color(pal.danger)
                                                     .child(format!("与系统或应用冲突：{conflict_with}")),
                                             )
@@ -1559,14 +1575,14 @@ impl SettingsAppView {
                                 )
                                 .child(
                                     h_flex()
-                                        .gap(px(8.0))
+                                        .gap(px(6.0))
                                         .items_center()
                                         .child(if is_rec {
                                             div()
                                                 .id(SharedString::from(format!("hkp-rec-{idx}-{name}")))
                                                 .h(px(BTN_H_STANDARD))
-                                                .px(px(14.0))
-                                                .rounded(px(9.0))
+                                                .px(px(12.0))
+                                                .rounded(px(R_CONTROL))
                                                 .bg(pal.accent_soft)
                                                 .border_1()
                                                 .border_color(pal.accent)
@@ -1578,9 +1594,9 @@ impl SettingsAppView {
                                                 }))
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.5))
+                                                        .text_size(px(12.2))
                                                         .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(pal.accent)
+                                                        .text_color(pal.accent_text)
                                                         .child("按下新组合键... (Esc 取消)"),
                                                 )
                                                 .into_any_element()
@@ -1588,12 +1604,12 @@ impl SettingsAppView {
                                             div()
                                                 .id(SharedString::from(format!("hkp-btn-{idx}-{name}")))
                                                 .h(px(BTN_H_STANDARD))
-                                                .px(px(10.0))
-                                                .rounded(px(9.0))
+                                                .px(px(9.0))
+                                                .rounded(px(R_CONTROL))
                                                 .bg(pal.surface_elevated)
                                                 .border_1()
                                                 .border_color(if conflict { pal.danger } else { pal.border_subtle })
-                                                .hover(|s| s.bg(pal.surface_hover).border_color(pal.accent_border))
+                                                .hover(move |s| s.bg(pal.wash).border_color(pal.border_strong))
                                                 .flex()
                                                 .items_center()
                                                 .cursor_pointer()
@@ -1610,7 +1626,7 @@ impl SettingsAppView {
                                                     SharedString::from(format!("hkp-clr-{idx}-{name}")),
                                                     "x",
                                                     "清空绑定",
-                                                    BTN_H_STANDARD,
+                                                    BTN_H_COMPACT,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.apply_hotkey_binding(&name_clr, "", cx);
@@ -1661,37 +1677,31 @@ impl SettingsAppView {
         ];
 
         v_flex()
-            .gap(px(16.0))
-            // GPU 渐变 Hero 横幅
+            .gap(px(14.0))
+            // 极净信息卡（去大方框，唯一主色按钮）
             .child(
                 gradient_hero_card(pal).child(
                     h_flex()
                         .items_center()
                         .justify_between()
                         .flex_wrap()
-                        .gap(px(14.0))
+                        .gap(px(12.0))
                         .child(
-                            h_flex()
+                            v_flex()
                                 .flex_1()
-                                .min_w(px(260.0))
-                                .gap(px(14.0))
-                                .items_center()
-                                .child(header_icon_badge("zap", pal, 46.0, 22.0))
-                                .child(
-                                    v_flex()
-                                        .gap(px(4.0))
-                                        .child(div().text_size(px(16.0)).font_weight(FontWeight::BOLD).child("多模态动作流引擎 & 上下文超级面板"))
-                                        .child(div().text_size(px(12.5)).text_color(pal.text_secondary).child("自由编排「输入源 -> 清洗/OCR/翻译 -> 原位替换/剪贴板/入待办」，支持快捷键与超级面板一键复用")),
-                                ),
+                                .min_w(px(240.0))
+                                .gap(px(2.5))
+                                .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).child("多模态动作流引擎 & 上下文超级面板"))
+                                .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("自由编排「输入源 -> 清洗/OCR/翻译 -> 原位替换/剪贴板/入待办」，支持快捷键与超级面板一键复用")),
                         )
                         .child(
                             h_flex()
-                                .gap(px(8.0))
+                                .gap(px(6.0))
                                 .items_center()
                                 .flex_wrap()
                                 .child(kbd_combo("Alt+Q", pal))
                                 .child(
-                                    std_button("wf-open-superpanel", "立即体验超级面板", BTN_H_STANDARD)
+                                    std_button("wf-open-superpanel", "体验超级面板", BTN_H_STANDARD)
                                         .primary()
                                         .icon(t3k_btn_icon("sparkles"))
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1706,7 +1716,7 @@ impl SettingsAppView {
                                 .child(
                                     std_button(
                                         "wf-toggle-create",
-                                        if self.wf_create_open { "收起表单" } else { "新建自定义动作流" },
+                                        if self.wf_create_open { "收起表单" } else { "新建动作流" },
                                         BTN_H_STANDARD,
                                     )
                                     .outline()
@@ -1719,13 +1729,13 @@ impl SettingsAppView {
                         ),
                 ),
             )
-            // 内嵌新建自定义动作流表单
+            // 内嵌新建自定义动作流表单（中性分段/细描边芯片，零蓝块）
             .when(self.wf_create_open, |col| {
                 col.child(
                     elevated_card(pal)
-                        .p(px(18.0))
+                        .p(px(16.0))
                         .gap(px(12.0))
-                        .child(div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child("编排新的自定义动作流"))
+                        .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("编排新的自定义动作流"))
                         .child(
                             div()
                                 .flex()
@@ -1740,36 +1750,45 @@ impl SettingsAppView {
                                 .gap(px(8.0))
                                 .child(
                                     h_flex()
-                                        .gap(px(6.0))
+                                        .gap(px(8.0))
                                         .flex_wrap()
                                         .items_center()
-                                        .child(div().w(px(72.0)).text_size(px(12.2)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("1. 输入源"))
-                                        .children(input_opts.iter().map(|(val, lbl)| {
-                                            let active = self.wf_new_input == *val;
-                                            std_button(SharedString::from(format!("wf-in-{val}")), *lbl, BTN_H_COMPACT)
-                                                .when(active, |b| b.primary())
-                                                .when(!active, |b| b.outline())
+                                        .child(div().w(px(64.0)).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_muted).child("1. 输入源"))
+                                        .child(
+                                            segmented_track(pal).children(input_opts.iter().map(|(val, lbl)| {
+                                                let active = self.wf_new_input == *val;
+                                                segmented_item(
+                                                    SharedString::from(format!("wf-in-{val}")),
+                                                    *lbl,
+                                                    active,
+                                                    24.0,
+                                                    pal,
+                                                )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.wf_new_input = val;
                                                     cx.notify();
                                                 }))
-                                        })),
+                                            })),
+                                        ),
                                 )
                                 .child(
                                     h_flex()
                                         .gap(px(6.0))
                                         .flex_wrap()
                                         .items_center()
-                                        .child(div().w(px(72.0)).text_size(px(12.2)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("2. 处理步"))
+                                        .child(div().w(px(64.0)).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_muted).child("2. 处理步"))
                                         .children(step_opts.iter().map(|(val, lbl)| {
                                             let active = self.wf_new_step == *val;
-                                            std_button(SharedString::from(format!("wf-st-{val}")), *lbl, BTN_H_COMPACT)
-                                                .when(active, |b| b.primary())
-                                                .when(!active, |b| b.outline())
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.wf_new_step = val;
-                                                    cx.notify();
-                                                }))
+                                            selectable_chip(
+                                                SharedString::from(format!("wf-st-{val}")),
+                                                *lbl,
+                                                active,
+                                                pal,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.wf_new_step = val;
+                                                cx.notify();
+                                            }))
                                         })),
                                 )
                                 .child(
@@ -1777,16 +1796,19 @@ impl SettingsAppView {
                                         .gap(px(6.0))
                                         .flex_wrap()
                                         .items_center()
-                                        .child(div().w(px(72.0)).text_size(px(12.2)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_secondary).child("3. 输出端"))
+                                        .child(div().w(px(64.0)).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_muted).child("3. 输出端"))
                                         .children(out_opts.iter().map(|(val, lbl)| {
                                             let active = self.wf_new_output == *val;
-                                            std_button(SharedString::from(format!("wf-out-{val}")), *lbl, BTN_H_COMPACT)
-                                                .when(active, |b| b.primary())
-                                                .when(!active, |b| b.outline())
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.wf_new_output = val;
-                                                    cx.notify();
-                                                }))
+                                            selectable_chip(
+                                                SharedString::from(format!("wf-out-{val}")),
+                                                *lbl,
+                                                active,
+                                                pal,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.wf_new_output = val;
+                                                cx.notify();
+                                            }))
                                         })),
                                 ),
                         )
@@ -1796,7 +1818,7 @@ impl SettingsAppView {
                                 .gap(px(8.0))
                                 .child(
                                     std_button("wf-create-save", "保存动作流", BTN_H_STANDARD)
-                                        .primary()
+                                        .outline()
                                         .icon(t3k_btn_icon("check"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             let name = this.wf_name_input.read(cx).value().trim().to_string();
@@ -1830,11 +1852,11 @@ impl SettingsAppView {
                         ),
                 )
             })
-            // 动作流列表（全部内置 + 自定义）
+            // 动作流单卡扁平列表（1px 细线分隔，零重复盒中套盒）
             .child(section_heading(format!("已注册动作流 ({})", items.len()), pal))
             .child(
-                v_flex()
-                    .gap(px(10.0))
+                elevated_card(pal)
+                    .overflow_hidden()
                     .children(items.into_iter().enumerate().map(|(idx, wf)| {
                         let id = wf.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                         let name = wf.get("name").and_then(Value::as_str).unwrap_or("未命名动作流").to_string();
@@ -1859,102 +1881,95 @@ impl SettingsAppView {
                         let wf_for_toggle = wf.clone();
                         let id_del = id.clone();
 
-                        elevated_card(pal)
-                            .p(px(16.0))
+                        h_flex()
+                            .w_full()
+                            .px(px(16.0))
+                            .py(px(13.0))
+                            .when(idx > 0, |r| r.border_t_1().border_color(pal.divider))
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(12.0))
                             .child(
-                                h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .flex_wrap()
-                                    .gap(px(14.0))
+                                v_flex()
+                                    .flex_1()
+                                    .min_w(px(240.0))
+                                    .gap(px(5.0))
                                     .child(
                                         h_flex()
-                                            .flex_1()
-                                            .min_w(px(260.0))
-                                            .gap(px(12.0))
-                                            .items_start()
-                                            .child(header_icon_badge("zap", pal, 38.0, 18.0))
+                                            .gap(px(7.0))
+                                            .items_center()
+                                            .child(lucide_svg("zap", 14.0).text_color(pal.text_secondary))
+                                            .child(div().text_size(px(13.2)).font_weight(FontWeight::SEMIBOLD).child(name))
                                             .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .gap(px(6.0))
-                                                    .child(
-                                                        h_flex()
-                                                            .gap(px(8.0))
-                                                            .items_center()
-                                                            .child(div().text_size(px(14.2)).font_weight(FontWeight::BOLD).child(name))
-                                                            .child(
-                                                                div()
-                                                                    .px(px(8.0))
-                                                                    .py(px(1.5))
-                                                                    .rounded(px(99.0))
-                                                                    .bg(if is_builtin { pal.accent_soft } else { pal.surface_elevated })
-                                                                    .text_size(px(11.5))
-                                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                                    .text_color(if is_builtin { pal.accent } else { pal.text_secondary })
-                                                                    .child(if is_builtin { "官方预设" } else { "自定义" }),
-                                                            ),
-                                                    )
-                                                    .when(!desc.is_empty(), |c| {
-                                                        c.child(div().text_size(px(12.2)).text_color(pal.text_secondary).child(desc))
-                                                    })
-                                                    .child(pipeline_flow_chips(&chip_steps, pal)),
+                                                div()
+                                                    .px(px(6.5))
+                                                    .py(px(1.0))
+                                                    .rounded(px(R_CHIP))
+                                                    .bg(pal.control_track)
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_muted)
+                                                    .child(if is_builtin { "预设" } else { "自定义" }),
                                             ),
                                     )
+                                    .when(!desc.is_empty(), |c| {
+                                        c.child(div().text_size(px(12.0)).text_color(pal.text_muted).child(desc))
+                                    })
+                                    .child(pipeline_flow_chips(&chip_steps, pal)),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .items_center()
                                     .child(
-                                        h_flex()
-                                            .gap(px(8.0))
-                                            .items_center()
-                                            .child(
-                                                Switch::new(SharedString::from(format!("wf-sw-{idx}")))
-                                                    .checked(enabled)
-                                                    .on_change(cx.listener(move |this, next_en, _, cx| {
-                                                        let mut patched = wf_for_toggle.clone();
-                                                        if let Some(obj) = patched.as_object_mut() {
-                                                            obj.insert("enabled".into(), json!(*next_en));
-                                                        }
-                                                        this.invoke_host_action_and_refresh(
-                                                            "workflow.save",
-                                                            patched,
-                                                            if *next_en { "已启用动作流" } else { "已停用动作流" },
-                                                            "workflows",
-                                                            cx,
-                                                        );
-                                                    })),
+                                        Switch::new(SharedString::from(format!("wf-sw-{idx}")))
+                                            .checked(enabled)
+                                            .on_change(cx.listener(move |this, next_en, _, cx| {
+                                                let mut patched = wf_for_toggle.clone();
+                                                if let Some(obj) = patched.as_object_mut() {
+                                                    obj.insert("enabled".into(), json!(*next_en));
+                                                }
+                                                this.invoke_host_action_and_refresh(
+                                                    "workflow.save",
+                                                    patched,
+                                                    if *next_en { "已启用动作流" } else { "已停用动作流" },
+                                                    "workflows",
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        std_button(SharedString::from(format!("wf-run-{idx}")), "运行", BTN_H_COMPACT)
+                                            .outline()
+                                            .icon(t3k_btn_icon("play"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "workflow.execute",
+                                                    json!({ "id": id_run }),
+                                                    format!("已执行动作流「{name_run}」"),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .when(!is_builtin, |r| {
+                                        r.child(
+                                            flat_trash_button(
+                                                SharedString::from(format!("wf-del-{idx}")),
+                                                "删除自定义动作流",
+                                                pal,
                                             )
-                                            .child(
-                                                std_button(SharedString::from(format!("wf-run-{idx}")), "立即运行", BTN_H_STANDARD)
-                                                    .outline()
-                                                    .icon(t3k_btn_icon("play"))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.invoke_host_action(
-                                                            "workflow.execute",
-                                                            json!({ "id": id_run }),
-                                                            format!("已执行动作流「{name_run}」"),
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
-                                            .when(!is_builtin, |r| {
-                                                r.child(
-                                                    icon_button(
-                                                        SharedString::from(format!("wf-del-{idx}")),
-                                                        "trash-2",
-                                                        "删除自定义动作流",
-                                                        BTN_H_STANDARD,
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.invoke_host_action_and_refresh(
-                                                            "workflow.delete",
-                                                            json!({ "id": id_del }),
-                                                            "已删除自定义动作流",
-                                                            "workflows",
-                                                            cx,
-                                                        );
-                                                    })),
-                                                )
-                                            }),
-                                    ),
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.invoke_host_action_and_refresh(
+                                                    "workflow.delete",
+                                                    json!({ "id": id_del }),
+                                                    "已删除自定义动作流",
+                                                    "workflows",
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                    }),
                             )
                     })),
             )
@@ -1996,8 +2011,8 @@ impl SettingsAppView {
             .max(1);
 
         v_flex()
-            .gap(px(16.0))
-            // 时间维度切换 + 刷新 + 清空今日
+            .gap(px(14.0))
+            // 时间维度中性灰白分段器 + 刷新 + 清空今日
             .child(
                 h_flex()
                     .items_center()
@@ -2005,30 +2020,32 @@ impl SettingsAppView {
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(
-                        h_flex()
-                            .gap(px(6.0))
-                            .children([
-                                ("today", "今日"),
-                                ("7d", "近 7 天"),
-                                ("30d", "近 30 天"),
-                                ("total", "累计总计"),
-                            ].into_iter().map(|(rid, lbl)| {
-                                let active = self.stats_range == rid;
-                                std_button(SharedString::from(format!("stats-rng-{rid}")), lbl, BTN_H_STANDARD)
-                                    .when(active, |b| b.primary())
-                                    .when(!active, |b| b.outline())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.stats_range = rid;
-                                        this.fetch_domain_for_page("stats", cx);
-                                        cx.notify();
-                                    }))
-                            })),
+                        segmented_track(pal).children([
+                            ("today", "今日"),
+                            ("7d", "近 7 天"),
+                            ("30d", "近 30 天"),
+                            ("total", "累计总计"),
+                        ].into_iter().map(|(rid, lbl)| {
+                            let active = self.stats_range == rid;
+                            segmented_item(
+                                SharedString::from(format!("stats-rng-{rid}")),
+                                lbl,
+                                active,
+                                26.0,
+                                pal,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.stats_range = rid;
+                                this.fetch_domain_for_page("stats", cx);
+                                cx.notify();
+                            }))
+                        })),
                     )
                     .child(
                         h_flex()
-                            .gap(px(8.0))
+                            .gap(px(6.0))
                             .child(
-                                std_button("stats-refresh", "刷新数据", BTN_H_STANDARD)
+                                std_button("stats-refresh", "刷新数据", BTN_H_COMPACT)
                                     .outline()
                                     .icon(t3k_btn_icon("refresh-cw"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2036,7 +2053,7 @@ impl SettingsAppView {
                                     })),
                             )
                             .child(
-                                std_button("stats-clear-today", "清空今日统计", BTN_H_STANDARD)
+                                std_button("stats-clear-today", "清空今日统计", BTN_H_COMPACT)
                                     .outline()
                                     .icon(t3k_btn_icon("trash-2"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2051,13 +2068,13 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 4 张大数字 KPI 卡
+            // 4 张大数字扁平 KPI 卡
             .child(
                 div()
                     .flex()
                     .when(is_narrow, |d| d.flex_col())
                     .when(!is_narrow, |d| d.flex_row())
-                    .gap(px(12.0))
+                    .gap(px(10.0))
                     .child(metric_tile("键盘总敲击", total_keys.to_string(), None, true, pal))
                     .child(metric_tile("组合快捷键", total_shortcuts.to_string(), None, false, pal))
                     .child(metric_tile("鼠标点击次数", total_clicks.to_string(), None, false, pal))
@@ -2066,48 +2083,48 @@ impl SettingsAppView {
             // 物理键盘热力图（单一全局主题强调色梯度）
             .child(
                 elevated_card(pal)
-                    .p(px(20.0))
+                    .p(px(16.0))
                     .gap(px(12.0))
                     .child(
                         h_flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(15.0)).font_weight(FontWeight::BOLD).child("物理键盘敲击热力图"))
+                            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("物理键盘敲击热力图"))
                             .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("颜色深度按当前周期内各按键频次线性映射")),
                     )
                     .child(
                         v_flex()
-                            .gap(px(6.0))
+                            .gap(px(5.0))
                             .children(qwerty_rows.iter().map(|row_keys| {
                                 h_flex()
-                                    .gap(px(6.0))
+                                    .gap(px(5.0))
                                     .children(row_keys.iter().map(|k| {
                                         let hits = lookup_key_heat(&key_counts, k);
                                         let ratio = (hits as f32 / max_key_hits as f32).clamp(0.0, 1.0);
                                         let alpha_u8 = if hits == 0 {
                                             0u8
                                         } else {
-                                            (28.0 + ratio * 180.0).round() as u8
+                                            (24.0 + ratio * 165.0).round() as u8
                                         };
                                         let bg = if hits == 0 {
-                                            pal.surface_elevated
+                                            pal.control_track
                                         } else {
                                             hex_alpha(pal.accent_hex, alpha_u8)
                                         };
                                         let fg = if ratio > 0.55 { pal.on_accent } else { pal.text_primary };
                                         v_flex()
                                             .flex_1()
-                                            .h(px(44.0))
-                                            .rounded(px(8.0))
+                                            .h(px(42.0))
+                                            .rounded(px(R_CONTROL))
                                             .bg(bg)
                                             .border_1()
                                             .border_color(if hits > 0 { pal.accent_border } else { pal.border_hairline })
                                             .items_center()
                                             .justify_center()
                                             .gap(px(1.0))
-                                            .child(div().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child(*k))
+                                            .child(div().text_size(px(11.8)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child(*k))
                                             .when(hits > 0, |c| {
-                                                c.child(div().text_size(px(10.5)).text_color(fg).child(hits.to_string()))
+                                                c.child(div().text_size(px(11.5)).text_color(fg).child(hits.to_string()))
                                             })
                                     }))
                             })),
@@ -2119,20 +2136,20 @@ impl SettingsAppView {
                     .flex()
                     .when(is_narrow, |d| d.flex_col())
                     .when(!is_narrow, |d| d.flex_row())
-                    .gap(px(14.0))
+                    .gap(px(12.0))
                     .child(
                         elevated_card(pal)
                             .flex_1()
-                            .p(px(18.0))
+                            .p(px(16.0))
                             .gap(px(12.0))
-                            .child(div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child("每日敲击趋势"))
+                            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("每日敲击趋势"))
                             .child(if self.stats_history.is_empty() {
                                 div()
                                     .h(px(120.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(12.5))
+                                    .text_size(px(12.2))
                                     .text_color(pal.text_muted)
                                     .child("暂无历史趋势样本，日常使用后将自动按日汇总")
                                     .into_any_element()
@@ -2145,14 +2162,14 @@ impl SettingsAppView {
                                         let cnt = day.get("keyCount").or_else(|| day.get("totalKeystrokes")).and_then(Value::as_u64).unwrap_or(0);
                                         let date_s = day.get("date").and_then(Value::as_str).unwrap_or("");
                                         let short_d = date_s.get(5..).unwrap_or(date_s).to_string();
-                                        let bar_h = ((cnt as f32 / max_day_hits as f32) * 92.0).max(6.0);
+                                        let bar_h = ((cnt as f32 / max_day_hits as f32) * 90.0).max(6.0);
                                         v_flex()
                                             .flex_1()
                                             .items_center()
                                             .justify_end()
                                             .gap(px(4.0))
-                                            .child(div().w_full().max_w(px(28.0)).h(px(bar_h)).rounded(px(6.0)).bg(pal.accent))
-                                            .child(div().text_size(px(10.5)).text_color(pal.text_muted).child(short_d))
+                                            .child(div().w_full().max_w(px(24.0)).h(px(bar_h)).rounded(px(R_CHIP)).bg(pal.accent))
+                                            .child(div().text_size(px(11.5)).text_color(pal.text_muted).child(short_d))
                                     }))
                                     .into_any_element()
                             }),
@@ -2160,11 +2177,11 @@ impl SettingsAppView {
                     .child(
                         elevated_card(pal)
                             .flex_1()
-                            .p(px(18.0))
+                            .p(px(16.0))
                             .gap(px(10.0))
-                            .child(div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child("Top 10 高频按键排行"))
+                            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("Top 10 高频按键排行"))
                             .child(if top_keys.is_empty() {
-                                div().text_size(px(12.5)).text_color(pal.text_muted).child("暂无按键频次明细").into_any_element()
+                                div().text_size(px(12.2)).text_color(pal.text_muted).child("暂无按键频次明细").into_any_element()
                             } else {
                                 v_flex()
                                     .gap(px(7.0))
@@ -2173,17 +2190,17 @@ impl SettingsAppView {
                                         h_flex()
                                             .gap(px(8.0))
                                             .items_center()
-                                            .child(div().w(px(58.0)).text_size(px(12.2)).font_weight(FontWeight::SEMIBOLD).child(k))
+                                            .child(div().w(px(58.0)).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).child(k))
                                             .child(
                                                 div()
                                                     .flex_1()
-                                                    .h(px(8.0))
+                                                    .h(px(6.0))
                                                     .rounded(px(99.0))
-                                                    .bg(pal.surface_elevated)
+                                                    .bg(pal.control_track)
                                                     .overflow_hidden()
                                                     .child(div().w(gpui_kit::relative(pct / 100.0)).h_full().rounded(px(99.0)).bg(pal.accent)),
                                             )
-                                            .child(div().w(px(48.0)).text_right().text_size(px(12.0)).text_color(pal.text_secondary).child(c.to_string()))
+                                            .child(div().w(px(48.0)).text_right().text_size(px(12.0)).text_color(pal.text_muted).child(c.to_string()))
                                     }))
                                     .into_any_element()
                             }),
@@ -2331,31 +2348,25 @@ impl SettingsAppView {
                         pal,
                     )),
             )
-            // 一键释放内存控制卡
+            // 一键释放内存控制卡（去大方框，唯一主色按钮）
             .child(
                 elevated_card(pal)
-                    .p(px(18.0))
+                    .p(px(16.0))
                     .child(
                         h_flex()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
-                            .gap(px(12.0))
+                            .gap(px(10.0))
                             .child(
-                                h_flex()
-                                    .gap(px(12.0))
-                                    .items_center()
-                                    .child(header_icon_badge("memory-stick", pal, 38.0, 19.0))
-                                    .child(
-                                        v_flex()
-                                            .gap(px(2.0))
-                                            .child(div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child("冷路径物理内存主动修剪"))
-                                            .child(div().text_size(px(12.2)).text_color(pal.text_secondary).child("立即将闲置渲染缓冲与历史工作集归还给 Windows 内存管理器，不影响正在监听的服务")),
-                                    ),
+                                v_flex()
+                                    .gap(px(2.0))
+                                    .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("冷路径物理内存主动修剪"))
+                                    .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("立即将闲置渲染缓冲与历史工作集归还给 Windows 内存管理器，不影响正在监听的服务")),
                             )
                             .child(
                                 h_flex()
-                                    .gap(px(8.0))
+                                    .gap(px(6.0))
                                     .child(
                                         std_button("perf-refresh", "刷新采样", BTN_H_STANDARD)
                                             .outline()
@@ -2381,7 +2392,7 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 跨硬件自适应资源治理策略清单
+            // 跨硬件自适应资源治理策略清单（1px 扁平分隔行）
             .child(section_heading("跨硬件自适应资源治理策略（实时生效）", pal))
             .child(
                 elevated_card(pal)
@@ -2389,23 +2400,21 @@ impl SettingsAppView {
                     .children(policy_rows.into_iter().enumerate().map(|(i, (k, v))| {
                         h_flex()
                             .w_full()
-                            .px(px(18.0))
-                            .py(px(12.0))
-                            .when(i > 0, |r| r.border_t_1().border_color(pal.border_hairline))
+                            .px(px(16.0))
+                            .py(px(10.0))
+                            .when(i > 0, |r| r.border_t_1().border_color(pal.divider))
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(13.2)).font_weight(FontWeight::MEDIUM).child(k))
+                            .child(div().text_size(px(13.0)).font_weight(FontWeight::MEDIUM).child(k))
                             .child(
                                 div()
-                                    .px(px(10.0))
-                                    .py(px(3.0))
-                                    .rounded(px(7.0))
-                                    .bg(pal.surface_elevated)
-                                    .border_1()
-                                    .border_color(pal.border_hairline)
-                                    .text_size(px(12.5))
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(R_CHIP))
+                                    .bg(pal.control_track)
+                                    .text_size(px(12.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.accent)
+                                    .text_color(pal.text_primary)
                                     .child(v),
                             )
                     })),
@@ -2467,51 +2476,53 @@ impl SettingsAppView {
         };
 
         v_flex()
-            .gap(px(16.0))
-            // 品牌 Hero 卡片
+            .gap(px(14.0))
+            // 品牌信息卡（精致品牌标 + 中性版本微标签）
             .child(
                 gradient_hero_card(pal).child(
                     h_flex()
                         .items_center()
                         .justify_between()
                         .flex_wrap()
-                        .gap(px(16.0))
+                        .gap(px(14.0))
                         .child(
                             h_flex()
-                                .gap(px(16.0))
+                                .gap(px(12.0))
                                 .items_center()
-                                .child(header_icon_badge("sparkles", pal, 52.0, 26.0))
+                                .child(brand_logo_badge(pal, "T", 36.0))
                                 .child(
                                     v_flex()
-                                        .gap(px(4.0))
+                                        .gap(px(3.0))
                                         .child(
                                             h_flex()
-                                                .gap(px(10.0))
+                                                .gap(px(8.0))
                                                 .items_center()
-                                                .child(div().text_size(px(20.0)).font_weight(FontWeight::BOLD).child("Tools3000"))
+                                                .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child("Tools3000"))
                                                 .child(
                                                     div()
-                                                        .px(px(10.0))
-                                                        .py(px(2.5))
-                                                        .rounded(px(99.0))
-                                                        .bg(pal.accent)
-                                                        .text_size(px(12.0))
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .text_color(pal.on_accent)
+                                                        .px(px(7.5))
+                                                        .py(px(1.5))
+                                                        .rounded(px(R_CHIP))
+                                                        .bg(pal.control_track)
+                                                        .border_1()
+                                                        .border_color(pal.border_hairline)
+                                                        .text_size(px(11.8))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(pal.text_primary)
                                                         .child(format!("v{ver}")),
                                                 ),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(12.8))
-                                                .text_color(pal.text_secondary)
+                                                .text_size(px(12.2))
+                                                .text_color(pal.text_muted)
                                                 .child(format!("原生 Windows 桌面效率套件 · {arch} · 构建 {build_date} · GPUI 0.3.0")),
                                         ),
                                 ),
                         )
                         .child(
                             h_flex()
-                                .gap(px(8.0))
+                                .gap(px(6.0))
                                 .flex_wrap()
                                 .child(
                                     std_button("about-whatsnew", "查看更新日志", BTN_H_STANDARD)
@@ -2542,13 +2553,13 @@ impl SettingsAppView {
             // 更新状态卡片
             .child(
                 elevated_card(pal)
-                    .p(px(18.0))
+                    .p(px(16.0))
                     .child(
                         h_flex()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
-                            .gap(px(12.0))
+                            .gap(px(10.0))
                             .child(
                                 h_flex()
                                     .gap(px(10.0))
@@ -2558,15 +2569,15 @@ impl SettingsAppView {
                                     } else {
                                         status_pill(pal.success, "当前已是最新版本", pal)
                                     })
-                                    .child(div().text_size(px(12.5)).text_color(pal.text_secondary).child(format!("通道状态：{upd_status}"))),
+                                    .child(div().text_size(px(12.2)).text_color(pal.text_muted).child(format!("通道状态：{upd_status}"))),
                             )
                             .child(
                                 h_flex()
-                                    .gap(px(8.0))
+                                    .gap(px(6.0))
                                     .when(has_update && !ready_install, |r| {
                                         r.child(
                                             std_button("about-dl-upd", "下载更新包", BTN_H_STANDARD)
-                                                .primary()
+                                                .outline()
                                                 .icon(t3k_btn_icon("download"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.invoke_host_action_and_refresh(
@@ -2582,7 +2593,7 @@ impl SettingsAppView {
                                     .when(ready_install, |r| {
                                         r.child(
                                             std_button("about-inst-upd", "立即安装并重启", BTN_H_STANDARD)
-                                                .primary()
+                                                .outline()
                                                 .icon(t3k_btn_icon("power"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.invoke_host_action(
@@ -2600,27 +2611,19 @@ impl SettingsAppView {
             // 隐私透明与心跳预览卡片
             .child(
                 elevated_card(pal)
-                    .p(px(18.0))
+                    .p(px(16.0))
                     .gap(px(10.0))
                     .child(
-                        h_flex()
-                            .gap(px(10.0))
-                            .items_center()
-                            .child(header_icon_badge("shield", pal, 34.0, 17.0))
-                            .child(
-                                v_flex()
-                                    .gap(px(2.0))
-                                    .child(div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child("隐私安全零采集声明与心跳载荷透明预览"))
-                                    .child(div().text_size(px(12.2)).text_color(pal.text_secondary).child("Tools3000 绝不上传剪贴板、截图、文件名或硬件指纹；匿名版本心跳仅含版本号与架构")),
-                            ),
+                        v_flex()
+                            .gap(px(2.0))
+                            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("隐私安全零采集声明与心跳载荷透明预览"))
+                            .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("Tools3000 绝不上传剪贴板、截图、文件名或硬件指纹；匿名版本心跳仅含版本号与架构")),
                     )
                     .child(
                         div()
-                            .p(px(12.0))
-                            .rounded(px(9.0))
-                            .bg(pal.surface_elevated)
-                            .border_1()
-                            .border_color(pal.border_hairline)
+                            .p(px(10.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.control_track)
                             .text_size(px(12.0))
                             .text_color(pal.text_secondary)
                             .child(ping_preview),
@@ -2629,18 +2632,18 @@ impl SettingsAppView {
             // GPL-3.0 开源协议与作者署名
             .child(
                 elevated_card(pal)
-                    .p(px(18.0))
-                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .gap(px(10.0))
                     .child(
                         v_flex()
-                            .gap(px(4.0))
-                            .child(div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child("开源许可与法定版权声明"))
+                            .gap(px(3.0))
+                            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("开源许可与法定版权声明"))
                             .child(div().text_size(px(12.5)).text_color(pal.text_primary).child("Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors"))
-                            .child(div().text_size(px(12.2)).text_color(pal.text_secondary).child("本软件依据 GNU General Public License v3.0 (GPL-3.0) 开源协议发布，作者署名：Yy1 (@yuan278501381)。")),
+                            .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("本软件依据 GNU General Public License v3.0 (GPL-3.0) 开源协议发布，作者署名：Yy1 (@yuan278501381)。")),
                     )
                     .child(
                         h_flex()
-                            .gap(px(8.0))
+                            .gap(px(6.0))
                             .flex_wrap()
                             .child(
                                 std_button("about-gh-repo", "GitHub 官方仓库", BTN_H_STANDARD)
@@ -2670,7 +2673,7 @@ impl SettingsAppView {
                             )
                             .child(
                                 std_button("about-open-fb", "提交问题反馈", BTN_H_STANDARD)
-                                    .primary()
+                                    .outline()
                                     .icon(t3k_btn_icon("message-square-plus"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.feedback_result = None;

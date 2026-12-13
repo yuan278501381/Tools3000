@@ -460,7 +460,15 @@
     "uiFontTitle": "Arayüz Yazı Tipi",
     "uiFontDesc": "Yerel bozuk yazı tiplerinden yalıtılmış yerleşik Noto Sans SC veya yerel Windows sistem yazı tiplerini kullanır.",
     "uiFontBundled": "Yerleşik Noto Sans SC (Önerilen)",
-    "uiFontSystem": "Sistem Varsayılanı (Windows)"
+    "uiFontSystem": "Sistem Varsayılanı (Windows)",
+    "uiEngineTitle": "Arayüz İşleme Motoru",
+    "uiEngineDesc": "Şu anda WebView2 Klasik çalışıyor. Tools3000 uygulamasını yeniden başlatmadan GPUI 0.3 Yerel motoruna sorunsuz geçin.",
+    "uiEngineWebView2": "WebView2 Klasik",
+    "uiEngineCurrentTip": "Şu anda etkin işleme motoru",
+    "uiEngineSwitchToGpui": "GPUI 0.3 Yerel Motoruna Geç",
+    "uiEngineSwitchingBtn": "Geçiliyor...",
+    "uiEngineSwitchingGpui": "GPUI 0.3 Yerel motoruna sorunsuz geçiliyor...",
+    "uiEngineSwitchFailed": "Arayüz işleme motoru değiştirilemedi"
   },
   "plugins": {
     "capabilities": "Modül yetenekleri",

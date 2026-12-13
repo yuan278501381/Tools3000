@@ -460,7 +460,15 @@
     "uiFontTitle": "界面字体",
     "uiFontDesc": "默认使用与本机损坏字体完全隔离的内置无损思源黑体，也可切换为系统原生微软雅黑 / Segoe UI",
     "uiFontBundled": "内置思源黑体（推荐）",
-    "uiFontSystem": "系统默认字体（微软雅黑）"
+    "uiFontSystem": "系统默认字体（微软雅黑）",
+    "uiEngineTitle": "界面渲染引擎",
+    "uiEngineDesc": "当前运行 WebView2 经典引擎，可随时一键热切至 GPUI 0.3 原生引擎，无需重启主程序且互不干扰",
+    "uiEngineWebView2": "WebView2 经典",
+    "uiEngineCurrentTip": "当前激活的界面渲染引擎",
+    "uiEngineSwitchToGpui": "切换至 GPUI 0.3 原生",
+    "uiEngineSwitchingBtn": "正在切换...",
+    "uiEngineSwitchingGpui": "正在无缝切换至 GPUI 0.3 原生引擎...",
+    "uiEngineSwitchFailed": "切换界面渲染引擎失败"
   },
   "plugins": {
     "capabilities": "模块能力",

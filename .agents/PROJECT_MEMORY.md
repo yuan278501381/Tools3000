@@ -6,6 +6,21 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-14] GPUI 0.3.0 『Quiet Precision 静谧精密』视觉系统重构（对标 Arke × Argus × GPUI Kit）与 WebView2 双向热切闭环 (`exp/ui-gpui`)
+- **1. 根治 GPUI DirectWrite 字体失真与 `Theme::update` 投影同步暗坑 (`theme_bridge.rs`, `ui_primitives.rs`)**：
+  - **经典坑 1（CSS 逗号字体栈失真）**：此前将 `"Noto Sans SC, Microsoft YaHei UI, Segoe UI Variable Text"` 写入 `theme.font_family`，但 GPUI/DirectWrite **不支持 CSS 逗号栈**，导致全界面查无此族每帧回退粗糙无 Hinting 兜底字体。现改用 O(1) DirectWrite 存在性探针（对比哨兵解析 ID，零枚举耗时）锁定单一真实已安装系统字族 **`Segoe UI Variable Text`**（兜底 `Microsoft YaHei UI` / `Segoe UI`）与 **`Cascadia Mono`**（兜底 `Consolas`），DirectWrite 自动按中文脚本回退清晰 `Microsoft YaHei UI`，全站字号收拢至精密桌面尺度 `13.0px`（等宽 `12.0px`）；
+  - **经典坑 2（`Theme::global_mut` 漏同步 Base Scrollbar 投影）**：`gpui-component 0.13.0` 除 `Theme::colors` 与 `Theme::tokens` 外还在 Base 层维护滚动条与焦点投影，必须通过 **`Theme::update(cx, |theme| ...)`** 原子覆写颜色、圆角（`6px`/`8px`）、关闭多余全局阴影/外裁切焦点环并切换 `ScrollbarMode::Scrolling`，彻底消除托盘/设置页粗灰硬滚动条；
+  - **经典坑 3（GPUI `<svg>` 不继承父级 `text_color`）**：GPUI 的 SVG 元素若未显式调用 `.text_color(...)` 会渲染为透明消失（曾导致设置顶栏语言/主题图标与 `flat_trash_button` 隐形）；所有 `lucide_svg(...)` 必须就地声明 `.text_color(...)`；
+  - **经典坑 4（`h_flex()` 默认 `items_center()` 导致嵌入式纸张浮空）**：`gpui-component` 的 `h_flex()` 自带 `items_center()`，承载嵌入式 `paper_surface` 时必须在容器加 `.h_full().items_stretch()` 且 `paper_surface` 自身带 `.h_full()`。
+- **2. Arke × Argus 纯中性纸张美学与五窗重塑 (`settings_view.rs`, `settings_pages_{system,tools}.rs`, `tray_view.rs`, `search_view.rs`, `todo_view.rs`, `superpanel_view.rs`, `main.rs`)**：
+  - **双色板零冷蓝偏色**：浅色『Warm Paper』（外框/顶栏/侧栏一体 `#F3F3F3` + 嵌入式 `r_8` 纸张 `#FBFBFB` + `4px` `paper_gap` + 纯白扁平组面 `#FFFFFF` + 单一墨水 `#1B1B1B` 透明度派生线条与悬停）；深色『Carbon Paper』（外框 `#101012` + 纸张 `#18191B` + 卡片 `#1F2024` + 护眼柔白 `#D8DBE0`）；
+  - **极度克制信号色预算 (<5%)**：升级 6 款 WCAG >= 4.5:1 沉稳工程强调色（默认沉静蓝 `#0067C0`）；全站所有分段控制器（视图模式、全部子页签、渲染引擎、云备份 3 通道、秒搜模式等）全面切换为中性浅灰槽 + 纯白微描边激活块（`segmented_track` / `segmented_item`）；正文零厚重阴影、全面以 `flat_divider` 1px 细线替代「盒中套盒」；顶栏精简至 `36px`（保留清晰语言 `globe + ZH` 与主题 `monitor/sun/moon` 快捷入口），主引擎连接态、权限、GPUI 引擎与内存 MB 优雅下沉至 Argus 同款 `24px` 底部极细状态栏 (`desktop_status_bar`)；
+  - **原生托盘一屏重构 (`338×560 DIP`)**：12 个核心模块重塑为 4×3 无蓝框极简浅灰/深灰瓷砖（仅亮 `5.5px` 温和绿点）+ 2 行扁平无外框 Switch（「待办清单」/「远控增强」，同步修复 `todo` 宽行 Switch ID 复用冲突）+ 全部高频动作一屏直显（零滚动条）+ 底部中性微描边「管理员/降权」与语义红「退出」；独立预览模式 (`!is_ipc_connected()`) 豁免 300ms 失焦自藏，联机模式保持毫秒级点外自动退出。
+- **3. WebView2 经典设置页切回 GPUI 双向热切与三端模块目录门禁闭环 (`ui/src/pages/GeneralPage.{tsx,css}`, `ui/src/hooks/useBridge.ts`, `ui/src/i18n/locales/*.json`, `UpdateChecker.{h,cpp}`, `infra/update-worker/src/index.js`, `check-module-insights-sync.mjs`)**：
+  - 经典 WebView2 设置页「常规设置 -> 界面与语言」新增「界面渲染引擎：WebView2 经典 / 切换至 GPUI 0.3 原生」按钮组（探测 `uiEngine.get` 返回 `available.gpui`，点击走 `uiEngine.set({ engine: 'gpui', reopen: true })` 带防重入 loading 锁与 `visibilitychange` 自动复位），补齐 16 语种词典与 Vitest 回归测试 (`GeneralPage.uiEngine.test.tsx`)；
+  - 将新增核心模块 `todo` (`td`) 同步登记至 `UpdateChecker.cpp::kBuiltinModuleSpecs`（15 核心 + 8 窗口子模块 = 23 项）、`infra/update-worker/src/index.js::MODULE_CATALOG` 与 `check-module-insights-sync.mjs`，`BuiltinModuleCatalogRev` / `CURRENT_MODULE_CATALOG_REV` 同步升至 `3` 并通过 8 重并发静态门禁、Worker 17/17 单测与 C++ 全量单测；
+  - 实机复拍验收：`Tools3000_GpuiHost.exe` 0 error 0 warning、Rust 44/44 单测、全量 C++ 7 域单测、Authenticode 签名、Defender 0 威胁、无缓存实机冒烟（6.93s）、5/5 E2E 全绿并覆盖安装至 `C:\Program Files\Tools3000\`（联机设置中心物理内存 111.3 MB）。
+
 ### [2026-12-13] GPUI 0.3.0 五窗全量原生重构（24 页全真契约 + 原生托盘 + 超级面板 + 秒搜 + Microsoft To Do 无损导入）(`exp/ui-gpui`)
 - **1. 克制单色官方矢量资产与人体工学控件体系 (`assets_icons.rs`, `ui_primitives.rs`, `settings_view.rs`, `settings_pages_{system,tools}.rs`)**：
   - 从本地 `lucide-react` 静态内嵌 83 枚 1:1 官方 24×24 Lucide SVG 构成复合 `Tools3000Assets: AssetSource`（含别名归一防缺失），彻底替换错配图标与五颜六色彩虹糖色块，回归静谧中性灰单色图标 + 选中态单一全局主题强调色；

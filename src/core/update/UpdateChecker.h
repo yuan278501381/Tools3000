@@ -59,7 +59,7 @@ struct EnvInsightSnapshot {
 };
 
 /// 槽 3（/v1/mod）内置模块目录修订号单一事实源（随新增模块/子模块递增，供服务端分母精准统计零稀释）
-inline constexpr int kBuiltinModuleCatalogRev = 2;
+inline constexpr int kBuiltinModuleCatalogRev = 3;
 
 /// 槽 3（/v1/mod）稳态内置模块与引擎粗桶快照（满 72h 生效，不含版本/硬件/OS）
 struct ModInsightSnapshot {
@@ -137,7 +137,7 @@ public:
 
     static const char* currentVersion() noexcept;
     static constexpr int64_t SteadyStateMinAgeSeconds = 72LL * 3600LL;
-    static constexpr int BuiltinModuleCatalogRev = 2;
+    static constexpr int BuiltinModuleCatalogRev = 3;
     static UtcCalendarBuckets computeUtcCalendarBuckets(int64_t unixSeconds);
     static bool parseServerUtcBucketsHeader(std::string_view headerValue, UtcCalendarBuckets& outBuckets);
     static std::string classifyWindowsOsClass(

@@ -460,7 +460,15 @@
     "uiFontTitle": "Police de l’interface",
     "uiFontDesc": "Utilise la police intégrée Noto Sans SC (isolée des polices locales défectueuses) ou bascule sur les polices système Windows.",
     "uiFontBundled": "Noto Sans SC intégrée (Recommandé)",
-    "uiFontSystem": "Police système par défaut (Windows)"
+    "uiFontSystem": "Police système par défaut (Windows)",
+    "uiEngineTitle": "Moteur de rendu de l’interface",
+    "uiEngineDesc": "Actuellement exécuté avec WebView2 Classique. Basculez instantanément vers GPUI 0.3 Natif sans redémarrer Tools3000.",
+    "uiEngineWebView2": "WebView2 Classique",
+    "uiEngineCurrentTip": "Moteur de rendu actuellement actif",
+    "uiEngineSwitchToGpui": "Passer à GPUI 0.3 Natif",
+    "uiEngineSwitchingBtn": "Basculement...",
+    "uiEngineSwitchingGpui": "Basculement transparent vers le moteur GPUI 0.3 Natif...",
+    "uiEngineSwitchFailed": "Échec du changement de moteur de rendu de l’interface"
   },
   "plugins": {
     "capabilities": "Capacités du module",

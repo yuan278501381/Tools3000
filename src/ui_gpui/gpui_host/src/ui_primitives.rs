@@ -1,12 +1,12 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// ui_primitives.rs — 『Luminous Craft 澄澈工坊』世界级原子视觉与微动画原语库
+// ui_primitives.rs — 『Quiet Precision 静谧精密』桌面视觉与微动画原语库
 //
-// 视觉与体验铁律：
-//   1. 克制静谧美学：摒弃花花绿绿的彩虹糖彩色块；未选中导航采用纯单色官方 Lucide 线条，
-//      仅在当前焦点/主动作上使用单一全局主题强调色 + 语义状态色（绿/琥珀/红）；
-//   2. 人体工学尺寸阶梯：严禁 20px/24px 压扁按钮；统一 30px (顶栏紧凑) / 34px (标准) /
-//      36px (页签与主操作) 舒适热区；
-//   3. 原生 GPU 微动画：140ms ease_out_cubic 轻柔滑入、30fps 呼吸光点，自动尊重系统 reduce_motion；
+// 视觉铁律（对标 Arke / Argus / OneAsr / Linear 桌面工业美学）：
+//   1. 零厚重阴影 + 1px 极细层次：正文卡片与列表全面取消重阴影，以纸张层级 + 1px 细线立骨；
+//   2. 极度克制的信号色预算 (<5%)：所有分段器（视图模式/子页签/引擎/云通道/模式切换）统一
+//      采用中性浅灰槽 + 纯白微描边激活块，彻底告别满屏刺眼蓝色大块；
+//   3. 精密桌面微尺度：26px(紧凑) / 30px(标准) / 32px(主操作) / 28px(分段页签) / 24px(底部状态栏)，
+//      严格同心圆圆角（r_4 键帽 / r_6 控件 / r_8 纸张与卡片 / r_12 浮层）；
 //   4. 零裸英文错误泄漏：统一将后端错误码翻译为清晰自然的中文指引。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -16,162 +16,142 @@ use gpui_kit::component::animation::ease_out_cubic;
 use gpui_kit::component::{h_flex, v_flex, Icon, IconName};
 use gpui_kit::{
     div, hsla, linear_color_stop, linear_gradient, point, pulsating_between, px, rgb, Animation,
-    AnimationExt as _, BoxShadow, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement as _,
-    Styled as _,
+    AnimationExt as _, BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Stateful, Styled as _,
 };
 
 use crate::assets_icons::lucide_svg;
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 
-/// 全站统一人体工学控件高度令牌（彻底杜绝 .xsmall() 20px / .small() 24px 压扁失调）
-pub const BTN_H_COMPACT: f32 = 30.0;
-pub const BTN_H_STANDARD: f32 = 34.0;
-pub const BTN_H_COMFORT: f32 = 36.0;
-pub const TAB_H_STANDARD: f32 = 36.0;
+/// 精密桌面控件高度令牌（对齐 Arke / Argus / Windows 11 原生桌面尺度）
+pub const BTN_H_COMPACT: f32 = 26.0;
+pub const BTN_H_STANDARD: f32 = 30.0;
+pub const BTN_H_COMFORT: f32 = 32.0;
+pub const TAB_H_STANDARD: f32 = 28.0;
+#[allow(dead_code)]
+pub const TITLEBAR_H: f32 = 36.0;
+#[allow(dead_code)]
+pub const STATUSBAR_H: f32 = 24.0;
 
-/// 旗舰级浮起卡片阴影（浅色柔和空气影，深色厚重环境影）
-pub fn card_shadows(dark: bool) -> Vec<BoxShadow> {
-    if dark {
-        vec![
-            BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.36),
-                offset: point(px(0.0), px(8.0)),
-                blur_radius: px(22.0),
-                spread_radius: px(-6.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.20),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(3.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
-    } else {
-        vec![
-            BoxShadow {
-                color: hsla(0.61, 0.35, 0.15, 0.055),
-                offset: point(px(0.0), px(4.0)),
-                blur_radius: px(16.0),
-                spread_radius: px(-3.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(0.61, 0.35, 0.15, 0.035),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(2.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
-    }
+/// 同心圆圆角阶梯（r_4 芯片键帽 / r_6 常规控件 / r_8 纸张卡片 / r_12 浮窗）
+#[allow(dead_code)]
+pub const R_CHIP: f32 = 4.0;
+#[allow(dead_code)]
+pub const R_CONTROL: f32 = 6.0;
+#[allow(dead_code)]
+pub const R_CARD: f32 = 8.0;
+#[allow(dead_code)]
+pub const R_OVERLAY: f32 = 12.0;
+
+/// 正文卡片阴影：Arke × Argus 扁平精密哲学下正文卡片零厚阴影，改用 1px 细线建立纯净层次
+#[allow(dead_code)]
+pub fn card_shadows(_dark: bool) -> Vec<BoxShadow> {
+    Vec::new()
 }
 
-/// 侧边栏选中胶囊 / 搜索焦点栏的精致微抬投影
+/// 分段激活块极轻 1px 贴地轮廓影（浅色下令白色分段块自然立起，零脏灰晕染）
 pub fn pill_shadows(dark: bool) -> Vec<BoxShadow> {
     if dark {
         vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, 0.32),
-            offset: point(px(0.0), px(2.0)),
-            blur_radius: px(8.0),
-            spread_radius: px(-1.0),
+            color: hsla(0.0, 0.0, 0.0, 0.28),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
             inset: false,
         }]
     } else {
-        vec![
-            BoxShadow {
-                color: hsla(0.61, 0.35, 0.15, 0.07),
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(6.0),
-                spread_radius: px(-1.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(0.61, 0.35, 0.15, 0.04),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(1.5),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
+        vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.07),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
     }
 }
 
-/// 悬浮 Toast / 托盘菜单 / 超级面板的空气感深浮层阴影
+/// 悬浮浮窗（Toast / 托盘菜单 / 超级面板）的纯净中性空气影（彻底去除冷蓝偏色）
 pub fn floating_shadows(dark: bool) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0.61, 0.35, 0.08, if dark { 0.55 } else { 0.16 }),
-        offset: point(px(0.0), px(10.0)),
-        blur_radius: px(28.0),
-        spread_radius: px(-4.0),
-        inset: false,
-    }]
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if dark { 0.48 } else { 0.12 }),
+            offset: point(px(0.0), px(8.0)),
+            blur_radius: px(24.0),
+            spread_radius: px(-4.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if dark { 0.24 } else { 0.05 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(3.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ]
 }
 
-/// 精致品牌 3D 渐层 App 图标徽章
+/// 克制精致的品牌 App 标识（小尺度高辨识，零夸大光晕）
 pub fn brand_logo_badge(pal: GpuiPalette, glyph: &'static str, size_px: f32) -> Div {
     div()
         .size(px(size_px))
-        .rounded(px(size_px * 0.28))
+        .rounded(px((size_px * 0.25).max(5.0)))
         .bg(linear_gradient(
             135.0,
             linear_color_stop(pal.accent, 0.0),
             linear_color_stop(pal.accent_grad_end, 1.0),
         ))
-        .shadow(vec![BoxShadow {
-            color: hex_alpha(pal.accent_hex, if pal.dark { 0x60 } else { 0x45 }),
-            offset: point(px(0.0), px(2.0)),
-            blur_radius: px(8.0),
-            spread_radius: px(-1.0),
-            inset: false,
-        }])
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(size_px * 0.55))
+        .text_size(px(size_px * 0.56))
         .font_weight(FontWeight::BOLD)
         .text_color(pal.on_accent)
         .child(glyph)
 }
 
-/// 克制单色官方 Lucide 导航图标（未选中静谧中性灰、选中单一全局主题强调色，彻底告别彩虹糖杂乱）
+/// 克制单色官方 Lucide 导航图标（未选中静谧中性灰，选中清晰深墨/信号色）
 pub fn mono_nav_icon(lucide_name: &str, active: bool, pal: GpuiPalette, size_px: f32) -> Div {
     div()
-        .size(px(size_px + 4.0))
+        .size(px(size_px + 3.0))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
         .child(
-            lucide_svg(lucide_name, size_px)
-                .text_color(if active { pal.accent } else { pal.text_secondary }),
+            lucide_svg(lucide_name, size_px).text_color(if active {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            }),
         )
 }
 
-/// 克制单一品牌主色页头徽章（仅用当前全局主题强调色，精致高雅）
+/// 克制单色页头轻量图标（告别刺眼蓝方框大徽章，与精密标题和谐共融）
+#[allow(dead_code)]
 pub fn header_icon_badge(lucide_name: &str, pal: GpuiPalette, box_px: f32, icon_px: f32) -> Div {
+    let compact_box = box_px.min(30.0);
+    let compact_icon = icon_px.min(16.0);
     div()
-        .size(px(box_px))
-        .rounded(px((box_px * 0.28).max(8.0)))
-        .bg(pal.accent_soft)
+        .size(px(compact_box))
+        .rounded(px(R_CONTROL))
+        .bg(pal.surface_elevated)
         .border_1()
-        .border_color(pal.accent_border)
+        .border_color(pal.border_hairline)
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .child(lucide_svg(lucide_name, icon_px).text_color(pal.accent))
+        .child(lucide_svg(lucide_name, compact_icon).text_color(pal.text_secondary))
 }
 
-/// 语义态微晶 SVG 徽章（仅用于搜索结果文件类型/状态指示，保持视觉清晰分流）
+/// 语义态微晶 SVG 图标（用于搜索结果文件类型分流，大幅降低底色饱和度避免刺眼）
 pub fn svg_squircle(lucide_name: &str, tint_hex: u32, dark: bool, box_px: f32, icon_px: f32) -> Div {
-    let bg = hex_alpha(tint_hex, if dark { 0x22 } else { 0x14 });
-    let border = hex_alpha(tint_hex, if dark { 0x40 } else { 0x28 });
+    let bg = hex_alpha(tint_hex, if dark { 0x1E } else { 0x10 });
+    let border = hex_alpha(tint_hex, if dark { 0x34 } else { 0x20 });
     let fg = Hsla::from(rgb(tint_hex));
     div()
         .size(px(box_px))
-        .rounded(px((box_px * 0.28).max(7.0)))
+        .rounded(px(R_CONTROL))
         .bg(bg)
         .border_1()
         .border_color(border)
@@ -182,15 +162,15 @@ pub fn svg_squircle(lucide_name: &str, tint_hex: u32, dark: bool, box_px: f32, i
         .child(lucide_svg(lucide_name, icon_px).text_color(fg))
 }
 
-/// 保留向后兼容的 gpui-kit IconName 徽章容器
+/// 保留向后兼容的 gpui-kit IconName 图标容器
 #[allow(dead_code)]
 pub fn icon_squircle(icon: IconName, tint_hex: u32, dark: bool, box_px: f32, icon_px: f32) -> Div {
-    let bg = hex_alpha(tint_hex, if dark { 0x22 } else { 0x14 });
-    let border = hex_alpha(tint_hex, if dark { 0x40 } else { 0x28 });
+    let bg = hex_alpha(tint_hex, if dark { 0x1E } else { 0x10 });
+    let border = hex_alpha(tint_hex, if dark { 0x34 } else { 0x20 });
     let fg = Hsla::from(rgb(tint_hex));
     div()
         .size(px(box_px))
-        .rounded(px((box_px * 0.28).max(6.0)))
+        .rounded(px(R_CONTROL))
         .bg(bg)
         .border_1()
         .border_color(border)
@@ -201,30 +181,30 @@ pub fn icon_squircle(icon: IconName, tint_hex: u32, dark: bool, box_px: f32, ico
         .child(Icon::new(icon).size(px(icon_px)).text_color(fg))
 }
 
-/// 实体 3D 机械键盘键帽 (<Kbd>)，清晰可读、底部带微厚键帽影
+/// 精工机械键帽 (<Kbd>)，纯中性微底 + 1px 细线 + 极克制立体底边
 pub fn kbd_cap(text: impl Into<String>, pal: GpuiPalette) -> Div {
     let label = text.into();
     div()
-        .px(px(8.0))
-        .py(px(3.0))
-        .rounded(px(6.0))
+        .px(px(6.5))
+        .py(px(2.0))
+        .rounded(px(R_CHIP))
         .bg(pal.kbd_bg)
         .border_1()
         .border_color(pal.kbd_border)
         .shadow(vec![BoxShadow {
-            color: hsla(0.61, 0.30, 0.12, if pal.dark { 0.45 } else { 0.12 }),
-            offset: point(px(0.0), px(1.5)),
+            color: hsla(0.0, 0.0, 0.0, if pal.dark { 0.35 } else { 0.08 }),
+            offset: point(px(0.0), px(1.0)),
             blur_radius: px(0.0),
             spread_radius: px(0.0),
             inset: false,
         }])
-        .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(pal.text_primary)
         .child(label)
 }
 
-/// 紧凑组合键胶囊组（如 "Ctrl+Shift+S" 自动拆分为 [Ctrl] + [Shift] + [S] 独立键帽）
+/// 组合键键帽组（如 "Ctrl+Shift+S" 自动拆分为独立键帽）
 pub fn kbd_combo(combo: &str, pal: GpuiPalette) -> Div {
     let parts: Vec<&str> = combo
         .split('+')
@@ -233,65 +213,148 @@ pub fn kbd_combo(combo: &str, pal: GpuiPalette) -> Div {
         .collect();
     if parts.is_empty() {
         return div()
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded(px(7.0))
-            .bg(pal.surface_elevated)
+            .px(px(8.0))
+            .py(px(2.5))
+            .rounded(px(R_CHIP))
+            .bg(pal.control_track)
             .border_1()
             .border_color(pal.border_hairline)
-            .text_size(px(12.0))
+            .text_size(px(11.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_muted)
             .child("未绑定");
     }
     h_flex()
-        .gap(px(4.0))
+        .gap(px(3.5))
         .items_center()
         .children(parts.into_iter().map(|p| kbd_cap(p, pal)))
 }
 
-/// 旗舰级浮起大卡片容器（自带柔和双层投影 + 极克制微晶描边）
+/// 扁平精密分组卡片（r_8 + 纯净背景 + 1px 精确细线，零厚阴影）
 pub fn elevated_card(pal: GpuiPalette) -> Div {
     v_flex()
-        .rounded(px(14.0))
+        .rounded(px(R_CARD))
         .bg(pal.surface_bg)
         .border_1()
-        .border_color(if pal.dark { pal.border_subtle } else { pal.border_hairline })
-        .shadow(card_shadows(pal.dark))
+        .border_color(pal.border_subtle)
 }
 
-/// 分组眉标（大卡片上方克制干净的区块标题）
+/// Arke 式嵌入式纸张画布（嵌于 #F3F3F3 / #101012 外框内的 r_8 纯净纸面）
+#[allow(dead_code)]
+pub fn paper_surface(pal: GpuiPalette) -> Div {
+    v_flex()
+        .flex_1()
+        .h_full()
+        .min_w_0()
+        .min_h_0()
+        .rounded(px(R_CARD))
+        .bg(pal.paper_bg)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .overflow_hidden()
+}
+
+/// 组内极细 1px 扁平分隔线（取代「盒中套盒」）
+#[allow(dead_code)]
+pub fn flat_divider(pal: GpuiPalette) -> Div {
+    div().w_full().h(px(1.0)).bg(pal.divider)
+}
+
+/// Arke / Argus / OneAsr 同款中性灰分段选择器底槽
+pub fn segmented_track(pal: GpuiPalette) -> Div {
+    h_flex()
+        .p(px(2.0))
+        .gap(px(2.0))
+        .rounded(px(7.0))
+        .bg(pal.control_track)
+        .border_1()
+        .border_color(pal.border_hairline)
+        .items_center()
+}
+
+/// 中性灰白分段项（激活态纯白/微抬面 + 极轻 1px 贴地影，彻底告别刺眼大蓝块！）
+pub fn segmented_item(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    active: bool,
+    height_px: f32,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let el = div()
+        .id(id)
+        .h(px(height_px))
+        .px(px(11.0))
+        .rounded(px(5.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+        .text_color(if active { pal.text_primary } else { pal.text_secondary });
+
+    if active {
+        el.bg(pal.control_active)
+            .border_1()
+            .border_color(pal.border_hairline)
+            .shadow(pill_shadows(pal.dark))
+            .child(label.into())
+    } else {
+        el.hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
+            .child(label.into())
+    }
+}
+
+/// Argus 标杆底部 24px 极细状态栏容器（低噪点展示在线态、权限、引擎与内存）
+#[allow(dead_code)]
+pub fn desktop_status_bar(pal: GpuiPalette) -> Div {
+    h_flex()
+        .w_full()
+        .h(px(STATUSBAR_H))
+        .flex_shrink_0()
+        .px(px(12.0))
+        .bg(pal.status_bar_bg)
+        .border_t_1()
+        .border_color(pal.border_hairline)
+        .items_center()
+        .justify_between()
+        .text_size(px(11.5))
+        .text_color(pal.text_muted)
+}
+
+/// 分组眉标（大卡片上方简洁克制的区块标题）
 pub fn section_heading(title: impl Into<String>, pal: GpuiPalette) -> Div {
     div()
-        .px(px(4.0))
-        .text_size(px(12.5))
+        .px(px(2.0))
+        .text_size(px(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(pal.text_muted)
         .child(title.into())
 }
 
-/// 微晶呼吸状态指示胶囊（静态简洁版）
+/// 克制静谧状态胶囊（用于卡片内联状态指示，零过度饱和）
 pub fn status_pill(dot_color: Hsla, text: impl Into<String>, pal: GpuiPalette) -> Div {
     h_flex()
-        .px(px(10.0))
-        .py(px(4.0))
+        .px(px(8.0))
+        .py(px(2.5))
         .rounded(px(99.0))
-        .bg(pal.surface_elevated)
+        .bg(pal.control_track)
         .border_1()
         .border_color(pal.border_hairline)
-        .gap(px(6.0))
+        .gap(px(5.5))
         .items_center()
-        .child(div().size(px(7.0)).rounded(px(99.0)).bg(dot_color))
+        .child(div().size(px(6.0)).rounded(px(99.0)).bg(dot_color))
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_secondary)
                 .child(text.into()),
         )
 }
 
-/// 带原生 30fps 呼吸脉动微动效的状态胶囊（用于在线引擎、索引冷唤醒、运行中监测）
+/// 带 30fps 呼吸脉动光点的轻量状态胶囊
+#[allow(dead_code)]
 pub fn pulsing_status_pill(
     anim_id: impl Into<ElementId>,
     dot_color: Hsla,
@@ -299,93 +362,84 @@ pub fn pulsing_status_pill(
     pal: GpuiPalette,
 ) -> Div {
     h_flex()
-        .px(px(10.0))
-        .py(px(4.0))
+        .px(px(8.0))
+        .py(px(2.5))
         .rounded(px(99.0))
-        .bg(pal.surface_elevated)
+        .bg(pal.control_track)
         .border_1()
         .border_color(pal.border_hairline)
-        .gap(px(6.5))
+        .gap(px(5.5))
         .items_center()
         .child(
-            div().size(px(7.5)).rounded(px(99.0)).bg(dot_color).with_animation(
+            div().size(px(6.5)).rounded(px(99.0)).bg(dot_color).with_animation(
                 anim_id,
                 Animation::new(Duration::from_millis(1800))
                     .repeat()
                     .with_max_fps(30.0)
-                    .with_easing(pulsating_between(0.35, 1.0)),
+                    .with_easing(pulsating_between(0.40, 1.0)),
                 |el, alpha| el.opacity(alpha),
             ),
         )
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_secondary)
                 .child(text.into()),
         )
 }
 
-/// 世界级 140ms 轻盈滑入微动画容器（用于可滚动内容区，绝不锁定高度以免挤压顶部内容）
+/// 120ms 轻盈滑入微动画容器（用于可滚动内容区，严禁锁定高度以免裁切顶部）
 pub fn animated_page_enter(anim_id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
     div().w_full().min_w_0().child(content).relative().with_animation(
         anim_id,
-        Animation::new(Duration::from_millis(140)).with_easing(ease_out_cubic),
-        |el, delta| el.top(px(6.0 * (1.0 - delta))).opacity(0.35 + 0.65 * delta),
+        Animation::new(Duration::from_millis(120)).with_easing(ease_out_cubic),
+        |el, delta| el.top(px(4.0 * (1.0 - delta))).opacity(0.45 + 0.55 * delta),
     )
 }
 
-/// 满窗悬浮弹窗入场微动画容器（用于托盘菜单、超级面板等填满视口的无边框浮层）
+/// 满窗悬浮弹窗入场微动画容器（用于托盘菜单、超级面板等无边框浮层）
 pub fn animated_popup_enter(anim_id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
     div().size_full().child(content).relative().with_animation(
         anim_id,
-        Animation::new(Duration::from_millis(130)).with_easing(ease_out_cubic),
-        |el, delta| el.top(px(5.0 * (1.0 - delta))).opacity(0.45 + 0.55 * delta),
+        Animation::new(Duration::from_millis(110)).with_easing(ease_out_cubic),
+        |el, delta| el.top(px(4.0 * (1.0 - delta))).opacity(0.55 + 0.45 * delta),
     )
 }
 
-/// 动作流克制单色节点流水线（输入 -> 清洗/处理 -> 输出）
+/// 动作流极简中性节点流水线（输入 -> 清洗/处理 -> 输出）
 pub fn pipeline_flow_chips(steps: &[(&'static str, u32)], pal: GpuiPalette) -> impl IntoElement {
-    let mut row = h_flex().gap(px(6.0)).items_center().flex_wrap();
+    let mut row = h_flex().gap(px(5.0)).items_center().flex_wrap();
     for (idx, (label, _tint)) in steps.iter().enumerate() {
         if idx > 0 {
-            row = row.child(
-                lucide_svg("chevron-right", 13.0).text_color(pal.text_muted),
-            );
+            row = row.child(lucide_svg("chevron-right", 12.0).text_color(pal.text_muted));
         }
         let is_last = idx + 1 == steps.len();
         row = row.child(
             div()
-                .px(px(9.0))
-                .py(px(3.5))
-                .rounded(px(7.0))
-                .bg(if is_last { pal.accent_soft } else { pal.surface_elevated })
+                .px(px(8.0))
+                .py(px(2.5))
+                .rounded(px(R_CHIP))
+                .bg(if is_last { pal.wash_strong } else { pal.control_track })
                 .border_1()
-                .border_color(if is_last { pal.accent_border } else { pal.border_hairline })
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if is_last { pal.accent } else { pal.text_secondary })
+                .border_color(if is_last { pal.border_subtle } else { pal.border_hairline })
+                .text_size(px(11.5))
+                .font_weight(if is_last { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                .text_color(if is_last { pal.text_primary } else { pal.text_secondary })
                 .child(*label),
         );
     }
     row
 }
 
-/// 带柔和强调色 GPU 渐变的旗舰页面 Hero 横幅卡片底座
+/// 极净扁平信息卡底座（告别大面积彩色渐变轰炸，改为纯净纸面 + 1px 细线）
 pub fn gradient_hero_card(pal: GpuiPalette) -> Div {
-    let start_col = hex_alpha(pal.accent_hex, if pal.dark { 0x26 } else { 0x12 });
-    let end_col = hex_alpha(pal.accent_grad_end_hex, if pal.dark { 0x10 } else { 0x05 });
     div()
-        .p(px(20.0))
-        .rounded(px(16.0))
-        .bg(linear_gradient(
-            125.0,
-            linear_color_stop(start_col, 0.0),
-            linear_color_stop(end_col, 1.0),
-        ))
+        .p(px(16.0))
+        .rounded(px(R_CARD))
+        .bg(pal.surface_bg)
         .border_1()
-        .border_color(pal.accent_border)
-        .shadow(card_shadows(pal.dark))
+        .border_color(pal.border_subtle)
 }
 
 /// 全局统一后端错误码自然中文翻译（严禁裸露英文错误码给终端用户）
@@ -445,5 +499,16 @@ mod tests {
         assert!(friendly_backend_error("search service initializing").contains("索引服务"));
         assert!(friendly_backend_error("invalid_webdav_url").contains("WebDAV"));
         assert!(friendly_backend_error("duplicate_trigger").contains("触发词"));
+    }
+
+    #[test]
+    fn quiet_precision_palette_has_neutral_paper_and_no_card_shadows() {
+        assert!(card_shadows(false).is_empty());
+        assert!(card_shadows(true).is_empty());
+        let light = GpuiPalette::from_tokens(false, "blue");
+        let dark = GpuiPalette::from_tokens(true, "blue");
+        assert!(!light.dark && dark.dark);
+        assert_ne!(light.window_bg, light.paper_bg);
+        assert_ne!(dark.window_bg, dark.paper_bg);
     }
 }

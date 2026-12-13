@@ -1397,6 +1397,11 @@ bool isBuiltinModuleEnabled(const ConfigManager& cfg, std::string_view code) {
     if (code == "fl") {
         return FileLocksmithEngine::isExplorerContextMenuRegistered(nullptr);
     }
+    if (code == "td") {
+        return cfg.has("/plugins/todo/enabled")
+            ? cfg.get<bool>("/plugins/todo/enabled", true)
+            : cfg.get<bool>("/todo/enabled", true);
+    }
     return false;
 }
 
@@ -1406,7 +1411,7 @@ struct BuiltinModuleInsightSpec {
 };
 
 // 单一事实源：内置模块 ID 与脱钩统计短码 1:1 映射表（按短码字典序；新增内置模块时同步追加此处与 Worker MODULE_CATALOG）
-constexpr std::array<BuiltinModuleInsightSpec, 14> kBuiltinModuleSpecs = {{
+constexpr std::array<BuiltinModuleInsightSpec, 15> kBuiltinModuleSpecs = {{
     {"capture", "cap"},
     {"keyboard_remapper", "cl"},
     {"clipboard", "clp"},
@@ -1419,6 +1424,7 @@ constexpr std::array<BuiltinModuleInsightSpec, 14> kBuiltinModuleSpecs = {{
     {"remote_boost", "rb"},
     {"search", "sch"},
     {"spotlight", "sp"},
+    {"todo", "td"},
     {"text_expander", "te"},
     {"window_manager", "wm"},
 }};

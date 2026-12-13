@@ -5,7 +5,7 @@
  * 遵循由高频到低频再到危险收尾的 6 大正交分组信息架构（快捷键一览已独立为固定一级菜单）。
  * ───────────────────────────────────────────────────────────────────────────── */
 
-import { useState, useEffect, useCallback, useMemo, type FC } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type FC } from 'react';
 import {
   Card,
   Toggle,
@@ -72,6 +72,9 @@ import {
   ShieldCheck,
   MemoryStick,
   ArrowUpRight,
+  Cpu,
+  Layers,
+  Loader2,
 } from 'lucide-react';
 import './GeneralPage.css';
 
@@ -136,6 +139,42 @@ interface OperationResult {
   error?: string;
 }
 
+interface UiEngineStatusPayload {
+  active?: string;
+  configured?: string;
+  envOverride?: string;
+  available?: {
+    webview2?: boolean;
+    slint?: boolean;
+    gpui?: boolean;
+  };
+  engine?: string;
+  effectiveEngine?: string;
+  gpuiAvailable?: boolean;
+  slintAvailable?: boolean;
+}
+
+interface UiEngineState {
+  activeEngine: string;
+  gpuiAvailable: boolean;
+}
+
+function parseUiEngineStatus(res: UiEngineStatusPayload | null | undefined): UiEngineState {
+  if (!res || typeof res !== 'object') {
+    return { activeEngine: 'webview2', gpuiAvailable: false };
+  }
+  const gpuiAvailable =
+    typeof res.available?.gpui === 'boolean'
+      ? res.available.gpui
+      : Boolean(res.gpuiAvailable);
+  const activeEngine =
+    (typeof res.active === 'string' && res.active.trim()) ||
+    (typeof res.effectiveEngine === 'string' && res.effectiveEngine.trim()) ||
+    (typeof res.engine === 'string' && res.engine.trim()) ||
+    'webview2';
+  return { activeEngine, gpuiAvailable };
+}
+
 const ACCENT_PRESETS = [
   { id: 'blue',   labelKey: 'general.accentBlue',   color: '#3b82f6' },
   { id: 'cyan',   labelKey: 'general.accentCyan',   color: '#06b6d4' },
@@ -175,6 +214,12 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
   const [customPacksDir, setCustomPacksDir] = useState<string>('');
   const [loadingCustomPacks, setLoadingCustomPacks] = useState(false);
   const [globalExcludedApps, setGlobalExcludedApps] = useState<string[]>([]);
+  const [uiEngineStatus, setUiEngineStatus] = useState<UiEngineState>({
+    activeEngine: 'webview2',
+    gpuiAvailable: false,
+  });
+  const [isSwitchingUiEngine, setIsSwitchingUiEngine] = useState(false);
+  const uiEngineSwitchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const { t } = useTranslation();
 
@@ -292,6 +337,14 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
       .catch(() => {
         // 忽略自定义语言包列表加载异常
       });
+    void bridgeRequest<UiEngineStatusPayload>('uiEngine.get')
+      .then((engineRes) => {
+        if (cancelled) return;
+        setUiEngineStatus(parseUiEngineStatus(engineRes));
+      })
+      .catch(() => {
+        // 静默兜底，避免旧版宿主或单测环境影响设置页初始化
+      });
     bridgeRequest<GeneralSettings>('general.getSettings')
       .then((res) => {
         if (cancelled) return;
@@ -405,14 +458,55 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
     window.addEventListener(CUSTOM_LANG_PACKS_CHANGED_EVENT, handleCustomPacksChanged);
     window.addEventListener('tools3000:accent-changed', handleAccentEvent);
     window.addEventListener('tools3000:changelog-pref-changed', handleChangelogPrefEvent);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        setIsSwitchingUiEngine(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       window.removeEventListener('tools3000:theme-changed', handleThemeEvent);
       window.removeEventListener('tools3000:language-changed', handleLangEvent);
       window.removeEventListener(CUSTOM_LANG_PACKS_CHANGED_EVENT, handleCustomPacksChanged);
       window.removeEventListener('tools3000:accent-changed', handleAccentEvent);
       window.removeEventListener('tools3000:changelog-pref-changed', handleChangelogPrefEvent);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (uiEngineSwitchTimerRef.current !== null) {
+        clearTimeout(uiEngineSwitchTimerRef.current);
+        uiEngineSwitchTimerRef.current = null;
+      }
     };
   }, [refreshCustomPacks]);
+
+  const handleSwitchToGpui = useCallback(async () => {
+    if (isSwitchingUiEngine) return;
+    setIsSwitchingUiEngine(true);
+    try {
+      const res = await bridgeRequest<OperationResult & { configured?: string }>('uiEngine.set', {
+        engine: 'gpui',
+        reopen: true,
+      });
+      if (!res || res.success === false) {
+        throw new Error(res?.error || t('general.uiEngineSwitchFailed', 'Failed to switch interface rendering engine'));
+      }
+      toast.success(
+        t('general.uiEngineSwitchingGpui', 'Seamlessly switching to GPUI 0.3 Native engine...'),
+      );
+      if (uiEngineSwitchTimerRef.current !== null) {
+        clearTimeout(uiEngineSwitchTimerRef.current);
+      }
+      uiEngineSwitchTimerRef.current = setTimeout(() => {
+        uiEngineSwitchTimerRef.current = null;
+        setIsSwitchingUiEngine(false);
+      }, 1200);
+    } catch (error) {
+      setIsSwitchingUiEngine(false);
+      toast.error(
+        t('general.uiEngineSwitchFailed', 'Failed to switch interface rendering engine'),
+        { description: error instanceof Error ? error.message : String(error) },
+      );
+    }
+  }, [isSwitchingUiEngine, t]);
 
   // 保存单个设置项
   const updateSetting = useCallback(async <K extends keyof GeneralSettings,>(key: K, value: GeneralSettings[K]) => {
@@ -828,6 +922,59 @@ export const GeneralPage: FC<GeneralPageProps> = ({ onNavigate, onOpenOnboarding
               })}
             </div>
           </SettingRow>
+
+          {uiEngineStatus.gpuiAvailable && (
+            <SettingRow
+              label={
+                <span className="general-page__engine-label">
+                  <Cpu size={15} strokeWidth={2.2} className="general-page__engine-icon" aria-hidden="true" />
+                  <span>{t('general.uiEngineTitle', 'Interface Rendering Engine')}</span>
+                </span>
+              }
+              description={t(
+                'general.uiEngineDesc',
+                'Currently running WebView2 Classic. Switch seamlessly to GPUI 0.3 Native without restarting Tools3000.',
+              )}
+            >
+              <div
+                id="uiEngineSwitcher"
+                className="general-page__engine-switcher"
+                role="group"
+                aria-label={t('general.uiEngineTitle', 'Interface Rendering Engine')}
+                data-active-engine={uiEngineStatus.activeEngine}
+              >
+                <button
+                  type="button"
+                  className="general-page__engine-btn is-active"
+                  aria-pressed="true"
+                  disabled={isSwitchingUiEngine}
+                  title={t('general.uiEngineCurrentTip', 'Currently active rendering engine')}
+                >
+                  <Check size={14} strokeWidth={2.6} className="general-page__engine-check" aria-hidden="true" />
+                  <span>{t('general.uiEngineWebView2', 'WebView2 Classic')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="general-page__engine-btn is-switch"
+                  aria-pressed="false"
+                  aria-busy={isSwitchingUiEngine}
+                  disabled={isSwitchingUiEngine}
+                  onClick={() => void handleSwitchToGpui()}
+                >
+                  {isSwitchingUiEngine ? (
+                    <Loader2 size={14} strokeWidth={2.4} className="uikit-spin-icon" aria-hidden="true" />
+                  ) : (
+                    <Layers size={14} strokeWidth={2.2} aria-hidden="true" />
+                  )}
+                  <span>
+                    {isSwitchingUiEngine
+                      ? t('general.uiEngineSwitchingBtn', 'Switching...')
+                      : t('general.uiEngineSwitchToGpui', 'Switch to GPUI 0.3 Native')}
+                  </span>
+                </button>
+              </div>
+            </SettingRow>
+          )}
 
           <SettingRow label={t('general.trayIconTheme')} description={t('general.trayIconThemeDesc')} layout="vertical">
             <div id="trayIconTheme" className="general-segmented" role="radiogroup" aria-label={t('general.trayIconTheme')}>

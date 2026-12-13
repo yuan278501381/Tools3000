@@ -1289,13 +1289,16 @@ TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
     EXPECT_EQ(envReq.find("f="), std::string::npos);
 
     ModInsightSnapshot modSnap{};
-    modSnap.enabledModuleCodes = {"wm", "wm_sz", "wm_qs", "cap", "cap", "evil_plugin", "sch"};
+    modSnap.enabledModuleCodes = {"wm", "wm_sz", "wm_qs", "cap", "cap", "evil_plugin", "sch", "td"};
     modSnap.ocrBackend = "winml_dml_gpu";
     modSnap.indexScale = "500k_2m";
 
     EXPECT_EQ(UpdateChecker::buildGatewayModRequest(modSnap, false), "");
     const std::string modReq = UpdateChecker::buildGatewayModRequest(modSnap, true);
-    EXPECT_EQ(modReq, "/v1/mod?f=cap,sch,wm,wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=2");
+    EXPECT_EQ(
+        modReq,
+        "/v1/mod?f=cap,sch,td,wm,wm_qs,wm_sz&ocr=winml_gpu&idx=500k_2m&c=" +
+            std::to_string(UpdateChecker::BuiltinModuleCatalogRev));
     EXPECT_EQ(modReq.find("s="), std::string::npos);
     EXPECT_EQ(modReq.find("ram="), std::string::npos);
     EXPECT_EQ(modReq.find("evil"), std::string::npos);
@@ -1363,7 +1366,10 @@ TEST(UpdateCheckerTest, DecoupledLowEntropyInsightsAndPreviewContracts) {
     EXPECT_TRUE(enabledPreview["slots"]["mod"].value("waitingSteadyState", false));
     EXPECT_NE(enabledPreview["slots"]["env"].value("url", "").find("https://api.tools3000.org/v1/env?"), std::string::npos);
     EXPECT_NE(enabledPreview["slots"]["mod"].value("url", "").find("https://api.tools3000.org/v1/mod?"), std::string::npos);
-    EXPECT_NE(enabledPreview["slots"]["mod"].value("url", "").find("&c=2"), std::string::npos);
+    EXPECT_NE(
+        enabledPreview["slots"]["mod"].value("url", "").find(
+            "&c=" + std::to_string(UpdateChecker::BuiltinModuleCatalogRev)),
+        std::string::npos);
 
     // 4.5 窗口管理 8 大子模块门控继承实证：总开关关闭时即便历史配置为 true 也绝不误报；总开关开启后精确透出全部已启子模块
     cfg.set<bool>("/plugins/window_manager/enabled", false);

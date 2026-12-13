@@ -460,7 +460,15 @@
     "uiFontTitle": "Font Antarmuka",
     "uiFontDesc": "Menggunakan font bawaan Noto Sans SC yang tajam (terisolasi dari font lokal rusak) atau beralih ke font sistem Windows.",
     "uiFontBundled": "Noto Sans SC Bawaan (Disarankan)",
-    "uiFontSystem": "Default Sistem (Windows)"
+    "uiFontSystem": "Default Sistem (Windows)",
+    "uiEngineTitle": "Mesin Render Antarmuka",
+    "uiEngineDesc": "Saat ini menjalankan WebView2 Klasik. Beralih mulus ke GPUI 0.3 Natif tanpa memulai ulang Tools3000.",
+    "uiEngineWebView2": "WebView2 Klasik",
+    "uiEngineCurrentTip": "Mesin render yang sedang aktif",
+    "uiEngineSwitchToGpui": "Beralih ke GPUI 0.3 Natif",
+    "uiEngineSwitchingBtn": "Beralih...",
+    "uiEngineSwitchingGpui": "Beralih mulus ke mesin GPUI 0.3 Natif...",
+    "uiEngineSwitchFailed": "Gagal mengganti mesin render antarmuka"
   },
   "plugins": {
     "capabilities": "Kemampuan modul",

@@ -460,7 +460,15 @@
     "uiFontTitle": "インターフェースフォント",
     "uiFontDesc": "ローカルの破損フォントから隔離された内蔵 Noto Sans SC を使用するか、Windows 標準システムフォントに切り替えます。",
     "uiFontBundled": "内蔵 Noto Sans SC（推奨）",
-    "uiFontSystem": "システム標準（Windows ネイティブ）"
+    "uiFontSystem": "システム標準（Windows ネイティブ）",
+    "uiEngineTitle": "インターフェース描画エンジン",
+    "uiEngineDesc": "現在 WebView2 クラシックで動作中です。Tools3000 を再起動せずに GPUI 0.3 ネイティブへシームレスに切り替えられます。",
+    "uiEngineWebView2": "WebView2 クラシック",
+    "uiEngineCurrentTip": "現在使用中の描画エンジン",
+    "uiEngineSwitchToGpui": "GPUI 0.3 ネイティブへ切替",
+    "uiEngineSwitchingBtn": "切り替え中...",
+    "uiEngineSwitchingGpui": "GPUI 0.3 ネイティブエンジンへシームレスに切り替えています...",
+    "uiEngineSwitchFailed": "インターフェース描画エンジンの切り替えに失敗しました"
   },
   "plugins": {
     "capabilities": "モジュール機能",
