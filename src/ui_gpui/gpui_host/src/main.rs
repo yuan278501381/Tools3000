@@ -31,8 +31,12 @@ use crate::views::settings_view::SettingsAppView;
 use crate::views::todo_view::TodoAppView;
 use crate::window_shell::{
     build_app_window_options, build_search_window_options, configure_gpu_fallback_before_app_start,
-    current_working_set_mb, GpuiHostDiagnostics,
+    current_working_set_mb, reveal_and_focus_own_window, GpuiHostDiagnostics,
 };
+
+const TITLE_SETTINGS: &str = "Tools3000 设置中心";
+const TITLE_SEARCH: &str = "Tools3000 全局秒搜";
+const TITLE_TODO: &str = "Tools3000 To Do";
 
 fn parse_flag_value(prefix: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -82,12 +86,13 @@ fn open_or_focus_settings(
             })
             .is_ok();
         if ok {
+            reveal_and_focus_own_window(TITLE_SETTINGS);
             return;
         }
         wins.borrow_mut().settings = None;
     }
 
-    let opts = build_app_window_options("Tools3000 设置中心", 1180.0, 760.0, 880.0, 600.0, cx);
+    let opts = build_app_window_options(TITLE_SETTINGS, 1180.0, 760.0, 880.0, 600.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| SettingsAppView::new(diag, page, dark, accent, window, cx))
@@ -95,6 +100,7 @@ fn open_or_focus_settings(
     cx.spawn(async move |_| {
         if let Ok(pair) = task.await {
             wins.borrow_mut().settings = Some(pair);
+            reveal_and_focus_own_window(TITLE_SETTINGS);
         }
     })
     .detach();
@@ -116,11 +122,12 @@ fn open_or_focus_search(
             })
             .is_ok()
         {
+            reveal_and_focus_own_window(TITLE_SEARCH);
             return;
         }
         wins.borrow_mut().search = None;
     }
-    let opts = build_search_window_options("Tools3000 全局秒搜", 920.0, 590.0, cx);
+    let opts = build_search_window_options(TITLE_SEARCH, 920.0, 590.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| SearchAppView::new(initial_query, dark, accent, window, cx))
@@ -128,6 +135,7 @@ fn open_or_focus_search(
     cx.spawn(async move |_| {
         if let Ok(pair) = task.await {
             wins.borrow_mut().search = Some(pair);
+            reveal_and_focus_own_window(TITLE_SEARCH);
         }
     })
     .detach();
@@ -147,11 +155,12 @@ fn open_or_focus_todo(
             })
             .is_ok()
         {
+            reveal_and_focus_own_window(TITLE_TODO);
             return;
         }
         wins.borrow_mut().todo = None;
     }
-    let opts = build_app_window_options("Tools3000 To Do", 1080.0, 700.0, 780.0, 520.0, cx);
+    let opts = build_app_window_options(TITLE_TODO, 1080.0, 700.0, 780.0, 520.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| TodoAppView::new(view_name, dark, accent, window, cx))
@@ -159,6 +168,7 @@ fn open_or_focus_todo(
     cx.spawn(async move |_| {
         if let Ok(pair) = task.await {
             wins.borrow_mut().todo = Some(pair);
+            reveal_and_focus_own_window(TITLE_TODO);
         }
     })
     .detach();

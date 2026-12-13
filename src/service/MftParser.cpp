@@ -1755,11 +1755,26 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
     const bool needPathFallback = (m_hVolume == INVALID_HANDLE_VALUE || m_IsFallbackDirectoryWalk);
     uint32_t replayBatches = 0;
 
+    // 批量回放期间合并全部目录子树重算，避免几十次目录更名触发 O(K * N * D) 级联全表扫描卡死
+    {
+        std::unique_lock batchLock(m_MapMutex);
+        m_Store.beginBatchSubtreeUpdates();
+    }
+    struct ScopedBatchEnd {
+        std::shared_mutex& mtx;
+        tools3000::service::FileIndexStore& store;
+        ~ScopedBatchEnd() {
+            std::unique_lock lk(mtx);
+            store.endBatchSubtreeUpdates();
+        }
+    } batchEndGuard{m_MapMutex, m_Store};
+
     while (!m_StopRequested.load(std::memory_order_acquire) &&
            DeviceIoControl(m_hVolume, FSCTL_READ_USN_JOURNAL, &rujd, sizeof(rujd), buffer.data(), BUF_LEN, &bytesReturned, NULL)) {
         if (bytesReturned < sizeof(USN)) break;
 
         USN* pNextUsn = reinterpret_cast<USN*>(buffer.data());
+        const USN prevStartUsn = rujd.StartUsn;
         rujd.StartUsn = *pNextUsn;
         m_CurrentUsn.store(static_cast<uint64_t>(rujd.StartUsn), std::memory_order_release);
         {
@@ -1767,7 +1782,7 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
             m_UsnJournalData.NextUsn = rujd.StartUsn;
         }
 
-        if (bytesReturned == sizeof(USN)) break;
+        if (bytesReturned == sizeof(USN) || rujd.StartUsn <= prevStartUsn) break;
 
         DWORD dwRetBytes = bytesReturned - sizeof(USN);
         const BYTE* pRecordBytes = buffer.data() + sizeof(USN);
