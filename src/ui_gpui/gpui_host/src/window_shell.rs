@@ -1,25 +1,30 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// window_shell.rs — GPUI 窗口 Win32 底层增强（8 向缩放校验 + 内存/GPU 诊断 + 前景破锁）
+// window_shell.rs — GPUI 窗口 Win32 底层增强（8 向缩放 + 内存/GPU 诊断 + 前景破锁 + 悬浮弹窗）
 //
 // 复用 tools3000_win32_shell，对 GPUI 窗口执行：
 //   - 硬件/虚拟机/RDP/WARP 渲染策略诊断；
 //   - 真实物理工作集内存 (MB) 精确采样；
-//   - 居中窗口 Bounds 计算（自动适配主屏尺寸与 DPI）；
-//   - 跨进程前台激活破锁（防止窗口停在任务栏闪烁）。
+//   - 居中标准窗 / 搜索窗 / 无边框悬浮托盘与超级面板弹窗 Options 构造；
+//   - 跨进程前台激活破锁（强制 SW_SHOW / SW_RESTORE + 置顶聚焦）；
+//   - 多屏混合 DPI 两阶段精准落位与任务栏/溢出区外点白名单裁决。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use gpui_kit::component::TitleBar;
-use gpui_kit::{px, size, App, Bounds, WindowBounds, WindowKind, WindowOptions};
+use gpui_kit::{
+    px, size, App, Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+};
 use serde::Serialize;
 use tools3000_win32_shell::{
-    force_foreground_window, probe_windows_gpu_environment, GpuEnvironmentReport,
-    RenderFallbackPolicy,
+    apply_window_rect_two_stage, force_foreground_window, force_hide_hwnd,
+    is_any_mouse_button_down, is_cursor_outside_hwnd, probe_windows_gpu_environment,
+    window_dpi_scale, GpuEnvironmentReport, RenderFallbackPolicy,
 };
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
+    EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible, WindowFromPoint, GA_ROOT,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,7 +57,6 @@ pub fn configure_gpu_fallback_before_app_start() -> (GpuEnvironmentReport, bool)
     let report = probe_windows_gpu_environment();
     let mut applied = false;
     if matches!(report.recommended_policy, RenderFallbackPolicy::SoftwareWarp) {
-        // GPUI DirectX 11 后端检测到 SOFTWARE/WARP 时可无缝回退软渲染，记录策略供诊断与日志透明展示
         if std::env::var("GPUI_WINDOWS_USE_WARP").is_err() {
             std::env::set_var("GPUI_WINDOWS_USE_WARP", "1");
             applied = true;
@@ -97,12 +101,158 @@ pub fn find_own_window_by_title(expected_title: &str) -> Option<HWND> {
 }
 
 /// 强制显现并突破 Windows 前台锁置顶指定标题的自有 GPUI 窗口
-///
-/// 解决 gpui-pre-windows::activate() 对非最小化隐藏窗口 (Vis=False) 不调用 SW_SHOW 的缺陷，
-/// 确保任务栏单实例激活、托盘菜单点击与全局热键 100% 毫秒弹到最前景。
 pub fn reveal_and_focus_own_window(expected_title: &str) -> bool {
     if let Some(hwnd) = find_own_window_by_title(expected_title) {
         return force_foreground_window(hwnd, false, false);
+    }
+    false
+}
+
+/// 隐藏自有 GPUI 弹窗（热复用，避免每次右键重建窗口闪烁）
+pub fn hide_own_window_by_title(expected_title: &str) -> bool {
+    if let Some(hwnd) = find_own_window_by_title(expected_title) {
+        force_hide_hwnd(hwnd);
+        return true;
+    }
+    false
+}
+
+/// 判断自有 GPUI 窗口当前是否处于可见态
+pub fn is_own_window_visible(expected_title: &str) -> bool {
+    find_own_window_by_title(expected_title)
+        .map(|h| unsafe { IsWindow(h).as_bool() && IsWindowVisible(h).as_bool() })
+        .unwrap_or(false)
+}
+
+/// 按锚点与工作区边界精确落位无边框悬浮弹窗（托盘/超级面板）并强制置顶激活
+pub fn place_and_focus_popup_window(
+    expected_title: &str,
+    anchor_x: i32,
+    anchor_y: i32,
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+    width_dip: f32,
+    height_dip: f32,
+    scale: f64,
+    prefer_above: bool,
+) -> bool {
+    let Some(hwnd) = find_own_window_by_title(expected_title) else {
+        return false;
+    };
+    let (mut anchor_x, mut anchor_y) = (anchor_x, anchor_y);
+    if anchor_x == 0 && anchor_y == 0 {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt).is_ok() } {
+            anchor_x = pt.x;
+            anchor_y = pt.y;
+        }
+    }
+    let (work_left, work_top, work_right, work_bottom) = if work_right > work_left && work_bottom > work_top {
+        (work_left, work_top, work_right, work_bottom)
+    } else {
+        let mut rc = RECT::default();
+        if unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
+                windows::Win32::UI::WindowsAndMessaging::SPI_GETWORKAREA,
+                0,
+                Some(&mut rc as *mut RECT as *mut _),
+                windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        } {
+            (rc.left, rc.top, rc.right, rc.bottom)
+        } else {
+            (0, 0, 1920, 1040)
+        }
+    };
+
+    let live_dpi_scale = window_dpi_scale(hwnd) as f64;
+    let s = scale.max(live_dpi_scale).max(1.0);
+    let phys_w = (width_dip as f64 * s).round() as i32;
+    let phys_h = (height_dip as f64 * s).round() as i32;
+    let margin = (8.0 * s).round() as i32;
+
+    let mut x = anchor_x - phys_w / 2;
+    let mut y = if prefer_above {
+        anchor_y - phys_h - margin
+    } else {
+        anchor_y + margin
+    };
+
+    // 越界自动翻转与工作区夹紧（严防弹窗半截裁出屏幕外）
+    if prefer_above && y < work_top + margin {
+        y = anchor_y + margin;
+    } else if !prefer_above && y + phys_h > work_bottom - margin {
+        y = anchor_y - phys_h - margin;
+    }
+    let max_x = (work_right - phys_w - margin).max(work_left + margin);
+    let max_y = (work_bottom - phys_h - margin).max(work_top + margin);
+    x = x.clamp(work_left + margin, max_x);
+    y = y.clamp(work_top + margin, max_y);
+
+    apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, true, false);
+    force_foreground_window(hwnd, false, true)
+}
+
+/// 实时检测用户是否在弹窗外部点击鼠标，同时对任务栏/溢出区/呼出 Dock 白名单豁免（防托盘图标闪烁）
+pub fn should_auto_dismiss_popup(expected_title: &str, invoker_dock_hwnd: i64) -> bool {
+    let Some(hwnd) = find_own_window_by_title(expected_title) else {
+        return false;
+    };
+    if !unsafe { IsWindow(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() } {
+        return false;
+    }
+
+    let is_exempt_hwnd = |candidate: HWND| -> bool {
+        if candidate.0.is_null() {
+            return false;
+        }
+        let root = unsafe { GetAncestor(candidate, GA_ROOT) };
+        let check = if root.0.is_null() { candidate } else { root };
+        if check == hwnd {
+            return true;
+        }
+        if invoker_dock_hwnd != 0 && (check.0 as isize as i64) == invoker_dock_hwnd {
+            return true;
+        }
+        let mut cls_buf = [0u16; 128];
+        let n = unsafe { GetClassNameW(check, &mut cls_buf) };
+        if n <= 0 {
+            return false;
+        }
+        let cls = String::from_utf16_lossy(&cls_buf[..n as usize]);
+        matches!(
+            cls.as_str(),
+            "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "NotifyIconOverflowWindow"
+                | "TopLevelWindowForOverflowXamlIsland"
+                | "XamlExplorerHostIslandWindow"
+                | "TrayNotifyWnd"
+                | "SysPager"
+                | "ToolbarWindow32"
+                | "Windows.UI.Core.CoreWindow"
+        )
+    };
+
+    // 1. 鼠标在弹窗外按下任意键 -> 立即收起（白名单托盘区除外）
+    if is_any_mouse_button_down() && is_cursor_outside_hwnd(hwnd) {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt).is_ok() } {
+            let under = unsafe { WindowFromPoint(pt) };
+            if !is_exempt_hwnd(under) {
+                return true;
+            }
+        }
+    }
+
+    // 2. 前台焦点切到其他非白名单应用窗口 -> 立即收起
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.0.is_null() && fg != hwnd && !is_exempt_hwnd(fg) {
+        // 同一 GPUI 进程的其他非本弹窗窗口获焦时（如从托盘打开设置/秒搜/待办），同样收起托盘
+        return true;
     }
     false
 }
@@ -143,7 +293,7 @@ pub fn build_search_window_options(title: &str, width_px: f32, height_px: f32, c
     WindowOptions {
         titlebar: Some(titlebar),
         window_bounds: Some(bounds),
-        window_min_size: Some(size(px(620.0), px(420.0))),
+        window_min_size: Some(size(px(640.0), px(440.0))),
         is_resizable: true,
         is_minimizable: true,
         is_movable: true,
@@ -151,5 +301,30 @@ pub fn build_search_window_options(title: &str, width_px: f32, height_px: f32, c
         show: true,
         kind: WindowKind::Normal,
         ..TitleBar::window_options()
+    }
+}
+
+/// 构造无边框置顶悬浮弹窗选项（托盘右键菜单 / 上下文超级面板，不占任务栏、透明圆角壳）
+pub fn build_floating_popup_options(
+    title: &str,
+    width_px: f32,
+    height_px: f32,
+    cx: &App,
+) -> WindowOptions {
+    let win_size = size(px(width_px), px(height_px));
+    let bounds = WindowBounds::Windowed(Bounds::centered(None, win_size, cx));
+    let mut titlebar = TitleBar::title_bar_options();
+    titlebar.title = Some(title.to_string().into());
+    WindowOptions {
+        titlebar: Some(titlebar),
+        window_bounds: Some(bounds),
+        is_resizable: false,
+        is_minimizable: false,
+        is_movable: false,
+        focus: true,
+        show: true,
+        kind: WindowKind::PopUp,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
     }
 }

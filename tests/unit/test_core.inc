@@ -1964,6 +1964,25 @@ TEST(TrayTest, NotificationAndBalloonDispatch) {
 }
 
 TEST(TrayIconTest, ProductionClassStateMachineAndCallbacks) {
+    // 该用例专门验证 TrayIcon + TrayWindow 内存桩状态机（孪生防抖 / Toggle / WebView2 降级）；
+    // 通过临时环境变量锁至 webview2 引擎，防止单元测试拉起外部 Tools3000_GpuiHost.exe 弹窗干扰桌面测试池。
+    struct ScopedUiEngineWebView2 {
+        bool hadPrev = false;
+        std::wstring prev;
+        ScopedUiEngineWebView2() {
+            wchar_t buf[64]{};
+            const DWORD n = GetEnvironmentVariableW(L"TOOLS3000_UI_ENGINE", buf, static_cast<DWORD>(std::size(buf)));
+            if (n > 0 && n < std::size(buf)) {
+                hadPrev = true;
+                prev.assign(buf, n);
+            }
+            SetEnvironmentVariableW(L"TOOLS3000_UI_ENGINE", L"webview2");
+        }
+        ~ScopedUiEngineWebView2() {
+            SetEnvironmentVariableW(L"TOOLS3000_UI_ENGINE", hadPrev ? prev.c_str() : nullptr);
+        }
+    } scopedWebView2Engine;
+
     auto& tray = tools3000::tray::TrayIcon::instance();
 
     // 1. 手势暂停状态机与 Tooltip 同步测试

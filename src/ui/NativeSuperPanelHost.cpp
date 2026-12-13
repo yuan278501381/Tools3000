@@ -229,6 +229,8 @@ void NativeSuperPanelHost::toggleAtCursor(POINT cursorPt, HWND preferredHwnd) {
             payload["accentColor"] = cfg.get<std::string>("/general/accentColor", "blue");
             payload["languageTag"] = lang;
             payload["fontFamily"] = cfg.get<std::string>("/general/fontFamily", "bundled");
+            payload["anchorX"] = static_cast<int>(cursorPt.x);
+            payload["anchorY"] = static_cast<int>(cursorPt.y);
 
             if (client.sendCommand("superpanel", "show", payload)) {
                 m_visible.store(true, std::memory_order_release);

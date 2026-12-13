@@ -6,6 +6,24 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-13] GPUI 0.3.0 五窗全量原生重构（24 页全真契约 + 原生托盘 + 超级面板 + 秒搜 + Microsoft To Do 无损导入）(`exp/ui-gpui`)
+- **1. 克制单色官方矢量资产与人体工学控件体系 (`assets_icons.rs`, `ui_primitives.rs`, `settings_view.rs`, `settings_pages_{system,tools}.rs`)**：
+  - 从本地 `lucide-react` 静态内嵌 83 枚 1:1 官方 24×24 Lucide SVG 构成复合 `Tools3000Assets: AssetSource`（含别名归一防缺失），彻底替换错配图标与五颜六色彩虹糖色块，回归静谧中性灰单色图标 + 选中态单一全局主题强调色；
+  - 确立全站人体工学高度令牌（`BTN_H_COMPACT=30` / `BTN_H_STANDARD=34` / `BTN_H_COMFORT=36` / `TAB_H_STANDARD=36`），全仓清零 `.xsmall()`/`.small()` 压扁按钮；新增 `pulsing_status_pill`（30fps 呼吸灯）与 `animated_page_enter`（140ms 柔和滑入淡入，用于滚动区严禁 `.size_full()` 锁高以免挤压顶部内容）/ `animated_popup_enter`（满窗弹窗专用）；
+  - 左侧栏支持手动折叠/展开（`panel-left-close/open` + 窗口级 `cx.intercept_keystrokes` 全局 `Ctrl+B` / `Ctrl+K` / `Esc`）为 64px 图标导轨（带悬停 Tooltip）及 `<900px` 窄窗自动折叠响应式布局；右侧正文容器强制 `.min_w_0().overflow_hidden()` + 长路径 `.truncate()` 彻底杜绝 Taffy Flexbox 撑爆右边界。
+- **2. 全量 24 页设置中心真后端契约闭环与 3 模态窗 (`schema.rs`, `settings_view.rs`, `settings_pages_{system,tools}.rs`, `WindowKitController.{h,cpp}`)**：
+  - `schema.rs` 补齐 `ControlKind::FloatStepper`（百分位定点存储、2 位小数真实浮点回写）、按 `default_json` 类型自动序列化整型/浮点/字符串 `Choice`、`hotkey.rebind` / `autoStart.set` / `windowManager.updateSettings` 嵌套结构与 `build_domain_update_rpc_with_context`（`file_locksmith` 整包合并 `{enabled, shiftOnly}` 防覆盖），剔除所有虚构后端字段；通用 `render_setting_row` 彻底消除 `.take(4)` 截断；
+  - `WindowKitController::execAction` 对 SnapZones/Workspaces/QuickSwitch 等交互动作自动开启子能力并按需冷拉起 `Tools3000_WindowKit.exe`（等待放宽至 `2500ms`），并经 `friendly_backend_error` 全面中文化错误码，根治 `window kit is not running` 报错；
+  - 完整内嵌 `OnboardingModal`（4 步向导，严守绝不改模块启停铁律）、`FeedbackModal`（诊断日志打包 + GitHub Issues）与 `WhatsNewModal`。
+- **3. To Do 独立模块化与零依赖四通路 Microsoft To Do 无损导入 (`MessageBridge.cpp`, `src/main.cpp`, `todo_engine/src/import_export.rs`, `todo_view.rs`, `tray_view.rs`)**：
+  - 在 `MessageBridge.cpp` 将 `todo` 注册为内置可独立开关模块（`/plugins/todo/enabled`，默认开启），`schema.rs` 将 `todo` 由 `System` 下移至 `CoreTools` 并关联 `requires_plugin: Some("todo")`（停用后侧栏与托盘快捷入口同步隐藏），`src/main.cpp` 在热键/`todo.open`/`tray.action("todo")` 全入口落停用守卫并注册异步 STA `todo.browseImportFile` 文件对话框；
+  - `todo_engine/src/import_export.rs` 实现 0 外部新增 crate 依赖、x64/ARM64 通用的四通路导入 + 幂等智能去重：① 自动探测 `%LOCALAPPDATA%\Packages\Microsoft.Todos_*\LocalState\**\*.db` 并拷临时快照（含 `-wal`/`-shm`）动态加载系统 `winsqlite3.dll` 自适应内省表结构零锁直读；② Microsoft Graph/隐私门户多清单嵌套 JSON 与 Tools3000 备份；③ Outlook/To Do 中英文 CSV（RFC 4180 + BOM）；④ Markdown 清单无损往返；已通过真实 `winsqlite3.dll` 端到端构造库单测验证且本机实测探测到真实客户端 `todosqlite.db`。
+- **4. 全原生 GPUI 托盘菜单、超级面板与零 WebView2 驻留 (`TrayIcon.cpp`, `src/main.cpp`, `tray_view.rs`, `superpanel_view.rs`, `search_view.rs`, `window_shell.rs`)**：
+  - `TrayIcon::showContextMenu` 在 GPUI 模式下路由至 `Tools3000_GpuiHost.exe` 原生三段式托盘（12 格 4×3 对称单色 Bento 矩阵 + 「待办清单」/「远控增强」双满宽 Switch 卡 + 快捷动作键帽 + 贴图分组管理 + 80ms 外点自动隐藏看门狗），`src/main.cpp` 跳过 `TrayWindow::preload` 实现实机 `Tools3000.exe` 零 `msedgewebview2.exe` 子进程驻留；
+  - **高分屏弹窗缩放暗坑**：`place_and_focus_popup_window` 不可信任调用方传入 `scale=1.0`，必须融合 `window_dpi_scale(hwnd)` 实时物理缩放比计算弹窗物理宽高，否则 150%/200% DPI 屏上浮层被压成微型窗口；
+  - **C++ 单测与 GPUI 托盘隔离暗坑**：`TrayIconTest.ProductionClassStateMachineAndCallbacks` 使用 `TrayWindow` 内存假桩，默认 GPUI 策略下会在单测进程意外拉起真实外部 `Tools3000_GpuiHost.exe` 弹窗抢占焦点连坐后续 `PinContextMenuTest`；已通过 `ScopedUiEngineWebView2` 临时环境变量精准隔离恢复 7/7 C++ 域全绿；
+  - `SearchAppView` 将 `search service initializing` 改为呼吸脉冲加载态 + 450ms 自动重查，补齐零依赖离线计算器/进制/单位换算与全功能 Live Inspector，彻底清零测试隐私词。
+
 ### [2026-12-13] GPUI 0.3.0 『Luminous Craft』视觉重铸、双管道握手与本地全门禁试装闭环 (`exp/ui-gpui`)
 - **1. 双管道 `--pipe` 协议握手与全双工通信根治 (`src/ui_shared/ipc_client/src/{pipe_transport.rs,envelope.rs}`, `src/ui_gpui/gpui_host/src/host_router.rs`)**：
   - **根因**：C++ `NativeUiHostClient::startSessionLocked` 以 `--pipe \\.\pipe\<tag>_<pid>_<sid>` 启动宿主进程，而 Rust 端原先仅解析 `--c2h`/`--h2c` 导致实机握手失败进入离线降级；

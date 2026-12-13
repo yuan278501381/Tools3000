@@ -2,8 +2,8 @@
 // host_router.rs — Tools3000.exe <-> Tools3000_GpuiHost.exe 双向命名管道路由中枢
 //
 // 复用 tools3000_ipc_client：
-//   - 统一处理 settings / search / todo / superpanel / * 全局外观变更命令；
-//   - 零阻塞将后台管道命令投递至 GPUI 主线程安全打开/激活/更新窗口。
+//   - 统一处理 settings / search / todo / tray / superpanel / * 全局外观变更命令；
+//   - 零阻塞将后台管道命令投递至 GPUI 主线程安全打开/激活/隐藏/更新窗口。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -18,15 +18,42 @@ use tools3000_ipc_client::{
 use crate::window_shell::GpuiHostDiagnostics;
 
 #[derive(Debug, Clone)]
+pub struct TrayAnchorSpec {
+    pub anchor_x: i32,
+    pub anchor_y: i32,
+    pub work_left: i32,
+    pub work_top: i32,
+    pub work_right: i32,
+    pub work_bottom: i32,
+    pub scale: f64,
+    pub invoker_dock_hwnd: i64,
+}
+
+#[derive(Debug, Clone)]
 pub enum HostUiCommand {
     ShowSettings { page: Option<String>, sub_tab: Option<String> },
     ShowSearch { initial_query: Option<String> },
     ShowTodo { view: Option<String> },
+    ToggleTray { anchor: TrayAnchorSpec },
+    HideTray,
+    ShowSuperPanel {
+        anchor_x: i32,
+        anchor_y: i32,
+        payload: Value,
+    },
+    HideSuperPanel,
     SetAppearance {
         dark: Option<bool>,
         accent: Option<String>,
         #[allow(dead_code)]
         lang: Option<String>,
+    },
+    /// 转发后端推送的实时状态事件（如 plugins:changed / pin:groupsChanged / update.state / hotkey:nativeKeyCaptured）
+    HostEvent {
+        #[allow(dead_code)]
+        target: String,
+        event: String,
+        payload: Value,
     },
     Shutdown,
 }
@@ -51,6 +78,10 @@ pub fn push_host_command(cmd: HostUiCommand) {
             }
         }
     }
+}
+
+fn json_i32(v: &Value, key: &str, default: i32) -> i32 {
+    v.get(key).and_then(Value::as_i64).map(|n| n as i32).unwrap_or(default)
 }
 
 fn handle_envelope(env: HostEnvelope) {
@@ -88,6 +119,38 @@ fn handle_envelope(env: HostEnvelope) {
                 .map(|s| s.to_string());
             push_host_command(HostUiCommand::ShowTodo { view });
         }
+        ("tray", "toggle") | ("tray", "show") => {
+            let anchor = TrayAnchorSpec {
+                anchor_x: json_i32(&env.payload, "anchorX", 0),
+                anchor_y: json_i32(&env.payload, "anchorY", 0),
+                work_left: json_i32(&env.payload, "workLeft", 0),
+                work_top: json_i32(&env.payload, "workTop", 0),
+                work_right: json_i32(&env.payload, "workRight", 1920),
+                work_bottom: json_i32(&env.payload, "workBottom", 1040),
+                scale: env.payload.get("scale").and_then(Value::as_f64).unwrap_or(1.0).max(1.0),
+                invoker_dock_hwnd: env
+                    .payload
+                    .get("invokerDockHwnd")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0),
+            };
+            push_host_command(HostUiCommand::ToggleTray { anchor });
+        }
+        ("tray", "hide") | ("tray", "destroy") => {
+            push_host_command(HostUiCommand::HideTray);
+        }
+        ("superpanel", "show") => {
+            let ax = json_i32(&env.payload, "anchorX", json_i32(&env.payload, "x", 0));
+            let ay = json_i32(&env.payload, "anchorY", json_i32(&env.payload, "y", 0));
+            push_host_command(HostUiCommand::ShowSuperPanel {
+                anchor_x: ax,
+                anchor_y: ay,
+                payload: env.payload.clone(),
+            });
+        }
+        ("superpanel", "hide") | ("superpanel", "destroy") => {
+            push_host_command(HostUiCommand::HideSuperPanel);
+        }
         (_, "setAppearance") | ("*", "themeChanged") => {
             let dark = env.payload.get("dark").and_then(Value::as_bool);
             let accent = env
@@ -103,11 +166,18 @@ fn handle_envelope(env: HostEnvelope) {
                 .map(|s| s.to_string());
             push_host_command(HostUiCommand::SetAppearance { dark, accent, lang });
         }
+        (_, ev_name) if env.kind == "event" => {
+            push_host_command(HostUiCommand::HostEvent {
+                target: target.to_string(),
+                event: ev_name.to_string(),
+                payload: env.payload,
+            });
+        }
         _ => {}
     }
 }
 
-/// 若通过 `--c2h/--h2c` 由主进程拉起，则启动全双工命名管道会话并返回 `true`
+/// 若通过 `--pipe` / `--c2h --h2c` 由主进程拉起，则启动全双工命名管道会话并返回 `true`
 pub fn try_connect_parent_pipe(diag: &GpuiHostDiagnostics) -> bool {
     let args: Vec<String> = std::env::args().collect();
     let Some(pipe_args) = parse_host_pipe_args(&args) else {

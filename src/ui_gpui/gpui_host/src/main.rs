@@ -3,15 +3,18 @@
 //
 // 架构亮点：
 //   - 单二进制共享唯一一份 GPUI 0.3.0 + GPUI Kit 引擎（0 重复链接体积）；
+//   - 统一承载 5 大用户界面：设置中心 / 全局秒搜 / 待办清单 / 原生托盘菜单 / 超级面板；
+//   - 复合资产源 Tools3000Assets 静态内嵌 83 枚官方 Lucide 24x24 矢量 SVG；
 //   - 启动前自动运行 DXGI / VM / RDP / WARP 探针，虚拟机与无独显环境自动安全回退；
 //   - 单例窗口激活复用（不重复弹窗），完整支持原生 Windows 8 向缩放与 Aero Snap；
 //   - 支持两种模式：
 //       1. 宿主全双工托管模式 (--c2h <pipe> --h2c <pipe> --parent-pid <pid>)；
-//       2. 独立直开/验证模式 (--standalone=settings|search|todo|all 或 --probe-diagnostics)。
+//       2. 独立直开/验证模式 (--standalone=settings|search|todo|tray|superpanel|all 或 --probe-diagnostics)。
 // ─────────────────────────────────────────────────────────────────────────────
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets_icons;
 mod host_router;
 mod theme_bridge;
 mod ui_primitives;
@@ -23,20 +26,33 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity};
+use serde_json::{json, Value};
 
-use crate::host_router::{init_command_channel, try_connect_parent_pipe, HostUiCommand};
+use crate::assets_icons::Tools3000Assets;
+use crate::host_router::{
+    init_command_channel, try_connect_parent_pipe, HostUiCommand, TrayAnchorSpec,
+};
 use crate::theme_bridge::{apply_gpui_theme, detect_system_dark_mode, register_bundled_fonts};
 use crate::views::search_view::SearchAppView;
 use crate::views::settings_view::SettingsAppView;
+use crate::views::superpanel_view::{SuperPanelView, SUPERPANEL_WINDOW_TITLE};
 use crate::views::todo_view::TodoAppView;
+use crate::views::tray_view::{TrayMenuView, TRAY_WINDOW_TITLE};
 use crate::window_shell::{
-    build_app_window_options, build_search_window_options, configure_gpu_fallback_before_app_start,
-    current_working_set_mb, reveal_and_focus_own_window, GpuiHostDiagnostics,
+    build_app_window_options, build_floating_popup_options, build_search_window_options,
+    configure_gpu_fallback_before_app_start, current_working_set_mb, hide_own_window_by_title,
+    is_own_window_visible, place_and_focus_popup_window, reveal_and_focus_own_window,
+    GpuiHostDiagnostics,
 };
 
 const TITLE_SETTINGS: &str = "Tools3000 设置中心";
 const TITLE_SEARCH: &str = "Tools3000 全局秒搜";
 const TITLE_TODO: &str = "Tools3000 To Do";
+
+const TRAY_WIDTH_DIP: f32 = 364.0;
+const TRAY_HEIGHT_DIP: f32 = 628.0;
+const SUPERPANEL_WIDTH_DIP: f32 = 392.0;
+const SUPERPANEL_HEIGHT_DIP: f32 = 430.0;
 
 fn parse_flag_value(prefix: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -65,6 +81,8 @@ struct OpenWindows {
     settings: Option<(AnyWindowHandle, Entity<SettingsAppView>)>,
     search: Option<(AnyWindowHandle, Entity<SearchAppView>)>,
     todo: Option<(AnyWindowHandle, Entity<TodoAppView>)>,
+    tray: Option<(AnyWindowHandle, Entity<TrayMenuView>)>,
+    superpanel: Option<(AnyWindowHandle, Entity<SuperPanelView>)>,
 }
 
 fn open_or_focus_settings(
@@ -92,7 +110,7 @@ fn open_or_focus_settings(
         wins.borrow_mut().settings = None;
     }
 
-    let opts = build_app_window_options(TITLE_SETTINGS, 1180.0, 760.0, 880.0, 600.0, cx);
+    let opts = build_app_window_options(TITLE_SETTINGS, 1180.0, 760.0, 820.0, 580.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| SettingsAppView::new(diag, page, dark, accent, window, cx))
@@ -174,6 +192,151 @@ fn open_or_focus_todo(
     .detach();
 }
 
+fn toggle_tray_window(
+    wins: Rc<RefCell<OpenWindows>>,
+    anchor: TrayAnchorSpec,
+    dark: bool,
+    accent: String,
+    cx: &mut App,
+) {
+    if let Some((handle, view)) = wins.borrow().tray.clone() {
+        if is_own_window_visible(TRAY_WINDOW_TITLE) {
+            hide_own_window_by_title(TRAY_WINDOW_TITLE);
+            return;
+        }
+        let invoker = anchor.invoker_dock_hwnd;
+        let ok = handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.on_shown(invoker, cx));
+                window.activate_window();
+            })
+            .is_ok();
+        if ok {
+            let _ = place_and_focus_popup_window(
+                TRAY_WINDOW_TITLE,
+                anchor.anchor_x,
+                anchor.anchor_y,
+                anchor.work_left,
+                anchor.work_top,
+                anchor.work_right,
+                anchor.work_bottom,
+                TRAY_WIDTH_DIP,
+                TRAY_HEIGHT_DIP,
+                anchor.scale,
+                true,
+            );
+            return;
+        }
+        wins.borrow_mut().tray = None;
+    }
+
+    let invoker = anchor.invoker_dock_hwnd;
+    let opts = build_floating_popup_options(TRAY_WINDOW_TITLE, TRAY_WIDTH_DIP, TRAY_HEIGHT_DIP, cx);
+    let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        apply_gpui_theme(dark, &accent, Some(window), cx);
+        cx.new(|cx| TrayMenuView::new(dark, accent, invoker, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        if let Ok((handle, view)) = task.await {
+            wins.borrow_mut().tray = Some((handle, view.clone()));
+            let _ = place_and_focus_popup_window(
+                TRAY_WINDOW_TITLE,
+                anchor.anchor_x,
+                anchor.anchor_y,
+                anchor.work_left,
+                anchor.work_top,
+                anchor.work_right,
+                anchor.work_bottom,
+                TRAY_WIDTH_DIP,
+                TRAY_HEIGHT_DIP,
+                anchor.scale,
+                true,
+            );
+            let _ = cx.update(|cx| {
+                let _ = handle.update(cx, |_, _, cx| {
+                    view.update(cx, |v, cx| v.on_shown(invoker, cx));
+                });
+            });
+        }
+    })
+    .detach();
+}
+
+fn hide_tray_window() {
+    hide_own_window_by_title(TRAY_WINDOW_TITLE);
+}
+
+fn show_superpanel_window(
+    wins: Rc<RefCell<OpenWindows>>,
+    anchor_x: i32,
+    anchor_y: i32,
+    payload: Value,
+    dark: bool,
+    accent: String,
+    cx: &mut App,
+) {
+    if let Some((handle, view)) = wins.borrow().superpanel.clone() {
+        let p_clone = payload.clone();
+        let ok = handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.update_payload(p_clone, window, cx));
+                window.activate_window();
+            })
+            .is_ok();
+        if ok {
+            let _ = place_and_focus_popup_window(
+                SUPERPANEL_WINDOW_TITLE,
+                anchor_x,
+                anchor_y,
+                0,
+                0,
+                0,
+                0,
+                SUPERPANEL_WIDTH_DIP,
+                SUPERPANEL_HEIGHT_DIP,
+                1.0,
+                false,
+            );
+            return;
+        }
+        wins.borrow_mut().superpanel = None;
+    }
+
+    let opts = build_floating_popup_options(
+        SUPERPANEL_WINDOW_TITLE,
+        SUPERPANEL_WIDTH_DIP,
+        SUPERPANEL_HEIGHT_DIP,
+        cx,
+    );
+    let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        apply_gpui_theme(dark, &accent, Some(window), cx);
+        cx.new(|cx| SuperPanelView::new(payload, dark, accent, window, cx))
+    });
+    cx.spawn(async move |_| {
+        if let Ok(pair) = task.await {
+            wins.borrow_mut().superpanel = Some(pair);
+            let _ = place_and_focus_popup_window(
+                SUPERPANEL_WINDOW_TITLE,
+                anchor_x,
+                anchor_y,
+                0,
+                0,
+                0,
+                0,
+                SUPERPANEL_WIDTH_DIP,
+                SUPERPANEL_HEIGHT_DIP,
+                1.0,
+                false,
+            );
+        }
+    })
+    .detach();
+}
+
+fn hide_superpanel_window() {
+    hide_own_window_by_title(SUPERPANEL_WINDOW_TITLE);
+}
+
 fn main() {
     let (gpu_report, warp_applied) = configure_gpu_fallback_before_app_start();
     let mut diag = GpuiHostDiagnostics {
@@ -208,7 +371,7 @@ fn main() {
     let initial_accent = "blue".to_string();
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(Tools3000Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             diag.bundled_font_loaded = register_bundled_fonts(cx);
@@ -226,6 +389,35 @@ fn main() {
                 }
                 "search" => {
                     open_or_focus_search(wins.clone(), None, initial_dark, initial_accent.clone(), cx);
+                }
+                "tray" => {
+                    toggle_tray_window(
+                        wins.clone(),
+                        TrayAnchorSpec {
+                            anchor_x: 0,
+                            anchor_y: 0,
+                            work_left: 0,
+                            work_top: 0,
+                            work_right: 0,
+                            work_bottom: 0,
+                            scale: 1.0,
+                            invoker_dock_hwnd: 0,
+                        },
+                        initial_dark,
+                        initial_accent.clone(),
+                        cx,
+                    );
+                }
+                "superpanel" => {
+                    show_superpanel_window(
+                        wins.clone(),
+                        0,
+                        0,
+                        json!({}),
+                        initial_dark,
+                        initial_accent.clone(),
+                        cx,
+                    );
                 }
                 "all" => {
                     open_or_focus_settings(
@@ -289,6 +481,51 @@ fn main() {
                                     open_or_focus_todo(w, view, dk, a, cx);
                                 });
                             }
+                            HostUiCommand::ToggleTray { anchor } => {
+                                let w = wins.clone();
+                                let a = cur_accent.clone();
+                                let dk = cur_dark;
+                                let _ = cx.update(|cx| {
+                                    toggle_tray_window(w, anchor, dk, a, cx);
+                                });
+                            }
+                            HostUiCommand::HideTray => {
+                                hide_tray_window();
+                            }
+                            HostUiCommand::ShowSuperPanel {
+                                anchor_x,
+                                anchor_y,
+                                payload,
+                            } => {
+                                let w = wins.clone();
+                                let a = cur_accent.clone();
+                                let dk = cur_dark;
+                                let _ = cx.update(|cx| {
+                                    show_superpanel_window(w, anchor_x, anchor_y, payload, dk, a, cx);
+                                });
+                            }
+                            HostUiCommand::HideSuperPanel => {
+                                hide_superpanel_window();
+                            }
+                            HostUiCommand::HostEvent { target: _, event, payload } => {
+                                let w = wins.clone();
+                                let _ = cx.update(|cx| {
+                                    if let Some((h, v)) = w.borrow().tray.clone() {
+                                        let ev = event.clone();
+                                        let pl = payload.clone();
+                                        let _ = h.update(cx, |_, _, cx| {
+                                            v.update(cx, |view, cx| view.handle_host_event(&ev, &pl, cx));
+                                        });
+                                    }
+                                    if let Some((h, v)) = w.borrow().settings.clone() {
+                                        let ev = event.clone();
+                                        let pl = payload.clone();
+                                        let _ = h.update(cx, |_, _, cx| {
+                                            v.update(cx, |view, cx| view.handle_host_event(&ev, pl, cx));
+                                        });
+                                    }
+                                });
+                            }
                             HostUiCommand::SetAppearance { dark, accent, .. } => {
                                 if let Some(d) = dark {
                                     cur_dark = d;
@@ -312,6 +549,16 @@ fn main() {
                                         });
                                     }
                                     if let Some((h, v)) = w.borrow().todo.clone() {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
+                                        });
+                                    }
+                                    if let Some((h, v)) = w.borrow().tray.clone() {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
+                                        });
+                                    }
+                                    if let Some((h, v)) = w.borrow().superpanel.clone() {
                                         let _ = h.update(cx, |_, win, cx| {
                                             v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
                                         });

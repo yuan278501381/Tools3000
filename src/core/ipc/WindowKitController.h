@@ -229,7 +229,7 @@ private:
     bool isProcessAliveLocked() const noexcept;
     HWND findManagedControlWindowLocked() const noexcept;
     HWND waitForManagedControlWindowLocked(DWORD maxWaitMs) const noexcept;
-    void postControlMessageLocked(UINT msg, WPARAM wp, LPARAM lp, bool waitIfJustStarted = false) const noexcept;
+    bool postControlMessageLocked(UINT msg, WPARAM wp, LPARAM lp, bool waitIfJustStarted = false) const noexcept;
 
     void startWatchdogLocked();
     void stopWatchdog();
