@@ -6541,8 +6541,8 @@ TEST(SearchContentV2Test, SmallPlainTextZeroMapReadFilePathFindsMatches) {
 TEST(SearchServiceStoragePolicyTest, MediaAwareHddVsSsdThresholdsAndTrimGuard) {
     using tools3000::service::ServiceStoragePolicy;
 
-    // 1. USN 增量回放上限：SSD 维持 4 MiB 快速重扫，HDD 放宽至 128 MiB 避免 80s 全盘 MFT 扫描 + 28s 全量写库
-    EXPECT_EQ(ServiceStoragePolicy::maxIncrementalUsnSpanBytes(false), 4ULL * 1024ULL * 1024ULL);
+    // 1. USN 增量回放上限：SSD 放宽至 32 MiB（#198 重启后首次搜索不再误触发全盘 MFT 重扫），HDD 放宽至 128 MiB
+    EXPECT_EQ(ServiceStoragePolicy::maxIncrementalUsnSpanBytes(false), 32ULL * 1024ULL * 1024ULL);
     EXPECT_EQ(ServiceStoragePolicy::maxIncrementalUsnSpanBytes(true), 128ULL * 1024ULL * 1024ULL);
 
     // 2. 启动期同步 OpenFileById 元数据刷新上限：HDD 收紧至 64 避免随机寻道风暴
@@ -7488,4 +7488,60 @@ TEST(EverythingIpcBridgeTest, BinaryProtocolQuery1Query2SortAndLiveHwndRoundtrip
     UnregisterClassW(recvClass.c_str(), rwc.hInstance);
     bridge.stop();
     EXPECT_FALSE(bridge.status().active);
+}
+
+// 专项 B 防回退：机械盘 I/O 分流绝不影响 SSD（纯 SSD 满血不截断 / 混合盘 SSD 段精确截断于首个 HDD / HDD 按物理盘单线程逐块推进）
+TEST(SearchServiceStoragePolicyTest, MediaAwareContentSlicePlanNeverThrottlesSsd) {
+    using tools3000::service::ContentSliceCandidateMeta;
+    using tools3000::service::ServiceStoragePolicy;
+    using tools3000::service::planContentSliceExecution;
+
+    EXPECT_FALSE(ServiceStoragePolicy::shouldUseBackgroundIoForVolumeScan(false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldUseBackgroundIoForVolumeScan(true));
+    EXPECT_FALSE(ServiceStoragePolicy::shouldSerializeVolumesByPhysicalDisk(false));
+    EXPECT_TRUE(ServiceStoragePolicy::shouldSerializeVolumesByPhysicalDisk(true));
+
+    const ContentSliceCandidateMeta ssd{false, 0, true};
+    const ContentSliceCandidateMeta hdd1{true, 1, true};
+    const ContentSliceCandidateMeta hdd2{true, 2, true};
+    const ContentSliceCandidateMeta hddUnknown{true, 0, false};
+
+    // 1. 纯 SSD：覆盖全部候选、满血多线程、普通 I/O 优先级
+    const std::vector<ContentSliceCandidateMeta> pureSsd(1000, ssd);
+    const auto p1 = planContentSliceExecution(pureSsd, 0, 8);
+    EXPECT_EQ(p1.sliceEndCursor, 1000u);
+    EXPECT_FALSE(p1.isRotationalSlice);
+    EXPECT_FALSE(p1.useBackgroundIo);
+    EXPECT_EQ(p1.workerCount, 8u);
+
+    // 2. 混合盘：SSD 段精确截断于首个 HDD 之前且保持满血
+    std::vector<ContentSliceCandidateMeta> mixed(300, ssd);
+    mixed.insert(mixed.end(), 50, hdd1);
+    mixed.insert(mixed.end(), 40, hdd2);
+    mixed.insert(mixed.end(), 10, hddUnknown);
+    const auto p2 = planContentSliceExecution(mixed, 0, 8);
+    EXPECT_EQ(p2.sliceEndCursor, 300u);
+    EXPECT_FALSE(p2.useBackgroundIo);
+    EXPECT_EQ(p2.workerCount, 8u);
+
+    // 3. HDD 段：仅覆盖当前物理盘连续区块，严格单线程 + 后台 I/O
+    const auto p3 = planContentSliceExecution(mixed, 300, 8);
+    EXPECT_TRUE(p3.isRotationalSlice);
+    EXPECT_TRUE(p3.useBackgroundIo);
+    EXPECT_TRUE(p3.groupByPhysicalDisk);
+    EXPECT_EQ(p3.workerCount, 1u);
+    EXPECT_EQ(p3.sliceEndCursor, 350u);
+    const auto p4 = planContentSliceExecution(mixed, 350, 8);
+    EXPECT_EQ(p4.sliceEndCursor, 390u);
+    EXPECT_EQ(p4.workerCount, 1u);
+    const auto p5 = planContentSliceExecution(mixed, 390, 8);
+    EXPECT_EQ(p5.sliceEndCursor, 400u);
+    EXPECT_EQ(p5.workerCount, 1u);
+
+    // 4. 越界 / 少量候选：SSD 线程数不超过候选数且至少 1
+    const auto p6 = planContentSliceExecution(mixed, 400, 8);
+    EXPECT_EQ(p6.workerCount, 0u);
+    EXPECT_EQ(p6.sliceEndCursor, 400u);
+    const std::vector<ContentSliceCandidateMeta> tiny(3, ssd);
+    EXPECT_EQ(planContentSliceExecution(tiny, 0, 8).workerCount, 3u);
 }

@@ -56,6 +56,10 @@ struct OcrWorkbenchPayload {
     /// 窗内一键原位翻译异步请求回调（调用方完成后务必调用 deliver）
     using TranslateDeliverFn = std::function<void(bool ok, OcrWorkbenchTranslation result, std::wstring errorMsg)>;
     std::function<void(uint64_t requestId, const std::string& targetLangCode, TranslateDeliverFn deliver)> onRequestTranslate;
+
+    /// 高精度离线模型就绪后的原图重新识别回调（调用方在后台线程识别完成后于 UI 线程调用 deliver 交付新载荷）
+    using ReRecognizeDeliverFn = std::function<void(OcrWorkbenchPayload refreshed)>;
+    std::function<void(ReRecognizeDeliverFn deliver)> onRequestReRecognize;
 };
 
 class OcrResultWindow {
@@ -142,6 +146,12 @@ public:
     bool triggerPinToDesktop();
     bool copyTableIfAvailable();
     bool copyTranslatedText();
+
+    // 高精度离线 OCR 一键引导（非打断式底栏胶囊 + 原位进度 + 下载完成自动重新识别）
+    bool isDeepOcrGuideVisible() const;
+    bool triggerDeepOcrUpgrade();
+    void dismissDeepOcrGuide();
+    D2D1_RECT_F deepOcrGuideRect() const noexcept { return m_btnDeepGuideRect; }
     void selectInPlaceLine(int index, bool append = false);
     const std::vector<int>& selectedInPlaceLines() const noexcept { return m_selectedCanvasLines; }
     std::string selectedInPlaceTextUtf8() const;
@@ -221,6 +231,8 @@ private:
     void copyQrCode(int qrIndex);
     void hide();
     void render(int retryDepth = 0);
+    void pollDeepOcrDownload();
+    void renderDeepOcrGuide(float left, float top, float maxRight, float height, bool chinese);
     void renderToBoundTarget(int width, int height);
 
     bool computeScrollbarMetrics(int clientWidth, int clientHeight,
@@ -277,6 +289,17 @@ private:
     POINT m_marqueeCurPt{};
     std::function<bool(const RECT&, const OcrWorkbenchTranslation*)> m_onPinToDesktop;
     std::function<void(uint64_t, const std::string&, OcrWorkbenchPayload::TranslateDeliverFn)> m_onRequestTranslate;
+    std::function<void(OcrWorkbenchPayload::ReRecognizeDeliverFn)> m_onRequestReRecognize;
+    std::vector<OcrEngineSource> m_engineSources;
+    D2D1_RECT_F m_btnDeepGuideRect{};
+    D2D1_RECT_F m_btnDeepGuideDismissRect{};
+    bool m_hoverDeepGuide = false;
+    bool m_hoverDeepGuideDismiss = false;
+    bool m_pressedDeepGuide = false;
+    bool m_pressedDeepGuideDismiss = false;
+    bool m_waitingDeepOcrUpgrade = false;
+    bool m_deepOcrRerunInFlight = false;
+    uint64_t m_deepOcrRerunGeneration = 0;
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_renderTarget;

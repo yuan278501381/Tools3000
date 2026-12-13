@@ -52,6 +52,7 @@
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/translate/TranslationService.h"
 #include "core/utils/DpiUtils.h"
+#include "core/utils/SystemResourceProfile.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/OutOfProcessFileDialog.h"

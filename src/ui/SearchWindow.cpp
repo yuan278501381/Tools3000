@@ -23,6 +23,7 @@
 #include <utility>
 #include <algorithm>
 #include <chrono>
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/SystemResourceProfile.h"
 #include "core/utils/ThemeUtils.h"
@@ -471,7 +472,7 @@ void SearchWindow::finishBackgroundFirstPaintWarmup(bool reachedFirstPaint, cons
         m_controller->put_IsVisible(FALSE);
     }
     // 无论后台首帧预热成功或超时，隐藏态均须进入轻量挂起；是否定时销毁由「搜索窗口驻留策略」控制
-    SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
+    scheduleDeferredSuspend();
     syncIdleDestroyTimerFromConfig();
     LOG_INFO("SearchWindow: silent background GPU warmup finished (reachedFirstPaint={}, reason={}, elapsedSinceInit={}ms)",
              reachedFirstPaint, reason ? reason : "unknown",
@@ -482,6 +483,21 @@ bool SearchWindow::isKeepWindowResidentEnabled() {
     return tools3000::core::ConfigManager::instance().get<bool>("/search/keepWindowResident", false);
 }
 
+void SearchWindow::scheduleDeferredSuspend() {
+    if (!m_hwnd || !IsWindow(m_hwnd)) return;
+    const bool keepResident = isKeepWindowResidentEnabled();
+    const auto tier = tools3000::core::currentAdaptiveResourceBudgets().memoryTier;
+    const bool onHdd = tools3000::core::currentHostHardwareSnapshot().systemDriveRotational ||
+                       tools3000::core::currentExeDriveRotational();
+    const uint32_t delayMs = tools3000::core::resolveSearchSuspendDelayMs(keepResident, tier, onHdd);
+    if (delayMs == 0u) {
+        // 「搜索窗口常驻秒开」：保留 GPU 合成表面与渲染进程，绝不 TrySuspend，再次呼出 0ms 揭幕
+        KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
+        return;
+    }
+    SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, delayMs, nullptr);
+}
+
 void SearchWindow::syncIdleDestroyTimerFromConfig() {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
     if (m_visible.load() || isMinimized()) {
@@ -489,6 +505,9 @@ void SearchWindow::syncIdleDestroyTimerFromConfig() {
         return;
     }
     const bool keepResident = isKeepWindowResidentEnabled();
+    if (keepResident) {
+        KillTimer(m_hwnd, IDT_DEFERRED_SUSPEND);
+    }
     const uint32_t idleDestroyMs = tools3000::core::currentAdaptiveResourceBudgets().searchIdleDestroyMs;
     if (shouldScheduleIdleDestroy(keepResident, idleDestroyMs)) {
         SetTimer(m_hwnd, IDT_IDLE_DESTROY, idleDestroyMs, nullptr);
@@ -541,7 +560,7 @@ void SearchWindow::completeFirstPaintReady(bool viaFallback) {
         // 仅在窗口至少完整向用户渲染过一次真实帧后才进入延迟挂起，
         // 杜绝后台 preload 在 0 帧隐藏态即被 TrySuspend 冻死导致首次 Alt+Space 呼出黑屏。
         m_controller->put_IsVisible(FALSE);
-        SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
+        scheduleDeferredSuspend();
     }
 }
 
@@ -779,9 +798,9 @@ void SearchWindow::hide() {
         m_webView->ExecuteScript(
             L"window.dispatchEvent(new CustomEvent('tools3000:searchWindowHidden'));", nullptr);
     }
-    // 延迟 25 秒再执行 put_IsVisible(FALSE) + TrySuspend：高频连续呼出搜索时保留 GPU 合成表面，
-    // 零黑屏瞬开；若未启用「搜索窗口常驻秒开」，超硬件分级闲置阈值（5~20m SSD / +10m HDD）后再彻底销毁归还内存。
-    SetTimer(m_hwnd, IDT_DEFERRED_SUSPEND, DEFERRED_SUSPEND_DELAY_MS, nullptr);
+    // 延迟按内存档位与介质（25s ~ 5min）再执行 put_IsVisible(FALSE) + TrySuspend：高频连续呼出搜索时保留 GPU 合成表面，
+    // 零黑屏瞬开；开启「搜索窗口常驻秒开」时永不挂起。未开启常驻时超硬件分级闲置阈值后再彻底销毁归还内存。
+    scheduleDeferredSuspend();
     syncIdleDestroyTimerFromConfig();
     tools3000::core::MessageBridge::instance().handleMessage(
         R"({"id":0,"method":"search.windowHidden","params":{}})");
@@ -933,11 +952,14 @@ bool SearchWindow::createWindow(HINSTANCE hInstance) {
 
 void SearchWindow::updatePlacement() {
     if (!m_hwnd || m_updatingPlacement || IsIconic(m_hwnd) || IsZoomed(m_hwnd)) return;
-    m_updatingPlacement = true;
+    tools3000::core::ScopedFlagGuard placementGuard(m_updatingPlacement);
     const HMONITOR monitor = IsWindowVisible(m_hwnd)
         ? MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST)
         : tools3000::core::dpi::activeMonitor();
     const RECT workArea = tools3000::core::dpi::workArea(monitor);
+    if (workArea.right <= workArea.left || workArea.bottom <= workArea.top) {
+        return;
+    }
     const unsigned dpi = tools3000::core::dpi::effectiveDpiForMonitor(monitor);
     const float scale = tools3000::core::dpi::scaleForDpi(dpi);
 
@@ -969,7 +991,6 @@ void SearchWindow::updatePlacement() {
     if (m_controller) {
         syncWebViewDpi(m_controller.Get(), m_hwnd);
     }
-    m_updatingPlacement = false;
 }
 
 void SearchWindow::setWebViewStatus(WebViewStatus status, HRESULT hr) {
@@ -1547,7 +1568,10 @@ void SearchWindow::initializeWebView2() {
 
 
 LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
-    auto& inst = SearchWindow::instance();
+    return tools3000::core::invokeWndProcNoThrow(
+        "SearchWindow::windowProc", hwnd, uMsg, wParam, lParam,
+        [&]() -> LRESULT {
+            auto& inst = SearchWindow::instance();
     LRESULT ncResult = 0;
     if (tools3000::core::WinUtils::handleFramelessNonClientMessage(hwnd, uMsg, wParam, lParam, ncResult)) {
         return ncResult;
@@ -1876,6 +1900,10 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
             }
             if (wParam == IDT_DEFERRED_SUSPEND && !inst.m_visible.load()) {
                 KillTimer(hwnd, IDT_DEFERRED_SUSPEND);
+                if (isKeepWindowResidentEnabled()) {
+                    LOG_DEBUG("SearchWindow: deferred suspend skipped because keepWindowResident is enabled");
+                    return 0;
+                }
                 if (inst.m_controller) inst.m_controller->put_IsVisible(FALSE);
                 if (inst.m_webView) {
                     inst.m_wasSuspended = true;
@@ -1931,6 +1959,7 @@ LRESULT CALLBACK SearchWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, L
             break;
     }
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+        });
 }
 
 } // namespace tools3000::ui

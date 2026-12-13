@@ -26,7 +26,8 @@ uint64_t fileTimeToUint64(const FILETIME& value) noexcept {
 
 struct ScopedBackgroundIoPriority {
     bool active = false;
-    ScopedBackgroundIoPriority() noexcept {
+    explicit ScopedBackgroundIoPriority(bool enable = true) noexcept {
+        if (!enable) return;
         // Windows 原生线程后台模式：同时降低 CPU 优先级、磁盘 I/O 优先级（IoPriorityVeryLow）
         // 与内存页优先级，确保机械硬盘（HDD）上后台扫描/水合绝不抢占前台与 WebView2 磁盘读写。
         active = (SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != FALSE);
@@ -1170,7 +1171,11 @@ bool MftParser::QueryUsnJournal() {
 }
 
 void MftParser::EnumerateFilesViaDirectoryWalk(char driveLetter) {
-    ScopedBackgroundIoPriority bgIoGuard;
+    // 介质分流：仅机械盘进入后台 I/O 并周期性让步，SSD 目录遍历全速不降级
+    const bool rotational = m_IsRotationalDisk;
+    ScopedBackgroundIoPriority bgIoGuard(rotational);
+    constexpr uint32_t kHddDirYieldEvery = 64u;
+    uint32_t dirsSinceYield = 0;
     ScopedScanPhaseGuard phaseGuard(m_ScanPhase, ScanPhase::Scanning);
     m_ScannedRecords.store(0, std::memory_order_release);
     m_EstimatedRecords.store(0, std::memory_order_release);
@@ -1205,6 +1210,10 @@ void MftParser::EnumerateFilesViaDirectoryWalk(char driveLetter) {
     };
 
     while (!dirsToScan.empty() && !m_StopRequested.load(std::memory_order_acquire)) {
+        if (rotational && ++dirsSinceYield >= kHddDirYieldEvery) {
+            dirsSinceYield = 0;
+            Sleep(1);
+        }
         auto [currentDir, parentId] = std::move(dirsToScan.back());
         dirsToScan.pop_back();
 

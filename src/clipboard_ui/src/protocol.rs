@@ -60,7 +60,11 @@ pub struct WindowStatePayload {
     pub lock_bounds: bool,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SettingsPayload {
     pub auto_paste: bool,
@@ -71,12 +75,38 @@ pub struct SettingsPayload {
     pub keep_open_after_drag: bool,
     pub single_click_paste: bool,
     pub list_density: String, // "comfortable" | "standard" | "compact"
+    #[serde(default = "default_true")]
+    pub show_preview_pane: bool,
+    pub minimal_mode: bool,
     pub window_position_mode: String,
     pub lock_window_bounds: bool,
     pub paste_queue_paste_hotkey: String,
     pub paste_queue_record_hotkey: String,
     pub paste_queue_hijack_ctrl_v: bool,
     pub pin_paste_hotkey: String,
+}
+
+impl Default for SettingsPayload {
+    fn default() -> Self {
+        Self {
+            auto_paste: false,
+            plain_text_by_default: false,
+            hide_pinned_in_other_categories: false,
+            hide_on_blur: false,
+            hide_on_paste: false,
+            keep_open_after_drag: false,
+            single_click_paste: false,
+            list_density: String::new(),
+            show_preview_pane: true,
+            minimal_mode: false,
+            window_position_mode: String::new(),
+            lock_window_bounds: false,
+            paste_queue_paste_hotkey: String::new(),
+            paste_queue_record_hotkey: String::new(),
+            paste_queue_hijack_ctrl_v: false,
+            pin_paste_hotkey: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

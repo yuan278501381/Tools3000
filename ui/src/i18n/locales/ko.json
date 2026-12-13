@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "기록 지우기 (고정 항목 유지)",
     "confirmClearHistoryBtn": "지우기 확인",
     "historyClearedToast": "고정되지 않은 기록을 지웠습니다",
-    "copiedToast": "클립보드에 복사되었습니다"
+    "copiedToast": "클립보드에 복사되었습니다",
+    "tipShowPreviewPane": "미리보기 창 표시",
+    "tipHidePreviewPane": "미리보기 창 숨기기",
+    "tipEnableMinimalMode": "간편 모드 켜기 (검색과 목록만 표시)",
+    "tipDisableMinimalMode": "간편 모드 끄기 (전체 도구 모음 복원)"
   },
   "clipboardPage": {
     "overviewGroup": "영구 클립보드 기록",
@@ -4123,7 +4127,7 @@
     "modeFixed": "고정 위치 및 크기",
     "modeFixedDesc": "지정한 화면 좌표와 논리 DIP 크기로 항상 동일한 위치에 표시합니다.",
     "windowSizeTitle": "패널 논리 크기 (DIP)",
-    "windowSizeDesc": "DPI 독립 단위(너비 560-2400, 높이 420-1600)로 저장되어 100%/150%/200% 모니터에서 일관된 크기를 유지합니다.",
+    "windowSizeDesc": "DPI 독립 단위(너비 380-2400, 높이 360-1600)로 저장되어 100%/150%/200% 모니터에서 일관된 크기를 유지합니다.",
     "widthLabel": "너비",
     "heightLabel": "높이",
     "anchorActionsTitle": "빠른 캡처 및 초기화",

@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "清空歷史（保留釘選）",
     "confirmClearHistoryBtn": "確認清空",
     "historyClearedToast": "已清空未釘選歷史",
-    "copiedToast": "已複製到剪貼簿"
+    "copiedToast": "已複製到剪貼簿",
+    "tipShowPreviewPane": "顯示預覽面板",
+    "tipHidePreviewPane": "隱藏預覽面板",
+    "tipEnableMinimalMode": "開啟簡潔模式（僅保留搜尋與清單）",
+    "tipDisableMinimalMode": "退出簡潔模式（恢復完整工具列）"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪貼簿歷史",
@@ -4123,7 +4127,7 @@
     "modeFixed": "固定螢幕位置與尺寸",
     "modeFixedDesc": "始終在指定的螢幕座標與邏輯尺寸彈出，適合多螢幕固定停靠工作流。",
     "windowSizeTitle": "面板預設/固定尺寸（邏輯像素）",
-    "windowSizeDesc": "以與縮放比例無關的邏輯尺寸儲存（寬 560-2400，高 420-1600），在 100%/150%/200% 顯示器間自動等比換算。",
+    "windowSizeDesc": "以與縮放比例無關的邏輯尺寸儲存（寬 380-2400，高 360-1600），在 100%/150%/200% 顯示器間自動等比換算。",
     "widthLabel": "寬",
     "heightLabel": "高",
     "anchorActionsTitle": "快速擷取與重設",

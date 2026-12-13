@@ -4660,3 +4660,54 @@ TEST(LiveTextOcrTest, WideDesktopImageScalingNo1680DownsampleAndSapCoaSmallTextR
         }
     }
 }
+
+TEST(OcrModelGuidePolicyTest, OffersUpgradeOnWindowsFallbackAndAutoRerunsWhenReady) {
+    using namespace tools3000::ocr;
+
+    const std::vector<OcrEngineSource> winSources{
+        {"windows_ocr", "system", 0u, false},
+    };
+    const std::vector<OcrEngineSource> deepSources{
+        {"ppocr_v4_mobile", "opencv_dnn_cpu", 0u, false},
+    };
+    const std::vector<OcrEngineSource> auxOnlySources{
+        {"windows_ocr", "system", 0u, true},
+        {"ppocr_v4_mobile", "opencv_dnn_cpu", 0u, false},
+    };
+
+    // 1. 来源判定：空来源与主引擎 windows_ocr 识别为系统回退，高精度离线引擎绝不误判
+    EXPECT_TRUE(OcrModelGuidePolicy::usedWindowsOcrFallback({}));
+    EXPECT_TRUE(OcrModelGuidePolicy::usedWindowsOcrFallback(winSources));
+    EXPECT_FALSE(OcrModelGuidePolicy::usedWindowsOcrFallback(deepSources));
+    EXPECT_FALSE(OcrModelGuidePolicy::usedWindowsOcrFallback(auxOnlySources));
+
+    // 2. 引导胶囊显隐裁决：
+    //    - 未安装 + 未忽略 + Windows 回退 -> 展示
+    EXPECT_TRUE(OcrModelGuidePolicy::shouldOfferDeepOcrUpgrade(false, false, false, winSources));
+    //    - 未安装 + 未忽略 + 空结果 -> 展示
+    EXPECT_TRUE(OcrModelGuidePolicy::shouldOfferDeepOcrUpgrade(false, false, false, {}));
+    //    - 已安装 -> 绝不打扰
+    EXPECT_FALSE(OcrModelGuidePolicy::shouldOfferDeepOcrUpgrade(true, false, false, winSources));
+    //    - 已持久化忽略且未在下载 -> 不打扰
+    EXPECT_FALSE(OcrModelGuidePolicy::shouldOfferDeepOcrUpgrade(false, false, true, winSources));
+    //    - 正在下载中（即便此前忽略过）-> 始终展示进度条
+    EXPECT_TRUE(OcrModelGuidePolicy::shouldOfferDeepOcrUpgrade(false, true, true, deepSources));
+    //    - 非 Windows 回退且未下载 -> 不展示
+    EXPECT_FALSE(OcrModelGuidePolicy::shouldOfferDeepOcrUpgrade(false, false, false, deepSources));
+
+    // 3. 下载完成后自动续接重识 & 贴图旧 Windows OCR 缓存无缝失效升级
+    EXPECT_TRUE(OcrModelGuidePolicy::shouldAutoRerunAfterDeepOcrReady(true, true, true));
+    EXPECT_FALSE(OcrModelGuidePolicy::shouldAutoRerunAfterDeepOcrReady(false, true, true));
+    EXPECT_FALSE(OcrModelGuidePolicy::shouldAutoRerunAfterDeepOcrReady(true, false, true));
+    EXPECT_FALSE(OcrModelGuidePolicy::shouldAutoRerunAfterDeepOcrReady(true, true, false));
+
+    EXPECT_TRUE(OcrModelGuidePolicy::shouldInvalidatePinWindowsOcrCache(true, true, true));
+    EXPECT_FALSE(OcrModelGuidePolicy::shouldInvalidatePinWindowsOcrCache(false, true, true));
+    EXPECT_FALSE(OcrModelGuidePolicy::shouldInvalidatePinWindowsOcrCache(true, false, true));
+    EXPECT_FALSE(OcrModelGuidePolicy::shouldInvalidatePinWindowsOcrCache(true, true, false));
+
+    // 4. 进度百分比安全钳制
+    EXPECT_EQ(OcrModelGuidePolicy::clampDownloadProgressPercent(-15), 0);
+    EXPECT_EQ(OcrModelGuidePolicy::clampDownloadProgressPercent(47), 47);
+    EXPECT_EQ(OcrModelGuidePolicy::clampDownloadProgressPercent(180), 100);
+}

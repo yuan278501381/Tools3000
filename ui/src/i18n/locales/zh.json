@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "清空历史（保留置顶）",
     "confirmClearHistoryBtn": "确认清空",
     "historyClearedToast": "已清空非置顶历史",
-    "copiedToast": "已复制到剪贴板"
+    "copiedToast": "已复制到剪贴板",
+    "tipShowPreviewPane": "显示预览面板",
+    "tipHidePreviewPane": "隐藏预览面板",
+    "tipEnableMinimalMode": "开启简洁模式（仅保留搜索与列表）",
+    "tipDisableMinimalMode": "退出简洁模式（恢复完整工具栏）"
   },
   "clipboardPage": {
     "overviewGroup": "持久化剪贴板历史",
@@ -4123,7 +4127,7 @@
     "modeFixed": "固定屏幕位置与尺寸",
     "modeFixedDesc": "始终在指定的屏幕坐标与逻辑尺寸弹出，适合多屏固定停靠工作流。",
     "windowSizeTitle": "面板默认/固定尺寸（逻辑像素）",
-    "windowSizeDesc": "按与缩放比例无关的逻辑尺寸保存（宽 560-2400，高 420-1600），在 100%/150%/200% 多屏间自动等比换算。",
+    "windowSizeDesc": "按与缩放比例无关的逻辑尺寸保存（宽 380-2400，高 360-1600），在 100%/150%/200% 多屏间自动等比换算。",
     "widthLabel": "宽",
     "heightLabel": "高",
     "anchorActionsTitle": "快速捕获与重置",

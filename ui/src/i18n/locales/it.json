@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "Cancella cronologia (mantieni fissati)",
     "confirmClearHistoryBtn": "Conferma",
     "historyClearedToast": "Cronologia non fissata cancellata",
-    "copiedToast": "Copiato negli appunti"
+    "copiedToast": "Copiato negli appunti",
+    "tipShowPreviewPane": "Mostra riquadro anteprima",
+    "tipHidePreviewPane": "Nascondi riquadro anteprima",
+    "tipEnableMinimalMode": "Attiva modalità minima (solo ricerca ed elenco)",
+    "tipDisableMinimalMode": "Esci dalla modalità minima (ripristina barra)"
   },
   "clipboardPage": {
     "overviewGroup": "Cronologia Appunti persistente",
@@ -4123,7 +4127,7 @@
     "modeFixed": "Posizione e dimensioni fisse",
     "modeFixedDesc": "Si apre sempre alle coordinate dello schermo e alle dimensioni logiche DIP specificate.",
     "windowSizeTitle": "Dimensione logica pannello (DIP)",
-    "windowSizeDesc": "Salvata in unità indipendenti dai DPI (560-2400 x 420-1600) affinché il pannello mantenga dimensioni visive coerenti su schermi al 100%, 150% e 200%.",
+    "windowSizeDesc": "Salvata in unità indipendenti dai DPI (380-2400 x 360-1600) affinché il pannello mantenga dimensioni visive coerenti su schermi al 100%, 150% e 200%.",
     "widthLabel": "Larghezza",
     "heightLabel": "Altezza",
     "anchorActionsTitle": "Acquisizione rapida e ripristino",

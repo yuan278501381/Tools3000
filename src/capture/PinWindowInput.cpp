@@ -24,6 +24,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/ThemeUtils.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 #include "ocr/DeepOcrEngine.h"
 
@@ -865,7 +866,10 @@ void PinWindow::endResizeDrag(bool restoreStartScale) {
 }
 
 LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    auto* self = reinterpret_cast<PinWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    return tools3000::core::invokeWndProcNoThrow(
+        "PinWindow::pinWndProc", hwnd, msg, wParam, lParam,
+        [&]() -> LRESULT {
+            auto* self = reinterpret_cast<PinWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 
     switch (msg) {
         case WM_MOUSEACTIVATE: {
@@ -2592,6 +2596,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
     }
 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+        });
 }
 
 }  // namespace tools3000::capture

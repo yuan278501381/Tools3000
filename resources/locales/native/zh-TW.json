@@ -1379,5 +1379,12 @@
   "Select Folder for Pinned Search": "選擇固定搜尋資料夾",
   "Last used in {0}": "{0} 上次使用的位置",
   "Recent folders": "最近使用的資料夾",
-  "No recent folders yet": "尚無最近使用的資料夾"
+  "No recent folders yet": "尚無最近使用的資料夾",
+  "Downloading": "下載中",
+  "HD OCR (~30MB)": "高精度 OCR (~30MB)",
+  "Started Offline HD OCR download": "已啟動高精度離線 OCR 下載",
+  "Offline HD OCR ready & re-recognized": "高精度離線引擎已就緒並已重新辨識",
+  "Re-recognizing...": "高精度重辨識中...",
+  "Download Failed · Retry": "下載失敗 · 重試",
+  "Enable Offline HD OCR (~30MB)": "啟用高精度離線 OCR (~30MB)"
 }

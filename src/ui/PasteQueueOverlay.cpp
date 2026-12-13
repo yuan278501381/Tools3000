@@ -14,6 +14,7 @@
 #include "core/utils/DragCursorUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/ThemeUtils.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 
 #include <dwmapi.h>
@@ -493,7 +494,7 @@ void PasteQueueOverlay::updateDpiForCurrentMonitor() {
 void PasteQueueOverlay::updatePlacement() {
     HWND hwnd = m_hwnd.load(std::memory_order_acquire);
     if (!hwnd || m_updatingPlacement) return;
-    m_updatingPlacement = true;
+    tools3000::core::ScopedFlagGuard placementGuard(m_updatingPlacement);
 
     updateDpiForCurrentMonitor();
     HMONITOR mon = m_hasCustomPos
@@ -501,6 +502,10 @@ void PasteQueueOverlay::updatePlacement() {
         : tools3000::core::dpi::activeMonitor();
     const RECT work = tools3000::core::dpi::workArea(mon);
     const int workWidth = static_cast<int>(work.right - work.left);
+    const int workHeight = static_cast<int>(work.bottom - work.top);
+    if (workWidth <= 0 || workHeight <= 0) {
+        return;
+    }
     m_lastLayout = computeLayoutMetrics(m_dpiScale, workWidth);
 
     POINT pos = m_hasCustomPos
@@ -522,7 +527,6 @@ void PasteQueueOverlay::updatePlacement() {
         m_lastLayout.windowWidth,
         m_lastLayout.windowHeight,
         SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-    m_updatingPlacement = false;
 }
 
 bool PasteQueueOverlay::createResources() {

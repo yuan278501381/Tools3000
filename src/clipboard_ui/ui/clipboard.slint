@@ -66,6 +66,8 @@ export component ClipboardPopupWindow inherits Window {
     in-out property <bool> multi-select-mode: false;
     in-out property <bool> single-click-paste: false;
     in-out property <string> list-density: "comfortable"; // "comfortable" | "standard" | "compact"
+    in-out property <bool> show-preview-pane: true;
+    in-out property <bool> minimal-mode: false;
     in-out property <bool> is-loading: false;
     in-out property <bool> has-clearable-items: false;
     in-out property <bool> clear-history-confirm: false;
@@ -143,6 +145,8 @@ export component ClipboardPopupWindow inherits Window {
     callback toggle-window-pin();
     callback toggle-maximize();
     callback close-window();
+    callback toggle-preview-pane();
+    callback toggle-minimal-mode();
     callback clear-history-clicked();
     callback split-ratio-changed(float);
 
@@ -217,8 +221,9 @@ export component ClipboardPopupWindow inherits Window {
     }
 
     property <bool> is-typing-in-editor: root.detail-is-editing || root.creating-group || root.renaming-group-id != "";
-    property <bool> narrow-mode: root.width <= 580px;
-    property <length> split-left-w: root.narrow-mode
+    property <bool> narrow-mode: root.width <= 540px;
+    property <bool> effective-show-preview: !root.minimal-mode && root.show-preview-pane && !root.narrow-mode;
+    property <length> split-left-w: !root.effective-show-preview
         ? root.width
         : clamp(root.width * root.split-ratio, 260px, max(260px, root.width - 250px));
 
@@ -264,7 +269,7 @@ export component ClipboardPopupWindow inherits Window {
                 root.key-command("TogglePin", false, true, false);
                 return accept;
             }
-            if (ev.modifiers.control && !ev.modifiers.alt && (ev.text == "a" || ev.text == "A")) {
+            if (ev.modifiers.control && !ev.modifiers.alt && (ev.text == "a" || ev.text == "A" || ev.text == "\u{0001}")) {
                 if (!search-input.has-focus || root.search-query == "") {
                     root.key-command("SelectAll", false, true, false);
                     return accept;
@@ -287,6 +292,14 @@ export component ClipboardPopupWindow inherits Window {
                 root.key-command("PageDown", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
                 return accept;
             }
+            if (ev.text == Key.Return) {
+                if (root.ime-composing) {
+                    return reject;
+                }
+                // 必须在 search-input.has-focus 放行之前统一拦截，确保搜索框聚焦时 Enter 与 Shift+Enter 均 100% 生效！
+                root.key-command("Enter", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
+                return accept;
+            }
             if (ev.text == Key.Delete) {
                 // 仅在非搜索聚焦、或搜索框为空且已有选中多选项时才触发删除，杜绝编辑搜索词末尾误删条目！
                 if (!search-input.has-focus || (root.search-query == "" && root.selected-count > 0)) {
@@ -304,10 +317,6 @@ export component ClipboardPopupWindow inherits Window {
             }
             if (ev.text == Key.End) {
                 root.key-command("End", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
-                return accept;
-            }
-            if (ev.text == Key.Return) {
-                root.key-command("Enter", ev.modifiers.alt, ev.modifiers.control, ev.modifiers.shift);
                 return accept;
             }
             if (ev.text == " ") {
@@ -342,10 +351,10 @@ export component ClipboardPopupWindow inherits Window {
                 spacing: 0px;
 
                 // ═════════════════════════════════════════════════════════════════════
-                // 1. 顶栏（专属顶部舒适拖窗带 + 标题 + 实时搜索框 + 右侧弹性拖窗区 + 清空与 4 窗口控制按钮）
+                // 1. 精简紧凑顶栏（48px：顶部 8px 拖窗手柄带 + 标题 + 实时搜索框 + 预览/简洁开关 + 清空与窗口控制）
                 // ═════════════════════════════════════════════════════════════════════
                 Rectangle {
-                    height: 62px;
+                    height: 48px;
                     background: ThemeTokens.bg-elevated;
 
                     header-drag := WindowDragStrip {
@@ -358,12 +367,12 @@ export component ClipboardPopupWindow inherits Window {
                         grab-hover-changed(h, p) => { root.grab-hover-changed(h, p); }
                     }
 
-                    // 顶部专属舒适拖窗热区带（14px 高，中央极简拖动手柄胶囊，随手一拽即移窗）
+                    // 顶部专属舒适拖窗热区带（8px 高，中央极简拖动手柄胶囊，随手一拽即移窗）
                     Rectangle {
                         x: 0px;
                         y: 0px;
                         width: 100%;
-                        height: 14px;
+                        height: 8px;
                         background: transparent;
 
                         top-drag-strip := WindowDragStrip {
@@ -378,10 +387,10 @@ export component ClipboardPopupWindow inherits Window {
 
                         if !root.bounds-locked && !root.is-maximized : Rectangle {
                             x: (parent.width - self.width) / 2;
-                            y: 6px;
-                            width: top-drag-strip.has-hover || top-drag-strip.pressed ? 44px : 34px;
-                            height: 3.5px;
-                            border-radius: 2px;
+                            y: 3px;
+                            width: top-drag-strip.has-hover || top-drag-strip.pressed ? 42px : 32px;
+                            height: 3px;
+                            border-radius: 1.5px;
                             background: top-drag-strip.pressed
                                 ? ThemeTokens.accent
                                 : (top-drag-strip.has-hover ? ThemeTokens.text-muted : ThemeTokens.border-strong);
@@ -391,42 +400,43 @@ export component ClipboardPopupWindow inherits Window {
                     }
 
                     HorizontalLayout {
-                        y: 12px;
-                        height: parent.height - 13px;
-                        padding-left: 14px;
-                        padding-right: 12px;
-                        spacing: 8px;
+                        y: 7px;
+                        height: parent.height - 8px;
+                        padding-left: root.width < 460px ? 10px : 14px;
+                        padding-right: root.width < 460px ? 8px : 12px;
+                        spacing: root.width < 460px ? 6px : 8px;
                         alignment: stretch;
 
-                        // 标题（图标 + 文案，严格不参与水平拉伸，紧贴左侧）
+                        // 标题（图标 + 文案；< 480px 窄窗仅留图标为搜索框腾出空间）
                         HorizontalLayout {
                             horizontal-stretch: 0;
-                            spacing: 7px;
+                            spacing: 6px;
                             alignment: center;
                             VectorIcon {
                                 y: (parent.height - self.height) / 2;
                                 icon-source: LucideIcons.clipboard-list;
-                                icon-size: 18px;
+                                icon-size: 17px;
                                 icon-color: ThemeTokens.text-primary;
                             }
-                            Text {
+                            if root.width >= 480px : Text {
                                 text: I18nStrings.popup-title;
-                                font-size: 14px;
+                                font-size: 13.5px;
                                 font-weight: 650;
                                 color: ThemeTokens.text-primary;
                                 vertical-alignment: center;
                             }
                         }
 
-                        // 搜索框胶囊（双层同心焦点环 + 合理最大宽度，留出右侧直观顺手拖窗留白）
+                        // 搜索框胶囊（双层同心焦点环 + 紧凑 36px 高度）
                         FocusRingFrame {
                             horizontal-stretch: 1;
+                            min-width: 96px;
                             max-width: 440px;
-                            height: 42px;
+                            height: 36px;
                             y: (parent.height - self.height) / 2;
                             focused: search-input.has-focus;
-                            inner-radius: 10px;
-                            ring-pad: 4px;
+                            inner-radius: 9px;
+                            ring-pad: 3px;
 
                             HorizontalLayout {
                                 padding-left: 11px;
@@ -520,20 +530,20 @@ export component ClipboardPopupWindow inherits Window {
                             }
                         }
 
-                        // 搜索框右侧透明弹性拖窗缓冲带（无 TouchArea，事件直通底层 header-drag）
-                        Rectangle {
+                        // 搜索框右侧透明弹性拖窗缓冲带（仅 >= 500px 时占宽，极窄窗全部留给搜索框与按钮）
+                        if root.width >= 500px : Rectangle {
                             horizontal-stretch: 0.35;
-                            min-width: 12px;
+                            min-width: 10px;
                             background: transparent;
                         }
 
-                        // 列表清理操作（轻量淡底胶囊按钮，与右侧窗口控制区以 1px 竖线清晰分区）+ 窗口控制工具组
+                        // 列表清理操作（轻量淡底胶囊按钮）+ 布局视图开关（预览/简洁）+ 窗口控制工具组
                         HorizontalLayout {
                             horizontal-stretch: 0;
-                            spacing: 4px;
+                            spacing: root.width < 460px ? 2px : 4px;
                             alignment: center;
 
-                            if !root.clear-history-confirm : Rectangle {
+                            if !root.clear-history-confirm && (!root.minimal-mode || root.width >= 460px) : Rectangle {
                                 height: 28px;
                                 y: (parent.height - self.height) / 2;
                                 border-radius: 8px;
@@ -625,15 +635,15 @@ export component ClipboardPopupWindow inherits Window {
                                 }
                             }
 
-                            // 1px 垂直分隔线：将数据清理按钮与右侧窗口控制组清晰视觉隔离
-                            Rectangle {
-                                width: 9px;
+                            // 1px 垂直分隔线：将数据清理按钮与右侧视图/窗口控制组清晰视觉隔离
+                            if !root.minimal-mode || root.width >= 460px : Rectangle {
+                                width: root.width < 460px ? 5px : 9px;
                                 height: 28px;
                                 y: (parent.height - self.height) / 2;
                                 background: transparent;
 
                                 Rectangle {
-                                    x: 4px;
+                                    x: root.width < 460px ? 2px : 4px;
                                     y: 6px;
                                     width: 1px;
                                     height: 16px;
@@ -642,7 +652,25 @@ export component ClipboardPopupWindow inherits Window {
                                 }
                             }
 
+                            // 显式预览面板切换按钮（宽屏随时关掉预览栏；简洁模式下点击直接退出简洁并展开预览）
+                            if !root.narrow-mode : WinIconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon-source: root.effective-show-preview ? LucideIcons.panel-right-close : LucideIcons.panel-right;
+                                active: root.effective-show-preview;
+                                tooltip-text: root.effective-show-preview ? I18nStrings.tip-hide-preview-pane : I18nStrings.tip-show-preview-pane;
+                                hover-tooltip(t, tx, ty) => { root.tooltip-text = t; root.tooltip-x = tx; root.tooltip-y = ty; }
+                                clicked => { root.toggle-preview-pane(); }
+                            }
+                            // 一键简洁模式按钮（隐藏分类/分组/预览/底栏，仅留紧凑搜索框 + 纯列表）
                             WinIconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon-source: LucideIcons.layout-list;
+                                active: root.minimal-mode;
+                                tooltip-text: root.minimal-mode ? I18nStrings.tip-disable-minimal-mode : I18nStrings.tip-enable-minimal-mode;
+                                hover-tooltip(t, tx, ty) => { root.tooltip-text = t; root.tooltip-x = tx; root.tooltip-y = ty; }
+                                clicked => { root.toggle-minimal-mode(); }
+                            }
+                            if root.width >= 430px : WinIconButton {
                                 y: (parent.height - self.height) / 2;
                                 icon-source: LucideIcons.locate-fixed;
                                 active: root.fixed-locked;
@@ -685,10 +713,10 @@ export component ClipboardPopupWindow inherits Window {
                 }
 
                 // ═════════════════════════════════════════════════════════════════════
-                // 2. 分类过滤栏（6 大分类 + 隐藏置顶 + 队列录制 + 多选开关 + 总条数，空白处支持 4px 防抖拖窗）
+                // 2. 分类过滤栏（简洁模式下自动隐藏；无自定义分组时在右侧附带紧凑 + 分组按钮）
                 // ═════════════════════════════════════════════════════════════════════
-                Rectangle {
-                    height: 42px;
+                if !root.minimal-mode : Rectangle {
+                    height: 40px;
                     background: ThemeTokens.bg-elevated;
 
                     WindowDragStrip {
@@ -855,6 +883,40 @@ export component ClipboardPopupWindow inherits Window {
                                 }
                             }
 
+                            // 无自定义分组时，分组栏默认折叠不占高度，在工具栏提供紧凑「新建分组」快捷入口
+                            if root.groups.length == 0 && !root.creating-group : Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 999px;
+                                background: quick-ng-ta.has-hover ? ThemeTokens.pill-hover : ThemeTokens.pill-bg;
+                                border-width: 1px;
+                                border-color: ThemeTokens.border-subtle;
+
+                                VectorIcon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    icon-source: LucideIcons.folder-plus;
+                                    icon-size: 14px;
+                                    icon-color: quick-ng-ta.has-hover ? ThemeTokens.accent : ThemeTokens.text-secondary;
+                                }
+
+                                quick-ng-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    changed has-hover => {
+                                        root.tooltip-text = self.has-hover ? I18nStrings.new-group-btn : "";
+                                        root.tooltip-x = self.absolute-position.x + self.width / 2;
+                                        root.tooltip-y = self.absolute-position.y + self.height + 6px;
+                                    }
+                                    clicked => {
+                                        root.tooltip-text = "";
+                                        root.request-interactive-focus();
+                                        root.creating-group = true;
+                                        root.new-group-draft = "";
+                                    }
+                                }
+                            }
+
                             Text {
                                 text: I18nStrings.total-count-text;
                                 font-size: 12.5px;
@@ -867,10 +929,10 @@ export component ClipboardPopupWindow inherits Window {
                 }
 
                 // ═════════════════════════════════════════════════════════════════════
-                // 3. 分组栏（全部分组 + 自定义分组内联重命名/删除 + 新建分组，空白处支持拖窗）
+                // 3. 分组栏（仅在非简洁模式且存在自定义分组或正在新建分组时展开，日常无分组自动收起省 40px 高度）
                 // ═════════════════════════════════════════════════════════════════════
-                Rectangle {
-                    height: 40px;
+                if !root.minimal-mode && (root.groups.length > 0 || root.creating-group || root.active-group-id != "") : Rectangle {
+                    height: 38px;
                     background: ThemeTokens.bg-elevated;
 
                     WindowDragStrip {
@@ -1553,7 +1615,7 @@ export component ClipboardPopupWindow inherits Window {
                     background: ThemeTokens.bg-base;
 
                     list-pane := ClipListPane {
-                        x: ThemeTokens.is-rtl && !root.narrow-mode ? root.width - root.split-left-w : 0px;
+                        x: ThemeTokens.is-rtl && root.effective-show-preview ? root.width - root.split-left-w : 0px;
                         y: 0px;
                         width: root.split-left-w;
                         height: parent.height;
@@ -1581,8 +1643,8 @@ export component ClipboardPopupWindow inherits Window {
                         }
                     }
 
-                    // 可拖拽分栏线（宽屏显示）
-                    if !root.narrow-mode : Rectangle {
+                    // 可拖拽分栏线（仅在预览栏开启且非窄窗/非简洁模式显示）
+                    if root.effective-show-preview : Rectangle {
                         x: ThemeTokens.is-rtl ? root.width - root.split-left-w - 5px : root.split-left-w;
                         y: 0px;
                         width: 5px;
@@ -1602,7 +1664,7 @@ export component ClipboardPopupWindow inherits Window {
                         split-ta := TouchArea {
                             mouse-cursor: col-resize;
                             moved => {
-                                if (self.pressed && root.width > 580px) {
+                                if (self.pressed && root.width > 540px) {
                                     let next-x = ThemeTokens.is-rtl
                                         ? (root.width - (self.absolute-position.x + self.mouse-x))
                                         : (self.absolute-position.x + self.mouse-x);
@@ -1614,8 +1676,8 @@ export component ClipboardPopupWindow inherits Window {
                         }
                     }
 
-                    // 右侧详情预览区（窄屏自动折叠，与 @container (max-width: 580px) 一致）
-                    if !root.narrow-mode : detail-pane := ClipDetailPane {
+                    // 右侧详情预览区（受显式开关、简洁模式与 <=540px 窄屏自动折叠共同控制）
+                    if root.effective-show-preview : detail-pane := ClipDetailPane {
                         x: ThemeTokens.is-rtl ? 0px : root.split-left-w + 5px;
                         y: 0px;
                         width: max(200px, root.width - root.split-left-w - 5px);
@@ -1670,9 +1732,9 @@ export component ClipboardPopupWindow inherits Window {
                 }
 
                 // ═════════════════════════════════════════════════════════════════════
-                // 7. 底栏快捷键提示 + 关机重启持久保留（>=660px 始终清爽单行对齐防落单，<660px 窄屏优雅折行；整条支持 4px 防抖拖窗 + 双击最大化）
+                // 7. 底栏快捷键提示 + 关机重启持久保留（简洁模式下隐藏；>=660px 清爽单行，<660px 窄屏优雅折行）
                 // ═════════════════════════════════════════════════════════════════════
-                Rectangle {
+                if !root.minimal-mode : Rectangle {
                     height: root.width < 660px ? 54px : 36px;
                     background: ThemeTokens.bg-elevated;
 
