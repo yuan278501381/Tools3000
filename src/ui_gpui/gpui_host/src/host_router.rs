@@ -32,7 +32,11 @@ pub struct TrayAnchorSpec {
 #[derive(Debug, Clone)]
 pub enum HostUiCommand {
     ShowSettings { page: Option<String>, sub_tab: Option<String> },
-    ShowSearch { initial_query: Option<String> },
+    ShowSearch {
+        initial_query: Option<String>,
+        folder_scope: Option<String>,
+        is_toggle: bool,
+    },
     ShowTodo { view: Option<String> },
     ToggleTray { anchor: TrayAnchorSpec },
     HideTray,
@@ -109,7 +113,19 @@ fn handle_envelope(env: HostEnvelope) {
                 .or_else(|| env.payload.get("initialQuery"))
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
-            push_host_command(HostUiCommand::ShowSearch { initial_query: q });
+            let folder_scope = env
+                .payload
+                .get("folderScope")
+                .or_else(|| env.payload.get("folderPath"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            push_host_command(HostUiCommand::ShowSearch {
+                initial_query: q,
+                folder_scope,
+                is_toggle: method == "toggle",
+            });
         }
         ("todo", "show") | ("todo", "open") => {
             let view = env

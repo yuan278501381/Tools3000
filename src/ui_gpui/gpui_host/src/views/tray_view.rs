@@ -1165,6 +1165,8 @@ impl TrayMenuView {
                 "todo" => push_host_command(HostUiCommand::ShowTodo { view: None }),
                 "search" => push_host_command(HostUiCommand::ShowSearch {
                     initial_query: None,
+                    folder_scope: None,
+                    is_toggle: false,
                 }),
                 "exit" => push_host_command(HostUiCommand::Shutdown),
                 _ => {}

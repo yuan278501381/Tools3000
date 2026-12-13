@@ -388,7 +388,14 @@ const WATERMARK_MODE_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "1", label_key: "", fallback_zh: "角落文字署名", fallback_en: "Corner Text" },
     ChoiceOption { value: "2", label_key: "", fallback_zh: "全图平铺防盗", fallback_en: "Tiled" },
 ];
-/// 对齐 WatermarkRenderer.h WatermarkAnchor 整型枚举：0..=5
+/// 对齐 WatermarkRenderer.h WatermarkAnchor（截图水印 0..=4，视频水印 0..=5）
+const WATERMARK_CAP_ANCHOR_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "0", label_key: "", fallback_zh: "左上角", fallback_en: "Top-Left" },
+    ChoiceOption { value: "1", label_key: "", fallback_zh: "右上角", fallback_en: "Top-Right" },
+    ChoiceOption { value: "2", label_key: "", fallback_zh: "左下角", fallback_en: "Bottom-Left" },
+    ChoiceOption { value: "3", label_key: "", fallback_zh: "右下角", fallback_en: "Bottom-Right" },
+    ChoiceOption { value: "4", label_key: "", fallback_zh: "画布正中", fallback_en: "Center" },
+];
 const WATERMARK_ANCHOR_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "0", label_key: "", fallback_zh: "左上角", fallback_en: "Top-Left" },
     ChoiceOption { value: "1", label_key: "", fallback_zh: "右上角", fallback_en: "Top-Right" },
@@ -396,6 +403,31 @@ const WATERMARK_ANCHOR_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "3", label_key: "", fallback_zh: "右下角", fallback_en: "Bottom-Right" },
     ChoiceOption { value: "4", label_key: "", fallback_zh: "画布正中", fallback_en: "Center" },
     ChoiceOption { value: "5", label_key: "", fallback_zh: "舞台自由定位", fallback_en: "Custom Position" },
+];
+/// 对齐 OcrEngine.cpp scriptMode 语种扩展包路由
+const OCR_SCRIPT_MODE_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "auto", label_key: "", fallback_zh: "中英日默认核心模型", fallback_en: "CJK / Latin Core" },
+    ChoiceOption { value: "korean", label_key: "", fallback_zh: "韩语优先 (Korean)", fallback_en: "Korean" },
+    ChoiceOption { value: "cyrillic", label_key: "", fallback_zh: "俄语 / 西里尔文 (Cyrillic)", fallback_en: "Cyrillic" },
+    ChoiceOption { value: "arabic", label_key: "", fallback_zh: "阿拉伯语 (Arabic)", fallback_en: "Arabic" },
+    ChoiceOption { value: "thai", label_key: "", fallback_zh: "泰语 (Thai)", fallback_en: "Thai" },
+];
+/// 对齐 CapturePage.tsx beautyShellPadding: -1 (自动) | 12 | 20 | 32 | 48 | 64
+const BEAUTY_PAD_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "-1", label_key: "", fallback_zh: "智能自动留白", fallback_en: "Auto" },
+    ChoiceOption { value: "12", label_key: "", fallback_zh: "12 px", fallback_en: "12 px" },
+    ChoiceOption { value: "20", label_key: "", fallback_zh: "20 px", fallback_en: "20 px" },
+    ChoiceOption { value: "32", label_key: "", fallback_zh: "32 px", fallback_en: "32 px" },
+    ChoiceOption { value: "48", label_key: "", fallback_zh: "48 px", fallback_en: "48 px" },
+    ChoiceOption { value: "64", label_key: "", fallback_zh: "64 px", fallback_en: "64 px" },
+];
+/// 对齐 SpotlightPage.tsx holdDurationMs 常用档位
+const SPOT_HOLD_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "0", label_key: "", fallback_zh: "常亮（手动退出）", fallback_en: "Manual Dismiss (0)" },
+    ChoiceOption { value: "800", label_key: "", fallback_zh: "0.8 秒快速闪现", fallback_en: "0.8 s" },
+    ChoiceOption { value: "1500", label_key: "", fallback_zh: "1.5 秒", fallback_en: "1.5 s" },
+    ChoiceOption { value: "3000", label_key: "", fallback_zh: "3.0 秒", fallback_en: "3.0 s" },
+    ChoiceOption { value: "5000", label_key: "", fallback_zh: "5.0 秒", fallback_en: "5.0 s" },
 ];
 const OCR_ENGINE_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "auto", label_key: "", fallback_zh: "自动（优先离线 PP-OCRv6）", fallback_en: "Auto (Prefer PP-OCRv6)" },
@@ -514,11 +546,11 @@ const SNAP_TRIGGER_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "right_click", label_key: "", fallback_zh: "拖窗时点击右键", fallback_en: "Right-Click Drag" },
     ChoiceOption { value: "edge", label_key: "", fallback_zh: "拖至屏幕边缘自动激活", fallback_en: "Screen Edge" },
 ];
-/// 对齐 WindowKitController.cpp settings.workspaces.unrelatedAction
+/// 对齐 Rust window_kit UnrelatedWindowAction: keep | minimize | minimize_to_tray
 const WS_UNRELATED_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "keep", label_key: "", fallback_zh: "保留原状", fallback_en: "Keep" },
     ChoiceOption { value: "minimize", label_key: "", fallback_zh: "最小化到任务栏", fallback_en: "Minimize" },
-    ChoiceOption { value: "close", label_key: "", fallback_zh: "温和关闭窗口", fallback_en: "Close" },
+    ChoiceOption { value: "minimize_to_tray", label_key: "", fallback_zh: "收纳到系统托盘", fallback_en: "Minimize to Tray" },
 ];
 const QS_DENSITY_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "compact", label_key: "", fallback_zh: "紧凑", fallback_en: "Compact" },
@@ -536,7 +568,13 @@ const CAPS_TAP_ACTION_CHOICES: &[ChoiceOption] = &[
 const SEARCH_CAT_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "all", label_key: "", fallback_zh: "全部结果", fallback_en: "All" },
     ChoiceOption { value: "app", label_key: "", fallback_zh: "应用程序", fallback_en: "Apps" },
+    ChoiceOption { value: "bookmark", label_key: "", fallback_zh: "浏览器书签", fallback_en: "Bookmarks" },
     ChoiceOption { value: "doc", label_key: "", fallback_zh: "文档", fallback_en: "Documents" },
+    ChoiceOption { value: "image", label_key: "", fallback_zh: "图片", fallback_en: "Images" },
+    ChoiceOption { value: "video", label_key: "", fallback_zh: "视频", fallback_en: "Videos" },
+    ChoiceOption { value: "audio", label_key: "", fallback_zh: "音频", fallback_en: "Audio" },
+    ChoiceOption { value: "archive", label_key: "", fallback_zh: "压缩包", fallback_en: "Archives" },
+    ChoiceOption { value: "code", label_key: "", fallback_zh: "源码", fallback_en: "Code" },
     ChoiceOption { value: "folder", label_key: "", fallback_zh: "文件夹", fallback_en: "Folders" },
 ];
 const SEARCH_MODE_CHOICES: &[ChoiceOption] = &[
@@ -759,7 +797,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // 1. 常规设置 (general) — general.updateSettings / autoStart.set
     // ═══════════════════════════════════════════════════════════════════════════
     def_toggle!("gen-autostart", "general", "", "启动与运行权限", "Startup & Privilege", SettingLevel::Essential, "general", "autoStart", "autoStart.set", "false", "开机自动启动", "Start with Windows", "登录后静默驻留系统托盘，延迟 10 秒零抢占磁盘 I/O", "Launch silently into tray after sign-in", "autostart boot startup kaiji ziqidong"),
-    def_toggle!("gen-admin", "general", "", "启动与运行权限", "Startup & Privilege", SettingLevel::Standard, "general", "runAsAdmin", "general.updateSettings", "false", "以管理员权限运行", "Run as Administrator", "允许在任务管理器、终端等提权窗口上响应热键与手势", "Keep shortcuts and gestures active over elevated windows", "admin uac elevated guanliyuan"),
+    def_toggle!("gen-admin", "general", "", "启动与运行权限", "Startup & Privilege", SettingLevel::Standard, "general", "runAsAdmin", "general.updateSettings", "true", "以管理员权限运行", "Run as Administrator", "允许在任务管理器、终端等提权窗口上响应热键与手势（切换后将按需提权或降权重启）", "Keep shortcuts and gestures active over elevated windows", "admin uac elevated guanliyuan"),
     def_toggle!("gen-min-tray", "general", "", "启动与运行权限", "Startup & Privilege", SettingLevel::Standard, "general", "minimizeToTray", "general.updateSettings", "true", "关闭设置窗最小化到托盘", "Minimize to Tray on Close", "点击关闭按钮时隐藏至托盘继续后台服务", "Hide to system tray instead of exiting", "minimize tray close tuopan"),
     def_toggle!("gen-auto-rel-mem", "general", "", "启动与运行权限", "Startup & Privilege", SettingLevel::Advanced, "general", "autoReleaseSettingsMemory", "general.updateSettings", "true", "关闭设置窗口后自动回收界面内存", "Auto-Release Settings Memory", "关闭设置面板并闲置片刻后自动归还渲染缓存，降低后台常驻内存", "Reclaim settings window memory automatically after closing", "memory release trim neicun"),
     def_choice!("gen-fullscreen", "general", "", "启动与运行权限", "Startup & Privilege", SettingLevel::Essential, "general", "fullscreenMode", "general.updateSettings", "\"smart\"", FULLSCREEN_CHOICES, "全屏免打扰策略", "Fullscreen Do Not Disturb", "玩全屏游戏时自动静默钩子并还键，同时在 PPT 演示中自动保留", "Pause hooks in fullscreen games while keeping PPT presentations working", "fullscreen game dnd ppt quanping youxi"),
@@ -771,9 +809,9 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("gen-tray-feature", "general", "", "界面与托盘行为", "UI & Tray Behavior", SettingLevel::Advanced, "general", "trayLeftClickFeature", "general.updateSettings", "\"screenshot\"", TRAY_FEATURE_CHOICES, "左键直达快捷功能", "Tray Left-Click Feature", "当左键行为设为“直达快捷功能”时执行的具体工具", "Feature launched on left-click", "tray feature shortcut"),
 
     def_toggle!("gen-check-updates", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "checkUpdates", "general.updateSettings", "true", "自动检查新版本更新", "Check for Updates Automatically", "定期向官方通道查询新版本并温和提醒", "Check official release channel automatically", "update version check gengxin"),
-    def_toggle!("gen-auto-dl", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Advanced, "general", "autoDownloadUpdates", "general.updateSettings", "false", "检测到新版本后后台自动下载", "Auto-Download Updates", "闲时静默拉取签名安装包，就绪后一键安装", "Download signed installer in background", "auto download update"),
-    def_toggle!("gen-changelog-upd", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Advanced, "general", "showChangelogOnUpdate", "general.updateSettings", "true", "更新后弹出版本更新日志", "Show Release Notes After Update", "升级后首次启动展示本版新特性摘要", "Show What's New dialog after upgrade", "changelog whatsnew"),
-    def_toggle!("gen-privacy-ping", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Advanced, "general", "anonymousUpdatePing", "general.updateSettings", "true", "匿名版本统计心跳（零设备 ID）", "Anonymous Version Ping", "仅统计大版本号与架构，不含任何设备标识或个人隐私", "Aggregate version stats only with zero personal IDs", "privacy ping telemetry yinsi"),
+    def_toggle!("gen-auto-dl", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "autoDownloadUpdates", "general.updateSettings", "true", "检测到新版本后后台自动下载", "Auto-Download Updates", "闲时静默拉取签名安装包，就绪后一键安装", "Download signed installer in background", "auto download update"),
+    def_toggle!("gen-changelog-upd", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "showChangelogOnUpdate", "general.updateSettings", "true", "更新后弹出版本更新日志", "Show Release Notes After Update", "升级后首次启动展示本版新特性摘要", "Show What's New dialog after upgrade", "changelog whatsnew"),
+    def_toggle!("gen-privacy-ping", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "anonymousUpdatePing", "general.updateSettings", "true", "匿名版本统计心跳（零设备 ID）", "Anonymous Version Ping", "仅统计大版本号与架构，不含任何设备标识或个人隐私", "Aggregate version stats only with zero personal IDs", "privacy ping telemetry yinsi"),
 
     def_choice!("gen-log-level", "general", "", "诊断日志与本地迁移", "Diagnostics & Local Backup", SettingLevel::Advanced, "general", "logLevel", "general.updateSettings", "\"info\"", LOG_LEVEL_CHOICES, "日志记录级别", "Log Level", "排查疑难问题时可临时切换至 DEBUG 或 TRACE", "Adjust diagnostic log verbosity", "log level debug trace rizhi"),
     def_choice!("gen-log-days", "general", "", "诊断日志与本地迁移", "Diagnostics & Local Backup", SettingLevel::Advanced, "general", "logRetentionDays", "general.updateSettings", "7", LOG_DAYS_CHOICES, "日志自动保留天数", "Log Retention Days", "过期历史日志将在启动时自动清理释放空间", "Automatically prune old diagnostic logs", "log retention days"),
@@ -788,7 +826,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_hotkey!("cap-hk-shot", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Essential, "Screenshot", "区域截图快捷键", "Screenshot Shortcut", "按下立即冻结屏幕并进入智能窗口探测与标注模式", "Capture screen area with smart window detection", "screenshot hotkey f1 jietu"),
     def_hotkey!("cap-hk-repeat", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "Repeat Last Capture", "重复上次选区截图", "Repeat Last Capture", "按上一次框选的精确像素区域瞬间复截", "Re-capture the exact last selection", "repeat capture region"),
     def_action!("cap-act-try", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Essential, "立即体验截图", "", false, "快速测试截图与标注", "Try Screenshot Now", "即刻拉起原生 Direct2D 截图选区与标注工具栏", "Launch native screenshot overlay immediately", "try screenshot"),
-    def_toggle!("cap-bypass-fs", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Advanced, "capture", "autoBypassFullscreen", "capture.updateSettings", "false", "全屏独占应用自动避让截图热键", "Bypass in Fullscreen Apps", "防止全屏游戏内误触截图热键", "Avoid triggering inside fullscreen games", "capture fullscreen bypass"),
+    def_toggle!("cap-bypass-fs", "capture", "screenshot", "快捷键与触发", "Trigger & Hotkeys", SettingLevel::Standard, "capture", "autoBypassFullscreen", "capture.updateSettings", "true", "全屏独占应用自动避让截图热键", "Bypass in Fullscreen Apps", "防止全屏游戏内误触截图热键", "Avoid triggering inside fullscreen games", "capture fullscreen bypass"),
 
     def_text!("cap-sc-pin", "capture", "screenshot", "截图界面内动作快捷键", "In-Capture Action Shortcuts", SettingLevel::Standard, "capture", "shortcutPin", "capture.updateSettings", "\"Ctrl+T\"", "截图内「贴图到屏幕」快捷键", "In-Capture Pin Shortcut", "在选区或标注状态下将当前画面贴到桌面最前（默认 Ctrl+T）", "Shortcut to pin selection during capture", "shortcutPin capture pin"),
     def_text!("cap-sc-ocr", "capture", "screenshot", "截图界面内动作快捷键", "In-Capture Action Shortcuts", SettingLevel::Standard, "capture", "shortcutOcr", "capture.updateSettings", "\"Ctrl+O\"", "截图内「提取文字 (OCR)」快捷键", "In-Capture OCR Shortcut", "在选区状态下直接识别区域内文字（默认 Ctrl+O）", "Shortcut to run OCR during capture", "shortcutOcr capture ocr"),
@@ -797,10 +835,10 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_text!("cap-sc-scroll", "capture", "screenshot", "截图界面内动作快捷键", "In-Capture Action Shortcuts", SettingLevel::Standard, "capture", "shortcutScrollCapture", "capture.updateSettings", "\"Ctrl+L\"", "截图内「滚动长截图」快捷键", "In-Capture Scrolling Capture Shortcut", "进入长网页或长聊天记录自动拼接长截图（默认 Ctrl+L）", "Shortcut to start scrolling capture", "shortcutScrollCapture long screenshot"),
 
     def_toggle!("cap-copy-clip", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "copyToClipboard", "capture.updateSettings", "true", "截图完成自动复制到剪贴板", "Auto-Copy to Clipboard", "确认或双击选区后立即写入系统剪贴板", "Copy captured image to clipboard on confirm", "copyToClipboard copy clipboard fuzhi"),
-    def_toggle!("cap-save-file", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "saveToFile", "capture.updateSettings", "false", "同时自动保存到本地文件夹", "Auto-Save to Disk", "每次确认截图时自动按时间戳落盘一份图片", "Automatically save every capture to folder", "saveToFile auto save baocun"),
+    def_toggle!("cap-save-file", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "saveToFile", "capture.updateSettings", "true", "同时自动保存到本地文件夹", "Auto-Save to Disk", "每次确认截图时自动按时间戳落盘一份图片", "Automatically save every capture to folder", "saveToFile auto save baocun"),
     def_path!("cap-save-dir", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "saveDirectory", "capture.updateSettings", "打开目录", "截图默认保存目录", "Screenshot Save Directory", "自动保存与快捷保存图片的默认目标文件夹", "Target folder for saved screenshots", "saveDirectory folder path mulu"),
     def_choice!("cap-format", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "format", "capture.updateSettings", "\"png\"", CAP_FORMAT_CHOICES, "默认图片格式", "Image Format", "无损 PNG 或高压缩 JPG / WebP", "Image encoding format", "format png jpg webp bmp"),
-    def_int!("cap-quality", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Advanced, "capture", "quality", "capture.updateSettings", "95", 70, 100, 5, "%", "JPG / WebP 压缩质量", "Compression Quality", "数值越高画质越清晰，体积略增", "Lossy compression quality", "quality jpg webp"),
+    def_int!("cap-quality", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "quality", "capture.updateSettings", "90", 70, 100, 5, "%", "JPG / WebP 压缩质量", "Compression Quality", "数值越高画质越清晰，体积略增（仅 JPG / WebP 生效）", "Lossy compression quality", "quality jpg webp"),
     def_toggle!("cap-sound", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "feedbackSoundEnabled", "capture.updateSettings", "false", "截图快门与操作音效总开关", "Capture Shutter Sound", "复制、保存或贴图完成时播放轻柔机械提示音", "Play subtle shutter feedback sound", "sound shutter feedback yinxiao"),
     def_toggle!("cap-sound-copy", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Advanced, "capture", "feedbackSoundCopy", "capture.updateSettings", "true", "复制成功提示音", "Sound on Copy", "复制到剪贴板时播放提示音", "Play sound when copying", "sound copy"),
     def_toggle!("cap-sound-save", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Advanced, "capture", "feedbackSoundSave", "capture.updateSettings", "true", "保存文件提示音", "Sound on Save", "保存文件到本地时播放提示音", "Play sound when saving", "sound save"),
@@ -808,16 +846,16 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("cap-sound-paste", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Advanced, "capture", "feedbackSoundPaste", "capture.updateSettings", "true", "贴图生成提示音", "Sound on Pin", "生成桌面贴图时播放提示音", "Play sound when pinning", "sound pin"),
 
     def_toggle!("cap-detect-win", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "autoDetectWindow", "capture.updateSettings", "true", "智能窗口与 UI 控件自动吸附", "Auto-Detect Windows & Controls", "鼠标滑过自动高精度识别窗口边框与子元素", "Highlight windows and UI elements on hover", "autoDetectWindow window snap"),
-    def_toggle!("cap-crosshair", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "showCrosshair", "capture.updateSettings", "true", "显示像素放大镜与十字准星", "Show Magnifier & Crosshair", "辅助逐像素对齐与 HEX/RGB 取色", "Show pixel loupe and crosshair", "crosshair magnifier color picker"),
+    def_toggle!("cap-crosshair", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "showCrosshair", "capture.updateSettings", "false", "显示像素放大镜与十字准星", "Show Magnifier & Crosshair", "辅助逐像素对齐与 HEX/RGB 取色", "Show pixel loupe and crosshair", "crosshair magnifier color picker"),
     def_toggle!("cap-cursor", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "includeCursor", "capture.updateSettings", "false", "截图中包含鼠标指针", "Include Mouse Cursor", "在最终截图画面中保留当前鼠标光标", "Include cursor in captured image", "cursor pointer"),
     def_toggle!("cap-hints", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "showShortcutHints", "capture.updateSettings", "true", "截图界面底部快捷键提示条", "Show Shortcut Hints", "在选区界面温和展示常用快捷键提示", "Display inline shortcut hints", "shortcut hints"),
 
     def_toggle!("cap-beauty-en", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellEnabled", "capture.updateSettings", "false", "启用截图美化分享外壳", "Enable Beauty Shell", "为分享截图自动添加圆角阴影、渐变背景或 macOS 窗框", "Wrap screenshots with rounded shadow & gradient background", "beauty shell macos share meihua"),
-    def_choice!("cap-beauty-style", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Advanced, "capture", "beautyShellStyle", "capture.updateSettings", "\"canvas\"", BEAUTY_STYLE_CHOICES, "美化外壳样式", "Shell Style", "纯渐变画布或拟真窗口标题栏外壳", "Canvas or macOS window frame", "beauty style"),
-    def_choice!("cap-beauty-mactheme", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Advanced, "capture", "beautyShellMacTheme", "capture.updateSettings", "\"auto\"", BEAUTY_MAC_THEME_CHOICES, "macOS 标题栏明暗主题", "macOS Titlebar Theme", "自动适配截图亮度或固定浅色/深色红绿灯标题栏", "Auto, light, or dark macOS window chrome", "beauty macos theme"),
+    def_choice!("cap-beauty-style", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellStyle", "capture.updateSettings", "\"canvas\"", BEAUTY_STYLE_CHOICES, "美化外壳样式", "Shell Style", "纯渐变画布或拟真窗口标题栏外壳", "Canvas or macOS window frame", "beauty style"),
+    def_choice!("cap-beauty-mactheme", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellMacTheme", "capture.updateSettings", "\"auto\"", BEAUTY_MAC_THEME_CHOICES, "macOS 标题栏明暗主题", "macOS Titlebar Theme", "自动适配截图亮度或固定浅色/深色红绿灯标题栏", "Auto, light, or dark macOS window chrome", "beauty macos theme"),
     def_choice!("cap-beauty-theme", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellTheme", "capture.updateSettings", "\"sunrise_coral\"", BEAUTY_THEME_CHOICES, "默认渐变背景预设", "Default Backdrop Preset", "8 套精调渐变画布背景质感", "Choose from 8 curated gradient backdrops", "beauty theme backdrop gradient"),
-    def_int!("cap-beauty-pad", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Advanced, "capture", "beautyShellPadding", "capture.updateSettings", "32", 0, 64, 8, "px", "外边距留白", "Outer Padding", "截图四周背景画布的留白宽度", "Canvas outer padding", "beauty padding"),
-    def_int!("cap-beauty-rad", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Advanced, "capture", "beautyShellRadius", "capture.updateSettings", "12", 0, 32, 4, "px", "内容圆角半径", "Corner Radius", "内嵌截图内容的圆角弧度", "Screenshot corner radius", "beauty radius"),
+    def_choice!("cap-beauty-pad", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellPadding", "capture.updateSettings", "-1", BEAUTY_PAD_CHOICES, "外边距留白", "Outer Padding", "智能自动按截图尺寸留白，或固定 12~64 px 画布外边距", "Auto or fixed canvas outer padding", "beauty padding"),
+    def_int!("cap-beauty-rad", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellRadius", "capture.updateSettings", "12", 0, 32, 4, "px", "内容圆角半径", "Corner Radius", "内嵌截图内容的圆角弧度", "Screenshot corner radius", "beauty radius"),
 
     // Tab 2: pin_region
     def_hotkey!("cap-hk-pin-paste", "capture", "pin_region", "贴图全局快捷键", "Pin Global Shortcuts", SettingLevel::Essential, "Pin Paste", "剪贴板直接贴图", "Pin Clipboard", "将剪贴板中的图片或文字直接贴在屏幕最前方", "Pin clipboard image or text onto screen", "pin paste f3 tietu"),
@@ -870,18 +908,19 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("stu-frame", "capture", "studio", "演播室与自动电影运镜", "Studio & Auto Cinema Zoom", SettingLevel::Advanced, "recording", "studioAutoFrame", "recording.updateSettings", "true", "自动圆角渐变画布包装", "Auto Canvas Framing", "为录屏自动套用高质感圆角与背景阴影", "Wrap recording in studio frame", "auto frame"),
     def_toggle!("stu-captions", "capture", "studio", "演播室与自动电影运镜", "Studio & Auto Cinema Zoom", SettingLevel::Advanced, "recording", "studioAutoCaptions", "recording.updateSettings", "false", "启用演播室自动字幕轨", "Enable Studio Auto-Captions", "为带麦克风讲解的演播室录屏生成字幕轨", "Generate caption tracks for Studio videos", "studio auto captions subtitle"),
 
-    def_toggle!("stu-wm-cap", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkEnabled", "capture.updateSettings", "false", "启用截图水印", "Enable Screenshot Watermark", "在保存或复制的截图中嵌入品牌文字或平铺溯源水印", "Apply watermark to screenshots", "watermark capture shuiyin"),
-    def_choice!("stu-wm-mode", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Advanced, "capture", "watermarkMode", "capture.updateSettings", "2", WATERMARK_MODE_CHOICES, "截图水印形态", "Watermark Mode", "图片徽标 (0)、角落文字 (1) 或全图斜向平铺 (2)", "Logo image, corner text, or tiled", "watermark mode"),
-    def_choice!("stu-wm-anchor", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Advanced, "capture", "watermarkAnchor", "capture.updateSettings", "3", WATERMARK_ANCHOR_CHOICES, "截图水印锚点位置", "Watermark Anchor", "选择单点图片或文字角标的停靠角落或正中", "Anchor corner for single-badge watermark", "watermark anchor"),
-    def_text!("stu-wm-text", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Advanced, "capture", "watermarkText", "capture.updateSettings", "\"{user} · {host} · {date} {time}\"", "截图水印文字模板", "Watermark Text Template", "支持动态变量：{user} {host} {ip} {date} {time}", "Supports {user} {host} {ip} {date} {time}", "watermark text template"),
-    def_float!("stu-wm-scale", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Advanced, "capture", "watermarkScale", "capture.updateSettings", "1.0", 35, 280, 10, "%", "截图水印缩放比例", "Watermark Scale", "按基准比例调节水印大小（0.35x ~ 2.80x）", "Scale multiplier for screenshot watermark", "watermark scale"),
-    def_float!("stu-wm-opa", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Advanced, "capture", "watermarkOpacity", "capture.updateSettings", "0.16", 3, 100, 4, "%", "截图水印不透明度", "Watermark Opacity", "调节水印醒目程度（0.03 ~ 1.00，建议 12%~32%）", "Watermark opacity (0.03 to 1.00)", "watermark opacity"),
+    def_toggle!("stu-wm-cap", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkEnabled", "capture.updateSettings", "false", "启用截图水印", "Enable Screenshot Watermark", "在保存或复制的截图中嵌入品牌文字、图片徽标或平铺溯源水印", "Apply watermark to screenshots", "watermark capture shuiyin"),
+    def_choice!("stu-wm-mode", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkMode", "capture.updateSettings", "2", WATERMARK_MODE_CHOICES, "截图水印形态", "Watermark Mode", "图片徽标 (0)、角落文字 (1) 或全图斜向平铺 (2)", "Logo image, corner text, or tiled", "watermark mode"),
+    def_choice!("stu-wm-anchor", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkAnchor", "capture.updateSettings", "3", WATERMARK_CAP_ANCHOR_CHOICES, "截图水印锚点位置", "Watermark Anchor", "选择单点图片或文字角标的停靠角落或正中", "Anchor corner for single-badge watermark", "watermark anchor"),
+    def_text!("stu-wm-text", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkText", "capture.updateSettings", "\"{user} · {host} · {date} {time}\"", "截图水印文字模板", "Watermark Text Template", "支持动态变量：{user} {host} {ip} {date} {time}", "Supports {user} {host} {ip} {date} {time}", "watermark text template"),
+    def_float!("stu-wm-scale", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkScale", "capture.updateSettings", "1.0", 35, 280, 10, "%", "截图水印缩放比例", "Watermark Scale", "按基准比例调节水印大小（0.35x ~ 2.80x）", "Scale multiplier for screenshot watermark", "watermark scale"),
+    def_float!("stu-wm-opa", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkOpacity", "capture.updateSettings", "0.16", 3, 100, 4, "%", "截图水印不透明度", "Watermark Opacity", "调节水印醒目程度（0.03 ~ 1.00，建议 12%~32%）", "Watermark opacity (0.03 to 1.00)", "watermark opacity"),
 
-    def_toggle!("stu-wm-rec", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Advanced, "recording", "studioWatermarkEnabled", "recording.updateSettings", "false", "启用演播室视频水印", "Enable Video Watermark", "为录制的演播室视频叠加品牌水印", "Apply watermark to studio recordings", "studio watermark"),
-    def_choice!("stu-wm-rec-mode", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Advanced, "recording", "studioWatermarkMode", "recording.updateSettings", "2", WATERMARK_MODE_CHOICES, "视频水印形态", "Video Watermark Mode", "图片徽标 (0)、角落文字 (1) 或全图斜向平铺 (2)", "Logo image, corner text, or tiled", "studio watermark mode"),
-    def_choice!("stu-wm-rec-anchor", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Advanced, "recording", "studioWatermarkAnchor", "recording.updateSettings", "3", WATERMARK_ANCHOR_CHOICES, "视频水印锚点位置", "Video Watermark Anchor", "选择演播室单点水印停靠位置", "Anchor corner for studio video watermark", "studio watermark anchor"),
-    def_float!("stu-wm-rec-scale", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Advanced, "recording", "studioWatermarkScale", "recording.updateSettings", "1.0", 35, 280, 10, "%", "视频水印缩放比例", "Video Watermark Scale", "按基准比例调节视频水印大小（0.35x ~ 2.80x）", "Scale multiplier for video watermark", "studio watermark scale"),
-    def_float!("stu-wm-rec-opa", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Advanced, "recording", "studioWatermarkOpacity", "recording.updateSettings", "0.16", 3, 100, 4, "%", "视频水印不透明度", "Video Watermark Opacity", "调节视频水印透明度（0.03 ~ 1.00）", "Opacity for studio video watermark", "studio watermark opacity"),
+    def_toggle!("stu-wm-rec", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Standard, "recording", "studioWatermarkEnabled", "recording.updateSettings", "false", "启用演播室视频水印", "Enable Video Watermark", "为录制的演播室视频叠加品牌图片或文字水印", "Apply watermark to studio recordings", "studio watermark"),
+    def_choice!("stu-wm-rec-mode", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Standard, "recording", "studioWatermarkMode", "recording.updateSettings", "0", WATERMARK_MODE_CHOICES, "视频水印形态", "Video Watermark Mode", "图片徽标 (0)、角落文字 (1) 或全图斜向平铺 (2)", "Logo image, corner text, or tiled", "studio watermark mode"),
+    def_choice!("stu-wm-rec-anchor", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Standard, "recording", "studioWatermarkAnchor", "recording.updateSettings", "3", WATERMARK_ANCHOR_CHOICES, "视频水印锚点位置", "Video Watermark Anchor", "选择演播室单点水印停靠位置或舞台自由定位", "Anchor corner for studio video watermark", "studio watermark anchor"),
+    def_text!("stu-wm-rec-text", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Standard, "recording", "studioWatermarkText", "recording.updateSettings", "\"{user} · {date}\"", "视频水印文字模板", "Video Watermark Text Template", "支持动态变量：{user} {host} {ip} {date} {time}", "Supports {user} {host} {ip} {date} {time}", "studio watermark text"),
+    def_float!("stu-wm-rec-scale", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Standard, "recording", "studioWatermarkScale", "recording.updateSettings", "1.0", 35, 280, 10, "%", "视频水印缩放比例", "Video Watermark Scale", "按基准比例调节视频水印大小（0.35x ~ 2.80x）", "Scale multiplier for video watermark", "studio watermark scale"),
+    def_float!("stu-wm-rec-opa", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Standard, "recording", "studioWatermarkOpacity", "recording.updateSettings", "0.88", 3, 100, 4, "%", "视频水印不透明度", "Video Watermark Opacity", "调节视频水印透明度（0.03 ~ 1.00，默认 88%）", "Opacity for studio video watermark", "studio watermark opacity"),
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 3. 文本识别与翻译 (ocr) — 3 页签全量真实 RPC (ocr.* + translate.*)
@@ -895,14 +934,15 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("ocr-livetext", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Standard, "ocr", "liveTextOnPin", "ocr.updateSettings", "true", "贴图支持原位划词选字", "Live Text on Pins", "贴图后无需二次操作即可直接划选图片内文字", "Select text directly on pinned images", "liveText pin"),
 
     def_hotkey!("tr-hk-quick", "ocr", "translate", "划词与截屏翻译", "Selection & Capture Translate", SettingLevel::Essential, "Translate Selection", "划词 / 剪贴板翻译快捷键", "Translate Selection Shortcut", "选中任意文字一键呼出译文或翻译剪贴板文本", "Translate selected text or clipboard", "translate selection shortcut fanyi"),
-    def_hotkey!("tr-hk-inplace", "ocr", "translate", "划词与截屏翻译", "Selection & Capture Translate", SettingLevel::Standard, "Translate In-Place", "截屏原位覆盖翻译快捷键", "Translate In-Place Shortcut", "框选屏幕外语区域，在原位自然覆盖生成译文视图", "Capture screen region and overlay translation in place", "translate inplace screenshot fanyi"),
+    def_hotkey!("tr-hk-inplace", "ocr", "translate", "划词与截屏翻译", "Selection & Capture Translate", SettingLevel::Standard, "Translate In-Place", "无弹窗原位翻译替换选中文本", "Silent In-Place Translate", "选中任意输入框/编辑器中的文字后按下，直接翻译并原位替换选中文本（不弹窗）", "Translate selected text and replace it directly in place", "translate inplace replace selection fanyi"),
     def_choice!("tr-free-primary", "ocr", "translate", "互译目标语言与通道", "Translation Languages & Channel", SettingLevel::Standard, "translate", "freePrimary", "translate.updateSettings", "\"edge\"", TR_FREE_PRIMARY_CHOICES, "免费聚合翻译首选通道", "Primary Free Translate Channel", "免费模式下优先尝试 Edge 或 Google 通道，失败自动毫秒切换兜底", "Preferred free channel with automatic fallback", "freePrimary edge google"),
     def_choice!("tr-target", "ocr", "translate", "互译目标语言与通道", "Translation Languages & Channel", SettingLevel::Essential, "translate", "targetLang", "translate.updateSettings", "\"zh-Hans\"", TR_LANG_CHOICES, "第一目标语言", "Primary Target Language", "外语内容默认翻译为此语言", "Default target language", "target language"),
     def_choice!("tr-secondary", "ocr", "translate", "互译目标语言与通道", "Translation Languages & Channel", SettingLevel::Standard, "translate", "secondaryTargetLang", "translate.updateSettings", "\"en\"", TR_LANG_CHOICES, "反向互译第二语言", "Secondary Target Language", "当原文已是第一语言时自动互译为此语言", "Reverse target language when source matches primary", "secondary language"),
     def_choice!("tr-pres", "ocr", "translate", "互译目标语言与通道", "Translation Languages & Channel", SettingLevel::Standard, "translate", "capturePresentation", "translate.updateSettings", "\"ephemeral\"", TR_PRES_CHOICES, "截屏翻译展示形态", "Capture Translation Mode", "悬浮译文窗、对照工作台或贴图原位译图覆盖", "Presentation mode for screenshot translation", "translate presentation"),
     def_int!("tr-timeout", "ocr", "translate", "互译目标语言与通道", "Translation Languages & Channel", SettingLevel::Advanced, "translate", "timeoutSec", "translate.updateSettings", "15", 3, 60, 3, "s", "网络请求超时时间", "Request Timeout", "使用自定义 API 或本地大模型时可适当调大（3~60 秒）", "Translation HTTP timeout (3-60s)", "translate timeout"),
 
-    def_choice!("ocr-tier", "ocr", "models", "模型精度档位", "Model Accuracy Tier", SettingLevel::Standard, "ocr", "modelTier", "ocr.updateSettings", "\"mobile\"", OCR_TIER_CHOICES, "PP-OCR 推理精度档位", "PP-OCR Accuracy Tier", "Mobile 轻量极速；Server 精修版对复杂排版与小字更准", "Choose Mobile fast or Server high-accuracy", "ocr tier mobile server"),
+    def_choice!("ocr-tier", "ocr", "models", "模型精度档位与语种扩展", "Model Accuracy & Script Mode", SettingLevel::Standard, "ocr", "modelTier", "ocr.updateSettings", "\"mobile\"", OCR_TIER_CHOICES, "PP-OCR 推理精度档位", "PP-OCR Accuracy Tier", "Mobile 轻量极速；Server 精修版对复杂排版与小字更准", "Choose Mobile fast or Server high-accuracy", "ocr tier mobile server"),
+    def_choice!("ocr-script-mode", "ocr", "models", "模型精度档位与语种扩展", "Model Accuracy & Script Mode", SettingLevel::Standard, "ocr", "scriptMode", "ocr.updateSettings", "\"auto\"", OCR_SCRIPT_MODE_CHOICES, "额外小语种识别路由模式", "Script Recognition Mode", "安装对应语言包后可针对韩/俄/阿/泰文本精准路由识别模型", "Route OCR to installed Korean/Cyrillic/Arabic/Thai pack", "ocr scriptMode korean cyrillic arabic thai"),
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 4. 历史剪贴板 (clipboard) — clipboard.updateSettings
@@ -928,17 +968,19 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("clip-preview-pane", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "showPreviewPane", "clipboard.updateSettings", "true", "显示右侧完整内容预览栏", "Show Preview Pane", "查看长代码片段、高清图片与文件元数据详情", "Display side preview pane for selected item", "showPreviewPane"),
     def_toggle!("clip-minimal", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Advanced, "clipboard", "minimalMode", "clipboard.updateSettings", "false", "极简单列紧凑模式", "Minimal Single-Column Mode", "收起冗余装饰与预览区，适合小屏极速单手选贴", "Compact single-column list mode", "minimalMode"),
     def_toggle!("clip-cap-img", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "captureImages", "clipboard.updateSettings", "true", "捕获并缩略保存剪贴板图片", "Capture Images", "支持图片快速预览与一键贴图", "Save copied images into history", "captureImages"),
-    def_int!("clip-max-img", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Advanced, "clipboard", "maxImageMb", "clipboard.updateSettings", "16", 1, 64, 4, "MB", "单张图片捕获体积上限", "Max Image Size", "超过上限的超大图将跳过落盘以保护磁盘空间", "Skip images larger than limit", "maxImageMb"),
+    def_int!("clip-max-img", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "maxImageMb", "clipboard.updateSettings", "16", 1, 64, 1, "MB", "单张图片捕获体积上限", "Max Image Size", "超过上限的超大图将跳过落盘以保护磁盘空间", "Skip images larger than limit", "maxImageMb"),
     def_toggle!("clip-cap-files", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "captureFiles", "clipboard.updateSettings", "true", "捕获复制的文件路径列表", "Capture Copied Files", "记录从文件管理器 Ctrl+C 的文件列表", "Track copied file paths", "captureFiles"),
     def_choice!("clip-density", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "listDensity", "clipboard.updateSettings", "\"comfortable\"", CLIP_DENSITY_CHOICES, "列表排版密度", "List Density", "紧凑模式同屏展示更多条目，宽松模式更易浏览", "Adjust row padding density", "listDensity"),
 
     def_choice!("clip-pos-mode", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Standard, "clipboard", "windowPositionMode", "clipboard.updateSettings", "\"follow_mouse\"", CLIP_POS_CHOICES, "窗口弹出位置策略", "Window Placement Mode", "跟随光标弹出、记住上次拖拽位置或固定绝对坐标", "Where clipboard window appears", "windowPositionMode"),
     def_int!("clip-win-w", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Advanced, "clipboard", "windowWidthDip", "clipboard.updateSettings", "760", 380, 2400, 20, "dp", "面板默认宽度", "Window Width", "按逻辑像素设定历史剪贴板弹窗宽度（380~2400）", "Clipboard window width in DIP", "windowWidthDip"),
     def_int!("clip-win-h", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Advanced, "clipboard", "windowHeightDip", "clipboard.updateSettings", "560", 360, 1600, 20, "dp", "面板默认高度", "Window Height", "按逻辑像素设定历史剪贴板弹窗高度（360~1600）", "Clipboard window height in DIP", "windowHeightDip"),
-    def_toggle!("clip-lock-bounds", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Advanced, "clipboard", "lockWindowBounds", "clipboard.updateSettings", "false", "锁定窗口位置与尺寸", "Lock Window Bounds", "防止无意拖歪或改变固定窗口大小", "Prevent accidental move/resize", "lockWindowBounds"),
-    def_int!("clip-max-items", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Essential, "clipboard", "maxItems", "clipboard.updateSettings", "5000", 20, 5000, 100, "", "历史记录保留最大条数", "Max History Items", "纯 Rust SQLite WAL 引擎支持 20~5000 条丝滑零卡顿", "Maximum non-pinned items retained (20-5000)", "maxItems 5000"),
-    def_int!("clip-max-days", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Standard, "clipboard", "maxDays", "clipboard.updateSettings", "0", 0, 3650, 30, "d", "自动过期天数（0 为永久）", "Retention Days (0=Forever)", "超期未置顶记录将自动清理", "Auto-expire items older than N days", "maxDays"),
-    def_text!("clip-excl-apps", "clipboard", "", "隐私安全防护", "Privacy Guard", SettingLevel::Standard, "clipboard", "excludedApps", "clipboard.updateSettings", "\"\"", "排除监听进程列表（逗号分隔）", "Excluded Apps (Comma-Separated)", "内置已自动避让 1Password / Bitwarden / KeePass 等敏感密码管理器", "Process names ignored by clipboard monitor", "excludedApps password privacy"),
+    def_int!("clip-fixed-x", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Standard, "clipboard", "fixedX", "clipboard.updateSettings", "0", -16000, 16000, 10, "px", "固定模式水平坐标 X", "Fixed X Coordinate", "选择「固定坐标」定位模式时的屏幕绝对 X 坐标", "Absolute screen X coordinate in fixed placement mode", "fixedX clipboard anchor"),
+    def_int!("clip-fixed-y", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Standard, "clipboard", "fixedY", "clipboard.updateSettings", "0", -16000, 16000, 10, "px", "固定模式垂直坐标 Y", "Fixed Y Coordinate", "选择「固定坐标」定位模式时的屏幕绝对 Y 坐标", "Absolute screen Y coordinate in fixed placement mode", "fixedY clipboard anchor"),
+    def_toggle!("clip-lock-bounds", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Standard, "clipboard", "lockWindowBounds", "clipboard.updateSettings", "false", "锁定窗口位置与尺寸", "Lock Window Bounds", "防止无意拖歪或改变固定窗口大小", "Prevent accidental move/resize", "lockWindowBounds"),
+    def_int!("clip-max-items", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Essential, "clipboard", "maxItems", "clipboard.updateSettings", "5000", 20, 5000, 50, "", "历史记录保留最大条数", "Max History Items", "纯 Rust SQLite WAL 引擎支持 20~5000 条丝滑零卡顿", "Maximum non-pinned items retained (20-5000)", "maxItems 5000"),
+    def_int!("clip-max-days", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Standard, "clipboard", "maxDays", "clipboard.updateSettings", "30", 0, 3650, 5, "d", "自动过期天数（0 为永久）", "Retention Days (0=Forever)", "超期未置顶记录将自动清理（默认 30 天）", "Auto-expire items older than N days", "maxDays"),
+    def_text!("clip-excl-apps", "clipboard", "", "隐私安全防护", "Privacy Guard", SettingLevel::Standard, "clipboard", "excludedApps", "clipboard.updateSettings", "\"keepass.exe,keepassxc.exe,1password.exe,bitwarden.exe,lastpass.exe,dashlane.exe,enpass.exe\"", "排除监听进程列表（逗号分隔）", "Excluded Apps (Comma-Separated)", "内置已自动避让 1Password / Bitwarden / KeePass 等 7 款常见密码管理器", "Process names ignored by clipboard monitor", "excludedApps password privacy"),
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 5. 鼠标手势 (gesture) — 3 页签全量真实 RPC (gesture.updateSettings)
@@ -962,7 +1004,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
 
     def_toggle!("gst-scribble", "gesture", "algorithm", "防误触与中途反悔机制", "Anti-Mistouch & Cancel", SettingLevel::Standard, "gesture", "enableScribbleCancel", "gesture.updateSettings", "true", "乱画来回涂抹立即取消手势", "Scribble to Cancel", "划错方向时来回晃动鼠标即刻作废本次手势", "Cancel gesture by scribbling back and forth", "scribble cancel"),
     def_toggle!("gst-pause-cancel", "gesture", "algorithm", "防误触与中途反悔机制", "Anti-Mistouch & Cancel", SettingLevel::Standard, "gesture", "pauseCancelEnabled", "gesture.updateSettings", "true", "停顿静止超时自动取消", "Pause-to-Cancel", "按住不动超过阈值即自动放弃本次手势", "Cancel gesture if cursor stays still", "pause cancel"),
-    def_int!("gst-pause-ms", "gesture", "algorithm", "防误触与中途反悔机制", "Anti-Mistouch & Cancel", SettingLevel::Advanced, "gesture", "pauseCancelMs", "gesture.updateSettings", "900", 400, 2000, 100, "ms", "静止反悔超时阈值", "Pause Cancel Threshold", "停顿超过该毫秒数自动取消", "Milliseconds before pause cancel", "pauseCancelMs"),
+    def_int!("gst-pause-ms", "gesture", "algorithm", "防误触与中途反悔机制", "Anti-Mistouch & Cancel", SettingLevel::Standard, "gesture", "pauseCancelMs", "gesture.updateSettings", "700", 400, 2000, 50, "ms", "静止反悔超时阈值", "Pause Cancel Threshold", "停顿超过该毫秒数自动取消（默认 700 ms）", "Milliseconds before pause cancel", "pauseCancelMs"),
     def_choice!("gst-init-timeout", "gesture", "algorithm", "防误触与中途反悔机制", "Anti-Mistouch & Cancel", SettingLevel::Advanced, "gesture", "initialTimeoutMs", "gesture.updateSettings", "0", GESTURE_INIT_TIMEOUT_CHOICES, "按下后初始静止超时放行", "Initial Hold Timeout", "按下触发键后若在此时间内未移动则还原为原生拖动", "Fallback to native drag if still during initial window", "initialTimeoutMs"),
     def_choice!("gst-target-mode", "gesture", "algorithm", "几何识别引擎参数", "Recognition Engine", SettingLevel::Advanced, "gesture", "targetMode", "gesture.updateSettings", "\"underPointer\"", GESTURE_TARGET_CHOICES, "手势目标窗口判定模式", "Target Window Mode", "以光标下方窗口为准或以当前焦点窗口为准", "Target window under cursor or foreground", "targetMode"),
     def_int!("gst-min-seg", "gesture", "algorithm", "几何识别引擎参数", "Recognition Engine", SettingLevel::Advanced, "gesture", "minSegmentDistance", "gesture.updateSettings", "24", 12, 48, 4, "px", "最小有效识别距离", "Minimum Segment Distance", "移动低于此像素值不视为有效手势（防点击抖动误触）", "Minimum drag distance to register stroke", "minSegmentDistance"),
@@ -976,7 +1018,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // ═══════════════════════════════════════════════════════════════════════════
     def_toggle!("hc-enabled", "hotcorner", "", "触发角总控与避让", "Hot Corners Control", SettingLevel::Essential, "hotcorner", "enabled", "hotcorner.updateSettings", "false", "启用屏幕四角触发", "Enable Hot Corners", "光标轻推屏幕四角毫秒级呼出高频功能", "Trigger actions by pushing cursor into screen corners", "hotcorner enable chufajiao"),
     def_toggle!("hc-bypass-fs", "hotcorner", "", "触发角总控与避让", "Hot Corners Control", SettingLevel::Standard, "hotcorner", "autoBypassFullscreen", "hotcorner.updateSettings", "true", "全屏应用自动避让", "Auto-Bypass Fullscreen", "玩全屏游戏或观影时自动静默屏幕四角", "Pause corners in fullscreen apps", "hotcorner fullscreen"),
-    def_int!("hc-delay", "hotcorner", "", "触发时机", "Trigger Timing", SettingLevel::Standard, "hotcorner", "delay", "hotcorner.updateSettings", "250", 100, 2000, 50, "ms", "角落停留触发延迟", "Corner Dwell Delay", "调大可减少滑过屏幕边缘时的意外误触（100~2000 ms）", "Hold time before corner triggers (100-2000 ms)", "hotcorner delay"),
+    def_int!("hc-delay", "hotcorner", "", "触发时机", "Trigger Timing", SettingLevel::Standard, "hotcorner", "delay", "hotcorner.updateSettings", "300", 100, 1000, 50, "ms", "角落停留触发延迟", "Corner Dwell Delay", "调大可减少滑过屏幕边缘时的意外误触（100~1000 ms，默认 300 ms）", "Hold time before corner triggers (100-1000 ms)", "hotcorner delay"),
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 7. 快捷短语 (text_expander) — textExpander.updateSettings
@@ -994,7 +1036,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // Tab 1: snap_zones
     def_toggle!("wm-snap-en", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Essential, "window_manager", "settings.features.snapZones", "windowManager.updateSettings", "false", "启用 SnapZones 磁吸分屏", "Enable SnapZones", "拖窗即可按自定义网格或画布分区丝滑吸附", "Snap windows into custom layouts on drag", "snapZones enable fenping"),
     def_choice!("wm-snap-trig", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Essential, "window_manager", "settings.snapZones.triggerMode", "windowManager.updateSettings", "\"shift\"", SNAP_TRIGGER_CHOICES, "拖窗激活磁吸方式", "Snap Trigger Mode", "按住 Shift、拖窗点右键或贴边自动激活分屏叠层", "How drag-to-snap overlay activates", "snap trigger shift"),
-    def_int!("wm-snap-edge", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Advanced, "window_manager", "settings.snapZones.edgeThresholdPx", "windowManager.updateSettings", "20", 4, 96, 4, "px", "边缘自动唤醒阈值", "Edge Trigger Threshold", "采用边缘唤醒模式时距离屏幕边界的触发像素距离", "Pixel margin from screen edge to trigger overlay", "edgeThresholdPx"),
+    def_int!("wm-snap-edge", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Standard, "window_manager", "settings.snapZones.edgeThresholdPx", "windowManager.updateSettings", "20", 4, 64, 4, "px", "边缘自动唤醒阈值", "Edge Trigger Threshold", "采用边缘唤醒模式时距离屏幕边界的触发像素距离（4~64 px）", "Pixel margin from screen edge to trigger overlay", "edgeThresholdPx"),
     def_toggle!("wm-snap-span", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Standard, "window_manager", "settings.snapZones.spanMultipleZones", "windowManager.updateSettings", "true", "允许单窗口跨多个相邻分区合并吸附", "Span Multiple Zones", "拖到分区交界处即可同时占据多个格子", "Allow spanning adjacent zones", "spanMultipleZones"),
     def_int!("wm-snap-gap", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Standard, "window_manager", "settings.snapZones.zoneGap", "windowManager.updateSettings", "16", 0, 48, 2, "px", "相邻分区窗口间距", "Zone Spacing Gap", "分屏窗口之间的美学呼吸留白", "Gap between snapped windows", "zoneGap"),
     def_int!("wm-snap-opa", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Advanced, "window_manager", "settings.snapZones.overlayOpacity", "windowManager.updateSettings", "70", 15, 95, 5, "%", "分屏引导叠层透明度", "Overlay Opacity", "拖拽时半透明分区预览遮罩的不透明度", "Zone overlay opacity", "overlayOpacity"),
@@ -1007,13 +1049,14 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // Tab 2: workspaces
     def_toggle!("wm-ws-en", "window_manager", "workspaces", "工作区快照配置", "Workspaces Settings", SettingLevel::Essential, "window_manager", "settings.features.workspaces", "windowManager.updateSettings", "false", "启用 Workspaces 一键工作区", "Enable Workspaces", "一键启动整组项目应用并自动摆放到指定屏幕与分屏位", "Launch and arrange app groups in one click", "workspaces enable gongzuoqu"),
     def_hotkey!("wm-hk-ws-hub", "window_manager", "workspaces", "工作区快照配置", "Workspaces Settings", SettingLevel::Essential, "WindowKit: Open Workspace Hub", "呼出工作区快捷中枢快捷键", "Workspace Hub Shortcut", "随时一键切换不同工作场景快照", "Open quick Workspace Hub launcher", "workspace hub hotkey"),
-    def_choice!("wm-ws-unrel", "window_manager", "workspaces", "工作区快照配置", "Workspaces Settings", SettingLevel::Standard, "window_manager", "settings.workspaces.unrelatedAction", "windowManager.updateSettings", "\"keep\"", WS_UNRELATED_CHOICES, "启动工作区时对无关窗口的处理", "Unrelated Windows Policy", "选择保留原状、最小化到任务栏或温和关闭", "How to handle apps not in the launched workspace", "unrelatedAction workspaces policy"),
+    def_choice!("wm-ws-unrel", "window_manager", "workspaces", "工作区快照配置", "Workspaces Settings", SettingLevel::Standard, "window_manager", "settings.workspaces.unrelatedAction", "windowManager.updateSettings", "\"keep\"", WS_UNRELATED_CHOICES, "启动工作区时对无关窗口的处理", "Unrelated Windows Policy", "选择保留原状、最小化到任务栏或收纳到系统托盘", "How to handle apps not in the launched workspace", "unrelatedAction workspaces policy"),
 
     // Tab 3: quick_switch
     def_toggle!("wm-qs-en", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Essential, "window_manager", "settings.features.quickSwitch", "windowManager.updateSettings", "false", "启用 Quick Switch 窗口速切", "Enable Quick Switch", "支持拼音搜窗、数字 1-9 直达与 60FPS DWM 实景预览", "Pinyin window filter, 1-9 jump & live DWM preview", "quickSwitch alttab"),
     def_toggle!("wm-qs-alttab", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Essential, "window_manager", "settings.quickSwitch.replaceAltTab", "windowManager.updateSettings", "true", "接管系统 Alt+Tab 切窗体验", "Replace System Alt+Tab", "用更清晰高效的纯原生切窗面板取代默认 Alt+Tab", "Use Quick Switch for Alt+Tab", "replaceAltTab"),
     def_toggle!("wm-qs-same", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Standard, "window_manager", "settings.quickSwitch.sameAppEnabled", "windowManager.updateSettings", "false", "启用同应用窗口速切 (Alt+`)", "Same-App Switch (Alt+`)", "像 macOS Command+` 一样仅在当前软件多窗口间切换", "Cycle windows of current app only", "sameAppEnabled"),
     def_toggle!("wm-qs-prev", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Standard, "window_manager", "settings.quickSwitch.showPreview", "windowManager.updateSettings", "true", "显示右侧 60FPS DWM 实时窗口预览", "Show Live DWM Preview", "悬停或键盘选中即刻呈现真实动态画面", "Live thumbnail preview of hovered window", "showPreview"),
+    def_toggle!("wm-qs-prev-desk", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Standard, "window_manager", "settings.quickSwitch.previewInDesktopPosition", "windowManager.updateSettings", "false", "预览画布按真实桌面屏幕位置排版", "Preview in Desktop Position", "按目标窗口在屏幕上的真实相对位置呈现缩略布局", "Render preview thumbnail in its real desktop layout position", "previewInDesktopPosition"),
     def_toggle!("wm-qs-curmon", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Advanced, "window_manager", "settings.quickSwitch.currentMonitorOnly", "windowManager.updateSettings", "false", "仅列出当前显示器窗口", "Current Monitor Only", "多屏办公时只筛选鼠标所在屏幕上的窗口", "List windows on active monitor only", "currentMonitorOnly"),
     def_toggle!("wm-qs-curd", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Advanced, "window_manager", "settings.quickSwitch.currentDesktopOnly", "windowManager.updateSettings", "true", "仅列出当前虚拟桌面窗口", "Current Virtual Desktop Only", "屏蔽其他虚拟桌面的窗口干扰", "Show windows on current desktop only", "currentDesktopOnly"),
     def_toggle!("wm-qs-nums", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Standard, "window_manager", "settings.quickSwitch.showNumbers", "windowManager.updateSettings", "true", "显示 1-9 快捷直达角标", "Show 1-9 Jump Numbers", "按数字键 1-9 一键直达对应窗口", "Show numeric shortcuts on rows", "showNumbers"),
@@ -1027,18 +1070,18 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // Tab 4: utilities
     def_toggle!("wm-aot-en", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Essential, "window_manager", "settings.features.alwaysOnTop", "windowManager.updateSettings", "false", "启用窗口置顶 (Always on Top)", "Enable Always on Top", "一键将任意窗口钉在最前方并绘制醒目边框", "Pin any window above others", "alwaysOnTop zhiding"),
     def_toggle!("wm-aot-brd", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.alwaysOnTop.showBorder", "windowManager.updateSettings", "true", "置顶窗口显示彩色识别边框", "Show Pinned Border", "清晰区分当前哪些窗口处于置顶态", "Draw colored border around pinned window", "alwaysOnTop border"),
-    def_int!("wm-aot-thick", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Advanced, "window_manager", "settings.alwaysOnTop.borderThickness", "windowManager.updateSettings", "2", 1, 8, 1, "px", "置顶边框线宽", "Pinned Border Thickness", "调整置顶窗口高亮描边的粗细（1~8 px）", "Border thickness for pinned windows", "alwaysOnTop borderThickness"),
-    def_color!("wm-aot-col", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Advanced, "window_manager", "settings.alwaysOnTop.borderColor", "windowManager.updateSettings", "\"#0ea5e9\"", "置顶边框颜色", "Pinned Border Color", "自定义置顶窗口边框颜色", "Color of always-on-top frame", "alwaysOnTop color"),
+    def_int!("wm-aot-thick", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.alwaysOnTop.borderThickness", "windowManager.updateSettings", "2", 1, 12, 1, "px", "置顶边框线宽", "Pinned Border Thickness", "调整置顶窗口高亮描边的粗细（1~12 px）", "Border thickness for pinned windows", "alwaysOnTop borderThickness"),
+    def_color!("wm-aot-col", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.alwaysOnTop.borderColor", "windowManager.updateSettings", "\"#0ea5e9\"", "置顶边框颜色", "Pinned Border Color", "自定义置顶窗口边框颜色", "Color of always-on-top frame", "alwaysOnTop color"),
     def_toggle!("wm-opa-en", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.features.opacity", "windowManager.updateSettings", "false", "启用窗口透明度调节", "Enable Window Opacity", "支持热键或标题栏滚轮微调半透明对比参考", "Adjust window transparency", "opacity touming"),
     def_toggle!("wm-opa-whl", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.opacity.wheelOnTitlebar", "windowManager.updateSettings", "true", "标题栏滚轮直接调节透明度", "Titlebar Scroll Opacity", "光标悬停窗口标题栏滚动滚轮即时调透", "Scroll on titlebar to change opacity", "wheelOnTitlebar"),
-    def_int!("wm-opa-step", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Advanced, "window_manager", "settings.opacity.stepPercent", "windowManager.updateSettings", "10", 1, 50, 5, "%", "单步透明度调节幅度", "Opacity Step Percent", "每次按热键或滚动标题栏变化的百分比步长", "Step increment when adjusting window opacity", "opacity stepPercent"),
-    def_int!("wm-opa-min", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Advanced, "window_manager", "settings.opacity.minPercent", "windowManager.updateSettings", "25", 10, 90, 5, "%", "最低透明度安全下限", "Minimum Opacity Floor", "防止窗口调成完全透明后难以找回", "Lowest opacity allowed to keep windows visible", "opacity minPercent"),
+    def_int!("wm-opa-step", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.opacity.stepPercent", "windowManager.updateSettings", "10", 5, 25, 5, "%", "单步透明度调节幅度", "Opacity Step Percent", "每次按热键或滚动标题栏变化的百分比步长（5~25%）", "Step increment when adjusting window opacity", "opacity stepPercent"),
+    def_int!("wm-opa-min", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.opacity.minPercent", "windowManager.updateSettings", "25", 10, 80, 5, "%", "最低透明度安全下限", "Minimum Opacity Floor", "防止窗口调成完全透明后难以找回（10~80%）", "Lowest opacity allowed to keep windows visible", "opacity minPercent"),
     def_toggle!("wm-altdrag-en", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.features.altDrag", "windowManager.updateSettings", "false", "启用 Alt+任意位置拖移与缩放窗口", "Enable Alt-Drag Move/Resize", "按住修饰键在窗口任意位置左键拖拽移动、右键拖拽缩放", "Move/resize windows from anywhere", "altDrag"),
-    def_choice!("wm-altdrag-mod", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Advanced, "window_manager", "settings.altDrag.modifier", "windowManager.updateSettings", "\"alt\"", ALTDRAG_MOD_CHOICES, "任意拖拽触发修饰键", "Alt-Drag Modifier", "若与设计软件 Alt 冲突可切换为 Ctrl+Alt", "Modifier key for Alt-Drag", "altDrag modifier"),
-    def_toggle!("wm-altdrag-snap", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Advanced, "window_manager", "settings.altDrag.snapToZones", "windowManager.updateSettings", "true", "Alt 任意拖拽联动 SnapZones 磁吸", "Alt-Drag Snaps to Zones", "使用 Alt 拖移窗口时无缝衔接分屏热区吸附", "Snap windows to zones during Alt-Drag", "altDrag snapToZones"),
+    def_choice!("wm-altdrag-mod", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.altDrag.modifier", "windowManager.updateSettings", "\"alt\"", ALTDRAG_MOD_CHOICES, "任意拖拽触发修饰键", "Alt-Drag Modifier", "若与设计软件 Alt 冲突可切换为 Ctrl+Alt", "Modifier key for Alt-Drag", "altDrag modifier"),
+    def_toggle!("wm-altdrag-snap", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.altDrag.snapToZones", "windowManager.updateSettings", "true", "Alt 任意拖拽联动 SnapZones 磁吸", "Alt-Drag Snaps to Zones", "使用 Alt 拖移窗口时无缝衔接分屏热区吸附", "Snap windows to zones during Alt-Drag", "altDrag snapToZones"),
     def_toggle!("wm-focus-en", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.features.focusBorder", "windowManager.updateSettings", "false", "启用当前活动窗口焦点高亮边框", "Enable Active Focus Border", "多屏办公时一眼锁定键盘焦点所在窗口", "Highlight active window border", "focusBorder"),
-    def_int!("wm-focus-thick", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Advanced, "window_manager", "settings.focusBorder.thickness", "windowManager.updateSettings", "2", 1, 8, 1, "px", "焦点边框线宽", "Focus Border Thickness", "调整当前活动窗口高亮边框的像素粗细", "Active focus border width", "focusBorder thickness"),
-    def_color!("wm-focus-col", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Advanced, "window_manager", "settings.focusBorder.color", "windowManager.updateSettings", "\"#8b5cf6\"", "焦点高亮边框颜色", "Focus Border Color", "自定义活动窗口高亮外框颜色", "Color of active focus border", "focusBorder color"),
+    def_int!("wm-focus-thick", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.focusBorder.thickness", "windowManager.updateSettings", "2", 1, 10, 1, "px", "焦点边框线宽", "Focus Border Thickness", "调整当前活动窗口高亮边框的像素粗细（1~10 px）", "Active focus border width", "focusBorder thickness"),
+    def_color!("wm-focus-col", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.focusBorder.color", "windowManager.updateSettings", "\"#8b5cf6\"", "焦点高亮边框颜色", "Focus Border Color", "自定义活动窗口高亮外框颜色", "Color of active focus border", "focusBorder color"),
     def_int!("wm-focus-rad", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Advanced, "window_manager", "settings.focusBorder.cornerRadius", "windowManager.updateSettings", "10", 0, 24, 2, "px", "焦点边框圆角半径", "Focus Border Corner Radius", "匹配 Windows 11 圆角或经典直角窗口外观", "Corner radius of focus border", "focusBorder cornerRadius"),
     def_toggle!("wm-mm-en", "window_manager", "utilities", "多屏协同与托盘收纳", "Multi-Monitor & Tray Minimize", SettingLevel::Standard, "window_manager", "settings.features.multiMonitor", "windowManager.updateSettings", "false", "启用多屏协同与托盘收纳模块", "Enable Multi-Monitor & Tray Tools", "统一开启新窗居屏、跨屏救援与任意窗口收纳到托盘", "Enable multi-monitor placement and tray minimize tools", "multiMonitor enable"),
     def_toggle!("wm-mm-center", "window_manager", "utilities", "多屏协同与托盘收纳", "Multi-Monitor & Tray Minimize", SettingLevel::Standard, "window_manager", "settings.multiMonitor.centerNewWindows", "windowManager.updateSettings", "false", "新打开窗口自动居中于鼠标所在屏幕", "Center New Windows on Cursor Monitor", "彻底告别多屏时弹窗跑偏到副屏角落", "Place newly opened windows on active monitor", "centerNewWindows"),
@@ -1075,12 +1118,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("srch-case", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Advanced, "search", "caseSensitive", "search.saveSettings", "false", "默认区分大小写", "Case Sensitive", "开启后严格区分英文大小写", "Case-sensitive filename matching", "caseSensitive"),
     def_choice!("srch-def-cat", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Standard, "search", "defaultCategory", "search.saveSettings", "\"all\"", SEARCH_CAT_CHOICES, "呼出默认搜索分类", "Default Category", "打开搜索窗时默认选中的标签页", "Default tab on open", "defaultCategory"),
     def_choice!("srch-icon", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Advanced, "search", "iconStyle", "search.saveSettings", "\"native\"", SEARCH_ICON_CHOICES, "结果列表图标风格", "Result Icon Style", "使用原生 Shell 缩略图标或极致轻量矢量图标", "Native Shell or vector icons", "iconStyle"),
-    def_int!("srch-max", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Advanced, "search", "maxResults", "search.saveSettings", "50", 20, 500, 10, "", "单次展示结果上限", "Max Results", "控制结果列表渲染上限以保持极速流畅（默认 50）", "Max results displayed per query (default 50)", "maxResults"),
-
-    def_toggle!("srch-cat-doc", "search", "service", "正文全文检索文件类别", "Content Search Categories", SettingLevel::Standard, "search", "contentCategory_doc", "search.saveSettings", "true", "索引办公文档正文 (PDF / Word / Excel / PPT / Markdown)", "Index Office & Document Content", "支持在文档内部直接按关键字秒查段落", "Enable full-text search for office documents", "contentCategory_doc"),
-    def_toggle!("srch-cat-code", "search", "service", "正文全文检索文件类别", "Content Search Categories", SettingLevel::Standard, "search", "contentCategory_code", "search.saveSettings", "true", "索引源码与配置文件 (RS / TS / C++ / JSON / YAML)", "Index Source Code & Configs", "支持跨代码仓库极速检索符号与配置键值", "Enable full-text search for source code files", "contentCategory_code"),
-    def_toggle!("srch-cat-design", "search", "service", "正文全文检索文件类别", "Content Search Categories", SettingLevel::Advanced, "search", "contentCategory_design", "search.saveSettings", "true", "索引设计与矢量文本 (SVG / XML / HTML)", "Index Design & Markup Text", "扫描矢量图与网页模板内的文本节点", "Enable full-text search for SVG/HTML/XML", "contentCategory_design"),
-    def_toggle!("srch-cat-archive", "search", "service", "正文全文检索文件类别", "Content Search Categories", SettingLevel::Advanced, "search", "contentCategory_archive", "search.saveSettings", "true", "索引压缩包内文本清单与文档", "Index Archive Contents", "穿透检索压缩归档内的文件名与文本", "Enable search inside archive contents", "contentCategory_archive"),
+    def_int!("srch-max", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Standard, "search", "maxResults", "search.saveSettings", "50", 0, 500, 10, "", "单次展示结果上限（0 为不限）", "Max Results (0=All)", "设为 0 展示全量命中，或设定上限保持极速流畅（默认 50）", "Max results displayed per query (0 = unlimited, default 50)", "maxResults"),
 
     def_choice!("srch-mem-mode", "search", "integration", "内存策略与外部集成", "Memory Policy & Integration", SettingLevel::Standard, "search", "memoryMode", "search.saveSettings", "\"idle_trim\"", SEARCH_MEM_CHOICES, "索引服务内存驻留策略", "Index Service Memory Mode", "选择全量常驻、闲置自动收缩工作集或闲置自动停服", "Service RAM retention profile", "memoryMode full_resident idle_trim idle_stop"),
     def_toggle!("srch-keep-win", "search", "integration", "内存策略与外部集成", "Memory Policy & Integration", SettingLevel::Advanced, "search", "keepWindowResident", "search.saveSettings", "false", "搜索窗口隐藏后保持常驻内存", "Keep Search Window Resident", "牺牲少量常驻内存换取二次呼出 0ms 渲染唤醒", "Keep search UI window alive when hidden", "keepWindowResident"),
@@ -1128,13 +1166,14 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
 
     def_toggle!("kc-merge", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "mergeRecentKeys", "keycast.updateSettings", "true", "连击相同按键自动合并计数 (x2 / x3)", "Merge Repeated Keys", "连续敲击同一按键时以角标计数更清爽", "Combine repeated presses with counter", "mergeRecentKeys"),
     def_int!("kc-merge-ms", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Advanced, "keycast", "mergeTimeoutMs", "keycast.updateSettings", "1200", 300, 5000, 100, "ms", "连击合并时间窗口", "Merge Timeout Window", "在此间隔内连续按键将同行合并展示（300~5000 ms）", "Time window for merging consecutive keystrokes", "mergeTimeoutMs"),
-    def_int!("kc-duration", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "displayDurationMs", "keycast.updateSettings", "2500", 500, 10000, 250, "ms", "按键胶囊停留时长", "Display Duration", "松开按键后停留在屏幕上的毫秒数（500~10000 ms）", "How long HUD remains visible", "displayDurationMs"),
+    def_int!("kc-duration", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "displayDurationMs", "keycast.updateSettings", "2500", 500, 10000, 500, "ms", "按键胶囊停留时长", "Display Duration", "松开按键后停留在屏幕上的毫秒数（500~10000 ms）", "How long HUD remains visible", "displayDurationMs"),
     def_int!("kc-fontsize", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "fontSize", "keycast.updateSettings", "36", 12, 64, 2, "px", "键帽字体大小", "Font Size", "大屏投屏演示时可适当调大字号（12~64 px）", "Keycap font size (12-64 px)", "keycast fontSize"),
-    def_int!("kc-opacity", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Advanced, "keycast", "opacity", "keycast.updateSettings", "80", 20, 100, 5, "%", "浮层整体不透明度", "HUD Opacity", "调节背景胶囊透光程度（20~100%）", "HUD opacity percent", "keycast opacity"),
-    def_int!("kc-mod-opa", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Advanced, "keycast", "modifierKeycapOpacity", "keycast.updateSettings", "50", 0, 100, 5, "%", "修饰键帽底色不透明度", "Modifier Keycap Opacity", "调节 Ctrl/Alt/Shift 修饰键微晶底色浓度（0~100%）", "Background opacity of modifier keycaps", "modifierKeycapOpacity"),
-    def_color!("kc-txt-col", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Advanced, "keycast", "textColor", "keycast.updateSettings", "\"#FFFFFF\"", "键帽文字颜色", "Text Color", "自定义按键文字前景色", "Keycap label color", "keycast textColor"),
-    def_color!("kc-bg-col", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Advanced, "keycast", "backgroundColor", "keycast.updateSettings", "\"#111827\"", "浮层背景色", "Background Color", "自定义胶囊背景底色", "HUD capsule background", "keycast backgroundColor"),
-    def_color!("kc-mod-col", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Advanced, "keycast", "modifierKeycapColor", "keycast.updateSettings", "\"#3B82F6\"", "修饰键高亮色 (Ctrl/Alt/Shift)", "Modifier Key Color", "突出区分修饰键与普通键", "Accent color for modifier keycaps", "modifierKeycapColor"),
+    def_int!("kc-opacity", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "opacity", "keycast.updateSettings", "80", 20, 100, 5, "%", "浮层整体不透明度", "HUD Opacity", "调节背景胶囊透光程度（20~100%）", "HUD opacity percent", "keycast opacity"),
+    def_int!("kc-mod-opa", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "modifierKeycapOpacity", "keycast.updateSettings", "50", 0, 100, 2, "%", "修饰键帽底色不透明度", "Modifier Keycap Opacity", "调节 Ctrl/Alt/Shift 修饰键微晶底色浓度（0~100%）", "Background opacity of modifier keycaps", "modifierKeycapOpacity"),
+    def_color!("kc-txt-col", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "textColor", "keycast.updateSettings", "\"#FFFFFF\"", "键帽文字颜色", "Text Color", "自定义按键文字前景色（auto 跟随主题强调色）", "Keycap label color", "keycast textColor"),
+    def_color!("kc-bg-col", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "backgroundColor", "keycast.updateSettings", "\"#1c1c22\"", "浮层背景色", "Background Color", "自定义胶囊背景底色", "HUD capsule background", "keycast backgroundColor"),
+    def_color!("kc-mod-col", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "modifierKeycapColor", "keycast.updateSettings", "\"auto\"", "修饰键帽高亮色 (Ctrl/Alt/Shift)", "Modifier Key Color", "设为 auto 自动跟随全局强调色，或自定义修饰键胶囊底色", "Accent color for modifier keycaps", "modifierKeycapColor"),
+    def_color!("kc-mod-txt-col", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "modifierTextColor", "keycast.updateSettings", "\"auto\"", "修饰键文字颜色（智能高对比）", "Modifier Text Color", "设为 auto 自动依据修饰键底色亮度智能切换纯黑/纯白防看不清", "Auto high-contrast or custom text color for modifier keycaps", "modifierTextColor contrast"),
 
     def_choice!("kc-anim-first", "keycast", "", "入场与物理动效", "Motion & Transitions", SettingLevel::Advanced, "keycast", "firstKeyAnim", "keycast.updateSettings", "\"slide\"", KEYCAST_ANIM_CHOICES, "首行按键入场动效", "First Key Animation", "新起一行按键胶囊首次出现时的入场过渡", "Entrance animation for the first keycap in a row", "firstKeyAnim"),
     def_choice!("kc-anim-sub", "keycast", "", "入场与物理动效", "Motion & Transitions", SettingLevel::Advanced, "keycast", "subsequentKeyAnim", "keycast.updateSettings", "\"fade\"", KEYCAST_ANIM_CHOICES, "同行后续按键动效", "Subsequent Key Animation", "连续按键追加到同行末尾时的过渡动画", "Entrance animation for subsequent keycaps", "subsequentKeyAnim"),
@@ -1145,30 +1184,29 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // 15. 聚光灯与鼠标特效 (spotlight) — spotlight.updateSettings
     // ═══════════════════════════════════════════════════════════════════════════
     def_toggle!("spot-enabled", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Essential, "spotlight", "enabled", "spotlight.updateSettings", "true", "启用聚光灯与鼠标演示特效", "Enable Spotlight & Mouse FX", "汇报演示时一键暗角聚焦或平滑放大光标区域", "Spotlight dim, zoom, click ripples & cursor trails", "spotlight enable juguangdeng"),
-    def_hotkey!("spot-hk-trigger", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Essential, "Toggle Spotlight", "聚光灯 / 电影放大触发快捷键", "Toggle Spotlight Shortcut", "支持双击修饰键（默认 Double+Ctrl）或任意自定义组合键", "Shortcut to toggle spotlight or cinema zoom", "triggerHotkey Toggle Spotlight"),
-    def_toggle!("spot-dblctrl", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "triggerDoubleCtrl", "spotlight.updateSettings", "true", "启用双击 Ctrl 快捷呼出", "Double-Tap Ctrl to Trigger", "连按两次 Ctrl 即刻点亮聚光灯或放大镜", "Press Ctrl twice to toggle spotlight", "triggerDoubleCtrl"),
+    def_hotkey!("spot-hk-trigger", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Essential, "Toggle Spotlight", "聚光灯 / 电影放大触发快捷键", "Toggle Spotlight Shortcut", "支持录制双击修饰键（默认 Double+Ctrl）或任意自定义组合键", "Shortcut to toggle spotlight or cinema zoom", "triggerHotkey Toggle Spotlight"),
     def_choice!("spot-mode", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Essential, "spotlight", "doubleCtrlMode", "spotlight.updateSettings", "\"spotlight\"", SPOT_MODE_CHOICES, "呼出视觉形态", "Spotlight Mode", "经典暗角聚光灯、电影级平滑放大镜或放大镜+光环", "Choose spotlight dim, cinema zoom, or zoom with ring", "doubleCtrlMode cinema_zoom"),
-    def_choice!("spot-anim-style", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "spotlightAnimStyle", "spotlight.updateSettings", "\"inward_gravity\"", SPOT_ANIM_STYLE_CHOICES, "聚光灯光环聚焦动效", "Spotlight Ring Style", "选择向心引力超聚焦、科技声纳或极简极光涟漪", "Visual animation style for spotlight ring", "spotlightAnimStyle"),
-    def_color!("spot-color", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Advanced, "spotlight", "spotlightColor", "spotlight.updateSettings", "\"auto\"", "聚光灯光环颜色", "Spotlight Ring Color", "设为 auto 自动跟随系统/应用主题强调色", "Spotlight ring accent color or auto", "spotlightColor"),
-    def_int!("spot-size", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "spotlightSize", "spotlight.updateSettings", "300", 100, 480, 20, "px", "聚光灯圆环直径", "Spotlight Diameter", "控制高亮可视圆圈大小", "Diameter of spotlight circle", "spotlightSize"),
-    def_int!("spot-anim-ms", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Advanced, "spotlight", "animationDurationMs", "spotlight.updateSettings", "1000", 200, 3000, 100, "ms", "聚光灯聚焦动画时长", "Animation Duration", "控制聚光灯呼出与聚焦过渡时长", "Spotlight transition duration in ms", "animationDurationMs"),
-    def_int!("spot-hold-ms", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Advanced, "spotlight", "holdDurationMs", "spotlight.updateSettings", "0", 0, 10000, 500, "ms", "自动保持停留时长（0 为常亮）", "Auto-Hold Duration (0=Manual)", "设为 0 表示保持常亮直至按键/点击退出", "Auto dismiss delay; 0 keeps active until dismissed", "holdDurationMs"),
+    def_choice!("spot-anim-style", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "spotlightAnimStyle", "spotlight.updateSettings", "\"inward_gravity\"", SPOT_ANIM_STYLE_CHOICES, "聚光灯光环聚焦动效", "Spotlight Ring Style", "选择向心引力超聚焦、科技声纳或极简极光涟漪（切换即自动触发桌面预览）", "Visual animation style for spotlight ring", "spotlightAnimStyle"),
+    def_color!("spot-color", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "spotlightColor", "spotlight.updateSettings", "\"auto\"", "聚光灯光环颜色", "Spotlight Ring Color", "设为 auto 自动跟随系统/应用主题强调色", "Spotlight ring accent color or auto", "spotlightColor"),
+    def_int!("spot-size", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "spotlightSize", "spotlight.updateSettings", "300", 80, 600, 20, "px", "聚光灯圆环直径", "Spotlight Diameter", "控制高亮可视圆圈大小（80~600 px）", "Diameter of spotlight circle", "spotlightSize"),
+    def_int!("spot-anim-ms", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "animationDurationMs", "spotlight.updateSettings", "1000", 200, 3000, 100, "ms", "聚光灯聚焦动画时长", "Animation Duration", "控制聚光灯呼出与聚焦过渡时长", "Spotlight transition duration in ms", "animationDurationMs"),
+    def_choice!("spot-hold-ms", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "holdDurationMs", "spotlight.updateSettings", "0", SPOT_HOLD_CHOICES, "自动保持停留时长（0 为常亮）", "Auto-Hold Duration (0=Manual)", "设为常亮或 0.8s/1.5s/3s/5s 自动退出", "Auto dismiss delay; 0 keeps active until dismissed", "holdDurationMs"),
     def_toggle!("spot-shake", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "triggerShakeMouse", "spotlight.updateSettings", "false", "快速晃动鼠标自动定位光标", "Shake Mouse to Locate Cursor", "多屏找不到鼠标时快速摇晃一下立即聚焦高亮", "Quickly shake mouse to highlight cursor", "triggerShakeMouse"),
     def_int!("spot-shake-th", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Advanced, "spotlight", "shakeThreshold", "spotlight.updateSettings", "4", 3, 20, 1, "", "晃动定位折返次数阈值", "Shake Reversal Threshold", "数值越大越不容易在快速画图或游戏中误触发（3~20）", "Direction reversals required to trigger shake locate", "shakeThreshold"),
     def_int!("spot-shake-dist", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Advanced, "spotlight", "shakeMinDistance", "spotlight.updateSettings", "400", 100, 2000, 50, "px", "晃动定位最小累计行程", "Shake Min Distance", "触发光标定位所需的最小累计移动距离（100~2000）", "Minimum cursor travel distance to trigger shake locate", "shakeMinDistance"),
     def_toggle!("spot-bypass-fs", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "autoBypassFullscreen", "spotlight.updateSettings", "true", "全屏游戏自动静默特效", "Auto-Bypass Fullscreen Games", "防全屏游戏内误触（PPT 演示保留）", "Pause FX in fullscreen games", "spotlight fullscreen"),
-    def_float!("spot-zoom-lvl", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Advanced, "spotlight", "zoomLevel", "spotlight.updateSettings", "2.0", 125, 400, 25, "x", "平滑放大镜默认倍率", "Zoom Magnification", "放大模式下支持滚轮无级微调（1.25x ~ 4.00x）", "Default cinema zoom magnification (1.25x - 4.00x)", "zoomLevel"),
-    def_toggle!("spot-zoom-follow", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Advanced, "spotlight", "zoomFollowCursor", "spotlight.updateSettings", "true", "放大镜画面实时跟随光标平移", "Zoom Follows Cursor", "移动鼠标平滑跟拍局部细节", "Pan magnified viewport with cursor", "zoomFollowCursor"),
-    def_toggle!("spot-zoom-wheel", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Advanced, "spotlight", "zoomWheelAdjust", "spotlight.updateSettings", "true", "放大期间支持滚轮实时调节倍率", "Scroll Wheel Adjusts Zoom", "处于电影级放大态时滚动鼠标滚轮无级缩放", "Adjust magnification live with mouse wheel", "zoomWheelAdjust"),
+    def_float!("spot-zoom-lvl", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "zoomLevel", "spotlight.updateSettings", "2.0", 125, 400, 25, "x", "平滑放大镜默认倍率", "Zoom Magnification", "放大模式下支持滚轮无级微调（1.25x ~ 4.00x）", "Default cinema zoom magnification (1.25x - 4.00x)", "zoomLevel"),
+    def_toggle!("spot-zoom-follow", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "zoomFollowCursor", "spotlight.updateSettings", "true", "放大镜画面实时跟随光标平移", "Zoom Follows Cursor", "移动鼠标平滑跟拍局部细节", "Pan magnified viewport with cursor", "zoomFollowCursor"),
+    def_toggle!("spot-zoom-wheel", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "zoomWheelAdjust", "spotlight.updateSettings", "true", "放大期间支持滚轮实时调节倍率", "Scroll Wheel Adjusts Zoom", "处于电影级放大态时滚动鼠标滚轮无级缩放", "Adjust magnification live with mouse wheel", "zoomWheelAdjust"),
 
     def_toggle!("spot-ripple-en", "spotlight", "", "点击水波纹与流光轨迹", "Click Ripples & Cursor Trails", SettingLevel::Essential, "spotlight", "clickRippleEnabled", "spotlight.updateSettings", "false", "启用鼠标点击水波纹特效", "Enable Click Ripples", "微视口局部渲染，0 专注助手免打扰冲突", "Render localized click ripples", "clickRippleEnabled"),
     def_choice!("spot-ripple-style", "spotlight", "", "点击水波纹与流光轨迹", "Click Ripples & Cursor Trails", SettingLevel::Standard, "spotlight", "clickRippleStyle", "spotlight.updateSettings", "\"sparkle_burst\"", SPOT_RIPPLE_STYLE_CHOICES, "点击水波纹特效样式", "Click Ripple Style", "内置 10 款 Direct2D 硬件抗锯齿点击动画", "Choose from 10 click ripple visual styles", "clickRippleStyle"),
-    def_color!("spot-l-col", "spotlight", "", "点击水波纹与流光轨迹", "Click Ripples & Cursor Trails", SettingLevel::Advanced, "spotlight", "leftClickColor", "spotlight.updateSettings", "\"auto\"", "左键点击波纹颜色", "Left-Click Color", "区分左键点击动作（auto 跟随强调色）", "Left click ripple color", "leftClickColor"),
-    def_color!("spot-r-col", "spotlight", "", "点击水波纹与流光轨迹", "Click Ripples & Cursor Trails", SettingLevel::Advanced, "spotlight", "rightClickColor", "spotlight.updateSettings", "\"#fb7185\"", "右键点击波纹颜色", "Right-Click Color", "区分右键点击动作", "Right click ripple color", "rightClickColor"),
-    def_color!("spot-m-col", "spotlight", "", "点击水波纹与流光轨迹", "Click Ripples & Cursor Trails", SettingLevel::Advanced, "spotlight", "middleClickColor", "spotlight.updateSettings", "\"#fbbf24\"", "中键点击波纹颜色", "Middle-Click Color", "区分中键点击动作", "Middle click ripple color", "middleClickColor"),
+    def_color!("spot-l-col", "spotlight", "", "点击水波纹与流光轨迹", "Click Ripples & Cursor Trails", SettingLevel::Standard, "spotlight", "leftClickColor", "spotlight.updateSettings", "\"auto\"", "左键点击波纹颜色", "Left-Click Color", "区分左键点击动作（auto 跟随强调色）", "Left click ripple color", "leftClickColor"),
+    def_color!("spot-r-col", "spotlight", "", "点击水波纹与流光轨迹", "Click Ripples & Cursor Trails", SettingLevel::Standard, "spotlight", "rightClickColor", "spotlight.updateSettings", "\"#fb7185\"", "右键点击波纹颜色", "Right-Click Color", "区分右键点击动作", "Right click ripple color", "rightClickColor"),
+    def_color!("spot-m-col", "spotlight", "", "点击水波纹与流光轨迹", "Click Ripples & Cursor Trails", SettingLevel::Standard, "spotlight", "middleClickColor", "spotlight.updateSettings", "\"#fbbf24\"", "中键点击波纹颜色", "Middle-Click Color", "区分中键点击动作", "Middle click ripple color", "middleClickColor"),
     def_toggle!("spot-trail-en", "spotlight", "", "点击水波纹与流光轨迹", "Click Ripples & Cursor Trails", SettingLevel::Essential, "spotlight", "mouseTrailEnabled", "spotlight.updateSettings", "false", "启用鼠标移动流光轨迹", "Enable Cursor Trail", "演示移动鼠标时呈现优美流畅尾迹", "Render smooth motion trail behind cursor", "mouseTrailEnabled"),
     def_choice!("spot-trail-style", "spotlight", "", "点击水波纹与流光轨迹", "Click Ripples & Cursor Trails", SettingLevel::Standard, "spotlight", "mouseTrailStyle", "spotlight.updateSettings", "\"sonar_pulses\"", SPOT_TRAIL_STYLE_CHOICES, "鼠标流光轨迹样式", "Cursor Trail Style", "内置 9 款微视口高帧率光标拖尾样式", "Choose from 9 cursor trail visual styles", "mouseTrailStyle"),
-    def_choice!("spot-trail-cmode", "spotlight", "", "点击水波纹与流光轨迹", "Click Ripples & Cursor Trails", SettingLevel::Advanced, "spotlight", "mouseTrailColorMode", "spotlight.updateSettings", "\"rainbow\"", SPOT_TRAIL_COLOR_MODE_CHOICES, "流光轨迹色彩模式", "Trail Color Scheme", "幻彩光谱自动渐变或统一跟随应用主题强调色", "Rainbow spectrum or brand accent tint", "mouseTrailColorMode"),
+    def_choice!("spot-trail-cmode", "spotlight", "", "点击水波纹与流光轨迹", "Click Ripples & Cursor Trails", SettingLevel::Standard, "spotlight", "mouseTrailColorMode", "spotlight.updateSettings", "\"rainbow\"", SPOT_TRAIL_COLOR_MODE_CHOICES, "流光轨迹色彩模式", "Trail Color Scheme", "幻彩光谱自动渐变或统一跟随应用主题强调色", "Rainbow spectrum or brand accent tint", "mouseTrailColorMode"),
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 16. 远程控制增强 (remote_boost) — remote.updateSettings
@@ -1178,7 +1216,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("rem-flush-en", "remote_boost", "", "远程桌面核心增强", "Remote Boost Core", SettingLevel::Standard, "remote", "emergencyFlushEnabled", "remote.updateSettings", "true", "启用防卡键急救冲刷", "Enable Stuck-Key Flush", "远控切回本地后 Ctrl/Alt/Win 卡死时一键释放全部修饰键", "Unstick Ctrl/Alt/Shift/Win modifiers instantly", "emergencyFlushEnabled"),
     def_toggle!("rem-dbl-rctrl", "remote_boost", "", "远程桌面核心增强", "Remote Boost Core", SettingLevel::Standard, "remote", "doubleRightCtrlTrigger", "remote.updateSettings", "false", "双击右侧 Ctrl 瞬间释放卡住按键", "Double Right-Ctrl Emergency Flush", "单手快速双击右 Ctrl 即可解救卡键", "Tap Right-Ctrl twice to flush stuck keys", "doubleRightCtrlTrigger"),
     def_toggle!("rem-ime", "remote_boost", "", "远程桌面核心增强", "Remote Boost Core", SettingLevel::Standard, "remote", "imeSanitizerEnabled", "remote.updateSettings", "true", "远控切回自动净化本地输入法状态", "IME State Sanitizer", "防止从远端切回本机时中文输入法错乱失灵", "Sanitize local IME state when leaving remote window", "imeSanitizerEnabled"),
-    def_text!("rem-shortcut", "remote_boost", "", "远程桌面核心增强", "Remote Boost Core", SettingLevel::Advanced, "remote", "emergencyShortcut", "remote.updateSettings", "\"Ctrl+Alt+Backspace\"", "一键急救冲刷快捷键", "Emergency Flush Shortcut", "默认 Ctrl+Alt+Backspace", "Shortcut to flush stuck modifier keys", "emergencyShortcut"),
+    def_text!("rem-shortcut", "remote_boost", "", "远程桌面核心增强", "Remote Boost Core", SettingLevel::Standard, "remote", "emergencyShortcut", "remote.updateSettings", "\"Ctrl+Alt+Backspace\"", "一键急救冲刷快捷键", "Emergency Flush Shortcut", "默认 Ctrl+Alt+Backspace", "Shortcut to flush stuck modifier keys", "emergencyShortcut"),
 ];
 
 pub fn find_page_by_id(id: &str) -> Option<&'static PageDef> {
@@ -1418,10 +1456,28 @@ pub fn build_domain_update_rpc(def: &SettingDef, new_value: Value) -> Option<(St
     Some((def.rpc_method.to_string(), payload))
 }
 
+/// 需要与 `plugins.setEnabled` 同步生命周期的页面总开关映射（确保 DLL 加载/卸载与插件页 100% 联动）
+pub fn plugin_id_for_master_toggle(def_id: &str) -> Option<&'static str> {
+    match def_id {
+        "gst-enabled" => Some("gesture"),
+        "dlg-enabled" => Some("dialogenhancer"),
+        "kc-enabled" => Some("keycast"),
+        "spot-enabled" => Some("spotlight"),
+        "rem-enabled" => Some("remote_boost"),
+        "clip-enabled" => Some("clipboard"),
+        "te-enabled" => Some("text_expander"),
+        "rm-enabled" => Some("keyboard_remapper"),
+        _ => None,
+    }
+}
+
 /// 带域上下文的真实后端更新 RPC 载荷构造器：
-/// - 针对 `system.updateShellMenuConfig`（`file_locksmith` 域），后端每次调用均整包读取 `enabled` 与 `shiftOnly`
-///   （缺省值分别为 `false` / `true`），单字段提交会覆盖另一字段；本函数自动从 `domains["file_locksmith"]`
-///   合并未改动的对偶字段，保证整包无损提交；
+/// - `system.updateShellMenuConfig`：整包合并 `enabled` + `shiftOnly` 防单字段覆盖；
+/// - `textExpander.updateSettings` (`excludedProcesses`)：将逗号/分号文本还原为后端真实 JSON Array；
+/// - `clipboard.updateSettings` (`fixedX`/`fixedY`)：自动附带 `hasFixedAnchor: true`；
+/// - `windowManager.updateSettings`：
+///   * 开启任一子功能开关时同步带 `settings.enabled: true` 联动主开关；
+///   * 修改 `workspaces.unrelatedAction` 时同步写入兼容字段 `minimizeUnrelated`；
 /// - 其余所有设置项直接复用 `build_domain_update_rpc` 单一事实源。
 pub fn build_domain_update_rpc_with_context(
     domains: &HashMap<String, Value>,
@@ -1458,6 +1514,53 @@ pub fn build_domain_update_rpc_with_context(
                 "shiftOnly": shift_only,
             }),
         ));
+    }
+    if def.rpc_method == "textExpander.updateSettings" && def.field_path == "excludedProcesses" {
+        let arr: Vec<String> = match &new_value {
+            Value::Array(items) => items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect(),
+            Value::String(s) => s
+                .split(|c| matches!(c, ',' | ';' | '，' | '；' | '\n'))
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(|p| p.to_string())
+                .collect(),
+            _ => Vec::new(),
+        };
+        return Some((
+            "textExpander.updateSettings".to_string(),
+            json!({ "excludedProcesses": arr }),
+        ));
+    }
+    if def.rpc_method == "clipboard.updateSettings"
+        && matches!(def.field_path, "fixedX" | "fixedY")
+    {
+        let normalized = normalize_setting_value(def, new_value);
+        let mut payload = json!({ "hasFixedAnchor": true });
+        write_dotted_value(&mut payload, def.field_path, normalized);
+        return Some(("clipboard.updateSettings".to_string(), payload));
+    }
+    if def.rpc_method == "windowManager.updateSettings" {
+        let normalized = normalize_setting_value(def, new_value);
+        let mut payload = json!({});
+        write_dotted_value(&mut payload, def.field_path, normalized.clone());
+        if def.field_path.starts_with("settings.features.") && normalized.as_bool() == Some(true) {
+            write_dotted_value(&mut payload, "settings.enabled", json!(true));
+        }
+        if def.field_path == "settings.workspaces.unrelatedAction" {
+            let min_unrel = normalized.as_str().is_some_and(|s| s != "keep");
+            write_dotted_value(
+                &mut payload,
+                "settings.workspaces.minimizeUnrelated",
+                json!(min_unrel),
+            );
+        }
+        return Some(("windowManager.updateSettings".to_string(), payload));
     }
     build_domain_update_rpc(def, new_value)
 }

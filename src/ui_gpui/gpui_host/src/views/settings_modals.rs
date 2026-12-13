@@ -1,0 +1,4063 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// settings_modals.rs — 6 大全局内嵌原生模态窗
+//   1. WhatsNewModal      — 全量结构化双语更新日志、行内 Markdown AST 富文本、时间轴与社区致谢
+//   2. FeedbackModal      — 4 态反馈、Textarea 多行复现步骤、剪贴板截图、脱敏预览与双轨提交结果
+//   3. OnboardingModal    — 5 步全景向导、实时热键矩阵、场景三联展厅、外观即时预览与实战秘籍
+//   4. ConfirmModal       — 通用危险/普通二次确认弹窗
+//   5. WindowPickerModal  — 3 秒抓前台窗、运行中窗口扫描与 22 款常用软件预设拾取器
+//   6. HotkeyExclusion    — 单条全局热键按应用自动避让管理器
+// ─────────────────────────────────────────────────────────────────────────────
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{h_flex, v_flex, Disableable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    div, hsla, px, rgb, AnyElement, ClipboardItem, Context, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+};
+use serde_json::{json, Value};
+use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
+use tools3000_settings_model::{
+    parse_inline_markdown, resolve_hotkey_display_name, strip_markdown_inline,
+    structured_changelog, write_dotted_value, InlineSpan, ReleaseSection, SettingsViewMode,
+    StructuredRelease, COMMON_APP_PRESETS,
+};
+
+use super::{
+    flat_trash_button, format_bytes_human, icon_button, selectable_chip, std_button, t3k_btn_icon,
+    ActiveModal, SettingsAppView,
+};
+use crate::assets_icons::lucide_svg;
+use crate::host_router::is_ipc_connected;
+use crate::theme_bridge::{detect_system_dark_mode, hex_alpha, GpuiPalette, ACCENT_PRESETS};
+use crate::ui_primitives::{
+    elevated_card, floating_shadows, friendly_backend_error, kbd_cap, kbd_combo,
+    segmented_item, segmented_track, status_pill, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
+    R_CONTROL, R_OVERLAY,
+};
+
+const GITHUB_RELEASES_URL: &str = "https://github.com/yuan278501381/Tools3000/releases";
+const GITHUB_ISSUES_URL: &str = "https://github.com/yuan278501381/Tools3000/issues";
+
+/// 解析分号/逗号（中英文）分隔的多个进程名并去重规范化
+fn split_process_entries(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split([',', ';', '，', '；', '\n']) {
+        let trimmed = part.trim();
+        if !trimmed.is_empty() && !out.iter().any(|e: &String| e.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+/// 标准化单条更新日志 Section 的分类键
+fn normalize_changelog_cat(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "feature" | "feat" | "added" => "feature",
+        "fix" | "bugfix" | "fixed" => "fix",
+        _ => "improvement",
+    }
+}
+
+/// 判定某更新 Section 是否命中关键词
+fn changelog_section_matches(sec: &ReleaseSection, q_lower: &str) -> bool {
+    if q_lower.is_empty() {
+        return true;
+    }
+    if strip_markdown_inline(&sec.title).to_ascii_lowercase().contains(q_lower) {
+        return true;
+    }
+    if let Some(attr) = &sec.attribution {
+        if attr.label.to_ascii_lowercase().contains(q_lower) {
+            return true;
+        }
+        if let Some(num) = attr.issue_number {
+            if format!("#{num}").contains(q_lower) || num.to_string().contains(q_lower) {
+                return true;
+            }
+        }
+    }
+    sec.items
+        .iter()
+        .any(|it| strip_markdown_inline(it).to_ascii_lowercase().contains(q_lower))
+}
+
+/// 分类语义色彩令牌（低饱和精准配色，兼容浅深双主题）
+fn changelog_cat_visual(cat: &str, pal: GpuiPalette) -> (&'static str, &'static str, &'static str, Hsla, Hsla) {
+    match cat {
+        "feature" => {
+            let hex = if pal.dark { 0x60A5FA } else { 0x2563EB };
+            ("新功能", "New", "sparkles", Hsla::from(rgb(hex)), hex_alpha(hex, if pal.dark { 0x24 } else { 0x16 }))
+        }
+        "fix" => {
+            let hex = if pal.dark { 0xFBBF24 } else { 0xD97706 };
+            ("问题修复", "Fix", "wrench", Hsla::from(rgb(hex)), hex_alpha(hex, if pal.dark { 0x24 } else { 0x16 }))
+        }
+        _ => {
+            let hex = if pal.dark { 0x34D399 } else { 0x15803D };
+            ("优化改进", "Improved", "sliders-horizontal", Hsla::from(rgb(hex)), hex_alpha(hex, if pal.dark { 0x24 } else { 0x16 }))
+        }
+    }
+}
+
+/// 按进程名智能匹配内置官方 Lucide SVG 名称（全部 100% 存在于 assets_icons.rs）
+fn app_icon_for_process(proc_name: &str) -> &'static str {
+    let p = proc_name.to_ascii_lowercase();
+    if p.contains("chrome") || p.contains("edge") || p.contains("firefox") || p.contains("brave") || p.contains("360") {
+        "globe"
+    } else if p.contains("code") || p.contains("cursor") || p.contains("idea") || p.contains("clion") || p.contains("pycharm") || p.contains("webstorm") || p.contains("rustrover") || p.contains("devenv") {
+        "code"
+    } else if p.contains("terminal") || p.contains("cmd") || p.contains("powershell") || p.contains("pwsh") {
+        "terminal"
+    } else if p.contains("photoshop") || p.contains("figma") || p.contains("blender") || p.contains("acad") || p.contains("sldworks") {
+        "palette"
+    } else if p.contains("word") || p.contains("excel") || p.contains("powerpnt") || p.contains("wps") || p.contains("notepad") {
+        "file-text"
+    } else if p.contains("explorer") || p.contains("totalcmd") || p.contains("dopus") || p.contains("arke") {
+        "folder"
+    } else if p.contains("cs2") || p.contains("valorant") || p.contains("league") || p.contains("yuanshen") || p.contains("steam") || p.contains("b1-") {
+        "zap"
+    } else {
+        "app-window"
+    }
+}
+
+impl SettingsAppView {
+    pub(super) fn render_active_modal(
+        &mut self,
+        pal: GpuiPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let modal = self.active_modal.clone()?;
+        let is_whats_new = matches!(modal, ActiveModal::WhatsNew);
+
+        let (max_w_px, max_h_px, body) = match modal {
+            ActiveModal::Onboarding { step } => (
+                820.0_f32,
+                670.0_f32,
+                self.render_onboarding_modal(step, pal, window, cx)
+                    .into_any_element(),
+            ),
+            ActiveModal::Feedback => (
+                680.0_f32,
+                680.0_f32,
+                self.render_feedback_modal(pal, window, cx)
+                    .into_any_element(),
+            ),
+            ActiveModal::WhatsNew => (
+                860.0_f32,
+                670.0_f32,
+                self.render_whats_new_modal(pal, window, cx)
+                    .into_any_element(),
+            ),
+            ActiveModal::Confirm {
+                title,
+                message,
+                confirm_label,
+                danger,
+                rpc_method,
+                payload,
+                success_msg,
+                refresh_page,
+            } => (
+                460.0_f32,
+                420.0_f32,
+                v_flex()
+                    .p(px(20.0))
+                    .gap(px(14.0))
+                    .child(
+                        h_flex()
+                            .gap(px(9.0))
+                            .items_center()
+                            .child(
+                                lucide_svg(if danger { "circle-alert" } else { "info" }, 18.0)
+                                    .text_color(if danger { pal.danger } else { pal.accent_text }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(15.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(title),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .line_height(px(20.0))
+                            .text_color(pal.text_secondary)
+                            .child(message),
+                    )
+                    .child(
+                        h_flex()
+                            .pt(px(4.0))
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                std_button("confirm-modal-cancel", "取消", BTN_H_STANDARD)
+                                    .outline()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_modal = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                std_button("confirm-modal-ok", confirm_label, BTN_H_STANDARD)
+                                    .when(danger, |b| b.danger())
+                                    .when(!danger, |b| b.primary())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.active_modal = None;
+                                        let m_static: &'static str =
+                                            Box::leak(rpc_method.clone().into_boxed_str());
+                                        let r_static: &'static str =
+                                            Box::leak(refresh_page.clone().into_boxed_str());
+                                        if r_static.is_empty() {
+                                            this.invoke_host_action(
+                                                m_static,
+                                                payload.clone(),
+                                                success_msg.clone(),
+                                                cx,
+                                            );
+                                        } else {
+                                            this.invoke_host_action_and_refresh(
+                                                m_static,
+                                                payload.clone(),
+                                                success_msg.clone(),
+                                                r_static,
+                                                cx,
+                                            );
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            ),
+            ActiveModal::WindowPicker { target_tag, title } => (
+                700.0_f32,
+                650.0_f32,
+                self.render_window_picker_modal(target_tag, title, pal, window, cx)
+                    .into_any_element(),
+            ),
+            ActiveModal::HotkeyExclusion { hotkey_name } => (
+                620.0_f32,
+                640.0_f32,
+                self.render_hotkey_exclusion_modal(hotkey_name, pal, window, cx)
+                    .into_any_element(),
+            ),
+        };
+
+        Some(
+            div()
+                .id("global-modal-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(hsla(0.0, 0.0, 0.0, if pal.dark { 0.62 } else { 0.36 }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(20.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if is_whats_new && is_ipc_connected() {
+                        call_rpc_fire_and_forget("settings", "app.markChangelogSeen", json!({}));
+                    }
+                    this.active_modal = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("global-modal-card-stop")
+                        .w(px(max_w_px))
+                        .max_w_full()
+                        .max_h(px(max_h_px))
+                        .rounded(px(R_OVERLAY))
+                        .bg(pal.surface_bg)
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .shadow(floating_shadows(pal.dark))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .on_click(|_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(body),
+                )
+                .into_any_element(),
+        )
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 1. WhatsNewModal — 全量双语结构化更新日志（0 截断、真富文本 AST、社区致谢）
+    // ═════════════════════════════════════════════════════════════════════════
+    fn render_inline_markdown_flow(
+        &self,
+        raw: &str,
+        base_color: Hsla,
+        text_size_px: f32,
+        id_prefix: &str,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let spans = parse_inline_markdown(raw);
+        let mut full_text = String::with_capacity(raw.len());
+        let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+        let mut links: Vec<(String, String)> = Vec::new();
+
+        for span in spans {
+            match span {
+                InlineSpan::Text(t) => {
+                    full_text.push_str(&t);
+                }
+                InlineSpan::Bold(b) => {
+                    let start = full_text.len();
+                    full_text.push_str(&b);
+                    let end = full_text.len();
+                    if end > start {
+                        highlights.push((
+                            start..end,
+                            HighlightStyle {
+                                color: Some(pal.text_primary),
+                                font_weight: Some(FontWeight::SEMIBOLD),
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                }
+                InlineSpan::Code(c) => {
+                    let start = full_text.len();
+                    full_text.push(' ');
+                    full_text.push_str(&c);
+                    full_text.push(' ');
+                    let end = full_text.len();
+                    highlights.push((
+                        start..end,
+                        HighlightStyle {
+                            color: Some(pal.accent_text),
+                            background_color: Some(pal.kbd_bg),
+                            font_weight: Some(FontWeight::MEDIUM),
+                            ..Default::default()
+                        },
+                    ));
+                }
+                InlineSpan::Link { label, url } => {
+                    let start = full_text.len();
+                    full_text.push_str(&label);
+                    let end = full_text.len();
+                    if end > start {
+                        highlights.push((
+                            start..end,
+                            HighlightStyle {
+                                color: Some(pal.accent_text),
+                                font_weight: Some(FontWeight::MEDIUM),
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                    links.push((label, url));
+                }
+            }
+        }
+
+        let styled = if highlights.is_empty() {
+            StyledText::new(full_text)
+        } else {
+            StyledText::new(full_text).with_highlights(highlights)
+        };
+
+        let text_block = div()
+            .w_full()
+            .min_w_0()
+            .text_size(px(text_size_px))
+            .line_height(px((text_size_px * 1.50).max(18.5)))
+            .text_color(base_color)
+            .child(styled);
+
+        if links.is_empty() {
+            return text_block.into_any_element();
+        }
+
+        let mut link_row = h_flex().flex_wrap().gap(px(6.0)).items_center();
+        for (idx, (label, url)) in links.into_iter().enumerate() {
+            let open_url = url.clone();
+            let link_id = SharedString::from(format!("{id_prefix}-lnk-{idx}"));
+            link_row = link_row.child(
+                h_flex()
+                    .id(link_id)
+                    .px(px(7.0))
+                    .py(px(1.5))
+                    .rounded(px(R_CHIP))
+                    .bg(pal.accent_soft)
+                    .border_1()
+                    .border_color(pal.accent_border)
+                    .gap(px(3.5))
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(11.8))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.accent_text)
+                    .hover(move |s| s.opacity(0.84))
+                    .tooltip(move |w, cx| Tooltip::new(url.clone()).build(w, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.invoke_host_action(
+                            "system.openUrl",
+                            json!({ "url": open_url }),
+                            "已在默认浏览器中打开链接".into(),
+                            cx,
+                        );
+                    }))
+                    .child(label)
+                    .child(lucide_svg("external-link", 11.0).text_color(pal.accent_text)),
+            );
+        }
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(4.0))
+            .child(text_block)
+            .child(link_row)
+            .into_any_element()
+    }
+
+    fn render_whats_new_modal(
+        &mut self,
+        pal: GpuiPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let log = structured_changelog();
+        let all_releases = &log.releases;
+
+        // 语言偏好：支持右上角手动切 中文/EN，默认跟随全局界面语言
+        let is_zh = match self.ui_strings.get("wn_lang").map(String::as_str) {
+            Some("zh") => true,
+            Some("en") => false,
+            _ => !self.lang.to_ascii_lowercase().starts_with("en"),
+        };
+        let cat_filter = self
+            .ui_strings
+            .get("wn_cat")
+            .cloned()
+            .unwrap_or_else(|| "all".to_string());
+        let compact_mode = self
+            .ui_strings
+            .get("wn_density")
+            .map(|s| s == "compact")
+            .unwrap_or(false);
+        let expand_all_override = self.ui_strings.get("wn_expand_all").cloned().unwrap_or_default();
+        let visible_limit = self
+            .ui_strings
+            .get("wn_limit")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(10)
+            .max(10);
+        let focused_ver = self.ui_strings.get("wn_focus_ver").cloned().unwrap_or_default();
+
+        // 搜索输入
+        let search_inp = self.get_or_create_input(
+            "wn-search-input",
+            if is_zh {
+                "搜索版本号、功能名称、快捷键或修复关键词..."
+            } else {
+                "Search version, feature, shortcut or fix..."
+            },
+            window,
+            cx,
+        );
+        let raw_query = search_inp.read(cx).value().to_string();
+        let q_lower = raw_query.trim().to_ascii_lowercase();
+        let has_query = !q_lower.is_empty();
+
+        // 升级迁移横幅数据（兼容多种字段名）
+        let prev_tag = self
+            .changelog_state
+            .get("prevTag")
+            .or_else(|| self.changelog_state.get("previousTag"))
+            .or_else(|| self.changelog_state.get("previousVersion"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let latest_tag = self
+            .changelog_state
+            .get("latestTag")
+            .or_else(|| self.changelog_state.get("currentVersion"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| all_releases.first().map(|r| r.tag.clone()).unwrap_or_default());
+        let missed_count = self
+            .changelog_state
+            .get("missedCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let show_upgrade_banner = !prev_tag.is_empty() && !latest_tag.is_empty() && (missed_count > 0 || prev_tag != latest_tag);
+
+        // 全局实时分面计数（响应关键词动态更新）
+        let mut cnt_feat = 0usize;
+        let mut cnt_impr = 0usize;
+        let mut cnt_fix = 0usize;
+        for rel in all_releases {
+            let blk = rel.locale_block(is_zh);
+            let ver_hit = !has_query
+                || rel.tag.to_ascii_lowercase().contains(&q_lower)
+                || rel.version.to_ascii_lowercase().contains(&q_lower)
+                || strip_markdown_inline(&blk.summary).to_ascii_lowercase().contains(&q_lower);
+            for sec in &blk.sections {
+                if !has_query || ver_hit || changelog_section_matches(sec, &q_lower) {
+                    match normalize_changelog_cat(&sec.category) {
+                        "feature" => cnt_feat += 1,
+                        "fix" => cnt_fix += 1,
+                        _ => cnt_impr += 1,
+                    }
+                }
+            }
+        }
+        let cnt_total = cnt_feat + cnt_impr + cnt_fix;
+
+        // 筛选匹配版本
+        let filtered: Vec<&StructuredRelease> = all_releases
+            .iter()
+            .filter(|rel| {
+                let blk = rel.locale_block(is_zh);
+                let ver_hit = has_query
+                    && (rel.tag.to_ascii_lowercase().contains(&q_lower)
+                        || rel.version.to_ascii_lowercase().contains(&q_lower)
+                        || strip_markdown_inline(&blk.summary).to_ascii_lowercase().contains(&q_lower));
+                let any_sec = blk.sections.iter().any(|sec| {
+                    let cat_ok = cat_filter == "all" || normalize_changelog_cat(&sec.category) == cat_filter;
+                    if !cat_ok {
+                        return false;
+                    }
+                    !has_query || ver_hit || changelog_section_matches(sec, &q_lower)
+                });
+                any_sec || (cat_filter == "all" && ver_hit)
+            })
+            .collect();
+
+        let displayed_count = if has_query {
+            filtered.len()
+        } else {
+            filtered.len().min(visible_limit)
+        };
+        let remaining_count = filtered.len().saturating_sub(displayed_count);
+        let displayed: Vec<&StructuredRelease> = filtered.iter().copied().take(displayed_count).collect();
+
+        let is_rel_expanded = |rel: &StructuredRelease, idx: usize| -> bool {
+            if has_query {
+                return true;
+            }
+            if !focused_ver.is_empty() && focused_ver == rel.version {
+                return true;
+            }
+            if let Some(&over) = self.ui_flags.get(&format!("wn_rel:{}", rel.version)) {
+                return over;
+            }
+            match expand_all_override.as_str() {
+                "expanded" => true,
+                "collapsed" => false,
+                _ => idx == 0,
+            }
+        };
+
+        let all_expanded = !displayed.is_empty()
+            && displayed
+                .iter()
+                .enumerate()
+                .all(|(i, r)| is_rel_expanded(r, i));
+
+        let show_on_update = self
+            .domains
+            .get("general")
+            .and_then(|g| g.get("showChangelogOnUpdate"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+
+        // 预先构建版本卡片元素（渲染富文本需要 &Context）
+        let mut release_cards: Vec<AnyElement> = Vec::with_capacity(displayed.len());
+        for (idx, rel) in displayed.iter().enumerate() {
+            // 若用户点击时间轴聚焦某版，且该版就在显示列表中，则标出高亮边框
+            let is_focused = !focused_ver.is_empty() && focused_ver == rel.version;
+            let expanded = is_rel_expanded(rel, idx);
+            let blk = rel.locale_block(is_zh);
+            let is_latest = all_releases.first().map(|r| r.version == rel.version).unwrap_or(idx == 0);
+            let ver_key = rel.version.clone();
+            let ver_key_copy = rel.version.clone();
+            let tag_open = rel.tag.clone();
+            let plain_export = rel.to_plain_text(is_zh);
+
+            // 筛选当前版本可见 sections
+            let ver_hit = has_query
+                && (rel.tag.to_ascii_lowercase().contains(&q_lower)
+                    || rel.version.to_ascii_lowercase().contains(&q_lower)
+                    || strip_markdown_inline(&blk.summary).to_ascii_lowercase().contains(&q_lower));
+            let visible_sections: Vec<&ReleaseSection> = blk
+                .sections
+                .iter()
+                .filter(|sec| {
+                    let cat_ok = cat_filter == "all" || normalize_changelog_cat(&sec.category) == cat_filter;
+                    cat_ok && (!has_query || ver_hit || changelog_section_matches(sec, &q_lower))
+                })
+                .collect();
+
+            // 计算该版 3 类数量
+            let (mut rc_f, mut rc_i, mut rc_x) = (blk.counts.feature, blk.counts.improvement, blk.counts.fix);
+            if rc_f + rc_i + rc_x == 0 {
+                for s in &blk.sections {
+                    match normalize_changelog_cat(&s.category) {
+                        "feature" => rc_f += 1,
+                        "fix" => rc_x += 1,
+                        _ => rc_i += 1,
+                    }
+                }
+            }
+
+            let kind_badge: Option<(&str, Hsla, Hsla)> = match rel.kind.as_str() {
+                "major" => Some((
+                    if is_zh { "重大版本 Major" } else { "Major" },
+                    pal.accent_text,
+                    pal.accent_soft,
+                )),
+                "minor" => Some((
+                    if is_zh { "功能版本 Minor" } else { "Minor" },
+                    Hsla::from(rgb(if pal.dark { 0x34D399 } else { 0x15803D })),
+                    hex_alpha(0x16A34A, if pal.dark { 0x24 } else { 0x14 }),
+                )),
+                _ => None,
+            };
+
+            let mut sec_els: Vec<AnyElement> = Vec::new();
+            if expanded {
+                if !blk.summary.trim().is_empty() {
+                    let sum_el = self.render_inline_markdown_flow(
+                        blk.summary.trim(),
+                        pal.text_secondary,
+                        12.5,
+                        &format!("wn-sum-{idx}"),
+                        pal,
+                        cx,
+                    );
+                    sec_els.push(
+                        div()
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .child(sum_el)
+                            .into_any_element(),
+                    );
+                }
+
+                for (s_idx, sec) in visible_sections.iter().enumerate() {
+                    let cat_key = normalize_changelog_cat(&sec.category);
+                    let (cat_zh, cat_en, cat_icon, cat_fg, cat_bg) = changelog_cat_visual(cat_key, pal);
+                    let title_el = self.render_inline_markdown_flow(
+                        &sec.title,
+                        pal.text_primary,
+                        13.0,
+                        &format!("wn-st-{idx}-{s_idx}"),
+                        pal,
+                        cx,
+                    );
+
+                    let mut bullet_els: Vec<AnyElement> = Vec::new();
+                    if !compact_mode {
+                        for (b_idx, item) in sec.items.iter().enumerate() {
+                            let item_el = self.render_inline_markdown_flow(
+                                item,
+                                pal.text_secondary,
+                                12.3,
+                                &format!("wn-it-{idx}-{s_idx}-{b_idx}"),
+                                pal,
+                                cx,
+                            );
+                            bullet_els.push(
+                                h_flex()
+                                    .items_start()
+                                    .gap(px(8.0))
+                                    .pl(px(4.0))
+                                    .child(
+                                        div()
+                                            .mt(px(7.0))
+                                            .size(px(4.5))
+                                            .rounded(px(99.0))
+                                            .flex_shrink_0()
+                                            .bg(cat_fg),
+                                    )
+                                    .child(div().flex_1().min_w_0().child(item_el))
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+
+                    let attr_el = sec.attribution.as_ref().and_then(|attr| {
+                        if attr.label.trim().is_empty() {
+                            return None;
+                        }
+                        let issue_num = attr.issue_number;
+                        let lbl = attr.label.clone();
+                        let chip_id = SharedString::from(format!("wn-attr-{idx}-{s_idx}"));
+                        let el = h_flex()
+                            .id(chip_id)
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(99.0))
+                            .bg(pal.accent_soft)
+                            .border_1()
+                            .border_color(pal.accent_border)
+                            .gap(px(4.0))
+                            .items_center()
+                            .when(issue_num.is_some(), |c| {
+                                let num = issue_num.unwrap();
+                                let url = format!("{GITHUB_ISSUES_URL}/{num}");
+                                c.cursor_pointer()
+                                    .hover(move |s| s.opacity(0.84))
+                                    .tooltip(move |w, cx| {
+                                        Tooltip::new(format!("打开 GitHub Issue #{num}")).build(w, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.invoke_host_action(
+                                            "system.openUrl",
+                                            json!({ "url": url }),
+                                            format!("已在浏览器打开 GitHub Issue #{num}"),
+                                            cx,
+                                        );
+                                    }))
+                            })
+                            .child(lucide_svg("star", 11.0).text_color(pal.accent_text))
+                            .child(
+                                div()
+                                    .text_size(px(11.8))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.accent_text)
+                                    .child(lbl),
+                            )
+                            .when(issue_num.is_some(), |c| {
+                                c.child(lucide_svg("external-link", 10.5).text_color(pal.accent_text))
+                            });
+                        Some(el.into_any_element())
+                    });
+
+                    sec_els.push(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .p(px(11.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.paper_bg)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .gap(px(7.0))
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(px(6.0))
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .items_start()
+                                            .gap(px(7.0))
+                                            .child(
+                                                h_flex()
+                                                    .mt(px(1.5))
+                                                    .px(px(7.0))
+                                                    .py(px(1.5))
+                                                    .rounded(px(R_CHIP))
+                                                    .bg(cat_bg)
+                                                    .gap(px(4.0))
+                                                    .items_center()
+                                                    .flex_shrink_0()
+                                                    .child(lucide_svg(cat_icon, 11.5).text_color(cat_fg))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.8))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(cat_fg)
+                                                            .child(if is_zh { cat_zh } else { cat_en }),
+                                                    ),
+                                            )
+                                            .child(div().flex_1().min_w_0().child(title_el)),
+                                    )
+                                    .when_some(attr_el, |col, chip| {
+                                        col.child(h_flex().w_full().items_center().child(chip))
+                                    }),
+                            )
+                            .when(!bullet_els.is_empty(), |col| {
+                                col.child(v_flex().w_full().min_w_0().gap(px(4.5)).children(bullet_els))
+                            })
+                            .into_any_element(),
+                    );
+                }
+            }
+
+            let card = v_flex()
+                .w_full()
+                .min_w_0()
+                .rounded(px(R_CARD))
+                .bg(pal.surface_bg)
+                .when(is_focused, |c| c.border(px(1.5)).border_color(pal.accent))
+                .when(!is_focused, |c| c.border_1().border_color(pal.border_subtle))
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .bg(if is_latest { pal.surface_elevated } else { pal.surface_bg })
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .child(
+                            h_flex()
+                                .id(SharedString::from(format!("wn-toggle-rel-{idx}")))
+                                .flex_1()
+                                .min_w(px(220.0))
+                                .gap(px(7.0))
+                                .items_center()
+                                .flex_wrap()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let k = format!("wn_rel:{ver_key}");
+                                    this.ui_flags.insert(k, !expanded);
+                                    this.ui_strings.remove("wn_focus_ver");
+                                    cx.notify();
+                                }))
+                                .child(
+                                    lucide_svg(
+                                        if expanded { "chevron-down" } else { "chevron-right" },
+                                        14.0,
+                                    )
+                                    .text_color(pal.text_muted),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(1.5))
+                                        .rounded(px(R_CHIP))
+                                        .bg(if is_latest { pal.accent_soft } else { pal.control_track })
+                                        .border_1()
+                                        .border_color(if is_latest {
+                                            pal.accent_border
+                                        } else {
+                                            pal.border_hairline
+                                        })
+                                        .text_size(px(12.2))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if is_latest {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_primary
+                                        })
+                                        .child(rel.tag.clone()),
+                                )
+                                .when(is_latest, |r| {
+                                    r.child(
+                                        div()
+                                            .px(px(6.5))
+                                            .py(px(1.5))
+                                            .rounded(px(99.0))
+                                            .bg(pal.accent)
+                                            .text_size(px(11.8))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.on_accent)
+                                            .child(if is_zh { "最新" } else { "Latest" }),
+                                    )
+                                })
+                                .when_some(kind_badge, |r, (klbl, kfg, kbg)| {
+                                    r.child(
+                                        div()
+                                            .px(px(6.5))
+                                            .py(px(1.5))
+                                            .rounded(px(R_CHIP))
+                                            .bg(kbg)
+                                            .text_size(px(11.8))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(kfg)
+                                            .child(klbl),
+                                    )
+                                })
+                                .when(!rel.date_day().is_empty(), |r| {
+                                    r.child(
+                                        h_flex()
+                                            .gap(px(4.0))
+                                            .items_center()
+                                            .child(lucide_svg("calendar", 12.0).text_color(pal.text_muted))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.8))
+                                                    .text_color(pal.text_muted)
+                                                    .child(rel.date_day().to_string()),
+                                            ),
+                                    )
+                                })
+                                .when(rc_f > 0, |r| {
+                                    let (_, _, _, fg, bg) = changelog_cat_visual("feature", pal);
+                                    r.child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(99.0))
+                                            .bg(bg)
+                                            .text_size(px(11.8))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(fg)
+                                            .child(format!("+{rc_f} {}", if is_zh { "新" } else { "F" })),
+                                    )
+                                })
+                                .when(rc_i > 0, |r| {
+                                    let (_, _, _, fg, bg) = changelog_cat_visual("improvement", pal);
+                                    r.child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(99.0))
+                                            .bg(bg)
+                                            .text_size(px(11.8))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(fg)
+                                            .child(format!("{rc_i} {}", if is_zh { "优" } else { "I" })),
+                                    )
+                                })
+                                .when(rc_x > 0, |r| {
+                                    let (_, _, _, fg, bg) = changelog_cat_visual("fix", pal);
+                                    r.child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(99.0))
+                                            .bg(bg)
+                                            .text_size(px(11.8))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(fg)
+                                            .child(format!("{rc_x} {}", if is_zh { "修" } else { "X" })),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(4.0))
+                                .items_center()
+                                .child(
+                                    icon_button(
+                                        SharedString::from(format!("wn-copy-{idx}")),
+                                        "copy",
+                                        if is_zh { "复制本版纯文本日志" } else { "Copy plain text notes" },
+                                        BTN_H_COMPACT,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(plain_export.clone()));
+                                        this.toast_text = Some((
+                                            format!("已复制 v{ver_key_copy} 纯文本更新日志"),
+                                            false,
+                                        ));
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    icon_button(
+                                        SharedString::from(format!("wn-gh-{idx}")),
+                                        "external-link",
+                                        if is_zh { "在 GitHub 查看此版本" } else { "Open on GitHub Releases" },
+                                        BTN_H_COMPACT,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let url = format!("{GITHUB_RELEASES_URL}/tag/{tag_open}");
+                                        this.invoke_host_action(
+                                            "system.openUrl",
+                                            json!({ "url": url }),
+                                            format!("已打开 {tag_open} GitHub 发布页"),
+                                            cx,
+                                        );
+                                    })),
+                                ),
+                        ),
+                )
+                .when(expanded && !sec_els.is_empty(), |card| {
+                    card.child(
+                        v_flex()
+                            .p(px(12.0))
+                            .border_t_1()
+                            .border_color(pal.divider)
+                            .gap(px(8.0))
+                            .children(sec_els),
+                    )
+                })
+                .into_any_element();
+
+            release_cards.push(card);
+        }
+
+        // 左侧紧凑版本时间轴项
+        let timeline_items: Vec<AnyElement> = displayed
+            .iter()
+            .enumerate()
+            .map(|(idx, rel)| {
+                let active = (!focused_ver.is_empty() && focused_ver == rel.version)
+                    || (focused_ver.is_empty() && idx == 0);
+                let v_click = rel.version.clone();
+                let total_c = rel.locale_block(is_zh).sections.len();
+                h_flex()
+                    .id(SharedString::from(format!("wn-tl-{idx}")))
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(R_CONTROL))
+                    .cursor_pointer()
+                    .bg(if active { pal.accent_soft } else { gpui_kit::transparent_black() })
+                    .when(active, |el| el.border_1().border_color(pal.accent_border))
+                    .when(!active, |el| el.hover(move |s| s.bg(pal.wash)))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(4.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ui_strings.insert("wn_focus_ver".into(), v_click.clone());
+                        this.ui_flags.insert(format!("wn_rel:{v_click}"), true);
+                        cx.notify();
+                    }))
+                    .child(
+                        v_flex()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                    .text_color(if active { pal.accent_text } else { pal.text_primary })
+                                    .child(rel.tag.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.8))
+                                    .text_color(pal.text_muted)
+                                    .child(rel.date_day().to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(99.0))
+                            .bg(pal.control_track)
+                            .text_size(px(11.8))
+                            .text_color(pal.text_muted)
+                            .child(format!("{total_c}")),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        let prev_tag_disp = if prev_tag.starts_with('v') { prev_tag.clone() } else { format!("v{prev_tag}") };
+        let latest_tag_disp = if latest_tag.starts_with('v') { latest_tag.clone() } else { format!("v{latest_tag}") };
+
+        v_flex()
+            .w_full()
+            .h_full()
+            .max_h(px(668.0))
+            .p(px(18.0))
+            .gap(px(12.0))
+            // ── 头部：标题 + 中文/EN 切换 + 关闭 ──
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        h_flex()
+                            .gap(px(10.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(px(32.0))
+                                    .rounded(px(R_CONTROL))
+                                    .bg(pal.accent_soft)
+                                    .border_1()
+                                    .border_color(pal.accent_border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(lucide_svg("sparkles", 16.0).text_color(pal.accent_text)),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap(px(1.5))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_size(px(16.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child(if is_zh { "版本更新日志" } else { "Release Notes" }),
+                                            )
+                                            .when(!latest_tag_disp.is_empty(), |r| {
+                                                r.child(
+                                                    div()
+                                                        .px(px(7.0))
+                                                        .py(px(1.0))
+                                                        .rounded(px(R_CHIP))
+                                                        .bg(pal.control_track)
+                                                        .border_1()
+                                                        .border_color(pal.border_hairline)
+                                                        .text_size(px(11.8))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(pal.text_primary)
+                                                        .child(latest_tag_disp.clone()),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(pal.text_muted)
+                                            .child(if is_zh {
+                                                format!("离线完整收录 {} 个双语正式发行版本（共 {} 条结构化变更 · 零截断）", all_releases.len(), cnt_total)
+                                            } else {
+                                                format!("Bundled {} bilingual releases ({} structured changes · zero truncation)", all_releases.len(), cnt_total)
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(
+                                segmented_track(pal)
+                                    .child(
+                                        segmented_item("wn-lang-zh", "中文", is_zh, 24.0, pal)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ui_strings.insert("wn_lang".into(), "zh".into());
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        segmented_item("wn-lang-en", "EN", !is_zh, 24.0, pal)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ui_strings.insert("wn_lang".into(), "en".into());
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                icon_button("close-whatsnew", "x", "关闭 (Esc)", BTN_H_COMPACT)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if is_ipc_connected() {
+                                            call_rpc_fire_and_forget("settings", "app.markChangelogSeen", json!({}));
+                                        }
+                                        this.active_modal = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            // ── 升级迁移横幅（若有跨版本升级上下文） ──
+            .when(show_upgrade_banner, |col| {
+                let span_cnt = missed_count.max(1);
+                col.child(
+                    h_flex()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(R_CONTROL))
+                        .bg(pal.accent_soft)
+                        .border_1()
+                        .border_color(pal.accent_border)
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .child(
+                            h_flex()
+                                .gap(px(7.0))
+                                .items_center()
+                                .child(lucide_svg("sparkles", 14.0).text_color(pal.accent_text))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.accent_text)
+                                        .child(format!(
+                                            "已从 {prev_tag_disp} 升级至 {latest_tag_disp}（跨越 {span_cnt} 个版本更新）"
+                                        )),
+                                ),
+                        ),
+                )
+            })
+            // ── 双层工具栏：搜索 + 密度 + 全展控 + 4 态分类胶囊 ──
+            .child(
+                v_flex()
+                    .gap(px(8.0))
+                    .child(
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(220.0))
+                                    .child(Input::new(&search_inp).cleanable(true)),
+                            )
+                            .child(
+                                segmented_track(pal)
+                                    .child(
+                                        segmented_item("wn-dens-detail", if is_zh { "详览" } else { "Detailed" }, !compact_mode, 24.0, pal)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ui_strings.insert("wn_density".into(), "detailed".into());
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        segmented_item("wn-dens-compact", if is_zh { "简览" } else { "Compact" }, compact_mode, 24.0, pal)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ui_strings.insert("wn_density".into(), "compact".into());
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                std_button(
+                                    "wn-expand-all-btn",
+                                    if all_expanded {
+                                        if is_zh { "全部收起" } else { "Collapse All" }
+                                    } else if is_zh {
+                                        "全部展开"
+                                    } else {
+                                        "Expand All"
+                                    },
+                                    BTN_H_COMPACT,
+                                )
+                                .outline()
+                                .icon(t3k_btn_icon(if all_expanded { "chevron-right" } else { "chevron-down" }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ui_flags.retain(|k, _| !k.starts_with("wn_rel:"));
+                                    this.ui_strings.remove("wn_focus_ver");
+                                    this.ui_strings.insert(
+                                        "wn_expand_all".into(),
+                                        if all_expanded { "collapsed" } else { "expanded" }.into(),
+                                    );
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .child(
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .flex_wrap()
+                                    .children(
+                                        [
+                                            ("all", if is_zh { format!("全部 ({cnt_total})") } else { format!("All ({cnt_total})") }),
+                                            ("feature", if is_zh { format!("新功能 ({cnt_feat})") } else { format!("Features ({cnt_feat})") }),
+                                            ("improvement", if is_zh { format!("优化改进 ({cnt_impr})") } else { format!("Improvements ({cnt_impr})") }),
+                                            ("fix", if is_zh { format!("问题修复 ({cnt_fix})") } else { format!("Fixes ({cnt_fix})") }),
+                                        ]
+                                        .into_iter()
+                                        .map(|(cid, lbl)| {
+                                            let active = cat_filter == cid;
+                                            let next_c = cid.to_string();
+                                            selectable_chip(
+                                                SharedString::from(format!("wn-cat-{cid}")),
+                                                lbl,
+                                                active,
+                                                pal,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let cur = this.ui_strings.get("wn_cat").map(String::as_str).unwrap_or("all");
+                                                let target = if cur == next_c && next_c != "all" {
+                                                    "all".to_string()
+                                                } else {
+                                                    next_c.clone()
+                                                };
+                                                this.ui_strings.insert("wn_cat".into(), target);
+                                                cx.notify();
+                                            }))
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.8))
+                                    .text_color(pal.text_muted)
+                                    .child(if is_zh {
+                                        format!("当前展示 {} / {} 版", displayed.len(), filtered.len())
+                                    } else {
+                                        format!("Showing {} of {} releases", displayed.len(), filtered.len())
+                                    }),
+                            ),
+                    ),
+            )
+            // ── 主体区：左侧紧凑时间轴 + 右侧结构化版本卡片流（严格 items_start 顶对齐，绝不居中裁切顶部）──
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .w_full()
+                    .min_w_0()
+                    .h(px(396.0))
+                    .gap(px(10.0))
+                    .overflow_hidden()
+                    .when(!timeline_items.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .id("wn-timeline-scroll")
+                                .w(px(148.0))
+                                .flex_shrink_0()
+                                .h(px(396.0))
+                                .rounded(px(R_CARD))
+                                .bg(pal.paper_bg)
+                                .border_1()
+                                .border_color(pal.border_hairline)
+                                .overflow_y_scrollbar()
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .p(px(6.0))
+                                        .gap(px(3.0))
+                                        .children(timeline_items),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("wn-releases-scroll")
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(396.0))
+                            .overflow_y_scrollbar()
+                            .child(if release_cards.is_empty() {
+                                v_flex()
+                                    .w_full()
+                                    .py(px(48.0))
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(lucide_svg("search", 22.0).text_color(pal.text_muted))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .text_color(pal.text_muted)
+                                            .child(if is_zh { "未找到匹配的版本或条目" } else { "No matching releases found" }),
+                                    )
+                                    .child(
+                                        std_button("wn-reset-flt", if is_zh { "重置筛选条件" } else { "Reset Filters" }, BTN_H_COMPACT)
+                                            .outline()
+                                            .icon(t3k_btn_icon("rotate-ccw"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.ui_strings.insert("wn_cat".into(), "all".into());
+                                                search_inp.update(cx, |s, cx| s.set_value("", window, cx));
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .pr(px(10.0))
+                                    .gap(px(10.0))
+                                    .children(release_cards)
+                                    .when(remaining_count > 0, |col| {
+                                        let next_lim = visible_limit + 10;
+                                        col.child(
+                                            std_button(
+                                                "wn-load-more",
+                                                if is_zh {
+                                                    format!("加载更多历史版本（还剩 {remaining_count} 个）")
+                                                } else {
+                                                    format!("Load more ({remaining_count} remaining)")
+                                                },
+                                                BTN_H_STANDARD,
+                                            )
+                                            .outline()
+                                            .w_full()
+                                            .icon(t3k_btn_icon("chevron-down"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.ui_strings.insert("wn_limit".into(), next_lim.to_string());
+                                                cx.notify();
+                                            })),
+                                        )
+                                    })
+                                    .into_any_element()
+                            }),
+                    ),
+            )
+            // ── 底部固定栏：双向自动显示开关 + GitHub 全部版本 + 我知道了 ──
+            .child(
+                h_flex()
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(pal.divider)
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(
+                                Switch::new("wn-auto-show-sw")
+                                    .checked(show_on_update)
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        let next = *checked;
+                                        let dom = this.domains.entry("general".into()).or_insert_with(|| json!({}));
+                                        write_dotted_value(dom, "showChangelogOnUpdate", json!(next));
+                                        if is_ipc_connected() {
+                                            call_rpc_fire_and_forget(
+                                                "settings",
+                                                "general.updateSettings",
+                                                json!({ "showChangelogOnUpdate": next }),
+                                            );
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.2))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(if is_zh { "更新后自动显示更新日志" } else { "Show release notes after updates" }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(
+                                std_button("wn-open-gh-all", if is_zh { "查看 GitHub 全部版本" } else { "All GitHub Releases" }, BTN_H_STANDARD)
+                                    .outline()
+                                    .icon(t3k_btn_icon("external-link"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.invoke_host_action(
+                                            "system.openUrl",
+                                            json!({ "url": GITHUB_RELEASES_URL }),
+                                            "已打开 GitHub Releases 全部发行版本页面".into(),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                std_button("wn-ack-btn", if is_zh { "我知道了" } else { "Got it" }, BTN_H_STANDARD)
+                                    .primary()
+                                    .icon(t3k_btn_icon("check"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if is_ipc_connected() {
+                                            call_rpc_fire_and_forget("settings", "app.markChangelogSeen", json!({}));
+                                        }
+                                        this.active_modal = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 2. FeedbackModal — 4 态反馈、多行复现步骤、剪贴板截图、脱敏预览与双轨结果页
+    // ═════════════════════════════════════════════════════════════════════════
+    fn render_feedback_modal(
+        &mut self,
+        pal: GpuiPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        // 消费异步剪贴板读图与脱敏预览回包（免改 settings_view.rs 零耦合闭环）
+        if let Some(res) = self.domains.remove("__fb_clip_img") {
+            let too_large = res.get("tooLarge").and_then(Value::as_bool).unwrap_or(false);
+            let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            if too_large {
+                let msg = "剪贴板图片超过 6 MB 上限，请先压缩或裁剪后再附加".to_string();
+                self.ui_strings.insert("fb_error".into(), msg.clone());
+                self.toast_text = Some((msg, true));
+            } else if ok {
+                if let Some(uri) = res.get("dataUri").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    let fname = res
+                        .get("fileName")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("clipboard-screenshot.png")
+                        .to_string();
+                    let sz = res.get("byteSize").and_then(Value::as_u64).unwrap_or(0);
+                    self.ui_strings.insert("fb_screenshot_uri".into(), uri.to_string());
+                    self.ui_strings.insert("fb_screenshot_name".into(), fname.clone());
+                    self.ui_strings.insert("fb_screenshot_size".into(), sz.to_string());
+                    self.ui_strings.remove("fb_error");
+                    self.toast_text = Some((format!("已从剪贴板附加截图：{fname}"), false));
+                } else {
+                    self.toast_text = Some(("当前剪贴板中没有可用图片".into(), true));
+                }
+            } else {
+                self.toast_text = Some(("剪贴板中未检测到截图图像，请先截图或复制图片".into(), true));
+            }
+        }
+        if let Some(res) = self.domains.remove("__fb_preview_res") {
+            self.ui_flags.insert("fb_preview_loading".into(), false);
+            if res.get("ok").and_then(Value::as_bool).unwrap_or(true) {
+                self.ui_values.insert("fb_preview".into(), res);
+                self.ui_flags.insert("fb_preview_open".into(), true);
+                self.ui_strings.remove("fb_error");
+            } else {
+                self.ui_flags.insert("fb_preview_open".into(), false);
+                let err = res
+                    .get("errorMessage")
+                    .or_else(|| res.get("error"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("收集脱敏诊断预览失败");
+                self.ui_strings.insert("fb_error".into(), friendly_backend_error(err));
+            }
+        }
+
+        // 严格修正 P0 枚举（兼容兜底：杜绝历史 "suggestion" 泄漏）
+        if !matches!(self.feedback_type, "bug" | "feature" | "performance" | "other") {
+            self.feedback_type = "feature";
+        }
+        let fb_types: &[(&str, &str)] = &[
+            ("bug", "功能缺陷"),
+            ("feature", "功能建议"),
+            ("performance", "性能与内存"),
+            ("other", "其他反馈"),
+        ];
+
+        let desc_area = self.get_or_create_textarea(
+            "fb-desc-area",
+            "请详细描述遇到的问题现象、预期行为与实际表现，或您的功能改进构想...",
+            2,
+            6,
+            window,
+            cx,
+        );
+        let steps_area = self.get_or_create_textarea(
+            "fb-steps-area",
+            "1. 打开 ...\n2. 按下 ...\n3. 观察到 ...",
+            2,
+            5,
+            window,
+            cx,
+        );
+
+        let fb_error = self.ui_strings.get("fb_error").cloned().unwrap_or_default();
+        let ss_uri = self.ui_strings.get("fb_screenshot_uri").cloned().unwrap_or_default();
+        let ss_name = self
+            .ui_strings
+            .get("fb_screenshot_name")
+            .cloned()
+            .unwrap_or_else(|| "clipboard-screenshot.png".to_string());
+        let ss_size = self
+            .ui_strings
+            .get("fb_screenshot_size")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let preview_open = self.ui_flags.get("fb_preview_open").copied().unwrap_or(false);
+        let preview_loading = self.ui_flags.get("fb_preview_loading").copied().unwrap_or(false);
+        let preview_val = self.ui_values.get("fb_preview").cloned();
+
+        let has_result = self.feedback_result.is_some();
+
+        // 构造双轨提交结果视图
+        let result_body: Option<AnyElement> = self.feedback_result.as_ref().map(|res| {
+            let mode = res.get("mode").and_then(Value::as_str).unwrap_or("fallback_local");
+            let is_relay = mode == "relay_submitted";
+            let tracking_id = res.get("trackingId").and_then(Value::as_str).unwrap_or("").to_string();
+            let redactions = res.get("totalRedactions").and_then(Value::as_u64).unwrap_or(0);
+            let bundle_path = res
+                .get("exportedBundlePath")
+                .or_else(|| res.get("bundlePath"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let screenshot_path = res
+                .get("exportedScreenshotPath")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let issue_url = res
+                .get("issueUrl")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("https://github.com/yuan278501381/Tools3000/issues/new")
+                .to_string();
+            let md_report = res
+                .get("markdownReport")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            let bp_copy = bundle_path.clone();
+            let bp_reveal = bundle_path.clone();
+            let bp_open_issue = bundle_path.clone();
+            let sp_copy = screenshot_path.clone();
+            let url_open = issue_url.clone();
+
+            v_flex()
+                .w_full()
+                .gap(px(12.0))
+                .child(
+                    h_flex()
+                        .p(px(14.0))
+                        .rounded(px(R_CARD))
+                        .bg(hex_alpha(0x16A34A, if pal.dark { 0x22 } else { 0x12 }))
+                        .border_1()
+                        .border_color(hex_alpha(0x16A34A, if pal.dark { 0x55 } else { 0x38 }))
+                        .gap(px(10.0))
+                        .items_start()
+                        .child(lucide_svg("check", 18.0).text_color(pal.success))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .gap(px(3.0))
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_primary)
+                                        .child(if is_relay {
+                                            "反馈已成功在线直提"
+                                        } else {
+                                            "本地脱敏诊断包已生成就绪"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.2))
+                                        .text_color(pal.text_secondary)
+                                        .child(if !tracking_id.is_empty() {
+                                            format!("追踪编号：{tracking_id} · 本地已自动脱敏 {redactions} 处隐私信息")
+                                        } else {
+                                            format!("已在本地自动脱敏 {redactions} 处敏感路径、凭据、邮箱或 IP 信息")
+                                        }),
+                                ),
+                        ),
+                )
+                .when(!bundle_path.is_empty(), |col| {
+                    col.child(
+                        h_flex()
+                            .px(px(12.0))
+                            .py(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.accent_soft)
+                            .border_1()
+                            .border_color(pal.accent_border)
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(lucide_svg("info", 14.5).text_color(pal.accent_text))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(12.2))
+                                    .text_color(pal.text_primary)
+                                    .child("脱敏诊断 .zip 包（已内嵌截图与日志）已就绪：点击「复制诊断包文件」后，在 GitHub Issue 编辑框直接按 Ctrl+V 即可一键上传。"),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .p(px(12.0))
+                            .rounded(px(R_CARD))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .gap(px(9.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(bundle_path.clone()),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .flex_wrap()
+                                    .child(
+                                        std_button("fb-copy-bundle", "复制诊断包文件", BTN_H_COMPACT)
+                                            .outline()
+                                            .icon(t3k_btn_icon("copy"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "feedback.copyBundleFiles",
+                                                    json!({ "bundlePath": bp_copy, "screenshotPath": "" }),
+                                                    "已将脱敏诊断 .zip 包复制到剪贴板，在 GitHub 按 Ctrl+V 即可上传".into(),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .when(!sp_copy.is_empty(), |r| {
+                                        r.child(
+                                            std_button("fb-copy-ss", "仅复制截图文件", BTN_H_COMPACT)
+                                                .outline()
+                                                .icon(t3k_btn_icon("image"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.invoke_host_action(
+                                                        "feedback.copyBundleFiles",
+                                                        json!({ "bundlePath": "", "screenshotPath": sp_copy }),
+                                                        "已复制脱敏截图文件到剪贴板".into(),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        std_button("fb-reveal-bundle", "打开诊断包目录", BTN_H_COMPACT)
+                                            .outline()
+                                            .icon(t3k_btn_icon("folder-open"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "feedback.revealBundle",
+                                                    json!({ "path": bp_reveal }),
+                                                    "已在资源管理器中定位脱敏诊断包".into(),
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            ),
+                    )
+                })
+                .child(
+                    h_flex()
+                        .pt(px(4.0))
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .child(
+                            std_button(
+                                "fb-open-issue-url",
+                                if is_relay {
+                                    "直达查看 GitHub Issue"
+                                } else {
+                                    "打开预填 GitHub Issue"
+                                },
+                                BTN_H_STANDARD,
+                            )
+                            .primary()
+                            .icon(t3k_btn_icon("external-link"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.invoke_host_action(
+                                    "feedback.openExternalUrl",
+                                    json!({ "url": url_open, "bundlePath": bp_open_issue }),
+                                    "已在浏览器中打开 GitHub Issue 页面".into(),
+                                    cx,
+                                );
+                            })),
+                        )
+                        .when(!md_report.is_empty(), |r| {
+                            r.child(
+                                std_button("fb-copy-md", "复制 Markdown 报告", BTN_H_STANDARD)
+                                    .outline()
+                                    .icon(t3k_btn_icon("copy"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(md_report.clone()));
+                                        this.toast_text = Some(("已复制脱敏 Markdown 诊断报告到剪贴板".into(), false));
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(
+                            std_button("fb-back-edit", "返回修改", BTN_H_STANDARD)
+                                .ghost()
+                                .icon(t3k_btn_icon("rotate-ccw"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.feedback_result = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element()
+        });
+
+        // 构造表单提交与预览回调所共享的克隆句柄
+        let desc_for_preview = desc_area.clone();
+        let steps_for_preview = steps_area.clone();
+        let desc_for_submit = desc_area.clone();
+        let steps_for_submit = steps_area.clone();
+
+        v_flex()
+            .w_full()
+            .h_full()
+            .max_h(px(692.0))
+            .p(px(16.0))
+            .gap(px(10.0))
+            // ── 顶部标题栏 + 10 规则本地隐私脱敏徽标 ──
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        v_flex()
+                            .gap(px(3.0))
+                            .child(
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .text_size(px(16.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child("问题反馈与诊断打包"),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .px(px(8.0))
+                                            .py(px(2.0))
+                                            .rounded(px(99.0))
+                                            .bg(hex_alpha(0x16A34A, if pal.dark { 0x22 } else { 0x14 }))
+                                            .border_1()
+                                            .border_color(hex_alpha(0x16A34A, if pal.dark { 0x52 } else { 0x35 }))
+                                            .gap(px(4.5))
+                                            .items_center()
+                                            .child(lucide_svg("shield", 12.0).text_color(pal.success))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.8))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.success)
+                                                    .child("10 规则本地隐私脱敏"),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(pal.text_muted)
+                                    .child("提交或导出前自动在本地清除用户名、路径、API 密钥、邮箱与 IP，全程可控可预览"),
+                            ),
+                    )
+                    .child(
+                        icon_button("close-feedback", "x", "关闭 (Esc)", BTN_H_COMPACT)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_modal = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            // ── 可滚动主体（绝不溢出裁切） ──
+            .child(
+                div()
+                    .id("fb-modal-scroll")
+                    .flex_1()
+                    .min_h(px(220.0))
+                    .max_h(px(536.0))
+                    .overflow_y_scrollbar()
+                    .child(if let Some(res_el) = result_body {
+                        div().pr(px(6.0)).child(res_el).into_any_element()
+                    } else {
+                        v_flex()
+                            .w_full()
+                            .pr(px(6.0))
+                            .gap(px(9.5))
+                            .when(!fb_error.is_empty(), |col| {
+                                col.child(
+                                    h_flex()
+                                        .px(px(11.0))
+                                        .py(px(8.0))
+                                        .rounded(px(R_CONTROL))
+                                        .bg(hex_alpha(0xDC2626, if pal.dark { 0x24 } else { 0x12 }))
+                                        .border_1()
+                                        .border_color(hex_alpha(0xDC2626, if pal.dark { 0x58 } else { 0x38 }))
+                                        .gap(px(7.0))
+                                        .items_center()
+                                        .child(lucide_svg("circle-alert", 14.5).text_color(pal.danger))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .text_size(px(12.2))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.danger)
+                                                .child(fb_error.clone()),
+                                        ),
+                                )
+                            })
+                            // 4 态反馈类型
+                            .child(
+                                v_flex()
+                                    .gap(px(5.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.2))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child("反馈类型"),
+                                    )
+                                    .child(
+                                        segmented_track(pal).w_full().children(fb_types.iter().map(|(tid, lbl)| {
+                                            let active = self.feedback_type == *tid;
+                                            let next_t = *tid;
+                                            segmented_item(
+                                                SharedString::from(format!("fb-type-{tid}")),
+                                                *lbl,
+                                                active,
+                                                26.0,
+                                                pal,
+                                            )
+                                            .flex_1()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.feedback_type = next_t;
+                                                cx.notify();
+                                            }))
+                                        })),
+                                    ),
+                            )
+                            // 问题标题（必填）
+                            .child(
+                                v_flex()
+                                    .gap(px(5.0))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(4.0))
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.2))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_secondary)
+                                                    .child("问题标题"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.2))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.danger)
+                                                    .child("*"),
+                                            ),
+                                    )
+                                    .child(Input::new(&self.feedback_title_input).cleanable(true)),
+                            )
+                            // 详细说明（Textarea 多行文本域）
+                            .child(
+                                v_flex()
+                                    .gap(px(5.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.2))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child("详细说明"),
+                                    )
+                                    .child(Textarea::new(&desc_area)),
+                            )
+                            // 独立复现步骤（Textarea 多行文本域）
+                            .child(
+                                v_flex()
+                                    .gap(px(5.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.2))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child("复现步骤（选填，建议按步骤编号）"),
+                                    )
+                                    .child(Textarea::new(&steps_area)),
+                            )
+                            // 联系方式
+                            .child(
+                                v_flex()
+                                    .gap(px(5.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.2))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child("联系方式（可选）"),
+                                    )
+                                    .child(Input::new(&self.feedback_contact_input).cleanable(true)),
+                            )
+                            // 截图附件区
+                            .child(
+                                h_flex()
+                                    .p(px(10.0))
+                                    .rounded(px(R_CONTROL))
+                                    .bg(pal.surface_elevated)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
+                                    .child(
+                                        std_button("fb-paste-clip-img", "从剪贴板粘贴截图", BTN_H_COMPACT)
+                                            .outline()
+                                            .icon(t3k_btn_icon("image"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if !is_ipc_connected() {
+                                                    this.toast_text = Some(("独立预览模式无法读取系统剪贴板图片".into(), true));
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                this.fetch_rpc_into("__fb_clip_img", "feedback.readClipboardImage", json!({}), cx);
+                                            })),
+                                    )
+                                    .child(if !ss_uri.is_empty() {
+                                        h_flex()
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(R_CONTROL))
+                                            .bg(pal.surface_bg)
+                                            .border_1()
+                                            .border_color(pal.border_subtle)
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .child(lucide_svg("image", 13.5).text_color(pal.accent_text))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_primary)
+                                                    .child(if ss_size > 0 {
+                                                        format!("{ss_name} ({})", format_bytes_human(ss_size))
+                                                    } else {
+                                                        ss_name.clone()
+                                                    }),
+                                            )
+                                            .child(
+                                                flat_trash_button("fb-rm-ss", "移除截图附件", pal)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.ui_strings.remove("fb_screenshot_uri");
+                                                        this.ui_strings.remove("fb_screenshot_name");
+                                                        this.ui_strings.remove("fb_screenshot_size");
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(pal.text_muted)
+                                            .child("尚未附加截图（最大 6 MB，截图后点击左侧按钮一键粘贴）")
+                                            .into_any_element()
+                                    }),
+                            )
+                            // 脱敏日志开关 + 预览脱敏数据按钮
+                            .child(
+                                h_flex()
+                                    .pt(px(8.0))
+                                    .border_t_1()
+                                    .border_color(pal.divider)
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .child(
+                                                Switch::new("fb-inc-logs")
+                                                    .checked(self.feedback_include_logs)
+                                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                                        this.feedback_include_logs = *checked;
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                v_flex()
+                                                    .gap(px(1.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.6))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .child("附带脱敏环境与最近 1000 行日志"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.8))
+                                                            .text_color(pal.text_muted)
+                                                            .child("本地自动剔除个人目录、令牌与凭据，协助快速定位根因"),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        std_button(
+                                            "fb-toggle-preview",
+                                            if preview_loading {
+                                                "正在脱敏采集..."
+                                            } else if preview_open {
+                                                "收起脱敏预览"
+                                            } else {
+                                                "预览脱敏数据"
+                                            },
+                                            BTN_H_COMPACT,
+                                        )
+                                        .outline()
+                                        .disabled(preview_loading)
+                                        .icon(t3k_btn_icon("eye"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let currently_open = this.ui_flags.get("fb_preview_open").copied().unwrap_or(false);
+                                            if currently_open {
+                                                this.ui_flags.insert("fb_preview_open".into(), false);
+                                                cx.notify();
+                                                return;
+                                            }
+                                            if !is_ipc_connected() {
+                                                this.toast_text = Some(("独立预览模式无法实时采集本地脱敏预览".into(), true));
+                                                cx.notify();
+                                                return;
+                                            }
+                                            this.ui_flags.insert("fb_preview_loading".into(), true);
+                                            this.ui_flags.insert("fb_preview_open".into(), true);
+                                            let title = this.feedback_title_input.read(cx).value().trim().to_string();
+                                            let desc = desc_for_preview.read(cx).value().trim().to_string();
+                                            let steps = steps_for_preview.read(cx).value().trim().to_string();
+                                            let contact = this.feedback_contact_input.read(cx).value().trim().to_string();
+                                            let ss = this.ui_strings.get("fb_screenshot_uri").cloned().unwrap_or_default();
+                                            this.fetch_rpc_into(
+                                                "__fb_preview_res",
+                                                "feedback.preview",
+                                                json!({
+                                                    "feedbackType": this.feedback_type,
+                                                    "title": title,
+                                                    "description": desc,
+                                                    "stepsToReproduce": steps,
+                                                    "contact": contact,
+                                                    "includeLogs": this.feedback_include_logs,
+                                                    "screenshotDataUri": ss,
+                                                }),
+                                                cx,
+                                            );
+                                            cx.notify();
+                                        })),
+                                    ),
+                            )
+                            // 可折叠脱敏预览结果区
+                            .when(preview_open, |col| {
+                                let redactions = preview_val
+                                    .as_ref()
+                                    .and_then(|v| v.get("totalRedactions"))
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                let report_txt = preview_val
+                                    .as_ref()
+                                    .and_then(|v| v.get("markdownReport"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                col.child(
+                                    v_flex()
+                                        .p(px(11.0))
+                                        .rounded(px(R_CARD))
+                                        .bg(pal.paper_bg)
+                                        .border_1()
+                                        .border_color(pal.border_subtle)
+                                        .gap(px(7.0))
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    h_flex()
+                                                        .gap(px(6.0))
+                                                        .items_center()
+                                                        .child(lucide_svg("shield", 13.5).text_color(pal.success))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.0))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(pal.text_primary)
+                                                                .child(if preview_loading {
+                                                                    "正在本地扫描并脱敏诊断信息...".to_string()
+                                                                } else {
+                                                                    format!("已在本地自动脱敏 {redactions} 处隐私字段")
+                                                                }),
+                                                        ),
+                                                ),
+                                        )
+                                        .when(!preview_loading && !report_txt.is_empty(), |box_el| {
+                                            box_el.child(
+                                                div()
+                                                    .id("fb-preview-md-scroll")
+                                                    .max_h(px(150.0))
+                                                    .p(px(9.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .bg(pal.control_track)
+                                                    .overflow_y_scrollbar()
+                                                    .text_size(px(11.8))
+                                                    .text_color(pal.text_secondary)
+                                                    .child(report_txt),
+                                            )
+                                        }),
+                                )
+                            })
+                            .into_any_element()
+                    }),
+            )
+            // ── 底部固定操作栏（表单态显示） ──
+            .when(!has_result, |col| {
+                col.child(
+                    h_flex()
+                        .pt(px(10.0))
+                        .border_t_1()
+                        .border_color(pal.divider)
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .child(
+                            std_button("fb-gh-direct", "前往 GitHub Issues", BTN_H_STANDARD)
+                                .ghost()
+                                .icon(t3k_btn_icon("external-link"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.invoke_host_action(
+                                        "system.openUrl",
+                                        json!({ "url": GITHUB_ISSUES_URL }),
+                                        "已打开 GitHub Issues 页面".into(),
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(8.0))
+                                .child(
+                                    std_button("fb-cancel-btn", "取消", BTN_H_STANDARD)
+                                        .outline()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.active_modal = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    std_button(
+                                        "fb-submit-btn",
+                                        if self.feedback_submitting {
+                                            "正在脱敏打包..."
+                                        } else {
+                                            "提交反馈 / 导出诊断包"
+                                        },
+                                        BTN_H_STANDARD,
+                                    )
+                                    .primary()
+                                    .disabled(self.feedback_submitting)
+                                    .icon(t3k_btn_icon("upload"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let title = this.feedback_title_input.read(cx).value().trim().to_string();
+                                        if title.is_empty() {
+                                            let msg = "请先填写「问题标题」，简要概括您遇到的问题或建议".to_string();
+                                            this.ui_strings.insert("fb_error".into(), msg.clone());
+                                            this.toast_text = Some((msg, true));
+                                            cx.notify();
+                                            return;
+                                        }
+                                        if !is_ipc_connected() {
+                                            this.toast_text = Some(("独立预览模式无法打包本地诊断日志".into(), true));
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.ui_strings.remove("fb_error");
+                                        let desc = desc_for_submit.read(cx).value().trim().to_string();
+                                        let steps = steps_for_submit.read(cx).value().trim().to_string();
+                                        let contact = this.feedback_contact_input.read(cx).value().trim().to_string();
+                                        let ss_uri = this.ui_strings.get("fb_screenshot_uri").cloned().unwrap_or_default();
+                                        let fb_type = if matches!(this.feedback_type, "bug" | "feature" | "performance" | "other") {
+                                            this.feedback_type
+                                        } else {
+                                            "feature"
+                                        };
+                                        this.feedback_submitting = true;
+                                        let q = this.pending_action_results.clone();
+                                        let dirty = this.async_dirty.clone();
+                                        call_rpc(
+                                            "settings",
+                                            "feedback.submit",
+                                            json!({
+                                                "feedbackType": fb_type,
+                                                "title": title,
+                                                "description": desc,
+                                                "stepsToReproduce": steps,
+                                                "contact": contact,
+                                                "includeLogs": this.feedback_include_logs,
+                                                "screenshotDataUri": ss_uri,
+                                            }),
+                                            move |val| {
+                                                if let Ok(mut g) = q.lock() {
+                                                    g.push(("_feedback_submit".to_string(), val));
+                                                }
+                                                dirty.store(true, Ordering::Release);
+                                            },
+                                        );
+                                        cx.notify();
+                                    })),
+                                ),
+                        ),
+                )
+            })
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 3. OnboardingModal — 5 步豪华全景向导（实时热键同步 + 场景展厅 + 外观层级）
+    // ═════════════════════════════════════════════════════════════════════════
+    fn resolve_live_onboarding_hotkey(&self, aliases: &[&str], fallback: &str) -> String {
+        for item in &self.hotkeys_list {
+            if let Some(n) = item.get("name").and_then(Value::as_str) {
+                if aliases.iter().any(|a| n.eq_ignore_ascii_case(a)) {
+                    let sc = item.get("shortcut").and_then(Value::as_str).unwrap_or("").trim();
+                    if !sc.is_empty() {
+                        return sc.to_string();
+                    }
+                }
+            }
+        }
+        fallback.to_string()
+    }
+
+    fn complete_onboarding_and_close(
+        &mut self,
+        apply_appearance_choices: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if apply_appearance_choices {
+            self.view_mode = self.onboarding_view_mode;
+            self.advanced_expanded = matches!(self.view_mode, SettingsViewMode::Advanced);
+            self.theme_mode = self.onboarding_theme.clone();
+            let dark = match self.theme_mode.as_str() {
+                "dark" => true,
+                "light" => false,
+                _ => detect_system_dark_mode(),
+            };
+            self.set_appearance(dark, self.onboarding_accent.clone(), window, cx);
+            if is_ipc_connected() {
+                call_rpc_fire_and_forget(
+                    "settings",
+                    "config.set",
+                    json!({ "key": "/settings/viewMode", "value": this_view_mode_str(self.view_mode) }),
+                );
+                call_rpc_fire_and_forget(
+                    "settings",
+                    "general.updateSettings",
+                    json!({
+                        "theme": self.theme_mode,
+                        "accentColor": self.accent,
+                        "showOnboarding": false,
+                    }),
+                );
+            }
+        } else if is_ipc_connected() {
+            call_rpc_fire_and_forget(
+                "settings",
+                "general.updateSettings",
+                json!({ "showOnboarding": false }),
+            );
+        }
+        if is_ipc_connected() {
+            call_rpc_fire_and_forget(
+                "settings",
+                "config.set",
+                json!({ "key": "/app/onboardingCompleted", "value": true }),
+            );
+        }
+        self.active_modal = None;
+        self.toast_text = Some(("新手引导已完成，随时可在左侧底部重开".into(), false));
+        cx.notify();
+    }
+
+    fn render_onboarding_modal(
+        &mut self,
+        step: u8,
+        pal: GpuiPalette,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        const TOTAL_STEPS: u8 = 5;
+        let step_idx = (step as usize).min((TOTAL_STEPS - 1) as usize);
+        let step_meta: &[(&str, &str)] = &[
+            ("欢迎使用 Tools3000", "轻量、原生的 Windows 桌面效率工具箱 — 八大核心能力全景"),
+            ("实时核心快捷键矩阵", "以下键位实时同步自您当前的真实配置，开箱即用"),
+            ("高频场景实战展厅", "按住鼠标右键划动手势，或体验分屏、粘贴队列与远控守护"),
+            ("个性化外观与视图层级", "即时预览界面详略层级、深浅纸张双主题与工程强调色"),
+            ("开箱实战 4 条秘籍", "一切就绪，掌握这 4 条技巧立即事半功倍"),
+        ];
+
+        // 实时从 self.hotkeys_list 读取真实快捷键
+        let hk_search = self.resolve_live_onboarding_hotkey(&["Toggle Search", "Search"], "Alt+Space");
+        let hk_clip = self.resolve_live_onboarding_hotkey(&["Toggle Clipboard", "Clipboard"], "Alt+V");
+        let hk_q_next = self.resolve_live_onboarding_hotkey(&["Paste Queue Next"], "Alt+Q");
+        let hk_q_rec = self.resolve_live_onboarding_hotkey(&["Toggle Paste Queue Recording"], "Alt+Shift+Q");
+        let hk_snap = self.resolve_live_onboarding_hotkey(&["WindowKit: Open Layout Editor"], "Win+Shift+~");
+        let hk_ws = self.resolve_live_onboarding_hotkey(&["WindowKit: Open Workspace Hub"], "Win+Ctrl+~");
+        let hk_cap = self.resolve_live_onboarding_hotkey(&["Screenshot", "Capture"], "F1");
+        let hk_pin = self.resolve_live_onboarding_hotkey(&["Pin Paste", "Paste as Pin"], "F3");
+        let hk_rec = self.resolve_live_onboarding_hotkey(&["Record", "Screen Record"], "Ctrl+Shift+R");
+        let hk_ocr = self.resolve_live_onboarding_hotkey(&["OCR", "Text OCR"], "Ctrl+Shift+O");
+        let hk_tr = self.resolve_live_onboarding_hotkey(&["Translate Selection", "Quick Translate"], "Alt+X");
+        let hk_dlg = self.resolve_live_onboarding_hotkey(&["Dialog Quick Jump"], "Ctrl+G");
+        let hk_remote_flush = self
+            .domains
+            .get("remote")
+            .and_then(|v| v.get("emergencyShortcut"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| "Ctrl+Alt+Backspace".to_string());
+
+        let showcase_tab = self
+            .ui_strings
+            .get("ob_showcase_tab")
+            .cloned()
+            .unwrap_or_else(|| "windows".to_string());
+
+        let ob_accent_label = ACCENT_PRESETS
+            .iter()
+            .find(|s| s.id == self.onboarding_accent)
+            .map(|s| s.label_zh)
+            .unwrap_or("沉静蓝");
+
+        let step_body: AnyElement = match step_idx {
+            // ── Step 0: 8 大核心能力 2x4 全景 ──
+            0 => {
+                let cards: &[(&str, &str, &str)] = &[
+                    ("search", "全局极速秒搜", "文件、正文、书签、应用与系统命令一站聚合，按需启动零偷跑"),
+                    ("camera", "截图贴图与标注", "智能窗口吸附、原位实况选字、长截图与离线高精度 OCR/翻译"),
+                    ("mouse", "鼠标手势与边缘控制", "分应用作用域手势、边缘滚轮调音/亮度，专业软件自动避让"),
+                    ("clipboard-list", "剪贴板与粘贴队列", "5000 条持久化历史，支持顺序接力粘贴与一键 Tab 自动连填"),
+                    ("layout-grid", "SnapZones 分屏与工作区", "拖窗磁吸分屏、一键快照恢复整套桌面布局与增强切窗"),
+                    ("folder-symlink", "文件对话框助手", "打开/保存对话框按 Ctrl+G 快跳收藏夹、内嵌即搜与路径记忆"),
+                    ("video", "演播室自动运镜录屏", "点击自动平滑推拉镜头、双路音频录制与高清 MP4/GIF 导出"),
+                    ("cast", "聚光灯、远控与独立 To Do", "双击 Ctrl 交互放大、远控防卡键急救与独立任务栏 WAL 待办"),
+                ];
+                v_flex()
+                    .gap(px(8.0))
+                    .children((0..4).map(|row_i| {
+                        let left = cards[row_i * 2];
+                        let right = cards[row_i * 2 + 1];
+                        let render_card = |(ic, title, desc): (&'static str, &'static str, &'static str)| {
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .p(px(11.0))
+                                .rounded(px(R_CARD))
+                                .bg(pal.paper_bg)
+                                .border_1()
+                                .border_color(pal.border_hairline)
+                                .gap(px(10.0))
+                                .items_start()
+                                .child(
+                                    div()
+                                        .size(px(30.0))
+                                        .rounded(px(R_CONTROL))
+                                        .bg(pal.surface_elevated)
+                                        .border_1()
+                                        .border_color(pal.border_hairline)
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(lucide_svg(ic, 15.0).text_color(pal.accent_text)),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.8))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
+                                                .child(title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.8))
+                                                .line_height(px(17.0))
+                                                .text_color(pal.text_muted)
+                                                .child(desc),
+                                        ),
+                                )
+                        };
+                        h_flex()
+                            .gap(px(8.0))
+                            .child(render_card(left))
+                            .child(render_card(right))
+                    }))
+                    .into_any_element()
+            }
+            // ── Step 1: 实时 12 项核心快捷键矩阵 + 全能搜索前缀语法条 ──
+            1 => {
+                let rows: Vec<(&str, &str, String)> = vec![
+                    ("search", "全局快速搜索", hk_search.clone()),
+                    ("clipboard-list", "历史剪贴板", hk_clip.clone()),
+                    ("play", "粘贴队列 · 顺序粘贴", hk_q_next.clone()),
+                    ("repeat", "粘贴队列 · 连复制录制", hk_q_rec.clone()),
+                    ("layout-grid", "磁吸分屏 · 布局管理", hk_snap.clone()),
+                    ("app-window", "工作区快照 · 快捷面板", hk_ws.clone()),
+                    ("camera", "区域截图与标注", hk_cap.clone()),
+                    ("pin", "剪贴板直接贴图", hk_pin.clone()),
+                    ("video", "区域屏幕录制", hk_rec.clone()),
+                    ("scan-text", "离线文字识别 (OCR)", hk_ocr.clone()),
+                    ("globe", "划词 / 剪贴板翻译", hk_tr.clone()),
+                    ("folder-symlink", "文件对话框快跳", hk_dlg.clone()),
+                ];
+                v_flex()
+                    .gap(px(10.0))
+                    .child(
+                        v_flex()
+                            .gap(px(6.0))
+                            .children((0..6).map(|r_i| {
+                                let render_cell = |(ic, lbl, combo): &(&'static str, &'static str, String)| {
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(px(38.0))
+                                        .px(px(11.0))
+                                        .rounded(px(R_CONTROL))
+                                        .bg(pal.paper_bg)
+                                        .border_1()
+                                        .border_color(pal.border_hairline)
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            h_flex()
+                                                .gap(px(7.0))
+                                                .items_center()
+                                                .min_w_0()
+                                                .child(lucide_svg(ic, 13.5).text_color(pal.text_secondary))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.2))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_primary)
+                                                        .child(*lbl),
+                                                ),
+                                        )
+                                        .child(kbd_combo(combo, pal))
+                                };
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .child(render_cell(&rows[r_i * 2]))
+                                    .child(render_cell(&rows[r_i * 2 + 1]))
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .px(px(12.0))
+                            .py(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(lucide_svg("search", 13.5).text_color(pal.accent_text))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child("全能搜索前缀语法"),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(5.0))
+                                    .items_center()
+                                    .flex_wrap()
+                                    .child(kbd_cap("app:", pal))
+                                    .child(kbd_cap("bm:", pal))
+                                    .child(kbd_cap("cmd:", pal))
+                                    .child(kbd_cap("content:", pal))
+                                    .child(div().text_size(px(11.8)).text_color(pal.text_muted).child("+"))
+                                    .child(kbd_cap("Alt+P / Space", pal))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.8))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child("QuickLook 快速预览"),
+                                    ),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            // ── Step 2: 场景实战展厅（左 6 手势卡 + 边缘滚轮 / 右 3 联实战 Tab） ──
+            2 => {
+                let gestures: &[(&str, &str)] = &[
+                    ("↓", "最小化窗口"),
+                    ("↑", "最大化窗口"),
+                    ("←", "后退页面"),
+                    ("→", "前进页面"),
+                    ("↓ →", "关闭标签页"),
+                    ("→ ↓", "恢复关闭标签"),
+                ];
+                let tab_items: Vec<(&str, String, Option<String>)> = match showcase_tab.as_str() {
+                    "queue" => vec![
+                        ("play", "开启连续录制，连续 Ctrl+C 自动按顺序排队装弹".into(), Some(hk_q_rec.clone())),
+                        ("clipboard-list", "在目标表单逐条顺序粘贴，日常 Ctrl+V 完全不受影响".into(), Some(hk_q_next.clone())),
+                        ("layers", "剪贴板内支持多行文本一键拆弹入队，悬浮胶囊点击「Tab 连填」自动跳格".into(), None),
+                        ("sparkles", "零抢焦点悬浮胶囊实时预览下一条，点击红标 REC 可随时停录、跳过或清空".into(), None),
+                    ],
+                    "present" => vec![
+                        ("sparkles", "双击 Ctrl 启动电影级交互放大或聚光灯聚焦，放大期间可正常点击打字".into(), Some("Double+Ctrl".into())),
+                        ("keyboard", "内置原生按键回显 HUD 与三键分色水波纹，教学演示更直观".into(), None),
+                        ("cast", "远控客户端（RDP / RustDesk / ToDesk / 向日葵）获焦时自动让出系统热键".into(), None),
+                        ("rotate-ccw", "修饰键卡死时一键 11 通道应急冲刷释放全部卡键状态".into(), Some(hk_remote_flush.clone())),
+                    ],
+                    _ => vec![
+                        ("layout-grid", "拖动窗口按住 Shift 或右键磁吸分区，随时定制多屏网格布局".into(), Some(hk_snap.clone())),
+                        ("app-window", "一键捕获当前应用与窗口排布为工作区快照，需要时一键整套恢复".into(), Some(hk_ws.clone())),
+                        ("layers", "Quick Switch 增强 Alt+Tab 支持拼音搜窗、置顶、透明度调节与托盘收纳".into(), None),
+                        ("zap", "窗口管理默认关闭零后台占用，随时可在「窗口管理」按需开启".into(), None),
+                    ],
+                };
+
+                h_flex()
+                    .gap(px(12.0))
+                    .items_stretch()
+                    // 左栏：鼠标常用手势 + 边缘滚轮
+                    .child(
+                        v_flex()
+                            .w(px(286.0))
+                            .flex_shrink_0()
+                            .p(px(12.0))
+                            .rounded(px(R_CARD))
+                            .bg(pal.paper_bg)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .gap(px(9.0))
+                            .child(
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(lucide_svg("mouse", 14.5).text_color(pal.accent_text))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("右键高频鼠标手势"),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap(px(6.0))
+                                    .children((0..3).map(|ri| {
+                                        let g_card = |(arrow, lbl): (&'static str, &'static str)| {
+                                            v_flex()
+                                                .flex_1()
+                                                .p(px(8.0))
+                                                .rounded(px(R_CONTROL))
+                                                .bg(pal.surface_bg)
+                                                .border_1()
+                                                .border_color(pal.border_hairline)
+                                                .items_center()
+                                                .gap(px(3.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(14.5))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(pal.accent_text)
+                                                        .child(arrow),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.8))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_secondary)
+                                                        .child(lbl),
+                                                )
+                                        };
+                                        h_flex()
+                                            .gap(px(6.0))
+                                            .child(g_card(gestures[ri * 2]))
+                                            .child(g_card(gestures[ri * 2 + 1]))
+                                    })),
+                            )
+                            .child(
+                                h_flex()
+                                    .p(px(9.0))
+                                    .rounded(px(R_CONTROL))
+                                    .bg(pal.surface_elevated)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .gap(px(7.0))
+                                    .items_start()
+                                    .child(lucide_svg("sliders-horizontal", 13.5).text_color(pal.accent_text))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_size(px(11.8))
+                                            .line_height(px(17.0))
+                                            .text_color(pal.text_secondary)
+                                            .child("屏幕左右边缘滚动滚轮：直接调节系统音量或外接显示器硬件亮度"),
+                                    ),
+                            ),
+                    )
+                    // 右栏：3 联交互展厅
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .p(px(12.0))
+                            .rounded(px(R_CARD))
+                            .bg(pal.paper_bg)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .gap(px(10.0))
+                            .child(
+                                segmented_track(pal).w_full().children(
+                                    [
+                                        ("windows", "分屏与工作区"),
+                                        ("queue", "粘贴队列"),
+                                        ("present", "演示与远控"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(tid, lbl)| {
+                                        let active = showcase_tab == tid;
+                                        let nt = tid.to_string();
+                                        segmented_item(
+                                            SharedString::from(format!("ob-sc-{tid}")),
+                                            lbl,
+                                            active,
+                                            24.0,
+                                            pal,
+                                        )
+                                        .flex_1()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.ui_strings.insert("ob_showcase_tab".into(), nt.clone());
+                                            cx.notify();
+                                        }))
+                                    }),
+                                ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap(px(7.0))
+                                    .children(tab_items.into_iter().map(|(ic, txt, kbd_opt)| {
+                                        h_flex()
+                                            .p(px(9.0))
+                                            .rounded(px(R_CONTROL))
+                                            .bg(pal.surface_bg)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .gap(px(9.0))
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                h_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(8.0))
+                                                    .items_start()
+                                                    .child(lucide_svg(ic, 14.0).text_color(pal.accent_text))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .text_size(px(12.0))
+                                                            .line_height(px(17.5))
+                                                            .text_color(pal.text_secondary)
+                                                            .child(txt),
+                                                    ),
+                                            )
+                                            .when_some(kbd_opt, |row, combo| row.child(kbd_combo(&combo, pal)))
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            // ── Step 3: 个性化外观与视图层级（保留 GPUI 创新亮点） ──
+            3 => v_flex()
+                .gap(px(12.0))
+                .child(
+                    h_flex()
+                        .px(px(11.0))
+                        .py(px(8.0))
+                        .rounded(px(R_CONTROL))
+                        .bg(pal.surface_elevated)
+                        .border_1()
+                        .border_color(pal.border_hairline)
+                        .gap(px(7.0))
+                        .items_center()
+                        .child(lucide_svg("info", 14.0).text_color(pal.accent_text))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.0))
+                                .text_color(pal.text_secondary)
+                                .child("界面展示层级仅控制设置项展开详略，绝不擅自开关您已启用或停用的任何功能模块。"),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(8.0))
+                        .children(
+                            [
+                                (SettingsViewMode::Simple, "简洁模式", "仅展最核心开关与快捷键，其余收进高级选项"),
+                                (SettingsViewMode::Standard, "标准模式（推荐）", "平衡高频配置与进阶调优，适合绝大多数用户"),
+                                (SettingsViewMode::Advanced, "高级模式", "默认直接展开全部 190+ 项底层精细参数"),
+                            ]
+                            .into_iter()
+                            .map(|(vm, title, desc)| {
+                                let active = self.onboarding_view_mode == vm;
+                                v_flex()
+                                    .id(SharedString::from(format!("ob-vm-{}", vm.as_str())))
+                                    .flex_1()
+                                    .p(px(11.0))
+                                    .rounded(px(R_CARD))
+                                    .cursor_pointer()
+                                    .bg(pal.paper_bg)
+                                    .when(active, |el| el.border(px(1.5)).border_color(pal.accent))
+                                    .when(!active, |el| {
+                                        el.border_1()
+                                            .border_color(pal.border_subtle)
+                                            .hover(move |s| s.bg(pal.wash))
+                                    })
+                                    .gap(px(4.0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.onboarding_view_mode = vm;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.8))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(if active { pal.accent_text } else { pal.text_primary })
+                                                    .child(title),
+                                            )
+                                            .when(active, |r| {
+                                                r.child(lucide_svg("check", 14.0).text_color(pal.accent_text))
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.8))
+                                            .line_height(px(17.0))
+                                            .text_color(pal.text_muted)
+                                            .child(desc),
+                                    )
+                            }),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(8.0))
+                        .children(
+                            [
+                                ("system", "跟随系统", "monitor"),
+                                ("light", "浅色纸张", "sun"),
+                                ("dark", "深色炭黑", "moon"),
+                            ]
+                            .into_iter()
+                            .map(|(tid, label, ic)| {
+                                let active = self.onboarding_theme == tid;
+                                let next_t = tid.to_string();
+                                h_flex()
+                                    .id(SharedString::from(format!("ob-theme-{tid}")))
+                                    .flex_1()
+                                    .p(px(12.0))
+                                    .rounded(px(R_CARD))
+                                    .cursor_pointer()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(8.0))
+                                    .bg(pal.paper_bg)
+                                    .when(active, |el| el.border(px(1.5)).border_color(pal.accent))
+                                    .when(!active, |el| {
+                                        el.border_1()
+                                            .border_color(pal.border_subtle)
+                                            .hover(move |s| s.bg(pal.wash))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.onboarding_theme = next_t.clone();
+                                        let dark = match next_t.as_str() {
+                                            "dark" => true,
+                                            "light" => false,
+                                            _ => detect_system_dark_mode(),
+                                        };
+                                        this.theme_mode = next_t.clone();
+                                        this.set_appearance(dark, this.onboarding_accent.clone(), window, cx);
+                                    }))
+                                    .child(
+                                        lucide_svg(ic, 16.0)
+                                            .text_color(if active { pal.accent_text } else { pal.text_secondary }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.8))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if active { pal.accent_text } else { pal.text_primary })
+                                            .child(label),
+                                    )
+                            }),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .p(px(12.0))
+                        .rounded(px(R_CARD))
+                        .bg(pal.paper_bg)
+                        .border_1()
+                        .border_color(pal.border_hairline)
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(px(12.8))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_secondary)
+                                .child("主题强调色（点击实时预览）"),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(px(7.0))
+                                .items_center()
+                                .children(ACCENT_PRESETS.iter().map(|spec| {
+                                    let active = self.onboarding_accent == spec.id;
+                                    let aid = spec.id.to_string();
+                                    let dot_hex = if pal.dark { spec.dark_hex } else { spec.hex };
+                                    let tip_s = spec.label_zh;
+                                    div()
+                                        .id(SharedString::from(format!("ob-acc-{}", spec.id)))
+                                        .size(px(26.0))
+                                        .rounded(px(99.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .when(active, |el| el.border_2().border_color(rgb(dot_hex)))
+                                        .when(!active, |el| {
+                                            el.border_1()
+                                                .border_color(gpui_kit::transparent_black())
+                                                .hover(move |s| s.border_color(pal.border_strong))
+                                        })
+                                        .tooltip(move |w, cx| Tooltip::new(tip_s).build(w, cx))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.onboarding_accent = aid.clone();
+                                            this.set_appearance(this.dark, aid.clone(), window, cx);
+                                        }))
+                                        .child(div().size(px(18.0)).rounded(px(99.0)).bg(rgb(dot_hex)))
+                                }))
+                                .child(
+                                    div()
+                                        .pl(px(4.0))
+                                        .text_size(px(12.2))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child(ob_accent_label),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+            // ── Step 4: 开箱实战 4 条秘籍 & 启程 ──
+            _ => {
+                let tips: &[(&str, &str, &str)] = &[
+                    ("image", "Picasa 极速看图器一键接管", "在「Picasa 看图器」页面可一键设为 Windows 默认看图工具，支持 41 种常规/RAW/HDR 格式与毫秒秒开"),
+                    ("text-cursor-input", "快捷短语 ;date / ;now 开箱即用", "在任意应用输入 ;date 或 ;now 即可瞬间展开日期与时间，内置 15 枚动态宏并随时可自定义或关闭"),
+                    ("cloud", "三通道端到端加密云备份", "在「常规设置」开启 OneDrive / WebDAV / S3-R2-OSS 加密云备份（AES-256-GCM），多台电脑一键同步配置"),
+                    ("layers", "模块化按需独立启停", "每一项功能模块都可在「功能模块」或托盘随时单独开关；停用即卸载、零钩子、零后台常驻占用"),
+                ];
+                v_flex()
+                    .gap(px(9.0))
+                    .children(tips.iter().map(|(ic, title, desc)| {
+                        h_flex()
+                            .p(px(12.0))
+                            .rounded(px(R_CARD))
+                            .bg(pal.paper_bg)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .gap(px(11.0))
+                            .items_start()
+                            .child(
+                                div()
+                                    .size(px(30.0))
+                                    .rounded(px(R_CONTROL))
+                                    .bg(pal.accent_soft)
+                                    .border_1()
+                                    .border_color(pal.accent_border)
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(lucide_svg(ic, 15.0).text_color(pal.accent_text)),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .gap(px(2.5))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(*title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .line_height(px(18.0))
+                                            .text_color(pal.text_muted)
+                                            .child(*desc),
+                                    ),
+                            )
+                    }))
+                    .into_any_element()
+            }
+        };
+
+        v_flex()
+            .w_full()
+            .h_full()
+            .max_h(px(666.0))
+            .p(px(20.0))
+            .gap(px(14.0))
+            // 顶部标题与「跳过引导」
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        v_flex()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(16.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(step_meta[step_idx].0),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.2))
+                                    .text_color(pal.text_muted)
+                                    .child(format!("步骤 {} / {} · {}", step_idx + 1, TOTAL_STEPS, step_meta[step_idx].1)),
+                            ),
+                    )
+                    .child(
+                        std_button("ob-skip-btn", "跳过引导", BTN_H_COMPACT)
+                            .ghost()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.complete_onboarding_and_close(false, window, cx);
+                            })),
+                    ),
+            )
+            // 5 段可点击顶进度条
+            .child(
+                h_flex()
+                    .gap(px(6.0))
+                    .children((0..TOTAL_STEPS).map(|i| {
+                        let passed = (i as usize) <= step_idx;
+                        div()
+                            .id(SharedString::from(format!("ob-bar-{i}")))
+                            .flex_1()
+                            .h(px(3.5))
+                            .rounded(px(99.0))
+                            .cursor_pointer()
+                            .bg(if passed { pal.accent } else { pal.control_track })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.active_modal = Some(ActiveModal::Onboarding { step: i });
+                                cx.notify();
+                            }))
+                    })),
+            )
+            // 主体内容（支持小屏滚动）
+            .child(
+                div()
+                    .id("ob-body-scroll")
+                    .flex_1()
+                    .min_h(px(260.0))
+                    .max_h(px(460.0))
+                    .overflow_y_scrollbar()
+                    .child(div().pr(px(4.0)).child(step_body)),
+            )
+            // 底部圆点进度条 + 上一步 / 下一步 / 开始使用
+            .child(
+                h_flex()
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(pal.divider)
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .gap(px(6.0))
+                            .items_center()
+                            .children((0..TOTAL_STEPS).map(|i| {
+                                let cur = (i as usize) == step_idx;
+                                div()
+                                    .id(SharedString::from(format!("ob-dot-{i}")))
+                                    .w(px(if cur { 22.0 } else { 8.0 }))
+                                    .h(px(8.0))
+                                    .rounded(px(99.0))
+                                    .cursor_pointer()
+                                    .bg(if cur { pal.accent } else { pal.border_strong })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.active_modal = Some(ActiveModal::Onboarding { step: i });
+                                        cx.notify();
+                                    }))
+                            }))
+                            .child(
+                                div()
+                                    .pl(px(6.0))
+                                    .text_size(px(11.8))
+                                    .text_color(pal.text_muted)
+                                    .child("支持键盘 ← / → 切步"),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(8.0))
+                            .child(
+                                std_button("ob-prev", "上一步", BTN_H_STANDARD)
+                                    .outline()
+                                    .when(step_idx == 0, |b| b.disabled(true))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if step_idx > 0 {
+                                            this.active_modal = Some(ActiveModal::Onboarding {
+                                                step: (step_idx - 1) as u8,
+                                            });
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .child(if step_idx < (TOTAL_STEPS - 1) as usize {
+                                std_button("ob-next", "下一步", BTN_H_STANDARD)
+                                    .primary()
+                                    .icon(t3k_btn_icon("chevron-right"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.active_modal = Some(ActiveModal::Onboarding {
+                                            step: (step_idx + 1) as u8,
+                                        });
+                                        cx.notify();
+                                    }))
+                            } else {
+                                std_button("ob-finish", "开始使用 Tools3000", BTN_H_STANDARD)
+                                    .primary()
+                                    .icon(t3k_btn_icon("check"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.complete_onboarding_and_close(true, window, cx);
+                                    }))
+                            }),
+                    ),
+            )
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 4. WindowPickerModal — 3 秒抓前台窗 + 运行中窗口 + 22 款 4 分类软件预设
+    // ═════════════════════════════════════════════════════════════════════════
+    fn apply_window_picker_selection(
+        &mut self,
+        target_tag: &str,
+        raw_proc: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let procs = split_process_entries(raw_proc);
+        if procs.is_empty() {
+            self.toast_text = Some(("未获取到有效进程名".into(), true));
+            cx.notify();
+            return;
+        }
+        if target_tag == "global_excl" {
+            for p in &procs {
+                if !self.global_exclusions.iter().any(|e| e.eq_ignore_ascii_case(p)) {
+                    self.global_exclusions.push(p.clone());
+                }
+            }
+            let next_list = self.global_exclusions.clone();
+            self.invoke_host_action(
+                "hotkey.setGlobalExclusions",
+                json!({ "apps": next_list }),
+                format!("已添加至全局免打扰黑名单：{}", procs.join(", ")),
+                cx,
+            );
+            self.active_modal = None;
+        } else if let Some(hk_name) = target_tag.strip_prefix("hotkey_excl:") {
+            let entry = self
+                .per_hotkey_exclusions
+                .entry(hk_name.to_string())
+                .or_default();
+            for p in &procs {
+                if !entry.iter().any(|e| e.eq_ignore_ascii_case(p)) {
+                    entry.push(p.clone());
+                }
+            }
+            let next_apps = entry.clone();
+            let hk_owned = hk_name.to_string();
+            self.invoke_host_action_and_refresh(
+                "hotkey.setHotkeyExclusions",
+                json!({ "name": hk_owned, "apps": next_apps }),
+                format!("已为「{}」添加避让进程：{}", resolve_hotkey_display_name(hk_name, true), procs.join(", ")),
+                "hotkeys",
+                cx,
+            );
+            self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
+            self.active_modal = Some(ActiveModal::HotkeyExclusion {
+                hotkey_name: hk_name.to_string(),
+            });
+        } else {
+            self.ui_strings
+                .insert(format!("picked_app:{target_tag}"), raw_proc.trim().to_string());
+            self.toast_text = Some((format!("已选定目标应用：{}", raw_proc.trim()), false));
+            self.active_modal = None;
+        }
+        cx.notify();
+    }
+
+    fn render_window_picker_modal(
+        &mut self,
+        target_tag: String,
+        title: String,
+        pal: GpuiPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        // 消费 3 秒抓前台窗结果
+        if let Some(fg) = self.domains.remove("__wp_fg_info") {
+            self.ui_strings.remove("wp_countdown");
+            let ok = fg.get("success").and_then(Value::as_bool).unwrap_or(false);
+            let proc_name = fg
+                .get("processName")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if ok && !proc_name.is_empty() {
+                self.ui_strings.insert("wp_last_picked".into(), proc_name.clone());
+                self.apply_window_picker_selection(&target_tag, &proc_name, cx);
+            } else {
+                self.toast_text = Some(("未检测到有效前台窗口，请重试或从下方列表点选".into(), true));
+            }
+        }
+
+        let countdown = self
+            .ui_strings
+            .get("wp_countdown")
+            .and_then(|s| s.parse::<u8>().ok());
+        let active_tab = self
+            .ui_strings
+            .get("wp_tab")
+            .cloned()
+            .unwrap_or_else(|| "running".to_string());
+        let preset_cat = self
+            .ui_strings
+            .get("wp_preset_cat")
+            .cloned()
+            .unwrap_or_else(|| "all".to_string());
+
+        let filter_inp = self.get_or_create_input(
+            "wp-filter-input",
+            "过滤窗口标题、进程名或常用软件...",
+            window,
+            cx,
+        );
+        let manual_inp = self.get_or_create_input(
+            "wp-manual-input",
+            "或直接输入进程名（支持分号批量，如 cs2.exe;Photoshop.exe）",
+            window,
+            cx,
+        );
+        let q_lower = filter_inp.read(cx).value().trim().to_ascii_lowercase();
+
+        // 去重并过滤当前运行窗口
+        let mut seen_proc = std::collections::HashSet::new();
+        let running_windows: Vec<(String, String, String)> = self
+            .open_windows
+            .iter()
+            .filter_map(|w| {
+                let proc_n = w.get("processName").and_then(Value::as_str).unwrap_or("").trim();
+                let title_s = w.get("title").and_then(Value::as_str).unwrap_or("").trim();
+                let cls_s = w.get("windowClass").and_then(Value::as_str).unwrap_or("").trim();
+                if proc_n.is_empty() {
+                    return None;
+                }
+                if !q_lower.is_empty()
+                    && !proc_n.to_ascii_lowercase().contains(&q_lower)
+                    && !title_s.to_ascii_lowercase().contains(&q_lower)
+                    && !cls_s.to_ascii_lowercase().contains(&q_lower)
+                {
+                    return None;
+                }
+                let dedup_k = format!("{}|{}", proc_n.to_ascii_lowercase(), title_s.to_ascii_lowercase());
+                if !seen_proc.insert(dedup_k) {
+                    return None;
+                }
+                Some((
+                    if title_s.is_empty() { proc_n.to_string() } else { title_s.to_string() },
+                    proc_n.to_string(),
+                    cls_s.to_string(),
+                ))
+            })
+            .collect();
+
+        // 动态提取 COMMON_APP_PRESETS 分类
+        let mut preset_cats: Vec<&'static str> = vec!["all"];
+        for p in COMMON_APP_PRESETS {
+            if !preset_cats.contains(&p.category) {
+                preset_cats.push(p.category);
+            }
+        }
+        let filtered_presets: Vec<_> = COMMON_APP_PRESETS
+            .iter()
+            .filter(|p| preset_cat == "all" || p.category == preset_cat)
+            .filter(|p| {
+                q_lower.is_empty()
+                    || p.label.to_ascii_lowercase().contains(&q_lower)
+                    || p.process.to_ascii_lowercase().contains(&q_lower)
+                    || p.category.to_ascii_lowercase().contains(&q_lower)
+            })
+            .collect();
+
+        let tag_for_manual = target_tag.clone();
+        let manual_for_btn = manual_inp.clone();
+
+        v_flex()
+            .w_full()
+            .h_full()
+            .max_h(px(646.0))
+            .p(px(18.0))
+            .gap(px(12.0))
+            // 顶部栏
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        v_flex()
+                            .gap(px(1.5))
+                            .child(
+                                div()
+                                    .text_size(px(15.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(if title.is_empty() { "选择目标应用程序".to_string() } else { title }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(pal.text_muted)
+                                    .child("支持 3 秒倒计时抓取前台窗口、点选运行中进程或 22 款常用软件预设"),
+                            ),
+                    )
+                    .child(
+                        icon_button("close-wp", "x", "关闭 (Esc)", BTN_H_COMPACT)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ui_strings.remove("wp_countdown");
+                                this.active_modal = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            // 3 秒倒计时抓前台窗控制条
+            .child(
+                h_flex()
+                    .p(px(11.0))
+                    .rounded(px(R_CARD))
+                    .bg(if countdown.is_some() { pal.accent_soft } else { pal.surface_elevated })
+                    .border_1()
+                    .border_color(if countdown.is_some() { pal.accent_border } else { pal.border_hairline })
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(lucide_svg("compass", 15.0).text_color(pal.accent_text))
+                            .child(
+                                div()
+                                    .text_size(px(12.4))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_primary)
+                                    .child(if let Some(sec) = countdown {
+                                        format!("请在 {sec} 秒内切换到目标软件窗口，倒计时结束自动识别...")
+                                    } else {
+                                        "不清楚目标软件的进程名？点击右侧按钮后切到目标窗口即可自动抓取".to_string()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(6.0))
+                            .child(
+                                std_button("wp-refresh-wins", "刷新运行窗口", BTN_H_COMPACT)
+                                    .outline()
+                                    .icon(t3k_btn_icon("refresh-cw"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
+                                        this.toast_text = Some(("已刷新当前运行中的窗口列表".into(), false));
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                std_button(
+                                    "wp-grab-fg",
+                                    if let Some(sec) = countdown {
+                                        format!("{sec}s 识别中...")
+                                    } else {
+                                        "3 秒抓取前台窗口".to_string()
+                                    },
+                                    BTN_H_COMPACT,
+                                )
+                                .primary()
+                                .disabled(countdown.is_some())
+                                .icon(t3k_btn_icon("compass"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !is_ipc_connected() {
+                                        this.toast_text = Some(("独立预览模式无法抓取前台窗口".into(), true));
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.ui_strings.insert("wp_countdown".into(), "3".into());
+                                    this.toast_text = Some(("3 秒窗口抓取已启动，请立即切到目标软件窗口...".into(), false));
+                                    cx.notify();
+                                    let q_dom = this.pending_domain_updates.clone();
+                                    let dirty = this.async_dirty.clone();
+                                    cx.spawn(async move |weak, cx| {
+                                        for next_sec in [2u8, 1u8] {
+                                            cx.background_executor().timer(Duration::from_secs(1)).await;
+                                            let alive = weak
+                                                .update(cx, |view, cx| {
+                                                    if view.ui_strings.contains_key("wp_countdown") {
+                                                        view.ui_strings.insert("wp_countdown".into(), next_sec.to_string());
+                                                        cx.notify();
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                })
+                                                .unwrap_or(false);
+                                            if !alive {
+                                                return;
+                                            }
+                                        }
+                                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                                        let still_waiting = weak
+                                            .update(cx, |view, _| view.ui_strings.contains_key("wp_countdown"))
+                                            .unwrap_or(false);
+                                        if still_waiting {
+                                            call_rpc("settings", "window.getForegroundInfo", json!({}), move |val| {
+                                                if let Ok(mut g) = q_dom.lock() {
+                                                    g.push(("__wp_fg_info".to_string(), val));
+                                                }
+                                                dirty.store(true, Ordering::Release);
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                })),
+                            ),
+                    ),
+            )
+            // 切页与过滤栏
+            .child(
+                h_flex()
+                    .gap(px(8.0))
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        segmented_track(pal)
+                            .child(
+                                segmented_item(
+                                    "wp-tab-running",
+                                    format!("运行中窗口 ({})", running_windows.len()),
+                                    active_tab == "running",
+                                    26.0,
+                                    pal,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ui_strings.insert("wp_tab".into(), "running".into());
+                                    this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                segmented_item(
+                                    "wp-tab-presets",
+                                    format!("常用软件预设 ({})", COMMON_APP_PRESETS.len()),
+                                    active_tab == "presets",
+                                    26.0,
+                                    pal,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ui_strings.insert("wp_tab".into(), "presets".into());
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(div().flex_1().min_w(px(180.0)).child(Input::new(&filter_inp).cleanable(true))),
+            )
+            // 主列表区（可滚动）
+            .child(
+                div()
+                    .id("wp-list-scroll")
+                    .flex_1()
+                    .min_h(px(220.0))
+                    .max_h(px(330.0))
+                    .overflow_y_scrollbar()
+                    .child(if active_tab == "running" {
+                        if running_windows.is_empty() {
+                            v_flex()
+                                .w_full()
+                                .py(px(36.0))
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(lucide_svg("app-window", 22.0).text_color(pal.text_muted))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(pal.text_muted)
+                                        .child("暂未扫描到匹配的运行中窗口，可切换至「常用软件预设」或点上方刷新"),
+                                )
+                                .into_any_element()
+                        } else {
+                            let rows_cnt = running_windows.len().div_ceil(2);
+                            v_flex()
+                                .pr(px(6.0))
+                                .gap(px(6.0))
+                                .children((0..rows_cnt).map(|ri| {
+                                    let left = &running_windows[ri * 2];
+                                    let right = running_windows.get(ri * 2 + 1);
+                                    let mk_item = |idx_k: usize, (wtitle, wproc, wcls): &(String, String, String)| {
+                                        let p_sel = wproc.clone();
+                                        let t_sel = target_tag.clone();
+                                        let tip = format!("窗口：{wtitle}\n进程：{wproc}\n类名：{wcls}");
+                                        h_flex()
+                                            .id(SharedString::from(format!("wp-win-{idx_k}")))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .p(px(9.0))
+                                            .rounded(px(R_CONTROL))
+                                            .bg(pal.paper_bg)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
+                                            .cursor_pointer()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.apply_window_picker_selection(&t_sel, &p_sel, cx);
+                                            }))
+                                            .child(
+                                                div()
+                                                    .size(px(26.0))
+                                                    .rounded(px(R_CHIP))
+                                                    .bg(pal.surface_elevated)
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(lucide_svg(app_icon_for_process(wproc), 13.5).text_color(pal.text_secondary)),
+                                            )
+                                            .child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(1.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.4))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.text_primary)
+                                                            .overflow_hidden()
+                                                            .child(wtitle.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.8))
+                                                            .text_color(pal.text_muted)
+                                                            .child(wproc.clone()),
+                                                    ),
+                                            )
+                                    };
+                                    h_flex()
+                                        .gap(px(6.0))
+                                        .child(mk_item(ri * 2, left))
+                                        .when_some(right, |r, it| r.child(mk_item(ri * 2 + 1, it)))
+                                        .when(right.is_none(), |r| r.child(div().flex_1()))
+                                }))
+                                .into_any_element()
+                        }
+                    } else {
+                        v_flex()
+                            .pr(px(6.0))
+                            .gap(px(10.0))
+                            .child(
+                                h_flex()
+                                    .gap(px(5.0))
+                                    .flex_wrap()
+                                    .children(preset_cats.into_iter().map(|cat| {
+                                        let active = preset_cat == cat;
+                                        let lbl = if cat == "all" { "全部分类" } else { cat };
+                                        let nc = cat.to_string();
+                                        selectable_chip(
+                                            SharedString::from(format!("wp-pcat-{cat}")),
+                                            lbl,
+                                            active,
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.ui_strings.insert("wp_preset_cat".into(), nc.clone());
+                                            cx.notify();
+                                        }))
+                                    })),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .flex_wrap()
+                                    .children(filtered_presets.into_iter().enumerate().map(|(pi, preset)| {
+                                        let proc_s = preset.process.to_string();
+                                        let t_sel = target_tag.clone();
+                                        let tip = format!("{} ({})", preset.label, preset.process);
+                                        h_flex()
+                                            .id(SharedString::from(format!("wp-preset-{pi}")))
+                                            .px(px(10.0))
+                                            .py(px(7.0))
+                                            .rounded(px(R_CONTROL))
+                                            .bg(pal.paper_bg)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
+                                            .cursor_pointer()
+                                            .gap(px(7.0))
+                                            .items_center()
+                                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.apply_window_picker_selection(&t_sel, &proc_s, cx);
+                                            }))
+                                            .child(lucide_svg(app_icon_for_process(preset.process), 13.5).text_color(pal.accent_text))
+                                            .child(
+                                                v_flex()
+                                                    .gap(px(1.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.3))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.text_primary)
+                                                            .child(preset.label),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.8))
+                                                            .text_color(pal.text_muted)
+                                                            .child(preset.process),
+                                                    ),
+                                            )
+                                    })),
+                            )
+                            .into_any_element()
+                    }),
+            )
+            // 底部手动补录进程栏
+            .child(
+                h_flex()
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(pal.divider)
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(div().flex_1().child(Input::new(&manual_inp).cleanable(true)))
+                    .child(
+                        std_button("wp-manual-add", "确定使用", BTN_H_STANDARD)
+                            .primary()
+                            .icon(t3k_btn_icon("check"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let raw = manual_for_btn.read(cx).value().trim().to_string();
+                                if raw.is_empty() {
+                                    this.toast_text = Some(("请先输入进程名或从上方列表点选".into(), true));
+                                    cx.notify();
+                                    return;
+                                }
+                                manual_for_btn.update(cx, |s, cx| s.set_value("", window, cx));
+                                this.apply_window_picker_selection(&tag_for_manual, &raw, cx);
+                            })),
+                    ),
+            )
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 5. HotkeyExclusionModal — 单条全局热键按应用自动避让管理
+    // ═════════════════════════════════════════════════════════════════════════
+    fn save_single_hotkey_exclusions(
+        &mut self,
+        hotkey_name: &str,
+        next_apps: Vec<String>,
+        msg: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.per_hotkey_exclusions
+            .insert(hotkey_name.to_string(), next_apps.clone());
+        // 同步更新内存热键列表里的 excludedApps 便于即刻显示数量
+        for item in &mut self.hotkeys_list {
+            if item.get("name").and_then(Value::as_str) == Some(hotkey_name) {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("excludedApps".into(), json!(next_apps));
+                }
+            }
+        }
+        self.invoke_host_action_and_refresh(
+            "hotkey.setHotkeyExclusions",
+            json!({ "name": hotkey_name, "apps": next_apps }),
+            msg,
+            "hotkeys",
+            cx,
+        );
+        self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
+        cx.notify();
+    }
+
+    fn render_hotkey_exclusion_modal(
+        &mut self,
+        hotkey_name: String,
+        pal: GpuiPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let disp_name = resolve_hotkey_display_name(&hotkey_name, true);
+
+        // 优先读 per_hotkey_exclusions，缺失时兜底读 hotkeys_list 中该条目的 excludedApps
+        let mut apps: Vec<String> = self
+            .per_hotkey_exclusions
+            .get(&hotkey_name)
+            .cloned()
+            .unwrap_or_default();
+        if apps.is_empty() {
+            if let Some(arr) = self
+                .hotkeys_list
+                .iter()
+                .find(|it| it.get("name").and_then(Value::as_str) == Some(hotkey_name.as_str()))
+                .and_then(|it| it.get("excludedApps"))
+                .and_then(Value::as_array)
+            {
+                apps = arr.iter().filter_map(Value::as_str).map(String::from).collect();
+            }
+        }
+
+        let add_inp = self.get_or_create_input(
+            "hk-excl-add-input",
+            "输入进程名（支持逗号/分号批量，如 Photoshop.exe;Code.exe）",
+            window,
+            cx,
+        );
+        let add_inp_btn = add_inp.clone();
+        let hk_for_add = hotkey_name.clone();
+        let hk_for_pick = hotkey_name.clone();
+        let apps_for_add = apps.clone();
+        let disp_for_pick = disp_name.clone();
+
+        // 精选常用游戏 / IDE / 设计软件一键芯片
+        let quick_presets: Vec<_> = COMMON_APP_PRESETS
+            .iter()
+            .filter(|p| matches!(p.category, "开发工具" | "设计建模" | "热门游戏"))
+            .collect();
+
+        v_flex()
+            .w_full()
+            .h_full()
+            .max_h(px(636.0))
+            .p(px(18.0))
+            .gap(px(12.0))
+            // 顶部栏
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        v_flex()
+                            .gap(px(2.5))
+                            .child(
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .text_size(px(15.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(format!("单热键应用避让 · {disp_name}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.5))
+                                            .py(px(1.0))
+                                            .rounded(px(R_CHIP))
+                                            .bg(pal.control_track)
+                                            .text_size(px(11.8))
+                                            .text_color(pal.text_muted)
+                                            .child(hotkey_name.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(pal.text_muted)
+                                    .child("当下列软件处于前台焦点时，自动让出此快捷键给目标软件，避免快捷键冲突"),
+                            ),
+                    )
+                    .child(
+                        icon_button("close-hk-excl", "x", "关闭 (Esc)", BTN_H_COMPACT)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_modal = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            // 添加输入框 + 从运行中窗口/预设拾取
+            .child(
+                h_flex()
+                    .gap(px(7.0))
+                    .items_center()
+                    .child(div().flex_1().child(Input::new(&add_inp).cleanable(true)))
+                    .child(
+                        std_button("hk-excl-add-btn", "添加", BTN_H_STANDARD)
+                            .primary()
+                            .icon(t3k_btn_icon("plus"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let raw = add_inp_btn.read(cx).value().trim().to_string();
+                                let items = split_process_entries(&raw);
+                                if items.is_empty() {
+                                    this.toast_text = Some(("请先输入要避让的进程名（如 Photoshop.exe）".into(), true));
+                                    cx.notify();
+                                    return;
+                                }
+                                let mut next = apps_for_add.clone();
+                                for p in &items {
+                                    if !next.iter().any(|e| e.eq_ignore_ascii_case(p)) {
+                                        next.push(p.clone());
+                                    }
+                                }
+                                add_inp_btn.update(cx, |s, cx| s.set_value("", window, cx));
+                                this.save_single_hotkey_exclusions(
+                                    &hk_for_add,
+                                    next,
+                                    format!("已添加避让进程：{}", items.join(", ")),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        std_button("hk-excl-pick-win", "从运行窗口/预设拾取", BTN_H_STANDARD)
+                            .outline()
+                            .icon(t3k_btn_icon("compass"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_window_picker_modal(
+                                    format!("hotkey_excl:{hk_for_pick}"),
+                                    format!("为「{disp_for_pick}」选择要避让的应用"),
+                                    cx,
+                                );
+                            })),
+                    ),
+            )
+            // 可滚动内容：当前已排除进程芯片 + 常用游戏/IDE 快捷芯片
+            .child(
+                div()
+                    .id("hk-excl-scroll")
+                    .flex_1()
+                    .min_h(px(200.0))
+                    .max_h(px(390.0))
+                    .overflow_y_scrollbar()
+                    .child(
+                        v_flex()
+                            .pr(px(6.0))
+                            .gap(px(14.0))
+                            .child(
+                                elevated_card(pal)
+                                    .p(px(12.0))
+                                    .gap(px(9.0))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child(format!("已配置避让进程 ({})", apps.len())),
+                                            )
+                                            .when(!apps.is_empty(), |r| {
+                                                let hk_clr = hotkey_name.clone();
+                                                r.child(
+                                                    std_button("hk-excl-clear-all", "全部清空", BTN_H_COMPACT)
+                                                        .ghost()
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.save_single_hotkey_exclusions(
+                                                                &hk_clr,
+                                                                Vec::new(),
+                                                                "已清空该热键的全部应用避让规则".into(),
+                                                                cx,
+                                                            );
+                                                        })),
+                                                )
+                                            }),
+                                    )
+                                    .child(if apps.is_empty() {
+                                        div()
+                                            .py(px(8.0))
+                                            .text_size(px(12.0))
+                                            .text_color(pal.text_muted)
+                                            .child("暂无专属避让进程；该热键在全部非全局黑名单应用中均正常生效")
+                                            .into_any_element()
+                                    } else {
+                                        h_flex()
+                                            .gap(px(6.0))
+                                            .flex_wrap()
+                                            .children(apps.iter().enumerate().map(|(i, app)| {
+                                                let app_rm = app.clone();
+                                                let hk_rm = hotkey_name.clone();
+                                                let cur_apps = apps.clone();
+                                                h_flex()
+                                                    .px(px(8.0))
+                                                    .py(px(4.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .bg(pal.surface_elevated)
+                                                    .border_1()
+                                                    .border_color(pal.border_subtle)
+                                                    .gap(px(6.0))
+                                                    .items_center()
+                                                    .child(lucide_svg(app_icon_for_process(app), 12.5).text_color(pal.text_secondary))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.2))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.text_primary)
+                                                            .child(app.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!("hk-excl-rm-{i}")))
+                                                            .size(px(18.0))
+                                                            .rounded(px(4.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .cursor_pointer()
+                                                            .hover(move |s| s.bg(pal.wash))
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                let mut next = cur_apps.clone();
+                                                                next.retain(|a| !a.eq_ignore_ascii_case(&app_rm));
+                                                                this.save_single_hotkey_exclusions(
+                                                                    &hk_rm,
+                                                                    next,
+                                                                    format!("已移除避让进程：{app_rm}"),
+                                                                    cx,
+                                                                );
+                                                            }))
+                                                            .child(lucide_svg("x", 11.5).text_color(pal.text_muted)),
+                                                    )
+                                            }))
+                                            .into_any_element()
+                                    }),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap(px(7.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.2))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child("常见开发 / 设计 / 游戏软件一键切换"),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap(px(6.0))
+                                            .flex_wrap()
+                                            .children(quick_presets.into_iter().enumerate().map(|(pi, preset)| {
+                                                let preset_procs = split_process_entries(preset.process);
+                                                let all_added = !preset_procs.is_empty()
+                                                    && preset_procs
+                                                        .iter()
+                                                        .all(|pp| apps.iter().any(|a| a.eq_ignore_ascii_case(pp)));
+                                                let hk_q = hotkey_name.clone();
+                                                let cur_apps = apps.clone();
+                                                let lbl = preset.label;
+                                                selectable_chip(
+                                                    SharedString::from(format!("hk-excl-qp-{pi}")),
+                                                    lbl,
+                                                    all_added,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let mut next = cur_apps.clone();
+                                                    if all_added {
+                                                        next.retain(|a| !preset_procs.iter().any(|pp| a.eq_ignore_ascii_case(pp)));
+                                                        this.save_single_hotkey_exclusions(
+                                                            &hk_q,
+                                                            next,
+                                                            format!("已取消避让：{lbl}"),
+                                                            cx,
+                                                        );
+                                                    } else {
+                                                        for pp in &preset_procs {
+                                                            if !next.iter().any(|a| a.eq_ignore_ascii_case(pp)) {
+                                                                next.push(pp.clone());
+                                                            }
+                                                        }
+                                                        this.save_single_hotkey_exclusions(
+                                                            &hk_q,
+                                                            next,
+                                                            format!("已一键加入避让：{lbl}"),
+                                                            cx,
+                                                        );
+                                                    }
+                                                }))
+                                            })),
+                                    ),
+                            ),
+                    ),
+            )
+            // 底部栏
+            .child(
+                h_flex()
+                    .pt(px(10.0))
+                    .border_t_1()
+                    .border_color(pal.divider)
+                    .items_center()
+                    .justify_between()
+                    .child(status_pill(
+                        if apps.is_empty() { pal.text_muted } else { pal.accent },
+                        format!("当前避让 {} 个进程", apps.len()),
+                        pal,
+                    ))
+                    .child(
+                        std_button("hk-excl-done", "完成", BTN_H_STANDARD)
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_modal = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+}
+
+fn this_view_mode_str(vm: SettingsViewMode) -> &'static str {
+    vm.as_str()
+}

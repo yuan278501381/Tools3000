@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-14] GPUI 0.3.0 全量 24 设置页 + 6 全局模态窗 + 全局秒搜窗 1:1 零遗漏深度对标重构与架构拆解 (`exp/ui-gpui`)
+- **1. 共享 SSOT 模型层与物理模块化拆分 (`settings_model/src/{changelog,catalog,schema}.rs`, `gpui_host/src/views/{settings_modals,settings_pages_system,settings_pages_media,settings_pages_control,search_view}.rs`)**：
+  - **更新日志单一事实源**：`tools3000_settings_model/build.rs` 编译期直嵌 `ui/src/generated/changelogData.json`（全量 50 双语正式发行版、0 截断），配套零正则行内 Markdown 解析器 (`changelog.rs`)；同时在 `catalog.rs` 沉淀 7 域热键中英文目录、51 条内置命令、22 款常用软件预设、15 枚真实短语宏与 41 枚真实 Picasa 格式，杜绝前端手抄漂移与伪造项；
+  - **高内聚物理拆解**：废除巨石单文件 `settings_pages_tools.rs`，将视图层拆分为 `settings_modals.rs`（6 模态窗）、`settings_pages_system.rs`（系统与洞察 7 页）、`settings_pages_media.rs`（媒体与文本 6 页）、`settings_pages_control.rs`（交互控制/窗管/搜索设置 10 页）与 `search_view.rs`（全局秒搜窗），全仓实现与旧版 WebView2 1:1 功能齐平与多项超越（如全量 `WindowManager` 虚拟桌面绑定、22 项 6 层透明内存治理矩阵、3 槽脱钩可视化隐私心跳、公历零日补齐 + `canvas` Fritsch-Carlson 单调三次贝塞尔平滑趋势曲线、真实 base64 PNG 截图历史网格与 15 项右键全套秒搜）。
+- **2. GPUI / Win32 两大高危工程暗坑根治 (`win32_shell/src/chrome.rs`, `search_view.rs`, `settings_modals.rs`, `settings_view.rs`)**：
+  - **暗坑 A（Win32 同步 `ShowWindow(SW_HIDE)` 在 GPUI 回调内引发重入吞键/卡死）**：`force_hide_hwnd` 若在 GPUI `intercept_keystrokes` / `observe_window_activation` / `on_click` 持有 `AppCell` 或 `Entity` 可变借用期间调用同步 `ShowWindow(SW_HIDE)`，会同步重入 `WndProc(WM_ACTIVATE)` 破坏事件循环（曾在 `e2e:lifecycle` 暴露为 `Esc` 无法隐藏搜索窗）。现统一升级为异步无重入 **`ShowWindowAsync(hwnd, SW_HIDE)`**；同时为 `SearchAppView` 增设 450ms `shown_at` 冷启聚焦宽限期，并将 `apply_window_preset` 的 `SetWindowPos` 延后至下一消息循环；
+  - **暗坑 B（GPUI `h_flex()` 默认 `items_center` 与多段 `div` 拼接长中文横溢）**：在 `WhatsNewModal` 中，`h_flex()` 默认垂直居中会截断双栏滚动视图顶部，且将长中文拆入 `h_flex().flex_wrap().child(div().child(text))` 会因 `max-content` 拒绝折行而撞穿右侧卡片与社区致谢胶囊；统一改为顶对齐 `items_start()` 容器 + **`StyledText::new(...).with_highlights(...)`** 原生 CJK/Latin 自动折行富文本引擎，并给所有并排 `.flex_1()` 卡片补齐 `.min_w_0().overflow_hidden()`；
+  - **暗坑 C（异步拉数前 `TextInput` 空白冻结与切页滚动条残留）**：为 `ensure_setting_input` 建立 `text_input_last_backend` 差异同步（后端回包自动刷新未改输入框并正确格式化 JSON 数组），为右侧设置主画布挂载 `ScrollHandle` + `vertical_scrollbar` 在切页/切子分页时强制 `set_offset(0, 0)`。
+- **3. 跨页 P0 协议纠偏与全链路真机验收**：
+  - 一次性清零多处隐性协议错位：`translate.updateSettings` 免费源修正为 `"free_auto"`、`windowManager` 无关窗动作修正为 `"minimize_to_tray"`、MCP 配置修正为 `{"mcpServers":{"tools3000-search":{"command":"...","args":["mcp"]}}}`、`UpdateChecker` 安装态识别 `readyToInstall`、`FeedbackDiagnosticService` 类型枚举修正为 `"bug"|"feature"|"performance"|"other"`、`SearchResult` 精确解析 64 位 Windows FILETIME 本地时间与 `batchGetIcons` 原生 Shell 图标、`KeyboardRemapper` 修复无 `id` 规则编辑重复克隆 Bug；
+  - 验收闭环：离线 Rust 单测 59/59（0 Error / 0 Warning）、C++ 7 域单测全绿、Authenticode 签名、Defender 0 威胁、无缓存打包冒烟 6.89s PASS、5/5 E2E（`e2e:lifecycle` 12.44s PASS），静默覆盖安装至 `C:\Program Files\Tools3000\` 并完成 22 张 150% DPI 真机交互逐帧验收（运行日志 0 ERROR）。
+
 ### [2026-12-14] GPUI 0.3.0 七大实机痛点根治（TitleBar 吞点击 / To Do 重开卡死 / MS To Do 全字段保序同步 / 24 页 RPC 闭环 / 按键统计·改键·手势全真复刻 / 左侧栏视觉平衡）(`exp/ui-gpui`)
 - **1. 根治「To Do 打开关闭再打开整进程永久卡死」与多窗重入 (`src/ui_gpui/gpui_host/src/main.rs`)**：
   - **致命根因（Rust 2021 `if let` 临时 `Ref<T>` 生命周期暗坑）**：`open_or_focus_settings`/`search`/`todo`、`toggle_tray_window` 与 `show_superpanel_window` 5 处均写成 `if let Some(handle) = wins.borrow().todo.clone() { ... wins.borrow_mut().todo = None; }`；Rust 2021 中 `wins.borrow()` 临时 `Ref<OpenWindows>` 存活至整个 `if let` 块结束，窗口关闭后二次重开进入分支执行 `borrow_mut()` 立即触发 `BorrowMutError` panic，而 `gpui-pre` `App::update` 异常逃逸后残留 `pending_updates >= 1` 与 `wake_posted = true`，直接永久死锁全部 GPUI 界面与异步任务；

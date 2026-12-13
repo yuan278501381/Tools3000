@@ -36,7 +36,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, SwitchToThisWindow, GWL_EXSTYLE, GWL_STYLE,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, SwitchToThisWindow, GWL_EXSTYLE, GWL_STYLE,
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
     HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SIZE_MINIMIZED, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
@@ -566,8 +566,10 @@ pub fn force_hide_hwnd(hwnd: HWND) {
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return;
     }
+    // 必须使用 ShowWindowAsync 而非同步 ShowWindow，防止在 GPUI/Slint 回调持有 AppCell/Entity
+    // 可变借用期间同步重入 WndProc(WM_ACTIVATE/WM_SHOWWINDOW) 引发 BorrowMutError 静默吞键或卡死。
     unsafe {
-        let _ = ShowWindow(hwnd, SW_HIDE);
+        let _ = ShowWindowAsync(hwnd, SW_HIDE);
     }
 }
 
