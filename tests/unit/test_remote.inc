@@ -488,11 +488,12 @@ TEST(RemoteMasterTest, HotkeyTunnelingInterception) {
 TEST(RemoteMasterTest, ImeSanitizerLifecycle) {
     auto& engine = RemoteMasterEngine::instance();
     engine.resetDefaults();
+    HWND dummyHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x87654321));
+    // 先锁定非远控 Mock 前台，避免宿主机测试期间恰好打开 VMware/ToDesk 在前台污染初始状态
+    engine.setMockForeground(dummyHwnd, false, "notepad.exe");
     auto sInit = engine.getSettings();
     sInit.enabled = true;
     engine.updateSettings(sInit);
-
-    HWND dummyHwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x87654321));
 
     // 初始状态未脱敏
     EXPECT_FALSE(engine.isImeSanitized());
@@ -507,6 +508,7 @@ TEST(RemoteMasterTest, ImeSanitizerLifecycle) {
 
     // 处于脱敏态时动态关闭脱敏配置：应立即退出脱敏状态
     engine.resetDefaults();
+    engine.setMockForeground(dummyHwnd, false, "notepad.exe");
     auto sReenable = engine.getSettings();
     sReenable.enabled = true;
     engine.updateSettings(sReenable);
@@ -582,8 +584,16 @@ TEST(RemoteMasterTest, InitializeReentrancyAndForegroundDetection) {
             bool ok = engine.initialize();
             EXPECT_TRUE(ok);
         });
-        // 自身进程的窗口绝不应被判定为远控
-        EXPECT_FALSE(engine.isRemoteForeground());
+        // 当 Windows 前台锁允许切到测试窗口时，自身进程的窗口绝不应被判定为远控；
+        // 若后台无权抢夺用户前台（如用户正使用 VMware/RDP），则仍校验自身进程绝不命中远控判定表。
+        if (GetForegroundWindow() == testWnd) {
+            EXPECT_FALSE(engine.isRemoteForeground());
+        } else {
+            const auto curSettings = engine.getSettings();
+            EXPECT_FALSE(RemoteMasterEngine::isRemoteProcessOrClass(
+                L"Tools3000Tests_Ui.exe", L"STATIC",
+                curSettings.targetProcesses, curSettings.targetClasses));
+        }
         DestroyWindow(testWnd);
     }
 

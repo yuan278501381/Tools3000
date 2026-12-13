@@ -26,7 +26,10 @@ param(
     [switch]$LocalOnly = $false,             # 仅本地演练发版 (不推送到远端 Git，不发布 GitHub Release)
     [switch]$SkipGitHubPublish = $false,     # 推送 Git 标签但跳过 GitHub Release 网页发布
     [switch]$CleanBuild = $false,            # 强制清理 build/、重新 npm ci 并清空第三方 DLL 签名缓存执行全量冷编译
-    [switch]$NoTestCache = $false            # 强制忽略 CAT-TIA 测试通过凭证，执行全量冷复验
+    [switch]$NoTestCache = $false,           # 强制忽略 CAT-TIA 测试通过凭证，执行全量冷复验
+    [switch]$PreRelease = $false,            # 发布 GitHub Pre-release 测试版（不合入 main、不更新 Scoop/Winget 与官网稳定直链、不标 latest）
+    [ValidateSet("alpha", "beta", "rc")]
+    [string]$PreReleaseChannel = "beta"      # Pre-release 预发布通道前缀（默认 beta -> X.Y.Z-beta.N）
 )
 
 $ErrorActionPreference = "Stop"
@@ -111,6 +114,10 @@ if ($Promote) {
     $StagedManifest = $StageCheck.Manifest
     $TargetVersion = [string]$StagedManifest.targetVersion
     $TargetTag = [string]$StagedManifest.targetTag
+    $IsPreRelease = $PreRelease -or ([bool]$StagedManifest.isPreRelease) -or ($TargetVersion -match '-(alpha|beta|rc)\.\d+$')
+    if ($IsPreRelease -and $OriginalBranch -eq "main") {
+        throw "安全拦截：严禁在 main 稳定主干直接晋升 Pre-release ($TargetTag)，请切换至 next 或独立重构分支。"
+    }
     $NotesFile = Join-Path $ScriptDir "docs\RELEASE_NOTES_$TargetTag.md"
     if (-not (Test-Path -LiteralPath $NotesFile -PathType Leaf)) {
         throw "晋升失败：找不到对应版本的发布说明文件 ($NotesFile)"
@@ -143,7 +150,9 @@ if ($Promote) {
     }
     Write-Host "[OK] 密码学晋升验真 100% 通过：源码树 ($($TreeHashNow.Substring(0,12)))、资产 SHA-256、签名与 ProductVersion=$TargetVersion 比特级一致！" -ForegroundColor Green
 
-    if ($OriginalBranch -ne "main") {
+    if ($IsPreRelease) {
+        Write-Host "[PRERELEASE] Pre-release 测试版零污染晋升：停留在当前演进分支 ($OriginalBranch)，严禁合并至 main 稳定主干" -ForegroundColor Yellow
+    } elseif ($OriginalBranch -ne "main") {
         Write-Host "[GIT] 切换至 main 分支并执行 --no-ff 显式合并（零重编晋升）..." -ForegroundColor Cyan
         git checkout main
         if ($LASTEXITCODE -ne 0) { throw "切换至 main 分支失败！" }
@@ -186,8 +195,13 @@ if (-not $CleanBuild -and (Test-Path -LiteralPath $CatTiaEngine -PathType Leaf) 
     Write-Host "[OK] Stage A 前置业务验证通过（版本无关凭证已落盘，Stage B 将零重复复用）" -ForegroundColor Green
 }
 
-# 2. 版本计算与唯一事实源更新（智能支持 Re-Stage：若 VERSION 已领先最新 Tag 且未建 Tag 则原地复用避免跳号）
-$LatestGitTag = @(git tag --sort=-v:refname 2>$null | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | Select-Object -First 1)
+# 2. 版本计算与唯一事实源更新（智能支持 Re-Stage 与 Pre-release 测试版通道）
+$RequestedPreRelease = $PreRelease -or ($Version -match '-(alpha|beta|rc)\.\d+$')
+if ($RequestedPreRelease -and $OriginalBranch -eq "main") {
+    throw "安全拦截：严禁在 main 稳定主干直接发布 Pre-release 测试版！请切换至 next 或专题重构分支后再执行。"
+}
+$LatestTagRegex = if ($RequestedPreRelease) { '^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$' } else { '^v\d+\.\d+\.\d+$' }
+$LatestGitTag = @(git tag --sort=-v:refname 2>$null | Where-Object { $_ -match $LatestTagRegex } | Select-Object -First 1)
 $LatestTagStr = if ($LatestGitTag.Count -gt 0) { [string]$LatestGitTag[0] } else { "" }
 $CurrentTagExists = (@(git tag --list "v$CurrentVersion" 2>$null).Count -gt 0)
 $VerDecision = Resolve-StageTargetVersion `
@@ -196,10 +210,14 @@ $VerDecision = Resolve-StageTargetVersion `
     -ExplicitVersion $Version `
     -LatestGitTag $LatestTagStr `
     -ExplicitBumpProvided ($PSBoundParameters.ContainsKey("Bump")) `
-    -CurrentTagAlreadyExists $CurrentTagExists
+    -CurrentTagAlreadyExists $CurrentTagExists `
+    -PreRelease $RequestedPreRelease `
+    -PreReleaseChannel $PreReleaseChannel
 $TargetVersion = $VerDecision.TargetVersion
+$TargetNumericCore = $VerDecision.NumericCore
+$IsPreRelease = [bool]$VerDecision.IsPreRelease
 $TargetTag = "v$TargetVersion"
-Write-Host "[INFO] 当前版本: v$CurrentVersion (最新已发布标签: $(if ($LatestTagStr) { $LatestTagStr } else { '无' }))" -ForegroundColor Yellow
+Write-Host "[INFO] 当前版本: v$CurrentVersion (通道: $(if ($IsPreRelease) { 'Pre-release 测试版' } else { 'Stable 正式版' }), 最新匹配标签: $(if ($LatestTagStr) { $LatestTagStr } else { '无' }))" -ForegroundColor Yellow
 if ($VerDecision.ReusedPreBumped) {
     Write-Host "[INFO] 检测到预升目标版本 $TargetTag 尚未发布，原地复用目标版本号（零跳号 Re-Stage）" -ForegroundColor Green
 } else {
@@ -375,12 +393,14 @@ if ($CurrentVersion -ne $TargetVersion) {
 }
 Write-Host "[OK] VERSION 已更新为: $TargetVersion" -ForegroundColor Green
 
-if ($TargetVersion -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
+$TargetParsedSemVer = Parse-Tools3000SemVer -VersionText $TargetVersion
+if ($null -eq $TargetParsedSemVer) {
     throw "目标版本号格式不合规: $TargetVersion"
 }
-$TargetMajor = [int]$Matches[1]
-$TargetMinor = [int]$Matches[2]
-$TargetPatch = [int]$Matches[3]
+$TargetMajor = $TargetParsedSemVer.Major
+$TargetMinor = $TargetParsedSemVer.Minor
+$TargetPatch = $TargetParsedSemVer.Patch
+$TargetNumericCore = $TargetParsedSemVer.NumericCore
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 function Write-TextIfChanged {
@@ -463,10 +483,10 @@ if (Test-Path -LiteralPath $ViewerRcPath) {
     $rcUpdated = $rcRaw
     $rcUpdated = [regex]::Replace($rcUpdated, '(?m)(^\s*FILEVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
     $rcUpdated = [regex]::Replace($rcUpdated, '(?m)(^\s*PRODUCTVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
-    $rcUpdated = [regex]::Replace($rcUpdated, '(VALUE\s+"FileVersion"\s*,\s*")[^"]+(")', "`${1}$TargetVersion.0`${2}")
+    $rcUpdated = [regex]::Replace($rcUpdated, '(VALUE\s+"FileVersion"\s*,\s*")[^"]+(")', "`${1}$TargetNumericCore.0`${2}")
     $rcUpdated = [regex]::Replace($rcUpdated, '(VALUE\s+"ProductVersion"\s*,\s*")[^"]+(")', "`${1}$TargetVersion`${2}")
     Write-TextIfChanged -Path $ViewerRcPath -Original $rcRaw -Updated $rcUpdated -Encoding $Utf8NoBom
-    Write-Host "[OK] src/viewer/viewer.rc 版本资源已同步为: $TargetVersion ($TargetVersion.0)" -ForegroundColor Green
+    Write-Host "[OK] src/viewer/viewer.rc 版本资源已同步为: $TargetVersion ($TargetNumericCore.0)" -ForegroundColor Green
 }
 
 $ViewerManifestPath = Join-Path $ScriptDir "src\viewer\viewer.manifest"
@@ -475,14 +495,14 @@ if (Test-Path -LiteralPath $ViewerManifestPath) {
     $manifestUpdated = [regex]::Replace(
         $manifestRaw,
         '(<assemblyIdentity\s+version=")[^"]+("[^>]*name="Yy1\.Tools3000\.PicasaViewer")',
-        "`${1}$TargetVersion.0`${2}",
+        "`${1}$TargetNumericCore.0`${2}",
         1
     )
-    if ($manifestUpdated -eq $manifestRaw -and $manifestRaw -notmatch "version=`"$([regex]::Escape($TargetVersion))\.0`"[^>]*name=`"Yy1\.Tools3000\.PicasaViewer`"") {
+    if ($manifestUpdated -eq $manifestRaw -and $manifestRaw -notmatch "version=`"$([regex]::Escape($TargetNumericCore))\.0`"[^>]*name=`"Yy1\.Tools3000\.PicasaViewer`"") {
         throw "无法在 src/viewer/viewer.manifest 中定位 Yy1.Tools3000.PicasaViewer 版本字段！"
     }
     Write-TextIfChanged -Path $ViewerManifestPath -Original $manifestRaw -Updated $manifestUpdated -Encoding $Utf8NoBom
-    Write-Host "[OK] src/viewer/viewer.manifest assemblyIdentity 版本已同步为: $TargetVersion.0" -ForegroundColor Green
+    Write-Host "[OK] src/viewer/viewer.manifest assemblyIdentity 版本已同步为: $TargetNumericCore.0" -ForegroundColor Green
 }
 
 # 同步更新 Rust WindowKit 窗口管理引擎版本号（Cargo.toml / Cargo.lock / window_kit.rc / window_kit.manifest）
@@ -518,10 +538,10 @@ if (Test-Path -LiteralPath $WindowKitRcPath) {
     $wkRcUpdated = $wkRcRaw
     $wkRcUpdated = [regex]::Replace($wkRcUpdated, '(?m)(^\s*FILEVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
     $wkRcUpdated = [regex]::Replace($wkRcUpdated, '(?m)(^\s*PRODUCTVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
-    $wkRcUpdated = [regex]::Replace($wkRcUpdated, '(VALUE\s+"FileVersion"\s*,\s*")[^"]+(")', "`${1}$TargetVersion.0`${2}")
+    $wkRcUpdated = [regex]::Replace($wkRcUpdated, '(VALUE\s+"FileVersion"\s*,\s*")[^"]+(")', "`${1}$TargetNumericCore.0`${2}")
     $wkRcUpdated = [regex]::Replace($wkRcUpdated, '(VALUE\s+"ProductVersion"\s*,\s*")[^"]+(")', "`${1}$TargetVersion`${2}")
     Write-TextIfChanged -Path $WindowKitRcPath -Original $wkRcRaw -Updated $wkRcUpdated -Encoding $Utf8NoBom
-    Write-Host "[OK] src/window_kit/window_kit.rc 版本资源已同步为: $TargetVersion ($TargetVersion.0)" -ForegroundColor Green
+    Write-Host "[OK] src/window_kit/window_kit.rc 版本资源已同步为: $TargetVersion ($TargetNumericCore.0)" -ForegroundColor Green
 }
 
 $WindowKitManifestPath = Join-Path $ScriptDir "src\window_kit\window_kit.manifest"
@@ -530,11 +550,11 @@ if (Test-Path -LiteralPath $WindowKitManifestPath) {
     $wkManifestUpdated = [regex]::Replace(
         $wkManifestRaw,
         '(<assemblyIdentity\s+version=")[^"]+("[^>]*name="Yy1\.Tools3000\.WindowKit")',
-        "`${1}$TargetVersion.0`${2}",
+        "`${1}$TargetNumericCore.0`${2}",
         1
     )
     Write-TextIfChanged -Path $WindowKitManifestPath -Original $wkManifestRaw -Updated $wkManifestUpdated -Encoding $Utf8NoBom
-    Write-Host "[OK] src/window_kit/window_kit.manifest assemblyIdentity 版本已同步为: $TargetVersion.0" -ForegroundColor Green
+    Write-Host "[OK] src/window_kit/window_kit.manifest assemblyIdentity 版本已同步为: $TargetNumericCore.0" -ForegroundColor Green
 }
 
 # 同步更新 Rust/Slint 剪贴板原生界面动态库版本号（Cargo.toml / Cargo.lock / clipboard_ui.rc）
@@ -570,14 +590,14 @@ if (Test-Path -LiteralPath $ClipboardUiRcPath) {
     $clipRcUpdated = $clipRcRaw
     $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(?m)(^\s*FILEVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
     $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(?m)(^\s*PRODUCTVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
-    $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(VALUE\s+"FileVersion"\s*,\s*")[^"]+(")', "`${1}$TargetVersion.0`${2}")
+    $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(VALUE\s+"FileVersion"\s*,\s*")[^"]+(")', "`${1}$TargetNumericCore.0`${2}")
     $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(VALUE\s+"ProductVersion"\s*,\s*")[^"]+(")', "`${1}$TargetVersion`${2}")
     Write-TextIfChanged -Path $ClipboardUiRcPath -Original $clipRcRaw -Updated $clipRcUpdated -Encoding $Utf8NoBom
-    Write-Host "[OK] src/clipboard_ui/clipboard_ui.rc 版本资源已同步为: $TargetVersion ($TargetVersion.0)" -ForegroundColor Green
+    Write-Host "[OK] src/clipboard_ui/clipboard_ui.rc 版本资源已同步为: $TargetVersion ($TargetNumericCore.0)" -ForegroundColor Green
 }
 
 $SiteIndexPath = Join-Path $ScriptDir "docs\site\index.html"
-if (Test-Path -LiteralPath $SiteIndexPath) {
+if (-not $IsPreRelease -and (Test-Path -LiteralPath $SiteIndexPath)) {
     $siteRaw = [System.IO.File]::ReadAllText($SiteIndexPath, [System.Text.Encoding]::UTF8)
     $siteUpdated = $siteRaw
     $siteUpdated = [regex]::Replace($siteUpdated, 'Tools3000-v\d+\.\d+\.\d+-Setup\.exe', "Tools3000-$TargetTag-Setup.exe")
@@ -627,9 +647,11 @@ if ($HasStaged.Count -gt 0) {
     Write-Host "[OK] 版本元数据已在当前分支提交" -ForegroundColor Green
 }
 
-# 6. 合并至 main 分支（-StageOnly 模式停留在当前专题分支，绝不污染 main；常规模式执行 --no-ff 并按 SHA-256 保鲜 mtime）
+# 6. 合并至 main 分支（-StageOnly 与 -PreRelease 均停留在当前分支，绝不污染 main 稳定主干）
 if ($StageOnly) {
     Write-Host "[STAGE] -StageOnly 模式：保持在当前分支 ($OriginalBranch) 直接执行单次构建、签名与全量门禁，暂不合并 main..." -ForegroundColor Cyan
+} elseif ($IsPreRelease) {
+    Write-Host "[PRERELEASE] -PreRelease 模式：停留在当前演进分支 ($OriginalBranch) 构建并发布测试版，严禁合并进 main..." -ForegroundColor Yellow
 } elseif ($OriginalBranch -ne "main") {
     # 记录将受 main..OriginalBranch 差异影响的源码与构建配置 SHA-256 与 mtime：
     # checkout main 再 merge 回同内容会无谓刷新文件时间戳，触发 CMake / Cargo / tsc 误判为全量重编；
@@ -710,7 +732,7 @@ foreach ($BuiltExe in @("deploy_dist\Tools3000.exe", "deploy_dist\Tools3000_Pica
     $VersionInfo = (Get-Item -LiteralPath $BuiltExe).VersionInfo
     $ExeVersion = $VersionInfo.ProductVersion
     $SemVerExeVersion = "$($VersionInfo.ProductMajorPart).$($VersionInfo.ProductMinorPart).$($VersionInfo.ProductBuildPart)"
-    if ($ExeVersion -ne $TargetVersion -and $SemVerExeVersion -ne $TargetVersion) {
+    if ($ExeVersion -ne $TargetVersion -and ($IsPreRelease -or $SemVerExeVersion -ne $TargetVersion)) {
         throw "版本强校验失败！编译产物 $BuiltExe 版本 ($ExeVersion / $SemVerExeVersion) 与目标发版版本 ($TargetVersion) 不匹配！"
     }
     Write-Host "[OK] 二进制版本强校验通过: $BuiltExe ProductVersion = $ExeVersion (SemVer: $SemVerExeVersion)" -ForegroundColor Green
@@ -763,7 +785,8 @@ $null = Write-ReleaseStageManifest `
     -SetupExeRelPath "release_assets/Tools3000-$TargetTag-Setup.exe" `
     -PortableZipRelPath "release_assets/Tools3000-$TargetTag-win-x64-portable.zip" `
     -ChecksumsRelPath "release_assets/SHA256SUMS.txt" `
-    -BinaryRelPaths @("deploy_dist/Tools3000.exe", "deploy_dist/Tools3000_Picasa_Viewer.exe", "deploy_dist/Tools3000_WindowKit.exe", "deploy_dist/Tools3000_ClipboardUi.dll")
+    -BinaryRelPaths @("deploy_dist/Tools3000.exe", "deploy_dist/Tools3000_Picasa_Viewer.exe", "deploy_dist/Tools3000_WindowKit.exe", "deploy_dist/Tools3000_ClipboardUi.dll") `
+    -IsPreRelease $IsPreRelease
 Write-Host "[OK] 已签发密码学暂存凭证: release_assets\release_stage_manifest.json (tree=$($StagedTreeHash.Substring(0,12)))" -ForegroundColor Green
 
 if ($StageOnly) {
@@ -794,9 +817,17 @@ if (Set-ReleaseNotesIntegritySection -NotesFile $NotesFile -TargetTag $TargetTag
     Write-Host "[OK] 已向 Release Notes 幂等写入 SHA-256 与 VirusTotal 查验表" -ForegroundColor Green
 }
 
-# 9.2 自动同步 Scoop Bucket 与 Winget 官方清单并校验门禁
+# 9.2 自动同步 Scoop Bucket 与 Winget 官方清单并校验门禁（Pre-release 严格跳过，绝不污染稳定包管理器源）
 $ManifestUpdater = Join-Path $ScriptDir "scripts\update-package-manifests.ps1"
-if (Test-Path -LiteralPath $ManifestUpdater) {
+if ($IsPreRelease) {
+    Write-Host "[PRERELEASE] 已跳过 Scoop Bucket 与 Winget 稳定包管理器清单同步（保护正式版通道零污染）" -ForegroundColor Yellow
+    git add "docs/RELEASE_NOTES_$TargetTag.md"
+    $PreNotesDiff = @(git diff --cached --name-only)
+    if ($PreNotesDiff.Count -gt 0) {
+        git commit -m "docs(release): 写入 $TargetTag 预发布版本 SHA-256 校验与安全查验清单`n`n[业务角度]`n- 为 $TargetTag 测试版发布说明补齐安装包与便携包 SHA-256 哈希与 VirusTotal 直链。`n`n[技术角度]`n- Pre-release 通道跳过 Scoop/Winget 稳定源同步，仅回写当前演进分支发布说明。"
+        if ($LASTEXITCODE -ne 0) { throw "提交 Pre-release SHA-256 说明更新失败！" }
+    }
+} elseif (Test-Path -LiteralPath $ManifestUpdater) {
     Write-Host "[PKG] 同步更新 Scoop (bucket/tools3000.json) 与 Winget (packaging/winget) 清单..." -ForegroundColor Cyan
     & pwsh -File $ManifestUpdater `
         -Version $TargetVersion `
@@ -839,12 +870,13 @@ git tag -a $TargetTag -m "Tools3000 $TargetTag"
 if ($LASTEXITCODE -ne 0) { throw "创建标签失败！" }
 
 if (-not $LocalOnly) {
-    Write-Host "[GIT] 正在推送 main 与标签至远程 GitHub..." -ForegroundColor Cyan
-    git @GitNetArgs push origin main
-    if ($LASTEXITCODE -ne 0) { throw "推送 main 分支失败！" }
+    $PushBranch = if ($IsPreRelease) { (git branch --show-current).Trim() } else { "main" }
+    Write-Host "[GIT] 正在推送 $PushBranch 与标签 $TargetTag 至远程 GitHub..." -ForegroundColor Cyan
+    git @GitNetArgs push origin $PushBranch
+    if ($LASTEXITCODE -ne 0) { throw "推送 $PushBranch 分支失败！" }
     git @GitNetArgs push origin "refs/tags/$TargetTag"
     if ($LASTEXITCODE -ne 0) { throw "推送标签 $TargetTag 失败！" }
-    if ($OriginalBranch -ne "main" -and $KeepSourceBranch) {
+    if (-not $IsPreRelease -and $OriginalBranch -ne "main" -and $KeepSourceBranch) {
         git checkout $OriginalBranch
         if ($LASTEXITCODE -ne 0) { throw "切回分支 $OriginalBranch 失败！" }
         git merge main
@@ -869,13 +901,19 @@ if (-not $LocalOnly -and -not $SkipGitHubPublish) {
     }
     $AtomicPublisher = Join-Path $ScriptDir "scripts\publish-github-release.mjs"
     if ((Test-Path -LiteralPath $AtomicPublisher -PathType Leaf) -and (Get-Command "node" -ErrorAction SilentlyContinue)) {
-        & node $AtomicPublisher `
-            --tag $TargetTag `
-            --title $ActualTitle `
-            --notes-file $NotesFile `
-            --asset $TargetSetup `
-            --asset $TargetZip `
-            --asset $ChecksumFile
+        $PublishNodeArgs = @(
+            $AtomicPublisher,
+            "--tag", $TargetTag,
+            "--title", $ActualTitle,
+            "--notes-file", $NotesFile,
+            "--asset", $TargetSetup,
+            "--asset", $TargetZip,
+            "--asset", $ChecksumFile
+        )
+        if ($IsPreRelease) {
+            $PublishNodeArgs += @("--prerelease", "--no-latest")
+        }
+        & node @PublishNodeArgs
         if ($LASTEXITCODE -ne 0) { throw "三步草稿原子发布 GitHub Release 失败！退出码: $LASTEXITCODE" }
     } else {
         # 无 Node.js 回退路径：依然先创建草稿再上传最后发布
@@ -887,24 +925,31 @@ if (-not $LocalOnly -and -not $SkipGitHubPublish) {
         if ($ReleaseExists) {
             throw "GitHub Release $TargetTag 已存在；正式发布资产不可覆盖。"
         }
-        gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile --draft --title $ActualTitle --notes-file $NotesFile
-        if ($LASTEXITCODE -ne 0) { throw "创建草稿 GitHub Release 失败！" }
-        gh release edit $TargetTag --draft=false --latest
-        if ($LASTEXITCODE -ne 0) { throw "将草稿 GitHub Release 切换为正式版失败！" }
+        if ($IsPreRelease) {
+            gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile --draft --prerelease --title $ActualTitle --notes-file $NotesFile
+            if ($LASTEXITCODE -ne 0) { throw "创建草稿 GitHub Pre-release 失败！" }
+            gh release edit $TargetTag --draft=false --prerelease
+            if ($LASTEXITCODE -ne 0) { throw "将草稿 GitHub Pre-release 切换为公开测试版失败！" }
+        } else {
+            gh release create $TargetTag $TargetSetup $TargetZip $ChecksumFile --draft --title $ActualTitle --notes-file $NotesFile
+            if ($LASTEXITCODE -ne 0) { throw "创建草稿 GitHub Release 失败！" }
+            gh release edit $TargetTag --draft=false --latest
+            if ($LASTEXITCODE -ne 0) { throw "将草稿 GitHub Release 切换为正式版失败！" }
+        }
     }
     Write-Host "[OK] GitHub Release 原子发布并验真成功！" -ForegroundColor Green
 } elseif ($LocalOnly) {
     Write-Host "[INFO] [LocalOnly] 跳过 GitHub Release 官方发布" -ForegroundColor Yellow
 }
 
-# 12. Trunk-Based 短期语义分支用完即删，默认停留干净 main 或切入显式指定的新专题分支
+# 12. Trunk-Based 短期语义分支用完即删；Pre-release 停留在当前长期演进分支（如 next）不切 main、不删分支
 $ActiveBranchNow = (git branch --show-current).Trim()
-if ($ActiveBranchNow -ne "main") {
+if (-not $IsPreRelease -and $ActiveBranchNow -ne "main") {
     git checkout main
     if ($LASTEXITCODE -ne 0) { throw "切回 main 分支失败！" }
 }
 
-if ($OriginalBranch -ne "main" -and -not $KeepSourceBranch) {
+if (-not $IsPreRelease -and $OriginalBranch -ne "main" -and -not $KeepSourceBranch) {
     Write-Host "[GIT] 按 Trunk-Based 规范清理已完全合并的短期分支: $OriginalBranch" -ForegroundColor Cyan
     if (-not $LocalOnly) {
         $RemoteSourceBranch = @(git @GitNetArgs ls-remote --heads origin $OriginalBranch)
@@ -947,7 +992,7 @@ if (-not [string]::IsNullOrWhiteSpace($NextFeatureBranch)) {
         git @GitNetArgs push origin -u $FinalBranch
         if ($LASTEXITCODE -ne 0) { throw "推送后续分支 $FinalBranch 失败！" }
     }
-} elseif ($OriginalBranch -ne "main" -and $KeepSourceBranch) {
+} elseif (-not $IsPreRelease -and $OriginalBranch -ne "main" -and $KeepSourceBranch) {
     $FinalBranch = $OriginalBranch
     Write-Host "[GIT] 按 -KeepSourceBranch 保留并切回原分支: $OriginalBranch" -ForegroundColor Cyan
     git checkout $OriginalBranch

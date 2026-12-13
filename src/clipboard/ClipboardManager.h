@@ -41,10 +41,14 @@ struct SourceAppMetadata {
     std::string exePath;
 };
 
+inline constexpr int kMinClipboardMaxItems = 20;
+inline constexpr int kMaxClipboardMaxItems = 5000;
+inline constexpr int kDefaultClipboardMaxItems = 5000;
+
 struct ClipboardSettings {
     bool enabled = true;
     std::string hotkey = "Alt+V";
-    int maxItems = 500;
+    int maxItems = kDefaultClipboardMaxItems;
     int maxDays = 30;
     int maxImageMb = 16;
     bool autoPaste = true;

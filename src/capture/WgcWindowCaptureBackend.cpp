@@ -539,6 +539,8 @@ bool isCapturableTopLevelWindow(HWND hwnd) noexcept {
         return v == L"Tools3000_CaptureOverlay" ||
                v == L"Tools3000_RecordingIndicator" ||
                v == L"Tools3000_ScrollCaptureOverlay" ||
+               v == L"Tools3000_ScrollCaptureControlBar" ||
+               v == L"Tools3000_ScrollCaptureDock" ||
                v == L"Tools3000_GestureTrailOverlay" ||
                v == L"Tools3000_GestureToastOverlay" ||
                v == L"Tools3000_KeycastOverlay" ||

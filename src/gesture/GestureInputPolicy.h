@@ -700,6 +700,7 @@ inline bool isGestureExemptInteractiveClassName(std::wstring_view cls) noexcept 
     return cls == L"Tools3000_CaptureOverlay" ||
            cls == L"Tools3000_ScrollCaptureOverlay" ||
            cls == L"Tools3000_ScrollCaptureControlBar" ||
+           cls == L"Tools3000_ScrollCaptureDock" ||
            cls == L"Tools3000_PinWindow" ||
            cls == L"Tools3000_PinContextMenuRoot" ||
            cls == L"Tools3000_PinContextMenuSub" ||

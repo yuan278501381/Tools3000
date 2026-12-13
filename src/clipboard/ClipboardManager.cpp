@@ -1112,7 +1112,10 @@ bool ClipboardManager::initialize(
         ? cfg.get<bool>("/plugins/clipboard/enabled", true)
         : cfg.get<bool>("/clipboard/enabled", true);
     loaded.hotkey = cfg.get<std::string>("/hotkeys/Toggle Clipboard", "Alt+V");
-    loaded.maxItems = std::clamp(cfg.get<int>("/clipboard/maxItems", 500), 20, 5000);
+    loaded.maxItems = std::clamp(
+        cfg.get<int>("/clipboard/maxItems", kDefaultClipboardMaxItems),
+        kMinClipboardMaxItems,
+        kMaxClipboardMaxItems);
     loaded.maxDays = std::clamp(cfg.get<int>("/clipboard/maxDays", 30), 0, 3650);
     loaded.maxImageMb = std::clamp(cfg.get<int>("/clipboard/maxImageMb", 16), 1, 64);
     loaded.autoPaste = cfg.get<bool>("/clipboard/autoPaste", true);
@@ -1353,7 +1356,7 @@ std::string ClipboardManager::normalizeListDensity(std::string_view raw) {
 
 bool ClipboardManager::updateSettings(const ClipboardSettings& next) {
     ClipboardSettings clamped = next;
-    clamped.maxItems = std::clamp(clamped.maxItems, 20, 5000);
+    clamped.maxItems = std::clamp(clamped.maxItems, kMinClipboardMaxItems, kMaxClipboardMaxItems);
     clamped.maxDays = std::clamp(clamped.maxDays, 0, 3650);
     clamped.maxImageMb = std::clamp(clamped.maxImageMb, 1, 64);
     clamped.listDensity = normalizeListDensity(clamped.listDensity);

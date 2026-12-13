@@ -1,0 +1,167 @@
+#pragma once
+// ─────────────────────────────────────────────────────────────────────────────
+// NativeUiHostClient.h — Tools3000_UiHost.exe 进程隔离原生 UI 宿主通信客户端
+//
+// 核心架构职责:
+//   1. 惰性拉起并守护轻量独立宿主进程 Tools3000_UiHost.exe（动态加载唯一共享引擎 Tools3000_NativeUi.dll）；
+//   2. 建立真全双工双单向受保护命名管道 (c2h 下行 + h2c 上行, 仅本用户/管理员/系统可访问, 拒绝远程客户端)；
+//   3. 将 UI 进程发来的所有 JSON-RPC 无缝路由至 MessageBridge::handleMessageAsync（主线程零阻塞），
+//      并将后端 EventBus/MessageBridge 事件广播至独立 UI 进程；
+//   4. 进程级故障隔离：UI 进程极端崩溃时主进程核心热键/钩子/贴图/剪贴板 0 中断，100ms 退避自动拉起恢复。
+// ─────────────────────────────────────────────────────────────────────────────
+
+#ifndef TOOLS3000_UI_NATIVEUIHOSTCLIENT_H
+#define TOOLS3000_UI_NATIVEUIHOSTCLIENT_H
+
+#include <windows.h>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <nlohmann/json.hpp>
+
+namespace tools3000::ui {
+
+using json = nlohmann::json;
+
+class NativeUiHostClient {
+public:
+    using TargetEventCallback = std::function<void(const std::string& method, const json& payload)>;
+    using ReadyCallback = std::function<void(const json& hostInfo)>;
+
+    static NativeUiHostClient& instance();
+    static NativeUiHostClient& gpuiInstance();
+    static NativeUiHostClient& quickLookInstance();
+    static NativeUiHostClient& activeHostForPolicy();
+
+    static std::filesystem::path resolveHostExePath(const wchar_t* exeName = L"Tools3000_UiHost.exe");
+    static bool isHostAvailable();
+    static bool isGpuiHostAvailable();
+    static bool isQuickLookSandboxAvailable();
+
+    /// 惰性确保 Tools3000_UiHost.exe 已启动并完成双管道握手（线程安全）
+    bool ensureConnected(uint32_t timeoutMs = 4000);
+
+    /// 当前是否已连接且子进程存活
+    bool isConnected() const noexcept;
+
+    /// 当前托管的 UiHost 子进程 PID（未运行时为 0）
+    DWORD hostPid() const noexcept;
+
+    /// 跨进程前台激活权移交：通知 Windows 允许 UiHost 子进程调用 SetForegroundWindow，
+    /// 彻底根治独立 UI 进程窗口（设置/搜索/托盘/超级面板）停在任务栏闪烁或无法获焦的问题
+    void grantForegroundToHost() const noexcept;
+
+    /// 获取最近一次 hello/pong 返回的引擎诊断信息
+    json lastHostInfo() const;
+
+    /// 向指定原生 UI 模块发送命令（如 target="tray", method="show"）
+    bool sendCommand(const std::string& target, const std::string& method, const json& payload = json::object());
+
+    /// 向指定原生 UI 模块或全局("*")推送事件
+    bool sendEvent(const std::string& target, const std::string& method, const json& payload = json::object());
+
+    /// 同步心跳探测（验证真全双工管道往返与 DLL 存活）
+    bool pingSync(uint32_t timeoutMs = 2000, json* outInfo = nullptr);
+
+    /// 注册/注销来自 UI 进程按 target 路由的上行事件回调
+    void registerTargetEventListener(const std::string& target, TargetEventCallback cb);
+    void unregisterTargetEventListener(const std::string& target);
+
+    /// 注册/注销宿主就绪（首次连接或崩溃自愈重连后）回调
+    void registerReadyListener(const std::string& name, ReadyCallback cb);
+    void unregisterReadyListener(const std::string& name);
+
+    /// 优雅关闭 UiHost 进程并回收双管道、线程与 Job Object（幂等）
+    void shutdown();
+
+    /// 测试辅助：配置是否允许自动崩溃重连（默认开启）
+    void setAutoRestartEnabled(bool enabled) noexcept;
+
+private:
+    explicit NativeUiHostClient(std::wstring exeName = L"Tools3000_UiHost.exe",
+                                std::wstring pipeTag = L"Tools3000_UiHost",
+                                std::string eventPusherName = "native_ui_host",
+                                bool registerGlobalEventPusher = true)
+        : m_exeName(std::move(exeName)),
+          m_pipeTag(std::move(pipeTag)),
+          m_eventPusherName(std::move(eventPusherName)),
+          m_registerGlobalEventPusher(registerGlobalEventPusher) {}
+    ~NativeUiHostClient();
+    NativeUiHostClient(const NativeUiHostClient&) = delete;
+    NativeUiHostClient& operator=(const NativeUiHostClient&) = delete;
+
+    std::wstring m_exeName;
+    std::wstring m_pipeTag;
+    std::string m_eventPusherName;
+    bool m_registerGlobalEventPusher = true;
+
+    static constexpr uint32_t kMaxIpcFrameBytes = 32u * 1024u * 1024u;
+    static constexpr size_t kMaxOutboundQueue = 512u;
+
+    bool enqueueOutboundJson(std::string jsonPayload);
+    bool startSessionLocked(uint32_t timeoutMs);
+    void stopSessionInternal(bool sendShutdownFrame);
+    void writerThreadLoop(HANDLE c2hPipe, uint64_t sessionId);
+    void readerThreadLoop(HANDLE h2cPipe, uint64_t sessionId);
+    void handleInboundMessage(const std::string& rawJson, uint64_t sessionId);
+    void dispatchRpcToMessageBridge(uint64_t reqId, const std::string& target,
+                                    const std::string& method, const json& params);
+    void onSessionDisconnected(uint64_t sessionId);
+    void scheduleCrashRecovery(uint64_t failedSessionId);
+
+    mutable std::mutex m_lifecycleMutex;
+    std::atomic<bool> m_connected{false};
+    std::atomic<bool> m_shuttingDown{false};
+    std::atomic<bool> m_autoRestartEnabled{true};
+    std::atomic<uint64_t> m_sessionId{0};
+    std::atomic<DWORD> m_hostPid{0};
+    std::atomic<uint64_t> m_nextPingId{1};
+
+    HANDLE m_c2hPipe = INVALID_HANDLE_VALUE;
+    HANDLE m_h2cPipe = INVALID_HANDLE_VALUE;
+    HANDLE m_childProcess = nullptr;
+    HANDLE m_jobObject = nullptr;
+
+    std::thread m_writerThread;
+    std::thread m_readerThread;
+    std::mutex m_recoveryMutex;
+    std::condition_variable m_recoveryCv;
+    std::thread m_recoveryThread;
+    bool m_eventPusherRegistered = false;
+
+    std::mutex m_outboundMutex;
+    std::condition_variable m_outboundCv;
+    std::deque<std::string> m_outboundQueue;
+    bool m_outboundClosed = false;
+
+    mutable std::mutex m_handshakeMutex;
+    std::condition_variable m_handshakeCv;
+    bool m_helloReceived = false;
+    json m_lastHostInfo = json::object();
+
+    struct PendingPing {
+        bool done = false;
+        json info = json::object();
+    };
+    std::mutex m_pingMutex;
+    std::condition_variable m_pingCv;
+    std::unordered_map<uint64_t, PendingPing> m_pendingPings;
+
+    mutable std::mutex m_listenersMutex;
+    std::unordered_map<std::string, TargetEventCallback> m_targetListeners;
+    std::unordered_map<std::string, ReadyCallback> m_readyListeners;
+
+    std::mutex m_crashWindowMutex;
+    std::deque<uint64_t> m_recentCrashTicksMs;
+};
+
+}  // namespace tools3000::ui
+
+#endif  // TOOLS3000_UI_NATIVEUIHOSTCLIENT_H

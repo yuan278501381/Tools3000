@@ -28,6 +28,50 @@ function Get-FileSha256Lower {
     return (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Parse-Tools3000SemVer {
+    param(
+        [Parameter(Mandatory = $true)][string]$VersionText
+    )
+    $trimmed = $VersionText.Trim()
+    if ($trimmed.StartsWith("v") -or $trimmed.StartsWith("V")) {
+        $trimmed = $trimmed.Substring(1)
+    }
+    if ($trimmed -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?$') {
+        return $null
+    }
+    $isPre = -not [string]::IsNullOrEmpty($Matches[4])
+    return [pscustomobject]@{
+        FullVersion   = $trimmed
+        NumericCore   = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+        Major         = [int]$Matches[1]
+        Minor         = [int]$Matches[2]
+        Patch         = [int]$Matches[3]
+        IsPreRelease  = $isPre
+        PreChannel    = if ($isPre) { [string]$Matches[4] } else { "" }
+        PreNumber     = if ($isPre) { [int]$Matches[5] } else { 0 }
+    }
+}
+
+function Compare-Tools3000SemVer {
+    param(
+        [Parameter(Mandatory = $true)]$Left,
+        [Parameter(Mandatory = $true)]$Right
+    )
+    foreach ($field in @("Major", "Minor", "Patch")) {
+        if ($Left.$field -ne $Right.$field) {
+            return [Math]::Sign($Left.$field - $Right.$field)
+        }
+    }
+    if (-not $Left.IsPreRelease -and -not $Right.IsPreRelease) { return 0 }
+    if (-not $Left.IsPreRelease -and $Right.IsPreRelease) { return 1 }
+    if ($Left.IsPreRelease -and -not $Right.IsPreRelease) { return -1 }
+    $rank = @{ alpha = 1; beta = 2; rc = 3 }
+    $lr = $rank[$Left.PreChannel]
+    $rr = $rank[$Right.PreChannel]
+    if ($lr -ne $rr) { return [Math]::Sign($lr - $rr) }
+    return [Math]::Sign($Left.PreNumber - $Right.PreNumber)
+}
+
 function Resolve-StageTargetVersion {
     param(
         [Parameter(Mandatory = $true)][string]$CurrentVersion,
@@ -36,36 +80,83 @@ function Resolve-StageTargetVersion {
         [string]$ExplicitVersion = "",
         [string]$LatestGitTag = "",
         [bool]$ExplicitBumpProvided = $false,
-        [bool]$CurrentTagAlreadyExists = $false
+        [bool]$CurrentTagAlreadyExists = $false,
+        [bool]$PreRelease = $false,
+        [ValidateSet("alpha", "beta", "rc")]
+        [string]$PreReleaseChannel = "beta"
     )
 
-    if ($CurrentVersion -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
+    $curParsed = Parse-Tools3000SemVer -VersionText $CurrentVersion
+    if ($null -eq $curParsed) {
         throw "当前 VERSION 格式不合规: $CurrentVersion"
     }
-    $major = [int]$Matches[1]
-    $minor = [int]$Matches[2]
-    $patch = [int]$Matches[3]
+    $major = $curParsed.Major
+    $minor = $curParsed.Minor
+    $patch = $curParsed.Patch
 
     if (-not [string]::IsNullOrWhiteSpace($ExplicitVersion)) {
-        if ($ExplicitVersion -notmatch '^\d+\.\d+\.\d+$') {
-            throw "指定的版本号格式必须为 X.Y.Z，当前值: $ExplicitVersion"
+        $expParsed = Parse-Tools3000SemVer -VersionText $ExplicitVersion
+        if ($null -eq $expParsed) {
+            throw "指定的版本号格式必须为 X.Y.Z 或 X.Y.Z-(alpha|beta|rc).N，当前值: $ExplicitVersion"
+        }
+        if ($PreRelease -and -not $expParsed.IsPreRelease) {
+            throw "已启用 -PreRelease 通道，显式版本号必须包含 -(alpha|beta|rc).N 预发布后缀，当前值: $ExplicitVersion"
         }
         return [pscustomobject]@{
-            TargetVersion   = $ExplicitVersion
-            ReusedPreBumped = ($ExplicitVersion -eq $CurrentVersion)
+            TargetVersion   = $expParsed.FullVersion
+            NumericCore     = $expParsed.NumericCore
+            IsPreRelease    = $expParsed.IsPreRelease
+            ReusedPreBumped = ($expParsed.FullVersion -eq $curParsed.FullVersion)
         }
     }
 
     # 若当前 VERSION 已经领先于最新已发布 Tag 且对应 Tag 尚未创建，且调用方未显式指定 -Bump，
     # 说明正在对同一待发版本返工重测（Re-Stage），直接原地复用目标版本避免跳号。
-    if (-not $ExplicitBumpProvided -and -not $CurrentTagAlreadyExists -and ($LatestGitTag -match '^v(\d+\.\d+\.\d+)$')) {
-        $latestVer = [version]$Matches[1]
-        $curVer = [version]$CurrentVersion
-        if ($curVer -gt $latestVer) {
+    $latestParsed = if (-not [string]::IsNullOrWhiteSpace($LatestGitTag)) { Parse-Tools3000SemVer -VersionText $LatestGitTag } else { $null }
+    if (-not $ExplicitBumpProvided -and -not $CurrentTagAlreadyExists -and $null -ne $latestParsed) {
+        if (($PreRelease -eq $curParsed.IsPreRelease) -and ((Compare-Tools3000SemVer -Left $curParsed -Right $latestParsed) -gt 0)) {
             return [pscustomobject]@{
-                TargetVersion   = $CurrentVersion
+                TargetVersion   = $curParsed.FullVersion
+                NumericCore     = $curParsed.NumericCore
+                IsPreRelease    = $curParsed.IsPreRelease
                 ReusedPreBumped = $true
             }
+        }
+    }
+
+    if ($PreRelease) {
+        if ($curParsed.IsPreRelease -and -not $ExplicitBumpProvided -and $curParsed.PreChannel -eq $PreReleaseChannel) {
+            $nextPre = $curParsed.PreNumber + 1
+            $targetVer = "$major.$minor.$patch-$PreReleaseChannel.$nextPre"
+            return [pscustomobject]@{
+                TargetVersion   = $targetVer
+                NumericCore     = "$major.$minor.$patch"
+                IsPreRelease    = $true
+                ReusedPreBumped = $false
+            }
+        }
+        switch ($Bump) {
+            "Major" { $major++; $minor = 0; $patch = 0 }
+            "Minor" { $minor++; $patch = 0 }
+            "Patch" { $patch++ }
+        }
+        $targetVer = "$major.$minor.$patch-$PreReleaseChannel.1"
+        return [pscustomobject]@{
+            TargetVersion   = $targetVer
+            NumericCore     = "$major.$minor.$patch"
+            IsPreRelease    = $true
+            ReusedPreBumped = $false
+        }
+    }
+
+    if ($curParsed.IsPreRelease -and -not $ExplicitBumpProvided) {
+        # 从预发布版（如 2.0.0-rc.1）直接转正为对应稳定版 2.0.0
+        $targetVer = "$major.$minor.$patch"
+        return [pscustomobject]@{
+            TargetVersion   = $targetVer
+            NumericCore     = $targetVer
+            IsPreRelease    = $false
+            ReusedPreBumped = $false
         }
     }
 
@@ -74,8 +165,11 @@ function Resolve-StageTargetVersion {
         "Minor" { $minor++; $patch = 0 }
         "Patch" { $patch++ }
     }
+    $targetVer = "$major.$minor.$patch"
     return [pscustomobject]@{
-        TargetVersion   = "$major.$minor.$patch"
+        TargetVersion   = $targetVer
+        NumericCore     = $targetVer
+        IsPreRelease    = $false
         ReusedPreBumped = $false
     }
 }
@@ -137,7 +231,8 @@ function Write-ReleaseStageManifest {
         [Parameter(Mandatory = $true)][string]$SetupExeRelPath,
         [Parameter(Mandatory = $true)][string]$PortableZipRelPath,
         [Parameter(Mandatory = $true)][string]$ChecksumsRelPath,
-        [Parameter(Mandatory = $true)][string[]]$BinaryRelPaths
+        [Parameter(Mandatory = $true)][string[]]$BinaryRelPaths,
+        [bool]$IsPreRelease = $false
     )
 
     $resolveAbs = {
@@ -175,6 +270,7 @@ function Write-ReleaseStageManifest {
         schemaVersion   = $script:ReleaseStageManifestSchemaVersion
         targetVersion   = $TargetVersion
         targetTag       = $TargetTag
+        isPreRelease    = $IsPreRelease
         sourceBranch    = $SourceBranch
         headCommit      = $HeadCommit
         codeTreeHash    = $CodeTreeHash
@@ -236,9 +332,11 @@ function Test-ReleaseStageManifest {
         return (& $fail "暂存发布凭证 schemaVersion 不匹配（期望 $($script:ReleaseStageManifestSchemaVersion)），请重新执行 -StageOnly")
     }
 
-    if ([string]$manifest.targetVersion -notmatch '^\d+\.\d+\.\d+$' -or [string]$manifest.targetTag -ne "v$($manifest.targetVersion)") {
+    $manifestParsed = Parse-Tools3000SemVer -VersionText ([string]$manifest.targetVersion)
+    if ($null -eq $manifestParsed -or [string]$manifest.targetTag -ne "v$($manifestParsed.FullVersion)") {
         return (& $fail "暂存发布凭证版本号字段异常: $($manifest.targetVersion) / $($manifest.targetTag)")
     }
+    $manifestIsPreRelease = $manifestParsed.IsPreRelease -or ([bool]$manifest.isPreRelease)
 
     if ([string]$manifest.targetVersion -ne $CurrentVersion) {
         return (& $fail "当前 VERSION ($CurrentVersion) 与暂存发布凭证目标版本 ($($manifest.targetVersion)) 不一致，禁止晋升")
@@ -252,7 +350,7 @@ function Test-ReleaseStageManifest {
         return (& $fail "检测到源码树哈希与暂存构建时不一致 (tree=$CurrentTreeHash, manifest=$($manifest.codeTreeHash))，禁止晋升")
     }
 
-    if (-not $MainIsAncestorOfHead) {
+    if (-not $manifestIsPreRelease -and -not $MainIsAncestorOfHead) {
         return (& $fail "检测到 main 分支已领先于当前暂存提交，直接合并将改变已验证的源码树；请先 rebase/merge main 并重新执行 -StageOnly")
     }
 

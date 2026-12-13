@@ -55,7 +55,7 @@ function Resolve-LatestSetupExe {
     $arch = Get-NativeHostArch
     $versionFile = Join-Path $ScriptDir "VERSION"
     $projectVer = if (Test-Path -LiteralPath $versionFile) { (Get-Content -LiteralPath $versionFile -Raw).Trim() } else { "" }
-    $defaultName = if ($projectVer -match '^\d+\.\d+\.\d+$') {
+    $defaultName = if ($projectVer -match '^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$') {
         if ($arch -eq "arm64") { "Tools3000-v$projectVer-Setup-arm64.exe" } else { "Tools3000-v$projectVer-Setup.exe" }
     } else {
         if ($arch -eq "arm64") { "Tools3000-v0.0.0-Setup-arm64.exe" } else { "Tools3000-v0.0.0-Setup.exe" }

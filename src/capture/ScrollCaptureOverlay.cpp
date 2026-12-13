@@ -8,6 +8,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DxgiMemoryTrim.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 #include <dwmapi.h>
 #include <opencv2/imgproc.hpp>
@@ -25,6 +26,7 @@ namespace {
 
 constexpr const wchar_t* kOverlayClassName = L"Tools3000_ScrollCaptureOverlay";
 constexpr const wchar_t* kControlClassName = L"Tools3000_ScrollCaptureControlBar";
+constexpr const wchar_t* kDockClassName    = L"Tools3000_ScrollCaptureDock";
 
 constexpr int kHotkeyIdTogglePause = ScrollCaptureHotkeyIds::kTogglePause;
 constexpr int kHotkeyIdConfirm     = ScrollCaptureHotkeyIds::kConfirm;
@@ -40,7 +42,10 @@ LRESULT CALLBACK scrollCaptureWheelHookProc(int nCode, WPARAM wParam, LPARAM lPa
         const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
         const bool isInjected = (ms->flags & LLMHF_INJECTED) != 0;
         if (!isInjected && ms->dwExtraInfo != kScrollCaptureWheelExtraTag) {
-            ScrollCapture::instance().notifyUserManualWheelInput();
+            // 光标位于侧边胶片舱内时，滚轮仅用于翻阅全景预览，绝不中断或错交棒底层页面自动滚动
+            if (!ScrollCaptureOverlay::instance().isPointInDockWindow(ms->pt)) {
+                ScrollCapture::instance().notifyUserManualWheelInput();
+            }
         }
     }
     return CallNextHookEx(nullptr, nCode, wParam, lParam);
@@ -140,6 +145,70 @@ void drawControlVectorIcon(ID2D1RenderTarget* rt, ID2D1Factory* factory,
     }
 }
 
+// 锤子胶片舱底部 4 枚精工矢量图标（0=Copy, 1=Pin, 2=Save, 3=Annotate；100% 纯 Direct2D 矢量，0 Emoji）
+void drawDockActionVectorIcon(ID2D1RenderTarget* rt, ID2D1StrokeStyle* roundStroke,
+                              int actionIdx, const D2D1_RECT_F& box, ID2D1Brush* brush, float dpiScale) {
+    const float cx = (box.left + box.right) * 0.5f;
+    const float cy = (box.top + box.bottom) * 0.5f;
+    const float r = (box.right - box.left) * 0.42f;
+    const float stroke = (std::max)(1.45f, 1.55f * dpiScale);
+
+    switch (actionIdx) {
+        case 0: { // Copy: 双层错位圆角卡片
+            const D2D1_ROUNDED_RECT front = D2D1::RoundedRect(
+                D2D1::RectF(cx - r * 0.35f, cy - r * 0.35f, cx + r * 0.85f, cy + r * 0.85f),
+                1.6f * dpiScale, 1.6f * dpiScale);
+            rt->DrawRoundedRectangle(front, brush, stroke);
+            rt->DrawLine(D2D1::Point2F(cx - r * 0.85f, cy + r * 0.35f),
+                         D2D1::Point2F(cx - r * 0.85f, cy - r * 0.85f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx - r * 0.85f, cy - r * 0.85f),
+                         D2D1::Point2F(cx + r * 0.35f, cy - r * 0.85f), brush, stroke, roundStroke);
+            break;
+        }
+        case 1: { // Pin: 图钉
+            rt->DrawLine(D2D1::Point2F(cx - r * 0.62f, cy - r * 0.72f),
+                         D2D1::Point2F(cx + r * 0.62f, cy - r * 0.72f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx - r * 0.40f, cy - r * 0.72f),
+                         D2D1::Point2F(cx - r * 0.54f, cy + r * 0.10f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx + r * 0.40f, cy - r * 0.72f),
+                         D2D1::Point2F(cx + r * 0.54f, cy + r * 0.10f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx - r * 0.76f, cy + r * 0.10f),
+                         D2D1::Point2F(cx + r * 0.76f, cy + r * 0.10f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx, cy + r * 0.10f),
+                         D2D1::Point2F(cx, cy + r * 0.88f), brush, stroke, roundStroke);
+            break;
+        }
+        case 2: { // Save: 下载托盘
+            rt->DrawLine(D2D1::Point2F(cx, cy - r * 0.80f),
+                         D2D1::Point2F(cx, cy + r * 0.28f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx - r * 0.46f, cy - r * 0.14f),
+                         D2D1::Point2F(cx, cy + r * 0.32f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx + r * 0.46f, cy - r * 0.14f),
+                         D2D1::Point2F(cx, cy + r * 0.32f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx - r * 0.78f, cy + r * 0.50f),
+                         D2D1::Point2F(cx - r * 0.78f, cy + r * 0.80f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx - r * 0.78f, cy + r * 0.80f),
+                         D2D1::Point2F(cx + r * 0.78f, cy + r * 0.80f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx + r * 0.78f, cy + r * 0.50f),
+                         D2D1::Point2F(cx + r * 0.78f, cy + r * 0.80f), brush, stroke, roundStroke);
+            break;
+        }
+        case 3: { // Annotate: 斜向精工钢笔/标注笔
+            rt->DrawLine(D2D1::Point2F(cx - r * 0.78f, cy + r * 0.78f),
+                         D2D1::Point2F(cx + r * 0.58f, cy - r * 0.58f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx + r * 0.25f, cy - r * 0.78f),
+                         D2D1::Point2F(cx + r * 0.78f, cy - r * 0.25f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx - r * 0.78f, cy + r * 0.78f),
+                         D2D1::Point2F(cx - r * 0.24f, cy + r * 0.78f), brush, stroke, roundStroke);
+            rt->DrawLine(D2D1::Point2F(cx - r * 0.78f, cy + r * 0.78f),
+                         D2D1::Point2F(cx - r * 0.78f, cy + r * 0.24f), brush, stroke, roundStroke);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 }  // namespace
 
 bool ScrollCaptureOverlay::initialize() {
@@ -210,6 +279,40 @@ bool ScrollCaptureOverlay::initialize() {
         // 在 Windows 10/11 下对用户肉眼 100% 清晰可见可点击，同时在 DWM 硬件层对全屏/最大化选区长截图抓帧 100% 自动隐形剔除！
         SetLayeredWindowAttributes(m_controlHwnd, 0, 250, LWA_ALPHA);
         m_controlCaptureExcluded = tools3000::core::WinUtils::applyCaptureExclusionIfSafe(m_controlHwnd, true);
+    }
+
+    if (!m_dockHwnd) {
+        WNDCLASSEXW dockClass = {sizeof(WNDCLASSEXW)};
+        dockClass.style = CS_HREDRAW | CS_VREDRAW;
+        dockClass.lpfnWndProc = dockWndProc;
+        dockClass.hInstance = hInst;
+        dockClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        dockClass.lpszClassName = kDockClassName;
+        RegisterClassExW(&dockClass);
+
+        m_dockHwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            kDockClassName,
+            L"Scroll Capture Filmstrip Dock",
+            WS_POPUP,
+            0, 0, 1, 1,
+            nullptr, nullptr, hInst, nullptr);
+        if (!m_dockHwnd) return false;
+
+        SetPropW(m_dockHwnd, L"NonRudeHWND", reinterpret_cast<HANDLE>(TRUE));
+        {
+            LONG_PTR exStyle = GetWindowLongPtrW(m_dockHwnd, GWL_EXSTYLE);
+            constexpr LONG_PTR interactiveRequired =
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            exStyle = (exStyle | interactiveRequired) &
+                      ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_APPWINDOW);
+            SetWindowLongPtrW(m_dockHwnd, GWL_EXSTYLE, exStyle);
+            const BOOL disableTransitions = TRUE;
+            DwmSetWindowAttribute(m_dockHwnd, DWMWA_TRANSITIONS_FORCEDISABLED,
+                                  &disableTransitions, sizeof(disableTransitions));
+        }
+        SetLayeredWindowAttributes(m_dockHwnd, 0, 250, LWA_ALPHA);
+        m_dockCaptureExcluded = tools3000::core::WinUtils::applyCaptureExclusionIfSafe(m_dockHwnd, true);
     }
 
     if (!createResources()) return false;
@@ -414,6 +517,27 @@ void ScrollCaptureOverlay::handleControlTargetDeviceLost() noexcept {
     m_controlBarDirty = true;
 }
 
+void ScrollCaptureOverlay::handleDockTargetDeviceLost() noexcept {
+    m_dockBitmap.Reset();
+    m_dockPanelBg.Reset();
+    m_dockPanelBorder.Reset();
+    m_dockViewportBg.Reset();
+    m_dockCropMaskBrush.Reset();
+    m_dockTextPrimary.Reset();
+    m_dockTextSecondary.Reset();
+    m_dockTextOnPrimary.Reset();
+    m_dockAccentBrush.Reset();
+    m_dockAccentHoverBrush.Reset();
+    m_dockBtnBg.Reset();
+    m_dockBtnHoverBg.Reset();
+    m_dockBtnPressBg.Reset();
+    m_dockHandleFill.Reset();
+    tools3000::core::gpu::trimD2DRenderTargetResources(m_dockRenderTarget.Get());
+    m_dockRenderTarget.Reset();
+    m_dockBitmapDirty = true;
+    m_dockDirty = true;
+}
+
 void ScrollCaptureOverlay::installTransientWheelHook() {
     if (m_wheelHook) return;
     m_wheelHook = SetWindowsHookExW(WH_MOUSE_LL, scrollCaptureWheelHookProc, GetModuleHandleW(nullptr), 0);
@@ -435,6 +559,13 @@ void ScrollCaptureOverlay::hide() {
     unregisterTransientHotkeys();
     applyTransientOverlayShield(false);
 
+    if (m_dockHwnd) {
+        if (GetCapture() == m_dockHwnd) {
+            ReleaseCapture();
+        }
+        DestroyWindow(m_dockHwnd);
+        m_dockHwnd = nullptr;
+    }
     if (m_controlHwnd) {
         if (GetCapture() == m_controlHwnd) {
             ReleaseCapture();
@@ -450,14 +581,31 @@ void ScrollCaptureOverlay::hide() {
     {
         std::lock_guard<std::mutex> lock(m_controlRectMutex);
         m_controlScreenRect = {};
+        m_dockScreenRect = {};
     }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_preview.release();
         m_previewDirty = false;
         m_d2dBitmap.Reset();
+        m_dockFilmstripBgra.release();
+        m_dockFullImgW = 0;
+        m_dockFullImgH = 0;
+        m_dockFilmstripRevision = 0;
+        m_dockBitmapDirty = false;
         m_frameCount = 0;
     }
+    m_dockVisible = false;
+    m_dockCropTopRow = 0;
+    m_dockCropBottomRow = 0;
+    m_dockCropModified = false;
+    m_dockScrollOffsetPx = 0.0f;
+    m_dockAutoFollowBottom = true;
+    m_dockDraggingHandle = 0;
+    m_dockHovered = ScrollDockHitTarget::None;
+    m_dockPressed = ScrollDockHitTarget::None;
+    m_dockTrackingMouseLeave = false;
+    m_dockDirty = true;
     m_hoveredBtn = ControlButtonId::None;
     m_pressedBtn = ControlButtonId::None;
     m_trackingMouseLeave = false;
@@ -465,6 +613,7 @@ void ScrollCaptureOverlay::hide() {
     m_layoutCacheValid = false;
     m_controlBarDirty = true;
 
+    handleDockTargetDeviceLost();
     handleControlTargetDeviceLost();
     m_roundStrokeStyle.Reset();
 
@@ -481,10 +630,12 @@ void ScrollCaptureOverlay::hide() {
 }
 
 void ScrollCaptureOverlay::reloadTheme() {
-    if (!m_hwnd && !m_controlHwnd) return;
+    if (!m_hwnd && !m_controlHwnd && !m_dockHwnd) return;
     if (!createResources()) return;
     m_controlBarDirty = true;
+    m_dockDirty = true;
     renderControlBar(true);
+    renderDock(true);
     render();
 }
 
@@ -595,6 +746,70 @@ bool ScrollCaptureOverlay::createResources() {
             pal.isDark ? D2D1::ColorF(1.0f, 0.42f, 0.46f, 1.0f) : D2D1::ColorF(0.90f, 0.22f, 0.26f, 1.0f),
             &m_ctrlDangerIconBrush);
         m_controlRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0.13f, 0.80f, 0.42f, 1.0f), &m_ctrlDotBrush);
+    }
+
+    if (m_dockHwnd && !m_dockRenderTarget) {
+        RECT dockRc{};
+        GetClientRect(m_dockHwnd, &dockRc);
+        const UINT32 dw = static_cast<UINT32>((std::max<LONG>)(1, dockRc.right - dockRc.left));
+        const UINT32 dh = static_cast<UINT32>((std::max<LONG>)(1, dockRc.bottom - dockRc.top));
+        D2D1_RENDER_TARGET_PROPERTIES hwndRtProps = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+            96.0f, 96.0f);
+        D2D1_HWND_RENDER_TARGET_PROPERTIES hwndProps = D2D1::HwndRenderTargetProperties(
+            m_dockHwnd, D2D1::SizeU(dw, dh));
+        if (FAILED(m_d2dFactory->CreateHwndRenderTarget(hwndRtProps, hwndProps, &m_dockRenderTarget))) {
+            return false;
+        }
+        m_dockRenderTarget->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+    }
+
+    m_dockPanelBg.Reset();
+    m_dockPanelBorder.Reset();
+    m_dockViewportBg.Reset();
+    m_dockCropMaskBrush.Reset();
+    m_dockTextPrimary.Reset();
+    m_dockTextSecondary.Reset();
+    m_dockTextOnPrimary.Reset();
+    m_dockAccentBrush.Reset();
+    m_dockAccentHoverBrush.Reset();
+    m_dockBtnBg.Reset();
+    m_dockBtnHoverBg.Reset();
+    m_dockBtnPressBg.Reset();
+    m_dockHandleFill.Reset();
+
+    if (m_dockRenderTarget) {
+        const float accentLum = 0.2126f * pal.accent.r + 0.7152f * pal.accent.g + 0.0722f * pal.accent.b;
+        const D2D1_COLOR_F onPrimary = accentLum > 0.68f
+            ? D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 1.0f)
+            : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+        const D2D1_COLOR_F accentHover = D2D1::ColorF(
+            std::clamp(pal.accent.r + (pal.isDark ? 0.06f : -0.05f), 0.0f, 1.0f),
+            std::clamp(pal.accent.g + (pal.isDark ? 0.06f : -0.05f), 0.0f, 1.0f),
+            std::clamp(pal.accent.b + (pal.isDark ? 0.06f : -0.05f), 0.0f, 1.0f),
+            1.0f);
+        const D2D1_COLOR_F opaqueBg = D2D1::ColorF(pal.panelBg.r, pal.panelBg.g, pal.panelBg.b, 1.0f);
+        const D2D1_COLOR_F vpBg = pal.isDark
+            ? D2D1::ColorF(0.06f, 0.07f, 0.09f, 1.0f)
+            : D2D1::ColorF(0.92f, 0.94f, 0.97f, 1.0f);
+        const D2D1_COLOR_F btnBg = pal.isDark
+            ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.07f)
+            : D2D1::ColorF(0.06f, 0.09f, 0.16f, 0.05f);
+        m_dockRenderTarget->CreateSolidColorBrush(opaqueBg, &m_dockPanelBg);
+        m_dockRenderTarget->CreateSolidColorBrush(pal.panelBorder, &m_dockPanelBorder);
+        m_dockRenderTarget->CreateSolidColorBrush(vpBg, &m_dockViewportBg);
+        m_dockRenderTarget->CreateSolidColorBrush(D2D1::ColorF(0.04f, 0.06f, 0.10f, 0.62f), &m_dockCropMaskBrush);
+        m_dockRenderTarget->CreateSolidColorBrush(pal.textPrimary, &m_dockTextPrimary);
+        m_dockRenderTarget->CreateSolidColorBrush(pal.textSecondary, &m_dockTextSecondary);
+        m_dockRenderTarget->CreateSolidColorBrush(onPrimary, &m_dockTextOnPrimary);
+        m_dockRenderTarget->CreateSolidColorBrush(pal.accent, &m_dockAccentBrush);
+        m_dockRenderTarget->CreateSolidColorBrush(accentHover, &m_dockAccentHoverBrush);
+        m_dockRenderTarget->CreateSolidColorBrush(btnBg, &m_dockBtnBg);
+        m_dockRenderTarget->CreateSolidColorBrush(pal.hoverBg, &m_dockBtnHoverBg);
+        m_dockRenderTarget->CreateSolidColorBrush(pal.pressBg, &m_dockBtnPressBg);
+        m_dockRenderTarget->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f), &m_dockHandleFill);
+        m_dockDirty = true;
     }
 
     m_statusFormat.Reset();
@@ -744,12 +959,15 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
     m_isChinese = tools3000::core::isUiLanguageChinese();
 
     // 若上一次会话窗口仍在，先彻底重置以重新绑定当前显示器 DPI 资源
-    if (m_hwnd || m_controlHwnd) {
+    if (m_hwnd || m_controlHwnd || m_dockHwnd) {
         hide();
     }
     if (!initialize()) return;
     if (m_controlHwnd) {
         m_controlCaptureExcluded = tools3000::core::WinUtils::applyCaptureExclusionIfSafe(m_controlHwnd, true);
+    }
+    if (m_dockHwnd) {
+        m_dockCaptureExcluded = tools3000::core::WinUtils::applyCaptureExclusionIfSafe(m_dockHwnd, true);
     }
 
     applyTransientOverlayShield(true);
@@ -765,12 +983,28 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
     m_pressedBtn = ControlButtonId::None;
     m_layoutCacheValid = false;
     m_controlBarDirty = true;
+    m_dockVisible = false;
+    m_dockCropTopRow = 0;
+    m_dockCropBottomRow = 0;
+    m_dockCropModified = false;
+    m_dockScrollOffsetPx = 0.0f;
+    m_dockAutoFollowBottom = true;
+    m_dockDraggingHandle = 0;
+    m_dockHovered = ScrollDockHitTarget::None;
+    m_dockPressed = ScrollDockHitTarget::None;
+    m_dockDirty = true;
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_preview.release();
         m_previewDirty = false;
         m_d2dBitmap.Reset();
+        m_dockFilmstripBgra.release();
+        m_dockBitmap.Reset();
+        m_dockFullImgW = 0;
+        m_dockFullImgH = 0;
+        m_dockFilmstripRevision = 0;
+        m_dockBitmapDirty = false;
         m_frameCount = 0;
         m_lastFlashTime = GetTickCount64();
     }
@@ -804,16 +1038,38 @@ void ScrollCaptureOverlay::show(RECT captureRect) {
     renderControlBar(true);
 }
 
+bool ScrollCaptureOverlay::isPointInDockWindow(POINT screenPt) const noexcept {
+    RECT dock{};
+    {
+        std::lock_guard<std::mutex> lock(m_controlRectMutex);
+        dock = m_dockScreenRect;
+    }
+    if (dock.right <= dock.left || dock.bottom <= dock.top) return false;
+    return screenPt.x >= dock.left && screenPt.x <= dock.right &&
+           screenPt.y >= dock.top && screenPt.y <= dock.bottom;
+}
+
 bool ScrollCaptureOverlay::isPointInControlZone(POINT screenPt) const {
     RECT ctrl{};
+    RECT dock{};
     {
         std::lock_guard<std::mutex> lock(m_controlRectMutex);
         ctrl = m_controlScreenRect;
+        dock = m_dockScreenRect;
     }
-    if (ctrl.right <= ctrl.left || ctrl.bottom <= ctrl.top) return false;
-    const int pad = static_cast<int>(std::lround(28.0f * m_dpiScale));
-    return screenPt.x >= ctrl.left - pad && screenPt.x <= ctrl.right + pad &&
-           screenPt.y >= ctrl.top - pad && screenPt.y <= ctrl.bottom + pad;
+    const int ctrlPad = static_cast<int>(std::lround(28.0f * m_dpiScale));
+    if (ctrl.right > ctrl.left && ctrl.bottom > ctrl.top &&
+        screenPt.x >= ctrl.left - ctrlPad && screenPt.x <= ctrl.right + ctrlPad &&
+        screenPt.y >= ctrl.top - ctrlPad && screenPt.y <= ctrl.bottom + ctrlPad) {
+        return true;
+    }
+    const int dockPad = static_cast<int>(std::lround(16.0f * m_dpiScale));
+    if (dock.right > dock.left && dock.bottom > dock.top &&
+        screenPt.x >= dock.left - dockPad && screenPt.x <= dock.right + dockPad &&
+        screenPt.y >= dock.top - dockPad && screenPt.y <= dock.bottom + dockPad) {
+        return true;
+    }
+    return false;
 }
 
 void ScrollCaptureOverlay::updateControlPlacement(const RECT* thumbScreenRect) {
@@ -1023,73 +1279,8 @@ void ScrollCaptureOverlay::render() {
         m_renderTarget->DrawRectangle(&flashRect, m_brushFlash.Get(), flashStroke);
     }
 
-    RECT thumbScreenRect{};
-    bool hasThumbRect = false;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (!m_preview.empty() && m_preview.cols > 0) {
-            if (m_previewDirty) {
-                m_d2dBitmap.Reset();
-                m_previewDirty = false;
-            }
-            if (!m_d2dBitmap) {
-                D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-                m_renderTarget->CreateBitmap(
-                    D2D1::SizeU(m_preview.cols, m_preview.rows),
-                    m_preview.data,
-                    static_cast<UINT32>(m_preview.step),
-                    &props,
-                    &m_d2dBitmap);
-            }
-
-            if (m_d2dBitmap) {
-                const float margin = 12.0f * m_dpiScale;
-                const float thumbWidth = 200.0f * m_dpiScale;
-                const float scale = thumbWidth / m_preview.cols;
-                const float thumbHeight = (std::min)(static_cast<float>(height) - margin * 2.0f, m_preview.rows * scale);
-
-                const float rightCandidateX = cRect.right + 18.0f * m_dpiScale;
-                const float leftCandidateX = cRect.left - thumbWidth - 18.0f * m_dpiScale;
-                const bool rightFits = (rightCandidateX + thumbWidth + margin <= static_cast<float>(width));
-                const bool leftFits = (leftCandidateX >= margin);
-
-                float thumbX = rightFits ? rightCandidateX : (leftFits ? leftCandidateX : rightCandidateX);
-                const float thumbY = std::clamp(
-                    cRect.top, margin,
-                    (std::max)(margin, static_cast<float>(height) - thumbHeight - margin));
-                thumbX = std::clamp(
-                    thumbX, margin,
-                    (std::max)(margin, static_cast<float>(width) - thumbWidth - margin));
-
-                const float padFrame = 10.0f * m_dpiScale;
-                const bool overlapsCaptureRect =
-                    (thumbX - padFrame < cRect.right && thumbX + thumbWidth + padFrame > cRect.left &&
-                     thumbY - padFrame < cRect.bottom && thumbY + thumbHeight + padFrame > cRect.top);
-
-                if (!overlapsCaptureRect) {
-                    const D2D1_RECT_F tRect = D2D1::RectF(thumbX, thumbY, thumbX + thumbWidth, thumbY + thumbHeight);
-                    const D2D1_ROUNDED_RECT rRect = D2D1::RoundedRect(
-                        D2D1::RectF(tRect.left - 6.0f * m_dpiScale,
-                                    tRect.top - 6.0f * m_dpiScale,
-                                    tRect.right + 6.0f * m_dpiScale,
-                                    tRect.bottom + 6.0f * m_dpiScale),
-                        9.0f * m_dpiScale, 9.0f * m_dpiScale);
-                    m_renderTarget->FillRoundedRectangle(&rRect, m_brushBg.Get());
-                    m_renderTarget->DrawBitmap(m_d2dBitmap.Get(), &tRect);
-                    m_renderTarget->DrawRoundedRectangle(&rRect, m_brushBorder.Get(), 1.6f * m_dpiScale);
-
-                    thumbScreenRect = RECT{
-                        static_cast<LONG>(rRect.rect.left) + screenX,
-                        static_cast<LONG>(rRect.rect.top) + screenY,
-                        static_cast<LONG>(rRect.rect.right) + screenX,
-                        static_cast<LONG>(rRect.rect.bottom) + screenY};
-                    hasThumbRect = true;
-                }
-            }
-        }
-    }
-
+    // 实时预览缩略图已全面升维至独立硬件隐形可交互侧边胶片舱 (Tools3000_ScrollCaptureDock)，
+    // m_hwnd 专注极致轻量的外扩状态框与捕获脉冲，0 冗余像素拷贝。
     const HRESULT endHr = m_renderTarget->EndDraw();
     if (endHr == D2DERR_RECREATE_TARGET || endHr == DXGI_ERROR_DEVICE_REMOVED || endHr == DXGI_ERROR_DEVICE_RESET) {
         handleMainTargetDeviceLost();
@@ -1106,10 +1297,393 @@ void ScrollCaptureOverlay::render() {
 
     ReleaseDC(nullptr, hdcScreen);
 
-    m_lastThumbScreenRect = thumbScreenRect;
-    m_hasThumbRect = hasThumbRect;
-    updateControlPlacement(hasThumbRect ? &thumbScreenRect : nullptr);
+    m_lastThumbScreenRect = {};
+    m_hasThumbRect = false;
+    updateControlPlacement(nullptr);
     renderControlBar(false);
+    syncFilmstripFromEngine();
+    updateDockPlacement();
+    renderDock(false);
+}
+
+void ScrollCaptureOverlay::syncFilmstripFromEngine() {
+    ScrollFilmstripSnapshot snap{};
+    if (!ScrollCapture::instance().copyFilmstripSnapshot(snap, m_dockFilmstripRevision)) {
+        // 兼容直接调用 updatePreview(...) 的离线单测路径
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_dockFilmstripBgra.empty() && !m_preview.empty()) {
+            m_dockFilmstripBgra = m_preview.clone();
+            const SIZE dims = ScrollCapture::instance().stitchedDimensions();
+            m_dockFullImgW = dims.cx > 0 ? dims.cx : m_preview.cols;
+            m_dockFullImgH = dims.cy > 0 ? dims.cy : m_preview.rows;
+            m_dockCropBottomRow = m_dockFullImgH;
+            m_dockBitmapDirty = true;
+            m_dockDirty = true;
+        }
+        return;
+    }
+
+    const int prevFullH = m_dockFullImgH;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_dockFilmstripBgra = std::move(snap.bgra);
+        m_dockFullImgW = snap.fullWidth;
+        m_dockFullImgH = snap.fullHeight;
+        m_dockFilmstripRevision = snap.revision;
+        m_dockBitmapDirty = true;
+    }
+
+    if (!m_dockCropModified) {
+        m_dockCropTopRow = 0;
+        m_dockCropBottomRow = m_dockFullImgH;
+    } else {
+        // 若用户已裁切过顶部但底部未动（停在旧底边），随新帧生长同步扩展底边
+        if (m_dockCropBottomRow >= prevFullH && prevFullH > 0) {
+            m_dockCropBottomRow = m_dockFullImgH;
+        }
+        const auto clamped = ScrollCaptureEditorOverlay::clampScrollCropRange(
+            {m_dockCropTopRow, m_dockCropBottomRow, 0, (std::max)(1, m_dockFullImgW)},
+            (std::max)(1, m_dockFullImgW), (std::max)(1, m_dockFullImgH));
+        m_dockCropTopRow = clamped.topRow;
+        m_dockCropBottomRow = clamped.bottomRow;
+        ScrollCapture::instance().setPendingCropRows(m_dockCropTopRow, m_dockCropBottomRow);
+    }
+    m_dockDirty = true;
+}
+
+void ScrollCaptureOverlay::updateDockPlacement() {
+    if (!m_dockHwnd) return;
+    if (m_dockDraggingHandle != 0 || m_dockPressed != ScrollDockHitTarget::None) return;
+
+    bool hasFilmstrip = false;
+    int fullW = 0;
+    int fullH = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        hasFilmstrip = !m_dockFilmstripBgra.empty() && m_dockFullImgW > 0 && m_dockFullImgH > 0;
+        fullW = m_dockFullImgW;
+        fullH = m_dockFullImgH;
+    }
+    if (!hasFilmstrip) {
+        if (m_dockVisible) {
+            ShowWindow(m_dockHwnd, SW_HIDE);
+            m_dockVisible = false;
+            std::lock_guard<std::mutex> lock(m_controlRectMutex);
+            m_dockScreenRect = {};
+        }
+        return;
+    }
+
+    const POINT capCenter{(m_captureRect.left + m_captureRect.right) / 2,
+                          (m_captureRect.top + m_captureRect.bottom) / 2};
+    const HMONITOR mon = MonitorFromPoint(capCenter, MONITOR_DEFAULTTONEAREST);
+    const RECT work = tools3000::core::dpi::workArea(mon);
+    RECT ctrlRect{};
+    {
+        std::lock_guard<std::mutex> lock(m_controlRectMutex);
+        ctrlRect = m_controlScreenRect;
+    }
+
+    const SIZE targetSz = computeScrollDockTargetSize(fullW, fullH, work, m_dpiScale);
+    const auto placement = computeScrollDockPlacement(
+        m_captureRect, work, ctrlRect, targetSz.cx, targetSz.cy, m_dpiScale);
+    const RECT chosen = placement.dockRect;
+
+    RECT current{};
+    {
+        std::lock_guard<std::mutex> lock(m_controlRectMutex);
+        current = m_dockScreenRect;
+        m_dockScreenRect = chosen;
+    }
+
+    const bool movedOrResized =
+        current.left != chosen.left || current.top != chosen.top ||
+        current.right != chosen.right || current.bottom != chosen.bottom;
+
+    if (movedOrResized || !m_dockVisible) {
+        const int w = (std::max)(1, static_cast<int>(chosen.right - chosen.left));
+        const int h = (std::max)(1, static_cast<int>(chosen.bottom - chosen.top));
+        SetWindowPos(m_dockHwnd, HWND_TOPMOST, chosen.left, chosen.top, w, h,
+                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        tools3000::core::WinUtils::applyUniversalRoundedCorners(
+            m_dockHwnd, w, h, static_cast<int>(std::lround(12.0f * m_dpiScale)));
+        if (m_dockRenderTarget) {
+            m_dockRenderTarget->Resize(D2D1::SizeU(static_cast<UINT32>(w), static_cast<UINT32>(h)));
+        }
+        if (!m_dockVisible) {
+            ShowWindow(m_dockHwnd, SW_SHOWNA);
+            SetWindowPos(m_dockHwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            m_dockVisible = true;
+        }
+        m_dockDirty = true;
+    }
+}
+
+void ScrollCaptureOverlay::renderDock(bool forceRedraw) {
+    if (!m_dockHwnd || !m_dockVisible) return;
+    if (!forceRedraw && !m_dockDirty) return;
+    if (!m_dockRenderTarget && !createResources()) return;
+    if (!m_dockRenderTarget) return;
+
+    RECT rc{};
+    GetClientRect(m_dockHwnd, &rc);
+    const float w = static_cast<float>((std::max<LONG>)(1, rc.right - rc.left));
+    const float h = static_cast<float>((std::max<LONG>)(1, rc.bottom - rc.top));
+    const float s = m_dpiScale;
+
+    cv::Mat filmstripCopy;
+    int fullW = 0;
+    int fullH = 0;
+    bool needUpload = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        fullW = m_dockFullImgW;
+        fullH = m_dockFullImgH;
+        if (m_dockBitmapDirty && !m_dockFilmstripBgra.empty()) {
+            filmstripCopy = m_dockFilmstripBgra.clone();
+            m_dockBitmapDirty = false;
+            needUpload = true;
+        }
+    }
+    if (needUpload && !filmstripCopy.empty()) {
+        m_dockBitmap.Reset();
+        D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        m_dockRenderTarget->CreateBitmap(
+            D2D1::SizeU(static_cast<UINT32>(filmstripCopy.cols), static_cast<UINT32>(filmstripCopy.rows)),
+            filmstripCopy.data,
+            static_cast<UINT32>(filmstripCopy.step),
+            &props,
+            &m_dockBitmap);
+    }
+
+    const int effBottom = (m_dockCropBottomRow > 0 && m_dockCropBottomRow <= fullH) ? m_dockCropBottomRow : fullH;
+    const auto preliminaryLayout = computeScrollDockLayout(
+        w, h, fullW, fullH, m_dockCropTopRow, effBottom, m_dockScrollOffsetPx, m_dockCropModified, s);
+    if (m_dockAutoFollowBottom && m_dockDraggingHandle == 0) {
+        m_dockScrollOffsetPx = preliminaryLayout.maxScrollPx;
+    } else {
+        m_dockScrollOffsetPx = preliminaryLayout.clampedScrollPx;
+    }
+    const auto layout = computeScrollDockLayout(
+        w, h, fullW, fullH, m_dockCropTopRow, effBottom, m_dockScrollOffsetPx, m_dockCropModified, s);
+    m_lastDockLayout = layout;
+
+    const auto state = ScrollCapture::instance().runtimeState();
+    const bool isAutoScrolling = (state == ScrollRuntimeState::AutoScrolling);
+
+    m_dockRenderTarget->BeginDraw();
+    m_dockRenderTarget->Clear(D2D1::ColorF(0, 0, 0, 1.0f));
+
+    // 1. 主面板背景与精工描边
+    const D2D1_RECT_F fullRect = D2D1::RectF(0.0f, 0.0f, w, h);
+    m_dockRenderTarget->FillRectangle(fullRect, m_dockPanelBg.Get());
+    const D2D1_ROUNDED_RECT borderRR = D2D1::RoundedRect(
+        D2D1::RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f), 11.5f * s, 11.5f * s);
+    m_dockRenderTarget->DrawRoundedRectangle(borderRR, m_dockPanelBorder.Get(), 1.0f);
+
+    // 2. 顶部精简信息条（裁切后实时像素维度 + 重置按钮）
+    const int keptH = (std::max)(0, effBottom - m_dockCropTopRow);
+    const std::wstring headerTitle = m_dockCropModified
+        ? (std::to_wstring(fullW) + L" \u00D7 " + std::to_wstring(keptH))
+        : (tools3000::core::trWCstrFor(m_isChinese, L"长图预览", L"Long Preview") +
+           std::wstring(L" \u00B7 ") + std::to_wstring(fullH) + L"px");
+    const float titleRight = layout.showResetBtn ? (layout.resetBtnRect.left - 6.0f * s) : layout.headerRect.right;
+    const D2D1_RECT_F titleRect = D2D1::RectF(
+        layout.headerRect.left + 2.0f * s, layout.headerRect.top,
+        (std::max)(layout.headerRect.left + 20.0f * s, titleRight), layout.headerRect.bottom);
+    if (m_statusFormat) {
+        m_dockRenderTarget->DrawTextW(
+            headerTitle.c_str(), static_cast<UINT32>(headerTitle.size()),
+            m_statusFormat.Get(), titleRect, m_dockTextPrimary.Get());
+    }
+
+    if (layout.showResetBtn) {
+        const bool hov = (m_dockHovered == ScrollDockHitTarget::ResetCrop);
+        const bool prs = (m_dockPressed == ScrollDockHitTarget::ResetCrop);
+        const D2D1_ROUNDED_RECT resetRR = D2D1::RoundedRect(layout.resetBtnRect, 6.0f * s, 6.0f * s);
+        m_dockRenderTarget->FillRoundedRectangle(
+            resetRR, prs ? m_dockBtnPressBg.Get() : (hov ? m_dockBtnHoverBg.Get() : m_dockBtnBg.Get()));
+        const std::wstring resetLabel = tools3000::core::trWCstrFor(m_isChinese, L"重置", L"Reset");
+        if (m_metricsFormat) {
+            m_metricsFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            m_dockRenderTarget->DrawTextW(
+                resetLabel.c_str(), static_cast<UINT32>(resetLabel.size()),
+                m_metricsFormat.Get(), layout.resetBtnRect, m_dockAccentBrush.Get());
+            m_metricsFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+    }
+
+    // 3. 中央全景缩略卷轴视口（带圆角裁切 + 首尾暗幕 + 锤子双柄裁切线）
+    const D2D1_ROUNDED_RECT vpRR = D2D1::RoundedRect(layout.viewportRect, 8.0f * s, 8.0f * s);
+    m_dockRenderTarget->FillRoundedRectangle(vpRR, m_dockViewportBg.Get());
+
+    m_dockRenderTarget->PushAxisAlignedClip(layout.viewportRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    if (m_dockBitmap) {
+        m_dockRenderTarget->DrawBitmap(m_dockBitmap.Get(), layout.imageContentRect);
+    }
+
+    // 被裁除的顶/底区域半透明暗幕
+    if (layout.topCropLineY > layout.imageContentRect.top + 0.5f) {
+        const D2D1_RECT_F topMask = D2D1::RectF(
+            layout.imageContentRect.left, layout.imageContentRect.top,
+            layout.imageContentRect.right, layout.topCropLineY);
+        m_dockRenderTarget->FillRectangle(topMask, m_dockCropMaskBrush.Get());
+    }
+    if (layout.bottomCropLineY < layout.imageContentRect.bottom - 0.5f) {
+        const D2D1_RECT_F bottomMask = D2D1::RectF(
+            layout.imageContentRect.left, layout.bottomCropLineY,
+            layout.imageContentRect.right, layout.imageContentRect.bottom);
+        m_dockRenderTarget->FillRectangle(bottomMask, m_dockCropMaskBrush.Get());
+    }
+
+    // 锤子顶/底裁切线与居中抓手药丸（自动滚动时克制隐约呈现，停止/悬停/拖拽时高亮清晰）
+    auto drawCropBar = [&](float lineY, const D2D1_RECT_F& handleRect, bool active) {
+        const float lineStroke = active ? 2.4f * s : 1.8f * s;
+        ID2D1Brush* lineBrush = active ? m_dockAccentHoverBrush.Get() : m_dockAccentBrush.Get();
+        m_dockRenderTarget->DrawLine(
+            D2D1::Point2F(layout.imageContentRect.left, lineY),
+            D2D1::Point2F(layout.imageContentRect.right, lineY),
+            lineBrush, lineStroke);
+
+        const float expand = active ? 4.0f * s : 0.0f;
+        const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(
+            D2D1::RectF(handleRect.left - expand, handleRect.top, handleRect.right + expand, handleRect.bottom),
+            7.0f * s, 7.0f * s);
+        m_dockRenderTarget->FillRoundedRectangle(pill, lineBrush);
+        const float midY = (handleRect.top + handleRect.bottom) * 0.5f;
+        const float midX = (handleRect.left + handleRect.right) * 0.5f;
+        const float gripW = 10.0f * s;
+        m_dockRenderTarget->DrawLine(
+            D2D1::Point2F(midX - gripW, midY - 1.8f * s),
+            D2D1::Point2F(midX + gripW, midY - 1.8f * s),
+            m_dockHandleFill.Get(), 1.3f * s, m_roundStrokeStyle.Get());
+        m_dockRenderTarget->DrawLine(
+            D2D1::Point2F(midX - gripW, midY + 1.8f * s),
+            D2D1::Point2F(midX + gripW, midY + 1.8f * s),
+            m_dockHandleFill.Get(), 1.3f * s, m_roundStrokeStyle.Get());
+    };
+
+    const bool topActive = (m_dockDraggingHandle == 1 || m_dockHovered == ScrollDockHitTarget::CropTopHandle);
+    const bool botActive = (m_dockDraggingHandle == 2 || m_dockHovered == ScrollDockHitTarget::CropBottomHandle);
+    if (!isAutoScrolling || m_dockCropModified || topActive || botActive) {
+        drawCropBar(layout.topCropLineY, layout.topHandleRect, topActive);
+        drawCropBar(layout.bottomCropLineY, layout.bottomHandleRect, botActive);
+    } else {
+        // 自动滚动进行态：底部前沿柔和扫描高光线，提示正在实时生长
+        m_dockRenderTarget->DrawLine(
+            D2D1::Point2F(layout.imageContentRect.left, layout.imageContentRect.bottom - 1.0f),
+            D2D1::Point2F(layout.imageContentRect.right, layout.imageContentRect.bottom - 1.0f),
+            m_dockAccentBrush.Get(), 2.2f * s);
+    }
+
+    // 超长胶片右侧极细滚动指示条
+    if (layout.maxScrollPx > 1.0f) {
+        const float trackTop = layout.viewportRect.top + 6.0f * s;
+        const float trackH = (std::max)(20.0f, (layout.viewportRect.bottom - layout.viewportRect.top) - 12.0f * s);
+        const float thumbRatio = std::clamp(trackH / (std::max)(1.0f, layout.contentHeightPx), 0.12f, 1.0f);
+        const float thumbH = (std::max)(18.0f * s, trackH * thumbRatio);
+        const float thumbY = trackTop + (trackH - thumbH) * (layout.clampedScrollPx / layout.maxScrollPx);
+        const D2D1_ROUNDED_RECT sb = D2D1::RoundedRect(
+            D2D1::RectF(layout.viewportRect.right - 4.5f * s, thumbY, layout.viewportRect.right - 1.5f * s, thumbY + thumbH),
+            1.5f * s, 1.5f * s);
+        m_dockRenderTarget->FillRoundedRectangle(sb, m_dockAccentBrush.Get());
+    }
+    m_dockRenderTarget->PopAxisAlignedClip();
+    m_dockRenderTarget->DrawRoundedRectangle(vpRR, m_dockPanelBorder.Get(), 1.0f);
+
+    // 4. 底部 2x2 精工直达动作网格: [0]=复制(主色), [1]=贴图, [2]=保存, [3]=标注
+    const std::array<ScrollDockHitTarget, 4> targets = {
+        ScrollDockHitTarget::ActionCopy,
+        ScrollDockHitTarget::ActionPin,
+        ScrollDockHitTarget::ActionSave,
+        ScrollDockHitTarget::ActionAnnotate,
+    };
+    const std::array<std::wstring, 4> labels = {
+        tools3000::core::trWCstrFor(m_isChinese, L"复制", L"Copy"),
+        tools3000::core::trWCstrFor(m_isChinese, L"贴图", L"Pin"),
+        tools3000::core::trWCstrFor(m_isChinese, L"保存", L"Save"),
+        tools3000::core::trWCstrFor(m_isChinese, L"标注", L"Annotate"),
+    };
+
+    for (std::size_t i = 0; i < 4; ++i) {
+        const D2D1_RECT_F& btnRect = layout.actionRects[i];
+        const bool isPrimary = (i == 0);
+        const bool hov = (m_dockHovered == targets[i]);
+        const bool prs = (m_dockPressed == targets[i]);
+        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(btnRect, 7.5f * s, 7.5f * s);
+
+        ID2D1Brush* fillBrush = isPrimary
+            ? (hov ? m_dockAccentHoverBrush.Get() : m_dockAccentBrush.Get())
+            : (prs ? m_dockBtnPressBg.Get() : (hov ? m_dockBtnHoverBg.Get() : m_dockBtnBg.Get()));
+        ID2D1Brush* fgBrush = isPrimary ? m_dockTextOnPrimary.Get() : m_dockTextPrimary.Get();
+
+        m_dockRenderTarget->FillRoundedRectangle(rr, fillBrush);
+        if (!isPrimary) {
+            m_dockRenderTarget->DrawRoundedRectangle(rr, m_dockPanelBorder.Get(), 0.8f);
+        }
+
+        const float iconSz = 13.5f * s;
+        const float gap = 5.0f * s;
+        const float textW = measureTextWidth(labels[i], m_btnLabelFormat.Get());
+        const float contentW = iconSz + gap + textW;
+        const float startX = btnRect.left + (std::max)(6.0f * s, ((btnRect.right - btnRect.left) - contentW) * 0.5f);
+        const float midY = (btnRect.top + btnRect.bottom) * 0.5f;
+        const D2D1_RECT_F iconBox = D2D1::RectF(startX, midY - iconSz * 0.5f, startX + iconSz, midY + iconSz * 0.5f);
+        drawDockActionVectorIcon(m_dockRenderTarget.Get(), m_roundStrokeStyle.Get(),
+                                 static_cast<int>(i), iconBox, fgBrush, s);
+
+        const D2D1_RECT_F lblRect = D2D1::RectF(
+            iconBox.right + gap, btnRect.top,
+            (std::max)(iconBox.right + gap + 8.0f * s, btnRect.right - 4.0f * s), btnRect.bottom);
+        if (m_btnLabelFormat) {
+            m_dockRenderTarget->DrawTextW(
+                labels[i].c_str(), static_cast<UINT32>(labels[i].size()),
+                m_btnLabelFormat.Get(), lblRect, fgBrush);
+        }
+    }
+
+    const HRESULT hr = m_dockRenderTarget->EndDraw();
+    if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+        handleDockTargetDeviceLost();
+    } else {
+        m_dockDirty = false;
+    }
+}
+
+void ScrollCaptureOverlay::executeDockAction(ScrollDockHitTarget target) {
+    if (m_finishRequested && target != ScrollDockHitTarget::ResetCrop) {
+        return;
+    }
+    switch (target) {
+        case ScrollDockHitTarget::ResetCrop:
+            m_dockCropTopRow = 0;
+            m_dockCropBottomRow = m_dockFullImgH;
+            m_dockCropModified = false;
+            ScrollCapture::instance().setPendingCropRows(0, 0);
+            m_dockDirty = true;
+            renderDock(true);
+            break;
+        case ScrollDockHitTarget::ActionCopy:
+            m_finishRequested = true;
+            ScrollCapture::instance().requestFinish(ScrollFinishAction::Copy);
+            break;
+        case ScrollDockHitTarget::ActionPin:
+            m_finishRequested = true;
+            ScrollCapture::instance().requestFinish(ScrollFinishAction::Pin);
+            break;
+        case ScrollDockHitTarget::ActionSave:
+            m_finishRequested = true;
+            ScrollCapture::instance().requestFinish(ScrollFinishAction::SaveAs);
+            break;
+        case ScrollDockHitTarget::ActionAnnotate:
+            m_finishRequested = true;
+            ScrollCapture::instance().requestFinish(ScrollFinishAction::Annotate);
+            break;
+        default:
+            break;
+    }
 }
 
 void ScrollCaptureOverlay::renderControlBar(bool forceRedraw) {
@@ -1404,6 +1978,8 @@ void ScrollCaptureOverlay::executeControlAction(ControlButtonId id) {
             ScrollCapture::instance().togglePause();
             syncPauseHotkeyWithRuntimeState();
             renderControlBar(true);
+            m_dockDirty = true;
+            renderDock(true);
             break;
         case ControlButtonId::Pin:
             m_finishRequested = true;
@@ -1540,6 +2116,187 @@ LRESULT CALLBACK ScrollCaptureOverlay::controlWndProc(HWND hwnd, UINT msg, WPARA
         }
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+LRESULT CALLBACK ScrollCaptureOverlay::dockWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    return tools3000::core::invokeWndProcNoThrow("ScrollCaptureOverlay::dockWndProc", hwnd, msg, wParam, lParam, [&]() -> LRESULT {
+        auto& self = instance();
+        switch (msg) {
+            case WM_ERASEBKGND:
+                return 1;
+
+            case WM_PAINT: {
+                PAINTSTRUCT ps{};
+                BeginPaint(hwnd, &ps);
+                EndPaint(hwnd, &ps);
+                self.renderDock(true);
+                return 0;
+            }
+
+            case WM_MOUSEACTIVATE:
+                return MA_NOACTIVATE;
+
+            case WM_SETCURSOR: {
+                POINT pt{};
+                if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt)) {
+                    const auto hit = (self.m_dockDraggingHandle == 1)
+                        ? ScrollDockHitTarget::CropTopHandle
+                        : ((self.m_dockDraggingHandle == 2)
+                            ? ScrollDockHitTarget::CropBottomHandle
+                            : hitTestScrollDock(self.m_lastDockLayout, static_cast<float>(pt.x),
+                                                static_cast<float>(pt.y), true, self.m_dpiScale));
+                    LPCWSTR curId = IDC_ARROW;
+                    if (hit == ScrollDockHitTarget::CropTopHandle || hit == ScrollDockHitTarget::CropBottomHandle) {
+                        curId = IDC_SIZENS;
+                    } else if (hit == ScrollDockHitTarget::ResetCrop ||
+                               hit == ScrollDockHitTarget::ActionCopy ||
+                               hit == ScrollDockHitTarget::ActionPin ||
+                               hit == ScrollDockHitTarget::ActionSave ||
+                               hit == ScrollDockHitTarget::ActionAnnotate) {
+                        curId = IDC_HAND;
+                    }
+                    SetCursor(LoadCursorW(nullptr, curId));
+                    return TRUE;
+                }
+                break;
+            }
+
+            case WM_MOUSEWHEEL: {
+                const short delta = GET_WHEEL_DELTA_WPARAM(wParam);
+                if (self.m_lastDockLayout.maxScrollPx > 1.0f) {
+                    const float step = (static_cast<float>(-delta) / 120.0f) * 56.0f * self.m_dpiScale;
+                    self.m_dockScrollOffsetPx = std::clamp(
+                        self.m_dockScrollOffsetPx + step, 0.0f, self.m_lastDockLayout.maxScrollPx);
+                    self.m_dockAutoFollowBottom =
+                        (self.m_dockScrollOffsetPx >= self.m_lastDockLayout.maxScrollPx - 4.0f * self.m_dpiScale);
+                    self.m_dockDirty = true;
+                    self.renderDock(true);
+                }
+                return 0;
+            }
+
+            case WM_MOUSEMOVE: {
+                if (!self.m_dockTrackingMouseLeave) {
+                    TRACKMOUSEEVENT tme{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0};
+                    if (TrackMouseEvent(&tme)) {
+                        self.m_dockTrackingMouseLeave = true;
+                    }
+                }
+                const float mx = static_cast<float>(GET_X_LPARAM(lParam));
+                const float my = static_cast<float>(GET_Y_LPARAM(lParam));
+                if (self.m_dockDraggingHandle != 0 && self.m_dockFullImgH > 0) {
+                    // 拖拽靠近视口顶/底边缘时自动缓慢滚卷，方便超长图精确裁头去尾
+                    const auto& vp = self.m_lastDockLayout.viewportRect;
+                    const float edgeZone = 18.0f * self.m_dpiScale;
+                    if (my < vp.top + edgeZone && self.m_dockScrollOffsetPx > 0.0f) {
+                        self.m_dockScrollOffsetPx = (std::max)(0.0f, self.m_dockScrollOffsetPx - 16.0f * self.m_dpiScale);
+                        self.m_dockAutoFollowBottom = false;
+                    } else if (my > vp.bottom - edgeZone && self.m_dockScrollOffsetPx < self.m_lastDockLayout.maxScrollPx) {
+                        self.m_dockScrollOffsetPx = (std::min)(
+                            self.m_lastDockLayout.maxScrollPx, self.m_dockScrollOffsetPx + 16.0f * self.m_dpiScale);
+                    }
+                    const auto nextCrop = applyDockCropDrag(
+                        self.m_dockDraggingHandle, my, self.m_lastDockLayout,
+                        self.m_dockFullImgW, self.m_dockFullImgH,
+                        self.m_dockCropTopRow, self.m_dockCropBottomRow);
+                    self.m_dockCropTopRow = nextCrop.topRow;
+                    self.m_dockCropBottomRow = nextCrop.bottomRow;
+                    self.m_dockCropModified = nextCrop.isModified(self.m_dockFullImgW, self.m_dockFullImgH);
+                    ScrollCapture::instance().setPendingCropRows(self.m_dockCropTopRow, self.m_dockCropBottomRow);
+                    self.m_dockDirty = true;
+                    self.renderDock(true);
+                    return 0;
+                }
+                const auto hit = hitTestScrollDock(self.m_lastDockLayout, mx, my, true, self.m_dpiScale);
+                if (hit != self.m_dockHovered) {
+                    self.m_dockHovered = hit;
+                    self.m_dockDirty = true;
+                    self.renderDock(true);
+                }
+                return 0;
+            }
+
+            case WM_MOUSELEAVE: {
+                self.m_dockTrackingMouseLeave = false;
+                if (self.m_dockDraggingHandle == 0 && self.m_dockPressed == ScrollDockHitTarget::None &&
+                    self.m_dockHovered != ScrollDockHitTarget::None) {
+                    self.m_dockHovered = ScrollDockHitTarget::None;
+                    self.m_dockDirty = true;
+                    self.renderDock(true);
+                }
+                return 0;
+            }
+
+            case WM_CAPTURECHANGED: {
+                if (self.m_dockDraggingHandle != 0 || self.m_dockPressed != ScrollDockHitTarget::None) {
+                    self.m_dockDraggingHandle = 0;
+                    self.m_dockPressed = ScrollDockHitTarget::None;
+                    self.m_dockDirty = true;
+                    self.renderDock(true);
+                }
+                return 0;
+            }
+
+            case WM_LBUTTONDOWN: {
+                if (self.m_finishRequested) return 0;
+                const float mx = static_cast<float>(GET_X_LPARAM(lParam));
+                const float my = static_cast<float>(GET_Y_LPARAM(lParam));
+                const auto hit = hitTestScrollDock(self.m_lastDockLayout, mx, my, true, self.m_dpiScale);
+                if (hit == ScrollDockHitTarget::CropTopHandle || hit == ScrollDockHitTarget::CropBottomHandle) {
+                    // 拉动裁切柄瞬间自动暂停底层自动滚动，确保画面绝对稳定跟手
+                    if (ScrollCapture::instance().isAutoScrolling()) {
+                        ScrollCapture::instance().pause();
+                        self.syncPauseHotkeyWithRuntimeState();
+                        self.renderControlBar(true);
+                    }
+                    self.m_dockDraggingHandle = (hit == ScrollDockHitTarget::CropTopHandle) ? 1 : 2;
+                    self.m_dockAutoFollowBottom = false;
+                    SetCapture(hwnd);
+                    self.m_dockDirty = true;
+                    self.renderDock(true);
+                    return 0;
+                }
+                self.m_dockPressed = hit;
+                self.m_dockHovered = hit;
+                if (hit == ScrollDockHitTarget::ResetCrop ||
+                    hit == ScrollDockHitTarget::ActionCopy ||
+                    hit == ScrollDockHitTarget::ActionPin ||
+                    hit == ScrollDockHitTarget::ActionSave ||
+                    hit == ScrollDockHitTarget::ActionAnnotate) {
+                    SetCapture(hwnd);
+                }
+                self.m_dockDirty = true;
+                self.renderDock(true);
+                return 0;
+            }
+
+            case WM_LBUTTONUP: {
+                const float mx = static_cast<float>(GET_X_LPARAM(lParam));
+                const float my = static_cast<float>(GET_Y_LPARAM(lParam));
+                const int wasDragging = self.m_dockDraggingHandle;
+                const auto pressed = self.m_dockPressed;
+                self.m_dockDraggingHandle = 0;
+                self.m_dockPressed = ScrollDockHitTarget::None;
+                if (GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
+                if (wasDragging != 0) {
+                    self.m_dockDirty = true;
+                    self.renderDock(true);
+                    return 0;
+                }
+                const auto releasedOn = hitTestScrollDock(self.m_lastDockLayout, mx, my, true, self.m_dpiScale);
+                self.m_dockHovered = releasedOn;
+                self.m_dockDirty = true;
+                self.renderDock(true);
+                if (pressed != ScrollDockHitTarget::None && pressed == releasedOn) {
+                    self.executeDockAction(releasedOn);
+                }
+                return 0;
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    });
 }
 
 } // namespace tools3000::capture

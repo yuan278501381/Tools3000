@@ -8,6 +8,7 @@
 #include <fstream>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <unordered_set>
 
 namespace tools3000::core {
@@ -17,18 +18,35 @@ constexpr std::size_t MaxManifestBytes = 64 * 1024;
 constexpr std::size_t MaxTextLength = 128;
 constexpr std::size_t MaxListItems = 64;
 
-std::optional<std::array<std::uint32_t, 3>> parseVersion(const std::string& value) noexcept {
-    std::array<std::uint32_t, 3> result{};
+struct ParsedSemVer {
+    std::array<std::uint32_t, 3> core{};
+    std::vector<std::string> prerelease;  // 空表示正式版，非空表示预发布标识符序列
+};
+
+bool isAllDigits(std::string_view token) noexcept {
+    return !token.empty() && std::all_of(token.begin(), token.end(), [](unsigned char ch) {
+        return std::isdigit(ch) != 0;
+    });
+}
+
+std::optional<ParsedSemVer> parseVersion(const std::string& value) noexcept {
+    if (value.empty() || value.size() > MaxTextLength) return std::nullopt;
+
+    const std::size_t dashPos = value.find('-');
+    const std::string_view corePart =
+        (dashPos == std::string::npos) ? std::string_view(value) : std::string_view(value).substr(0, dashPos);
+
+    ParsedSemVer parsed{};
     std::size_t part = 0;
     std::uint64_t number = 0;
     bool hasDigit = false;
-    for (const unsigned char ch : value) {
+    for (const unsigned char ch : corePart) {
         if (std::isdigit(ch)) {
             hasDigit = true;
             number = number * 10 + static_cast<unsigned>(ch - '0');
             if (number > std::numeric_limits<std::uint32_t>::max()) return std::nullopt;
-        } else if (ch == '.' && hasDigit && part < result.size() - 1) {
-            result[part++] = static_cast<std::uint32_t>(number);
+        } else if (ch == '.' && hasDigit && part < parsed.core.size() - 1) {
+            parsed.core[part++] = static_cast<std::uint32_t>(number);
             number = 0;
             hasDigit = false;
         } else {
@@ -36,8 +54,27 @@ std::optional<std::array<std::uint32_t, 3>> parseVersion(const std::string& valu
         }
     }
     if (!hasDigit) return std::nullopt;
-    result[part] = static_cast<std::uint32_t>(number);
-    return result;
+    parsed.core[part] = static_cast<std::uint32_t>(number);
+
+    if (dashPos != std::string::npos) {
+        const std::string_view prePart = std::string_view(value).substr(dashPos + 1);
+        if (prePart.empty()) return std::nullopt;
+        std::size_t start = 0;
+        while (start <= prePart.size()) {
+            const std::size_t dot = prePart.find('.', start);
+            const std::string_view id =
+                (dot == std::string_view::npos) ? prePart.substr(start) : prePart.substr(start, dot - start);
+            if (id.empty()) return std::nullopt;
+            for (const unsigned char ch : id) {
+                if (!std::isalnum(ch) && ch != '-') return std::nullopt;
+            }
+            parsed.prerelease.emplace_back(id);
+            if (dot == std::string_view::npos) break;
+            start = dot + 1;
+        }
+    }
+
+    return parsed;
 }
 
 bool validToken(const std::string& value) {
@@ -81,8 +118,40 @@ int comparePluginVersions(const std::string& left, const std::string& right) noe
     const auto lhs = parseVersion(left);
     const auto rhs = parseVersion(right);
     if (!lhs || !rhs) return 0;
-    if (*lhs < *rhs) return -1;
-    if (*lhs > *rhs) return 1;
+    if (lhs->core < rhs->core) return -1;
+    if (lhs->core > rhs->core) return 1;
+
+    // SemVer 2.0.0：同核心版本下，正式版（无预发布后缀）高于预发布版
+    const bool lhsPre = !lhs->prerelease.empty();
+    const bool rhsPre = !rhs->prerelease.empty();
+    if (!lhsPre && !rhsPre) return 0;
+    if (!lhsPre && rhsPre) return 1;
+    if (lhsPre && !rhsPre) return -1;
+
+    const std::size_t n = std::min(lhs->prerelease.size(), rhs->prerelease.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::string& a = lhs->prerelease[i];
+        const std::string& b = rhs->prerelease[i];
+        if (a == b) continue;
+        const bool aNum = isAllDigits(a);
+        const bool bNum = isAllDigits(b);
+        if (aNum && bNum) {
+            try {
+                const auto va = std::stoull(a);
+                const auto vb = std::stoull(b);
+                if (va != vb) return va < vb ? -1 : 1;
+            } catch (...) {
+                return a < b ? -1 : 1;
+            }
+        } else if (aNum != bNum) {
+            return aNum ? -1 : 1;  // SemVer 规定纯数字标识符优先级低于非数字标识符
+        } else {
+            return a < b ? -1 : 1;
+        }
+    }
+    if (lhs->prerelease.size() != rhs->prerelease.size()) {
+        return lhs->prerelease.size() < rhs->prerelease.size() ? -1 : 1;
+    }
     return 0;
 }
 
