@@ -836,6 +836,12 @@ void BuiltinCommandBus::execute(BuiltinCommand cmd, const CommandExecutionContex
             case BuiltinCommand::WindowKitStartWorkspaceCapture:
             case BuiltinCommand::WindowKitRestoreAllTray:
             case BuiltinCommand::WindowKitRescueOffscreen:
+            case BuiltinCommand::TranslateInPlaceReplace:
+            case BuiltinCommand::OpenSuperPanel:
+            case BuiltinCommand::CaptureRegionOcr:
+            case BuiltinCommand::CaptureRegionTranslate:
+            case BuiltinCommand::ExecuteWorkflow:
+            case BuiltinCommand::OpenTodo:
                 dispatchRegisteredHandler(cmd, ctx);
                 break;
         }

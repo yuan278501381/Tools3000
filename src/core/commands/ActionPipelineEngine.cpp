@@ -1,0 +1,941 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// ActionPipelineEngine.cpp — 统一多模态触发 × 自由动作流引擎实现 (Tools3000Core.dll)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#include "core/commands/ActionPipelineEngine.h"
+#include "core/commands/BuiltinCommandBus.h"
+#include "core/config/ConfigManager.h"
+#include "core/logger/Logger.h"
+#include "core/lua/LuaEngine.h"
+#include "core/translate/TranslationService.h"
+#include "core/utils/WinUtils.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <filesystem>
+#include <sstream>
+
+namespace tools3000::core {
+
+namespace {
+
+std::string toLowerAscii(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+}
+
+std::string toUpperAscii(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        out.push_back(static_cast<char>(std::toupper(c)));
+    }
+    return out;
+}
+
+std::string trimWhitespace(std::string_view s) {
+    size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+        ++start;
+    }
+    size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+        --end;
+    }
+    return std::string(s.substr(start, end - start));
+}
+
+bool containsCaseInsensitive(std::string_view haystack, std::string_view needle) noexcept {
+    if (needle.empty()) return true;
+    const std::string h = toLowerAscii(haystack);
+    const std::string n = toLowerAscii(needle);
+    return h.find(n) != std::string::npos;
+}
+
+std::string normalizeExeName(std::string_view raw) {
+    std::string s = trimWhitespace(raw);
+    const size_t slash = s.find_last_of("\\/");
+    if (slash != std::string::npos) {
+        s = s.substr(slash + 1);
+    }
+    return toLowerAscii(s);
+}
+
+bool isImageExtension(std::string_view path) noexcept {
+    const size_t dot = path.find_last_of('.');
+    if (dot == std::string_view::npos) return false;
+    const std::string ext = toLowerAscii(path.substr(dot));
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" ||
+           ext == ".bmp" || ext == ".gif" || ext == ".ico" || ext == ".tif" ||
+           ext == ".tiff" || ext == ".avif" || ext == ".heic" || ext == ".svg";
+}
+
+}  // namespace
+
+ActionPipelineEngine& ActionPipelineEngine::instance() {
+    static ActionPipelineEngine inst;
+    return inst;
+}
+
+ActionPipelineEngine::ActionPipelineEngine() {
+    registerDefaultSteps();
+}
+
+void ActionPipelineEngine::registerDefaultSteps() {
+    m_steps["trim_text"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, trimWhitespace(input), {}, {}};
+    };
+    m_steps["clean_newlines"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, cleanPdfNewlines(input), {}, {}};
+    };
+    m_steps["normalize_spaces"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, normalizeSpaces(input), {}, {}};
+    };
+    m_steps["to_uppercase"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, toUpperAscii(input), {}, {}};
+    };
+    m_steps["to_lowercase"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, toLowerAscii(input), {}, {}};
+    };
+    m_steps["url_encode"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, urlEncodeUtf8(input), {}, {}};
+    };
+    m_steps["url_decode"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, urlDecodeUtf8(input), {}, {}};
+    };
+    m_steps["base64_encode"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        return {true, base64Encode(input), {}, {}};
+    };
+    m_steps["base64_decode"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        std::string decoded;
+        if (!base64Decode(input, decoded)) {
+            return {false, {}, "invalid_base64", {}};
+        }
+        return {true, std::move(decoded), {}, {}};
+    };
+    m_steps["extract_urls"] = [](const std::string& input, const WorkflowDefinition&) -> TextTransformResult {
+        std::string extracted = extractUrls(input);
+        if (extracted.empty()) {
+            return {false, {}, "no_urls_found", {}};
+        }
+        return {true, std::move(extracted), {}, {}};
+    };
+    m_steps["translate"] = [](const std::string& input, const WorkflowDefinition& wf) -> TextTransformResult {
+        const std::string trimmed = trimWhitespace(input);
+        if (trimmed.empty()) {
+            return {false, {}, "empty_input", {}};
+        }
+        auto& svc = translate::TranslationService::instance();
+        const auto settings = svc.loadSettings();
+        const std::string uiLang = ConfigManager::instance().get<std::string>("/general/language", "zh");
+        const std::string configuredTarget =
+            (!wf.targetLang.empty() && wf.targetLang != "auto") ? wf.targetLang : settings.targetLang;
+        const std::string effectiveTarget = translate::TranslationService::resolveEffectiveTargetLanguage(
+            {trimmed}, configuredTarget, settings.secondaryTargetLang, uiLang);
+
+        translate::TranslationBatchRequest req;
+        req.texts = {trimmed};
+        req.sourceLangOverride = "auto";
+        req.targetLangOverride = effectiveTarget;
+        req.uiLanguageCode = uiLang;
+
+        const auto res = svc.translateBatchWithSettings(req, settings, nullptr);
+        if (!res.success || res.translations.empty() || res.translations[0].empty()) {
+            return {false, {}, res.errorCode.empty() ? "translate_failed" : res.errorCode, res.providerUsed};
+        }
+        return {true, res.translations[0], {}, res.providerUsed};
+    };
+}
+
+void ActionPipelineEngine::registerTextStep(const std::string& stepName, TextStepFn fn) {
+    if (stepName.empty() || !fn) return;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_steps[stepName] = std::move(fn);
+}
+
+void ActionPipelineEngine::setWorkflowDispatchSink(WorkflowDispatchSink sink) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_dispatchSink = std::move(sink);
+}
+
+std::vector<WorkflowDefinition> ActionPipelineEngine::getBuiltinPresets() const {
+    return {
+        WorkflowDefinition{
+            "preset.translate_replace",
+            "无弹窗原位翻译替换",
+            "读取当前选中文本 -> 智能双向翻译 -> 5 护栏静默原位替换（只读自动降级浮窗）",
+            "languages",
+            true,
+            true,
+            "selected_text",
+            {"trim_text", "translate"},
+            "replace_inplace",
+            "auto",
+            {},
+            {},
+        },
+        WorkflowDefinition{
+            "preset.clean_copy",
+            "去除换行并净化复制",
+            "合并 PDF/文档硬折行与多余空格 -> 写入剪贴板",
+            "sparkles",
+            true,
+            true,
+            "selected_text",
+            {"clean_newlines", "normalize_spaces", "trim_text"},
+            "copy_clipboard",
+            "auto",
+            {},
+            {},
+        },
+        WorkflowDefinition{
+            "preset.capture_ocr_copy",
+            "框选一步识字并复制",
+            "拉起截图选区 -> 离线 DeepOCR 识别 -> 自动复制文字",
+            "scan-text",
+            true,
+            true,
+            "region_capture",
+            {"ocr"},
+            "copy_clipboard",
+            "auto",
+            {},
+            {},
+        },
+        WorkflowDefinition{
+            "preset.capture_translate",
+            "框选一步原位译图",
+            "拉起截图选区 -> 离线 OCR + 自动翻译并原位覆盖译文",
+            "camera",
+            true,
+            true,
+            "region_capture",
+            {"ocr", "translate"},
+            "popup_translate",
+            "auto",
+            {},
+            {},
+        },
+        WorkflowDefinition{
+            "preset.send_to_todo",
+            "选中内容一键转待办",
+            "提取当前选中文本或文件路径 -> 立即追加至 Tools3000 待办「我的一天」",
+            "check-square",
+            true,
+            true,
+            "smart_auto",
+            {"trim_text"},
+            "send_to_todo",
+            "auto",
+            {},
+            {},
+        },
+    };
+}
+
+WorkflowDefinition ActionPipelineEngine::workflowFromJson(const nlohmann::json& obj) {
+    WorkflowDefinition wf;
+    if (!obj.is_object()) return wf;
+    wf.id = obj.value("id", std::string{});
+    wf.name = obj.value("name", std::string{});
+    wf.description = obj.value("description", std::string{});
+    wf.icon = obj.value("icon", std::string{"zap"});
+    wf.enabled = obj.value("enabled", true);
+    wf.builtinPreset = obj.value("builtinPreset", false);
+    wf.inputSource = obj.value("input", obj.value("inputSource", std::string{"selected_text"}));
+    wf.outputAction = obj.value("output", obj.value("outputAction", std::string{"copy_clipboard"}));
+    wf.targetLang = obj.value("targetLang", std::string{"auto"});
+    if (obj.contains("steps") && obj["steps"].is_array()) {
+        for (const auto& s : obj["steps"]) {
+            if (s.is_string() && !s.get<std::string>().empty()) {
+                wf.steps.push_back(s.get<std::string>());
+            }
+        }
+    }
+    if (obj.contains("appWhitelist") && obj["appWhitelist"].is_array()) {
+        for (const auto& a : obj["appWhitelist"]) {
+            if (a.is_string() && !a.get<std::string>().empty()) {
+                wf.appWhitelist.push_back(a.get<std::string>());
+            }
+        }
+    }
+    if (obj.contains("appBlacklist") && obj["appBlacklist"].is_array()) {
+        for (const auto& a : obj["appBlacklist"]) {
+            if (a.is_string() && !a.get<std::string>().empty()) {
+                wf.appBlacklist.push_back(a.get<std::string>());
+            }
+        }
+    }
+    return wf;
+}
+
+nlohmann::json ActionPipelineEngine::workflowToJson(const WorkflowDefinition& wf) {
+    return nlohmann::json{
+        {"id", wf.id},
+        {"name", wf.name},
+        {"description", wf.description},
+        {"icon", wf.icon},
+        {"enabled", wf.enabled},
+        {"builtinPreset", wf.builtinPreset},
+        {"input", wf.inputSource},
+        {"steps", wf.steps},
+        {"output", wf.outputAction},
+        {"targetLang", wf.targetLang},
+        {"appWhitelist", wf.appWhitelist},
+        {"appBlacklist", wf.appBlacklist},
+    };
+}
+
+std::vector<WorkflowDefinition> ActionPipelineEngine::listAllWorkflows() const {
+    auto result = getBuiltinPresets();
+    std::unordered_map<std::string, size_t> idToIndex;
+    for (size_t i = 0; i < result.size(); ++i) {
+        idToIndex[result[i].id] = i;
+    }
+
+    const auto stored = ConfigManager::instance().get<nlohmann::json>("/workflows/items", nlohmann::json::array());
+    if (stored.is_array()) {
+        for (const auto& item : stored) {
+            WorkflowDefinition wf = workflowFromJson(item);
+            if (wf.id.empty() || wf.name.empty()) continue;
+            auto it = idToIndex.find(wf.id);
+            if (it != idToIndex.end()) {
+                // 允许用户覆盖内置预设的开关或目标语言，但保留 builtinPreset 标记
+                wf.builtinPreset = true;
+                result[it->second] = std::move(wf);
+            } else {
+                wf.builtinPreset = false;
+                idToIndex[wf.id] = result.size();
+                result.push_back(std::move(wf));
+            }
+        }
+    }
+    return result;
+}
+
+bool ActionPipelineEngine::findWorkflowById(std::string_view id, WorkflowDefinition& outWorkflow) const {
+    if (id.empty()) return false;
+    for (const auto& wf : listAllWorkflows()) {
+        if (wf.id == id) {
+            outWorkflow = wf;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ActionPipelineEngine::saveUserWorkflow(const WorkflowDefinition& wfInput, std::string& outError) {
+    WorkflowDefinition wf = wfInput;
+    wf.id = trimWhitespace(wf.id);
+    wf.name = trimWhitespace(wf.name);
+    if (wf.id.empty()) {
+        outError = "workflow_id_empty";
+        return false;
+    }
+    if (wf.name.empty()) {
+        outError = "workflow_name_empty";
+        return false;
+    }
+    if (wf.id.rfind("workflow.", 0) != 0 && wf.id.rfind("preset.", 0) != 0) {
+        wf.id = "workflow." + wf.id;
+    }
+
+    auto stored = ConfigManager::instance().get<nlohmann::json>("/workflows/items", nlohmann::json::array());
+    if (!stored.is_array()) {
+        stored = nlohmann::json::array();
+    }
+    bool updated = false;
+    for (auto& item : stored) {
+        if (item.is_object() && item.value("id", "") == wf.id) {
+            item = workflowToJson(wf);
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) {
+        stored.push_back(workflowToJson(wf));
+    }
+    ConfigManager::instance().set("/workflows/items", stored);
+    return true;
+}
+
+bool ActionPipelineEngine::deleteUserWorkflow(std::string_view id) {
+    if (id.empty() || id.rfind("preset.", 0) == 0) {
+        return false;
+    }
+    auto stored = ConfigManager::instance().get<nlohmann::json>("/workflows/items", nlohmann::json::array());
+    if (!stored.is_array()) return false;
+
+    nlohmann::json filtered = nlohmann::json::array();
+    bool removed = false;
+    for (const auto& item : stored) {
+        if (item.is_object() && item.value("id", "") == id) {
+            removed = true;
+            continue;
+        }
+        filtered.push_back(item);
+    }
+    if (!removed) return false;
+    ConfigManager::instance().set("/workflows/items", filtered);
+    return true;
+}
+
+nlohmann::json ActionPipelineEngine::buildCatalogJson() const {
+    nlohmann::json items = nlohmann::json::array();
+    for (const auto& wf : listAllWorkflows()) {
+        items.push_back(workflowToJson(wf));
+    }
+    return nlohmann::json{
+        {"items", std::move(items)},
+        {"inputs", {"selected_text", "selected_files", "clipboard", "region_capture", "smart_auto"}},
+        {"steps", {"trim_text", "clean_newlines", "normalize_spaces", "to_uppercase", "to_lowercase",
+                   "url_encode", "url_decode", "base64_encode", "base64_decode", "extract_urls", "translate"}},
+        {"outputs", {"replace_inplace", "popup_translate", "copy_clipboard", "web_search", "pin_clipboard", "send_to_todo", "toast"}},
+    };
+}
+
+bool ActionPipelineEngine::isAppAllowedForWorkflow(
+    const WorkflowDefinition& wf,
+    std::string_view foregroundProcess) noexcept {
+    const std::string normFg = normalizeExeName(foregroundProcess);
+    if (!wf.appBlacklist.empty() && !normFg.empty()) {
+        for (const auto& blocked : wf.appBlacklist) {
+            if (normalizeExeName(blocked) == normFg) {
+                return false;
+            }
+        }
+    }
+    if (!wf.appWhitelist.empty()) {
+        if (normFg.empty()) return false;
+        for (const auto& allowed : wf.appWhitelist) {
+            if (normalizeExeName(allowed) == normFg) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
+TextTransformResult ActionPipelineEngine::runTextSteps(
+    const WorkflowDefinition& wf,
+    const std::string& initialInput) const {
+    std::string current = initialInput;
+    std::string lastProvider;
+
+    for (const auto& stepName : wf.steps) {
+        if (stepName.rfind("lua:", 0) == 0) {
+            const std::string scriptName = stepName.substr(4);
+            try {
+                auto& lua = LuaEngine::instance();
+                if (!lua.ensureInitialized()) {
+                    return {false, {}, "lua_not_initialized", lastProvider};
+                }
+                std::string escaped;
+                escaped.reserve(current.size() + 16);
+                for (char ch : current) {
+                    if (ch == '\\' || ch == '"') {
+                        escaped.push_back('\\');
+                        escaped.push_back(ch);
+                    } else if (ch == '\n') {
+                        escaped += "\\n";
+                    } else if (ch == '\r') {
+                        escaped += "\\r";
+                    } else {
+                        escaped.push_back(ch);
+                    }
+                }
+                const std::string wrapper = "__t3k_input = \"" + escaped + "\"; if type(" + scriptName + ") == 'function' then " + scriptName + "(__t3k_input) end";
+                if (!lua.executeScript(wrapper)) {
+                    return {false, {}, "lua_script_failed", lastProvider};
+                }
+            } catch (const std::exception& ex) {
+                return {false, {}, ex.what(), lastProvider};
+            }
+            continue;
+        }
+
+        TextStepFn fn;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            auto it = m_steps.find(stepName);
+            if (it != m_steps.end()) {
+                fn = it->second;
+            }
+        }
+        if (!fn) {
+            return {false, {}, "unknown_step:" + stepName, lastProvider};
+        }
+        TextTransformResult stepRes = fn(current, wf);
+        if (!stepRes.success) {
+            return stepRes;
+        }
+        current = std::move(stepRes.output);
+        if (!stepRes.providerUsed.empty()) {
+            lastProvider = std::move(stepRes.providerUsed);
+        }
+    }
+    return {true, std::move(current), {}, std::move(lastProvider)};
+}
+
+bool ActionPipelineEngine::dispatchWorkflow(
+    std::string_view workflowId,
+    const DetectedContextSnapshot& ctx) const {
+    WorkflowDefinition wf;
+    if (!findWorkflowById(workflowId, wf)) {
+        LOG_WARN("ActionPipelineEngine: workflow not found: {}", std::string(workflowId));
+        return false;
+    }
+    if (!wf.enabled) {
+        LOG_INFO("ActionPipelineEngine: workflow disabled: {}", wf.id);
+        return false;
+    }
+    if (!isAppAllowedForWorkflow(wf, ctx.foregroundProcess)) {
+        LOG_INFO("ActionPipelineEngine: workflow '{}' skipped for process '{}'", wf.id, ctx.foregroundProcess);
+        return false;
+    }
+
+    WorkflowDispatchSink sink;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        sink = m_dispatchSink;
+    }
+    if (!sink) {
+        LOG_WARN("ActionPipelineEngine: dispatch sink not registered");
+        return false;
+    }
+    return sink(wf, ctx);
+}
+
+ActionContextKind ActionPipelineEngine::classifyContext(const DetectedContextSnapshot& ctx) noexcept {
+    if (!ctx.selectedFiles.empty()) {
+        return ActionContextKind::SelectedFiles;
+    }
+    const std::string trimmedSel = trimWhitespace(ctx.selectedText);
+    if (!trimmedSel.empty()) {
+        if (looksLikeUrl(trimmedSel)) {
+            return ActionContextKind::UrlText;
+        }
+        if (looksLikeCodeOrJson(trimmedSel)) {
+            return ActionContextKind::CodeOrJsonText;
+        }
+        return ActionContextKind::SelectedText;
+    }
+    if (ctx.hasClipboardImage) {
+        return ActionContextKind::ClipboardImage;
+    }
+    return ActionContextKind::General;
+}
+
+std::vector<RecommendedActionChip> ActionPipelineEngine::buildRecommendedActions(
+    const DetectedContextSnapshot& ctx,
+    bool isChineseUi,
+    std::string_view filterQuery) const {
+    const ActionContextKind kind = classifyContext(ctx);
+    std::vector<RecommendedActionChip> actions;
+    actions.reserve(24);
+
+    auto add = [&](std::string id, std::string zhLabel, std::string enLabel,
+                   std::string zhSub, std::string enSub,
+                   std::string icon, std::string cat, int prio) {
+        actions.push_back(RecommendedActionChip{
+            std::move(id),
+            isChineseUi ? std::move(zhLabel) : std::move(enLabel),
+            isChineseUi ? std::move(zhSub) : std::move(enSub),
+            std::move(icon),
+            std::move(cat),
+            prio,
+        });
+    };
+
+    switch (kind) {
+        case ActionContextKind::SelectedText:
+        case ActionContextKind::UrlText:
+        case ActionContextKind::CodeOrJsonText: {
+            if (kind == ActionContextKind::UrlText) {
+                add("builtin.open_url", "打开网页链接", "Open URL", "浏览器直达当前网址", "Launch link in browser", "external-link", "context", 120);
+            }
+            add("preset.translate_replace", "无弹窗原位翻译替换", "Translate & Replace In-Place",
+                ctx.isEditableFocus ? "5 护栏静默替换当前选字" : "只读区域自动降级轻量浮窗",
+                ctx.isEditableFocus ? "Silent 5-guard in-place replacement" : "Auto-fallback to popup on read-only",
+                "languages", "context", 110);
+            add("builtin.quick_translate", "划词翻译浮窗", "Quick Translate Popup", "光标旁展示多引擎对比译文", "Show multi-engine translation card", "sparkles", "context", 105);
+            add("preset.clean_copy", "去除换行净化复制", "Clean Newlines & Copy", "合并 PDF/网页折行后复制", "Join hard wraps and copy", "clipboard-list", "context", 98);
+            add("builtin.web_search", "网页搜索选中词", "Web Search Selection", "使用默认搜索引擎直达", "Search selected text on web", "search", "context", 94);
+            add("preset.send_to_todo", "选中文本转待办", "Send Selection to To Do", "立即加入今日待办清单", "Add to My Day tasks", "check-square", "context", 90);
+            if (kind == ActionContextKind::CodeOrJsonText) {
+                add("builtin.base64_encode", "Base64 编码复制", "Base64 Encode", "编码选中文本并写入剪贴板", "Encode selection to Base64", "code", "context", 86);
+                add("builtin.url_encode", "URL 百分号编码", "URL Encode", "RFC 3986 安全编码复制", "Percent-encode selection", "link", "context", 84);
+            }
+            break;
+        }
+        case ActionContextKind::SelectedFiles: {
+            const bool firstIsImage = !ctx.selectedFiles.empty() && isImageExtension(ctx.selectedFiles[0]);
+            add("builtin.quicklook", "空格快速预览", "QuickLook Preview", "独立零连坐原生预览窗口", "Open in isolated QuickLook sandbox", "eye", "context", 120);
+            if (firstIsImage) {
+                add("builtin.pin_image_file", "悬浮贴图置顶", "Pin Image On Top", "把选中图片直接贴在桌面", "Pin selected image on screen", "pin", "context", 112);
+                add("builtin.picasa_viewer", "极速看图打开", "Open in Picasa Viewer", "纯 Rust GPU 极速看图", "View with native GPU image viewer", "image", "context", 108);
+            }
+            add("builtin.file_locksmith", "查看文件占用", "File Locksmith", "探测锁定进程并安全解除", "Inspect processes locking this file", "lock-open", "context", 102);
+            add("builtin.copy_file_paths", "复制完整路径", "Copy Full Path", "写入纯文本路径到剪贴板", "Copy absolute paths to clipboard", "copy", "context", 96);
+            add("preset.send_to_todo", "关联文件建待办", "Create Task with File", "带路径附件加入今日待办", "Add task linked to selected file", "check-square", "context", 92);
+            break;
+        }
+        case ActionContextKind::ClipboardImage: {
+            add("builtin.paste_as_pin", "剪贴板图片贴图", "Pin Clipboard Image", "将截图悬浮置顶于屏幕", "Pin clipboard image on screen", "pin", "context", 120);
+            add("preset.capture_ocr_copy", "框选离线 OCR 识字", "Region OCR", "高精度提取屏幕文字", "Extract text from screen", "scan-text", "context", 102);
+            add("preset.capture_translate", "框选原位译图", "Region Translate", "截屏并自动覆盖双语译文", "Capture and translate in-place", "languages", "context", 98);
+            break;
+        }
+        case ActionContextKind::General:
+        default: {
+            add("builtin.screenshot", "智能屏幕截图", "Smart Screenshot", "标注、贴图、锤子长截图与录屏", "Capture, annotate, scroll or pin", "camera", "tools", 110);
+            add("preset.capture_ocr_copy", "一步框选 OCR 识字", "One-Step Region OCR", "框选即识别并自动复制", "Select region and copy text", "scan-text", "tools", 105);
+            add("preset.capture_translate", "一步框选原位译图", "One-Step Region Translate", "框选即识别并翻译覆写", "Select region and translate", "languages", "tools", 100);
+            add("builtin.toggle_search", "全局极速秒搜", "Instant Global Search", "全盘文件、应用与快捷计算", "Files, apps, calculator & folders", "search", "tools", 96);
+            add("builtin.clipboard_history", "历史剪贴板", "Clipboard History", "极速检索最近 5000 条记录", "Search recent 5000 clips", "clipboard-list", "tools", 92);
+            add("builtin.open_todo", "待办清单 To Do", "Open To Do", "纯 Rust 极速独立任务中心", "Manage My Day & planned tasks", "check-square", "tools", 88);
+            add("builtin.window_quick_switch", "窗口极速切换器", "Window Quick Switch", "跨桌面直达任意活跃窗口", "Jump across open windows", "layers", "tools", 84);
+            break;
+        }
+    }
+
+    // 追加用户自定义启用且通过应用白黑名单的工作流
+    for (const auto& wf : listAllWorkflows()) {
+        if (!wf.enabled || wf.builtinPreset) continue;
+        if (!isAppAllowedForWorkflow(wf, ctx.foregroundProcess)) continue;
+        actions.push_back(RecommendedActionChip{
+            wf.id,
+            wf.name,
+            wf.description.empty() ? (isChineseUi ? "自定义多模态动作流" : "Custom Action Flow") : wf.description,
+            wf.icon.empty() ? "zap" : wf.icon,
+            "workflow",
+            75,
+        });
+    }
+
+    // 追加常用兜底工具（便于超级面板搜索框随时检索执行）
+    if (kind != ActionContextKind::General) {
+        add("builtin.screenshot", "屏幕截图", "Screenshot", "快速截屏与标注", "Capture screen region", "camera", "tools", 60);
+        add("builtin.toggle_search", "全局秒搜", "Global Search", "极速搜索文件与应用", "Search files and apps", "search", "tools", 56);
+        add("builtin.clipboard_history", "历史剪贴板", "Clipboard History", "打开原生剪贴板面板", "Open clipboard panel", "clipboard-list", "tools", 52);
+        add("builtin.open_todo", "待办清单 To Do", "Open To Do", "打开独立任务中心", "Open native To Do app", "check-square", "tools", 50);
+    }
+
+    // 过滤查询与按优先级排序
+    std::vector<RecommendedActionChip> filtered;
+    const std::string q = trimWhitespace(filterQuery);
+    for (auto& item : actions) {
+        if (q.empty() ||
+            containsCaseInsensitive(item.label, q) ||
+            containsCaseInsensitive(item.subtitle, q) ||
+            containsCaseInsensitive(item.actionId, q)) {
+            filtered.push_back(std::move(item));
+        }
+    }
+    std::stable_sort(filtered.begin(), filtered.end(), [](const auto& a, const auto& b) {
+        return a.priority > b.priority;
+    });
+    return filtered;
+}
+
+nlohmann::json ActionPipelineEngine::buildSuperPanelPayload(
+    const DetectedContextSnapshot& ctx,
+    bool isChineseUi,
+    std::string_view filterQuery) const {
+    const ActionContextKind kind = classifyContext(ctx);
+    std::string kindStr = "general";
+    std::string badgeText = isChineseUi ? "快捷工具" : "Quick Tools";
+    std::string previewLine = ctx.foregroundTitle;
+
+    switch (kind) {
+        case ActionContextKind::SelectedText: {
+            kindStr = "selected_text";
+            badgeText = isChineseUi ? "已选中文本" : "Selected Text";
+            previewLine = trimWhitespace(ctx.selectedText);
+            break;
+        }
+        case ActionContextKind::UrlText: {
+            kindStr = "url_text";
+            badgeText = isChineseUi ? "已识别网址" : "Detected URL";
+            previewLine = trimWhitespace(ctx.selectedText);
+            break;
+        }
+        case ActionContextKind::CodeOrJsonText: {
+            kindStr = "code_text";
+            badgeText = isChineseUi ? "代码 / JSON 片段" : "Code / JSON";
+            previewLine = trimWhitespace(ctx.selectedText);
+            break;
+        }
+        case ActionContextKind::SelectedFiles: {
+            kindStr = "selected_files";
+            badgeText = isChineseUi
+                ? ("已选 " + std::to_string(ctx.selectedFiles.size()) + " 个文件")
+                : (std::to_string(ctx.selectedFiles.size()) + " file(s) selected");
+            if (!ctx.selectedFiles.empty()) {
+                std::error_code ec;
+                const auto name = WinUtils::pathToUtf8(
+                    std::filesystem::path(WinUtils::utf8ToWstring(ctx.selectedFiles[0])).filename());
+                previewLine = name.empty() ? ctx.selectedFiles[0] : name;
+            }
+            break;
+        }
+        case ActionContextKind::ClipboardImage: {
+            kindStr = "clipboard_image";
+            badgeText = isChineseUi ? "剪贴板图片" : "Clipboard Image";
+            previewLine = isChineseUi ? "可直接悬浮贴图或提取文字" : "Ready to pin or OCR";
+            break;
+        }
+        case ActionContextKind::General:
+        default:
+            break;
+    }
+
+    if (previewLine.size() > 120) {
+        previewLine.resize(117);
+        previewLine += "...";
+    }
+
+    const auto chips = buildRecommendedActions(ctx, isChineseUi, filterQuery);
+    nlohmann::json actionsJson = nlohmann::json::array();
+    for (const auto& c : chips) {
+        actionsJson.push_back(nlohmann::json{
+            {"id", c.actionId},
+            {"label", c.label},
+            {"subtitle", c.subtitle},
+            {"icon", c.icon},
+            {"category", c.category},
+            {"priority", c.priority},
+        });
+    }
+
+    return nlohmann::json{
+        {"contextKind", kindStr},
+        {"contextBadge", badgeText},
+        {"contextPreview", previewLine},
+        {"foregroundProcess", ctx.foregroundProcess},
+        {"isEditable", ctx.isEditableFocus},
+        {"cursorX", ctx.cursorX},
+        {"cursorY", ctx.cursorY},
+        {"actions", std::move(actionsJson)},
+    };
+}
+
+// ── 纯静态文本变换原语 ───────────────────────────────────────────────────────
+
+std::string ActionPipelineEngine::cleanPdfNewlines(std::string_view input) {
+    std::string norm;
+    norm.reserve(input.size());
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (input[i] == '\r') {
+            if (i + 1 < input.size() && input[i + 1] == '\n') ++i;
+            norm.push_back('\n');
+        } else {
+            norm.push_back(input[i]);
+        }
+    }
+
+    std::string out;
+    out.reserve(norm.size());
+    size_t i = 0;
+    while (i < norm.size()) {
+        if (norm[i] == '\n') {
+            size_t nlCount = 0;
+            while (i < norm.size() && norm[i] == '\n') {
+                ++nlCount;
+                ++i;
+            }
+            if (nlCount >= 2) {
+                out += "\n\n";
+            } else {
+                // 单次硬折行：英文词间补空格，连字符断词合并，中文间直接连接
+                if (!out.empty() && out.back() == '-') {
+                    out.pop_back();
+                } else if (!out.empty() && i < norm.size()) {
+                    const unsigned char prev = static_cast<unsigned char>(out.back());
+                    const unsigned char next = static_cast<unsigned char>(norm[i]);
+                    if (prev < 0x80 && next < 0x80 && !std::isspace(prev) && !std::isspace(next)) {
+                        out.push_back(' ');
+                    }
+                }
+            }
+        } else {
+            out.push_back(norm[i]);
+            ++i;
+        }
+    }
+    return out;
+}
+
+std::string ActionPipelineEngine::normalizeSpaces(std::string_view input) {
+    std::string out;
+    out.reserve(input.size());
+    bool prevSpace = false;
+    for (char ch : input) {
+        if (ch == ' ' || ch == '\t') {
+            if (!prevSpace) {
+                out.push_back(' ');
+                prevSpace = true;
+            }
+        } else {
+            out.push_back(ch);
+            prevSpace = false;
+        }
+    }
+    return out;
+}
+
+std::string ActionPipelineEngine::base64Encode(std::string_view input) {
+    static constexpr char kTable[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((input.size() + 2) / 3) * 4);
+    size_t i = 0;
+    while (i < input.size()) {
+        const uint32_t a = static_cast<unsigned char>(input[i++]);
+        const bool hasB = i < input.size();
+        const uint32_t b = hasB ? static_cast<unsigned char>(input[i++]) : 0u;
+        const bool hasC = i < input.size();
+        const uint32_t c = hasC ? static_cast<unsigned char>(input[i++]) : 0u;
+        const uint32_t triple = (a << 16) | (b << 8) | c;
+        out.push_back(kTable[(triple >> 18) & 0x3F]);
+        out.push_back(kTable[(triple >> 12) & 0x3F]);
+        out.push_back(hasB ? kTable[(triple >> 6) & 0x3F] : '=');
+        out.push_back(hasC ? kTable[triple & 0x3F] : '=');
+    }
+    return out;
+}
+
+bool ActionPipelineEngine::base64Decode(std::string_view input, std::string& outDecoded) {
+    static constexpr auto buildDecodeTable = []() constexpr {
+        std::array<int8_t, 256> t{};
+        for (auto& v : t) v = -1;
+        for (int c = 'A'; c <= 'Z'; ++c) t[static_cast<size_t>(c)] = static_cast<int8_t>(c - 'A');
+        for (int c = 'a'; c <= 'z'; ++c) t[static_cast<size_t>(c)] = static_cast<int8_t>(c - 'a' + 26);
+        for (int c = '0'; c <= '9'; ++c) t[static_cast<size_t>(c)] = static_cast<int8_t>(c - '0' + 52);
+        t[static_cast<size_t>('+')] = 62;
+        t[static_cast<size_t>('/')] = 63;
+        return t;
+    };
+    static constexpr auto kDecode = buildDecodeTable();
+
+    outDecoded.clear();
+    uint32_t val = 0;
+    int valb = -8;
+    for (unsigned char c : input) {
+        if (std::isspace(c)) continue;
+        if (c == '=') break;
+        const int8_t d = kDecode[c];
+        if (d < 0) return false;
+        val = (val << 6) | static_cast<uint32_t>(d);
+        valb += 6;
+        if (valb >= 0) {
+            outDecoded.push_back(static_cast<char>((val >> valb) & 0xFF));
+            valb -= 8;
+        }
+    }
+    return !outDecoded.empty() || trimWhitespace(input).empty();
+}
+
+std::string ActionPipelineEngine::urlDecodeUtf8(std::string_view input) {
+    auto hexVal = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    std::string out;
+    out.reserve(input.size());
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (input[i] == '%' && i + 2 < input.size()) {
+            const int hi = hexVal(input[i + 1]);
+            const int lo = hexVal(input[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        } else if (input[i] == '+') {
+            out.push_back(' ');
+            continue;
+        }
+        out.push_back(input[i]);
+    }
+    return out;
+}
+
+std::string ActionPipelineEngine::extractUrls(std::string_view input) {
+    std::vector<std::string> urls;
+    size_t pos = 0;
+    while (pos < input.size()) {
+        const size_t h1 = input.find("https://", pos);
+        const size_t h2 = input.find("http://", pos);
+        const size_t next = (std::min)(h1, h2);
+        if (next == std::string_view::npos) break;
+        size_t end = next;
+        while (end < input.size()) {
+            const unsigned char ch = static_cast<unsigned char>(input[end]);
+            if (std::isspace(ch) || ch == '"' || ch == '\'' || ch == '<' || ch == '>' ||
+                ch == ')' || ch == ']') {
+                break;
+            }
+            ++end;
+        }
+        std::string u(input.substr(next, end - next));
+        while (!u.empty() && (u.back() == '.' || u.back() == ',' || u.back() == ';')) {
+            u.pop_back();
+        }
+        if (u.size() > 10) {
+            urls.push_back(std::move(u));
+        }
+        pos = end;
+    }
+    std::ostringstream oss;
+    for (size_t i = 0; i < urls.size(); ++i) {
+        if (i > 0) oss << '\n';
+        oss << urls[i];
+    }
+    return oss.str();
+}
+
+bool ActionPipelineEngine::looksLikeUrl(std::string_view text) noexcept {
+    if (text.size() < 8 || text.size() > 2048) return false;
+    for (unsigned char ch : text) {
+        if (std::isspace(ch)) return false;
+    }
+    const std::string low = toLowerAscii(text.substr(0, (std::min)(text.size(), size_t{10})));
+    return low.rfind("https://", 0) == 0 || low.rfind("http://", 0) == 0;
+}
+
+bool ActionPipelineEngine::looksLikeCodeOrJson(std::string_view text) noexcept {
+    if (text.size() < 2) return false;
+    if ((text.front() == '{' && text.back() == '}') ||
+        (text.front() == '[' && text.back() == ']')) {
+        return true;
+    }
+    int codeSignals = 0;
+    if (text.find("function ") != std::string_view::npos ||
+        text.find("const ") != std::string_view::npos ||
+        text.find("class ") != std::string_view::npos ||
+        text.find("fn ") != std::string_view::npos ||
+        text.find("#include") != std::string_view::npos ||
+        text.find("SELECT ") != std::string_view::npos) {
+        codeSignals += 2;
+    }
+    if (text.find("::") != std::string_view::npos ||
+        text.find("=>") != std::string_view::npos ||
+        text.find("->") != std::string_view::npos) {
+        codeSignals += 1;
+    }
+    if (text.find(';') != std::string_view::npos && text.find('(') != std::string_view::npos) {
+        codeSignals += 1;
+    }
+    return codeSignals >= 2;
+}
+
+}  // namespace tools3000::core

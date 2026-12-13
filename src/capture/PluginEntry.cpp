@@ -1119,6 +1119,39 @@ static void triggerOcrCapture() {
     tools3000::capture::ScreenCapture::instance().startCapture(opts);
 }
 
+static void triggerTranslateCapture() {
+    auto opts = configuredCaptureOptions();
+    if (opts.autoBypassFullscreen) {
+        HWND fg = GetForegroundWindow();
+        if (fg && tools3000::core::WinUtils::shouldBypassCaptureForWindow(fg)) {
+            return;
+        }
+    }
+    auto& ocr = tools3000::ocr::OcrEngine::instance();
+    if (!ocr.isAvailable()) {
+        const bool isZh = tools3000::core::isUiLanguageChinese();
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::trWCstrFor(isZh, L"未找到 OCR 语言包", L"No OCR language pack installed")});
+        return;
+    }
+    LOG_INFO("Capture Translate Triggered");
+    opts.copyToClipboard = false;
+    opts.saveToFile = false;
+    opts.savePath.clear();
+    opts.recordHistory = false;
+    opts.onImageCaptured = [](const cv::Mat& image, const CaptureRegion& reg) {
+        if (image.empty()) return;
+        const RECT anchorRc{reg.x, reg.y, reg.x + reg.width, reg.y + reg.height};
+        cv::Mat imgCopy = image.clone();
+        tools3000::core::MainThreadDispatcher::instance().post([imgCopy = std::move(imgCopy), anchorRc]() {
+            TransientResultOverlay::create(
+                imgCopy, anchorRc, TransientResultOverlay::Mode::Translate,
+                buildTransientOverlayCallbacks(), /*startAsyncWork=*/true);
+        });
+    };
+    tools3000::capture::ScreenCapture::instance().startCapture(opts);
+}
+
 class CapturePlugin : public tools3000::core::IPlugin {
 public:
     const char* getName() const override { return "Capture"; }
@@ -1229,6 +1262,12 @@ public:
         m_ocrSubscription = bus.subscribe<tools3000::core::ActionTriggerOcrEvent>([runOnUiThread](const tools3000::core::ActionTriggerOcrEvent&) {
             runOnUiThread([]() {
                 triggerOcrCapture();
+            });
+        });
+
+        m_translateCaptureSubscription = bus.subscribe<tools3000::core::ActionTriggerCaptureTranslateEvent>([runOnUiThread](const tools3000::core::ActionTriggerCaptureTranslateEvent&) {
+            runOnUiThread([]() {
+                triggerTranslateCapture();
             });
         });
 
@@ -3625,11 +3664,13 @@ public:
         bus.unsubscribeAndWait(m_screenshotSubscription);
         bus.unsubscribeAndWait(m_recordingSubscription);
         bus.unsubscribeAndWait(m_ocrSubscription);
+        bus.unsubscribeAndWait(m_translateCaptureSubscription);
         bus.unsubscribeAndWait(m_themeSubscription);
         bus.unsubscribeAndWait(m_pinImageFileSubId);
         m_screenshotSubscription = 0;
         m_recordingSubscription = 0;
         m_ocrSubscription = 0;
+        m_translateCaptureSubscription = 0;
         m_pinImageFileSubId = 0;
         if (m_configChangeId != 0) {
             tools3000::core::ConfigManager::instance().removeOnChange(m_configChangeId);
@@ -3679,6 +3720,7 @@ private:
     tools3000::core::SubscriptionId m_screenshotSubscription = 0;
     tools3000::core::SubscriptionId m_recordingSubscription = 0;
     tools3000::core::SubscriptionId m_ocrSubscription = 0;
+    tools3000::core::SubscriptionId m_translateCaptureSubscription = 0;
     tools3000::core::SubscriptionId m_themeSubscription = 0;
     tools3000::core::SubscriptionId m_pinImageFileSubId = 0;
     size_t m_configChangeId = 0;

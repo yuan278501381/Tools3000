@@ -6,6 +6,14 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-13] 跨 UI 引擎无关共享底座合入 `main` 与 A/B 双引擎验证拓扑 (`exp/ui-slint` + `exp/ui-gpui`)
+- **1. 实机验证复盘与战略升级（Slint 天花板 vs GPUI 0.3.0 + GPUI Kit 隔离验证）**：
+  - 实测 Slint 全量 24 页设置中心暴露 4 类典型问题：① 秒搜前端误发 `searchMode="filename"` 而服务端只认 `"name"|"both"|"content"` 致 0ms 静默返回空结果；② 无边框窗 `apply_universal_chrome` 未补回 `WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX` 致失去原生 8 向缩放与 Aero Snap，且 `To Do` 未接入无边框壳与深浅主题跟随；③ `WindowKit` 分屏字段与 `is_modified` 浮点比对错位；④ 纯 Slint 在 24 页复杂界面下视觉天花板偏低且 `Tools3000_NativeUi.dll` 单文件膨胀至 `42.11 MB`。
+  - 确立**「公共底层进 `main`、界面引擎分轨验证、彼此互不干扰可切换」**演进架构：
+    1. **`main` 沉淀 8 大 UI 无关共享底座**（保留原版 `ui/` WebView2 100% 绿灯无损）：Pre-release 双通道与冷备份、剪贴板默认 5000、锤子长截图实时全景卷轴、C++ 多模态动作流引擎与 5 护栏原位翻译替换、16 语种词典顶层 SSOT (`i18n/locales/*.json`)、多引擎策略路由 (`src/ui/UiEnginePolicy.h` + `NativeUiHostClient::gpuiInstance()`)、以及零 UI 引擎依赖的 5 crate 共享 Rust 工作空间 `src/ui_shared/`（`tools3000_ipc_client`、`tools3000_win32_shell` 含 8 向 `WS_THICKFRAME` 修复与 DXGI/VM/WARP 探测、`tools3000_design_tokens`、`tools3000_todo_engine`、`tools3000_settings_model` 含修复后的 `is_modified` 与编译期 16 语种零 I/O 词典）；
+    2. **`exp/ui-slint`**：基于最新 `main` 完整封存 Slint 全量探索方案，随时可切换对比；
+    3. **`exp/ui-gpui`**：基于最新 `main` 推进 GPUI 0.3.0 + `gpui-kit` 方案 B（先通过 Stage 1 垂直切片实机攻克 5 道 Windows 生死红线并交付 To Do / 秒搜 / 设置中心 3 复杂代表页，验货通过后再全量铺开并收口为单一原生引擎）。
+
 ### [2026-12-13] Tools3000 v1.7.0 纯原生演进启动（Phase 0 地基与安全网：`next` 分支、`v1.7.0-beta.x` Pre-release 通道、剪贴板默认 5000）
 - **1. 总体战略与全仓 WebView2 零残留审计 (`docs/ARCHITECTURE_V2_NATIVE.md`)**：
   - 经 `git grep` 全仓审计，现存 WebView2 仅限 4 个宿主窗口壳（`TrayWindow`、`SearchWindow`、`SettingsWindow` 含新手向导、`QuickLookWindow`），其余全模块均已 100% 原生；目标归口至 **`v1.7.0-beta.x` -> 合并发布统一正式版 `v1.7.0`**，完成后物理彻底删除所有历史 WebView2 / `WebView2Loader.dll` / React 构建产物债务；

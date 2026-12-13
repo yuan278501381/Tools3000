@@ -1,0 +1,18 @@
+[package]
+name = "tools3000_settings_model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "tools3000_settings_model"
+crate-type = ["rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tools3000_design_tokens = { path = "../design_tokens" }
+
+[build-dependencies]
+serde_json.workspace = true

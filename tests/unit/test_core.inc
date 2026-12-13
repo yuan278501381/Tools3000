@@ -10470,7 +10470,13 @@ TEST(AppVolumeControllerTest, ProcessFamilyMatchingVolumeMathAndFeedbackText) {
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToTop)));
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ScrollToBottom)));
     EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::DisableGesturesForCurrentApp)));
-    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::DisableGesturesForCurrentApp) + 1));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::TranslateInPlaceReplace)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::OpenSuperPanel)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::CaptureRegionOcr)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::CaptureRegionTranslate)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::ExecuteWorkflow)));
+    EXPECT_TRUE(isValidBuiltinCommandIndex(static_cast<int>(BuiltinCommand::OpenTodo)));
+    EXPECT_FALSE(isValidBuiltinCommandIndex(static_cast<int>(tools3000::gesture::kMaxBuiltinCommand) + 1));
 
     // Issue #87: 音量调节提示音纯策略校验（关闭/静音静默、150ms 节流防连发、首次与时间回绕放行）
     using tools3000::core::BuiltinCommandBus;
@@ -11390,10 +11396,16 @@ TEST(BuiltinCommandBusAndRemapperTest, KeyboardRemapperBuiltinCommandRuleNormali
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("48"), BuiltinCommand::ScrollToTop);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("49"), BuiltinCommand::ScrollToBottom);
     EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("50"), BuiltinCommand::DisableGesturesForCurrentApp);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("51"), BuiltinCommand::TranslateInPlaceReplace);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("52"), BuiltinCommand::OpenSuperPanel);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("53"), BuiltinCommand::CaptureRegionOcr);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("54"), BuiltinCommand::CaptureRegionTranslate);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("55"), BuiltinCommand::ExecuteWorkflow);
+    EXPECT_EQ(KeyboardRemapper::parseBuiltinCommandValue("56"), BuiltinCommand::OpenTodo);
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("03").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("-1").has_value());
-    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("51").has_value());
+    EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("57").has_value());
     EXPECT_FALSE(KeyboardRemapper::parseBuiltinCommandValue("abc").has_value());
 
     // 2. 规则持久化归一化（builtin 与 command 别名兼容 + commandParam 保留）

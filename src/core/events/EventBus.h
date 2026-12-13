@@ -114,6 +114,18 @@ struct ActionTriggerScreenshotEvent {};
 /// 触发离线 OCR 截图识字事件
 struct ActionTriggerOcrEvent {};
 
+/// 触发框选区域一步原位译图事件
+struct ActionTriggerCaptureTranslateEvent {};
+
+/// 跨模块零耦合一键创建待办事件（供截图/贴图/剪贴板/秒搜/超级面板发送至独立 To Do）
+struct ActionAddTodoEvent {
+    std::string title;
+    std::string note;
+    std::string sourceApp;
+    std::string attachedPath;
+    std::string listId = "my_day";
+};
+
 /// 触发录屏切换事件
 struct ActionToggleRecordingEvent {};
 

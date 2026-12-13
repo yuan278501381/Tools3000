@@ -1,0 +1,435 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// NativeSuperPanelHost.cpp — 类 uTools 上下文感知原生超级面板宿主实现
+// ─────────────────────────────────────────────────────────────────────────────
+
+#include "ui/NativeSuperPanelHost.h"
+#include "ui/InPlaceTextReplacer.h"
+#include "ui/NativeUiHostClient.h"
+#include "ui/QuickTranslatePopupWindow.h"
+#include "clipboard/ClipboardManager.h"
+#include "core/commands/BuiltinCommandBus.h"
+#include "core/config/ConfigManager.h"
+#include "core/events/EventBus.h"
+#include "core/events/MainThreadDispatcher.h"
+#include "core/i18n/UiI18n.h"
+#include "core/ipc/MessageBridge.h"
+#include "core/logger/Logger.h"
+#include "core/utils/QuickLookSelectionProvider.h"
+#include "core/utils/ThemeUtils.h"
+#include "core/utils/WinUtils.h"
+
+#include <shellapi.h>
+#include <filesystem>
+#include <thread>
+
+namespace tools3000::ui {
+
+namespace {
+
+std::string queryProcessBaseName(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return {};
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0) return {};
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hProc) return {};
+    wchar_t pathBuf[MAX_PATH * 2] = {};
+    DWORD len = static_cast<DWORD>(std::size(pathBuf));
+    std::string out;
+    if (QueryFullProcessImageNameW(hProc, 0, pathBuf, &len) && len > 0) {
+        std::error_code ec;
+        const auto name = std::filesystem::path(pathBuf).filename().wstring();
+        out = tools3000::core::WinUtils::wstringToUtf8(name);
+    }
+    CloseHandle(hProc);
+    return out;
+}
+
+std::string queryWindowTitleUtf8(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return {};
+    wchar_t buf[256] = {};
+    const int n = GetWindowTextW(hwnd, buf, static_cast<int>(std::size(buf)));
+    if (n <= 0) return {};
+    return tools3000::core::WinUtils::wstringToUtf8(std::wstring(buf, static_cast<size_t>(n)));
+}
+
+void writeUtf8ToClipboardPublic(const std::string& utf8) noexcept {
+    const std::wstring wide = tools3000::core::WinUtils::utf8ToWstring(utf8);
+    if (!OpenClipboard(nullptr)) return;
+    EmptyClipboard();
+    const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
+    if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+        if (void* ptr = GlobalLock(h)) {
+            std::memcpy(ptr, wide.c_str(), bytes);
+            GlobalUnlock(h);
+            if (!SetClipboardData(CF_UNICODETEXT, h)) {
+                GlobalFree(h);
+            }
+        } else {
+            GlobalFree(h);
+        }
+    }
+    CloseClipboard();
+}
+
+std::string readCurrentClipboardTextUtf8() noexcept {
+    if (!OpenClipboard(nullptr)) return {};
+    std::wstring wide;
+    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* ptr = static_cast<const wchar_t*>(GlobalLock(h))) {
+            wide.assign(ptr);
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return tools3000::core::WinUtils::wstringToUtf8(wide);
+}
+
+bool hasImageOnClipboardNow() noexcept {
+    return IsClipboardFormatAvailable(CF_DIB) != FALSE ||
+           IsClipboardFormatAvailable(CF_BITMAP) != FALSE;
+}
+
+}  // namespace
+
+NativeSuperPanelHost& NativeSuperPanelHost::instance() {
+    static NativeSuperPanelHost inst;
+    return inst;
+}
+
+NativeSuperPanelHost::~NativeSuperPanelHost() {
+    destroy();
+}
+
+void NativeSuperPanelHost::initialize() {
+    ensureSubscriptions();
+    tools3000::core::ActionPipelineEngine::instance().setWorkflowDispatchSink(
+        [this](const tools3000::core::WorkflowDefinition& wf,
+               const tools3000::core::DetectedContextSnapshot& ctx) -> bool {
+            executeWorkflowWithContext(wf, ctx);
+            return true;
+        });
+}
+
+void NativeSuperPanelHost::ensureSubscriptions() {
+    if (m_subscribed.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    auto registerOn = [this](NativeUiHostClient& client) {
+        client.registerTargetEventListener("superpanel", [this](const std::string& method, const json& payload) {
+            if (method == "shown") {
+                m_visible.store(true, std::memory_order_release);
+                const intptr_t rawHwnd = payload.value("hwnd", static_cast<intptr_t>(0));
+                if (rawHwnd != 0) {
+                    m_hwnd.store(reinterpret_cast<HWND>(rawHwnd), std::memory_order_release);
+                }
+            } else if (method == "hidden") {
+                m_visible.store(false, std::memory_order_release);
+            } else if (method == "actionInvoked") {
+                const std::string actionId = payload.value("actionId", std::string{});
+                if (!actionId.empty()) {
+                    tools3000::core::DetectedContextSnapshot ctxCopy;
+                    {
+                        std::lock_guard<std::mutex> lock(m_ctxMutex);
+                        ctxCopy = m_lastContext;
+                    }
+                    tools3000::core::MainThreadDispatcher::instance().post([this, actionId, ctxCopy]() {
+                        executeActionId(actionId, ctxCopy);
+                    });
+                }
+            }
+        });
+    };
+    registerOn(NativeUiHostClient::instance());
+    registerOn(NativeUiHostClient::gpuiInstance());
+
+    m_themeSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ThemeChangedEvent>(
+        [](const tools3000::core::ThemeChangedEvent&) {
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            const json appearance{
+                {"dark", tools3000::core::NativeThemePalette::isEffectiveDarkMode()},
+                {"accentColor", cfg.get<std::string>("/general/accentColor", "blue")},
+                {"languageTag", cfg.get<std::string>("/general/language", "zh")},
+                {"fontFamily", cfg.get<std::string>("/general/fontFamily", "bundled")},
+            };
+            if (NativeUiHostClient::instance().isConnected()) {
+                (void)NativeUiHostClient::instance().sendCommand("superpanel", "setAppearance", appearance);
+            }
+            if (NativeUiHostClient::gpuiInstance().isConnected()) {
+                (void)NativeUiHostClient::gpuiInstance().sendCommand("superpanel", "setAppearance", appearance);
+            }
+        });
+}
+
+tools3000::core::DetectedContextSnapshot NativeSuperPanelHost::captureContextSnapshot(
+    POINT cursorPt,
+    HWND preferredHwnd,
+    bool captureSelectionViaCopy) {
+    tools3000::core::DetectedContextSnapshot snap;
+    snap.cursorX = cursorPt.x;
+    snap.cursorY = cursorPt.y;
+
+    HWND fg = (preferredHwnd && IsWindow(preferredHwnd)) ? preferredHwnd : GetForegroundWindow();
+    snap.foregroundProcess = queryProcessBaseName(fg);
+    snap.foregroundTitle = queryWindowTitleUtf8(fg);
+
+    // 1. 优先探测资源管理器 / 桌面选中文件（0 副作用、零剪贴板触碰）
+    if (tools3000::core::QuickLookSelectionRegistry::instance().canHandleForegroundFast()) {
+        const auto res = tools3000::core::QuickLookSelectionRegistry::instance().resolveSelectedFileExForForeground();
+        if (res.status == tools3000::core::QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
+            snap.selectedFiles.push_back(tools3000::core::WinUtils::wstringToUtf8(res.filePath));
+        }
+    }
+
+    // 2. 若未选中文件，快速探测焦点可编辑性并可选无损抓选区文本
+    if (snap.selectedFiles.empty()) {
+        bool confirmedRo = false;
+        snap.isEditableFocus = InPlaceTextReplacer::probeFocusedControlEditable(nullptr, &confirmedRo);
+        if (captureSelectionViaCopy) {
+            auto& clipMgr = tools3000::clipboard::ClipboardManager::instance();
+            clipMgr.beginInternalClipboardBypass();
+            snap.selectedText = tools3000::core::WinUtils::captureSelectedText();
+            clipMgr.endInternalClipboardBypass(GetClipboardSequenceNumber());
+        }
+    }
+
+    snap.clipboardText = readCurrentClipboardTextUtf8();
+    snap.hasClipboardImage = hasImageOnClipboardNow();
+    snap.kind = tools3000::core::ActionPipelineEngine::classifyContext(snap);
+    return snap;
+}
+
+void NativeSuperPanelHost::toggleAtCursor(POINT cursorPt, HWND preferredHwnd) {
+    if (isVisible()) {
+        hide();
+        return;
+    }
+    initialize();
+
+    std::thread([this, cursorPt, preferredHwnd]() {
+        try {
+            const auto snap = captureContextSnapshot(cursorPt, preferredHwnd, true);
+            {
+                std::lock_guard<std::mutex> lock(m_ctxMutex);
+                m_lastContext = snap;
+            }
+
+            auto& client = NativeUiHostClient::activeHostForPolicy();
+            if (!client.ensureConnected(4000)) {
+                LOG_WARN("NativeSuperPanelHost: native UI host unavailable");
+                return;
+            }
+
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            const std::string lang = cfg.get<std::string>("/general/language", "zh");
+            const bool isZh = tools3000::core::isUiLanguageChinese();
+            auto payload = tools3000::core::ActionPipelineEngine::instance().buildSuperPanelPayload(snap, isZh);
+            payload["dark"] = tools3000::core::NativeThemePalette::isEffectiveDarkMode();
+            payload["accentColor"] = cfg.get<std::string>("/general/accentColor", "blue");
+            payload["languageTag"] = lang;
+            payload["fontFamily"] = cfg.get<std::string>("/general/fontFamily", "bundled");
+
+            if (client.sendCommand("superpanel", "show", payload)) {
+                m_visible.store(true, std::memory_order_release);
+            }
+        } catch (const std::exception& ex) {
+            LOG_ERROR("NativeSuperPanelHost: failed to show super panel: {}", ex.what());
+        } catch (...) {
+            LOG_ERROR("NativeSuperPanelHost: unknown error showing super panel");
+        }
+    }).detach();
+}
+
+void NativeSuperPanelHost::hide() {
+    m_visible.store(false, std::memory_order_release);
+    if (NativeUiHostClient::instance().isConnected()) {
+        (void)NativeUiHostClient::instance().sendCommand("superpanel", "hide", json::object());
+    }
+    if (NativeUiHostClient::gpuiInstance().isConnected()) {
+        (void)NativeUiHostClient::gpuiInstance().sendCommand("superpanel", "hide", json::object());
+    }
+}
+
+void NativeSuperPanelHost::destroy() {
+    m_visible.store(false, std::memory_order_release);
+    m_hwnd.store(nullptr, std::memory_order_release);
+    if (m_subscribed.exchange(false, std::memory_order_acq_rel)) {
+        NativeUiHostClient::instance().unregisterTargetEventListener("superpanel");
+        NativeUiHostClient::gpuiInstance().unregisterTargetEventListener("superpanel");
+        if (m_themeSubId != 0) {
+            tools3000::core::EventBus::instance().unsubscribe(m_themeSubId);
+            m_themeSubId = 0;
+        }
+    }
+    if (NativeUiHostClient::instance().isConnected()) {
+        (void)NativeUiHostClient::instance().sendCommand("superpanel", "destroy", json::object());
+    }
+    if (NativeUiHostClient::gpuiInstance().isConnected()) {
+        (void)NativeUiHostClient::gpuiInstance().sendCommand("superpanel", "destroy", json::object());
+    }
+}
+
+void NativeSuperPanelHost::executeWorkflowWithContext(
+    const tools3000::core::WorkflowDefinition& wf,
+    const tools3000::core::DetectedContextSnapshot& ctx) {
+    if (wf.inputSource == "region_capture") {
+        const bool wantsTranslate = std::find(wf.steps.begin(), wf.steps.end(), "translate") != wf.steps.end();
+        if (wantsTranslate) {
+            tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::CaptureRegionTranslate);
+        } else {
+            tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::CaptureRegionOcr);
+        }
+        return;
+    }
+
+    if (wf.outputAction == "replace_inplace") {
+        const POINT pt{ctx.cursorX, ctx.cursorY};
+        InPlaceTextReplacer::instance().runTransformAndReplaceAsync(
+            [wf](const std::string& selectedUtf8) {
+                return tools3000::core::ActionPipelineEngine::instance().runTextSteps(wf, selectedUtf8);
+            },
+            pt,
+            nullptr,
+            /*fallbackPopupOnReadOnly=*/true);
+        return;
+    }
+
+    std::string rawInput = ctx.selectedText;
+    if (rawInput.empty() && wf.inputSource == "clipboard") {
+        rawInput = ctx.clipboardText;
+    }
+    if (rawInput.empty() && !ctx.selectedFiles.empty()) {
+        rawInput = ctx.selectedFiles[0];
+    }
+    if (rawInput.empty()) {
+        rawInput = ctx.clipboardText;
+    }
+
+    std::thread([wf, rawInput, ctx]() {
+        const auto res = tools3000::core::ActionPipelineEngine::instance().runTextSteps(wf, rawInput);
+        if (!res.success) {
+            const std::wstring msg = tools3000::core::UiI18n::trW(
+                L"动作流执行未产生有效输出",
+                L"Action workflow produced no output");
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+            return;
+        }
+
+        if (wf.outputAction == "send_to_todo") {
+            tools3000::core::ActionAddTodoEvent ev;
+            ev.title = res.output.size() > 120 ? res.output.substr(0, 120) : res.output;
+            ev.note = res.output.size() > 120 ? res.output : "";
+            ev.sourceApp = ctx.foregroundProcess;
+            if (!ctx.selectedFiles.empty()) {
+                ev.attachedPath = ctx.selectedFiles[0];
+                if (ev.title == ctx.selectedFiles[0]) {
+                    std::error_code ec;
+                    ev.title = tools3000::core::WinUtils::pathToUtf8(
+                        std::filesystem::path(tools3000::core::WinUtils::utf8ToWstring(ctx.selectedFiles[0])).filename());
+                }
+            }
+            tools3000::core::EventBus::instance().publish(ev);
+            return;
+        }
+
+        if (wf.outputAction == "web_search") {
+            const std::wstring url = tools3000::core::buildWebSearchUrl(
+                tools3000::core::WinUtils::utf8ToWstring(res.output));
+            if (!url.empty()) {
+                ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            }
+            return;
+        }
+
+        if (wf.outputAction == "popup_translate") {
+            const POINT pt{ctx.cursorX, ctx.cursorY};
+            tools3000::core::MainThreadDispatcher::instance().post([text = res.output, pt]() {
+                QuickTranslatePopupWindow::instance().translateTextAsync(text, false, pt);
+            });
+            return;
+        }
+
+        // copy_clipboard / toast 默认输出
+        writeUtf8ToClipboardPublic(res.output);
+        const std::wstring msg = tools3000::core::UiI18n::trW(
+            L"已执行动作流并复制到剪贴板",
+            L"Action workflow completed and copied to clipboard");
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
+    }).detach();
+}
+
+void NativeSuperPanelHost::executeActionId(
+    const std::string& actionId,
+    const tools3000::core::DetectedContextSnapshot& ctx) {
+    using tools3000::core::BuiltinCommand;
+    auto& bus = tools3000::core::BuiltinCommandBus::instance();
+
+    if (actionId.rfind("preset.", 0) == 0 || actionId.rfind("workflow.", 0) == 0) {
+        (void)tools3000::core::ActionPipelineEngine::instance().dispatchWorkflow(actionId, ctx);
+        return;
+    }
+
+    if (actionId == "builtin.open_url") {
+        const std::wstring url = tools3000::core::WinUtils::utf8ToWstring(ctx.selectedText);
+        if (!url.empty()) {
+            ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    } else if (actionId == "builtin.quick_translate") {
+        QuickTranslatePopupWindow::instance().translateTextAsync(
+            ctx.selectedText.empty() ? ctx.clipboardText : ctx.selectedText,
+            ctx.selectedText.empty(),
+            POINT{ctx.cursorX, ctx.cursorY});
+    } else if (actionId == "builtin.web_search") {
+        const std::wstring url = tools3000::core::buildWebSearchUrl(
+            tools3000::core::WinUtils::utf8ToWstring(ctx.selectedText.empty() ? ctx.clipboardText : ctx.selectedText));
+        if (!url.empty()) ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (actionId == "builtin.base64_encode") {
+        writeUtf8ToClipboardPublic(tools3000::core::ActionPipelineEngine::base64Encode(ctx.selectedText));
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::UiI18n::trW(L"已 Base64 编码并复制", L"Base64 encoded and copied")});
+    } else if (actionId == "builtin.url_encode") {
+        writeUtf8ToClipboardPublic(tools3000::core::urlEncodeUtf8(ctx.selectedText));
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::UiI18n::trW(L"已 URL 编码并复制", L"URL encoded and copied")});
+    } else if (actionId == "builtin.copy_file_paths" && !ctx.selectedFiles.empty()) {
+        std::string joined;
+        for (size_t i = 0; i < ctx.selectedFiles.size(); ++i) {
+            if (i > 0) joined += "\r\n";
+            joined += ctx.selectedFiles[i];
+        }
+        writeUtf8ToClipboardPublic(joined);
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::UiI18n::trW(L"已复制文件路径", L"File path copied")});
+    } else if (actionId == "builtin.pin_image_file" && !ctx.selectedFiles.empty()) {
+        tools3000::core::EventBus::instance().publish(
+            tools3000::core::ActionPinImageFileEvent{ctx.selectedFiles[0], false, false});
+    } else if (actionId == "builtin.paste_as_pin") {
+        bus.execute(BuiltinCommand::PasteAsPin);
+    } else if (actionId == "builtin.screenshot") {
+        bus.execute(BuiltinCommand::TakeScreenshot);
+    } else if (actionId == "builtin.toggle_search") {
+        bus.execute(BuiltinCommand::ToggleSearch);
+    } else if (actionId == "builtin.window_quick_switch") {
+        bus.execute(BuiltinCommand::WindowKitQuickSwitch);
+    } else if (actionId == "builtin.open_todo") {
+        bus.execute(BuiltinCommand::OpenTodo);
+    } else if (actionId == "builtin.clipboard_history") {
+        tools3000::core::MessageBridge::instance().handleMessageAsync(
+            R"({"id":0,"method":"clipboard.showWindow","params":{}})", [](std::string) {});
+    } else if (actionId == "builtin.quicklook" && !ctx.selectedFiles.empty()) {
+        tools3000::core::MessageBridge::instance().handleMessageAsync(
+            json{{"id", 0}, {"method", "search.quickLook"}, {"params", {{"path", ctx.selectedFiles[0]}}}}.dump(),
+            [](std::string) {});
+    } else if (actionId == "builtin.file_locksmith" && !ctx.selectedFiles.empty()) {
+        tools3000::core::MessageBridge::instance().handleMessageAsync(
+            json{{"id", 0}, {"method", "fileLocksmith.inspect"}, {"params", {{"path", ctx.selectedFiles[0]}}}}.dump(),
+            [](std::string) {});
+    } else if (actionId == "builtin.picasa_viewer" && !ctx.selectedFiles.empty()) {
+        tools3000::core::MessageBridge::instance().handleMessageAsync(
+            json{{"id", 0}, {"method", "picasaViewer.openImage"}, {"params", {{"path", ctx.selectedFiles[0]}}}}.dump(),
+            [](std::string) {});
+    }
+}
+
+}  // namespace tools3000::ui

@@ -27,6 +27,9 @@ export const HOTKEY_LABEL_KEYS: Readonly<Record<string, string>> = {
   'Toggle Paste Queue Recording': 'clipboard.queueHotkeyRecord',
   'Paste Queue Auto-Fill Tab': 'clipboard.queueHotkeyAutoFill',
   'Translate Selection': 'general.shortcutTranslateSelection',
+  'Translate In-Place': 'general.shortcutTranslateInPlace',
+  'Super Panel': 'general.shortcutSuperPanel',
+  'Open To Do': 'general.shortcutOpenTodo',
   'Pin Toggle': 'general.shortcutPinToggle',
   'Pin Paste': 'general.shortcutPinPaste',
   'Pin Hide All': 'general.shortcutPinHideAll',
@@ -116,6 +119,8 @@ export const HOTKEY_DOMAIN_GROUPS: readonly HotkeyDomainGroupSpec[] = [
       'Toggle Clipboard',
       'Toggle Search',
       'Search In Current Folder',
+      'Super Panel',
+      'Open To Do',
     ],
   },
   {
@@ -140,6 +145,7 @@ export const HOTKEY_DOMAIN_GROUPS: readonly HotkeyDomainGroupSpec[] = [
       'OCR',
       'ocr',
       'Translate Selection',
+      'Translate In-Place',
     ],
   },
   {
