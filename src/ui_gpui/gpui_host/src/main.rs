@@ -87,7 +87,7 @@ fn open_or_focus_settings(
         wins.borrow_mut().settings = None;
     }
 
-    let opts = build_app_window_options(1180.0, 760.0, 880.0, 600.0, cx);
+    let opts = build_app_window_options("Tools3000 设置中心", 1180.0, 760.0, 880.0, 600.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| SettingsAppView::new(diag, page, dark, accent, window, cx))
@@ -120,7 +120,7 @@ fn open_or_focus_search(
         }
         wins.borrow_mut().search = None;
     }
-    let opts = build_search_window_options(920.0, 590.0, cx);
+    let opts = build_search_window_options("Tools3000 全局秒搜", 920.0, 590.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| SearchAppView::new(initial_query, dark, accent, window, cx))
@@ -151,7 +151,7 @@ fn open_or_focus_todo(
         }
         wins.borrow_mut().todo = None;
     }
-    let opts = build_app_window_options(1080.0, 700.0, 780.0, 520.0, cx);
+    let opts = build_app_window_options("Tools3000 To Do", 1080.0, 700.0, 780.0, 520.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| TodoAppView::new(view_name, dark, accent, window, cx))

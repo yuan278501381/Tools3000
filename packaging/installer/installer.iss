@@ -702,15 +702,21 @@ Source: "{#DeployDir}\Tools3000.exe"; DestDir: "{app}"; Flags: ignoreversion uni
 Source: "{#DeployDir}\Tools3000_Service.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#DeployDir}\Tools3000_Picasa_Viewer.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#DeployDir}\Tools3000_WindowKit.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
+Source: "{#DeployDir}\Tools3000_GpuiHost.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete skipifsourcedoesntexist
 Source: "{#DeployDir}\tools3000-cli.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 ; 其余全量资源与依赖文件（排除已明确声明的 DLL/EXE/JSON 避免二次拷贝冲突，且绝不配置 ProgramData users-modify）
-Source: "{#DeployDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete; Excludes: "*.pdb,Tools3000Tests*.*,*Preview.*,*Integration.*,*.flag,debug.flag,*.dll,*.plugin.json,Tools3000.exe,Tools3000_Service.exe,Tools3000_Picasa_Viewer.exe,Tools3000_WindowKit.exe,tools3000-cli.exe"
+Source: "{#DeployDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete; Excludes: "*.pdb,Tools3000Tests*.*,*Preview.*,*Integration.*,*.flag,debug.flag,*.dll,*.plugin.json,Tools3000.exe,Tools3000_Service.exe,Tools3000_Picasa_Viewer.exe,Tools3000_WindowKit.exe,Tools3000_GpuiHost.exe,tools3000-cli.exe"
 
 [InstallDelete]
 Type: files; Name: "{app}\*gtest*.dll"
 Type: files; Name: "{app}\*gmock*.dll"
 Type: files; Name: "{app}\Plugin_*.dll"
 Type: files; Name: "{app}\Tools3000Tests*.*"
+; 覆盖升级时清理历史 Slint 实验版遗留的独立宿主与巨型共享动态库（避免与 GPUI 宿主双轨冲突或白占 42MB 磁盘）
+Type: files; Name: "{app}\Tools3000_UiHost.exe"
+Type: files; Name: "{app}\Tools3000_NativeUi.dll"
+Type: files; Name: "{app}\Tools3000_Todo.exe"
+Type: files; Name: "{app}\Tools3000_QuickLook.exe"
 ; 覆盖升级时清理历史版本遗留的带旧哈希前端静态资源（避免反复升级累积数十 MB 过期 JS/CSS）
 Type: filesandordirs; Name: "{app}\ui\assets"
 ; 覆盖升级时顺带清理历史版本遗留的 0 引用冗余 DLL（经 PE 导入/延迟导入表可达闭包裁除）
@@ -1011,7 +1017,9 @@ begin
      IsFileLocked(AppDir + '\Tools3000.exe') or
      IsFileLocked(AppDir + '\Tools3000_Service.exe') or
      IsFileLocked(AppDir + '\Tools3000_Picasa_Viewer.exe') or
-     IsFileLocked(AppDir + '\Tools3000_WindowKit.exe') then
+     IsFileLocked(AppDir + '\Tools3000_WindowKit.exe') or
+     IsFileLocked(AppDir + '\Tools3000_GpuiHost.exe') or
+     IsFileLocked(AppDir + '\Tools3000_UiHost.exe') then
   begin
     Result := True;
     Exit;
@@ -1345,6 +1353,9 @@ begin
   end;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Picasa_Viewer.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_WindowKit.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_GpuiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_UiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Todo.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im tools3000-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   StopSearchServiceNativeForDir(NormDir);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Service.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -1389,6 +1400,8 @@ begin
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im Tools3000.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Picasa_Viewer.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_WindowKit.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_GpuiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_UiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im tools3000-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Service.exe', '', SW_HIDE, ewWaitUntilTerminated, Dummy);
     end;
@@ -3064,6 +3077,8 @@ begin
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im Tools3000.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Picasa_Viewer.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_WindowKit.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_GpuiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_UiHost.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im tools3000-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t /im Tools3000_Service.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     end;

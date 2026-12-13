@@ -1762,6 +1762,11 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                     }
                 }
                 searchWnd.hide();
+                // 严格对齐 DEMAND_START 契约：仅在用户显式呼出搜索窗口时标记 windowShown 并异步唤醒索引服务
+                tools3000::core::MessageBridge::instance().handleMessage(
+                    R"({"id":0,"method":"search.windowShown","params":{}})");
+                tools3000::core::MessageBridge::instance().handleMessageAsync(
+                    R"({"id":0,"method":"search.warmup","params":{}})", [](std::string) {});
                 auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
                 if (gpui.ensureConnected(4000)) {
                     gpui.grantForegroundToHost();

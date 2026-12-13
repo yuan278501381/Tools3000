@@ -6,6 +6,17 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-13] GPUI 0.3.0 『Luminous Craft』视觉重铸、双管道握手与本地全门禁试装闭环 (`exp/ui-gpui`)
+- **1. 双管道 `--pipe` 协议握手与全双工通信根治 (`src/ui_shared/ipc_client/src/{pipe_transport.rs,envelope.rs}`, `src/ui_gpui/gpui_host/src/host_router.rs`)**：
+  - **根因**：C++ `NativeUiHostClient::startSessionLocked` 以 `--pipe \\.\pipe\<tag>_<pid>_<sid>` 启动宿主进程，而 Rust 端原先仅解析 `--c2h`/`--h2c` 导致实机握手失败进入离线降级；
+  - **根治**：`parse_host_pipe_args` 支持 `--pipe <prefix>` 自动展开为 `<prefix>_c2h` / `<prefix>_h2c`（并向后兼容 `--c2h`/`--h2c`），`envelope.rs` 自动回复 `ping -> pong`，`host_router.rs` 同时兼容 `query`/`initialQuery`；实机日志证实 `Tools3000.exe <-> Tools3000_GpuiHost.exe` 毫秒级全双工连通（`uiEngine.get` / `general.getSettings` / `windowManager.getSettings` / `search.query`）。
+- **2. GPUI 0.3.0 搜索窗 `Esc` 窗口级拦截、原生 Win32 窗口标题与 `DEMAND_START` 生命周期契约 (`search_view.rs`, `window_shell.rs`, `main.rs`, `src/main.cpp`, `scripts/verify_lifecycle.ps1`)**：
+  - 在 `SearchAppView::new` 通过 `cx.intercept_keystrokes` 绑定当前 `window.window_handle()` 精确拦截无修饰 `Escape`（先于 `InputState` 分发、不受失焦/内部输入框捕获影响），发送 `search.windowHidden`（仅取消在途查询、绝不终止索引服务）并 `window.remove_window()`；
+  - `window_shell.rs` 为三窗补齐原生 Win32 标题（`Tools3000 全局秒搜`、`Tools3000 设置中心`、`Tools3000 To Do`）；`src/main.cpp` GPUI 搜索热键分支补齐 `search.windowShown` + 异步 `search.warmup`；`scripts/verify_lifecycle.ps1` 升级为双引擎严格探测（WebView2 `Tools3000_SearchWindow` / 同目录 GPUI `Tools3000 全局秒搜`）并验证主进程退出后 `Tools3000_GpuiHost.exe` 零僵尸退出，5/5 操作系统级 E2E 门禁全部实机 PASS。
+- **3. 本地试装包打包防回退寻址与旧 Slint 残留物理清除 (`deploy.ps1`, `packaging/installer/installer.iss`)**：
+  - `deploy.ps1` 纳入 `Tools3000_GpuiHost.exe` 分发、PE 架构校验、Authenticode 本地签名与 Defender 扫描，并在多 target 候选目录中按 `LastWriteTimeUtc` 降序消费最新编译产物（严防历史产物逆向覆盖）；
+  - `installer.iss` 保留完整 `ui/` WebView2 资源（零重启互不干扰热切），同时在 `[InstallDelete]` 与进程清场中物理清除历史 Slint 实验版 4 个遗留文件（`Tools3000_UiHost.exe`、`Tools3000_NativeUi.dll`、`Tools3000_Todo.exe`、`Tools3000_QuickLook.exe`）；本机试装包 `Output/Tools3000-v1.6.45-Setup.exe` (`42.70 MB`) 与便携包 (`58.56 MB`) 已通过全部门禁并完成 `C:\Program Files\Tools3000\` 实机覆盖安装与握手验真（严格隔离于 `exp/ui-gpui`，未触碰 `main` 与公网 Release）。
+
 ### [2026-12-13] GPUI 0.3.0 + GPUI Kit `0.13.0` Stage 1 垂直切片落地、5 道红线实机通关与 WebView2 零重启热切 (`exp/ui-gpui`)
 - **1. 单进程多窗原生宿主 (`src/ui_gpui/gpui_host/` -> `Tools3000_GpuiHost.exe`) 与工具链约束**：
   - 锁定 `rustc 1.100.1` 于 `src/ui_gpui/rust-toolchain.toml`（满足 `gpui-pre-macros 0.3.16` 对 `str::trim_prefix` 的依赖），全量复用 `main` 的 5 大跨引擎共享 Rust 底座 (`src/ui_shared/`)，零 UI 业务逻辑重复；
