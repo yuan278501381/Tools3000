@@ -18,6 +18,7 @@
 #include "core/utils/DragCursorUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/TraceId.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -1168,7 +1169,10 @@ void SettingsWindow::restoreFocusToWebView() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 LRESULT CALLBACK SettingsWindow::windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    auto* self = reinterpret_cast<SettingsWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    return tools3000::core::invokeWndProcNoThrow(
+        "SettingsWindow::windowProc", hwnd, msg, wParam, lParam,
+        [&]() -> LRESULT {
+            auto* self = reinterpret_cast<SettingsWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     LRESULT ncResult = 0;
     if (tools3000::core::WinUtils::handleFramelessNonClientMessage(hwnd, msg, wParam, lParam, ncResult)) {
         return ncResult;
@@ -1453,6 +1457,7 @@ LRESULT CALLBACK SettingsWindow::windowProc(HWND hwnd, UINT msg, WPARAM wParam, 
         default:
             return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
+        });
 }
 
 }  // namespace tools3000::ui

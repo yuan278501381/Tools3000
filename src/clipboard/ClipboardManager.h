@@ -59,6 +59,10 @@ struct ClipboardSettings {
     bool autoFocusSearchOnShow = false;
     /// 历史列表显示密度: "comfortable" (舒适卡片 116px) | "standard" (标准双行 68px) | "compact" (紧凑单行 34px)
     std::string listDensity = "comfortable";
+    /// 是否显示右侧预览详情面板（默认开启；关闭后以单栏高密度呈现，且支持拉窄至 380px）
+    bool showPreviewPane = true;
+    /// 一键简洁模式（默认关闭；开启后隐藏分类栏、分组栏、预览栏与底栏提示，仅留搜索框与纯列表）
+    bool minimalMode = false;
     /// 窗口位置模式: "follow_mouse" (跟随光标所在显示器居中) | "remember_last" (记住上次位置与大小) | "fixed" (固定位置与大小)
     std::string windowPositionMode = "follow_mouse";
     int windowWidthDip = 760;
@@ -97,6 +101,11 @@ public:
 
     /// 等待延迟持久化存储加载完成（仅用于极低频显式写入兜底与单元测试；高频 UI 查询严禁调用）
     bool waitForStoreReady(uint32_t timeoutMs = 3000u) const;
+
+    /// 供悬浮面板在 show/hide 时同步可见态与递增 showEpoch，避免后台自动 Ctrl+V 线程反过来干扰刚瞬间重开的新弹窗
+    void notifyPopupVisibilityHint(bool visible, uint64_t showEpoch) noexcept;
+    bool isPopupVisibleHint() const noexcept { return m_popupVisibleHint.load(std::memory_order_acquire); }
+    uint64_t currentPopupShowEpochHint() const noexcept { return m_popupShowEpochHint.load(std::memory_order_acquire); }
 
     /// 优雅退出：注销剪贴板监听、排空后台图片编码线程、安全关闭 Rust 存储
     void shutdown();
@@ -349,6 +358,8 @@ private:
     bool m_listenerRegistered = false;
     std::atomic<bool> m_initialized{false};
     std::atomic<bool> m_enabled{false};
+    std::atomic<bool> m_popupVisibleHint{false};
+    std::atomic<uint64_t> m_popupShowEpochHint{0};
     mutable std::atomic<bool> m_storeLoadRequested{false};
     std::atomic<bool> m_storeReady{false};
     std::atomic<bool> m_storeInitOk{false};

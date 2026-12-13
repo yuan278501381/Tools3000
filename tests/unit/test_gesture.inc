@@ -1027,6 +1027,8 @@ TEST(GestureActionTest, KeyStrokeAndBuiltinCommands) {
     if (overlay) DestroyWindow(overlay);
     if (settings) DestroyWindow(settings);
     if (external && IsWindow(external)) DestroyWindow(external);
+    UnregisterClassW(L"Tools3000_GestureOverlay", GetModuleHandleW(nullptr));
+    UnregisterClassW(L"Tools3000_SettingsWindow", GetModuleHandleW(nullptr));
 
     auto pumpPostedClose = [](HWND hwnd) {
         PostMessageW(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
@@ -5488,10 +5490,19 @@ TEST(GestureTrailOverlayTest, LocalHysteresisSwapChainLowVramAndZeroRedirection)
     EXPECT_NE(actualEx & WS_EX_LAYERED, 0);
     EXPECT_NE(actualEx & WS_EX_TRANSPARENT, 0);
 
+    POINT curPt{300, 300};
+    GetCursorPos(&curPt);
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vw = (std::max)(400, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+    const int vh = (std::max)(400, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+    const int baseX = std::clamp<int>(curPt.x, vx + 80, vx + vw - 200);
+    const int baseY = std::clamp<int>(curPt.y, vy + 80, vy + vh - 200);
+
     const auto tStart = std::chrono::steady_clock::now();
     overlay.beginTrail();
-    overlay.addPoint(300.0f, 300.0f);
-    overlay.addPoint(420.0f, 360.0f);
+    overlay.addPoint(static_cast<float>(baseX), static_cast<float>(baseY));
+    overlay.addPoint(static_cast<float>(baseX + 120), static_cast<float>(baseY + 60));
     for (int i = 0; i < 80 && !overlay.hasAllocatedSurfaces(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -5505,7 +5516,7 @@ TEST(GestureTrailOverlayTest, LocalHysteresisSwapChainLowVramAndZeroRedirection)
     EXPECT_GE(overlay.trailSurfaceTier(), 1);
 
     // 跨线程真实点击穿透断言：手势浮层可见期间 WindowFromPoint 绝不得命中手势窗口本身
-    const HWND hitDuringTrail = WindowFromPoint(POINT{360, 330});
+    const HWND hitDuringTrail = WindowFromPoint(POINT{baseX + 60, baseY + 30});
     EXPECT_NE(hitDuringTrail, hwnd) << "Gesture overlay must remain click-through across threads/processes";
 
     std::cout << "[GestureTrailSwapChain] tier=" << overlay.trailSurfaceTier()
@@ -7314,4 +7325,78 @@ TEST(ScopeRuleMultiProcessTest, MatchesSemicolonAndCommaSeparatedListsInExactAnd
     const auto resOther = mgr.evaluateWindow(nullptr, L"msedge.exe", L"Chrome_WidgetWin_1");
     ASSERT_TRUE(resOther.has_value());
     EXPECT_TRUE(resOther->empty());
+}
+
+// 回归守护 (GitHub Issue #212 & 全屏游戏切分辨率闪退 0xC000041D):
+// 1. 息屏/合盖 0x0 虚拟屏必须保留原有效几何，严禁缩成 1x1 引发亮屏跨 DPI 剧烈重入；
+// 2. 闲置释放表面后若分辨率未变化，绝不得无谓触发 SetWindowPos；
+// 3. 实机高频同步派发 WM_DISPLAYCHANGE + WM_DPICHANGED（覆盖活跃表面与空闲已释放表面两态），
+//    零 EDEADLK 死锁、零异常穿出、显示拓扑合并同步稳定闭环。
+TEST(GestureTrailOverlayTest, DisplayTopologyReentrancyAndSleepZeroScreenGuard) {
+    using namespace tools3000::gesture;
+
+    const DisplayTopologyGeometry initial{0, 0, 3455, 2159};
+
+    // 1. 息屏 / 笔记本合盖返回 0x0：必须忽略并保留原有效几何
+    const auto sleepZero = planGestureDisplayTopologyUpdate(0, 0, 0, 0, initial, false, false);
+    EXPECT_TRUE(sleepZero.ignoreInvalidDisplay);
+    EXPECT_FALSE(sleepZero.geometryChanged);
+    EXPECT_FALSE(sleepZero.needWindowReposition);
+    EXPECT_FALSE(sleepZero.needSurfaceRelease);
+    EXPECT_EQ(sleepZero.nextGeometry.virtualW, 3455);
+    EXPECT_EQ(sleepZero.nextGeometry.virtualH, 2159);
+
+    // 2. 空闲释放表面 (hasLiveSurface=false) 且虚拟屏未变：严禁触发冗余 SetWindowPos
+    const auto idleSame = planGestureDisplayTopologyUpdate(0, 0, 3456, 2160, initial, false, false);
+    EXPECT_FALSE(idleSame.ignoreInvalidDisplay);
+    EXPECT_FALSE(idleSame.geometryChanged);
+    EXPECT_FALSE(idleSame.needWindowReposition);
+    EXPECT_FALSE(idleSame.needSurfaceRelease);
+
+    // 3. 全屏游戏切分辨率 (3456x2160 -> 1920x1080)：触发无锁重排与旧表面释放
+    const auto gameRes = planGestureDisplayTopologyUpdate(0, 0, 1920, 1080, initial, true, false);
+    EXPECT_FALSE(gameRes.ignoreInvalidDisplay);
+    EXPECT_TRUE(gameRes.geometryChanged);
+    EXPECT_TRUE(gameRes.needWindowReposition);
+    EXPECT_TRUE(gameRes.needSurfaceRelease);
+    EXPECT_EQ(gameRes.nextGeometry.virtualW, 1919);
+    EXPECT_EQ(gameRes.nextGeometry.virtualH, 1079);
+
+    // 4. 实机同步高频触发 WM_DISPLAYCHANGE / WM_DPICHANGED（验证无 EDEADLK 死锁与零崩溃）
+    auto& overlay = GestureTrailOverlay::instance();
+    overlay.shutdown();
+    ASSERT_TRUE(overlay.initialize(GetModuleHandleW(nullptr)));
+    HWND hwnd = overlay.overlayHwndForTesting();
+    ASSERT_NE(hwnd, nullptr);
+    ASSERT_TRUE(IsWindow(hwnd));
+
+    const uint64_t beforeCount = overlay.displayChangeAppliedCountForTesting();
+    RECT suggested{0, 0, 1919, 1079};
+    for (int i = 0; i < 6; ++i) {
+        EXPECT_EQ(SendMessageW(hwnd, WM_DISPLAYCHANGE, 32, MAKELPARAM(1920, 1080)), 0);
+        EXPECT_EQ(SendMessageW(hwnd, WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&suggested)), 0);
+    }
+
+    for (int wait = 0; wait < 100 && overlay.displayChangeAppliedCountForTesting() <= beforeCount; ++wait) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_GT(overlay.displayChangeAppliedCountForTesting(), beforeCount);
+
+    // 再次激活表面后再模拟一次显示拓扑变化，验证旧表面安全回收且进程健康
+    overlay.beginTrail();
+    overlay.addPoint(240.0f, 240.0f);
+    overlay.addPoint(320.0f, 280.0f);
+    for (int wait = 0; wait < 60 && !overlay.hasAllocatedSurfaces(); ++wait) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const uint64_t beforeActiveCount = overlay.displayChangeAppliedCountForTesting();
+    EXPECT_EQ(SendMessageW(hwnd, WM_DISPLAYCHANGE, 32, MAKELPARAM(1920, 1080)), 0);
+    EXPECT_EQ(SendMessageW(hwnd, WM_DPICHANGED, MAKEWPARAM(96, 96), reinterpret_cast<LPARAM>(&suggested)), 0);
+    for (int wait = 0; wait < 100 && overlay.displayChangeAppliedCountForTesting() <= beforeActiveCount; ++wait) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_GT(overlay.displayChangeAppliedCountForTesting(), beforeActiveCount);
+
+    overlay.hide();
+    overlay.shutdown();
 }

@@ -20,6 +20,7 @@
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/ThemeUtils.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 
 #include <commctrl.h>
@@ -2927,14 +2928,17 @@ LRESULT CALLBACK DialogRibbonOverlay::SearchEditSubclassProc(
 }
 
 LRESULT CALLBACK DialogRibbonOverlay::SearchPopupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    DialogRibbonOverlay* self = nullptr;
-    if (msg == WM_CREATE) {
-        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
-        self = reinterpret_cast<DialogRibbonOverlay*>(cs->lpCreateParams);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-    } else {
-        self = reinterpret_cast<DialogRibbonOverlay*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    }
+    return tools3000::core::invokeWndProcNoThrow(
+        "DialogRibbonOverlay::SearchPopupWndProc", hwnd, msg, wParam, lParam,
+        [&]() -> LRESULT {
+            DialogRibbonOverlay* self = nullptr;
+            if (msg == WM_CREATE) {
+                auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+                self = reinterpret_cast<DialogRibbonOverlay*>(cs->lpCreateParams);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            } else {
+                self = reinterpret_cast<DialogRibbonOverlay*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            }
 
     if (self) {
         switch (msg) {
@@ -3293,17 +3297,21 @@ LRESULT CALLBACK DialogRibbonOverlay::SearchPopupWndProc(HWND hwnd, UINT msg, WP
         }
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+        });
 }
 
 LRESULT CALLBACK DialogRibbonOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    DialogRibbonOverlay* self = nullptr;
-    if (msg == WM_CREATE) {
-        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
-        self = reinterpret_cast<DialogRibbonOverlay*>(cs->lpCreateParams);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-    } else {
-        self = reinterpret_cast<DialogRibbonOverlay*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    }
+    return tools3000::core::invokeWndProcNoThrow(
+        "DialogRibbonOverlay::WndProc", hwnd, msg, wParam, lParam,
+        [&]() -> LRESULT {
+            DialogRibbonOverlay* self = nullptr;
+            if (msg == WM_CREATE) {
+                auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+                self = reinterpret_cast<DialogRibbonOverlay*>(cs->lpCreateParams);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            } else {
+                self = reinterpret_cast<DialogRibbonOverlay*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            }
 
     if (self) {
         switch (msg) {
@@ -3406,6 +3414,7 @@ LRESULT CALLBACK DialogRibbonOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam
         }
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+        });
 }
 
 }  // namespace tools3000::dialog

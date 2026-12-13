@@ -710,6 +710,7 @@ private:
     std::wstring m_translatedProviderDetail;
     std::wstring m_ocrEngineShort;
     std::wstring m_ocrEngineDetail;
+    bool m_ocrCachedFromWindowsFallback = false;
     std::string m_ocrScriptModeOverride; // 贴图级识字语种覆写（空表示跟随全局配置）
     bool m_cachedOcrEngineIsV6 = false;
     bool m_ocrEngineGenQueried = false;

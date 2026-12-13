@@ -496,13 +496,17 @@ bool isWgcWindowCaptureSupported() noexcept {
         const bool uninit = SUCCEEDED(roHr);
         if (FAILED(roHr) && roHr != RPC_E_CHANGED_MODE) return false;
 
-        ComPtr<IGraphicsCaptureItemInterop> interop;
-        const HRESULT hr = RoGetActivationFactory(
-            HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(),
-            __uuidof(IGraphicsCaptureItemInterop),
-            reinterpret_cast<void**>(interop.GetAddressOf()));
+        bool ok = false;
+        {
+            ComPtr<IGraphicsCaptureItemInterop> interop;
+            const HRESULT hr = RoGetActivationFactory(
+                HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(),
+                __uuidof(IGraphicsCaptureItemInterop),
+                reinterpret_cast<void**>(interop.GetAddressOf()));
+            ok = SUCCEEDED(hr) && interop != nullptr;
+        }
         if (uninit) RoUninitialize();
-        return SUCCEEDED(hr) && interop != nullptr;
+        return ok;
     }();
     return supported;
 }

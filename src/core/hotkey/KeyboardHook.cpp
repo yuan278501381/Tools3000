@@ -214,6 +214,23 @@ void KeyboardHook::suppressAltMenuActivation() noexcept {
     SendInput(2, maskInputs, sizeof(INPUT));
 }
 
+bool KeyboardHook::shouldAutoHealStalePressedHookVk(
+    bool alreadyPressed,
+    bool asyncKeyCurrentlyDown,
+    bool isInjectedEvent,
+    uint64_t nowTickMs,
+    uint64_t pressedTickMs) noexcept {
+    if (!alreadyPressed || isInjectedEvent) {
+        return false;
+    }
+    if (!asyncKeyCurrentlyDown) {
+        return true;
+    }
+    (void)nowTickMs;
+    (void)pressedTickMs;
+    return false;
+}
+
 uint8_t KeyboardHook::collapsePhysicalModBits(uint8_t physicalModBits) noexcept {
     uint8_t mask = 0;
     if (physicalModBits & (kPhysBitLCtrl | kPhysBitRCtrl))   mask |= kModMaskCtrl;
@@ -399,6 +416,7 @@ void KeyboardHook::uninstall() {
     {
         std::lock_guard hookLock(m_hookHotkeyMutex);
         m_pressedHookVks.clear();
+        m_pressedHookVkTickMs.clear();
     }
     {
         std::lock_guard ctxLock(m_contextConsumeMutex);
@@ -548,6 +566,7 @@ bool KeyboardHook::registerHookHotkey(int id, const HotkeyDef& def, const std::s
         // 预先标记为已按下，吞噬本次残留 auto-repeat，直到用户物理松手后的下一次全新按压才触发全局热键。
         if ((GetAsyncKeyState(static_cast<int>(def.virtualKey)) & 0x8000) != 0) {
             m_pressedHookVks.insert(def.virtualKey);
+            m_pressedHookVkTickMs[def.virtualKey] = GetTickCount64();
         }
     }
     m_hasHookHotkeys.store(true, std::memory_order_release);
@@ -568,6 +587,7 @@ void KeyboardHook::unregisterHookHotkey(int id) {
     }
     m_doubleTapMask.store(nextDoubleMask, std::memory_order_release);
     m_pressedHookVks.clear();
+    m_pressedHookVkTickMs.clear();
     m_hasHookHotkeys.store(!m_hookHotkeys.empty(), std::memory_order_release);
 }
 
@@ -576,6 +596,7 @@ void KeyboardHook::clearHookHotkeys() {
     m_hookHotkeys.clear();
     m_registeredHookVks.clear();
     m_pressedHookVks.clear();
+    m_pressedHookVkTickMs.clear();
     m_doubleTapMask.store(0, std::memory_order_release);
     m_doubleTapResetPending.store(true, std::memory_order_release);
     m_hasHookHotkeys.store(false, std::memory_order_release);
@@ -1406,9 +1427,16 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                         const DWORD vk = data->vkCode;
                         bool isCandidate = false;
                         bool alreadyPressed = false;
+                        uint64_t pressedTickMs = 0;
                         {
                             std::lock_guard lock(self.m_hookHotkeyMutex);
                             alreadyPressed = self.m_pressedHookVks.contains(vk);
+                            if (alreadyPressed) {
+                                if (const auto it = self.m_pressedHookVkTickMs.find(vk);
+                                    it != self.m_pressedHookVkTickMs.end()) {
+                                    pressedTickMs = it->second;
+                                }
+                            }
                             isCandidate = alreadyPressed || (!quickSwitchActive && self.m_registeredHookVks.contains(vk));
                         }
 
@@ -1418,8 +1446,20 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
 
                             if (isKeyDown) {
                                 if (alreadyPressed) {
-                                    // 连击按压中：持续消费按键，彻底防止连击穿透至前台应用，同时绝不重复触发回调
-                                    return 1;
+                                    const bool asyncDown = (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0;
+                                    const bool isInjected = (data->flags & LLKHF_INJECTED) != 0;
+                                    const uint64_t nowHealTick = GetTickCount64();
+                                    if (shouldAutoHealStalePressedHookVk(
+                                            alreadyPressed, asyncDown, isInjected, nowHealTick, pressedTickMs)) {
+                                        std::lock_guard lock(self.m_hookHotkeyMutex);
+                                        self.m_pressedHookVks.erase(vk);
+                                        self.m_pressedHookVkTickMs.erase(vk);
+                                        alreadyPressed = false;
+                                        LOG_DEBUG("KeyboardHook: auto-healed stale pressed hook vk=0x{:X}", vk);
+                                    } else {
+                                        // 真实物理长按连击：持续消费按键，彻底防止连击穿透至前台应用，同时绝不重复触发回调
+                                        return 1;
+                                    }
                                 }
 
                                 // 首次按下：计算当前逻辑修饰键 + 物理按住且被我方 SendInput 临时软释放的修饰键真态
@@ -1498,6 +1538,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                     }
                                     if (bestMatch) {
                                         self.m_pressedHookVks.insert(vk);
+                                        self.m_pressedHookVkTickMs[vk] = nowTick;
                                         cbToFire = bestMatch->callback;
                                         matchedName = bestMatch->name;
                                     }
@@ -1574,6 +1615,7 @@ LRESULT CALLBACK KeyboardHook::lowLevelKeyboardProc(int nCode, WPARAM wParam, LP
                                     std::lock_guard lock(self.m_hookHotkeyMutex);
                                     if (self.m_pressedHookVks.contains(vk)) {
                                         self.m_pressedHookVks.erase(vk);
+                                        self.m_pressedHookVkTickMs.erase(vk);
                                         wasPressed = true;
                                     }
                                 }

@@ -16,6 +16,7 @@
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
 #include "core/utils/ThemeUtils.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 
 #include <algorithm>
@@ -1356,8 +1357,11 @@ ShortcutHintOverlay::accessibilityActions() const {
 
 LRESULT CALLBACK ShortcutHintOverlay::wndProc(
     HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
-    auto* overlay = reinterpret_cast<ShortcutHintOverlay*>(
-        GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    return tools3000::core::invokeWndProcNoThrow(
+        "ShortcutHintOverlay::wndProc", hwnd, message, wParam, lParam,
+        [&]() -> LRESULT {
+            auto* overlay = reinterpret_cast<ShortcutHintOverlay*>(
+                GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (message == WM_NCCREATE) {
         const auto create = reinterpret_cast<CREATESTRUCTW*>(lParam);
         overlay = static_cast<ShortcutHintOverlay*>(create->lpCreateParams);
@@ -1473,6 +1477,7 @@ LRESULT CALLBACK ShortcutHintOverlay::wndProc(
     if (message == WM_NCHITTEST) return HTTRANSPARENT;
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     return DefWindowProcW(hwnd, message, wParam, lParam);
+        });
 }
 
 }  // namespace tools3000::capture

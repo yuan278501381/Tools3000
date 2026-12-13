@@ -6,6 +6,7 @@
 #include "core/mouse/MouseStreamCore.h"
 #include "core/utils/DxgiMemoryTrim.h"
 #include "core/utils/SystemResourceProfile.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/UiThreadJoin.h"
 #include "core/logger/Logger.h"
@@ -341,6 +342,9 @@ void MouseFeedbackOverlayBase::requestHide() noexcept {
     m_hideRequested.store(true, std::memory_order_release);
     const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
     if (hwnd && GetCurrentThreadId() == GetWindowThreadProcessId(hwnd, nullptr)) {
+        if (IsWindow(hwnd)) {
+            ShowWindow(hwnd, SW_HIDE);
+        }
         std::lock_guard lock(m_baseMutex);
         applyHideOverlayStateLocked();
         m_hideRequested.store(false, std::memory_order_release);
@@ -441,23 +445,27 @@ void MouseFeedbackOverlayBase::shutdownBase() {
 }
 
 LRESULT CALLBACK MouseFeedbackOverlayBase::baseWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    switch (msg) {
-        case WM_NCHITTEST:
-            return HTTRANSPARENT;
-        case WM_ERASEBKGND:
-            return 1;
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            BeginPaint(hwnd, &ps);
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-        case WM_DESTROY:
-            return 0;
-        default:
-            break;
-    }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
+    return tools3000::core::invokeWndProcNoThrow(
+        "MouseFeedbackOverlayBase::baseWindowProc", hwnd, msg, wParam, lParam,
+        [&]() -> LRESULT {
+            switch (msg) {
+                case WM_NCHITTEST:
+                    return HTTRANSPARENT;
+                case WM_ERASEBKGND:
+                    return 1;
+                case WM_PAINT: {
+                    PAINTSTRUCT ps;
+                    BeginPaint(hwnd, &ps);
+                    EndPaint(hwnd, &ps);
+                    return 0;
+                }
+                case WM_DESTROY:
+                    return 0;
+                default:
+                    break;
+            }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        });
 }
 
 void MouseFeedbackOverlayBase::baseRenderLoop(std::stop_token st, HANDLE readyEvent) {
@@ -704,6 +712,10 @@ void MouseFeedbackOverlayBase::baseRenderLoop(std::stop_token st, HANDLE readyEv
         }
 
         if (m_hideRequested.exchange(false, std::memory_order_acq_rel)) {
+            const HWND curHwnd = m_hwnd.load(std::memory_order_acquire);
+            if (curHwnd && IsWindow(curHwnd)) {
+                ShowWindow(curHwnd, SW_HIDE);
+            }
             std::lock_guard lock(m_baseMutex);
             applyHideOverlayStateLocked();
             continue;
@@ -724,14 +736,20 @@ void MouseFeedbackOverlayBase::baseRenderLoop(std::stop_token st, HANDLE readyEv
     mmcss.leave();
     frameTimer.setActivePeriodBoost(false);
 
-    std::lock_guard lock(m_baseMutex);
-    releaseCompositorLocked();
-    if (HWND curHwnd = m_hwnd.exchange(nullptr, std::memory_order_acq_rel)) {
+    HWND curHwnd = nullptr;
+    HWND helperOwner = nullptr;
+    {
+        std::lock_guard lock(m_baseMutex);
+        releaseCompositorLocked();
+        curHwnd = m_hwnd.exchange(nullptr, std::memory_order_acq_rel);
+        helperOwner = m_helperOwnerHwnd;
+        m_helperOwnerHwnd = nullptr;
+    }
+    if (curHwnd && IsWindow(curHwnd)) {
         DestroyWindow(curHwnd);
     }
-    if (m_helperOwnerHwnd) {
-        DestroyWindow(m_helperOwnerHwnd);
-        m_helperOwnerHwnd = nullptr;
+    if (helperOwner && IsWindow(helperOwner)) {
+        DestroyWindow(helperOwner);
     }
 }
 
@@ -1299,10 +1317,7 @@ bool MouseFeedbackOverlayBase::endDrawAndCommitLocked() {
 }
 
 void MouseFeedbackOverlayBase::applyHideOverlayStateLocked() {
-    const HWND hwnd = m_hwnd.load(std::memory_order_acquire);
-    if (hwnd && IsWindow(hwnd)) {
-        ShowWindow(hwnd, SW_HIDE);
-    }
+    // 窗口 ShowWindow(SW_HIDE) 由调用方在锁外先执行，杜绝持非递归锁调用同步窗口 API。
     // 0ms 立即隐藏窗口并解绑 DComp Visual 防止再次显示瞬间残留旧帧，但保留底层 IDXGISwapChain1 / DCompSurface
     // 3 秒供高频连续点击水波纹与鼠标轨迹零重建复用，消除核显驱动提交内存碎片；连续隐藏满 3 秒后再释放并 DXGI Trim。
     if (m_dcompVisual && !m_visualContentDetached) {

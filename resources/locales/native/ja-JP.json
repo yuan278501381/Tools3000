@@ -1379,5 +1379,12 @@
   "Select Folder for Pinned Search": "ピン留め検索用のフォルダーを選択",
   "Last used in {0}": "{0} で前回使用した場所",
   "Recent folders": "最近使ったフォルダー",
-  "No recent folders yet": "最近使ったフォルダーはまだありません"
+  "No recent folders yet": "最近使ったフォルダーはまだありません",
+  "Downloading": "ダウンロード中",
+  "HD OCR (~30MB)": "高精度 OCR (~30MB)",
+  "Started Offline HD OCR download": "高精度オフライン OCR のダウンロードを開始しました",
+  "Offline HD OCR ready & re-recognized": "高精度オフライン OCR が準備完了し、再認識しました",
+  "Re-recognizing...": "再認識中...",
+  "Download Failed · Retry": "ダウンロード失敗 · 再試行",
+  "Enable Offline HD OCR (~30MB)": "高精度オフライン OCR を有効化 (~30MB)"
 }

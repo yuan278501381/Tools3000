@@ -4125,3 +4125,47 @@ TEST(SearchWindowResidencyPolicyTest, IdleDestroyTimerRespectsKeepWindowResident
     EXPECT_FALSE(SearchWindow::shouldScheduleIdleDestroy(false, 0u));
     EXPECT_FALSE(SearchWindow::shouldScheduleIdleDestroy(true, 0u));
 }
+
+// #198 防回退：常驻秒开永不挂起；常规模式按内存档位 + 介质放宽 TrySuspend 宽限
+TEST(SearchWindowResidencyPolicyTest, DeferredSuspendDelayRespectsResidencyMemoryTierAndMedia) {
+    using tools3000::core::MemoryTier;
+    using tools3000::core::resolveSearchSuspendDelayMs;
+
+    for (const auto tier : {MemoryTier::Constrained, MemoryTier::Balanced, MemoryTier::HighCapacity}) {
+        EXPECT_EQ(resolveSearchSuspendDelayMs(true, tier, false), 0u);
+        EXPECT_EQ(resolveSearchSuspendDelayMs(true, tier, true), 0u);
+    }
+    EXPECT_EQ(resolveSearchSuspendDelayMs(false, MemoryTier::Constrained, false), 25'000u);
+    EXPECT_EQ(resolveSearchSuspendDelayMs(false, MemoryTier::Constrained, true), 25'000u);
+    EXPECT_EQ(resolveSearchSuspendDelayMs(false, MemoryTier::Balanced, false), 120'000u);
+    EXPECT_EQ(resolveSearchSuspendDelayMs(false, MemoryTier::Balanced, true), 180'000u);
+    EXPECT_EQ(resolveSearchSuspendDelayMs(false, MemoryTier::HighCapacity, false), 180'000u);
+    EXPECT_EQ(resolveSearchSuspendDelayMs(false, MemoryTier::HighCapacity, true), 300'000u);
+}
+
+// #199 防回退：剪贴板最小宽度放宽至 380 DIP，且旧显示代际的 hideWindow / windowDeactivated 绝不反杀新弹窗
+TEST(ClipboardPopupPolicyTest, CompactMinWidthAndShowEpochGuardRejectStaleHide) {
+    using tools3000::ui::ClipboardPopupPolicy;
+
+    EXPECT_EQ(ClipboardPopupPolicy::MIN_WINDOW_WIDTH_DIP, 380);
+    EXPECT_EQ(ClipboardPopupPolicy::MIN_WINDOW_HEIGHT_DIP, 360);
+
+    EXPECT_TRUE(ClipboardPopupPolicy::isPopupActionEpochFresh(0, 7));   // 兼容未携带 epoch 的旧消息
+    EXPECT_TRUE(ClipboardPopupPolicy::isPopupActionEpochFresh(7, 7));
+    EXPECT_FALSE(ClipboardPopupPolicy::isPopupActionEpochFresh(6, 7));  // 上一次关闭排队的陈旧事件
+
+    const std::vector<ClipboardPopupPolicy::MonitorLayoutTarget> monitors = {
+        {R"(\\.\DISPLAY1)", {0, 0, 1920, 1040}, 96, true},
+    };
+    ClipboardPopupPolicy::PlacementInput narrow{};
+    narrow.mode = "follow_mouse";
+    narrow.widthDip = 400;
+    narrow.heightDip = 380;
+    const auto placed = ClipboardPopupPolicy::resolveTargetPlacement(narrow, monitors, R"(\\.\DISPLAY1)");
+    EXPECT_EQ(placed.rect.right - placed.rect.left, 400);
+    EXPECT_EQ(placed.rect.bottom - placed.rect.top, 380);
+
+    narrow.widthDip = 200;
+    const auto clampedNarrow = ClipboardPopupPolicy::resolveTargetPlacement(narrow, monitors, R"(\\.\DISPLAY1)");
+    EXPECT_EQ(clampedNarrow.rect.right - clampedNarrow.rect.left, 380);
+}

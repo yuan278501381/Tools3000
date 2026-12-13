@@ -90,12 +90,12 @@ void SpotlightOverlay::renderSnapshot(const RenderSnapshot& snapshot) {
         return;
     }
 
-    std::lock_guard baseLock(m_baseMutex);
-
-    // 1. 先按需同步视口（空间滞回与全屏几何不变时 0 次 SetWindowPos 调用），再执行硬件帧绘制，
-    //    确保窗口位置与新呈现的 SwapChain 帧严格落在同一 DWM 合成帧，彻底消除跨管线 1 帧错位撕裂。
+    // 1. 严格在获取 m_baseMutex 前同步视口（空间滞回与全屏几何不变时 0 次 SetWindowPos 调用），
+    //    杜绝持非递归锁调 SetWindowPos 同步重入 WndProc，同时保持渲染线程与 DWM 合成帧对齐。
     ensureViewportBeforeDrawLocked(tools3000::core::MouseViewportRect{
         bounds.x, bounds.y, bounds.w, bounds.h, bounds.isFullscreen});
+
+    std::lock_guard baseLock(m_baseMutex);
 
     ID2D1DeviceContext* ctx = nullptr;
     POINT offset{0, 0};

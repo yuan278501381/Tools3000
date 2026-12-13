@@ -18,6 +18,8 @@
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
+#include "ocr/DeepOcrEngine.h"
+#include "ocr/OcrModelGuidePolicy.h"
 
 #include <opencv2/imgproc.hpp>
 #include <windowsx.h>
@@ -35,6 +37,7 @@ namespace {
 constexpr wchar_t kOverlayWindowClass[] = L"Tools3000_TransientResultOverlay";
 constexpr UINT kTimerIdSpin = 1;
 constexpr UINT kTimerIdNotice = 2;
+constexpr UINT kTimerIdDeepOcrPoll = 3;
 constexpr UINT kSpinIntervalMs = 33;
 constexpr float kBaseShadowPad = 10.0f;
 constexpr float kBaseBarHeight = 34.0f;
@@ -637,6 +640,7 @@ void TransientResultOverlay::close() {
     if (m_hwnd && IsWindow(m_hwnd)) {
         KillTimer(m_hwnd, kTimerIdSpin);
         KillTimer(m_hwnd, kTimerIdNotice);
+        KillTimer(m_hwnd, kTimerIdDeepOcrPoll);
         if (GetCapture() == m_hwnd) ReleaseCapture();
         ShowWindow(m_hwnd, SW_HIDE);
         DestroyWindow(m_hwnd);
@@ -1142,6 +1146,25 @@ void TransientResultOverlay::renderToBoundTarget(int width, int height) {
                          !m_selectedLines.empty() ? (zh ? L"复制选区" : L"Copy Sel") : (zh ? L"复制" : L"Copy"),
                          zh ? 58.0f : 56.0f, false});
         specs.push_back({ActionId::TranslateNow, zh ? L"翻译" : L"Trans", zh ? 46.0f : 52.0f, false});
+        if (m_ocrDone && !m_busy.load(std::memory_order_acquire)) {
+            const auto st = tools3000::ocr::DeepOcrEngine::instance().getModelStatus();
+            const bool dismissed = tools3000::core::ConfigManager::instance().get<bool>(
+                tools3000::ocr::OcrModelGuidePolicy::kDismissConfigKey, false);
+            if (tools3000::ocr::OcrModelGuidePolicy::shouldOfferDeepOcrUpgrade(
+                    st.installed, st.downloading, dismissed, m_ocrEngineSources)) {
+                std::wstring upLabel;
+                float upW = zh ? 92.0f : 96.0f;
+                if (st.downloading) {
+                    const int pct = tools3000::ocr::OcrModelGuidePolicy::clampDownloadProgressPercent(st.progressPercent);
+                    upLabel = tools3000::core::trW(L"下载中", L"Downloading") + L" " + std::to_wstring(pct) + L"%";
+                    upW = zh ? 78.0f : 108.0f;
+                } else {
+                    upLabel = tools3000::core::trW(L"高精度 OCR (~30MB)", L"HD OCR (~30MB)");
+                    upW = zh ? 116.0f : 108.0f;
+                }
+                specs.push_back({ActionId::UpgradeDeepOcr, std::move(upLabel), upW, st.downloading});
+            }
+        }
     }
     if (m_callbacks.onOpenInWorkbench) {
         specs.push_back({ActionId::OpenWorkbench, zh ? L"工作台" : L"Panel", zh ? 54.0f : 52.0f, false});
@@ -1493,6 +1516,9 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
                         case ActionId::PinToDesktop:
                             self->promoteToPin();
                             break;
+                        case ActionId::UpgradeDeepOcr:
+                            self->triggerDeepOcrUpgrade();
+                            break;
                         case ActionId::Close:
                             self->close();
                             break;
@@ -1548,6 +1574,8 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
                 KillTimer(hwnd, kTimerIdNotice);
                 self->m_noticeText.clear();
                 self->render();
+            } else if (wParam == kTimerIdDeepOcrPoll) {
+                self->pollDeepOcrDownload();
             }
             return 0;
         case WM_CLOSE:
@@ -1561,6 +1589,56 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
         default:
             return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
+}
+
+void TransientResultOverlay::triggerDeepOcrUpgrade() {
+    auto& engine = tools3000::ocr::DeepOcrEngine::instance();
+    const auto st = engine.getModelStatus();
+    if (st.installed) {
+        m_waitingDeepOcrUpgrade = false;
+        m_ocrDone = false;
+        startOcrAndOptionalTranslate(false);
+        return;
+    }
+    if (!st.downloading) {
+        if (!engine.startModelDownload(tools3000::ocr::OcrModelGuidePolicy::kDefaultDownloadTier)) {
+            LOG_WARN("TransientResultOverlay: failed to start DeepOCR model download");
+            return;
+        }
+        LOG_INFO("TransientResultOverlay: started one-click DeepOCR model download");
+    }
+    m_waitingDeepOcrUpgrade = true;
+    m_noticeText = tools3000::core::trW(L"已启动高精度离线 OCR 下载", L"Started Offline HD OCR download");
+    m_noticeUntilTick = GetTickCount64() + 2000;
+    if (m_hwnd) {
+        SetTimer(m_hwnd, kTimerIdNotice, 2050, nullptr);
+        SetTimer(m_hwnd, kTimerIdDeepOcrPoll, tools3000::ocr::OcrModelGuidePolicy::kProgressPollIntervalMs, nullptr);
+        render();
+    }
+}
+
+void TransientResultOverlay::pollDeepOcrDownload() {
+    if (!m_hwnd || m_closed.load(std::memory_order_acquire)) {
+        if (m_hwnd) KillTimer(m_hwnd, kTimerIdDeepOcrPoll);
+        return;
+    }
+    const auto st = tools3000::ocr::DeepOcrEngine::instance().getModelStatus();
+    if (tools3000::ocr::OcrModelGuidePolicy::shouldAutoRerunAfterDeepOcrReady(
+            m_waitingDeepOcrUpgrade, st.installed, !m_sourceImageRaw.empty())) {
+        KillTimer(m_hwnd, kTimerIdDeepOcrPoll);
+        m_waitingDeepOcrUpgrade = false;
+        m_ocrDone = false;
+        m_noticeText = tools3000::core::trW(L"高精度离线引擎已就绪并已重新识别", L"Offline HD OCR ready & re-recognized");
+        m_noticeUntilTick = GetTickCount64() + 2800;
+        SetTimer(m_hwnd, kTimerIdNotice, 2850, nullptr);
+        startOcrAndOptionalTranslate(false);
+        return;
+    }
+    if (!st.downloading) {
+        KillTimer(m_hwnd, kTimerIdDeepOcrPoll);
+        if (st.installed) m_waitingDeepOcrUpgrade = false;
+    }
+    render();
 }
 
 } // namespace tools3000::capture

@@ -8,6 +8,7 @@
 #include "core/utils/DpiUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/UiThreadJoin.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/TextFilePreviewDecoder.h"
 #include "core/utils/OfficeAndPdfPreview.h"
@@ -2802,7 +2803,10 @@ void QuickLookWindow::initializeWebView2() {
 }
 
 LRESULT CALLBACK QuickLookWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
-    auto* self = reinterpret_cast<QuickLookWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    return tools3000::core::invokeWndProcNoThrow(
+        "QuickLookWindow::windowProc", hwnd, uMsg, wParam, lParam,
+        [&]() -> LRESULT {
+            auto* self = reinterpret_cast<QuickLookWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     LRESULT ncResult = 0;
     if (tools3000::core::WinUtils::handleFramelessNonClientMessage(hwnd, uMsg, wParam, lParam, ncResult)) {
         return ncResult;
@@ -3025,6 +3029,7 @@ LRESULT CALLBACK QuickLookWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam
         }
     }
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+        });
 }
 
 } // namespace tools3000::ui

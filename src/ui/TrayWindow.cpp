@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <utility>
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/SystemResourceProfile.h"
 
@@ -838,9 +839,12 @@ void TrayWindow::initializeWebView2() {
 }
 
 LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
-    if (KeyboardPipeline::filterWindowMessage(hwnd, uMsg, wParam, lParam)) {
-        return 0;
-    }
+    return tools3000::core::invokeWndProcNoThrow(
+        "TrayWindow::windowProc", hwnd, uMsg, wParam, lParam,
+        [&]() -> LRESULT {
+            if (KeyboardPipeline::filterWindowMessage(hwnd, uMsg, wParam, lParam)) {
+                return 0;
+            }
     auto& inst = TrayWindow::instance();
     switch (uMsg) {
         case WM_ERASEBKGND:
@@ -1021,6 +1025,7 @@ LRESULT CALLBACK TrayWindow::windowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPA
             break;
     }
     return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+        });
 }
 
 } // namespace tools3000::ui

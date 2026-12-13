@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "Xóa lịch sử (giữ mục đã ghim)",
     "confirmClearHistoryBtn": "Xác nhận xóa",
     "historyClearedToast": "Đã xóa lịch sử chưa ghim",
-    "copiedToast": "Đã sao chép vào bảng tạm"
+    "copiedToast": "Đã sao chép vào bảng tạm",
+    "tipShowPreviewPane": "Hiện khung xem trước",
+    "tipHidePreviewPane": "Ẩn khung xem trước",
+    "tipEnableMinimalMode": "Bật chế độ tối giản (chỉ tìm kiếm và danh sách)",
+    "tipDisableMinimalMode": "Tắt chế độ tối giản (khôi phục thanh công cụ)"
   },
   "clipboardPage": {
     "overviewGroup": "Lịch sử Bảng nhớ tạm bền vững",
@@ -4123,7 +4127,7 @@
     "modeFixed": "Vị trí và kích thước cố định",
     "modeFixedDesc": "Luôn mở tại đúng tọa độ màn hình đã ghim và kích thước DIP logic.",
     "windowSizeTitle": "Kích thước logic của bảng (DIP)",
-    "windowSizeDesc": "Được lưu theo đơn vị độc lập với DPI (560-2400 x 420-1600) để bảng giữ kích thước hiển thị đồng nhất trên màn hình 100%, 150% và 200%.",
+    "windowSizeDesc": "Được lưu theo đơn vị độc lập với DPI (380-2400 x 360-1600) để bảng giữ kích thước hiển thị đồng nhất trên màn hình 100%, 150% và 200%.",
     "widthLabel": "Rộng",
     "heightLabel": "Cao",
     "anchorActionsTitle": "Ghi nhanh vị trí và đặt lại",

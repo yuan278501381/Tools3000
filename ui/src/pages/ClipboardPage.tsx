@@ -831,7 +831,7 @@ export const ClipboardPage: FC = () => {
               label={t('clipboardPage.windowSizeTitle', 'Panel Logical Size (DIP)')}
               description={t(
                 'clipboardPage.windowSizeDesc',
-                'Stored in DPI-independent units (560-2400 x 420-1600) so the panel keeps a consistent visual size across 100%, 150%, and 200% displays.',
+                'Stored in DPI-independent units (380-2400 x 360-1600) so the panel keeps a consistent visual size across 100%, 150%, and 200% displays.',
               )}
             >
               <div className="clipboard-page__dims-row">
@@ -840,7 +840,7 @@ export const ClipboardPage: FC = () => {
                   <NumberInput
                     id="clipboard-window-width-dip"
                     value={settings.windowWidthDip}
-                    min={560}
+                    min={380}
                     max={2400}
                     step={20}
                     onChange={(v) => void patchSettings({ windowWidthDip: v })}
@@ -851,7 +851,7 @@ export const ClipboardPage: FC = () => {
                   <NumberInput
                     id="clipboard-window-height-dip"
                     value={settings.windowHeightDip}
-                    min={420}
+                    min={360}
                     max={1600}
                     step={20}
                     onChange={(v) => void patchSettings({ windowHeightDip: v })}

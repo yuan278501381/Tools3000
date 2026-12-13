@@ -1379,5 +1379,12 @@
   "Select Folder for Pinned Search": "Chọn thư mục cho tìm kiếm đã ghim",
   "Last used in {0}": "Dùng lần cuối trong {0}",
   "Recent folders": "Thư mục gần đây",
-  "No recent folders yet": "Chưa có thư mục gần đây"
+  "No recent folders yet": "Chưa có thư mục gần đây",
+  "Downloading": "Đang tải xuống",
+  "HD OCR (~30MB)": "OCR HD (~30MB)",
+  "Started Offline HD OCR download": "Đã bắt đầu tải xuống OCR HD ngoại tuyến",
+  "Offline HD OCR ready & re-recognized": "OCR HD ngoại tuyến đã sẵn sàng và nhận dạng lại",
+  "Re-recognizing...": "Đang nhận dạng lại...",
+  "Download Failed · Retry": "Tải thất bại · Thử lại",
+  "Enable Offline HD OCR (~30MB)": "Bật OCR HD ngoại tuyến (~30MB)"
 }

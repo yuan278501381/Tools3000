@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "Hapus riwayat (pertahankan yang disematkan)",
     "confirmClearHistoryBtn": "Konfirmasi",
     "historyClearedToast": "Riwayat tidak disematkan dihapus",
-    "copiedToast": "Disalin ke papan klip"
+    "copiedToast": "Disalin ke papan klip",
+    "tipShowPreviewPane": "Tampilkan panel pratinjau",
+    "tipHidePreviewPane": "Sembunyikan panel pratinjau",
+    "tipEnableMinimalMode": "Aktifkan mode ringkas (hanya pencarian dan daftar)",
+    "tipDisableMinimalMode": "Keluar dari mode ringkas (pulihkan bilah alat)"
   },
   "clipboardPage": {
     "overviewGroup": "Riwayat Papan Klip Persisten",
@@ -4123,7 +4127,7 @@
     "modeFixed": "Posisi & Ukuran Tetap",
     "modeFixedDesc": "Selalu terbuka pada koordinat layar terpasang dan ukuran DIP logis yang tepat.",
     "windowSizeTitle": "Ukuran Logis Panel (DIP)",
-    "windowSizeDesc": "Disimpan dalam unit independen DPI (560-2400 x 420-1600) sehingga panel menjaga ukuran visual yang konsisten di layar 100%, 150%, dan 200%.",
+    "windowSizeDesc": "Disimpan dalam unit independen DPI (380-2400 x 360-1600) sehingga panel menjaga ukuran visual yang konsisten di layar 100%, 150%, dan 200%.",
     "widthLabel": "Lebar",
     "heightLabel": "Tinggi",
     "anchorActionsTitle": "Tangkap Cepat & Atur Ulang",

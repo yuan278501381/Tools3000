@@ -1553,9 +1553,14 @@ export default function SearchApp() {
     let cancelled = false;
     let timerId: number | undefined;
     let inFlight = false;
-    const LIVE_WATCH_INTERVAL_MS = 1200;
-    const LIVE_WATCH_SLOW_BACKOFF_MS = 3000;
+    const LIVE_WATCH_INTERVAL_MS = 2500;
+    const LIVE_WATCH_SLOW_BACKOFF_MS = 4000;
     const LIVE_WATCH_SLOW_THRESHOLD_MS = 250;
+    const LIVE_WATCH_TYPING_QUIET_MS = 600;
+    let lastUserInputAt = 0;
+    const markUserInput = () => {
+      lastUserInputAt = Date.now();
+    };
 
     const scheduleNext = (delayMs: number) => {
       if (cancelled || !liveWatchWindowVisibleRef.current || document.hidden) return;
@@ -1567,6 +1572,11 @@ export default function SearchApp() {
 
     const pollOnce = async () => {
       if (cancelled || inFlight || !liveWatchWindowVisibleRef.current || document.hidden) {
+        return;
+      }
+      // 用户正在打字/导航时温和退避，绝不让后台无关文件写入触发的静默重查打断前台交互
+      if (Date.now() - lastUserInputAt < LIVE_WATCH_TYPING_QUIET_MS) {
+        scheduleNext(LIVE_WATCH_INTERVAL_MS);
         return;
       }
       inFlight = true;
@@ -1627,6 +1637,7 @@ export default function SearchApp() {
 
     window.addEventListener('tools3000:searchWindowHidden', onWindowHidden);
     window.addEventListener('tools3000:focusSearch', onWindowShown);
+    window.addEventListener('keydown', markUserInput, true);
     document.addEventListener('visibilitychange', onVisibility);
     if (!document.hidden && liveWatchWindowVisibleRef.current) {
       scheduleNext(LIVE_WATCH_INTERVAL_MS);
@@ -1637,6 +1648,7 @@ export default function SearchApp() {
       if (timerId !== undefined) window.clearTimeout(timerId);
       window.removeEventListener('tools3000:searchWindowHidden', onWindowHidden);
       window.removeEventListener('tools3000:focusSearch', onWindowShown);
+      window.removeEventListener('keydown', markUserInput, true);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [
