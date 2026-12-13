@@ -6,7 +6,7 @@ import path from 'path'
 
 const versionFile = path.resolve(__dirname, '../VERSION')
 const tools3000Version = fs.readFileSync(versionFile, 'utf-8').trim()
-if (!/^\d+\.\d+\.\d+$/.test(tools3000Version)) {
+if (!/^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/.test(tools3000Version)) {
   throw new Error(`Invalid Tools3000 VERSION: ${tools3000Version}`)
 }
 const nowDate = new Date()

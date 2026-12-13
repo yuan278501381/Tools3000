@@ -29,8 +29,8 @@ if (-not (Test-Path -LiteralPath $VersionFile)) {
     throw "缺少唯一版本源: $VersionFile"
 }
 $Version = (Get-Content -LiteralPath $VersionFile -Raw).Trim()
-if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-    throw "VERSION 必须是稳定 SemVer（例如 1.2.3），当前值: $Version"
+if ($Version -notmatch '^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$') {
+    throw "VERSION 必须是合规 SemVer（例如 1.2.3 或 1.7.0-beta.1），当前值: $Version"
 }
 $RestoreWebView2Script = Join-Path $ProjectRoot "scripts\restore-webview2.ps1"
 if (-not (Test-Path -LiteralPath $RestoreWebView2Script -PathType Leaf)) {
