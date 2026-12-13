@@ -6,6 +6,23 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-13] 根治休眠/全屏游戏 0xC000041D 闪退 (#212)、剪贴板精简与快捷键修复 (#199)、HDD 搜索 I/O 分流 (#198) 与 OCR 一键高精度引导 (`v1.6.45`)
+- **1. `#212` + 全屏游戏自动退出根因 (`GestureTrailOverlay.{h,cpp}`, `GestureInputPolicy.h`, `WinCallbackGuard.h`, `MouseFeedbackOverlayBase.cpp`, `SpotlightOverlayRenderer.cpp`, 14 处常驻 `WndProc`)**：
+  - **实机 Minidump 铁证 (`Tools3000_crash_20261212_190003.dmp` + WER 4/4 同签名)**：`GestureTrailOverlay::overlayWndProc` 收到 `WM_DISPLAYCHANGE` 后进入 `handleDisplayChange()` 锁住非递归 `std::mutex m_renderMutex`，随后在锁内调用 `SetWindowPos` 同步重入同一线程 `overlayWndProc(WM_DPICHANGED)`，二次加锁抛出 `std::system_error(EDEADLK=36)` 穿出 `KiUserCallbackDispatcher`，触发 Windows x64 `0xC000041D (STATUS_FATAL_USER_CALLBACK_EXCEPTION)` 当场强杀进程；叠加两处放大器（空闲 15s 释放表面后早退条件 `&& (m_trailSwapChain || m_frontCtx.surface)` 为假导致同分辨率也强调 `SetWindowPos`；息屏/合盖 `SM_CXVIRTUALSCREEN == 0` 被钳成 `1x1` 致亮屏必然跨 DPI 重入）。
+  - **4 层纵深根治**：① `overlayWndProc` 彻底改为无锁标脏 `m_displayChangePending` + `wakeRender()`，由 `renderLoop` 主循环在无锁态统一合并应用，抽离 `planGestureDisplayTopologyUpdate()` 忽略 `0x0` 息屏拓扑与无变化几何，并清零 `GestureTrailOverlay` 内部其余 4 处锁内 `ShowWindow`/`SetWindowPos`/`DestroyWindow`/`CreateWindowExW`；② 同步清理 `MouseFeedbackOverlayBase` 与 `SpotlightOverlayRenderer` 锁内窗口调用，并为 `SearchWindow`/`OcrResultWindow`/`PasteQueueOverlay`/`KeycastOverlay` 补齐无效工作区保护与 `ScopedFlagGuard`；③ 新增 `src/core/utils/WinCallbackGuard.h` 为全仓 14 处核心常驻 `WndProc` / `WinEventProc` 包裹零开销异常防穿出网关；④ 顺手根除 `WgcWindowCaptureBackend::isWgcWindowCaptureSupported()` 在 `RoUninitialize()` 卸载 `GraphicsCapture.dll` 后悬空释放 `ComPtr<IGraphicsCaptureItemInterop>` 触发的 `0xC0000005` 隐患；补齐 `DisplayTopologyReentrancyAndSleepZeroScreenGuard` 与 `WinCallbackGuardTest` 防回退单测（同时修正 `GestureActionTest` 未 `UnregisterClassW` 污染 `Tools3000_GestureOverlay` 类的隐藏测试耦合）。
+- **2. `#199` 历史剪贴板精简与连续呼出/快捷键全量修复 (`ClipboardManager`, `ClipboardPopupPolicy.h`, `SlintClipboardWindow.cpp`, `KeyboardHook`, `src/clipboard_ui/`, `ClipboardPage.tsx`)**：
+  - 新增持久化开关 `showPreviewPane` 与 `minimalMode`、3 枚官方 Lucide 矢量图标、最小宽度降至 `380x360`（同步 `ClipboardPage.tsx` 与 16 语种文案）、精简 `48px` 顶栏与无自定义分组自动折叠；
+  - 根治关闭后无法连续呼出 4 重根因：`showEpoch` 代际防反杀守卫、`sendCtrlVPasteAsync` 仅软释放启动前按下态修饰键并通知 `KeyboardHook::notifyModifiersSoftReleased`、`shouldAutoHealStalePressedHookVk` 自愈丢 `KEYUP` 卡键；补齐 Win32 硬件 VK 级快捷键直达（`Alt+1..9`/小键盘、`Ctrl+F`、`Ctrl+P`、`Enter`/`Shift+Enter`、`Ctrl+A`、`Home`/`End`/`Delete`）。
+- **3. `#198` 机械盘 HDD 搜索 I/O 专项分流（SSD 零影响）与搜索常驻优化 (`ServiceMemoryPolicy.h`, `MftParser*`, `src/service/main.cpp`, `SystemResourceProfile.h`, `SearchWindow`, `SearchApp.tsx`)**：
+  - 严守 `DEMAND_START`（绝不新增开机静默预热）；SSD 保持全并行与 32 MiB 增量 USN 上限，HDD 自动启用 `THREAD_MODE_BACKGROUND_BEGIN`、按物理盘号串行扫描、目录遍历每 64 目录让步 `Sleep(1)` 及正文检索按「SSD 前置并发 + HDD 按物理盘/目录簇聚簇顺序读」分段执行；`resolveSearchSuspendDelayMs` 对常驻秒开永不 `TrySuspend`（常规按内存档位/介质放宽），`SearchApp.tsx` liveRefresh 放宽至 2500ms/4000ms 并增 600ms 打字静默退避。
+- **4. OCR 一键高精度离线引导与自动无缝续接 (`OcrModelGuidePolicy.h`, `OcrResultWindow*`, `OcrPresentationCoordinator.h`, `TransientResultOverlay`, `PinWindowOcr.cpp`, 14 套原生词典)**：
+  - 系统 OCR 回退时在工作台与原位浮层底栏提供轻量「启用高精度离线 OCR (~30MB)」胶囊、实时进度条与持久化 `×` 忽略（`/ocr/dismissDeepModelGuide`），下载完成后自动触发 `onRequestReRecognize` 重识并刷新剪贴板；贴图缓存记录 `m_ocrCachedFromWindowsFallback` 并在模型就绪后自动失效升级。
+- **5. `v1.6.45` 官方正式发布与社区闭环 (`038e642`, Tag `v1.6.45`)**：
+  - 全仓验证：C++ 7 域 1,196/1,196（0 缓存实时全跑）+ Rust 7 Crate（含 `clipboard_ui` 36/36）+ 前端 Vitest 70 文件 418/418 + `tsc`/`eslint` + 8 重静态门禁全绿；`scripts/release.ps1` 635.2s 全自动完成构建、签名、Defender 扫描、无缓存冒烟、E2E、Scoop/Winget `winget validate`、三步草稿不可变发布并自动清理短期分支 `feat/ocr-oneclick-guide-and-hdd-io-guard`；
+  - 不可变 GitHub Release：https://github.com/yuan278501381/Tools3000/releases/tag/v1.6.45 (`id=480011856`, `assets=3`, `immutable=true`)；
+  - SHA-256：`Tools3000-v1.6.45-Setup.exe` = `ede14dcc9eef9d8c2cf447e15409a5cd292742ed173f45c7a8ea55e1d56525d6`；`Tools3000-v1.6.45-win-x64-portable.zip` = `0fa75d60ec53c3180c9f6916cc0468cb4f609ae725f770b3d7dcf8d33a81fe54`；
+  - 已双语回复社区 Issue `#212` (`@xgeed`)、`#199` (`@xyswordzoro`)、`#198` (`@hackwu-55` / `@idesign2018`)。
+
 ### [2026-12-10] 企业 EDR 最小权限主动降敏（零 `ReadProcessMemory` / 零 `PROCESS_QUERY_INFORMATION` / 免碰 `explorer.exe` 句柄）
 - **背景**：企业终端安全系统（如奇安信天擎「内存攻击防护」）对自签名全局钩子程序触碰 `explorer.exe` 进程句柄或使用 `PROCESS_VM_READ + ReadProcessMemory` 极为敏感；
 - **全仓极净安全基线落地**：
