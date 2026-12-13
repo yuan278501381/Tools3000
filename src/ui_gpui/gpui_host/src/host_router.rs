@@ -75,6 +75,7 @@ fn handle_envelope(env: HostEnvelope) {
             let q = env
                 .payload
                 .get("query")
+                .or_else(|| env.payload.get("initialQuery"))
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
             push_host_command(HostUiCommand::ShowSearch { initial_query: q });

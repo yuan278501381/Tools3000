@@ -35,14 +35,16 @@ pub struct HostPipeArgs {
     pub parent_pid: u32,
 }
 
-/// 解析由 C++ NativeUiHostClient 传入的标准命令行参数:
-/// `--c2h <pipe> --h2c <pipe> --parent-pid <pid>`
+/// 解析由 C++ NativeUiHostClient 传入的标准命令行参数：
+///   - 主线标准格式：`--pipe <pipePrefix> --parent-pid <pid>`（自动展开为 `<prefix>_c2h` 与 `<prefix>_h2c`）
+///   - 兼容显式双管格式：`--c2h <pipe> --h2c <pipe> --parent-pid <pid>`
 pub fn parse_host_pipe_args<I, S>(args: I) -> Option<HostPipeArgs>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
     let list: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
+    let mut pipe_prefix = String::new();
     let mut c2h = String::new();
     let mut h2c = String::new();
     let mut parent_pid: u32 = 0;
@@ -50,6 +52,10 @@ where
     let mut i = 0;
     while i < list.len() {
         match list[i].as_str() {
+            "--pipe" if i + 1 < list.len() => {
+                pipe_prefix = list[i + 1].clone();
+                i += 2;
+            }
             "--c2h" if i + 1 < list.len() => {
                 c2h = list[i + 1].clone();
                 i += 2;
@@ -63,6 +69,15 @@ where
                 i += 2;
             }
             _ => i += 1,
+        }
+    }
+
+    if !pipe_prefix.is_empty() {
+        if c2h.is_empty() {
+            c2h = format!("{pipe_prefix}_c2h");
+        }
+        if h2c.is_empty() {
+            h2c = format!("{pipe_prefix}_h2c");
         }
     }
 
@@ -318,6 +333,23 @@ mod tests {
         assert_eq!(parsed.c2h_pipe, r"\\.\pipe\Tools3000_GpuiHost_c2h_1");
         assert_eq!(parsed.h2c_pipe, r"\\.\pipe\Tools3000_GpuiHost_h2c_1");
         assert_eq!(parsed.parent_pid, 4242);
+    }
+
+    #[test]
+    fn parse_host_pipe_args_handles_cpp_pipe_prefix_flag() {
+        let parsed = parse_host_pipe_args([
+            "Tools3000_GpuiHost.exe",
+            "--pipe",
+            r"\\.\pipe\Tools3000_GpuiHost_26352_1",
+            "--parent-pid",
+            "26352",
+            "--app-dir",
+            r"C:\repo\Tools3000\build\bin\Release",
+        ])
+        .expect("must parse C++ --pipe prefix");
+        assert_eq!(parsed.c2h_pipe, r"\\.\pipe\Tools3000_GpuiHost_26352_1_c2h");
+        assert_eq!(parsed.h2c_pipe, r"\\.\pipe\Tools3000_GpuiHost_26352_1_h2c");
+        assert_eq!(parsed.parent_pid, 26352);
     }
 
     #[test]

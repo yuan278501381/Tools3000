@@ -150,6 +150,16 @@ pub fn dispatch_inbound_json(raw_json: &str) -> bool {
 
 pub fn dispatch_inbound_envelope(env: HostEnvelope) -> bool {
     match env.kind.as_str() {
+        "ping" => {
+            send_envelope(&HostEnvelope {
+                kind: "pong".to_string(),
+                id: env.id,
+                target: "host".to_string(),
+                method: "pong".to_string(),
+                payload: serde_json::json!({"ok": true}),
+            });
+            true
+        }
         "rpc_resp" => {
             let cb_opt = pending_rpcs().lock().ok().and_then(|mut m| m.remove(&env.id));
             if let Some(cb) = cb_opt {
