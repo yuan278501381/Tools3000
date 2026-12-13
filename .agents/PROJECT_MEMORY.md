@@ -16,6 +16,12 @@
 - **3. 本地试装包打包防回退寻址与旧 Slint 残留物理清除 (`deploy.ps1`, `packaging/installer/installer.iss`)**：
   - `deploy.ps1` 纳入 `Tools3000_GpuiHost.exe` 分发、PE 架构校验、Authenticode 本地签名与 Defender 扫描，并在多 target 候选目录中按 `LastWriteTimeUtc` 降序消费最新编译产物（严防历史产物逆向覆盖）；
   - `installer.iss` 保留完整 `ui/` WebView2 资源（零重启互不干扰热切），同时在 `[InstallDelete]` 与进程清场中物理清除历史 Slint 实验版 4 个遗留文件（`Tools3000_UiHost.exe`、`Tools3000_NativeUi.dll`、`Tools3000_Todo.exe`、`Tools3000_QuickLook.exe`）；本机试装包 `Output/Tools3000-v1.6.45-Setup.exe` (`42.70 MB`) 与便携包 (`58.56 MB`) 已通过全部门禁并完成 `C:\Program Files\Tools3000\` 实机覆盖安装与握手验真（严格隔离于 `exp/ui-gpui`，未触碰 `main` 与公网 Release）。
+- **4. 实机根治「GUI 子进程 `SW_HIDE` 首窗永久隐身死锁」与托盘统一路由 (`NativeUiHostClient.cpp`, `window_shell.rs`, `main.rs`, `src/main.cpp`, `verify_lifecycle.ps1`)**：
+  - **经典 Windows 暗坑**：`CreateProcessW` 启动 `#![windows_subsystem = "windows"]` GUI 子进程时若附带 `STARTUPINFO.dwFlags = STARTF_USESHOWWINDOW; wShowWindow = SW_HIDE`，Windows 内核会把该进程**首个创建窗口**的 `SetWindowPlacement`/`ShowWindow(SW_SHOWNORMAL)` 强制劫持为 `SW_HIDE` (`Vis=False`)；而 `gpui-pre-windows::activate()` 只对 `IsIconic` 调用 `SW_RESTORE`、对非最小化隐藏窗口不调用 `ShowWindow(SW_SHOW)`，导致设置中心首窗永久隐身；
+  - **双重根治**：① `NativeUiHostClient.cpp` 删除 `SW_HIDE` 启动标志并修正真实宿主进程名日志；② `gpui_host` 新增 `reveal_and_focus_own_window()`（复用 `tools3000_win32_shell::force_foreground_window` 无条件 `SW_SHOW`/`SW_RESTORE` + 前台破锁）覆盖建窗与复用激活全路径；③ `src/main.cpp` 统一托盘搜索与设置页跳转路由至 GPUI 并在 GPUI 模式下跳过无谓的 WebView2 设置窗预热；④ `verify_lifecycle.ps1` 增补 `WM_TOOLS3000_SHOW_SETTINGS` 实机断言强制校验设置窗 `IsWindowVisible == true`。
+- **5. 实机门禁顺带根治 `FileIndexStore` 大库 USN 目录改名 `O(K × N × D)` 性能核弹 (`FileIndexStore.{h,cpp}`, `MftParser.cpp`, `test_search.inc`)**：
+  - **根因**：在 300 万文件 `EASYDB03` 零拷贝 mmap 基线库下，每条目录改名 USN 事件即便自身 `dirClassFlags / dirStateBits / folderPriority / pathTier` 毫未改变，也会立即调用 `recomputeSubtreeAfterDirectoryChange` 逐条全表扫描 300 万记录 × 8 层祖先查找（单次 ~2.5s），构建/安装产生 40 次目录更名即在 `catchUpUsnJournal` 满核卡死 100 秒以上；
+  - **根治**：① `upsert` 前后精准对比继承状态，99% 普通同级改名直接 O(1) 剪枝跳过；② `catchUpUsnJournal` 启用 `beginBatchSubtreeUpdates / endBatchSubtreeUpdates` 将 K 次变更去重合并为最多 1 趟（并剔除中途已删临时目录）；③ `recomputeSubtreesAfterDirectoryChanges` 引入目录 FRN 距离记忆化，270 万普通文件 O(1) 查父目录缓存，复杂度从 `O(K × N × D)` 压降至单趟 `O(N)`。
 
 ### [2026-12-13] GPUI 0.3.0 + GPUI Kit `0.13.0` Stage 1 垂直切片落地、5 道红线实机通关与 WebView2 零重启热切 (`exp/ui-gpui`)
 - **1. 单进程多窗原生宿主 (`src/ui_gpui/gpui_host/` -> `Tools3000_GpuiHost.exe`) 与工具链约束**：

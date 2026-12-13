@@ -7545,3 +7545,50 @@ TEST(SearchServiceStoragePolicyTest, MediaAwareContentSlicePlanNeverThrottlesSsd
     const std::vector<ContentSliceCandidateMeta> tiny(3, ssd);
     EXPECT_EQ(planContentSliceExecution(tiny, 0, 8).workerCount, 3u);
 }
+
+TEST(FileIndexStoreTest, BatchSubtreeUpdatesCoalesceDirectoryTierChangesAndPruneNoOpRenames) {
+    tools3000::service::FileIndexStore store;
+    store.setDriveLetter('C');
+    store.reserve(32);
+
+    auto makeRec = [](uint64_t frn, uint64_t parent, const wchar_t* name, bool isDir) {
+        FileRecordInit r{};
+        r.fileReferenceNumber = frn;
+        r.parentFileReferenceNumber = parent;
+        r.fileName = name;
+        r.isDirectory = isDir;
+        r.fileAttributes = isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE;
+        return r;
+    };
+
+    store.upsert(makeRec(10, 0, L"Workspace", true), true, true);
+    store.upsert(makeRec(20, 10, L"AppPkg", true), true, true);
+    store.upsert(makeRec(21, 20, L"src", true), true, true);
+    store.upsert(makeRec(22, 21, L"main.cpp", false), true, true);
+    store.recomputeHierarchyMetadata();
+
+    ASSERT_NE(store.find(22), nullptr);
+    const uint8_t initialLeafTier = store.find(22)->pathTier();
+    EXPECT_EQ(initialLeafTier, tools3000::service::kPathTierPrimaryUser);
+
+    // 1. 同级普通目录重命名（AppPkg -> AppPkgRenamed）：自身状态未变，子树保持原 tier
+    store.beginBatchSubtreeUpdates();
+    store.upsert(makeRec(20, 10, L"AppPkgRenamed", true), true, false);
+    store.endBatchSubtreeUpdates();
+    ASSERT_NE(store.find(22), nullptr);
+    EXPECT_EQ(store.find(22)->pathTier(), tools3000::service::kPathTierPrimaryUser);
+
+    // 2. 批量将目录重命名为噪声目录 node_modules：合并重算后孙级文件自动降级为 kPathTierTempNoise
+    store.beginBatchSubtreeUpdates();
+    store.upsert(makeRec(20, 10, L"node_modules", true), true, false);
+    store.endBatchSubtreeUpdates();
+    ASSERT_NE(store.find(22), nullptr);
+    EXPECT_EQ(store.find(22)->pathTier(), tools3000::service::kPathTierTempNoise);
+
+    // 3. 批量恢复为普通工作目录名：孙级文件恢复为 kPathTierPrimaryUser
+    store.beginBatchSubtreeUpdates();
+    store.upsert(makeRec(20, 10, L"RecoveredPkg", true), true, false);
+    store.endBatchSubtreeUpdates();
+    ASSERT_NE(store.find(22), nullptr);
+    EXPECT_EQ(store.find(22)->pathTier(), tools3000::service::kPathTierPrimaryUser);
+}

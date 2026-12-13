@@ -287,10 +287,11 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
                            L" --parent-pid " + std::to_wstring(selfPid) +
                            L" --app-dir " + quoteCommandArg(appDir.wstring());
 
+    // GUI 宿主子进程（windows_subsystem = "windows"）绝不设置 STARTF_USESHOWWINDOW + SW_HIDE：
+    // 否则 Windows 会将该进程首个创建窗口的 SetWindowPlacement/ShowWindow(SW_SHOWNORMAL) 强制劫持为 SW_HIDE，
+    // 导致设置中心首窗永久隐身（Vis=False）且后续点击任务栏/托盘完全无响应。
     STARTUPINFOW si{};
     si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
 
     std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
@@ -434,8 +435,8 @@ bool NativeUiHostClient::startSessionLocked(uint32_t timeoutMs) {
         m_eventPusherRegistered = true;
     }
 
-    LOG_INFO("NativeUiHostClient: connected to Tools3000_UiHost.exe (pid={}, session={})",
-             pi.dwProcessId, sid);
+    LOG_INFO("NativeUiHostClient: connected to {} (pid={}, session={})",
+             tools3000::core::WinUtils::wstringToUtf8(m_exeName), pi.dwProcessId, sid);
 
     // 通知所有已注册模块重推初始状态快照
     std::vector<ReadyCallback> readyCbs;

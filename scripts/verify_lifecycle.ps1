@@ -632,6 +632,46 @@ if (-not (Get-Process -Id $searchServicePid -ErrorAction SilentlyContinue)) {
 Write-Host "[OK] 搜索窗口隐藏后同一索引服务仍常驻" -ForegroundColor Green
 Write-Host "[OK] 搜索窗口显式呼出与索引服务按需常驻生命周期测试 PASS" -ForegroundColor Green
 
+# 3.5 防回退门禁：验证单实例激活消息 (WM_TOOLS3000_SHOW_SETTINGS = 0x8065) 100% 弹出可见设置中心窗口，
+# 严防子进程 SW_HIDE 启动标志或激活路径缺陷导致设置窗永久隐身 (Vis=False)！
+$settingsTriggerHwnd = [LifecycleHarness]::FindMessageWindowForProcess([uint32]$proc.Id)
+if ($settingsTriggerHwnd -ne [IntPtr]::Zero) {
+    [void][LifecycleHarness]::PostMessageW($settingsTriggerHwnd, 0x8065, [IntPtr]::Zero, [IntPtr]::Zero)
+    $settingsVisibleHwnd = [IntPtr]::Zero
+    $settingsEngineKind = ""
+    for ($si = 0; $si -lt 40; $si++) {
+        $wvSettings = [LifecycleHarness]::FindByClassForProcess("Tools3000_SettingsWindow", [uint32]$proc.Id)
+        if ($wvSettings -ne [IntPtr]::Zero -and [LifecycleHarness]::IsWindowVisible($wvSettings)) {
+            $settingsVisibleHwnd = $wvSettings
+            $settingsEngineKind = "WebView2"
+            break
+        }
+        foreach ($gpuiHost in @(Get-HarnessGpuiHosts)) {
+            $gpuiSettings = [LifecycleHarness]::FindVisibleByTitleContainsForProcess(
+                "Tools3000 设置中心", [uint32]$gpuiHost.Id)
+            if ($gpuiSettings -ne [IntPtr]::Zero) {
+                $settingsVisibleHwnd = $gpuiSettings
+                $settingsEngineKind = "GPUI"
+                break
+            }
+        }
+        if ($settingsVisibleHwnd -ne [IntPtr]::Zero) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    if ($settingsVisibleHwnd -eq [IntPtr]::Zero) {
+        Write-Host "[ERROR] 单实例激活消息 WM_TOOLS3000_SHOW_SETTINGS 未能显示可见的设置中心窗口（疑遭 SW_HIDE 隐身劫持）！" -ForegroundColor Red
+        foreach ($gpuiHost in @(Get-HarnessGpuiHosts)) {
+            foreach ($d in [LifecycleHarness]::DumpWindowsForProcess([uint32]$gpuiHost.Id)) {
+                Write-Host "  [DIAG] [GpuiHost:$($gpuiHost.Id)] $d" -ForegroundColor DarkGray
+            }
+        }
+        Stop-Process -Id $searchServicePid -Force -ErrorAction SilentlyContinue
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        exit 1
+    }
+    Write-Host "[OK] 单实例激活设置中心窗口可见性门禁 PASS ($settingsEngineKind, HWND=0x$($settingsVisibleHwnd.ToString('X8')))" -ForegroundColor Green
+}
+
 # 4. 记录待测进程的顶层窗口，供失败时快速定位隐藏窗口残留。
 Write-Host "`n── [4/5] 顶层窗口可见性诊断清单 ──" -ForegroundColor Yellow
 $dumpList = [LifecycleHarness]::DumpWindowsForProcess([uint32]$proc.Id)
