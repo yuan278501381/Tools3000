@@ -16,8 +16,8 @@ use gpui_kit::component::animation::ease_out_cubic;
 use gpui_kit::component::{h_flex, v_flex, Icon, IconName};
 use gpui_kit::{
     div, hsla, linear_color_stop, linear_gradient, point, pulsating_between, px, rgb, Animation,
-    AnimationExt as _, BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Stateful, Styled as _,
+    AnimationExt as _, BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement as _, Stateful, Styled as _,
 };
 
 use crate::assets_icons::lucide_svg;
@@ -272,7 +272,18 @@ pub fn segmented_track(pal: GpuiPalette) -> Div {
         .items_center()
 }
 
-/// 中性灰白分段项（激活态纯白/微抬面 + 极轻 1px 贴地影，彻底告别刺眼大蓝块！）
+/// Windows TitleBar 交互防吞噬包装器：
+/// gpui-component TitleBar 将全部子节点包裹在 WindowControlArea::Drag (HTCAPTION) 内；
+/// 任何顶栏按钮若未 occlude + 阻断 MouseDown 冒泡，点击会被 DefWindowProcW 拖窗模态循环吃掉导致点不动。
+pub fn titlebar_clickable<E: InteractiveElement>(el: E) -> E {
+    el.occlude()
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+}
+
+/// 中性灰白分段项（激活态纯白/微抬面 + 极轻 1px 贴地影，内置防标题栏 HTCAPTION 吞噬保护）
 pub fn segmented_item(
     id: impl Into<ElementId>,
     label: impl Into<String>,
@@ -280,18 +291,20 @@ pub fn segmented_item(
     height_px: f32,
     pal: GpuiPalette,
 ) -> Stateful<Div> {
-    let el = div()
-        .id(id)
-        .h(px(height_px))
-        .px(px(11.0))
-        .rounded(px(5.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .text_size(px(12.5))
-        .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-        .text_color(if active { pal.text_primary } else { pal.text_secondary });
+    let el = titlebar_clickable(
+        div()
+            .id(id)
+            .h(px(height_px))
+            .px(px(11.0))
+            .rounded(px(5.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+            .text_color(if active { pal.text_primary } else { pal.text_secondary }),
+    );
 
     if active {
         el.bg(pal.control_active)

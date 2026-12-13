@@ -1842,6 +1842,9 @@ nlohmann::json WindowKitController::execAction(const std::string& actionName, co
             ensureFeatureEnabledForInteractiveAction("snapZones");
         } else if (code == kWindowKitActionOpenQuickSwitch) {
             ensureFeatureEnabledForInteractiveAction("quickSwitch");
+        } else if (code == kWindowKitActionRescueOffscreen ||
+                   code == kWindowKitActionRestoreAllTray) {
+            ensureFeatureEnabledForInteractiveAction("multiMonitor");
         } else if (code == kWindowKitActionPreviewBorderStyle) {
             const std::string kind = (arg.is_object() && arg.contains("kind") && arg["kind"].is_string())
                 ? arg["kind"].get<std::string>()

@@ -8,9 +8,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::model::{
-    extract_hashtags, now_unix_ms, today_iso_date, RecurrenceRule, SmartCounts, TodoDatabase,
-    TodoList, TodoStep, TodoTask, LIST_ALL, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY,
-    LIST_PLANNED, LIST_TASKS,
+    extract_hashtags, now_unix_ms, now_utc_rfc3339, today_iso_date, RecurrenceRule, SmartCounts,
+    TodoDatabase, TodoList, TodoStep, TodoTask, LIST_ALL, LIST_COMPLETED, LIST_IMPORTANT,
+    LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
 };
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,7 @@ const WAL_COMPACT_THRESHOLD: usize = 32;
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn next_unique_id(prefix: &str) -> String {
+pub(crate) fn next_unique_id(prefix: &str) -> String {
     let ts = now_unix_ms() as u64;
     let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
     format!("{prefix}_{ts:x}_{seq:x}")
@@ -228,6 +228,7 @@ impl TodoStore {
             color: if color.trim().is_empty() { "blue".into() } else { color.trim().into() },
             icon: if icon.trim().is_empty() { "list".into() } else { icon.trim().into() },
             created_at: now_unix_ms(),
+            position: now_utc_rfc3339(),
         };
         Self::apply_record_in_mem(&mut self.db, WalRecord::UpsertList { list: list.clone() });
         self.append_wal(WalRecord::UpsertList { list: list.clone() })?;
@@ -290,6 +291,8 @@ impl TodoStore {
             created_at: now,
             updated_at: now,
             completed_at: None,
+            position: now_utc_rfc3339(),
+            attachments: Vec::new(),
         };
         Self::apply_record_in_mem(&mut self.db, WalRecord::UpsertTask { task: task.clone() });
         self.append_wal(WalRecord::UpsertTask { task: task.clone() })?;
@@ -321,6 +324,7 @@ impl TodoStore {
                 next_task.completed_at = None;
                 next_task.created_at = now;
                 next_task.updated_at = now;
+                next_task.position = now_utc_rfc3339();
                 next_task.due_date = next_due.format("%Y-%m-%d").to_string();
                 next_task.in_my_day = false;
                 next_task.my_day_date.clear();
@@ -493,7 +497,10 @@ impl TodoStore {
             .count()
     }
 
-    /// 按智能视图/自定义清单 + 可选搜索关键词查询任务列表（未完成重要置顶、截止日升序、最新创建优先）
+    /// 按智能视图/自定义清单 + 可选搜索关键词查询任务列表：
+    /// - 已计划视图：未完成在前 -> 截止日升序 -> 重要优先 -> position DESC -> created_at DESC；
+    /// - 其他视图与自定义清单：未完成在前 -> 未完成按重要置顶 + position DESC + created_at DESC，
+    ///   已完成按 completed_at DESC + position DESC + created_at DESC（1:1 复刻 Microsoft To Do 原始顺序）。
     pub fn query_tasks(&self, view_id: &str, search_query: &str) -> Vec<TodoTask> {
         let q = search_query.trim().to_ascii_lowercase();
         let mut out: Vec<TodoTask> = self
@@ -524,20 +531,49 @@ impl TodoStore {
                     || t.note.to_ascii_lowercase().contains(&q)
                     || t.tags.iter().any(|tag| tag.to_ascii_lowercase().contains(&q))
                     || t.steps.iter().any(|s| s.title.to_ascii_lowercase().contains(&q))
+                    || t.attachments
+                        .iter()
+                        .any(|att| att.to_ascii_lowercase().contains(&q))
             })
             .cloned()
             .collect();
 
+        let planned_mode = view_id == LIST_PLANNED && q.is_empty();
         out.sort_by(|a, b| {
-            a.completed
-                .cmp(&b.completed)
-                .then_with(|| b.important.cmp(&a.important))
-                .then_with(|| match (a.due_date.is_empty(), b.due_date.is_empty()) {
-                    (false, true) => std::cmp::Ordering::Less,
-                    (true, false) => std::cmp::Ordering::Greater,
-                    _ => a.due_date.cmp(&b.due_date),
+            let cmp_pos_desc = || {
+                a.position
+                    .is_empty()
+                    .cmp(&b.position.is_empty())
+                    .then_with(|| b.position.cmp(&a.position))
+            };
+
+            if planned_mode {
+                a.completed
+                    .cmp(&b.completed)
+                    .then_with(|| {
+                        a.due_date
+                            .is_empty()
+                            .cmp(&b.due_date.is_empty())
+                            .then_with(|| a.due_date.cmp(&b.due_date))
+                    })
+                    .then_with(|| b.important.cmp(&a.important))
+                    .then_with(cmp_pos_desc)
+                    .then_with(|| b.created_at.cmp(&a.created_at))
+            } else {
+                a.completed.cmp(&b.completed).then_with(|| {
+                    if !a.completed {
+                        b.important
+                            .cmp(&a.important)
+                            .then_with(cmp_pos_desc)
+                            .then_with(|| b.created_at.cmp(&a.created_at))
+                    } else {
+                        b.completed_at
+                            .cmp(&a.completed_at)
+                            .then_with(cmp_pos_desc)
+                            .then_with(|| b.created_at.cmp(&a.created_at))
+                    }
                 })
-                .then_with(|| b.created_at.cmp(&a.created_at))
+            }
         });
         out
     }

@@ -11,6 +11,9 @@
 //   7. about       — 品牌信息、检查/下载/安装更新、更新日志弹窗、隐私心跳透明预览、GPL-3.0 声明。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::Ordering;
+
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
@@ -18,8 +21,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rgb, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, px, rgb, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
@@ -33,9 +36,9 @@ use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{detect_system_dark_mode, hex_alpha, GpuiPalette, ACCENT_PRESETS};
 use crate::ui_primitives::{
-    brand_logo_badge, elevated_card, flat_divider, gradient_hero_card, kbd_combo, mono_nav_icon,
-    pipeline_flow_chips, pulsing_status_pill, section_heading, segmented_item, segmented_track,
-    status_pill, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
+    brand_logo_badge, elevated_card, flat_divider, gradient_hero_card, kbd_cap, kbd_combo,
+    mono_nav_icon, pipeline_flow_chips, pulsing_status_pill, section_heading, segmented_item,
+    segmented_track, status_pill, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
 };
 use crate::window_shell::current_working_set_mb;
 
@@ -215,7 +218,20 @@ impl SettingsAppView {
             .get("mode")
             .or_else(|| self.file_manager_config.pointer("/config/mode"))
             .and_then(Value::as_str)
-            .unwrap_or("system")
+            .unwrap_or("auto")
+            .to_string();
+        let fm_preset_id = self
+            .file_manager_config
+            .get("presetId")
+            .or_else(|| self.file_manager_config.pointer("/config/presetId"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let fm_effective_name = self
+            .file_manager_config
+            .pointer("/effective/displayName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
             .to_string();
         let fm_custom_exe = self
             .file_manager_config
@@ -453,11 +469,15 @@ impl SettingsAppView {
                                 v_flex()
                                     .gap(px(2.0))
                                     .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("默认文件管理器协同"))
-                                    .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(if fm_custom_exe.is_empty() {
-                                        format!("当前模式：{fm_mode}（用于秒搜、截图历史与目录定位打开）")
-                                    } else {
-                                        format!("当前自定义程序：{fm_custom_exe}")
-                                    })),
+                                    .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(
+                                        if fm_mode.eq_ignore_ascii_case("custom") && !fm_custom_exe.is_empty() {
+                                            format!("当前自定义程序：{fm_custom_exe}")
+                                        } else if !fm_effective_name.is_empty() {
+                                            format!("当前生效：{fm_effective_name}（用于秒搜、截图历史与目录定位打开）")
+                                        } else {
+                                            format!("当前模式：{fm_mode}（用于秒搜、截图历史与目录定位打开）")
+                                        },
+                                    )),
                             )
                             .child(
                                 h_flex()
@@ -474,12 +494,13 @@ impl SettingsAppView {
                                                     return;
                                                 }
                                                 let q = this.pending_action_results.clone();
+                                                let dirty = this.async_dirty.clone();
                                                 call_rpc("settings", "general.browseFileManagerExe", json!({}), move |v| {
                                                     if let Ok(mut g) = q.lock() {
                                                         g.push(("_fm_browse_exe".to_string(), v));
                                                     }
+                                                    dirty.store(true, Ordering::Release);
                                                 });
-                                                this.schedule_poll_pump(24, 80, cx);
                                             })),
                                     )
                                     .child(
@@ -503,20 +524,31 @@ impl SettingsAppView {
                             .flex_wrap()
                             .children(
                                 [
-                                    ("system", "Windows 资源管理器（默认）"),
-                                    ("auto", "自动探测已安装第三方"),
-                                    ("total_commander", "Total Commander"),
-                                    ("directory_opus", "Directory Opus"),
-                                    ("onecommander", "OneCommander"),
-                                    ("files", "Files App"),
+                                    ("auto", "自动探测已安装第三方", None),
+                                    ("explorer", "Windows 资源管理器", Some("explorer")),
+                                    ("totalcmd", "Total Commander", Some("totalcmd")),
+                                    ("dopus", "Directory Opus", Some("dopus")),
+                                    ("onecommander", "OneCommander", Some("onecommander")),
+                                    ("files", "Files App", Some("files")),
                                 ]
                                 .into_iter()
-                                .map(|(id, lbl)| {
-                                    let active = fm_mode.eq_ignore_ascii_case(id);
-                                    let detected = fm_detected.iter().any(|d| {
-                                        d.get("id").and_then(Value::as_str).map(|s| s.eq_ignore_ascii_case(id)).unwrap_or(false)
+                                .map(|(id, lbl, preset_opt)| {
+                                    let active = match preset_opt {
+                                        None => fm_mode.eq_ignore_ascii_case("auto"),
+                                        Some(pid) => {
+                                            fm_mode.eq_ignore_ascii_case("preset")
+                                                && fm_preset_id.eq_ignore_ascii_case(pid)
+                                        }
+                                    };
+                                    let detected = preset_opt.is_some_and(|pid| {
+                                        fm_detected.iter().any(|d| {
+                                            d.get("id")
+                                                .and_then(Value::as_str)
+                                                .map(|s| s.eq_ignore_ascii_case(pid))
+                                                .unwrap_or(false)
+                                                && d.get("installed").and_then(Value::as_bool).unwrap_or(true)
+                                        })
                                     });
-                                    let next_id = id.to_string();
                                     selectable_chip(
                                         SharedString::from(format!("fm-mode-{id}")),
                                         if detected { format!("{lbl} · 已探测") } else { lbl.to_string() },
@@ -524,9 +556,13 @@ impl SettingsAppView {
                                         pal,
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        let payload = match preset_opt {
+                                            None => json!({ "mode": "auto" }),
+                                            Some(pid) => json!({ "mode": "preset", "presetId": pid }),
+                                        };
                                         this.invoke_host_action_and_refresh(
                                             "general.updateFileManagerConfig",
-                                            json!({ "mode": next_id }),
+                                            payload,
                                             format!("已切换默认文件管理器为：{lbl}"),
                                             "general",
                                             cx,
@@ -607,7 +643,7 @@ impl SettingsAppView {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.invoke_host_action(
                                             "capture.openSaveDirectory",
-                                            json!({ "directory": data_dir }),
+                                            json!({ "path": data_dir }),
                                             "已打开 Tools3000 配置数据目录".into(),
                                             cx,
                                         );
@@ -708,12 +744,13 @@ impl SettingsAppView {
                                             return;
                                         }
                                         let q = this.pending_action_results.clone();
+                                        let dirty = this.async_dirty.clone();
                                         call_rpc("settings", "backup.browseDirectory", json!({}), move |v| {
                                             if let Ok(mut g) = q.lock() {
                                                 g.push(("_backup_browse_folder".to_string(), v));
                                             }
+                                            dirty.store(true, Ordering::Release);
                                         });
-                                        this.schedule_poll_pump(24, 80, cx);
                                     })),
                             )
                             .child(
@@ -729,7 +766,7 @@ impl SettingsAppView {
                                         }
                                         this.invoke_host_action(
                                             "capture.openSaveDirectory",
-                                            json!({ "directory": dir }),
+                                            json!({ "path": dir }),
                                             "已打开本地备份文件夹".into(),
                                             cx,
                                         );
@@ -744,7 +781,11 @@ impl SettingsAppView {
                                 .items_center()
                                 .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("自动探测到的同步盘："))
                                 .children(self.backup_detected_folders.iter().enumerate().map(|(idx, f)| {
-                                    let name = f.get("name").and_then(Value::as_str).unwrap_or("同步盘");
+                                    let name = f
+                                        .get("label")
+                                        .or_else(|| f.get("name"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("同步盘");
                                     let path = f.get("path").and_then(Value::as_str).unwrap_or("").to_string();
                                     std_button(SharedString::from(format!("bak-det-{idx}")), name.to_string(), BTN_H_COMPACT)
                                         .outline()
@@ -993,8 +1034,30 @@ impl SettingsAppView {
                                 .child(format!("可用云端快照 ({})", self.backup_snapshots.len())),
                         )
                         .children(self.backup_snapshots.iter().enumerate().map(|(i, snap)| {
-                            let sid = snap.get("id").or_else(|| snap.get("snapshotId")).and_then(Value::as_str).unwrap_or("").to_string();
-                            let title = snap.get("createdAt").or_else(|| snap.get("name")).and_then(Value::as_str).unwrap_or(&sid).to_string();
+                            let sid = snap
+                                .get("id")
+                                .or_else(|| snap.get("snapshotId"))
+                                .or_else(|| snap.get("fileName"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let file_name = snap
+                                .get("fileName")
+                                .or_else(|| snap.get("name"))
+                                .and_then(Value::as_str)
+                                .unwrap_or(&sid);
+                            let mod_time = snap
+                                .get("modifiedAtIso")
+                                .or_else(|| snap.get("createdAt"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let title = if !mod_time.is_empty() && !file_name.is_empty() && file_name != mod_time {
+                                format!("{file_name} · {mod_time}")
+                            } else if !file_name.is_empty() {
+                                file_name.to_string()
+                            } else {
+                                mod_time.to_string()
+                            };
                             let sid_btn = sid.clone();
                             h_flex()
                                 .h(px(36.0))
@@ -1078,6 +1141,8 @@ impl SettingsAppView {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let proc_name = this.global_excl_input.read(cx).value().trim().to_string();
                                 if proc_name.is_empty() {
+                                    this.toast_text = Some(("请先输入要排除的进程名（如 cs2.exe）".into(), true));
+                                    cx.notify();
                                     return;
                                 }
                                 if !this.global_exclusions.iter().any(|p| p.eq_ignore_ascii_case(&proc_name)) {
@@ -1828,7 +1893,13 @@ impl SettingsAppView {
                                                 return;
                                             }
                                             let desc = this.wf_desc_input.read(cx).value().trim().to_string();
+                                            let unix_ms = std::time::SystemTime::now()
+                                                .duration_since(std::time::UNIX_EPOCH)
+                                                .map(|d| d.as_millis())
+                                                .unwrap_or(0);
+                                            let wf_id = format!("wf_custom_{unix_ms}");
                                             let payload = json!({
+                                                "id": wf_id,
                                                 "name": name,
                                                 "description": desc,
                                                 "enabled": true,
@@ -1976,7 +2047,7 @@ impl SettingsAppView {
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
-    // 5. 按键统计工作台 (stats) — KPI + 单一强调色物理键盘热力图 + 趋势柱状图 + Top 10
+    // 5. 按键统计工作台 (stats) — 1:1 复刻原版 KPI + 104/87/60 物理键盘热力图 + 趋势图 + Top 10
     // ═══════════════════════════════════════════════════════════════════════════
     pub(super) fn render_stats_page(
         &self,
@@ -1984,35 +2055,48 @@ impl SettingsAppView {
         is_narrow: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // 按当前时间维度聚合指标与键位频次映射
-        let (total_keys, total_shortcuts, total_clicks, key_counts) = self.aggregate_stats_view();
+        let agg = self.aggregate_stats_view();
+        let all_time_keys = self
+            .stats_total
+            .get("totalKeystrokes")
+            .or_else(|| self.stats_total.get("totalKeys"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .max(agg.period_keys);
+        let total_clicks = agg.left_clicks.saturating_add(agg.right_clicks);
+        let mouse_meters = agg.mouse_distance_px * (0.0254 / 96.0);
+        let total_vk_hits: u64 = agg.vk_counts.values().copied().sum();
 
-        let mut top_keys: Vec<(String, u64)> = key_counts.iter().map(|(k, v)| (k.clone(), *v)).collect();
-        top_keys.sort_by(|a, b| b.1.cmp(&a.1));
-        let top_key_label = top_keys
+        // 合并左右/通用 VK 码构造 Top 10 人类可读排行榜
+        let top_keys = build_top_keys_ranking(&agg.vk_counts);
+        let max_top_hits = top_keys.first().map(|(_, c)| *c).unwrap_or(1).max(1);
+        let top_key_summary = top_keys
             .first()
-            .map(|(k, c)| format!("{k} ({c})"))
-            .unwrap_or_else(|| "暂无记录".into());
-        let max_key_hits = top_keys.first().map(|(_, c)| *c).unwrap_or(1).max(1);
+            .map(|(name, c)| format!("{name} ({})", format_thousands(*c)))
+            .unwrap_or_else(|| "暂无记录".to_string());
 
-        let qwerty_rows: &[&[&str]] = &[
-            &["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Back"],
-            &["Tab", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"],
-            &["Caps", "A", "S", "D", "F", "G", "H", "J", "K", "L", "Enter"],
-            &["Shift", "Z", "X", "C", "V", "B", "N", "M", "Ctrl", "Alt", "Space"],
-        ];
+        let period_kpi_label = match self.stats_range {
+            "7d" => "近 7 天敲击",
+            "month" => "本月敲击",
+            "year" => "本年敲击",
+            _ => "今日敲击",
+        };
 
-        let max_day_hits = self
-            .stats_history
-            .iter()
-            .map(|d| d.get("keyCount").or_else(|| d.get("totalKeystrokes")).and_then(Value::as_u64).unwrap_or(0))
-            .max()
-            .unwrap_or(1)
-            .max(1);
+        // 趋势图数据序列与周期汇总
+        let trend_points = build_trend_series(&self.stats_history, &self.stats_today, self.stats_range);
+        let trend_total: u64 = trend_points.iter().map(|p| p.keys).sum();
+        let trend_days: u64 = trend_points.iter().map(|p| p.days_span).sum::<u64>().max(1);
+        let trend_avg: u64 = (trend_total + trend_days / 2) / trend_days;
+        let trend_peak: u64 = trend_points.iter().map(|p| p.keys).max().unwrap_or(0);
+        let trend_title = match self.stats_range {
+            "year" => "本年按月敲击趋势",
+            "month" => "本月每日敲击趋势",
+            _ => "近 7 天敲击趋势",
+        };
 
         v_flex()
             .gap(px(14.0))
-            // 时间维度中性灰白分段器 + 刷新 + 清空今日
+            // 1. 顶栏操作：周期分段器（今日 / 近 7 天 / 本月 / 本年）+ 刷新 + 带二次确认清空今日
             .child(
                 h_flex()
                     .items_center()
@@ -2020,43 +2104,80 @@ impl SettingsAppView {
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(
-                        segmented_track(pal).children([
-                            ("today", "今日"),
-                            ("7d", "近 7 天"),
-                            ("30d", "近 30 天"),
-                            ("total", "累计总计"),
-                        ].into_iter().map(|(rid, lbl)| {
-                            let active = self.stats_range == rid;
-                            segmented_item(
-                                SharedString::from(format!("stats-rng-{rid}")),
-                                lbl,
-                                active,
-                                26.0,
-                                pal,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.stats_range = rid;
-                                this.fetch_domain_for_page("stats", cx);
-                                cx.notify();
-                            }))
-                        })),
+                        segmented_track(pal).children(
+                            [
+                                ("today", "今日"),
+                                ("7d", "近 7 天"),
+                                ("month", "本月"),
+                                ("year", "本年"),
+                            ]
+                            .into_iter()
+                            .map(|(rid, lbl)| {
+                                let active = self.stats_range == rid;
+                                segmented_item(
+                                    SharedString::from(format!("stats-rng-{rid}")),
+                                    lbl,
+                                    active,
+                                    26.0,
+                                    pal,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.stats_range = rid;
+                                    this.stats_clear_confirm = false;
+                                    this.fetch_domain_for_page("stats", cx);
+                                    cx.notify();
+                                }))
+                            }),
+                        ),
                     )
                     .child(
                         h_flex()
                             .gap(px(6.0))
+                            .items_center()
                             .child(
                                 std_button("stats-refresh", "刷新数据", BTN_H_COMPACT)
                                     .outline()
                                     .icon(t3k_btn_icon("refresh-cw"))
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        this.stats_clear_confirm = false;
                                         this.fetch_domain_for_page("stats", cx);
+                                        this.toast_text = Some(("已刷新按键与鼠标统计数据".into(), false));
+                                        cx.notify();
                                     })),
                             )
+                            .when(self.stats_clear_confirm, |row| {
+                                row.child(
+                                    std_button("stats-clear-cancel", "取消", BTN_H_COMPACT)
+                                        .ghost()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.stats_clear_confirm = false;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
                             .child(
-                                std_button("stats-clear-today", "清空今日统计", BTN_H_COMPACT)
-                                    .outline()
-                                    .icon(t3k_btn_icon("trash-2"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                std_button(
+                                    "stats-clear-today",
+                                    if self.stats_clear_confirm {
+                                        "再点一次确认清空"
+                                    } else {
+                                        "清空今日"
+                                    },
+                                    BTN_H_COMPACT,
+                                )
+                                .when(self.stats_clear_confirm, |b| b.danger())
+                                .when(!self.stats_clear_confirm, |b| b.outline())
+                                .icon(t3k_btn_icon("trash-2"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !this.stats_clear_confirm {
+                                        this.stats_clear_confirm = true;
+                                        this.toast_text = Some((
+                                            "二次确认：再点一次将清空今日全部键盘敲击与鼠标统计".into(),
+                                            true,
+                                        ));
+                                        cx.notify();
+                                    } else {
+                                        this.stats_clear_confirm = false;
                                         this.invoke_host_action_and_refresh(
                                             "stats.clearToday",
                                             json!({}),
@@ -2064,88 +2185,101 @@ impl SettingsAppView {
                                             "stats",
                                             cx,
                                         );
-                                    })),
+                                    }
+                                })),
                             ),
                     ),
             )
-            // 4 张大数字扁平 KPI 卡
+            // 2. 4 张真实 KPI 概览卡（历史累计 / 当前周期 / 鼠标点击 / 鼠标移动距离）
             .child(
                 div()
                     .flex()
                     .when(is_narrow, |d| d.flex_col())
                     .when(!is_narrow, |d| d.flex_row())
                     .gap(px(10.0))
-                    .child(metric_tile("键盘总敲击", total_keys.to_string(), None, true, pal))
-                    .child(metric_tile("组合快捷键", total_shortcuts.to_string(), None, false, pal))
-                    .child(metric_tile("鼠标点击次数", total_clicks.to_string(), None, false, pal))
-                    .child(metric_tile("最高频按键", top_key_label, None, false, pal)),
+                    .child(metric_tile(
+                        "历史累计敲击",
+                        format_thousands(all_time_keys),
+                        Some("跨日全量统计总和".to_string()),
+                        true,
+                        pal,
+                    ))
+                    .child(metric_tile(
+                        period_kpi_label,
+                        format_thousands(agg.period_keys),
+                        Some(format!("最高频：{top_key_summary}")),
+                        false,
+                        pal,
+                    ))
+                    .child(metric_tile(
+                        "鼠标点击次数",
+                        format_thousands(total_clicks),
+                        Some(format!(
+                            "左 {} · 右 {}",
+                            format_thousands(agg.left_clicks),
+                            format_thousands(agg.right_clicks)
+                        )),
+                        false,
+                        pal,
+                    ))
+                    .child(metric_tile(
+                        "鼠标移动距离",
+                        format!("{mouse_meters:.1} m"),
+                        Some(format!("滚轮 {} 次", format_thousands(agg.scrolls))),
+                        false,
+                        pal,
+                    )),
             )
-            // 物理键盘热力图（单一全局主题强调色梯度）
-            .child(
-                elevated_card(pal)
-                    .p(px(16.0))
-                    .gap(px(12.0))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("物理键盘敲击热力图"))
-                            .child(div().text_size(px(12.0)).text_color(pal.text_muted).child("颜色深度按当前周期内各按键频次线性映射")),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(px(5.0))
-                            .children(qwerty_rows.iter().map(|row_keys| {
-                                h_flex()
-                                    .gap(px(5.0))
-                                    .children(row_keys.iter().map(|k| {
-                                        let hits = lookup_key_heat(&key_counts, k);
-                                        let ratio = (hits as f32 / max_key_hits as f32).clamp(0.0, 1.0);
-                                        let alpha_u8 = if hits == 0 {
-                                            0u8
-                                        } else {
-                                            (24.0 + ratio * 165.0).round() as u8
-                                        };
-                                        let bg = if hits == 0 {
-                                            pal.control_track
-                                        } else {
-                                            hex_alpha(pal.accent_hex, alpha_u8)
-                                        };
-                                        let fg = if ratio > 0.55 { pal.on_accent } else { pal.text_primary };
-                                        v_flex()
-                                            .flex_1()
-                                            .h(px(42.0))
-                                            .rounded(px(R_CONTROL))
-                                            .bg(bg)
-                                            .border_1()
-                                            .border_color(if hits > 0 { pal.accent_border } else { pal.border_hairline })
-                                            .items_center()
-                                            .justify_center()
-                                            .gap(px(1.0))
-                                            .child(div().text_size(px(11.8)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child(*k))
-                                            .when(hits > 0, |c| {
-                                                c.child(div().text_size(px(11.5)).text_color(fg).child(hits.to_string()))
-                                            })
-                                    }))
-                            })),
-                    ),
-            )
-            // 每日趋势柱状图 + Top 10 排行
+            // 3. 高保真物理机械键盘热力图（104 全键盘 / 87 TKL / 60 紧凑三规格可切换 + 硬件锁定指示灯）
+            .child(self.render_keyboard_heatmap_card(&agg.vk_counts, total_vk_hits, pal, is_narrow, cx))
+            // 4. 活动趋势可视化柱状图 + Top 10 高频按键排行（双栏卡片）
             .child(
                 div()
                     .flex()
                     .when(is_narrow, |d| d.flex_col())
                     .when(!is_narrow, |d| d.flex_row())
                     .gap(px(12.0))
+                    // 左栏：活动趋势柱状图
                     .child(
                         elevated_card(pal)
                             .flex_1()
+                            .min_w_0()
                             .p(px(16.0))
                             .gap(px(12.0))
-                            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("每日敲击趋势"))
-                            .child(if self.stats_history.is_empty() {
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .child(lucide_svg("chart-column", 14.5).text_color(pal.text_secondary))
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(trend_title),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .child(format!(
+                                                "总计 {} · 日均 {} · 峰值 {}",
+                                                format_thousands(trend_total),
+                                                format_thousands(trend_avg),
+                                                format_thousands(trend_peak),
+                                            )),
+                                    ),
+                            )
+                            .child(if trend_points.is_empty() {
                                 div()
-                                    .h(px(120.0))
+                                    .h(px(164.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2154,43 +2288,179 @@ impl SettingsAppView {
                                     .child("暂无历史趋势样本，日常使用后将自动按日汇总")
                                     .into_any_element()
                             } else {
-                                h_flex()
-                                    .h(px(136.0))
-                                    .items_end()
+                                let n = trend_points.len();
+                                let label_step = if n <= 12 { 1 } else if n <= 22 { 2 } else { 4 };
+                                let max_bar_w = if n <= 7 {
+                                    26.0f32
+                                } else if n <= 12 {
+                                    18.0f32
+                                } else {
+                                    11.0f32
+                                };
+                                let bar_gap = if n <= 12 { 6.0f32 } else { 2.5f32 };
+                                let max_h = trend_peak.max(1) as f32;
+
+                                v_flex()
                                     .gap(px(6.0))
-                                    .children(self.stats_history.iter().rev().take(14).rev().map(|day| {
-                                        let cnt = day.get("keyCount").or_else(|| day.get("totalKeystrokes")).and_then(Value::as_u64).unwrap_or(0);
-                                        let date_s = day.get("date").and_then(Value::as_str).unwrap_or("");
-                                        let short_d = date_s.get(5..).unwrap_or(date_s).to_string();
-                                        let bar_h = ((cnt as f32 / max_day_hits as f32) * 90.0).max(6.0);
-                                        v_flex()
-                                            .flex_1()
-                                            .items_center()
-                                            .justify_end()
-                                            .gap(px(4.0))
-                                            .child(div().w_full().max_w(px(24.0)).h(px(bar_h)).rounded(px(R_CHIP)).bg(pal.accent))
-                                            .child(div().text_size(px(11.5)).text_color(pal.text_muted).child(short_d))
-                                    }))
+                                    .child(
+                                        h_flex()
+                                            .h(px(148.0))
+                                            .w_full()
+                                            .pt(px(14.0))
+                                            .px(px(4.0))
+                                            .items_end()
+                                            .gap(px(bar_gap))
+                                            .border_b_1()
+                                            .border_color(pal.divider)
+                                            .children(trend_points.iter().enumerate().map(|(idx, pt)| {
+                                                let is_peak = trend_peak > 0 && pt.keys == trend_peak;
+                                                let bar_h = if pt.keys == 0 {
+                                                    3.0f32
+                                                } else {
+                                                    ((pt.keys as f32 / max_h) * 108.0).max(6.0)
+                                                };
+                                                let bar_color = if pt.keys == 0 {
+                                                    pal.control_track
+                                                } else if is_peak {
+                                                    pal.accent
+                                                } else {
+                                                    hex_alpha(pal.accent_hex, if pal.dark { 0xB8 } else { 0x99 })
+                                                };
+                                                let show_label = idx == 0
+                                                    || idx + 1 == n
+                                                    || (idx % label_step == 0
+                                                        && (n - 1 - idx) >= (label_step / 2).max(1));
+                                                let tip = format!(
+                                                    "{} · 敲击 {} 次 · 点击 {} 次",
+                                                    pt.tooltip_title,
+                                                    format_thousands(pt.keys),
+                                                    format_thousands(pt.clicks),
+                                                );
+
+                                                v_flex()
+                                                    .id(SharedString::from(format!("stats-bar-{idx}")))
+                                                    .flex_1()
+                                                    .min_w(px(5.0))
+                                                    .h_full()
+                                                    .items_center()
+                                                    .justify_end()
+                                                    .gap(px(4.0))
+                                                    .cursor_pointer()
+                                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                                    .when(is_peak && n <= 12, |col| {
+                                                        col.child(
+                                                            div()
+                                                                .text_size(px(10.0))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(pal.accent_text)
+                                                                .child(format_thousands(pt.keys)),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .max_w(px(max_bar_w))
+                                                            .h(px(bar_h))
+                                                            .rounded(px(3.0))
+                                                            .bg(bar_color),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .h(px(15.0))
+                                                            .text_size(px(10.5))
+                                                            .text_color(if is_peak {
+                                                                pal.text_primary
+                                                            } else {
+                                                                pal.text_muted
+                                                            })
+                                                            .child(if show_label {
+                                                                pt.axis_label.clone()
+                                                            } else {
+                                                                String::new()
+                                                            }),
+                                                    )
+                                            })),
+                                    )
                                     .into_any_element()
                             }),
                     )
+                    // 右栏：Top 10 高频按键排行
                     .child(
                         elevated_card(pal)
                             .flex_1()
+                            .min_w_0()
                             .p(px(16.0))
                             .gap(px(10.0))
-                            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).child("Top 10 高频按键排行"))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        h_flex()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .child(lucide_svg("keyboard", 14.5).text_color(pal.text_secondary))
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("Top 10 高频按键排行"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(pal.text_muted)
+                                            .child(format!("{} 键有记录", agg.vk_counts.values().filter(|&&c| c > 0).count())),
+                                    ),
+                            )
                             .child(if top_keys.is_empty() {
-                                div().text_size(px(12.2)).text_color(pal.text_muted).child("暂无按键频次明细").into_any_element()
+                                div()
+                                    .h(px(164.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(12.2))
+                                    .text_color(pal.text_muted)
+                                    .child("暂无按键频次明细")
+                                    .into_any_element()
                             } else {
                                 v_flex()
                                     .gap(px(7.0))
-                                    .children(top_keys.into_iter().take(10).map(|(k, c)| {
-                                        let pct = ((c as f32 / max_key_hits as f32) * 100.0).clamp(4.0, 100.0);
+                                    .children(top_keys.into_iter().take(10).enumerate().map(|(rank, (name, cnt))| {
+                                        let bar_ratio = (cnt as f32 / max_top_hits as f32).clamp(0.04, 1.0);
+                                        let share_pct = if total_vk_hits > 0 {
+                                            (cnt as f64 / total_vk_hits as f64) * 100.0
+                                        } else {
+                                            0.0
+                                        };
+                                        let is_top3 = rank < 3;
                                         h_flex()
                                             .gap(px(8.0))
                                             .items_center()
-                                            .child(div().w(px(58.0)).text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).child(k))
+                                            .child(
+                                                div()
+                                                    .w(px(22.0))
+                                                    .text_size(px(11.5))
+                                                    .font_weight(if is_top3 {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .text_color(if is_top3 {
+                                                        pal.accent_text
+                                                    } else {
+                                                        pal.text_muted
+                                                    })
+                                                    .child(format!("#{}", rank + 1)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(76.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(kbd_cap(name, pal)),
+                                            )
                                             .child(
                                                 div()
                                                     .flex_1()
@@ -2198,9 +2468,32 @@ impl SettingsAppView {
                                                     .rounded(px(99.0))
                                                     .bg(pal.control_track)
                                                     .overflow_hidden()
-                                                    .child(div().w(gpui_kit::relative(pct / 100.0)).h_full().rounded(px(99.0)).bg(pal.accent)),
+                                                    .child(
+                                                        div()
+                                                            .w(gpui_kit::relative(bar_ratio))
+                                                            .h_full()
+                                                            .rounded(px(99.0))
+                                                            .bg(if rank == 0 {
+                                                                Hsla::from(rgb(0xEA580C))
+                                                            } else if is_top3 {
+                                                                pal.accent
+                                                            } else {
+                                                                hex_alpha(
+                                                                    pal.accent_hex,
+                                                                    if pal.dark { 0xB8 } else { 0x8F },
+                                                                )
+                                                            }),
+                                                    ),
                                             )
-                                            .child(div().w(px(48.0)).text_right().text_size(px(12.0)).text_color(pal.text_muted).child(c.to_string()))
+                                            .child(
+                                                div()
+                                                    .w(px(86.0))
+                                                    .text_right()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(format!("{} ({share_pct:.1}%)", format_thousands(cnt))),
+                                            )
                                     }))
                                     .into_any_element()
                             }),
@@ -2208,63 +2501,509 @@ impl SettingsAppView {
             )
     }
 
-    fn aggregate_stats_view(&self) -> (u64, u64, u64, std::collections::HashMap<String, u64>) {
-        let mut key_map = std::collections::HashMap::new();
-        let read_src = |v: &Value, km: &mut std::collections::HashMap<String, u64>| -> (u64, u64, u64) {
-            let keys = v
-                .get("keyCount")
-                .or_else(|| v.get("totalKeystrokes"))
-                .or_else(|| v.get("keystrokes"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let shortcuts = v
-                .get("shortcutCount")
-                .or_else(|| v.get("totalShortcuts"))
-                .or_else(|| v.get("shortcuts"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let clicks = v
-                .get("mouseClicks")
-                .or_else(|| v.get("totalClicks"))
-                .or_else(|| v.get("leftClicks"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            if let Some(obj) = v
-                .get("keyCounts")
-                .or_else(|| v.get("keyHeatmap"))
-                .and_then(Value::as_object)
-            {
-                for (k, c) in obj {
-                    if let Some(n) = c.as_u64() {
-                        *km.entry(k.clone()).or_insert(0) += n;
+    fn render_keyboard_heatmap_card(
+        &self,
+        vk_counts: &HashMap<u32, u64>,
+        total_vk_hits: u64,
+        pal: GpuiPalette,
+        is_narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let layout = self.stats_layout;
+        let show_f_and_nav = layout != "60";
+        let show_numpad = layout == "104";
+
+        // 严格按 840px 画布宽度计算 1u 单元像素，保证 104 / 87 / 60 三规格均 0 裁切、0 溢出
+        let (unit_px, gap_px, key_h, cluster_gap, section_gap) = match (layout, is_narrow) {
+            ("104", false) => (29.5f32, 2.5f32, 29.0f32, 8.0f32, 7.0f32),
+            ("104", true) => (23.0f32, 2.0f32, 24.0f32, 6.0f32, 5.0f32),
+            ("87", false) => (34.0f32, 3.0f32, 33.0f32, 10.0f32, 8.0f32),
+            ("87", true) => (27.0f32, 2.2f32, 27.0f32, 7.0f32, 6.0f32),
+            (_, false) => (38.5f32, 3.5f32, 37.0f32, 0.0f32, 0.0f32),
+            (_, true) => (31.0f32, 2.5f32, 30.0f32, 0.0f32, 0.0f32),
+        };
+
+        // 遍历全键盘计算最高频键帽用于非线性平方根归一化与峰值角标
+        let mut max_hits = 0u64;
+        let mut peak_key: Option<(&'static str, &'static str, u64)> = None;
+        let mut inspect_spec = |spec: KeyCapSpec| {
+            let c: u64 = spec.vks.iter().map(|vk| vk_counts.get(vk).copied().unwrap_or(0)).sum();
+            if c > max_hits {
+                max_hits = c;
+                peak_key = Some((spec.label, spec.full_name, c));
+            }
+        };
+        for item in KB_MAIN_F_ROW {
+            if let KbFItem::Key(spec) = *item {
+                inspect_spec(spec);
+            }
+        }
+        for row in KB_MAIN_ALPHA_ROWS {
+            for spec in *row {
+                inspect_spec(*spec);
+            }
+        }
+        for spec in KB_NAV_SYS_ROW {
+            inspect_spec(*spec);
+        }
+        for row in KB_NAV_EDIT_ROWS {
+            for spec in *row {
+                inspect_spec(*spec);
+            }
+        }
+        for spec in KB_NAV_ARROW_ALL {
+            inspect_spec(*spec);
+        }
+        for spec in KB_NUMPAD_ROW1 {
+            inspect_spec(*spec);
+        }
+        for row in KB_NUMPAD_LEFT_ROWS {
+            for spec in *row {
+                inspect_spec(*spec);
+            }
+        }
+        inspect_spec(KB_NUMPAD_PLUS);
+        inspect_spec(KB_NUMPAD_ENTER);
+
+        let peak_full_name = peak_key.map(|(_, full, _)| full);
+        let lock_num = self
+            .stats_lock_states
+            .get("numLock")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let lock_caps = self
+            .stats_lock_states
+            .get("capsLock")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let lock_scr = self
+            .stats_lock_states
+            .get("scrollLock")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let unit_w = move |units: f32| -> f32 { units * unit_px + (units - 1.0) * gap_px };
+
+        let render_cap = |spec: KeyCapSpec, custom_h: f32| -> gpui_kit::AnyElement {
+            let count: u64 = spec.vks.iter().map(|vk| vk_counts.get(vk).copied().unwrap_or(0)).sum();
+            let pct = if total_vk_hits > 0 {
+                (count as f64 / total_vk_hits as f64) * 100.0
+            } else {
+                0.0
+            };
+            let is_peak = peak_full_name == Some(spec.full_name) && count > 0;
+            let is_locked_on = (spec.full_name == "Caps Lock" && lock_caps)
+                || (spec.full_name == "Num Lock" && lock_num)
+                || (spec.full_name == "Scroll Lock" && lock_scr);
+            let (bg, mut border, fg) = compute_keycap_heat_colors(count, max_hits, pal);
+            if is_locked_on {
+                border = pal.success;
+            }
+            let char_len = spec.label.chars().count();
+            let label_px = if char_len <= 1 {
+                if unit_px >= 32.0 { 11.5 } else { 10.2 }
+            } else if char_len == 2 {
+                if unit_px >= 32.0 { 10.5 } else { 9.4 }
+            } else if spec.units >= 1.5 {
+                if unit_px >= 32.0 { 10.5 } else { 9.5 }
+            } else if unit_px >= 32.0 {
+                9.2
+            } else {
+                8.2
+            };
+            let tip = format!(
+                "{} · 敲击 {} 次 · 占比 {:.1}%{}{}",
+                spec.full_name,
+                format_thousands(count),
+                pct,
+                if is_peak { " · 最高频" } else { "" },
+                if is_locked_on { " · 硬件锁定开启" } else { "" },
+            );
+
+            div()
+                .id(SharedString::from(format!("kb-cap-{}", spec.full_name)))
+                .relative()
+                .w(px(unit_w(spec.units)))
+                .h(px(custom_h))
+                .rounded(px(R_CHIP))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .when(is_peak, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(2.5))
+                            .right(px(2.5))
+                            .size(px(4.5))
+                            .rounded(px(99.0))
+                            .bg(rgb(0xFEF08A)),
+                    )
+                })
+                .when(!is_peak && is_locked_on, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(2.5))
+                            .right(px(2.5))
+                            .size(px(4.5))
+                            .rounded(px(99.0))
+                            .bg(pal.success),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(label_px))
+                        .font_weight(if count > 0 { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                        .text_color(fg)
+                        .child(spec.label),
+                )
+                .into_any_element()
+        };
+
+        let layout_subtitle = match layout {
+            "87" => "87 键紧凑 TKL",
+            "60" => "60 键极简布局",
+            _ => "104 键全尺寸键盘",
+        };
+        let tall_h = key_h * 2.0 + gap_px;
+
+        // 连续热力图例色块（静谧微灰 -> 清雅天蓝 -> 浓郁信号蓝 -> 琥珀金 -> 炽热琥珀橙）
+        let legend_swatches: [Hsla; 5] = [
+            pal.kbd_bg,
+            hex_alpha(0x38BDF8, if pal.dark { 0x60 } else { 0x58 }),
+            hex_alpha(if pal.dark { 0x3B82F6 } else { 0x2563EB }, 0xC4),
+            hex_alpha(0xF59E0B, 0xD8),
+            Hsla::from(rgb(0xEA580C)),
+        ];
+
+        elevated_card(pal)
+            .p(px(14.0))
+            .gap(px(12.0))
+            // 顶部标题与 104 / 87 / 60 规格切换器
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(
+                        h_flex()
+                            .gap(px(7.0))
+                            .items_center()
+                            .child(lucide_svg("keyboard", 15.0).text_color(pal.text_secondary))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("物理机械键盘热力图 · {layout_subtitle}")),
+                            ),
+                    )
+                    .child(
+                        segmented_track(pal).children(
+                            [("104", "104 全键盘"), ("87", "87 TKL"), ("60", "60 紧凑")]
+                                .into_iter()
+                                .map(|(lid, lbl)| {
+                                    let active = self.stats_layout == lid;
+                                    segmented_item(
+                                        SharedString::from(format!("stats-kb-lay-{lid}")),
+                                        lbl,
+                                        active,
+                                        24.0,
+                                        pal,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.stats_layout = lid;
+                                        cx.notify();
+                                    }))
+                                }),
+                        ),
+                    ),
+            )
+            // 物理盘体框架（居中展示）
+            .child(
+                div().w_full().flex().justify_center().child(
+                    h_flex()
+                        .p(px(10.0))
+                        .rounded(px(R_CARD))
+                        .bg(if pal.dark { rgb(0x141518) } else { rgb(0xEFEFF1) })
+                        .border_1()
+                        .border_color(pal.border_hairline)
+                        .gap(px(cluster_gap))
+                        .items_start()
+                        // 区块 1：主键区 (15u)
+                        .child(
+                            v_flex()
+                                .gap(px(gap_px))
+                                .when(show_f_and_nav, |col| {
+                                    col.child(
+                                        h_flex()
+                                            .gap(px(gap_px))
+                                            .items_center()
+                                            .children(KB_MAIN_F_ROW.iter().map(|item| match *item {
+                                                KbFItem::Key(spec) => render_cap(spec, key_h),
+                                                KbFItem::Gap(u) => {
+                                                    div().w(px(unit_w(u))).h(px(key_h)).into_any_element()
+                                                }
+                                            })),
+                                    )
+                                    .child(div().h(px(section_gap)))
+                                })
+                                .children(KB_MAIN_ALPHA_ROWS.iter().map(|row| {
+                                    h_flex()
+                                        .gap(px(gap_px))
+                                        .items_center()
+                                        .children(row.iter().map(|spec| render_cap(*spec, key_h)))
+                                })),
+                        )
+                        // 区块 2：编辑与方向键区 (3u，87 TKL 与 104 全键盘可见)
+                        .when(show_f_and_nav, |chassis| {
+                            chassis.child(
+                                v_flex()
+                                    .gap(px(gap_px))
+                                    // 顶行系统键：Prt / Scr / Pau
+                                    .child(
+                                        h_flex()
+                                            .gap(px(gap_px))
+                                            .children(KB_NAV_SYS_ROW.iter().map(|spec| render_cap(*spec, key_h))),
+                                    )
+                                    .child(div().h(px(section_gap)))
+                                    // 编辑键 2 行
+                                    .children(KB_NAV_EDIT_ROWS.iter().map(|row| {
+                                        h_flex()
+                                            .gap(px(gap_px))
+                                            .children(row.iter().map(|spec| render_cap(*spec, key_h)))
+                                    }))
+                                    // 中间空行（与主区第 3 行齐平）
+                                    .child(div().h(px(key_h)))
+                                    // 倒 T 方向键上排（空 + ↑ + 空）
+                                    .child(
+                                        h_flex()
+                                            .gap(px(gap_px))
+                                            .child(div().w(px(unit_px)).h(px(key_h)))
+                                            .child(render_cap(KB_NAV_ARROW_UP, key_h))
+                                            .child(div().w(px(unit_px)).h(px(key_h))),
+                                    )
+                                    // 倒 T 方向键下排（← ↓ →）
+                                    .child(
+                                        h_flex()
+                                            .gap(px(gap_px))
+                                            .child(render_cap(KB_NAV_ARROW_LEFT, key_h))
+                                            .child(render_cap(KB_NAV_ARROW_DOWN, key_h))
+                                            .child(render_cap(KB_NAV_ARROW_RIGHT, key_h)),
+                                    ),
+                            )
+                        })
+                        // 区块 3：数字小键盘区 (4u，仅 104 全键盘可见，顶部配实时 NUM / CAPS / SCR 硬件指示灯)
+                        .when(show_numpad, |chassis| {
+                            let led_badge = |lbl: &'static str, on: bool| {
+                                h_flex()
+                                    .gap(px(3.0))
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .size(px(5.5))
+                                            .rounded(px(99.0))
+                                            .bg(if on { pal.success } else { pal.border_strong }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(8.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if on { pal.text_primary } else { pal.text_muted })
+                                            .child(lbl),
+                                    )
+                            };
+
+                            chassis.child(
+                                v_flex()
+                                    .gap(px(gap_px))
+                                    // 硬件锁定指示灯面板（高度与 F 行严格对齐）
+                                    .child(
+                                        h_flex()
+                                            .w(px(unit_w(4.0)))
+                                            .h(px(key_h))
+                                            .px(px(6.0))
+                                            .rounded(px(R_CHIP))
+                                            .bg(pal.surface_bg)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .items_center()
+                                            .justify_between()
+                                            .child(led_badge("NUM", lock_num))
+                                            .child(led_badge("CAPS", lock_caps))
+                                            .child(led_badge("SCR", lock_scr)),
+                                    )
+                                    .child(div().h(px(section_gap)))
+                                    // 小键盘第 1 行：Num / * -
+                                    .child(
+                                        h_flex()
+                                            .gap(px(gap_px))
+                                            .children(KB_NUMPAD_ROW1.iter().map(|spec| render_cap(*spec, key_h))),
+                                    )
+                                    // 小键盘第 2~5 行：左 3 列常规键 + 右 1 列 2u 竖长 + / NumEnter
+                                    .child(
+                                        h_flex()
+                                            .gap(px(gap_px))
+                                            .items_start()
+                                            .child(
+                                                v_flex()
+                                                    .gap(px(gap_px))
+                                                    .children(KB_NUMPAD_LEFT_ROWS.iter().map(|row| {
+                                                        h_flex()
+                                                            .gap(px(gap_px))
+                                                            .children(row.iter().map(|spec| render_cap(*spec, key_h)))
+                                                    })),
+                                            )
+                                            .child(
+                                                v_flex()
+                                                    .gap(px(gap_px))
+                                                    .child(render_cap(KB_NUMPAD_PLUS, tall_h))
+                                                    .child(render_cap(KB_NUMPAD_ENTER, tall_h)),
+                                            ),
+                                    ),
+                            )
+                        }),
+                ),
+            )
+            // 底部热力色阶图例 + 最高频按键摘要
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(
+                        h_flex()
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(div().text_size(px(11.5)).text_color(pal.text_muted).child("热力色阶：空闲"))
+                            .child(
+                                h_flex()
+                                    .gap(px(2.5))
+                                    .items_center()
+                                    .children(legend_swatches.into_iter().map(|col| {
+                                        div()
+                                            .w(px(16.0))
+                                            .h(px(7.0))
+                                            .rounded(px(2.0))
+                                            .bg(col)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                    })),
+                            )
+                            .child(div().text_size(px(11.5)).text_color(pal.text_muted).child("高频峰值")),
+                    )
+                    .child(if let Some((_, full_name, cnt)) = peak_key {
+                        let pct = if total_vk_hits > 0 {
+                            (cnt as f64 / total_vk_hits as f64) * 100.0
+                        } else {
+                            0.0
+                        };
+                        h_flex()
+                            .px(px(9.0))
+                            .py(px(3.0))
+                            .rounded(px(R_CHIP))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(div().size(px(6.0)).rounded(px(99.0)).bg(rgb(0xEA580C)))
+                            .child(
+                                div()
+                                    .text_size(px(11.8))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(format!(
+                                        "最高频按键：{full_name} · {} 次 · {pct:.1}%",
+                                        format_thousands(cnt),
+                                    )),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .text_size(px(11.8))
+                            .text_color(pal.text_muted)
+                            .child("当前周期暂无按键记录，悬停任意键帽可查看明细")
+                            .into_any_element()
+                    }),
+            )
+    }
+
+    fn aggregate_stats_view(&self) -> StatsAggregate {
+        let mut agg = StatsAggregate::default();
+        match self.stats_range {
+            "today" => {
+                accumulate_day_stats(&self.stats_today, &mut agg);
+                // 若今日接口尚未回包但历史表末尾已有今日数据，做无损兜底
+                if agg.period_keys == 0 && agg.left_clicks == 0 && agg.right_clicks == 0 {
+                    if let Some(last) = self.stats_history.last() {
+                        accumulate_day_stats(last, &mut agg);
                     }
                 }
             }
-            (keys, shortcuts, clicks)
-        };
-
-        match self.stats_range {
-            "today" => {
-                let (k, s, c) = read_src(&self.stats_today, &mut key_map);
-                (k, s, c, key_map)
+            "7d" => {
+                let start = self.stats_history.len().saturating_sub(7);
+                for day in &self.stats_history[start..] {
+                    accumulate_day_stats(day, &mut agg);
+                }
+                if self.stats_history.is_empty() {
+                    accumulate_day_stats(&self.stats_today, &mut agg);
+                }
             }
-            "total" => {
-                let (k, s, c) = read_src(&self.stats_total, &mut key_map);
-                (k, s, c, key_map)
+            "month" => {
+                let ym_prefix = self
+                    .stats_history
+                    .last()
+                    .and_then(|d| d.get("date").and_then(Value::as_str))
+                    .and_then(|s| s.get(..7))
+                    .unwrap_or("");
+                let mut matched = 0usize;
+                for day in &self.stats_history {
+                    let dstr = day.get("date").and_then(Value::as_str).unwrap_or("");
+                    if ym_prefix.is_empty() || dstr.starts_with(ym_prefix) {
+                        accumulate_day_stats(day, &mut agg);
+                        matched += 1;
+                    }
+                }
+                if matched == 0 {
+                    accumulate_day_stats(&self.stats_today, &mut agg);
+                }
+            }
+            "year" => {
+                let y_prefix = self
+                    .stats_history
+                    .last()
+                    .and_then(|d| d.get("date").and_then(Value::as_str))
+                    .and_then(|s| s.get(..4))
+                    .unwrap_or("");
+                let mut matched = 0usize;
+                for day in &self.stats_history {
+                    let dstr = day.get("date").and_then(Value::as_str).unwrap_or("");
+                    if y_prefix.is_empty() || dstr.starts_with(y_prefix) {
+                        accumulate_day_stats(day, &mut agg);
+                        matched += 1;
+                    }
+                }
+                if matched == 0 {
+                    accumulate_day_stats(&self.stats_today, &mut agg);
+                }
             }
             _ => {
-                let mut tk = 0u64;
-                let mut ts = 0u64;
-                let mut tc = 0u64;
                 for day in &self.stats_history {
-                    let (k, s, c) = read_src(day, &mut key_map);
-                    tk += k;
-                    ts += s;
-                    tc += c;
+                    accumulate_day_stats(day, &mut agg);
                 }
-                (tk, ts, tc, key_map)
             }
         }
+        agg
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -2686,20 +3425,499 @@ impl SettingsAppView {
     }
 }
 
-fn lookup_key_heat(map: &std::collections::HashMap<String, u64>, label: &str) -> u64 {
-    if let Some(&v) = map.get(label) {
-        return v;
+// ═════════════════════════════════════════════════════════════════════════════
+// 按键统计纯数据建模、104/87/60 物理机械键盘矩阵与 Windows VK 码映射表
+// ═════════════════════════════════════════════════════════════════════════════
+
+#[derive(Default)]
+struct StatsAggregate {
+    period_keys: u64,
+    left_clicks: u64,
+    right_clicks: u64,
+    mouse_distance_px: f64,
+    scrolls: u64,
+    vk_counts: HashMap<u32, u64>,
+}
+
+struct TrendBarPoint {
+    axis_label: String,
+    tooltip_title: String,
+    keys: u64,
+    clicks: u64,
+    days_span: u64,
+}
+
+#[derive(Clone, Copy)]
+struct KeyCapSpec {
+    label: &'static str,
+    full_name: &'static str,
+    vks: &'static [u32],
+    units: f32,
+}
+
+#[derive(Clone, Copy)]
+enum KbFItem {
+    Key(KeyCapSpec),
+    Gap(f32),
+}
+
+const fn kcap(label: &'static str, full_name: &'static str, vks: &'static [u32], units: f32) -> KeyCapSpec {
+    KeyCapSpec { label, full_name, vks, units }
+}
+
+const KB_MAIN_F_ROW: &[KbFItem] = &[
+    KbFItem::Key(kcap("Esc", "Escape", &[0x1B], 1.0)),
+    KbFItem::Gap(1.0),
+    KbFItem::Key(kcap("F1", "F1", &[0x70], 1.0)),
+    KbFItem::Key(kcap("F2", "F2", &[0x71], 1.0)),
+    KbFItem::Key(kcap("F3", "F3", &[0x72], 1.0)),
+    KbFItem::Key(kcap("F4", "F4", &[0x73], 1.0)),
+    KbFItem::Gap(0.5),
+    KbFItem::Key(kcap("F5", "F5", &[0x74], 1.0)),
+    KbFItem::Key(kcap("F6", "F6", &[0x75], 1.0)),
+    KbFItem::Key(kcap("F7", "F7", &[0x76], 1.0)),
+    KbFItem::Key(kcap("F8", "F8", &[0x77], 1.0)),
+    KbFItem::Gap(0.5),
+    KbFItem::Key(kcap("F9", "F9", &[0x78], 1.0)),
+    KbFItem::Key(kcap("F10", "F10", &[0x79], 1.0)),
+    KbFItem::Key(kcap("F11", "F11", &[0x7A], 1.0)),
+    KbFItem::Key(kcap("F12", "F12", &[0x7B], 1.0)),
+];
+
+const KB_MAIN_ALPHA_ROWS: &[&[KeyCapSpec]] = &[
+    // 数字行 (15u)
+    &[
+        kcap("`", "Backquote", &[0xC0], 1.0),
+        kcap("1", "1", &[0x31], 1.0),
+        kcap("2", "2", &[0x32], 1.0),
+        kcap("3", "3", &[0x33], 1.0),
+        kcap("4", "4", &[0x34], 1.0),
+        kcap("5", "5", &[0x35], 1.0),
+        kcap("6", "6", &[0x36], 1.0),
+        kcap("7", "7", &[0x37], 1.0),
+        kcap("8", "8", &[0x38], 1.0),
+        kcap("9", "9", &[0x39], 1.0),
+        kcap("0", "0", &[0x30], 1.0),
+        kcap("-", "Minus", &[0xBD], 1.0),
+        kcap("=", "Equals", &[0xBB], 1.0),
+        kcap("Bksp", "Backspace", &[0x08], 2.0),
+    ],
+    // QWERTY 行 (15u)
+    &[
+        kcap("Tab", "Tab", &[0x09], 1.5),
+        kcap("Q", "Q", &[0x51], 1.0),
+        kcap("W", "W", &[0x57], 1.0),
+        kcap("E", "E", &[0x45], 1.0),
+        kcap("R", "R", &[0x52], 1.0),
+        kcap("T", "T", &[0x54], 1.0),
+        kcap("Y", "Y", &[0x59], 1.0),
+        kcap("U", "U", &[0x55], 1.0),
+        kcap("I", "I", &[0x49], 1.0),
+        kcap("O", "O", &[0x4F], 1.0),
+        kcap("P", "P", &[0x50], 1.0),
+        kcap("[", "Left Bracket", &[0xDB], 1.0),
+        kcap("]", "Right Bracket", &[0xDD], 1.0),
+        kcap("\\", "Backslash", &[0xDC], 1.5),
+    ],
+    // ASDF 行 (15u)
+    &[
+        kcap("Caps", "Caps Lock", &[0x14], 1.75),
+        kcap("A", "A", &[0x41], 1.0),
+        kcap("S", "S", &[0x53], 1.0),
+        kcap("D", "D", &[0x44], 1.0),
+        kcap("F", "F", &[0x46], 1.0),
+        kcap("G", "G", &[0x47], 1.0),
+        kcap("H", "H", &[0x48], 1.0),
+        kcap("J", "J", &[0x4A], 1.0),
+        kcap("K", "K", &[0x4B], 1.0),
+        kcap("L", "L", &[0x4C], 1.0),
+        kcap(";", "Semicolon", &[0xBA], 1.0),
+        kcap("'", "Quote", &[0xDE], 1.0),
+        kcap("Enter", "Enter", &[0x0D], 2.25),
+    ],
+    // ZXCV 行 (15u)
+    &[
+        kcap("Shift", "Left Shift", &[0xA0, 0x10], 2.25),
+        kcap("Z", "Z", &[0x5A], 1.0),
+        kcap("X", "X", &[0x58], 1.0),
+        kcap("C", "C", &[0x43], 1.0),
+        kcap("V", "V", &[0x56], 1.0),
+        kcap("B", "B", &[0x42], 1.0),
+        kcap("N", "N", &[0x4E], 1.0),
+        kcap("M", "M", &[0x4D], 1.0),
+        kcap(",", "Comma", &[0xBC], 1.0),
+        kcap(".", "Period", &[0xBE], 1.0),
+        kcap("/", "Slash", &[0xBF], 1.0),
+        kcap("Shift", "Right Shift", &[0xA1], 2.75),
+    ],
+    // 底层修饰与空格行 (15u)
+    &[
+        kcap("Ctrl", "Left Ctrl", &[0xA2, 0x11], 1.25),
+        kcap("Win", "Left Win", &[0x5B], 1.25),
+        kcap("Alt", "Left Alt", &[0xA4, 0x12], 1.25),
+        kcap("Space", "Space", &[0x20], 6.25),
+        kcap("Alt", "Right Alt", &[0xA5], 1.25),
+        kcap("Win", "Right Win", &[0x5C], 1.25),
+        kcap("Menu", "Menu", &[0x5D], 1.25),
+        kcap("Ctrl", "Right Ctrl", &[0xA3], 1.25),
+    ],
+];
+
+const KB_NAV_SYS_ROW: &[KeyCapSpec] = &[
+    kcap("Prt", "Print Screen", &[0x2C], 1.0),
+    kcap("Scr", "Scroll Lock", &[0x91], 1.0),
+    kcap("Pau", "Pause", &[0x13], 1.0),
+];
+
+const KB_NAV_EDIT_ROWS: &[&[KeyCapSpec]] = &[
+    &[
+        kcap("Ins", "Insert", &[0x2D], 1.0),
+        kcap("Home", "Home", &[0x24], 1.0),
+        kcap("PgUp", "Page Up", &[0x21], 1.0),
+    ],
+    &[
+        kcap("Del", "Delete", &[0x2E], 1.0),
+        kcap("End", "End", &[0x23], 1.0),
+        kcap("PgDn", "Page Down", &[0x22], 1.0),
+    ],
+];
+
+const KB_NAV_ARROW_UP: KeyCapSpec = kcap("↑", "Up Arrow", &[0x26], 1.0);
+const KB_NAV_ARROW_LEFT: KeyCapSpec = kcap("←", "Left Arrow", &[0x25], 1.0);
+const KB_NAV_ARROW_DOWN: KeyCapSpec = kcap("↓", "Down Arrow", &[0x28], 1.0);
+const KB_NAV_ARROW_RIGHT: KeyCapSpec = kcap("→", "Right Arrow", &[0x27], 1.0);
+
+const KB_NAV_ARROW_ALL: &[KeyCapSpec] = &[
+    KB_NAV_ARROW_UP,
+    KB_NAV_ARROW_LEFT,
+    KB_NAV_ARROW_DOWN,
+    KB_NAV_ARROW_RIGHT,
+];
+
+const KB_NUMPAD_ROW1: &[KeyCapSpec] = &[
+    kcap("Num", "Num Lock", &[0x90], 1.0),
+    kcap("/", "Numpad /", &[0x6F], 1.0),
+    kcap("*", "Numpad *", &[0x6A], 1.0),
+    kcap("-", "Numpad -", &[0x6D], 1.0),
+];
+
+const KB_NUMPAD_LEFT_ROWS: &[&[KeyCapSpec]] = &[
+    &[
+        kcap("7", "Numpad 7", &[0x67], 1.0),
+        kcap("8", "Numpad 8", &[0x68], 1.0),
+        kcap("9", "Numpad 9", &[0x69], 1.0),
+    ],
+    &[
+        kcap("4", "Numpad 4", &[0x64], 1.0),
+        kcap("5", "Numpad 5", &[0x65], 1.0),
+        kcap("6", "Numpad 6", &[0x66], 1.0),
+    ],
+    &[
+        kcap("1", "Numpad 1", &[0x61], 1.0),
+        kcap("2", "Numpad 2", &[0x62], 1.0),
+        kcap("3", "Numpad 3", &[0x63], 1.0),
+    ],
+    &[
+        kcap("0", "Numpad 0", &[0x60], 2.0),
+        kcap(".", "Numpad .", &[0x6E], 1.0),
+    ],
+];
+
+const KB_NUMPAD_PLUS: KeyCapSpec = kcap("+", "Numpad +", &[0x6B], 1.0);
+const KB_NUMPAD_ENTER: KeyCapSpec = kcap("Ent", "Numpad Enter", &[0x10D], 1.0);
+
+fn format_thousands(n: u64) -> String {
+    let s = n.to_string();
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    if len <= 3 {
+        return s;
     }
-    let upper = label.to_ascii_uppercase();
-    for (k, v) in map {
-        let ku = k.to_ascii_uppercase();
-        if ku == upper
-            || (upper == "BACK" && ku == "BACKSPACE")
-            || (upper == "CAPS" && (ku == "CAPSLOCK" || ku == "CAPITAL"))
-            || (upper == "ENTER" && ku == "RETURN")
-        {
-            return *v;
+    let mut out = String::with_capacity(len + (len - 1) / 3);
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(b as char);
+    }
+    out
+}
+
+fn accumulate_day_stats(v: &Value, dst: &mut StatsAggregate) {
+    dst.period_keys = dst.period_keys.saturating_add(
+        v.get("totalKeys")
+            .or_else(|| v.get("keyCount"))
+            .or_else(|| v.get("totalKeystrokes"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    );
+    dst.left_clicks = dst
+        .left_clicks
+        .saturating_add(v.get("leftClicks").and_then(Value::as_u64).unwrap_or(0));
+    dst.right_clicks = dst
+        .right_clicks
+        .saturating_add(v.get("rightClicks").and_then(Value::as_u64).unwrap_or(0));
+    dst.mouse_distance_px += v
+        .get("mouseDistance")
+        .and_then(Value::as_f64)
+        .filter(|d| d.is_finite() && *d >= 0.0)
+        .unwrap_or(0.0);
+    dst.scrolls = dst
+        .scrolls
+        .saturating_add(v.get("scrolls").and_then(Value::as_u64).unwrap_or(0));
+
+    if let Some(obj) = v
+        .get("keyMap")
+        .or_else(|| v.get("keyCounts"))
+        .and_then(Value::as_object)
+    {
+        for (k, c) in obj {
+            if let (Ok(vk), Some(cnt)) = (k.parse::<u32>(), c.as_u64()) {
+                if cnt > 0 && vk <= 511 {
+                    let entry = dst.vk_counts.entry(vk).or_insert(0);
+                    *entry = entry.saturating_add(cnt);
+                }
+            }
         }
     }
-    0
+}
+
+fn build_trend_series(history: &[Value], today: &Value, range: &str) -> Vec<TrendBarPoint> {
+    if history.is_empty() {
+        let tk = today.get("totalKeys").and_then(Value::as_u64).unwrap_or(0);
+        let lc = today.get("leftClicks").and_then(Value::as_u64).unwrap_or(0);
+        let rc = today.get("rightClicks").and_then(Value::as_u64).unwrap_or(0);
+        if tk > 0 || lc > 0 || rc > 0 {
+            return vec![TrendBarPoint {
+                axis_label: "今日".to_string(),
+                tooltip_title: "今日实时统计".to_string(),
+                keys: tk,
+                clicks: lc.saturating_add(rc),
+                days_span: 1,
+            }];
+        }
+        return Vec::new();
+    }
+
+    let read_pair = |day: &Value| -> (u64, u64) {
+        let k = day
+            .get("totalKeys")
+            .or_else(|| day.get("keyCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let c = day.get("leftClicks").and_then(Value::as_u64).unwrap_or(0)
+            + day.get("rightClicks").and_then(Value::as_u64).unwrap_or(0);
+        (k, c)
+    };
+
+    if range == "year" {
+        let cur_year = history
+            .last()
+            .and_then(|d| d.get("date").and_then(Value::as_str))
+            .and_then(|s| s.get(..4))
+            .unwrap_or("");
+        let mut by_month: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+        for day in history {
+            let dstr = day.get("date").and_then(Value::as_str).unwrap_or("");
+            if !cur_year.is_empty() && !dstr.starts_with(cur_year) {
+                continue;
+            }
+            if let Some(ym) = dstr.get(..7) {
+                let (k, c) = read_pair(day);
+                let slot = by_month.entry(ym.to_string()).or_insert((0, 0, 0));
+                slot.0 = slot.0.saturating_add(k);
+                slot.1 = slot.1.saturating_add(c);
+                slot.2 = slot.2.saturating_add(1);
+            }
+        }
+        return by_month
+            .into_iter()
+            .map(|(ym, (k, c, span))| {
+                let m_num = ym.get(5..7).and_then(|s| s.parse::<u32>().ok()).unwrap_or(1);
+                TrendBarPoint {
+                    axis_label: format!("{m_num}月"),
+                    tooltip_title: format!("{ym} ({span} 天)"),
+                    keys: k,
+                    clicks: c,
+                    days_span: span.max(1),
+                }
+            })
+            .collect();
+    }
+
+    if range == "month" {
+        let cur_ym = history
+            .last()
+            .and_then(|d| d.get("date").and_then(Value::as_str))
+            .and_then(|s| s.get(..7))
+            .unwrap_or("");
+        let filtered: Vec<&Value> = history
+            .iter()
+            .filter(|d| {
+                let dstr = d.get("date").and_then(Value::as_str).unwrap_or("");
+                cur_ym.is_empty() || dstr.starts_with(cur_ym)
+            })
+            .collect();
+        let slice = if filtered.is_empty() {
+            let start = history.len().saturating_sub(31);
+            history[start..].iter().collect()
+        } else {
+            filtered
+        };
+        return slice
+            .into_iter()
+            .map(|day| {
+                let dstr = day.get("date").and_then(Value::as_str).unwrap_or("");
+                let (k, c) = read_pair(day);
+                let day_label = dstr
+                    .get(8..10)
+                    .map(|s| s.trim_start_matches('0').to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| dstr.get(5..).unwrap_or(dstr).to_string());
+                TrendBarPoint {
+                    axis_label: day_label,
+                    tooltip_title: dstr.to_string(),
+                    keys: k,
+                    clicks: c,
+                    days_span: 1,
+                }
+            })
+            .collect();
+    }
+
+    // 默认今日 / 近 7 天：按近 7 日连续展示
+    let start = history.len().saturating_sub(7);
+    history[start..]
+        .iter()
+        .map(|day| {
+            let dstr = day.get("date").and_then(Value::as_str).unwrap_or("");
+            let (k, c) = read_pair(day);
+            TrendBarPoint {
+                axis_label: dstr.get(5..).unwrap_or(dstr).to_string(),
+                tooltip_title: dstr.to_string(),
+                keys: k,
+                clicks: c,
+                days_span: 1,
+            }
+        })
+        .collect()
+}
+
+/// 非线性平方根热力色阶 (`intensity.powf(0.45)`)：静谧微灰 -> 清雅天蓝 -> 浓郁信号蓝 -> 炽热琥珀橙
+fn compute_keycap_heat_colors(count: u64, max_hits: u64, pal: GpuiPalette) -> (Hsla, Hsla, Hsla) {
+    if count == 0 || max_hits == 0 {
+        return (pal.kbd_bg, pal.kbd_border, pal.text_muted);
+    }
+    let intensity = (count as f32 / max_hits.max(1) as f32).clamp(0.0, 1.0);
+    let s = intensity.powf(0.45);
+
+    if s < 0.28 {
+        let t = s / 0.28;
+        let alpha = if pal.dark {
+            (46.0 + t * 48.0).round() as u8
+        } else {
+            (38.0 + t * 46.0).round() as u8
+        };
+        let bg = hex_alpha(0x38BDF8, alpha);
+        let border = hex_alpha(if pal.dark { 0x38BDF8 } else { 0x0284C7 }, if pal.dark { 0x7A } else { 0x5A });
+        let fg = if pal.dark { Hsla::from(rgb(0xE0F2FE)) } else { Hsla::from(rgb(0x0C4A6E)) };
+        (bg, border, fg)
+    } else if s < 0.60 {
+        let t = (s - 0.28) / 0.32;
+        let alpha = (108.0 + t * 92.0).round() as u8;
+        let base_hex = if pal.dark { 0x3B82F6 } else { 0x2563EB };
+        let bg = hex_alpha(base_hex, alpha);
+        let border = hex_alpha(if pal.dark { 0x60A5FA } else { 0x1D4ED8 }, 0xA8);
+        let fg = if pal.dark || t > 0.35 {
+            pal.on_accent
+        } else {
+            Hsla::from(rgb(0x1E3A8A))
+        };
+        (bg, border, fg)
+    } else if s < 0.85 {
+        let t = (s - 0.60) / 0.25;
+        let alpha = (165.0 + t * 75.0).round() as u8;
+        let bg = hex_alpha(0xF59E0B, alpha);
+        let border = hex_alpha(if pal.dark { 0xFBBF24 } else { 0xD97706 }, 0xCC);
+        (bg, border, pal.on_accent)
+    } else {
+        (
+            Hsla::from(rgb(0xEA580C)),
+            Hsla::from(rgb(0xFDBA74)),
+            pal.on_accent,
+        )
+    }
+}
+
+fn vk_to_canonical_entry(vk: u32) -> (u32, String) {
+    match vk {
+        0x08 => (0x08, "Backspace".to_string()),
+        0x09 => (0x09, "Tab".to_string()),
+        0x0D => (0x0D, "Enter".to_string()),
+        0x10D => (0x10D, "NumEnter".to_string()),
+        0x13 => (0x13, "Pause".to_string()),
+        0x14 => (0x14, "CapsLock".to_string()),
+        0x1B => (0x1B, "Esc".to_string()),
+        0x20 => (0x20, "Space".to_string()),
+        0x21 => (0x21, "PgUp".to_string()),
+        0x22 => (0x22, "PgDn".to_string()),
+        0x23 => (0x23, "End".to_string()),
+        0x24 => (0x24, "Home".to_string()),
+        0x25 => (0x25, "Left".to_string()),
+        0x26 => (0x26, "Up".to_string()),
+        0x27 => (0x27, "Right".to_string()),
+        0x28 => (0x28, "Down".to_string()),
+        0x2C => (0x2C, "PrtSc".to_string()),
+        0x2D => (0x2D, "Insert".to_string()),
+        0x2E => (0x2E, "Delete".to_string()),
+        0x30..=0x39 => (vk, char::from_u32(vk).unwrap_or('0').to_string()),
+        0x41..=0x5A => (vk, char::from_u32(vk).unwrap_or('A').to_string()),
+        0x5B => (0x5B, "LWin".to_string()),
+        0x5C => (0x5C, "RWin".to_string()),
+        0x5D => (0x5D, "Menu".to_string()),
+        0x60..=0x69 => (vk, format!("Num {}", vk - 0x60)),
+        0x6A => (0x6A, "Num *".to_string()),
+        0x6B => (0x6B, "Num +".to_string()),
+        0x6D => (0x6D, "Num -".to_string()),
+        0x6E => (0x6E, "Num .".to_string()),
+        0x6F => (0x6F, "Num /".to_string()),
+        0x70..=0x7B => (vk, format!("F{}", vk - 0x6F)),
+        0x90 => (0x90, "NumLock".to_string()),
+        0x91 => (0x91, "ScrLock".to_string()),
+        0x10 | 0xA0 => (0xA0, "LShift".to_string()),
+        0xA1 => (0xA1, "RShift".to_string()),
+        0x11 | 0xA2 => (0xA2, "LCtrl".to_string()),
+        0xA3 => (0xA3, "RCtrl".to_string()),
+        0x12 | 0xA4 => (0xA4, "LAlt".to_string()),
+        0xA5 => (0xA5, "RAlt".to_string()),
+        0xBA => (0xBA, ";".to_string()),
+        0xBB => (0xBB, "=".to_string()),
+        0xBC => (0xBC, ",".to_string()),
+        0xBD => (0xBD, "-".to_string()),
+        0xBE => (0xBE, ".".to_string()),
+        0xBF => (0xBF, "/".to_string()),
+        0xC0 => (0xC0, "`".to_string()),
+        0xDB => (0xDB, "[".to_string()),
+        0xDC => (0xDC, "\\".to_string()),
+        0xDD => (0xDD, "]".to_string()),
+        0xDE => (0xDE, "'".to_string()),
+        other => (other, format!("VK_{other}")),
+    }
+}
+
+fn build_top_keys_ranking(vk_counts: &HashMap<u32, u64>) -> Vec<(String, u64)> {
+    let mut merged: HashMap<u32, (String, u64)> = HashMap::new();
+    for (&vk, &cnt) in vk_counts {
+        if cnt == 0 {
+            continue;
+        }
+        let (canon, label) = vk_to_canonical_entry(vk);
+        merged
+            .entry(canon)
+            .and_modify(|(_, sum)| *sum = sum.saturating_add(cnt))
+            .or_insert((label, cnt));
+    }
+    let mut list: Vec<(String, u64)> = merged.into_values().collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    list
 }
