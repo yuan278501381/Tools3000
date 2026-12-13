@@ -4,6 +4,7 @@
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/DWriteFontUtils.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/config/ConfigManager.h"
@@ -764,7 +765,7 @@ bool KeycastOverlay::updatePlacement() {
         return false;
     }
     if (m_updatingPlacement) return true;
-    m_updatingPlacement = true;
+    tools3000::core::ScopedFlagGuard placementGuard(m_updatingPlacement);
 
     KeycastSettings settings = getSettings();
     bool docked = false;
@@ -792,6 +793,9 @@ bool KeycastOverlay::updatePlacement() {
 
     const float targetW = static_cast<float>(bounds.right - bounds.left);
     const float targetH = static_cast<float>(bounds.bottom - bounds.top);
+    if (targetW <= 0.0f || targetH <= 0.0f) {
+        return false;
+    }
 
     const KeycastDynamicMetrics dyn = computeKeycastMetrics(settings.fontSize, newScale);
 
@@ -858,7 +862,6 @@ bool KeycastOverlay::updatePlacement() {
     const bool positioned = SetWindowPos(
         m_hwnd, HWND_TOPMOST, x, y, newWidth, newHeight,
         SWP_NOACTIVATE | SWP_NOOWNERZORDER) != FALSE;
-    m_updatingPlacement = false;
     return positioned;
 }
 
@@ -1783,9 +1786,12 @@ void KeycastOverlay::commitDraggedPosition(int finalX, int finalY) {
 }
 
 LRESULT CALLBACK KeycastOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (msg == WM_MOUSEACTIVATE) {
-        return MA_NOACTIVATE;
-    }
+    return tools3000::core::invokeWndProcNoThrow(
+        "KeycastOverlay::wndProc", hwnd, msg, wParam, lParam,
+        [&]() -> LRESULT {
+            if (msg == WM_MOUSEACTIVATE) {
+                return MA_NOACTIVATE;
+            }
 
     if (msg == WM_SETCURSOR) {
         auto& self = KeycastOverlay::instance();
@@ -1913,6 +1919,7 @@ LRESULT CALLBACK KeycastOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     }
 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+        });
 }
 
 } // namespace tools3000::keycast

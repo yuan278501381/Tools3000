@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "Limpiar historial (mantener fijados)",
     "confirmClearHistoryBtn": "Confirmar",
     "historyClearedToast": "Historial no fijado limpiado",
-    "copiedToast": "Copiado al portapapeles"
+    "copiedToast": "Copiado al portapapeles",
+    "tipShowPreviewPane": "Mostrar panel de vista previa",
+    "tipHidePreviewPane": "Ocultar panel de vista previa",
+    "tipEnableMinimalMode": "Activar modo minimalista (solo búsqueda y lista)",
+    "tipDisableMinimalMode": "Salir del modo minimalista (restaurar barra)"
   },
   "clipboardPage": {
     "overviewGroup": "Historial Persistente del Portapapeles",
@@ -4123,7 +4127,7 @@
     "modeFixed": "Posición y tamaño fijos",
     "modeFixedDesc": "Se abre siempre en las coordenadas exactas y tamaño lógico DIP fijados.",
     "windowSizeTitle": "Tamaño lógico del panel (DIP)",
-    "windowSizeDesc": "Guardado en unidades independientes de DPI (560-2400 x 420-1600) para mantener un tamaño visual uniforme en pantallas al 100%, 150% y 200%.",
+    "windowSizeDesc": "Guardado en unidades independientes de DPI (380-2400 x 360-1600) para mantener un tamaño visual uniforme en pantallas al 100%, 150% y 200%.",
     "widthLabel": "Ancho",
     "heightLabel": "Alto",
     "anchorActionsTitle": "Captura rápida y restablecimiento",

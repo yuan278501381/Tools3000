@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "履歴をクリア（ピン留めを保持）",
     "confirmClearHistoryBtn": "クリア確認",
     "historyClearedToast": "ピン留め以外の履歴をクリアしました",
-    "copiedToast": "クリップボードにコピーしました"
+    "copiedToast": "クリップボードにコピーしました",
+    "tipShowPreviewPane": "プレビューペインを表示",
+    "tipHidePreviewPane": "プレビューペインを非表示",
+    "tipEnableMinimalMode": "シンプルモードを有効化（検索とリストのみ）",
+    "tipDisableMinimalMode": "シンプルモードを終了（ツールバーを復元）"
   },
   "clipboardPage": {
     "overviewGroup": "永続クリップボード履歴",
@@ -4123,7 +4127,7 @@
     "modeFixed": "位置とサイズを固定",
     "modeFixedDesc": "指定した画面座標と論理 DIP サイズで常に同じ位置に表示します。",
     "windowSizeTitle": "パネル論理サイズ (DIP)",
-    "windowSizeDesc": "DPI 非依存の論理単位（幅 560-2400、高さ 420-1600）で保存し、100%/150%/200% 画面間で同じ見かけのサイズを維持します。",
+    "windowSizeDesc": "DPI 非依存の論理単位（幅 380-2400、高さ 360-1600）で保存し、100%/150%/200% 画面間で同じ見かけのサイズを維持します。",
     "widthLabel": "幅",
     "heightLabel": "高さ",
     "anchorActionsTitle": "クイック取得とリセット",

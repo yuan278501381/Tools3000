@@ -45,6 +45,8 @@ struct ContentCandidate {
     bool isHeavyFormat = false;
     bool isRotationalDisk = false;
     char driveLetter = 0;
+    uint32_t physicalDiskNumber = 0;
+    bool hasPhysicalDiskNumber = false;
 };
 
 struct ContentCandidateOptions {

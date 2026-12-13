@@ -1379,5 +1379,12 @@
   "Select Folder for Pinned Search": "Sabitlenmiş Arama için Klasör Seç",
   "Last used in {0}": "{0} uygulamasında son kullanılan",
   "Recent folders": "Son klasörler",
-  "No recent folders yet": "Henüz son klasör yok"
+  "No recent folders yet": "Henüz son klasör yok",
+  "Downloading": "İndiriliyor",
+  "HD OCR (~30MB)": "HD OCR (~30 MB)",
+  "Started Offline HD OCR download": "Çevrimdışı HD OCR indirmesi başlatıldı",
+  "Offline HD OCR ready & re-recognized": "Çevrimdışı HD OCR hazır ve yeniden tanındı",
+  "Re-recognizing...": "Yeniden tanınıyor...",
+  "Download Failed · Retry": "İndirme Başarısız · Yeniden Dene",
+  "Enable Offline HD OCR (~30MB)": "Çevrimdışı HD OCR Etkinleştir (~30 MB)"
 }

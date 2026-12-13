@@ -26,6 +26,7 @@
 #include "ocr/OcrResultStyle.h"
 #include "ocr/OcrResultWindow.h"
 #include "ocr/OcrEngine.h"
+#include "ocr/OcrModelGuidePolicy.h"
 #include "ocr/DeepOcrEngine.h"
 #include "ocr/OcrWorkerClient.h"
 #include "ocr/OcrTableReconstructor.h"

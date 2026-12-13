@@ -55,6 +55,7 @@
 #include "core/Tools3000Version.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
+#include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/QuickLookSelectionProvider.h"
 #include "core/utils/ThemeUtils.h"
@@ -324,19 +325,21 @@ void CALLBACK FullscreenGuardWinEventProc(
     LONG /*idChild*/,
     DWORD /*dwEventThread*/,
     DWORD /*dwmsEventTime*/) {
-    if (idObject != OBJID_WINDOW) {
-        return;
-    }
-    if (event != EVENT_SYSTEM_FOREGROUND &&
-        event != EVENT_SYSTEM_MOVESIZEEND &&
-        event != EVENT_SYSTEM_MINIMIZESTART &&
-        event != EVENT_SYSTEM_MINIMIZEEND) {
-        return;
-    }
-    if (tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible()) {
-        return;
-    }
-    syncForegroundFullscreenState(true);
+    tools3000::core::invokeVoidWinCallbackNoThrow("FullscreenGuardWinEventProc", [&]() {
+        if (idObject != OBJID_WINDOW) {
+            return;
+        }
+        if (event != EVENT_SYSTEM_FOREGROUND &&
+            event != EVENT_SYSTEM_MOVESIZEEND &&
+            event != EVENT_SYSTEM_MINIMIZESTART &&
+            event != EVENT_SYSTEM_MINIMIZEEND) {
+            return;
+        }
+        if (tools3000::core::KeyboardHook::instance().isAnyCaptureOverlayVisible()) {
+            return;
+        }
+        syncForegroundFullscreenState(true);
+    });
 }
 
 bool writePerformanceBaselineSnapshot(const std::filesystem::path& outputPath) {
@@ -3200,6 +3203,8 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 {"singleClickPaste", s.singleClickPaste},
                 {"autoFocusSearchOnShow", s.autoFocusSearchOnShow},
                 {"listDensity", s.listDensity},
+                {"showPreviewPane", s.showPreviewPane},
+                {"minimalMode", s.minimalMode},
                 {"windowPositionMode", s.windowPositionMode},
                 {"windowWidthDip", s.windowWidthDip},
                 {"windowHeightDip", s.windowHeightDip},
@@ -3252,6 +3257,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             if (params.contains("listDensity") && params["listDensity"].is_string()) {
                 s.listDensity = tools3000::clipboard::ClipboardManager::normalizeListDensity(
                     params["listDensity"].get<std::string>());
+            }
+            if (params.contains("showPreviewPane") && params["showPreviewPane"].is_boolean()) {
+                s.showPreviewPane = params["showPreviewPane"].get<bool>();
+            }
+            if (params.contains("minimalMode") && params["minimalMode"].is_boolean()) {
+                s.minimalMode = params["minimalMode"].get<bool>();
             }
             bool placementChanged = false;
             if (params.contains("windowPositionMode") && params["windowPositionMode"].is_string()) {
@@ -4603,10 +4614,13 @@ static void maybeRunIdleMemoryWatermarkTrim(HWND hwnd) {
 }
 
 LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (msg == tools3000::core::MainThreadDispatcher::MessageId) {
-        tools3000::core::MainThreadDispatcher::instance().drain();
-        return 0;
-    }
+    return tools3000::core::invokeWndProcNoThrow(
+        "MessageWindowProc", hwnd, msg, wParam, lParam,
+        [&]() -> LRESULT {
+            if (msg == tools3000::core::MainThreadDispatcher::MessageId) {
+                tools3000::core::MainThreadDispatcher::instance().drain();
+                return 0;
+            }
     if (msg == (WM_USER + 100)) {
         tools3000::tray::TrayIcon::instance().handleMessage(wParam, lParam);
         return 0;
@@ -4921,4 +4935,5 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+        });
 }

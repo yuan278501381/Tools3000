@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "Clear history (keep pinned)",
     "confirmClearHistoryBtn": "Confirm Clear",
     "historyClearedToast": "Cleared unpinned history",
-    "copiedToast": "Copied to clipboard"
+    "copiedToast": "Copied to clipboard",
+    "tipShowPreviewPane": "Show preview pane",
+    "tipHidePreviewPane": "Hide preview pane",
+    "tipEnableMinimalMode": "Enable minimal mode (search & list only)",
+    "tipDisableMinimalMode": "Exit minimal mode (restore full toolbar)"
   },
   "clipboardPage": {
     "overviewGroup": "Persistent Clipboard History",
@@ -4123,7 +4127,7 @@
     "modeFixed": "Fixed Position & Size",
     "modeFixedDesc": "Always opens at the exact pinned screen coordinates and logical DIP size.",
     "windowSizeTitle": "Panel Logical Size (DIP)",
-    "windowSizeDesc": "Stored in DPI-independent units (560-2400 x 420-1600) so the panel keeps a consistent visual size across 100%, 150%, and 200% displays.",
+    "windowSizeDesc": "Stored in DPI-independent units (380-2400 x 360-1600) so the panel keeps a consistent visual size across 100%, 150%, and 200% displays.",
     "widthLabel": "Width",
     "heightLabel": "Height",
     "anchorActionsTitle": "Quick Capture & Reset",

@@ -113,6 +113,16 @@ public:
     /// 纯算法：将 8 位左右物理修饰键位图折叠为 4 位统一修饰键掩码 (Ctrl/Alt/Shift/Win)
     static uint8_t collapsePhysicalModBits(uint8_t physicalModBits) noexcept;
 
+    /// 纯算法：判定底层钩子已按下集合中的键码是否因丢失 KEYUP 产生陈旧卡滞需要自愈。
+    /// WH_KEYBOARD_LL 在系统更新 GetAsyncKeyState 之前触发：物理长按 Auto-Repeat 时 asyncKeyCurrentlyDown 为 true；
+    /// 用户松手后重新按下时 asyncKeyCurrentlyDown 为 false，应立即自愈清除陈旧状态允许新一次触发。
+    static bool shouldAutoHealStalePressedHookVk(
+        bool alreadyPressed,
+        bool asyncKeyCurrentlyDown,
+        bool isInjectedEvent,
+        uint64_t nowTickMs,
+        uint64_t pressedTickMs) noexcept;
+
     /// 供单元测试校验物理修饰键与软释放状态机
     uint8_t physicalModifierBitsForTesting() const noexcept;
     uint8_t softReleasedModifierMaskForTesting() const noexcept;
@@ -287,6 +297,7 @@ private:
     std::unordered_map<int, HookHotkeyEntry> m_hookHotkeys;
     std::unordered_set<DWORD> m_registeredHookVks;
     std::unordered_set<DWORD> m_pressedHookVks;
+    std::unordered_map<DWORD, uint64_t> m_pressedHookVkTickMs;
     mutable std::mutex m_hookHotkeyMutex;
 };
 

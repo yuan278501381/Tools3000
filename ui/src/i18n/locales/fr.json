@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "Effacer l'historique (garder les épinglés)",
     "confirmClearHistoryBtn": "Confirmer",
     "historyClearedToast": "Historique non épinglé effacé",
-    "copiedToast": "Copié dans le presse-papiers"
+    "copiedToast": "Copié dans le presse-papiers",
+    "tipShowPreviewPane": "Afficher le volet d'aperçu",
+    "tipHidePreviewPane": "Masquer le volet d'aperçu",
+    "tipEnableMinimalMode": "Activer le mode minimal (recherche et liste uniquement)",
+    "tipDisableMinimalMode": "Quitter le mode minimal (restaurer la barre)"
   },
   "clipboardPage": {
     "overviewGroup": "Historique persistant du presse-papiers",
@@ -4123,7 +4127,7 @@
     "modeFixed": "Position et taille fixes",
     "modeFixedDesc": "S'ouvre toujours aux coordonnées exactes et à la taille logique DIP définies.",
     "windowSizeTitle": "Taille logique du panneau (DIP)",
-    "windowSizeDesc": "Enregistrée en unités indépendantes du DPI (560-2400 x 420-1600) pour conserver une taille visuelle cohérente sur les écrans 100 %, 150 % et 200 %.",
+    "windowSizeDesc": "Enregistrée en unités indépendantes du DPI (380-2400 x 360-1600) pour conserver une taille visuelle cohérente sur les écrans 100 %, 150 % et 200 %.",
     "widthLabel": "Largeur",
     "heightLabel": "Hauteur",
     "anchorActionsTitle": "Capture rapide et réinitialisation",

@@ -4053,7 +4053,11 @@
     "clearHistoryBtn": "Geçmişi temizle (sabitlenenleri koru)",
     "confirmClearHistoryBtn": "Onayla",
     "historyClearedToast": "Sabitlenmeyen geçmiş temizlendi",
-    "copiedToast": "Panoya kopyalandı"
+    "copiedToast": "Panoya kopyalandı",
+    "tipShowPreviewPane": "Önizleme bölmesini göster",
+    "tipHidePreviewPane": "Önizleme bölmesini gizle",
+    "tipEnableMinimalMode": "Minimal modu aç (yalnızca arama ve liste)",
+    "tipDisableMinimalMode": "Minimal moddan çık (araç çubuğunu geri yükle)"
   },
   "clipboardPage": {
     "overviewGroup": "Kalıcı Pano Geçmişi",
@@ -4123,7 +4127,7 @@
     "modeFixed": "Sabit Konum ve Boyut",
     "modeFixedDesc": "Her zaman tam olarak sabitlenmiş ekran koordinatlarında ve mantıksal DIP boyutunda açılır.",
     "windowSizeTitle": "Panel Mantıksal Boyutu (DIP)",
-    "windowSizeDesc": "Panelin %100, %150 ve %200 ekranlarda tutarlı bir görsel boyut koruması için DPI'dan bağımsız birimlerle (560-2400 x 420-1600) kaydedilir.",
+    "windowSizeDesc": "Panelin %100, %150 ve %200 ekranlarda tutarlı bir görsel boyut koruması için DPI'dan bağımsız birimlerle (380-2400 x 360-1600) kaydedilir.",
     "widthLabel": "Genişlik",
     "heightLabel": "Yükseklik",
     "anchorActionsTitle": "Hızlı Yakalama ve Sıfırlama",

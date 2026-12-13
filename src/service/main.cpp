@@ -852,40 +852,50 @@ void stopBackgroundJobs() {
 
 struct ScopedBackgroundIoMode {
     bool active = false;
-    ScopedBackgroundIoMode() noexcept {
-        active = (SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != FALSE);
+    int prevPriority = THREAD_PRIORITY_NORMAL;
+    bool cpuLowered = false;
+    /// enableBackgroundIo=true：机械盘路径，进入 THREAD_MODE_BACKGROUND_BEGIN（CPU + I/O + 内存页优先级全降）；
+    /// enableBackgroundIo=false：SSD 路径，仅将 CPU 优先级降为 BELOW_NORMAL，磁盘 I/O 保持正常优先级满血扫描。
+    explicit ScopedBackgroundIoMode(bool enableBackgroundIo = true) noexcept {
+        HANDLE hThread = GetCurrentThread();
+        if (enableBackgroundIo) {
+            active = (SetThreadPriority(hThread, THREAD_MODE_BACKGROUND_BEGIN) != FALSE);
+        }
         if (!active) {
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            prevPriority = GetThreadPriority(hThread);
+            cpuLowered = (SetThreadPriority(hThread, THREAD_PRIORITY_BELOW_NORMAL) != FALSE);
         }
     }
     ~ScopedBackgroundIoMode() noexcept {
         if (active) {
             SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+        } else if (cpuLowered && prevPriority != THREAD_PRIORITY_ERROR_RETURN) {
+            SetThreadPriority(GetCurrentThread(), prevPriority);
         }
     }
     ScopedBackgroundIoMode(const ScopedBackgroundIoMode&) = delete;
     ScopedBackgroundIoMode& operator=(const ScopedBackgroundIoMode&) = delete;
 };
 
-// 按物理磁盘编号将待扫描卷分组：同一块物理机械硬盘上的多个分区（例如同盘 C/D/E）
-// 必须严格排队串行扫描，避免多分区线程并发争夺磁头把磁盘占满 100%；不同物理盘仍可并行。
+// 按介质分组待扫描卷：同一块物理机械硬盘上的多个分区（例如同盘 C/D/E）
+// 必须严格排队串行扫描，避免多分区线程并发争夺磁头把磁盘占满 100%；
+// SSD 卷（含同一块 NVMe 的多个分区）各自独立成组全速并行，绝不被串行拖慢。
 std::vector<std::vector<std::shared_ptr<MftParser>>> groupVolumesByPhysicalDisk(
     const std::vector<std::shared_ptr<MftParser>>& parsers) {
     std::vector<std::vector<std::shared_ptr<MftParser>>> groups;
     std::unordered_map<uint64_t, size_t> groupIndexByKey;
     constexpr uint64_t kUnknownHddKey = 0xFFFFFFFF00000001ULL;
-    uint64_t nextUnknownSsdKey = 0xFFFFFFFF00000010ULL;
 
     for (const auto& parser : parsers) {
         if (!parser) continue;
-        uint64_t key = 0;
-        if (parser->hasPhysicalDiskNumber()) {
-            key = static_cast<uint64_t>(parser->getPhysicalDiskNumber());
-        } else if (parser->isRotationalDisk()) {
-            key = kUnknownHddKey;
-        } else {
-            key = nextUnknownSsdKey++;
+        if (!tools3000::service::ServiceStoragePolicy::shouldSerializeVolumesByPhysicalDisk(
+                parser->isRotationalDisk())) {
+            groups.push_back({parser});
+            continue;
         }
+        const uint64_t key = parser->hasPhysicalDiskNumber()
+            ? static_cast<uint64_t>(parser->getPhysicalDiskNumber())
+            : kUnknownHddKey;
         auto it = groupIndexByKey.find(key);
         if (it == groupIndexByKey.end()) {
             groupIndexByKey.emplace(key, groups.size());
@@ -895,6 +905,13 @@ std::vector<std::vector<std::shared_ptr<MftParser>>> groupVolumesByPhysicalDisk(
         }
     }
     return groups;
+}
+
+bool groupContainsRotationalDisk(const std::vector<std::shared_ptr<MftParser>>& group) noexcept {
+    for (const auto& p : group) {
+        if (p && p->isRotationalDisk()) return true;
+    }
+    return false;
 }
 
 bool isSystemOrDbOnRotationalHdd() noexcept {
@@ -1074,7 +1091,9 @@ bool scheduleRebuild() {
         workers.reserve(diskGroups.size());
         for (const auto& group : diskGroups) {
             workers.emplace_back([group, stop]() {
-                ScopedBackgroundIoMode bgIo;
+                ScopedBackgroundIoMode bgIo(
+                    tools3000::service::ServiceStoragePolicy::shouldUseBackgroundIoForVolumeScan(
+                        groupContainsRotationalDisk(group)));
                 for (const auto& parser : group) {
                     if (!parser || stop.stop_requested()) break;
                     try {
@@ -2468,6 +2487,65 @@ nlohmann::json ProcessSearchQuery(
                 }
             }
 
+            // 介质分流重排（仅存在机械盘候选时生效；纯 SSD 机器 O(N) 探测后直接跳过，0 拷贝 0 排序）：
+            // SSD 候选保持原优先级与快慢车道交错顺序整体前置；HDD 候选后置并按
+            // 「物理盘 -> 目录簇（按簇内最高优先级降序）-> 路径」聚簇，将随机寻道转化为同目录连续顺序读。
+            const bool anyRotationalCandidate = std::any_of(
+                freshCandidates->begin(), freshCandidates->end(),
+                [](const ContentCandidate& c) { return c.isRotationalDisk; });
+            if (anyRotationalCandidate) {
+                std::vector<ContentCandidate> ssdPart;
+                std::vector<ContentCandidate> hddPart;
+                ssdPart.reserve(freshCandidates->size());
+                for (auto& c : *freshCandidates) {
+                    if (c.isRotationalDisk) {
+                        hddPart.push_back(std::move(c));
+                    } else {
+                        ssdPart.push_back(std::move(c));
+                    }
+                }
+                auto parentDirOf = [](const std::wstring& p) -> std::wstring_view {
+                    const size_t pos = p.find_last_of(L'\\');
+                    return pos == std::wstring::npos ? std::wstring_view(p) : std::wstring_view(p).substr(0, pos);
+                };
+                auto diskKeyOf = [](const ContentCandidate& c) -> uint64_t {
+                    return tools3000::service::rotationalDiskBucketKey(
+                        tools3000::service::ContentSliceCandidateMeta{
+                            c.isRotationalDisk, c.physicalDiskNumber, c.hasPhysicalDiskNumber});
+                };
+                std::unordered_map<std::wstring_view, double> clusterBest;
+                clusterBest.reserve(hddPart.size() / 4 + 16);
+                for (const auto& c : hddPart) {
+                    auto [it, inserted] = clusterBest.try_emplace(parentDirOf(c.fullPath), c.priorityScore);
+                    if (!inserted && c.priorityScore > it->second) it->second = c.priorityScore;
+                }
+                struct HddSortKey {
+                    uint64_t disk;
+                    double clusterBest;
+                    std::wstring_view dir;
+                    size_t idx;
+                };
+                std::vector<HddSortKey> keys;
+                keys.reserve(hddPart.size());
+                for (size_t i = 0; i < hddPart.size(); ++i) {
+                    const auto dir = parentDirOf(hddPart[i].fullPath);
+                    keys.push_back(HddSortKey{diskKeyOf(hddPart[i]), clusterBest[dir], dir, i});
+                }
+                std::stable_sort(keys.begin(), keys.end(),
+                    [&hddPart](const HddSortKey& a, const HddSortKey& b) {
+                        if (a.disk != b.disk) return a.disk < b.disk;
+                        if (a.dir != b.dir) {
+                            if (a.clusterBest != b.clusterBest) return a.clusterBest > b.clusterBest;
+                            return a.dir < b.dir;
+                        }
+                        return hddPart[a.idx].fullPath < hddPart[b.idx].fullPath;
+                    });
+                freshCandidates->clear();
+                freshCandidates->reserve(ssdPart.size() + hddPart.size());
+                for (auto& c : ssdPart) freshCandidates->push_back(std::move(c));
+                for (const auto& k : keys) freshCandidates->push_back(std::move(hddPart[k.idx]));
+            }
+
             candidatesPtr = freshCandidates;
             if (progressive) {
                 planBaseOffset = isMidFlightRebuild ? requestCursor : 0;
@@ -2513,38 +2591,29 @@ nlohmann::json ProcessSearchQuery(
         std::atomic<size_t> matchCount{0};
         std::atomic<bool> sliceBudgetReached{false};
 
-        // 硬件存储拓扑 + AIMD 延迟闭环自适应并发控制（全面兼顾 HDD / 慢速 SATA·QLC SSD / 高速 NVMe / Win10）：
-        // - 探测到当前扫描窗口含机械盘候选：硬限 2 线程 + 背景 I/O 优先级，严禁并发随机寻道拖死老机器；
-        // - 纯 SSD/NVMe：以安全半核起步，依据上一片实测单文件耗时动态加减速（高速释放队列深度，慢盘自动护盘）。
-        bool windowHasRotationalDisk = false;
-        const size_t probeEnd = (std::min)(localTotal, startCursor + static_cast<size_t>(256));
-        for (size_t pi = startCursor; pi < probeEnd; ++pi) {
-            if (textCandidates[pi].isRotationalDisk) {
-                windowHasRotationalDisk = true;
-                break;
-            }
-        }
-
+        // 硬件存储拓扑 + AIMD 延迟闭环自适应并发控制（介质精确分段，SSD 零影响红线）：
+        // - SSD 分段：精确截断于首个机械盘候选之前，安全半核起步 + AIMD 动态升挡，绝不被混入的 HDD 连坐降级；
+        // - HDD 分段：候选已按物理盘 + 目录聚簇排列，每块物理盘严格 1 线程顺序读 + 后台 I/O，杜绝磁头争抢与随机寻道。
         const unsigned int hwThreads = std::thread::hardware_concurrency();
         const uint32_t ssdInitialWorkers = std::clamp(hwThreads / 2u, 4u, 8u);
         const uint32_t ssdMaxWorkers = std::clamp((hwThreads * 2u) / 3u, 6u, 12u);
-        uint32_t chosenWorkers = windowHasRotationalDisk ? 2u : ssdInitialWorkers;
-        bool useBackgroundIoMode = windowHasRotationalDisk;
-
-        if (!windowHasRotationalDisk && planIoState) {
+        uint32_t ssdChosenWorkers = ssdInitialWorkers;
+        bool ssdUseBackgroundIo = false;
+        if (planIoState) {
             const uint32_t savedWorkers = planIoState->targetWorkers.load(std::memory_order_acquire);
             if (savedWorkers >= 2u && savedWorkers <= ssdMaxWorkers) {
-                chosenWorkers = savedWorkers;
+                ssdChosenWorkers = savedWorkers;
             } else {
-                planIoState->targetWorkers.store(chosenWorkers, std::memory_order_release);
+                planIoState->targetWorkers.store(ssdChosenWorkers, std::memory_order_release);
             }
-            useBackgroundIoMode = planIoState->useBackgroundIo.load(std::memory_order_acquire);
+            ssdUseBackgroundIo = planIoState->useBackgroundIo.load(std::memory_order_acquire);
         }
-        const size_t numWorkers = static_cast<size_t>(chosenWorkers);
         std::atomic<size_t> nextIndex{startCursor};
         std::atomic<uint64_t> fastLaneCount{0};
         std::atomic<uint64_t> fastLaneTotalUs{0};
         const auto sliceStart = std::chrono::steady_clock::now();
+        size_t segmentEnd = startCursor;
+        bool ranSsdSegment = false;
 
         struct ScopedAdaptiveIoPriority {
             bool bgModeEntered = false;
@@ -2572,6 +2641,25 @@ nlohmann::json ProcessSearchQuery(
             ScopedAdaptiveIoPriority(const ScopedAdaptiveIoPriority&) = delete;
             ScopedAdaptiveIoPriority& operator=(const ScopedAdaptiveIoPriority&) = delete;
         };
+
+        // 分段循环：同一请求内 SSD 段扫完仍有预算时无缝衔接下一介质段，渐进 cursor 始终保持连续前缀
+        while (!isCancelled() &&
+               !sliceBudgetReached.load(std::memory_order_relaxed) &&
+               matchCount.load(std::memory_order_relaxed) < maxCount) {
+            const size_t segStart = nextIndex.load(std::memory_order_relaxed);
+            if (segStart >= localTotal) break;
+            const auto segPlan = tools3000::service::planContentSliceExecution(
+                localTotal, segStart, static_cast<size_t>(ssdChosenWorkers),
+                [&textCandidates](size_t i) {
+                    const auto& c = textCandidates[i];
+                    return tools3000::service::ContentSliceCandidateMeta{
+                        c.isRotationalDisk, c.physicalDiskNumber, c.hasPhysicalDiskNumber};
+                });
+            if (segPlan.sliceEndCursor <= segStart || segPlan.workerCount == 0) break;
+            segmentEnd = segPlan.sliceEndCursor;
+            const bool useBackgroundIoMode = segPlan.isRotationalSlice ? true : ssdUseBackgroundIo;
+            const size_t numWorkers = segPlan.isRotationalSlice ? static_cast<size_t>(1) : segPlan.workerCount;
+            if (!segPlan.isRotationalSlice) ranSsdSegment = true;
 
         tools3000::service::QueryThreadPool::instance().parallelFor(
             numWorkers,
@@ -2613,7 +2701,7 @@ nlohmann::json ProcessSearchQuery(
                     }
 
                     const size_t idx = nextIndex.fetch_add(1, std::memory_order_relaxed);
-                    if (idx >= localTotal) break;
+                    if (idx >= segmentEnd) break;
 
                     const auto& item = textCandidates[idx];
                     try {
@@ -2716,10 +2804,17 @@ nlohmann::json ProcessSearchQuery(
                 }
             });
 
+            // 分段收尾：将越界 fetch 的原子游标精确回拨到本段上界，确保下一段从介质边界无缝续扫
+            const size_t segFinal = (std::min)(nextIndex.load(std::memory_order_relaxed), segmentEnd);
+            nextIndex.store(segFinal, std::memory_order_relaxed);
+            if (segFinal < segmentEnd) break;
+        }
+
         // 切片后 AIMD 实时吞吐反馈（仅统计 Fast-Lane 纯文本单文件延迟，防止个别大 PDF/IFilter 误把 NVMe 判为慢盘降频）：
-        // 高速 NVMe 渐进升挡释放队列深度，慢速 SATA/QLC SSD 或高载自动温和退避护盘；HDD 保持上方硬锁 2 线程。
+        // 仅在本切片确实跑过 SSD 分段时反馈；HDD 分段始终硬锁单盘单线程，绝不污染 SSD 并发状态。
         const size_t localFinalCursor = (std::min)(nextIndex.load(std::memory_order_relaxed), localTotal);
-        if (!windowHasRotationalDisk && planIoState && localFinalCursor > startCursor) {
+        const uint32_t chosenWorkers = ssdChosenWorkers;
+        if (ranSsdSegment && planIoState && localFinalCursor > startCursor) {
             const uint64_t fastCnt = fastLaneCount.load(std::memory_order_relaxed);
             const uint64_t fastUs = fastLaneTotalUs.load(std::memory_order_relaxed);
             if (fastCnt >= 24) {
@@ -3333,7 +3428,9 @@ void IPCServerThread() {
         for (const auto& group : diskGroups) {
             g_InitialIndexWorkers.fetch_add(1, std::memory_order_relaxed);
             indexThreads.emplace_back([group, tag]() {
-                ScopedBackgroundIoMode bgIo;
+                ScopedBackgroundIoMode bgIo(
+                    tools3000::service::ServiceStoragePolicy::shouldUseBackgroundIoForVolumeScan(
+                        groupContainsRotationalDisk(group)));
                 for (const auto& pShared : group) {
                     if (!pShared || !g_IsRunning.load(std::memory_order_acquire)) break;
                     const char drive = pShared->getDriveLetter();

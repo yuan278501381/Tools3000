@@ -22378,36 +22378,102 @@ TEST(WgcWindowCaptureTest, LetterboxGeometryAndGuardAndLiveWindowCapture) {
         audio.stop();
     }
 
-    // WGC 独立窗口捕获端到端实测（含初始化、采帧、最小化保活、窗口销毁优雅终止）
+    // WGC 独立窗口捕获端到端实测（在独立 MTA 工作线程驱动采集，主线程同步泵消息，模拟真实录屏线程拓扑避免同线程 ALPC 互等）
     if (isWgcWindowCaptureSupported()) {
-        auto backend = createWgcWindowCaptureBackend(target, false);
-        ASSERT_NE(backend, nullptr);
-        std::string err;
-        const CaptureRegion outRegion{0, 0, 320, 240};
-        if (backend->initialize(outRegion, err)) {
-            CaptureFrameView frame{};
-            EXPECT_TRUE(backend->capture(frame, err)) << err;
-            EXPECT_EQ(frame.width, 320);
-            EXPECT_EQ(frame.height, 240);
-            EXPECT_EQ(frame.format, CapturePixelFormat::Bgra32);
-            EXPECT_NE(frame.data, nullptr);
-            backend->releaseFrame();
+        auto pumpTargetMessages = [](HWND wnd, int rounds) {
+            for (int i = 0; i < rounds; ++i) {
+                MSG msg{};
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                if (wnd && IsWindow(wnd)) {
+                    UpdateWindow(wnd);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        };
 
-            // 模拟目标窗口最小化 (IsIconic)：必须保持最后一帧返回 true 不断流
-            ShowWindow(target, SW_MINIMIZE);
-            CaptureFrameView minFrame{};
-            EXPECT_TRUE(backend->capture(minFrame, err)) << err;
-            EXPECT_EQ(minFrame.width, 320);
-            EXPECT_EQ(minFrame.height, 240);
-            backend->releaseFrame();
+        std::atomic<int> phase{0}; // 0=init+cap1, 1=ready_to_minimize, 2=minimized, 3=ready_to_destroy, 4=destroyed, 5=done
+        bool initOk = false;
+        bool cap1Ok = false;
+        int cap1W = 0, cap1H = 0;
+        CapturePixelFormat cap1Fmt = CapturePixelFormat::Bgra32;
+        bool cap1HasData = false;
+        bool cap2Ok = false;
+        int cap2W = 0, cap2H = 0;
+        bool cap3Ok = true;
+        std::string cap1Err, cap2Err, cap3Err;
 
-            // 目标窗口关闭销毁 (!IsWindow)：必须优雅返回 false 且报告 target_window_closed
-            DestroyWindow(target);
-            target = nullptr;
-            CaptureFrameView closedFrame{};
-            EXPECT_FALSE(backend->capture(closedFrame, err));
-            EXPECT_EQ(err, "target_window_closed");
-            backend->shutdown();
+        std::thread wgcWorker([&]() {
+            auto backend = createWgcWindowCaptureBackend(target, false);
+            if (!backend) {
+                phase.store(5, std::memory_order_release);
+                return;
+            }
+            std::string err;
+            const CaptureRegion outRegion{0, 0, 320, 240};
+            initOk = backend->initialize(outRegion, err);
+            if (initOk) {
+                CaptureFrameView frame{};
+                cap1Ok = backend->capture(frame, cap1Err);
+                cap1W = frame.width;
+                cap1H = frame.height;
+                cap1Fmt = frame.format;
+                cap1HasData = (frame.data != nullptr);
+                backend->releaseFrame();
+
+                phase.store(1, std::memory_order_release);
+                while (phase.load(std::memory_order_acquire) < 2) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+
+                CaptureFrameView minFrame{};
+                cap2Ok = backend->capture(minFrame, cap2Err);
+                cap2W = minFrame.width;
+                cap2H = minFrame.height;
+                backend->releaseFrame();
+
+                phase.store(3, std::memory_order_release);
+                while (phase.load(std::memory_order_acquire) < 4) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+
+                CaptureFrameView closedFrame{};
+                cap3Ok = backend->capture(closedFrame, cap3Err);
+                backend->shutdown();
+            }
+            phase.store(5, std::memory_order_release);
+        });
+
+        while (phase.load(std::memory_order_acquire) < 5) {
+            const int cur = phase.load(std::memory_order_acquire);
+            if (cur == 1) {
+                ShowWindow(target, SW_MINIMIZE);
+                pumpTargetMessages(target, 4);
+                phase.store(2, std::memory_order_release);
+            } else if (cur == 3) {
+                DestroyWindow(target);
+                target = nullptr;
+                pumpTargetMessages(nullptr, 4);
+                phase.store(4, std::memory_order_release);
+            } else {
+                pumpTargetMessages(target, 1);
+            }
+        }
+        wgcWorker.join();
+
+        if (initOk) {
+            EXPECT_TRUE(cap1Ok) << cap1Err;
+            EXPECT_EQ(cap1W, 320);
+            EXPECT_EQ(cap1H, 240);
+            EXPECT_EQ(cap1Fmt, CapturePixelFormat::Bgra32);
+            EXPECT_TRUE(cap1HasData);
+            EXPECT_TRUE(cap2Ok) << cap2Err;
+            EXPECT_EQ(cap2W, 320);
+            EXPECT_EQ(cap2H, 240);
+            EXPECT_FALSE(cap3Ok);
+            EXPECT_EQ(cap3Err, "target_window_closed");
         }
     }
 
