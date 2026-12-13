@@ -11946,6 +11946,83 @@ TEST(ScrollCaptureEditorTest, NonDestructiveHeadTailCropMinimapMappingAndMarkupC
     EXPECT_GT(restoredOut.at<cv::Vec4b>(920, 240)[0], 200);
 }
 
+TEST(ScrollFilmstripDockTest, SmartPlacementInPlaceCropDragAndZeroContextSwitchDelivery) {
+    using namespace tools3000::capture;
+
+    // 1. 选区外右 -> 外左 -> 全屏右内缘安全停靠，且绝不与悬浮控制栏重叠
+    const RECT work{0, 0, 1920, 1040};
+    const RECT ctrlBar{900, 960, 1620, 1014};
+    const RECT midCap{300, 120, 1200, 900};
+    const SIZE sz = computeScrollDockTargetSize(900, 3200, work, 1.0f);
+    EXPECT_GE(sz.cx, 208);
+    EXPECT_LE(sz.cy, 770);
+
+    const auto rightPlace = computeScrollDockPlacement(midCap, work, ctrlBar, sz.cx, sz.cy, 1.0f);
+    EXPECT_FALSE(rightPlace.dockedInsideCapture);
+    EXPECT_GE(rightPlace.dockRect.left, midCap.right);
+    EXPECT_FALSE(scrollDockRectsOverlap(rightPlace.dockRect, ctrlBar, 2));
+
+    const RECT rightEdgeCap{950, 100, 1890, 900};
+    const auto leftPlace = computeScrollDockPlacement(rightEdgeCap, work, ctrlBar, sz.cx, sz.cy, 1.0f);
+    EXPECT_FALSE(leftPlace.dockedInsideCapture);
+    EXPECT_LE(leftPlace.dockRect.right, rightEdgeCap.left);
+
+    const RECT fullCap{0, 0, 1920, 1040};
+    const auto fullPlace = computeScrollDockPlacement(fullCap, work, ctrlBar, sz.cx, sz.cy, 1.0f);
+    EXPECT_TRUE(fullPlace.dockedInsideCapture);
+    EXPECT_LE(fullPlace.dockRect.right, work.right);
+    EXPECT_FALSE(scrollDockRectsOverlap(fullPlace.dockRect, ctrlBar, 2));
+
+    // 2. 顶/底裁切柄拖拽映射与最小保留高度防交叉护栏 + 4 枚直达按钮命中
+    const auto layout = computeScrollDockLayout(
+        static_cast<float>(sz.cx), static_cast<float>(sz.cy),
+        900, 2000, 200, 1800, 0.0f, true, 1.0f);
+    EXPECT_TRUE(layout.showResetBtn);
+    EXPECT_EQ(hitTestScrollDock(layout,
+        (layout.resetBtnRect.left + layout.resetBtnRect.right) * 0.5f,
+        (layout.resetBtnRect.top + layout.resetBtnRect.bottom) * 0.5f, true, 1.0f),
+        ScrollDockHitTarget::ResetCrop);
+    EXPECT_EQ(hitTestScrollDock(layout,
+        (layout.actionRects[0].left + layout.actionRects[0].right) * 0.5f,
+        (layout.actionRects[0].top + layout.actionRects[0].bottom) * 0.5f, true, 1.0f),
+        ScrollDockHitTarget::ActionCopy);
+    EXPECT_EQ(hitTestScrollDock(layout,
+        (layout.actionRects[3].left + layout.actionRects[3].right) * 0.5f,
+        (layout.actionRects[3].top + layout.actionRects[3].bottom) * 0.5f, true, 1.0f),
+        ScrollDockHitTarget::ActionAnnotate);
+    EXPECT_EQ(hitTestScrollDock(layout,
+        (layout.topHandleRect.left + layout.topHandleRect.right) * 0.5f,
+        layout.topCropLineY, true, 1.0f),
+        ScrollDockHitTarget::CropTopHandle);
+
+    // 将顶柄拉到超过底柄下方时必须自动夹取保留 >= 24px 绝不反转
+    const auto dragged = applyDockCropDrag(1, layout.imageContentRect.bottom + 50.0f, layout, 900, 2000, 200, 1800);
+    EXPECT_GE(dragged.croppedHeight(), ScrollCaptureEditorOverlay::kMinCropDimensionPx);
+    EXPECT_LE(dragged.topRow, dragged.bottomRow - ScrollCaptureEditorOverlay::kMinCropDimensionPx);
+
+    // 3. 实机侧边胶片舱窗口无穿透、不抢焦点且启用硬件捕获排除（全屏 0 自污染）
+    auto& overlay = ScrollCaptureOverlay::instance();
+    overlay.show(RECT{100, 100, 600, 500});
+    HWND dockHwnd = overlay.dockWindowHandleForTest();
+    ASSERT_NE(dockHwnd, nullptr);
+    const LONG_PTR exStyle = GetWindowLongPtrW(dockHwnd, GWL_EXSTYLE);
+    EXPECT_EQ(exStyle & WS_EX_TRANSPARENT, 0);
+    EXPECT_NE(exStyle & WS_EX_NOACTIVATE, 0);
+    EXPECT_NE(exStyle & WS_EX_TOPMOST, 0);
+    wchar_t dockCls[64]{};
+    ASSERT_GT(GetClassNameW(dockHwnd, dockCls, static_cast<int>(std::size(dockCls))), 0);
+    EXPECT_STREQ(dockCls, L"Tools3000_ScrollCaptureDock");
+    overlay.hide();
+
+    // 4. ScrollCaptureEditorOverlay 初始裁切提示一次性消费契约
+    ScrollCaptureEditorOverlay::instance().setPendingInitialCropRange({120, 880, 0, 640});
+    ScrollCropRange consumed{};
+    EXPECT_TRUE(ScrollCaptureEditorOverlay::instance().consumePendingInitialCropRange(consumed));
+    EXPECT_EQ(consumed.topRow, 120);
+    EXPECT_EQ(consumed.bottomRow, 880);
+    EXPECT_FALSE(ScrollCaptureEditorOverlay::instance().consumePendingInitialCropRange(consumed));
+}
+
 TEST(LongImageSsotStudioTest, FullStandardToolbarTextMultiSequenceNumbersAndSmartisanTrim) {
     using namespace tools3000::capture;
 

@@ -24,9 +24,25 @@ bool ScrollCaptureEditorOverlay::show(
     int frameCount,
     FinishCallback onFinish) {
     if (!m_showDelegate) {
+        m_hasPendingInitialCrop = false;
         return false;
     }
     return m_showDelegate(stitchedImage, frameCount, std::move(onFinish));
+}
+
+void ScrollCaptureEditorOverlay::setPendingInitialCropRange(ScrollCropRange cropRange) noexcept {
+    m_pendingInitialCrop = cropRange;
+    m_hasPendingInitialCrop = true;
+}
+
+bool ScrollCaptureEditorOverlay::consumePendingInitialCropRange(ScrollCropRange& outRange) noexcept {
+    if (!m_hasPendingInitialCrop) {
+        return false;
+    }
+    outRange = m_pendingInitialCrop;
+    m_hasPendingInitialCrop = false;
+    m_pendingInitialCrop = {};
+    return true;
 }
 
 void ScrollCaptureEditorOverlay::hide() {

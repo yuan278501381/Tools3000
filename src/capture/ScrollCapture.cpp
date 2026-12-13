@@ -1126,6 +1126,89 @@ SIZE ScrollCapture::stitchedDimensions() const {
     };
 }
 
+bool ScrollCapture::copyFilmstripSnapshot(ScrollFilmstripSnapshot& outSnapshot, std::uint64_t knownRevision) const {
+    std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
+    if (m_filmstripBgra.empty() || m_filmstripRevision == 0) {
+        return false;
+    }
+    if (knownRevision != 0 && knownRevision == m_filmstripRevision) {
+        return false;
+    }
+    outSnapshot.bgra = m_filmstripBgra.clone();
+    outSnapshot.fullWidth = m_segmentWidth.load(std::memory_order_acquire);
+    outSnapshot.fullHeight = m_totalRows.load(std::memory_order_acquire);
+    outSnapshot.revision = m_filmstripRevision;
+    return true;
+}
+
+void ScrollCapture::setPendingCropRows(int topRow, int bottomRow) noexcept {
+    m_pendingCropTopRow.store((std::max)(0, topRow), std::memory_order_release);
+    m_pendingCropBottomRow.store((std::max)(0, bottomRow), std::memory_order_release);
+}
+
+std::pair<int, int> ScrollCapture::pendingCropRows() const noexcept {
+    return {
+        m_pendingCropTopRow.load(std::memory_order_acquire),
+        m_pendingCropBottomRow.load(std::memory_order_acquire)
+    };
+}
+
+void ScrollCapture::appendFilmstripSegmentLocked(const cv::Mat& segment, int trimPrevRows, int totalRowsAfter) {
+    if (segment.empty() || segment.cols <= 0 || segment.rows <= 0 || totalRowsAfter <= 0) {
+        return;
+    }
+    const int targetW = (std::min)(segment.cols, kFilmstripMaxWidthPx);
+    const double baseScale = static_cast<double>(targetW) / static_cast<double>(segment.cols);
+
+    // 若原图已触发尾部回退裁除，同步裁去缩略胶片末尾对应行数
+    if (trimPrevRows > 0 && !m_filmstripBgra.empty()) {
+        const int prevFullRows = (std::max)(1, totalRowsAfter - segment.rows + trimPrevRows);
+        const double curYScale = static_cast<double>(m_filmstripBgra.rows) / static_cast<double>(prevFullRows);
+        const int trimThumbRows = static_cast<int>(std::lround(static_cast<double>(trimPrevRows) * curYScale));
+        if (trimThumbRows > 0 && trimThumbRows < m_filmstripBgra.rows) {
+            m_filmstripBgra = m_filmstripBgra(cv::Rect(0, 0, m_filmstripBgra.cols, m_filmstripBgra.rows - trimThumbRows)).clone();
+        }
+    }
+
+    // 推算当前缩略带纵向比例（若曾因超长图纵向折半压缩，则新条带按最新压缩比例下采样保持上下等比）
+    double yScale = baseScale;
+    const int prevRowsAfterTrim = (std::max)(0, totalRowsAfter - segment.rows);
+    if (!m_filmstripBgra.empty() && prevRowsAfterTrim > 0) {
+        yScale = (std::min)(baseScale, static_cast<double>(m_filmstripBgra.rows) / static_cast<double>(prevRowsAfterTrim));
+    }
+    const int thumbH = (std::max)(1, static_cast<int>(std::lround(static_cast<double>(segment.rows) * yScale)));
+
+    cv::Mat resized;
+    cv::resize(segment, resized, cv::Size(targetW, thumbH), 0.0, 0.0, cv::INTER_AREA);
+    cv::Mat stripBgra;
+    if (resized.channels() == 4) {
+        stripBgra = std::move(resized);
+    } else if (resized.channels() == 3) {
+        cv::cvtColor(resized, stripBgra, cv::COLOR_BGR2BGRA);
+    } else if (resized.channels() == 1) {
+        cv::cvtColor(resized, stripBgra, cv::COLOR_GRAY2BGRA);
+    } else {
+        return;
+    }
+
+    if (m_filmstripBgra.empty()) {
+        m_filmstripBgra = std::move(stripBgra);
+    } else if (m_filmstripBgra.cols == stripBgra.cols && m_filmstripBgra.type() == stripBgra.type()) {
+        cv::Mat combined;
+        cv::vconcat(m_filmstripBgra, stripBgra, combined);
+        m_filmstripBgra = std::move(combined);
+    }
+
+    // 严守单 D2D 位图高度与低内存上限：超出 4096 缩略行时无损纵向 2:1 压缩，保持 100% 全景且恒定 < 3.5 MiB
+    if (m_filmstripBgra.rows > kFilmstripMaxHeightPx) {
+        cv::Mat compacted;
+        const int halfH = (std::max)(1, m_filmstripBgra.rows / 2);
+        cv::resize(m_filmstripBgra, compacted, cv::Size(m_filmstripBgra.cols, halfH), 0.0, 0.0, cv::INTER_AREA);
+        m_filmstripBgra = std::move(compacted);
+    }
+    ++m_filmstripRevision;
+}
+
 void ScrollCapture::start(const ScrollCaptureOptions& options) {
     if (m_running.load(std::memory_order_acquire)) {
         LOG_WARN("长截图已在运行中");
@@ -2061,7 +2144,8 @@ void ScrollCapture::appendFrame(const cv::Mat& frame,
     }
 
     m_segmentBytes += additionalBytes;
-    m_totalRows.fetch_add(remaining, std::memory_order_acq_rel);
+    const int totalRowsAfter = m_totalRows.fetch_add(remaining, std::memory_order_acq_rel) + remaining;
+    appendFilmstripSegmentLocked(segment, trimPrevRows, totalRowsAfter);
     m_lastFrame = frame.clone();
     const int newCount = m_frameCount.fetch_add(1, std::memory_order_acq_rel) + 1;
 
@@ -2160,6 +2244,10 @@ void ScrollCapture::clearStorage() {
     m_segmentType = -1;
     m_knownStickyBottom = 0;
     m_knownStickyBottomHits = 0;
+    m_filmstripBgra.release();
+    m_filmstripRevision = 0;
+    m_pendingCropTopRow.store(0, std::memory_order_release);
+    m_pendingCropBottomRow.store(0, std::memory_order_release);
     if (!m_spillPath.empty()) {
         std::error_code error;
         std::filesystem::remove(m_spillPath, error);
@@ -2257,8 +2345,29 @@ void ScrollCapture::deliverCompletion(const std::string& error) {
     std::function<void(const ScrollCaptureResult&)> completionCb;
     {
         std::lock_guard<std::recursive_mutex> lock(m_captureMutex);
+        const int pendingTop = m_pendingCropTopRow.load(std::memory_order_acquire);
+        const int pendingBottom = m_pendingCropBottomRow.load(std::memory_order_acquire);
         if (!result.cancelled && (!m_segments.empty() || !m_spilledSegments.empty())) {
             result.stitchedImage = buildStitchedImage();
+        }
+        if (!result.cancelled && !result.stitchedImage.empty()) {
+            const int fullH = result.stitchedImage.rows;
+            const int effBottom = (pendingBottom > 0 && pendingBottom <= fullH) ? pendingBottom : fullH;
+            const int effTop = std::clamp(pendingTop, 0, (std::max)(0, fullH - 1));
+            const int minKeep = (std::min)(24, fullH);
+            if (effBottom - effTop >= minKeep && (effTop > 0 || effBottom < fullH)) {
+                result.cropTopRow = effTop;
+                result.cropBottomRow = effBottom;
+                // 非 Annotate 交付路径直接原地应用无损首尾裁切零切屏直出；
+                // Annotate 路径保留完整未破坏原图，把首尾裁切坐标带入精修工作台供用户自由回调。
+                if (result.action != ScrollFinishAction::Annotate) {
+                    result.stitchedImage = result.stitchedImage(
+                        cv::Rect(0, effTop, result.stitchedImage.cols, effBottom - effTop)).clone();
+                }
+            } else {
+                result.cropTopRow = 0;
+                result.cropBottomRow = fullH;
+            }
         }
         result.success = !result.cancelled && !result.stitchedImage.empty();
         if (!result.cancelled && !result.success && result.errorMessage.empty()) {

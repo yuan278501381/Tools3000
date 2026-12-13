@@ -410,12 +410,21 @@ bool ScreenCapture::initialize(HINSTANCE hInstance) {
             return;
         }
 
-        // 点击「完成」或按 Enter 时无缝拉起 Smartisan 式首尾无损裁切与精修工作台；
-        // 若用户显式按 Ctrl+C / Ctrl+T / Ctrl+S 则保持极客零延迟直出
-        if (result.action == ScrollFinishAction::Confirm) {
+        // Smartisan 零切屏流：默认 Confirm / Copy / Pin / SaveAs / QuickSave 均按实时胶片舱原位裁切结果直接秒交付；
+        // 仅当用户显式点击胶片舱「标注」按钮 (ScrollFinishAction::Annotate) 时，按需携完整原图 + 当前裁切区间打开全功能精修工作台。
+        if (result.action == ScrollFinishAction::Annotate) {
             cv::Mat stitchedCopy = result.stitchedImage.clone();
             const int frames = result.frameCount;
-            tools3000::core::MainThreadDispatcher::instance().post([this, stitchedCopy, frames]() {
+            const ScrollCropRange initialCrop{
+                result.cropTopRow,
+                result.cropBottomRow > 0 ? result.cropBottomRow : result.stitchedImage.rows,
+                0,
+                result.stitchedImage.cols
+            };
+            tools3000::core::MainThreadDispatcher::instance().post([this, stitchedCopy, frames, initialCrop]() {
+                if (initialCrop.isModified(stitchedCopy.cols, stitchedCopy.rows)) {
+                    ScrollCaptureEditorOverlay::instance().setPendingInitialCropRange(initialCrop);
+                }
                 const bool opened = ScrollCaptureEditorOverlay::instance().show(
                     stitchedCopy, frames,
                     [this](const cv::Mat& editedImg, ScrollFinishAction finalAction, int outFrames) {

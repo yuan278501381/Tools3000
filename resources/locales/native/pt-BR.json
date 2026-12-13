@@ -1386,5 +1386,9 @@
   "Offline HD OCR ready & re-recognized": "OCR HD offline pronto e reconhecido novamente",
   "Re-recognizing...": "Reconhecendo novamente...",
   "Download Failed · Retry": "Falha no download · Tentar novamente",
-  "Enable Offline HD OCR (~30MB)": "Ativar OCR HD offline (~30 MB)"
+  "Enable Offline HD OCR (~30MB)": "Ativar OCR HD offline (~30 MB)",
+  "Long Preview": "Prévia longa",
+  "Reset": "Redefinir",
+  "Copy": "Copiar",
+  "Annotate": "Anotar"
 }

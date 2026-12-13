@@ -1386,5 +1386,9 @@
   "Offline HD OCR ready & re-recognized": "高精度オフライン OCR が準備完了し、再認識しました",
   "Re-recognizing...": "再認識中...",
   "Download Failed · Retry": "ダウンロード失敗 · 再試行",
-  "Enable Offline HD OCR (~30MB)": "高精度オフライン OCR を有効化 (~30MB)"
+  "Enable Offline HD OCR (~30MB)": "高精度オフライン OCR を有効化 (~30MB)",
+  "Long Preview": "ロングプレビュー",
+  "Reset": "リセット",
+  "Copy": "コピー",
+  "Annotate": "注釈"
 }

@@ -1386,5 +1386,9 @@
   "Offline HD OCR ready & re-recognized": "OCR HD luring siap dan dikenali ulang",
   "Re-recognizing...": "Mengenali ulang...",
   "Download Failed · Retry": "Unduhan Gagal · Coba Lagi",
-  "Enable Offline HD OCR (~30MB)": "Aktifkan OCR HD Luring (~30MB)"
+  "Enable Offline HD OCR (~30MB)": "Aktifkan OCR HD Luring (~30MB)",
+  "Long Preview": "Pratinjau Panjang",
+  "Reset": "Atur Ulang",
+  "Copy": "Salin",
+  "Annotate": "Anotasi"
 }

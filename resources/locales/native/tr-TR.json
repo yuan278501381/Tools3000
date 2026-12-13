@@ -1386,5 +1386,9 @@
   "Offline HD OCR ready & re-recognized": "Çevrimdışı HD OCR hazır ve yeniden tanındı",
   "Re-recognizing...": "Yeniden tanınıyor...",
   "Download Failed · Retry": "İndirme Başarısız · Yeniden Dene",
-  "Enable Offline HD OCR (~30MB)": "Çevrimdışı HD OCR Etkinleştir (~30 MB)"
+  "Enable Offline HD OCR (~30MB)": "Çevrimdışı HD OCR Etkinleştir (~30 MB)",
+  "Long Preview": "Uzun Önizleme",
+  "Reset": "Sıfırla",
+  "Copy": "Kopyala",
+  "Annotate": "Açıklama"
 }

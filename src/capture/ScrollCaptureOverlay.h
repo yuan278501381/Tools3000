@@ -1,5 +1,6 @@
 #pragma once
 #include "capture/ScrollCapture.h"
+#include "capture/ScrollFilmstripDockPolicy.h"
 #include "capture/CaptureActionShortcutsConfig.h"
 #include "core/i18n/UiI18n.h"
 #include "core/hotkey/HotkeyManager.h"
@@ -65,8 +66,14 @@ public:
     /// 更新最近滚动预览缩略图并触发边框脉冲反馈
     void updatePreview(const cv::Mat& stitched, int frameCount);
 
-    /// 判断屏幕坐标是否位于悬浮控制台热区（供自动滚动循环避让光标与滚轮）
+    /// 判断屏幕坐标是否位于悬浮控制台或侧边胶片舱热区（供自动滚动循环避让光标与滚轮）
     bool isPointInControlZone(POINT screenPt) const;
+
+    /// 判断屏幕坐标是否直接命中侧边胶片预览舱（供滚轮钩子区分「翻看长图胶片」与「滚动底层页面」）
+    bool isPointInDockWindow(POINT screenPt) const noexcept;
+
+    /// 获取当前可交互侧边胶片舱窗口句柄（供单测核验无穿透与硬件捕获排除状态）
+    HWND dockWindowHandleForTest() const noexcept { return m_dockHwnd; }
 
     /// 获取长截图瞬态热键规格（SSOT：贴图热键动态跟随 /capture/shortcutPin，解绑时不注册；暂停态释放 Space）
     static inline std::vector<ScrollHotkeySpec> transientHotkeySpecs(bool autoScrollingActive) {
@@ -340,18 +347,24 @@ private:
 
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK controlWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK dockWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     bool createResources();
     static bool ensureLayeredDib(HDC screenDc, int width, int height, LayeredDibCache& cache) noexcept;
     static void releaseLayeredDib(LayeredDibCache& cache) noexcept;
     void handleMainTargetDeviceLost() noexcept;
     void handleControlTargetDeviceLost() noexcept;
+    void handleDockTargetDeviceLost() noexcept;
     float measureTextWidth(const std::wstring& text, IDWriteTextFormat* fmt) const;
     ScrollControlBarLayoutSnapshot rebuildLayout(
         int workWidth, const std::wstring& statusText, const std::wstring& metricsStr, bool isPausedOrHold);
     void render();
     void updateControlPlacement(const RECT* thumbScreenRect);
+    void updateDockPlacement();
     void renderControlBar(bool forceRedraw = false);
+    void renderDock(bool forceRedraw = false);
+    void syncFilmstripFromEngine();
+    void executeDockAction(ScrollDockHitTarget target);
     ControlButtonId hitTestControlButton(POINT clientPt, float padPx = 0.0f) const;
     void executeControlAction(ControlButtonId id);
     void registerTransientHotkeys();
@@ -363,18 +376,38 @@ private:
 
     HWND m_hwnd = nullptr;
     HWND m_controlHwnd = nullptr;
+    HWND m_dockHwnd = nullptr;
     HHOOK m_wheelHook = nullptr;
     RECT m_captureRect = {};
     mutable std::mutex m_controlRectMutex;
     RECT m_controlScreenRect = {};
+    RECT m_dockScreenRect = {};
     RECT m_lastThumbScreenRect = {};
     bool m_hasThumbRect = false;
+    bool m_dockVisible = false;
+    bool m_dockCaptureExcluded = false;
     int m_desiredBarWidth = 0;
     int m_desiredBarHeight = 0;
 
     std::mutex m_mutex;
     cv::Mat m_preview;
     bool m_previewDirty = false;
+    cv::Mat m_dockFilmstripBgra;
+    int m_dockFullImgW = 0;
+    int m_dockFullImgH = 0;
+    std::uint64_t m_dockFilmstripRevision = 0;
+    bool m_dockBitmapDirty = false;
+    int m_dockCropTopRow = 0;
+    int m_dockCropBottomRow = 0;
+    bool m_dockCropModified = false;
+    float m_dockScrollOffsetPx = 0.0f;
+    bool m_dockAutoFollowBottom = true;
+    int m_dockDraggingHandle = 0; // 0=none, 1=top, 2=bottom
+    ScrollDockHitTarget m_dockHovered = ScrollDockHitTarget::None;
+    ScrollDockHitTarget m_dockPressed = ScrollDockHitTarget::None;
+    bool m_dockTrackingMouseLeave = false;
+    bool m_dockDirty = true;
+    ScrollDockLayout m_lastDockLayout{};
     int m_frameCount = 0;
     float m_dpiScale = 1.0f;
     bool m_isChinese = true;
@@ -412,6 +445,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_renderTarget;
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_controlRenderTarget;
+    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> m_dockRenderTarget;
     bool m_controlCaptureExcluded = false;
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> m_roundStrokeStyle;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_statusFormat;
@@ -437,6 +471,20 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_ctrlAccentHoverBg;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_ctrlDangerHoverBg;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_ctrlDangerIconBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockPanelBg;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockPanelBorder;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockViewportBg;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockCropMaskBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockTextPrimary;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockTextSecondary;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockTextOnPrimary;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockAccentBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockAccentHoverBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockBtnBg;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockBtnHoverBg;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockBtnPressBg;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_dockHandleFill;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> m_dockBitmap;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_d2dBitmap;
     LayeredDibCache m_overlayDibCache{};
     LayeredDibCache m_controlDibCache{};

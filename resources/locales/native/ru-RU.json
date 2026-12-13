@@ -1386,5 +1386,9 @@
   "Offline HD OCR ready & re-recognized": "Офлайн HD OCR готов, текст распознан повторно",
   "Re-recognizing...": "Повторное распознавание...",
   "Download Failed · Retry": "Ошибка загрузки · Повторить",
-  "Enable Offline HD OCR (~30MB)": "Включить офлайн HD OCR (~30 МБ)"
+  "Enable Offline HD OCR (~30MB)": "Включить офлайн HD OCR (~30 МБ)",
+  "Long Preview": "Предпросмотр",
+  "Reset": "Сброс",
+  "Copy": "Копировать",
+  "Annotate": "Аннотации"
 }
