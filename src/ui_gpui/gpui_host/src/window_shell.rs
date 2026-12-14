@@ -17,7 +17,8 @@ use serde::Serialize;
 use tools3000_win32_shell::{
     apply_dwm_surface_backdrop, apply_window_rect_two_stage, force_foreground_window,
     force_hide_hwnd, is_any_mouse_button_down, is_cursor_outside_hwnd,
-    probe_windows_gpu_environment, window_dpi_scale, GpuEnvironmentReport, RenderFallbackPolicy,
+    probe_windows_gpu_environment, set_window_topmost, window_dpi_scale, GpuEnvironmentReport,
+    RenderFallbackPolicy,
 };
 use crate::theme_bridge::{
     current_surface_material, desired_gpui_background_appearance, SurfaceMaterial,
@@ -182,6 +183,127 @@ pub fn resize_and_center_own_window_dip(
     let x = wl + ((wr - wl - phys_w) / 2).max(0);
     let y = wt + ((wb - wt - phys_h) / 2).max(0);
     apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, false);
+    true
+}
+
+/// 记住窗口物理坐标与尺寸，用于「保持在顶部」画中画微窗退出后 1:1 无损复原
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedWindowRect {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// 进入「保持在顶部 (Alt+向上)」画中画专注模式：
+///   - 保存当前正常态物理矩形；
+///   - 设为 HWND_TOPMOST 置顶并沿右上角锚点平滑收缩至紧凑单栏尺寸，夹紧在当前显示器工作区内。
+pub fn enter_compact_topmost_window(
+    expected_title: &str,
+    compact_width_dip: f32,
+    compact_height_dip: f32,
+) -> Option<SavedWindowRect> {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    let hwnd = find_own_window_by_title(expected_title)?;
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return None;
+        }
+        // 若此前处于最大化，先恢复正常窗以便安全收缩
+        if windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd).as_bool() {
+            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::SW_RESTORE,
+            );
+        }
+        let mut rc = RECT::default();
+        let saved = if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc).is_ok() {
+            Some(SavedWindowRect {
+                left: rc.left,
+                top: rc.top,
+                width: (rc.right - rc.left).max(320),
+                height: (rc.bottom - rc.top).max(320),
+            })
+        } else {
+            None
+        };
+
+        let scale = (window_dpi_scale(hwnd) as f64).max(1.0);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let (wl, wt, wr, wb) = {
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom)
+            } else {
+                (0, 0, 1920, 1040)
+            }
+        };
+        let margin = (14.0 * scale).round() as i32;
+        let phys_w = (compact_width_dip as f64 * scale).round() as i32;
+        let phys_h = ((compact_height_dip as f64 * scale).round() as i32).min(wb - wt - margin * 2);
+
+        // 优先贴靠当前窗口右缘，避免用户眼睛大幅跳转
+        let anchor_right = saved.map(|r| r.left + r.width).unwrap_or(wr - margin);
+        let anchor_top = saved.map(|r| r.top).unwrap_or(wt + margin);
+        let x = (anchor_right - phys_w).clamp(wl + margin, (wr - phys_w - margin).max(wl + margin));
+        let y = anchor_top.clamp(wt + margin, (wb - phys_h - margin).max(wt + margin));
+
+        apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, true, false);
+        set_window_topmost(hwnd, true);
+        saved
+    }
+}
+
+/// 退出「保持在顶部 (Alt+向上)」画中画专注模式：取消置顶并精确还原原窗口几何
+pub fn exit_compact_topmost_window(expected_title: &str, saved: Option<SavedWindowRect>) -> bool {
+    let Some(hwnd) = find_own_window_by_title(expected_title) else {
+        return false;
+    };
+    set_window_topmost(hwnd, false);
+    if let Some(r) = saved {
+        apply_window_rect_two_stage(hwnd, r.left, r.top, r.width, r.height, false, false);
+    } else {
+        let _ = resize_and_center_own_window_dip(expected_title, 1080.0, 700.0);
+    }
+    true
+}
+
+/// 将到点提醒悬浮卡精确定位在主屏幕工作区右下角（置顶、不抢占用户打字焦点）
+pub fn place_bottom_right_toast_window(
+    expected_title: &str,
+    width_dip: f32,
+    height_dip: f32,
+) -> bool {
+    let Some(hwnd) = find_own_window_by_title(expected_title) else {
+        return false;
+    };
+    let mut rc = RECT::default();
+    let (wl, wt, wr, wb) = if unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
+            windows::Win32::UI::WindowsAndMessaging::SPI_GETWORKAREA,
+            0,
+            Some(&mut rc as *mut RECT as *mut _),
+            windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    } {
+        (rc.left, rc.top, rc.right, rc.bottom)
+    } else {
+        (0, 0, 1920, 1040)
+    };
+    let scale = (window_dpi_scale(hwnd) as f64).max(1.0);
+    let phys_w = (width_dip as f64 * scale).round() as i32;
+    let phys_h = (height_dip as f64 * scale).round() as i32;
+    let margin = (18.0 * scale).round() as i32;
+    let x = (wr - phys_w - margin).max(wl + margin);
+    let y = (wb - phys_h - margin).max(wt + margin);
+    apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, true, true);
+    set_window_topmost(hwnd, true);
     true
 }
 

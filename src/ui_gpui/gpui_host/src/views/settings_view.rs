@@ -4103,7 +4103,10 @@ impl SettingsAppView {
                                     .hover(move |s| s.bg(pal.wash))
                                     .tooltip(|w, cx| Tooltip::new("打开独立待办清单").build(w, cx))
                                     .on_click(|_, _, _| {
-                                        push_host_command(HostUiCommand::ShowTodo { view: None });
+                                        push_host_command(HostUiCommand::ShowTodo {
+                                            view: None,
+                                            task_id: None,
+                                        });
                                     })
                                     .child(lucide_svg("square-check", 14.0).text_color(pal.text_secondary)),
                             )
@@ -4307,7 +4310,10 @@ impl SettingsAppView {
                                         .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
                                         .tooltip(|w, cx| Tooltip::new("打开独立待办清单").build(w, cx))
                                         .on_click(|_, _, _| {
-                                            push_host_command(HostUiCommand::ShowTodo { view: None });
+                                            push_host_command(HostUiCommand::ShowTodo {
+                                            view: None,
+                                            task_id: None,
+                                        });
                                         })
                                         .child(lucide_svg("square-check", 12.5).text_color(pal.text_muted))
                                         .child(

@@ -6,6 +6,19 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-14] GPUI 0.3.0 待办工作台（V10）13 项对标 Microsoft To Do 全能升级与 C++ 零轮询后台提醒守护 (`exp/ui-gpui`)
+- **1. 纯 Rust 待办领域引擎升级 (`src/ui_shared/todo_engine/src/{model,store,import_export,lib}.rs`)**：
+  - **数据模型与无损向后兼容**：新增 `LIST_ASSIGNED`（委派跟进）、`RecurrenceRule::Yearly`、自定义间隔/星期循环推导 (`next_due_date_with_options`) 与提醒时刻顺延 (`shift_reminder_for_next_due`)、`TodoSortBy` 6 维排序与每视图持久化 `ListViewPref`（独立主题 + 排序方向）、离线跟进人 `assignee`、提醒确认 `reminder_dismissed_at`、6×7 交互月历生成 (`build_month_calendar`) 与结构化附件 `TodoAttachment`（自定义反序列化 100% 兼容历史 `Vec<String>`）；
+  - **附件混合存储契约（方案 A · 2026-12-14 拍板）**：本地普通文件默认仅存路径引用（零重复占盘，`remove_attachment` 严格仅删除 `%LOCALAPPDATA%\Tools3000\todo\attachments\` 托管目录下的副本，绝不误删用户本地原文件）；剪贴板粘贴的图片/截图通过 WIC 编码 PNG 存入托管目录防丢失；
+  - **导出与 MS To Do 同步补齐**：新增 `export_list_to_plain_text`（日报/邮件正文）与自包含 `@media print` HTML (`export_list_to_printable_html`)；SQLite 导入补齐 `theme_color/theme` 映射与 `Yearly` 重复规则，离线单测 10/10 PASS（0 Warning）。
+- **2. C++ 零轮询后台提醒守护与原生系统桥接 (`src/ui/TodoReminderService.{h,cpp}`, `src/main.cpp`, `tests/unit/test_ui_lifecycle.{inc,cpp}`)**：
+  - **关闭 To Do 窗口仍准点提醒**：`TodoReminderService` 采用 `FindFirstChangeNotificationW` + `WaitForMultipleObjects` 监听 `%LOCALAPPDATA%\Tools3000\todo\`，无提醒时 `INFINITE` 零轮询零 CPU 休眠，有提醒精确计算最近到期毫秒数定时唤醒，独立重放 `todo.db.json + todo.wal.jsonl` 并触发托盘通知 + 推送 `("todo", "reminderDue")` 到 GPUI 右下角交互浮窗（支持 `完成 / +10分 / +1小时 / 明早9点 / 查看`）；
+  - **10 项 `todo.*` 原生系统桥接与深链启动**：补齐多选附件/本地壁纸文件对话框、剪贴板 `CF_HDROP`/`CF_BITMAP`（WIC PNG 编码）落盘、打印 HTML、`mailto:`（>1850 字符自动复制剪贴板防截断）、`IShellLinkW` 开始菜单/桌面 `.lnk` 与 `--todo-list=<id>` 冷启动及单实例转发深链，并新增 `TodoReminderServiceTest` 单元测试通过。
+- **3. GPUI 待办模块化 UI 重构与 Mica 弹出层防透字铁律 (`src/ui_gpui/gpui_host/src/views/todo/{mod,detail_pane,popovers,theme,reminder_popup}.rs`, `window_shell.rs`, `assets_icons.rs`, `main.rs`)**：
+  - 拆分巨石 `todo_view.rs` 为 5 个高内聚子模块；实现卡片式详情抽屉、7 套弹出器（提醒/迷你日历/重复/跟进人/移动清单/`...` 更多菜单/侧栏右键菜单）、**「保持在顶部 (`Alt+向上`)」画中画专注微窗**（`HWND_TOPMOST` + 收缩 `368×596 DIP` + `SavedWindowRect` 退出无损复原）、三层独立清单主题（7 纯色 + 7 淡彩纸 + **8 款 0KB GPU 程序化矢量艺术风景画布** + 自定义本地壁纸）与 `ExternalPaths` 系统拖拽 / `Ctrl+V` 贴图挂载；
+  - **视觉暗坑（Win11 Mica 下浮层透字重影）**：在默认 Mica 表面材质下，`GpuiPalette.surface_bg` / `surface_elevated` 带有 Alpha 透明通道，浮动弹出层（Popover / ContextMenu / Toast 提醒卡）若直接复用 `pal.surface_bg` 会透出底层列表文字形成重影；**铁律**：GPUI 顶层浮卡/菜单/提醒窗必须采用 **100% 实体不透明色板**（浅色 `#FFFFFF / #F4F5F8` + 描边 `#D8DCE6`，深色 `#1C1F28 / #252A36` + 描边 `#363D4E`）；同时置顶微窗模式需自动精简页头副标题并加 `.truncate()` 杜绝窄窗换行；
+  - **全链路实机验收**：Rust 30/30 + 10/10（0 Warning）、C++ 7 域单测、Authenticode 签名、Defender 0 威胁、无缓存实机冒烟 6.85s、CAT-TIA 5/5 E2E 全部 PASS，已静默实装至 `C:\Program Files\Tools3000\`，完成 7 帧 150% DPI 实机逐像素复拍验收与零错误日志核查。
+
 ### [2026-12-14] GPUI 0.3.0 全量 24 设置页 + 6 全局模态窗 + 全局秒搜窗 1:1 零遗漏深度对标重构与架构拆解 (`exp/ui-gpui`)
 - **1. 共享 SSOT 模型层与物理模块化拆分 (`settings_model/src/{changelog,catalog,schema}.rs`, `gpui_host/src/views/{settings_modals,settings_pages_system,settings_pages_media,settings_pages_control,search_view}.rs`)**：
   - **更新日志单一事实源**：`tools3000_settings_model/build.rs` 编译期直嵌 `ui/src/generated/changelogData.json`（全量 50 双语正式发行版、0 截断），配套零正则行内 Markdown 解析器 (`changelog.rs`)；同时在 `catalog.rs` 沉淀 7 域热键中英文目录、51 条内置命令、22 款常用软件预设、15 枚真实短语宏与 41 枚真实 Picasa 格式，杜绝前端手抄漂移与伪造项；

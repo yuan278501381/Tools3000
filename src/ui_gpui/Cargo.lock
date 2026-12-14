@@ -6404,6 +6404,7 @@ dependencies = [
 name = "tools3000_gpui_host"
 version = "1.6.45"
 dependencies = [
+ "chrono",
  "gpui-kit",
  "serde",
  "serde_json",

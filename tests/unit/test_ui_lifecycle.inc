@@ -4239,3 +4239,47 @@ TEST(UiEnginePolicyTest, ParsesAndNormalizesAllEngineModesCleanly) {
     EXPECT_FALSE(parseUiEngineString("unknown_engine", out));
     EXPECT_STREQ(uiEngineToString(UiEngineKind::Gpui), "gpui");
 }
+
+// 待办零轮询后台提醒守护服务测试：本地/UTC 时间戳解析、WAL 重放覆盖与已确认防重
+TEST(TodoReminderServiceTest, ParsesTimestampsAndReplaysWalRemindersCleanly) {
+    using namespace tools3000::ui;
+
+    EXPECT_GT(TodoReminderService::parseReminderEpochMs("2026-12-14 09:30"), 0);
+    EXPECT_GT(TodoReminderService::parseReminderEpochMs("2026-12-14T09:30:00Z"), 0);
+    EXPECT_EQ(TodoReminderService::parseReminderEpochMs("not-a-date"), 0);
+
+    const auto tmpDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_TodoRemTest_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+
+    {
+        std::ofstream snap(tmpDir / L"todo.db.json", std::ios::binary);
+        snap << R"({
+            "schema_version": 2,
+            "lists": [],
+            "tasks": [
+                {"id": "t_due", "list_id": "tasks", "title": "Due Task", "completed": false, "reminder_at": "2020-01-01 09:00", "assignee": "Alice"},
+                {"id": "t_dismissed", "list_id": "tasks", "title": "Dismissed", "completed": false, "reminder_at": "2020-01-01 09:00", "reminder_dismissed_at": "2020-01-01 09:00"},
+                {"id": "t_done", "list_id": "tasks", "title": "Completed", "completed": true, "reminder_at": "2020-01-01 09:00"},
+                {"id": "t_future", "list_id": "tasks", "title": "Future", "completed": false, "reminder_at": "2099-01-01 09:00"}
+            ]
+        })";
+    }
+    {
+        std::ofstream wal(tmpDir / L"todo.wal.jsonl", std::ios::binary);
+        wal << R"({"op":"upsert_task","task":{"id":"t_wal","list_id":"tasks","title":"WAL Due","completed":false,"reminder_at":"2021-06-01 10:00"}})" << "\n";
+    }
+
+    int64_t nextFutureMs = 0;
+    const int64_t nowMs = TodoReminderService::parseReminderEpochMs("2026-12-14 12:00");
+    const auto due = TodoReminderService::scanDueReminders(tmpDir, nowMs, &nextFutureMs);
+    ASSERT_EQ(due.size(), 2u);
+    EXPECT_EQ(due[0].taskId, "t_due");
+    EXPECT_EQ(due[0].assignee, "Alice");
+    EXPECT_EQ(due[1].taskId, "t_wal");
+    EXPECT_GT(nextFutureMs, nowMs);
+
+    std::filesystem::remove_all(tmpDir, ec);
+}

@@ -1,0 +1,3202 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// todo/mod.rs — Tools3000 To Do 模块化原生任务工作台
+//
+// 核心能力全景：
+//   - 任务详情：提醒我（含后台零轮询精准弹窗与推迟）、迷你月历截止日期（逾期高亮）、
+//     增强重复周期（每天/工作日/每周/每月/每年/自定义间隔与星期）、本地跟进人/责任人（历史联想 + 委派跟进视图）、
+//     本地附件（路径引用 + 剪贴板截图托管副本 + 拖拽挂载 + 缩略预览/打开/定位/移除）；
+//   - 窗口专注：「保持在顶部 (Alt+向上)」画中画单栏微窗 + 退出无损复原原几何；
+//   - 列表管理：重命名列表、6 维排序与升降序记忆、三层独立清单主题（7 纯色 / 7 淡彩纸 / 8 零体积 GPU 艺术画布 / 自定义本地壁纸）、
+//     打印此列表（@media print HTML）、邮件发送、一键复制日报纯文本、开始菜单/桌面深链快捷方式、安全二次确认删除；
+//   - 完整保留 TodoStore WAL 持久化、Markdown 导出及 Microsoft To Do 四格式双通道无损导入。
+// ─────────────────────────────────────────────────────────────────────────────
+
+pub mod detail_pane;
+pub mod popovers;
+pub mod reminder_popup;
+pub mod theme;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::{Datelike, Local, NaiveDate, Timelike};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{h_flex, v_flex, Icon, TitleBar};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    div, px, rgba, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+};
+use serde_json::{json, Value};
+use tools3000_ipc_client::call_rpc;
+use tools3000_todo_engine::import_export::{
+    detect_microsoft_todo_local_dbs, import_from_file, import_from_microsoft_todo_sqlite,
+    DetectedMicrosoftTodoDb, ImportSummary,
+};
+use tools3000_todo_engine::{
+    describe_due_date, export_list_to_plain_text, export_list_to_printable_html,
+    export_to_markdown, format_recurrence_summary_zh, format_reminder_display, now_unix_ms,
+    parse_reminder_local_dt, today_iso_date, DueUrgency, QuickAddParams, RecurrenceRule,
+    TodoSortBy, TodoStore, TodoTask, LIST_ALL, LIST_ASSIGNED, LIST_COMPLETED, LIST_IMPORTANT,
+    LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+};
+
+use crate::assets_icons::{lucide_svg, t3k_icon_path};
+use crate::host_router::is_ipc_connected;
+use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
+use crate::ui_primitives::{
+    animated_page_enter, desktop_status_bar, elevated_card, flat_divider, friendly_backend_error,
+    mono_nav_icon, pill_shadows, titlebar_clickable, tools3000_brand_logo, BTN_H_COMPACT,
+    BTN_H_STANDARD, R_CARD, R_CONTROL,
+};
+use crate::window_shell::{
+    enter_compact_topmost_window, exit_compact_topmost_window, SavedWindowRect,
+};
+
+use self::theme::{render_list_theme_backdrop, ResolvedListTheme};
+
+pub const TODO_WINDOW_TITLE: &str = "Tools3000 To Do";
+const COMPACT_WIDTH_DIP: f32 = 368.0;
+const COMPACT_HEIGHT_DIP: f32 = 596.0;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ActivePopover {
+    None,
+    Reminder,
+    DueDate { year: i32, month: u32 },
+    Recurrence,
+    Assignee,
+    MoveToList,
+    ListMoreMenu,
+    SidebarListMenu { list_id: String, list_name: String },
+}
+
+pub(super) enum AsyncTodoOutcome {
+    ImportFileSelected(String),
+    ImportFileCanceled,
+    ImportFileFailed(String),
+    AttachmentsPicked(String, Vec<String>),
+    ClipboardAttachmentSaved(String, String, Vec<String>),
+    ThemeImagePicked(String, String),
+    ToastNotice(String),
+    ToastError(String),
+}
+
+pub(super) fn format_file_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub(super) fn t3k_btn_icon(name: &str) -> Icon {
+    Icon::empty().path(t3k_icon_path(name))
+}
+
+fn format_import_notice(prefix: &str, summary: &ImportSummary) -> String {
+    let mut parts = vec![
+        format!("新增清单 {}", summary.lists_imported),
+        format!("新增任务 {}", summary.tasks_imported),
+    ];
+    if summary.tasks_updated > 0 {
+        parts.push(format!("同步更新 {}", summary.tasks_updated));
+    }
+    if summary.steps_imported > 0 {
+        parts.push(format!("子步骤 {}", summary.steps_imported));
+    }
+    if summary.attachments_imported > 0 {
+        parts.push(format!("附件 {}", summary.attachments_imported));
+    }
+    if summary.skipped_duplicates > 0 && summary.tasks_updated == 0 {
+        parts.push(format!("跳过重复 {}", summary.skipped_duplicates));
+    }
+    format!("{prefix}：{}", parts.join(" · "))
+}
+
+pub struct TodoAppView {
+    pub(super) store: TodoStore,
+    pub(super) dark: bool,
+    pub(super) accent: String,
+    pub(super) active_view: String,
+    pub(super) search_query: String,
+    pub(super) selected_task_id: Option<String>,
+    pub(super) show_completed: bool,
+    pub(super) status_notice: Option<String>,
+
+    // 保持在顶部（画中画专注微窗）状态与几何记忆
+    pub(super) compact_topmost: bool,
+    saved_normal_rect: Arc<Mutex<Option<SavedWindowRect>>>,
+
+    // 弹出面板 / 内联重命名 / 菜单状态
+    pub(super) active_popover: ActivePopover,
+    pub(super) more_menu_sort_expanded: bool,
+    pub(super) more_menu_delete_confirm: bool,
+    pub(super) renaming_list_id: Option<String>,
+    /// 仅供命令行预览截屏的临时主题覆盖（绝不写回用户真实数据库）
+    pub(super) preview_theme_override: Option<String>,
+
+    // 提醒自定义草稿状态
+    pub(super) rem_custom_date: NaiveDate,
+    pub(super) rem_custom_hour: u32,
+    pub(super) rem_custom_minute: u32,
+
+    // 重复自定义草稿状态
+    pub(super) rec_custom_rule: RecurrenceRule,
+    pub(super) rec_custom_interval: u32,
+    pub(super) rec_custom_weekdays: Vec<u8>,
+
+    // Microsoft To Do 双通道导入状态
+    pub(super) import_panel_open: bool,
+    pub(super) detected_ms_dbs: Vec<DetectedMicrosoftTodoDb>,
+    pub(super) browsing_import_file: bool,
+    pub(super) last_import_summary: Option<ImportSummary>,
+    pub(super) import_error: Option<String>,
+    pub(super) import_warnings_expanded: bool,
+
+    // 统一异步 RPC 回调结果队列
+    async_outcomes: Arc<Mutex<Vec<AsyncTodoOutcome>>>,
+
+    // 受控输入状态
+    pub(super) search_input: Entity<InputState>,
+    pub(super) new_task_input: Entity<InputState>,
+    pub(super) new_list_input: Entity<InputState>,
+    pub(super) new_step_input: Entity<InputState>,
+    pub(super) detail_title_input: Entity<InputState>,
+    pub(super) detail_note_input: Entity<TextareaState>,
+    pub(super) assignee_input: Entity<InputState>,
+    pub(super) rename_list_input: Entity<InputState>,
+    pub(super) detail_sync_dirty: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl TodoAppView {
+    pub fn new(
+        initial_view: Option<String>,
+        initial_task_id: Option<String>,
+        dark: bool,
+        accent: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut store = TodoStore::open(TodoStore::default_data_dir()).unwrap_or_else(|_| {
+            let tmp = std::env::temp_dir().join("tools3000_todo_fallback");
+            TodoStore::open(tmp).expect("fallback todo store")
+        });
+        store.refresh_my_day_for_today(&today_iso_date());
+
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索任务、跟进人、备注或 #标签..."));
+        let new_task_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("添加新任务（支持 #标签，按回车秒创建）")
+        });
+        let new_list_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("新建清单，回车确认..."));
+        let new_step_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("添加子步骤，回车确认..."));
+        let detail_title_input = cx.new(|cx| InputState::new(window, cx).placeholder("任务标题"));
+        let detail_note_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("记录灵感、链接或执行细节...")
+                .soft_wrap(true)
+                .auto_grow(4, 14)
+        });
+        let assignee_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入姓名或角色，回车确认..."));
+        let rename_list_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入新的清单名称，回车保存..."));
+
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(
+            &search_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.search_query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &new_task_input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let raw = state.read(cx).value().trim().to_string();
+                    if !raw.is_empty() {
+                        this.add_new_task(&raw);
+                        state.update(cx, |s, cx| s.set_value("", window, cx));
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &new_list_input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let name = state.read(cx).value().trim().to_string();
+                    if !name.is_empty() {
+                        if let Ok(list) = this.store.create_list(&name, "blue", "folder") {
+                            this.active_view = list.id;
+                            this.status_notice = Some(format!("已新建清单「{name}」"));
+                        }
+                        state.update(cx, |s, cx| s.set_value("", window, cx));
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &new_step_input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let title = state.read(cx).value().trim().to_string();
+                    if !title.is_empty() {
+                        if let Some(tid) = this.selected_task_id.clone() {
+                            let _ = this.store.add_step(&tid, &title);
+                        }
+                        state.update(cx, |s, cx| s.set_value("", window, cx));
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &detail_title_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    let title = state.read(cx).value().trim().to_string();
+                    if !title.is_empty() {
+                        if let Some(tid) = this.selected_task_id.clone() {
+                            let _ = this
+                                .store
+                                .update_task_details(&tid, Some(&title), None, None, None);
+                            cx.notify();
+                        }
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &detail_note_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Blur | InputEvent::Change) {
+                    let note = state.read(cx).value().to_string();
+                    if let Some(tid) = this.selected_task_id.clone() {
+                        let unchanged = this
+                            .store
+                            .get_task(&tid)
+                            .map(|t| t.note == note)
+                            .unwrap_or(true);
+                        if !unchanged {
+                            let _ = this
+                                .store
+                                .update_task_details(&tid, None, Some(&note), None, None);
+                            cx.notify();
+                        }
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &assignee_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let name = state.read(cx).value().trim().to_string();
+                    if let Some(tid) = this.selected_task_id.clone() {
+                        let _ = this.store.set_task_assignee(&tid, &name);
+                        this.status_notice = Some(if name.is_empty() {
+                            "已清除跟进人".into()
+                        } else {
+                            format!("已指派跟进人：{name}")
+                        });
+                    }
+                    this.active_popover = ActivePopover::None;
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &rename_list_input,
+            window,
+            |this, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let name = state.read(cx).value().trim().to_string();
+                    this.commit_rename_list(&name, cx);
+                }
+            },
+        ));
+
+        // 窗口级按键拦截：Alt+Up 切换「保持在顶部」画中画模式 / Esc 逐级关闭浮层 / Ctrl+V 粘贴截图与文件附件
+        let todo_win_handle = window.window_handle();
+        let weak_self = cx.entity().downgrade();
+        subs.push(cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle() != todo_win_handle {
+                return;
+            }
+            let key = ev.keystroke.key.as_str();
+            let mods = ev.keystroke.modifiers;
+            let Some(ent) = weak_self.upgrade() else {
+                return;
+            };
+            let mut handled = false;
+            ent.update(cx, |view, cx| {
+                if mods.alt && !mods.control && !mods.shift && key == "up" {
+                    view.toggle_compact_topmost(cx);
+                    handled = true;
+                } else if key == "escape" && !mods.control && !mods.alt {
+                    if !matches!(view.active_popover, ActivePopover::None) {
+                        view.active_popover = ActivePopover::None;
+                        view.more_menu_delete_confirm = false;
+                        cx.notify();
+                        handled = true;
+                    } else if view.renaming_list_id.is_some() {
+                        view.renaming_list_id = None;
+                        cx.notify();
+                        handled = true;
+                    } else if view.import_panel_open {
+                        view.import_panel_open = false;
+                        cx.notify();
+                        handled = true;
+                    } else if view.selected_task_id.is_some() {
+                        view.selected_task_id = None;
+                        cx.notify();
+                        handled = true;
+                    }
+                } else if mods.control
+                    && !mods.alt
+                    && !mods.shift
+                    && key.eq_ignore_ascii_case("v")
+                    && view.selected_task_id.is_some()
+                    && !view.is_any_text_input_focused(window, cx)
+                {
+                    if let Some(tid) = view.selected_task_id.clone() {
+                        view.trigger_paste_clipboard_attachment(&tid, cx);
+                        handled = true;
+                    }
+                }
+            });
+            if handled {
+                cx.stop_propagation();
+            }
+        }));
+
+        // 独立无宿主调试模式下，每 15 秒轻检一次到点提醒用于状态栏实时反馈
+        if !is_ipc_connected() {
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(Duration::from_secs(15)).await;
+                let ok = this
+                    .update(cx, |view, cx| {
+                        let due = view.store.query_due_reminders(now_unix_ms());
+                        if let Some(first) = due.first() {
+                            view.status_notice = Some(format!("待办提醒到点：{}", first.title));
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !ok {
+                    break;
+                }
+            })
+            .detach();
+        }
+
+        let now = Local::now();
+        let resolved_view = Self::normalize_view_id(initial_view.as_deref());
+        let selected_task_id = initial_task_id
+            .filter(|id| !id.trim().is_empty() && store.get_task(id).is_some());
+        let detail_sync_dirty = selected_task_id.is_some();
+
+        Self {
+            store,
+            dark,
+            accent,
+            active_view: resolved_view,
+            search_query: String::new(),
+            selected_task_id,
+            show_completed: true,
+            status_notice: None,
+            compact_topmost: false,
+            saved_normal_rect: Arc::new(Mutex::new(None)),
+            active_popover: ActivePopover::None,
+            more_menu_sort_expanded: false,
+            more_menu_delete_confirm: false,
+            renaming_list_id: None,
+            preview_theme_override: None,
+            rem_custom_date: now.date_naive(),
+            rem_custom_hour: (now.hour() + 1).min(23),
+            rem_custom_minute: 0,
+            rec_custom_rule: RecurrenceRule::Weekly,
+            rec_custom_interval: 1,
+            rec_custom_weekdays: Vec::new(),
+            import_panel_open: false,
+            detected_ms_dbs: Vec::new(),
+            browsing_import_file: false,
+            last_import_summary: None,
+            import_error: None,
+            import_warnings_expanded: false,
+            async_outcomes: Arc::new(Mutex::new(Vec::new())),
+            search_input,
+            new_task_input,
+            new_list_input,
+            new_step_input,
+            detail_title_input,
+            detail_note_input,
+            assignee_input,
+            rename_list_input,
+            detail_sync_dirty,
+            _subscriptions: subs,
+        }
+    }
+
+    fn normalize_view_id(raw: Option<&str>) -> String {
+        let Some(r) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return LIST_MY_DAY.to_string();
+        };
+        match r.to_ascii_lowercase().as_str() {
+            "my_day" | "myday" => LIST_MY_DAY.to_string(),
+            "important" => LIST_IMPORTANT.to_string(),
+            "planned" => LIST_PLANNED.to_string(),
+            "assigned" | "delegated" => LIST_ASSIGNED.to_string(),
+            "all" => LIST_ALL.to_string(),
+            "tasks" | "inbox" => LIST_TASKS.to_string(),
+            "completed" => LIST_COMPLETED.to_string(),
+            _ => r.to_string(),
+        }
+    }
+
+    fn is_any_text_input_focused(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.search_input.focus_handle(cx).is_focused(window)
+            || self.new_task_input.focus_handle(cx).is_focused(window)
+            || self.new_list_input.focus_handle(cx).is_focused(window)
+            || self.new_step_input.focus_handle(cx).is_focused(window)
+            || self.detail_title_input.focus_handle(cx).is_focused(window)
+            || self.detail_note_input.focus_handle(cx).is_focused(window)
+            || self.assignee_input.focus_handle(cx).is_focused(window)
+            || self.rename_list_input.focus_handle(cx).is_focused(window)
+    }
+
+    pub fn set_appearance(
+        &mut self,
+        dark: bool,
+        accent: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dark = dark;
+        self.accent = accent.clone();
+        apply_gpui_theme(dark, &accent, Some(window), cx);
+        cx.notify();
+    }
+
+    pub fn reload_store(&mut self, cx: &mut Context<Self>) {
+        if let Ok(mut fresh) = TodoStore::open(TodoStore::default_data_dir()) {
+            fresh.refresh_my_day_for_today(&today_iso_date());
+            self.store = fresh;
+            if let Some(sel) = self.selected_task_id.as_deref() {
+                if self.store.get_task(sel).is_none() {
+                    self.selected_task_id = None;
+                } else {
+                    self.detail_sync_dirty = true;
+                }
+            }
+            let is_builtin = matches!(
+                self.active_view.as_str(),
+                LIST_MY_DAY
+                    | LIST_IMPORTANT
+                    | LIST_PLANNED
+                    | LIST_ASSIGNED
+                    | LIST_ALL
+                    | LIST_TASKS
+                    | LIST_COMPLETED
+            );
+            if !is_builtin
+                && !self
+                    .store
+                    .database()
+                    .lists
+                    .iter()
+                    .any(|l| l.id == self.active_view)
+            {
+                self.active_view = LIST_MY_DAY.to_string();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn switch_view(
+        &mut self,
+        view_name: Option<String>,
+        task_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reload_store(cx);
+        if let Some(raw) = view_name {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                self.active_view = Self::normalize_view_id(Some(trimmed));
+                self.status_notice = None;
+            }
+        }
+        if let Some(tid) = task_id {
+            let trimmed = tid.trim();
+            if !trimmed.is_empty() && self.store.get_task(trimmed).is_some() {
+                self.selected_task_id = Some(trimmed.to_string());
+                self.detail_sync_dirty = true;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_compact_topmost(&mut self, cx: &mut Context<Self>) {
+        let next = !self.compact_topmost;
+        self.compact_topmost = next;
+        self.active_popover = ActivePopover::None;
+        self.more_menu_delete_confirm = false;
+        if next {
+            self.import_panel_open = false;
+            self.status_notice = Some("已进入置顶微窗模式（按 Alt+向上 恢复完整窗口）".into());
+            let slot = self.saved_normal_rect.clone();
+            cx.spawn(async move |_, _| {
+                if let Some(saved) =
+                    enter_compact_topmost_window(TODO_WINDOW_TITLE, COMPACT_WIDTH_DIP, COMPACT_HEIGHT_DIP)
+                {
+                    if let Ok(mut g) = slot.lock() {
+                        *g = Some(saved);
+                    }
+                }
+            })
+            .detach();
+        } else {
+            self.status_notice = Some("已退出置顶微窗并恢复原窗口".into());
+            let saved = self
+                .saved_normal_rect
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
+            cx.spawn(async move |_, _| {
+                let _ = exit_compact_topmost_window(TODO_WINDOW_TITLE, saved);
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// 供命令行预览 (`--todo-compact` / `--todo-more` / `--todo-detail` / `--todo-preview-theme`) 自动化验收使用
+    pub fn apply_preview_flags(
+        &mut self,
+        compact: bool,
+        open_more: bool,
+        select_first: bool,
+        open_popover: Option<&str>,
+        preview_theme: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(th) = preview_theme.map(str::trim).filter(|s| !s.is_empty()) {
+            self.preview_theme_override = Some(th.to_string());
+        }
+        if select_first {
+            let (active, done) = self.query_visible_tasks();
+            if let Some(first) = active.first().or_else(|| done.first()) {
+                self.selected_task_id = Some(first.id.clone());
+                self.detail_sync_dirty = true;
+            }
+        }
+        if open_more {
+            self.active_popover = ActivePopover::ListMoreMenu;
+        } else if let Some(pop) = open_popover {
+            let today = Local::now().date_naive();
+            self.active_popover = match pop {
+                "reminder" => ActivePopover::Reminder,
+                "duedate" => ActivePopover::DueDate {
+                    year: today.year(),
+                    month: today.month(),
+                },
+                "recurrence" => ActivePopover::Recurrence,
+                "assignee" => ActivePopover::Assignee,
+                _ => ActivePopover::None,
+            };
+        }
+        if compact && !self.compact_topmost {
+            self.toggle_compact_topmost(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn is_active_view_custom_list(&self) -> bool {
+        self.store
+            .database()
+            .lists
+            .iter()
+            .any(|l| l.id == self.active_view)
+    }
+
+    pub(super) fn toggle_popover(&mut self, next: ActivePopover, cx: &mut Context<Self>) {
+        if self.active_popover == next {
+            self.active_popover = ActivePopover::None;
+        } else {
+            self.active_popover = next;
+        }
+        self.more_menu_delete_confirm = false;
+        cx.notify();
+    }
+
+    pub(super) fn prepare_reminder_editor(&mut self, current_reminder_at: &str) {
+        if let Some(dt) = parse_reminder_local_dt(current_reminder_at) {
+            self.rem_custom_date = dt.date_naive();
+            self.rem_custom_hour = dt.hour();
+            self.rem_custom_minute = dt.minute();
+        } else {
+            let now = Local::now();
+            self.rem_custom_date = now.date_naive();
+            self.rem_custom_hour = (now.hour() + 2).min(21);
+            self.rem_custom_minute = 0;
+        }
+    }
+
+    pub(super) fn begin_rename_active_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_active_view_custom_list() {
+            return;
+        }
+        let cur_name = self
+            .store
+            .database()
+            .lists
+            .iter()
+            .find(|l| l.id == self.active_view)
+            .map(|l| l.name.clone())
+            .unwrap_or_default();
+        self.active_popover = ActivePopover::None;
+        self.renaming_list_id = Some(self.active_view.clone());
+        self.rename_list_input.update(cx, |s, cx| {
+            s.set_value(cur_name, window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn commit_rename_list(&mut self, new_name: &str, cx: &mut Context<Self>) {
+        let Some(lid) = self.renaming_list_id.take() else {
+            return;
+        };
+        let clean = new_name.trim();
+        if !clean.is_empty() {
+            if let Ok(Some(updated)) = self.store.rename_list(&lid, clean) {
+                self.status_notice = Some(format!("已重命名为「{}」", updated.name));
+            }
+        }
+        cx.notify();
+    }
+
+    fn spawn_async_outcome_poller(&self, cx: &mut Context<Self>, max_ticks: usize) {
+        cx.spawn(async move |this, cx| {
+            for _ in 0..max_ticks {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let mut drained_any = false;
+                let ok = this
+                    .update(cx, |view, cx| {
+                        if view.drain_async_outcomes(cx) {
+                            drained_any = true;
+                        }
+                    })
+                    .is_ok();
+                if !ok || drained_any {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn push_async_outcome(queue: &Arc<Mutex<Vec<AsyncTodoOutcome>>>, item: AsyncTodoOutcome) {
+        if let Ok(mut g) = queue.lock() {
+            g.push(item);
+        }
+    }
+
+    fn drain_async_outcomes(&mut self, cx: &mut Context<Self>) -> bool {
+        let items: Vec<AsyncTodoOutcome> = self
+            .async_outcomes
+            .lock()
+            .ok()
+            .map(|mut g| g.drain(..).collect())
+            .unwrap_or_default();
+        if items.is_empty() {
+            return false;
+        }
+        for outcome in items {
+            match outcome {
+                AsyncTodoOutcome::ImportFileSelected(path_str) => {
+                    self.browsing_import_file = false;
+                    self.import_error = None;
+                    self.import_warnings_expanded = false;
+                    match import_from_file(&mut self.store, Path::new(&path_str)) {
+                        Ok(summary) => {
+                            self.status_notice =
+                                Some(format_import_notice("文件导入完成", &summary));
+                            self.last_import_summary = Some(summary);
+                            self.detail_sync_dirty = true;
+                        }
+                        Err(err) => {
+                            self.import_error = Some(friendly_backend_error(&err));
+                        }
+                    }
+                }
+                AsyncTodoOutcome::ImportFileCanceled => {
+                    self.browsing_import_file = false;
+                }
+                AsyncTodoOutcome::ImportFileFailed(err) => {
+                    self.browsing_import_file = false;
+                    self.import_error = Some(friendly_backend_error(&err));
+                }
+                AsyncTodoOutcome::AttachmentsPicked(task_id, paths) => {
+                    let mut added = 0usize;
+                    for p in paths {
+                        if self
+                            .store
+                            .add_local_file_attachment(&task_id, Path::new(&p), false)
+                            .is_ok()
+                        {
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        self.status_notice = Some(format!("已挂载 {added} 个本地文件引用"));
+                    }
+                }
+                AsyncTodoOutcome::ClipboardAttachmentSaved(task_id, kind, paths) => {
+                    let is_managed = kind == "image";
+                    let mut added = 0usize;
+                    for p in paths {
+                        if self
+                            .store
+                            .add_local_file_attachment(&task_id, Path::new(&p), is_managed)
+                            .is_ok()
+                        {
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        self.status_notice = Some(if is_managed {
+                            "已将剪贴板截图托管保存至任务附件".into()
+                        } else {
+                            format!("已从剪贴板挂载 {added} 个文件引用")
+                        });
+                    }
+                }
+                AsyncTodoOutcome::ThemeImagePicked(view_id, img_path) => {
+                    let theme_val = format!("image:{img_path}");
+                    if self.store.set_view_theme(&view_id, &theme_val).is_ok() {
+                        self.status_notice = Some("已应用自定义本地壁纸主题".into());
+                    }
+                }
+                AsyncTodoOutcome::ToastNotice(msg) => {
+                    self.status_notice = Some(msg);
+                }
+                AsyncTodoOutcome::ToastError(err) => {
+                    self.status_notice = Some(err);
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn attach_dropped_paths(
+        &mut self,
+        task_id: &str,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        let mut added = 0usize;
+        for p in paths {
+            if p.is_file()
+                && self
+                    .store
+                    .add_local_file_attachment(task_id, p.as_path(), false)
+                    .is_ok()
+            {
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.status_notice = Some(format!("已拖拽挂载 {added} 个文件引用"));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn trigger_browse_attachment_files(
+        &mut self,
+        task_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_ipc_connected() {
+            self.status_notice =
+                Some("独立离线模式无法唤起系统文件选择器，可直接拖拽文件进任务详情".into());
+            cx.notify();
+            return;
+        }
+        let tid = task_id.to_string();
+        let queue = self.async_outcomes.clone();
+        call_rpc("todo", "todo.browseAttachmentFiles", json!({}), move |val| {
+            let paths: Vec<String> = val
+                .get("paths")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !paths.is_empty() {
+                Self::push_async_outcome(&queue, AsyncTodoOutcome::AttachmentsPicked(tid, paths));
+            }
+        });
+        self.spawn_async_outcome_poller(cx, 6000);
+    }
+
+    pub(super) fn trigger_paste_clipboard_attachment(
+        &mut self,
+        task_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_ipc_connected() {
+            self.status_notice = Some("独立离线模式下暂不支持粘贴剪贴板位图".into());
+            cx.notify();
+            return;
+        }
+        let tid = task_id.to_string();
+        let queue = self.async_outcomes.clone();
+        call_rpc(
+            "todo",
+            "todo.saveClipboardAttachment",
+            json!({}),
+            move |val| {
+                let ok = val.get("success").and_then(Value::as_bool).unwrap_or(false);
+                if ok {
+                    let kind = val
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("files")
+                        .to_string();
+                    let paths: Vec<String> = val
+                        .get("paths")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Self::push_async_outcome(
+                        &queue,
+                        AsyncTodoOutcome::ClipboardAttachmentSaved(tid, kind, paths),
+                    );
+                } else {
+                    Self::push_async_outcome(
+                        &queue,
+                        AsyncTodoOutcome::ToastError(
+                            "剪贴板中未检测到截图或已复制的文件".into(),
+                        ),
+                    );
+                }
+            },
+        );
+        self.spawn_async_outcome_poller(cx, 200);
+    }
+
+    pub(super) fn trigger_browse_theme_image(&mut self, view_id: &str, cx: &mut Context<Self>) {
+        if !is_ipc_connected() {
+            self.status_notice = Some("请从 Tools3000 主程序启动待办以选择本地壁纸图片".into());
+            cx.notify();
+            return;
+        }
+        let vid = view_id.to_string();
+        let queue = self.async_outcomes.clone();
+        call_rpc("todo", "todo.browseThemeImage", json!({}), move |val| {
+            let path = val
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            if let Some(p) = path {
+                Self::push_async_outcome(&queue, AsyncTodoOutcome::ThemeImagePicked(vid, p));
+            }
+        });
+        self.spawn_async_outcome_poller(cx, 6000);
+    }
+
+    pub(super) fn open_attachment_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !Path::new(path).exists() {
+            self.status_notice = Some("原文件已被移动或删除，无法打开".into());
+            cx.notify();
+            return;
+        }
+        if is_ipc_connected() {
+            let queue = self.async_outcomes.clone();
+            call_rpc("todo", "todo.openAttachment", json!({ "path": path }), move |val| {
+                if !val.get("success").and_then(Value::as_bool).unwrap_or(false) {
+                    Self::push_async_outcome(
+                        &queue,
+                        AsyncTodoOutcome::ToastError("无法打开附件文件".into()),
+                    );
+                }
+            });
+            self.spawn_async_outcome_poller(cx, 60);
+        } else {
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "start", "", path])
+                .spawn();
+        }
+    }
+
+    pub(super) fn reveal_attachment_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !Path::new(path).exists() {
+            self.status_notice = Some("原文件已不存在".into());
+            cx.notify();
+            return;
+        }
+        if is_ipc_connected() {
+            call_rpc("todo", "todo.revealAttachment", json!({ "path": path }), |_| {});
+        } else {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(format!("/select,{path}"))
+                .spawn();
+        }
+    }
+
+    pub(super) fn print_active_list(&mut self, cx: &mut Context<Self>) {
+        let (title, _) = self.current_view_meta();
+        let (mut tasks, done) = self.query_visible_tasks();
+        tasks.extend(done);
+        let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
+        let resolved = ResolvedListTheme::resolve(&self.store.get_view_theme(&self.active_view), pal);
+        let html = export_list_to_printable_html(&title, &tasks, &resolved.accent_hex_css);
+        if is_ipc_connected() {
+            let queue = self.async_outcomes.clone();
+            call_rpc("todo", "todo.printHtml", json!({ "html": html }), move |val| {
+                if val.get("success").and_then(Value::as_bool).unwrap_or(false) {
+                    Self::push_async_outcome(
+                        &queue,
+                        AsyncTodoOutcome::ToastNotice("已打开打印预览（支持直接另存为 PDF）".into()),
+                    );
+                } else {
+                    Self::push_async_outcome(
+                        &queue,
+                        AsyncTodoOutcome::ToastError("打开打印页面失败".into()),
+                    );
+                }
+            });
+            self.spawn_async_outcome_poller(cx, 120);
+        } else {
+            let path = std::env::temp_dir().join(format!("tools3000_todo_print_{}.html", now_unix_ms()));
+            if std::fs::write(&path, html).is_ok() {
+                let _ = std::process::Command::new("cmd")
+                    .args(["/C", "start", "", &path.display().to_string()])
+                    .spawn();
+                self.status_notice = Some("已生成打印预览页面".into());
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn email_active_list(&mut self, cx: &mut Context<Self>) {
+        let (title, _) = self.current_view_meta();
+        let (mut tasks, done) = self.query_visible_tasks();
+        tasks.extend(done);
+        let body = export_list_to_plain_text(&title, &tasks);
+        let subject = format!("Tools3000 待办清单：{title}");
+        if is_ipc_connected() {
+            let queue = self.async_outcomes.clone();
+            call_rpc(
+                "todo",
+                "todo.openMailto",
+                json!({ "subject": subject, "body": body }),
+                move |val| {
+                    let ok = val.get("success").and_then(Value::as_bool).unwrap_or(false);
+                    let copied = val
+                        .get("truncatedCopied")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if ok {
+                        Self::push_async_outcome(
+                            &queue,
+                            AsyncTodoOutcome::ToastNotice(if copied {
+                                "已打开邮件客户端（清单较长，完整正文已复制，按 Ctrl+V 粘贴）".into()
+                            } else {
+                                "已调用默认邮件客户端准备发送列表".into()
+                            }),
+                        );
+                    } else {
+                        Self::push_async_outcome(
+                            &queue,
+                            AsyncTodoOutcome::ToastError("未检测到系统默认邮件客户端".into()),
+                        );
+                    }
+                },
+            );
+            self.spawn_async_outcome_poller(cx, 120);
+        } else {
+            cx.write_to_clipboard(ClipboardItem::new_string(body));
+            self.status_notice = Some("已复制邮件正文到剪贴板".into());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn copy_active_list_plain_text(&mut self, cx: &mut Context<Self>) {
+        let (title, _) = self.current_view_meta();
+        let (mut tasks, done) = self.query_visible_tasks();
+        tasks.extend(done);
+        let text = export_list_to_plain_text(&title, &tasks);
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        if is_ipc_connected() {
+            call_rpc("todo", "todo.copyText", json!({ "text": text }), |_| {});
+        }
+        self.status_notice = Some(format!("已复制「{title}」日报纯文本到剪贴板"));
+        cx.notify();
+    }
+
+    pub(super) fn create_shortcut_for_list(
+        &mut self,
+        list_id: &str,
+        list_name: &str,
+        desktop: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_ipc_connected() {
+            self.status_notice = Some("请从 Tools3000 主程序启动待办以创建系统快捷方式".into());
+            cx.notify();
+            return;
+        }
+        let queue = self.async_outcomes.clone();
+        call_rpc(
+            "todo",
+            "todo.pinListShortcut",
+            json!({
+                "listId": list_id,
+                "listName": list_name,
+                "desktop": desktop,
+                "reveal": true,
+            }),
+            move |val| {
+                if val.get("success").and_then(Value::as_bool).unwrap_or(false) {
+                    Self::push_async_outcome(
+                        &queue,
+                        AsyncTodoOutcome::ToastNotice(if desktop {
+                            "已在桌面创建清单直达快捷方式并定位".into()
+                        } else {
+                            "已在开始菜单程序目录创建快捷方式（右键可固定到开始屏幕/任务栏）".into()
+                        }),
+                    );
+                } else {
+                    Self::push_async_outcome(
+                        &queue,
+                        AsyncTodoOutcome::ToastError("创建快捷方式失败".into()),
+                    );
+                }
+            },
+        );
+        self.spawn_async_outcome_poller(cx, 120);
+    }
+
+    fn open_or_toggle_import_panel(&mut self, cx: &mut Context<Self>) {
+        self.import_panel_open = !self.import_panel_open;
+        if self.import_panel_open {
+            self.rescan_ms_todo_dbs(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn rescan_ms_todo_dbs(&mut self, cx: &mut Context<Self>) {
+        self.detected_ms_dbs = detect_microsoft_todo_local_dbs();
+        self.import_error = None;
+        cx.notify();
+    }
+
+    fn run_import_from_ms_db(&mut self, db_path: PathBuf, cx: &mut Context<Self>) {
+        self.import_error = None;
+        self.import_warnings_expanded = false;
+        match import_from_microsoft_todo_sqlite(&mut self.store, &db_path) {
+            Ok(summary) => {
+                self.status_notice = Some(format_import_notice("导入同步完成", &summary));
+                self.last_import_summary = Some(summary);
+                self.detail_sync_dirty = true;
+            }
+            Err(err) => {
+                self.import_error = Some(friendly_backend_error(&err));
+            }
+        }
+        cx.notify();
+    }
+
+    fn trigger_browse_import_file(&mut self, cx: &mut Context<Self>) {
+        if self.browsing_import_file {
+            return;
+        }
+        self.import_error = None;
+        if !is_ipc_connected() {
+            self.import_error = Some(
+                "当前为独立离线模式，请从 Tools3000 主程序启动待办以调用系统文件选择器".into(),
+            );
+            cx.notify();
+            return;
+        }
+
+        self.browsing_import_file = true;
+        let queue = self.async_outcomes.clone();
+        call_rpc("todo", "todo.browseImportFile", json!({}), move |val| {
+            let canceled = val
+                .get("canceled")
+                .or_else(|| val.get("cancelled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let path = val
+                .get("path")
+                .or_else(|| val.get("filePath"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let err = val
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+
+            let outcome = if let Some(p) = path {
+                AsyncTodoOutcome::ImportFileSelected(p)
+            } else if canceled {
+                AsyncTodoOutcome::ImportFileCanceled
+            } else if let Some(e) = err {
+                AsyncTodoOutcome::ImportFileFailed(e)
+            } else {
+                AsyncTodoOutcome::ImportFileCanceled
+            };
+            Self::push_async_outcome(&queue, outcome);
+        });
+        self.spawn_async_outcome_poller(cx, 6000);
+        cx.notify();
+    }
+
+    fn add_new_task(&mut self, title: &str) {
+        let list_id = match self.active_view.as_str() {
+            LIST_MY_DAY | LIST_IMPORTANT | LIST_PLANNED | LIST_ASSIGNED | LIST_ALL
+            | LIST_COMPLETED => LIST_TASKS.to_string(),
+            other => other.to_string(),
+        };
+        let params = QuickAddParams {
+            title: title.to_string(),
+            list_id,
+            in_my_day: self.active_view == LIST_MY_DAY,
+            important: self.active_view == LIST_IMPORTANT,
+            due_date: if self.active_view == LIST_PLANNED {
+                today_iso_date()
+            } else {
+                String::new()
+            },
+            assignee: if self.active_view == LIST_ASSIGNED {
+                "待指派".to_string()
+            } else {
+                String::new()
+            },
+            ..Default::default()
+        };
+        if let Ok(task) = self.store.add_task(params) {
+            self.status_notice = Some(format!("已创建任务「{}」", task.title));
+        }
+    }
+
+    fn select_task(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected_task_id = Some(id.to_string());
+        self.active_popover = ActivePopover::None;
+        if let Some(task) = self.store.get_task(id).cloned() {
+            let title = task.title.clone();
+            let note = task.note.clone();
+            self.detail_title_input
+                .update(cx, |s, cx| s.set_value(title, window, cx));
+            self.detail_note_input
+                .update(cx, |s, cx| s.set_value(note, window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn current_view_meta(&self) -> (String, &'static str) {
+        if !self.search_query.trim().is_empty() {
+            return (format!("搜索：{}", self.search_query.trim()), "search");
+        }
+        match self.active_view.as_str() {
+            LIST_MY_DAY => ("我的一天".into(), "sun"),
+            LIST_IMPORTANT => ("重要".into(), "star"),
+            LIST_PLANNED => ("已计划".into(), "calendar"),
+            LIST_ASSIGNED => ("委派跟进".into(), "user-check"),
+            LIST_ALL => ("全部任务".into(), "layout-grid"),
+            LIST_TASKS => ("收集箱".into(), "layers"),
+            LIST_COMPLETED => ("已完成".into(), "square-check"),
+            custom_id => {
+                let name = self
+                    .store
+                    .database()
+                    .lists
+                    .iter()
+                    .find(|l| l.id == custom_id)
+                    .map(|l| l.name.clone())
+                    .unwrap_or_else(|| "清单".into());
+                (name, "folder")
+            }
+        }
+    }
+
+    pub(super) fn query_visible_tasks(&self) -> (Vec<TodoTask>, Vec<TodoTask>) {
+        let q = self.search_query.trim();
+        let view_id = if !q.is_empty() {
+            LIST_ALL
+        } else {
+            self.active_view.as_str()
+        };
+        let all = self.store.query_tasks(view_id, q);
+        if self.active_view == LIST_COMPLETED && q.is_empty() {
+            (Vec::new(), all)
+        } else {
+            let active = all.iter().filter(|t| !t.completed).cloned().collect();
+            let done = all.iter().filter(|t| t.completed).cloned().collect();
+            (active, done)
+        }
+    }
+
+    fn render_import_panel(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let card = elevated_card(pal)
+            .mx(px(18.0))
+            .mt(px(10.0))
+            .p(px(14.0))
+            .gap(px(12.0))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .gap(px(9.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(px(28.0))
+                                    .rounded(px(R_CONTROL))
+                                    .bg(pal.surface_elevated)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        lucide_svg("download", 14.5).text_color(pal.text_secondary),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap(px(1.5))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child("从 Microsoft To Do 导入"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(pal.text_muted)
+                                            .child("无损迁移清单、主题色、任务、截止日、提醒、重要星标与子步骤"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        Button::new("close-import-panel")
+                            .ghost()
+                            .h(px(BTN_H_COMPACT))
+                            .px(px(7.0))
+                            .icon(t3k_btn_icon("x"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.import_panel_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .p(px(11.0))
+                    .rounded(px(R_CARD))
+                    .bg(pal.surface_elevated)
+                    .border_1()
+                    .border_color(pal.border_hairline)
+                    .gap(px(9.0))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                h_flex()
+                                    .gap(px(7.0))
+                                    .items_center()
+                                    .child(
+                                        lucide_svg("hard-drive", 14.0)
+                                            .text_color(pal.text_secondary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child("通道 1 · 本机客户端一键导入"),
+                                    ),
+                            )
+                            .child(
+                                Button::new("ms-todo-rescan")
+                                    .outline()
+                                    .h(px(BTN_H_COMPACT))
+                                    .px(px(9.0))
+                                    .icon(t3k_btn_icon("refresh-cw"))
+                                    .label("重新扫描")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.rescan_ms_todo_dbs(cx);
+                                    })),
+                            ),
+                    )
+                    .when(self.detected_ms_dbs.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .px(px(9.0))
+                                .py(px(7.0))
+                                .rounded(px(R_CONTROL))
+                                .bg(pal.surface_bg)
+                                .border_1()
+                                .border_color(pal.border_hairline)
+                                .text_size(px(12.0))
+                                .text_color(pal.text_secondary)
+                                .child("未检测到本机 Microsoft To Do 客户端缓存数据库，请使用下方「通道 2」导入导出文件。"),
+                        )
+                    })
+                    .children(self.detected_ms_dbs.iter().enumerate().map(|(idx, db)| {
+                        let path_clone = db.path.clone();
+                        let hint = if db.account_hint.trim().is_empty() {
+                            format!("本机账号库 #{}", idx + 1)
+                        } else {
+                            db.account_hint.clone()
+                        };
+                        let path_display = db.path.display().to_string();
+                        h_flex()
+                            .p(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.surface_bg)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .gap(px(2.0))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(7.0))
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .truncate()
+                                                    .child(hint),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px(px(6.5))
+                                                    .py(px(1.5))
+                                                    .rounded(px(4.0))
+                                                    .bg(pal.control_track)
+                                                    .text_size(px(11.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(format_file_size(db.size_bytes)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(pal.text_muted)
+                                            .truncate()
+                                            .child(path_display),
+                                    ),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("ms-db-import-{idx}")))
+                                    .primary()
+                                    .h(px(BTN_H_COMPACT))
+                                    .px(px(12.0))
+                                    .icon(t3k_btn_icon("download"))
+                                    .label("立即导入")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.run_import_from_ms_db(path_clone.clone(), cx);
+                                    })),
+                            )
+                    })),
+            )
+            .child(
+                h_flex()
+                    .p(px(11.0))
+                    .rounded(px(R_CARD))
+                    .bg(pal.surface_elevated)
+                    .border_1()
+                    .border_color(pal.border_hairline)
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.0))
+                            .child(
+                                h_flex()
+                                    .gap(px(7.0))
+                                    .items_center()
+                                    .child(
+                                        lucide_svg("folder-open", 14.0)
+                                            .text_color(pal.text_secondary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child("通道 2 · 通用导出文件导入"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(pal.text_muted)
+                                    .child("支持 Microsoft To Do / Graph JSON、CSV、Markdown 清单与 SQLite 数据库文件"),
+                            ),
+                    )
+                    .child(if self.browsing_import_file {
+                        h_flex()
+                            .gap(px(7.0))
+                            .items_center()
+                            .px(px(10.0))
+                            .h(px(BTN_H_STANDARD))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.control_track)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .child(Spinner::new().color(pal.accent))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child("等待选择文件..."),
+                            )
+                            .into_any_element()
+                    } else {
+                        Button::new("todo-browse-import-file")
+                            .outline()
+                            .h(px(BTN_H_STANDARD))
+                            .px(px(12.0))
+                            .icon(t3k_btn_icon("folder-open"))
+                            .label("选择导出文件")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.trigger_browse_import_file(cx);
+                            }))
+                            .into_any_element()
+                    }),
+            )
+            .when_some(self.import_error.clone(), |col, err| {
+                col.child(
+                    h_flex()
+                        .p(px(9.0))
+                        .rounded(px(R_CONTROL))
+                        .bg(hex_alpha(0xE11D48, if pal.dark { 0x1E } else { 0x0E }))
+                        .border_1()
+                        .border_color(hex_alpha(0xE11D48, if pal.dark { 0x4E } else { 0x3A }))
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(lucide_svg("circle-alert", 14.5).text_color(pal.danger))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.danger)
+                                .child(err),
+                        ),
+                )
+            })
+            .when_some(self.last_import_summary.clone(), |col, sum| {
+                let source = if sum.source_label.trim().is_empty() {
+                    "Microsoft To Do".to_string()
+                } else {
+                    sum.source_label.clone()
+                };
+                let warning_count = sum.warnings.len();
+                col.child(
+                    v_flex()
+                        .p(px(10.0))
+                        .rounded(px(R_CONTROL))
+                        .bg(pal.surface_elevated)
+                        .border_1()
+                        .border_color(hex_alpha(0x16803C, if pal.dark { 0x50 } else { 0x38 }))
+                        .gap(px(7.0))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    h_flex()
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .child(lucide_svg("check", 14.0).text_color(pal.success))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
+                                                .child(format!("导入完成 · 来源：{source}")),
+                                        ),
+                                )
+                                .when(warning_count > 0, |row| {
+                                    row.child(
+                                        Button::new("toggle-import-warnings")
+                                            .ghost()
+                                            .h(px(BTN_H_COMPACT))
+                                            .px(px(8.0))
+                                            .label(if self.import_warnings_expanded {
+                                                format!("收起 {warning_count} 条提示")
+                                            } else {
+                                                format!("查看 {warning_count} 条提示")
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.import_warnings_expanded =
+                                                    !this.import_warnings_expanded;
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex().gap(px(6.0)).flex_wrap().children(
+                                [
+                                    format!("新增清单 {}", sum.lists_imported),
+                                    format!("新增任务 {}", sum.tasks_imported),
+                                    format!("同步更新 {}", sum.tasks_updated),
+                                    format!("子步骤 {}", sum.steps_imported),
+                                    format!("附件 {}", sum.attachments_imported),
+                                    format!("跳过重复 {}", sum.skipped_duplicates),
+                                ]
+                                .into_iter()
+                                .map(|stat| {
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(2.5))
+                                        .rounded(px(4.0))
+                                        .bg(pal.surface_bg)
+                                        .border_1()
+                                        .border_color(pal.border_hairline)
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_secondary)
+                                        .child(stat)
+                                }),
+                            ),
+                        )
+                        .when(warning_count > 0 && self.import_warnings_expanded, |inner| {
+                            inner.child(
+                                v_flex()
+                                    .p(px(8.0))
+                                    .rounded(px(R_CONTROL))
+                                    .bg(pal.surface_bg)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .gap(px(4.0))
+                                    .children(sum.warnings.into_iter().map(|w| {
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(pal.text_secondary)
+                                            .child(format!("- {w}"))
+                                    })),
+                            )
+                        }),
+                )
+            });
+
+        animated_page_enter("todo-import-enter", card)
+    }
+
+    fn render_sidebar(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let counts = self.store.smart_counts();
+        let smart_items: &[(&str, &str, &str, usize)] = &[
+            (LIST_MY_DAY, "我的一天", "sun", counts.my_day),
+            (LIST_IMPORTANT, "重要", "star", counts.important),
+            (LIST_PLANNED, "已计划", "calendar", counts.planned),
+            (LIST_ASSIGNED, "委派跟进", "user-check", counts.assigned),
+            (LIST_ALL, "全部任务", "layout-grid", counts.all_active),
+            (LIST_TASKS, "收集箱", "layers", counts.tasks_inbox),
+            (LIST_COMPLETED, "已完成", "square-check", counts.completed),
+        ];
+        let custom_lists = self.store.database().lists.clone();
+
+        v_flex()
+            .w(px(220.0))
+            .h_full()
+            .flex_shrink_0()
+            .bg(pal.sidebar_bg)
+            .px(px(10.0))
+            .pt(px(4.0))
+            .pb(px(10.0))
+            .gap(px(8.0))
+            // 搜索框
+            .child(
+                h_flex()
+                    .h(px(29.0))
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .rounded(px(R_CONTROL))
+                    .bg(pal.surface_bg)
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .child(lucide_svg("search", 13.5).text_color(pal.text_muted))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.search_input)
+                                .appearance(false)
+                                .cleanable(true),
+                        ),
+                    ),
+            )
+            // 智能视图 + 自定义清单
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(2.0))
+                    .children(smart_items.iter().map(|(id, label, icon_name, count)| {
+                        let active =
+                            self.active_view == *id && self.search_query.trim().is_empty();
+                        let id_str = (*id).to_string();
+                        h_flex()
+                            .id(SharedString::from(format!("smart-{id}")))
+                            .relative()
+                            .h(px(30.0))
+                            .px(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .when(active, |el| {
+                                el.bg(pal.nav_active_bg)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .shadow(pill_shadows(pal.dark))
+                            })
+                            .when(!active, |el| {
+                                el.bg(gpui_kit::transparent_black())
+                                    .hover(|s| s.bg(pal.wash))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.active_view = id_str.clone();
+                                this.active_popover = ActivePopover::None;
+                                this.renaming_list_id = None;
+                                this.status_notice = None;
+                                cx.notify();
+                            }))
+                            .when(active, |row| {
+                                row.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(0.0))
+                                        .top(px(8.0))
+                                        .h(px(14.0))
+                                        .w(px(3.0))
+                                        .rounded(px(99.0))
+                                        .bg(pal.accent),
+                                )
+                            })
+                            .child(
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(mono_nav_icon(icon_name, active, pal, 14.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if active {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_secondary
+                                            })
+                                            .truncate()
+                                            .child(*label),
+                                    ),
+                            )
+                            .when(*count > 0, |el| {
+                                el.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if active {
+                                            pal.text_secondary
+                                        } else {
+                                            pal.text_muted
+                                        })
+                                        .child(count.to_string()),
+                                )
+                            })
+                    }))
+                    .child(div().my(px(6.0)).child(flat_divider(pal)))
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .pb(px(3.0))
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_muted)
+                            .child("自定义清单（右键更多操作）"),
+                    )
+                    .children(custom_lists.into_iter().map(|list| {
+                        let active =
+                            self.active_view == list.id && self.search_query.trim().is_empty();
+                        let lid_open = list.id.clone();
+                        let lid_ctx = list.id.clone();
+                        let lname_ctx = list.name.clone();
+                        let lid_menu = list.id.clone();
+                        let lname_menu = list.name.clone();
+                        let active_cnt = self.store.active_count_for_list(&list.id);
+                        let list_theme = ResolvedListTheme::resolve(&list.theme_id, pal);
+                        let has_custom_theme = !list.theme_id.trim().is_empty();
+
+                        h_flex()
+                            .id(SharedString::from(format!("clist-{}", list.id)))
+                            .relative()
+                            .h(px(30.0))
+                            .px(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .items_center()
+                            .justify_between()
+                            .gap(px(4.0))
+                            .cursor_pointer()
+                            .when(active, |el| {
+                                el.bg(pal.nav_active_bg)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .shadow(pill_shadows(pal.dark))
+                            })
+                            .when(!active, |el| {
+                                el.bg(gpui_kit::transparent_black())
+                                    .hover(|s| s.bg(pal.wash))
+                            })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.active_popover = ActivePopover::SidebarListMenu {
+                                        list_id: lid_ctx.clone(),
+                                        list_name: lname_ctx.clone(),
+                                    };
+                                    cx.notify();
+                                }),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.active_view = lid_open.clone();
+                                this.active_popover = ActivePopover::None;
+                                this.renaming_list_id = None;
+                                cx.notify();
+                            }))
+                            .when(active, |row| {
+                                row.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(0.0))
+                                        .top(px(8.0))
+                                        .h(px(14.0))
+                                        .w(px(3.0))
+                                        .rounded(px(99.0))
+                                        .bg(if has_custom_theme {
+                                            list_theme.dot_color
+                                        } else {
+                                            pal.accent
+                                        }),
+                                )
+                            })
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .child(if has_custom_theme {
+                                        div()
+                                            .size(px(14.0))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                div()
+                                                    .size(px(8.0))
+                                                    .rounded(px(99.0))
+                                                    .bg(list_theme.dot_color),
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        mono_nav_icon("folder", active, pal, 14.0).into_any_element()
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if active {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_secondary
+                                            })
+                                            .truncate()
+                                            .child(list.name),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(3.0))
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .when(active_cnt > 0, |r| {
+                                        r.child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(active_cnt.to_string()),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "list-more-{}",
+                                                list.id
+                                            )))
+                                            .size(px(20.0))
+                                            .rounded(px(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.active_popover =
+                                                    ActivePopover::SidebarListMenu {
+                                                        list_id: lid_menu.clone(),
+                                                        list_name: lname_menu.clone(),
+                                                    };
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                lucide_svg("ellipsis", 12.0)
+                                                    .text_color(pal.text_muted),
+                                            ),
+                                    ),
+                            )
+                    }))
+                    .overflow_y_scrollbar(),
+            )
+            // 底部新建清单 + Microsoft To Do 导入入口
+            .child(
+                v_flex()
+                    .gap(px(6.0))
+                    .child(flat_divider(pal))
+                    .child(
+                        h_flex()
+                            .h(px(28.0))
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(8.0))
+                            .rounded(px(R_CONTROL))
+                            .bg(pal.surface_bg)
+                            .border_1()
+                            .border_color(pal.border_subtle)
+                            .child(lucide_svg("plus", 13.5).text_color(pal.text_muted))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.new_list_input).appearance(false)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .id("sidebar-ms-todo-import")
+                            .w_full()
+                            .h(px(BTN_H_COMPACT))
+                            .px(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .gap(px(6.0))
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(if self.import_panel_open {
+                                pal.control_active
+                            } else {
+                                pal.surface_bg
+                            })
+                            .border_1()
+                            .border_color(if self.import_panel_open {
+                                pal.border_strong
+                            } else {
+                                pal.border_subtle
+                            })
+                            .hover(|s| s.bg(pal.wash_strong))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_or_toggle_import_panel(cx);
+                            }))
+                            .child(lucide_svg("download", 13.0).text_color(pal.text_secondary))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_primary)
+                                    .truncate()
+                                    .child("从 Microsoft To Do 导入"),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_task_row(
+        &self,
+        task: &TodoTask,
+        show_divider: bool,
+        list_theme: &ResolvedListTheme,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.selected_task_id.as_deref() == Some(task.id.as_str());
+        let tid_select = task.id.clone();
+        let tid_toggle = task.id.clone();
+        let tid_star = task.id.clone();
+        let steps_total = task.steps.len();
+        let steps_done = task.steps.iter().filter(|s| s.completed).count();
+        let attachments_len = task.attachments.len();
+        let has_note = !task.note.trim().is_empty();
+        let has_recurrence = task.recurrence != RecurrenceRule::None;
+        let has_assignee = !task.assignee.trim().is_empty();
+        let now = Local::now();
+        let (due_label, due_urgency) = describe_due_date(&task.due_date, now.date_naive());
+        let rem_info = format_reminder_display(&task.reminder_at, now);
+        let rec_summary = format_recurrence_summary_zh(
+            task.recurrence,
+            task.recurrence_interval,
+            &task.recurrence_weekdays,
+        );
+
+        let show_meta = due_urgency != DueUrgency::None
+            || rem_info.is_some()
+            || has_assignee
+            || steps_total > 0
+            || attachments_len > 0
+            || has_note
+            || !task.tags.is_empty()
+            || (task.in_my_day && self.active_view != LIST_MY_DAY)
+            || has_recurrence;
+
+        let immersive = list_theme.immersive_canvas;
+        let row_bg = if selected {
+            list_theme.task_card_selected
+        } else {
+            list_theme.task_card_bg
+        };
+        let row_hover = if selected {
+            list_theme.task_card_selected
+        } else {
+            list_theme.task_card_hover
+        };
+
+        let due_color = match due_urgency {
+            DueUrgency::Overdue => pal.danger,
+            DueUrgency::Today => pal.accent_text,
+            DueUrgency::Tomorrow => pal.warning,
+            DueUrgency::Upcoming | DueUrgency::None => pal.text_secondary,
+        };
+
+        v_flex()
+            .w_full()
+            .when(immersive, |c| c.px(px(14.0)).py(px(2.5)))
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("task-{}", task.id)))
+                    .relative()
+                    .w_full()
+                    .min_h(px(42.0))
+                    .px(px(if immersive { 13.0 } else { 18.0 }))
+                    .py(px(8.0))
+                    .when(immersive, |r| {
+                        r.rounded(px(9.0))
+                            .border_1()
+                            .border_color(if selected {
+                                pal.accent
+                            } else {
+                                list_theme.task_card_border
+                            })
+                            .shadow(pill_shadows(pal.dark))
+                    })
+                    .bg(row_bg)
+                    .hover(move |s| s.bg(row_hover))
+                    .items_center()
+                    .gap(px(10.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.compact_topmost {
+                            this.toggle_compact_topmost(cx);
+                        }
+                        this.select_task(&tid_select, window, cx);
+                    }))
+                    .when(selected && !immersive, |row| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .left(px(0.0))
+                                .top(px(8.0))
+                                .bottom(px(8.0))
+                                .w(px(3.0))
+                                .rounded(px(99.0))
+                                .bg(pal.accent),
+                        )
+                    })
+                    // 圆形勾选框
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("chk-{}", task.id)))
+                            .size(px(18.0))
+                            .flex_shrink_0()
+                            .rounded(px(99.0))
+                            .border_1()
+                            .border_color(if task.completed {
+                                pal.success
+                            } else {
+                                pal.border_strong
+                            })
+                            .bg(if task.completed {
+                                pal.success
+                            } else {
+                                gpui_kit::transparent_black()
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let _ = this.store.toggle_completed(&tid_toggle);
+                                cx.notify();
+                            }))
+                            .when(task.completed, |d| {
+                                d.child(lucide_svg("check", 11.0).text_color(pal.on_accent))
+                            }),
+                    )
+                    // 标题与精炼元数据徽标
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if task.completed {
+                                        pal.text_muted
+                                    } else {
+                                        pal.text_primary
+                                    })
+                                    .when(task.completed, |d| d.line_through())
+                                    .truncate()
+                                    .child(
+                                        task.title
+                                            .replace("\r\n", " ")
+                                            .replace(['\r', '\n'], " "),
+                                    ),
+                            )
+                            .when(show_meta, |col| {
+                                col.child(
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .flex_wrap()
+                                        .items_center()
+                                        .when(
+                                            task.in_my_day && self.active_view != LIST_MY_DAY,
+                                            |row| {
+                                                row.child(
+                                                    h_flex()
+                                                        .gap(px(3.5))
+                                                        .items_center()
+                                                        .child(
+                                                            lucide_svg("sun", 11.0)
+                                                                .text_color(pal.warning),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.5))
+                                                                .text_color(pal.text_secondary)
+                                                                .child("我的一天"),
+                                                        ),
+                                                )
+                                            },
+                                        )
+                                        .when(due_urgency != DueUrgency::None, |row| {
+                                            row.child(
+                                                h_flex()
+                                                    .gap(px(3.5))
+                                                    .items_center()
+                                                    .child(
+                                                        lucide_svg("calendar", 11.0)
+                                                            .text_color(due_color),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .font_weight(if due_urgency == DueUrgency::Overdue {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::MEDIUM
+                                                            })
+                                                            .text_color(due_color)
+                                                            .child(due_label.clone()),
+                                                    ),
+                                            )
+                                        })
+                                        .when_some(rem_info.clone(), |row, (rem_lbl, rem_ov)| {
+                                            let c = if rem_ov && !task.completed {
+                                                pal.danger
+                                            } else {
+                                                pal.accent_text
+                                            };
+                                            row.child(
+                                                h_flex()
+                                                    .gap(px(3.5))
+                                                    .items_center()
+                                                    .child(lucide_svg("alarm-clock", 11.0).text_color(c))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .text_color(c)
+                                                            .child(rem_lbl),
+                                                    ),
+                                            )
+                                        })
+                                        .when(has_assignee, |row| {
+                                            row.child(
+                                                h_flex()
+                                                    .px(px(5.5))
+                                                    .py(px(1.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(hex_alpha(
+                                                        0x2563EB,
+                                                        if pal.dark { 0x22 } else { 0x10 },
+                                                    ))
+                                                    .gap(px(3.5))
+                                                    .items_center()
+                                                    .child(
+                                                        lucide_svg("user-check", 10.5)
+                                                            .text_color(pal.accent_text),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.accent_text)
+                                                            .child(task.assignee.clone()),
+                                                    ),
+                                            )
+                                        })
+                                        .when(has_recurrence, |row| {
+                                            row.child(
+                                                h_flex()
+                                                    .gap(px(3.5))
+                                                    .items_center()
+                                                    .child(
+                                                        lucide_svg("repeat", 11.0)
+                                                            .text_color(pal.text_muted),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .text_color(pal.text_muted)
+                                                            .child(rec_summary.clone()),
+                                                    ),
+                                            )
+                                        })
+                                        .when(steps_total > 0, |row| {
+                                            row.child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(pal.text_muted)
+                                                    .child(format!("步骤 {steps_done}/{steps_total}")),
+                                            )
+                                        })
+                                        .when(attachments_len > 0, |row| {
+                                            row.child(
+                                                h_flex()
+                                                    .gap(px(3.5))
+                                                    .items_center()
+                                                    .child(
+                                                        lucide_svg("paperclip", 11.0)
+                                                            .text_color(pal.text_muted),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .text_color(pal.text_muted)
+                                                            .child(format!("附件 {attachments_len}")),
+                                                    ),
+                                            )
+                                        })
+                                        .when(has_note, |row| {
+                                            row.child(
+                                                h_flex()
+                                                    .gap(px(3.0))
+                                                    .items_center()
+                                                    .child(
+                                                        lucide_svg("file-text", 11.0)
+                                                            .text_color(pal.text_muted),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .text_color(pal.text_muted)
+                                                            .child("备注"),
+                                                    ),
+                                            )
+                                        })
+                                        .children(task.tags.iter().map(|tag| {
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(pal.control_track)
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child(format!("#{tag}"))
+                                        })),
+                                )
+                            }),
+                    )
+                    // 重要星标
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("star-{}", task.id)))
+                            .size(px(24.0))
+                            .flex_shrink_0()
+                            .rounded(px(R_CONTROL))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(if task.important {
+                                hex_alpha(0xD97706, if pal.dark { 0x22 } else { 0x12 })
+                            } else {
+                                gpui_kit::transparent_black()
+                            })
+                            .hover(|s| s.bg(pal.wash_strong))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let _ = this.store.toggle_important(&tid_star);
+                                cx.notify();
+                            }))
+                            .child(lucide_svg("star", 14.0).text_color(if task.important {
+                                pal.warning
+                            } else {
+                                pal.text_muted
+                            })),
+                    ),
+            )
+            .when(show_divider && !immersive, |col| {
+                col.child(div().px(px(18.0)).child(flat_divider(pal)))
+            })
+    }
+}
+
+impl Render for TodoAppView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let live_search = self.search_input.read(cx).value().to_string();
+        if live_search != self.search_query {
+            self.search_query = live_search;
+        }
+        let _ = self.drain_async_outcomes(cx);
+        if self.detail_sync_dirty {
+            self.detail_sync_dirty = false;
+            if let Some(sel_id) = self.selected_task_id.clone() {
+                if let Some(task) = self.store.get_task(&sel_id).cloned() {
+                    let cur_title = self.detail_title_input.read(cx).value().to_string();
+                    if cur_title != task.title {
+                        let t = task.title.clone();
+                        self.detail_title_input
+                            .update(cx, |s, cx| s.set_value(t, window, cx));
+                    }
+                    let cur_note = self.detail_note_input.read(cx).value().to_string();
+                    if cur_note != task.note {
+                        let n = task.note.clone();
+                        self.detail_note_input
+                            .update(cx, |s, cx| s.set_value(n, window, cx));
+                    }
+                }
+            }
+        }
+
+        let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
+        let (active_tasks, done_tasks) = self.query_visible_tasks();
+        let active_len = active_tasks.len();
+        let done_len = done_tasks.len();
+        let total_in_view = active_len + done_len;
+        let done_ratio = if total_in_view == 0 {
+            0.0f32
+        } else {
+            (done_len as f32 / total_in_view as f32).clamp(0.0, 1.0)
+        };
+        let global_counts = self.store.smart_counts();
+        let (view_title, view_icon) = self.current_view_meta();
+        let selected_task = if self.compact_topmost {
+            None
+        } else {
+            self.selected_task_id
+                .as_deref()
+                .and_then(|id| self.store.get_task(id).cloned())
+        };
+
+        let active_theme_id = self
+            .preview_theme_override
+            .clone()
+            .unwrap_or_else(|| self.store.get_view_theme(&self.active_view));
+        let list_theme = ResolvedListTheme::resolve(&active_theme_id, pal);
+        let (cur_sort, cur_sort_asc) = self.store.get_view_sort(&self.active_view);
+        let is_renaming_here = self.renaming_list_id.as_deref() == Some(self.active_view.as_str());
+        let immersive = list_theme.immersive_canvas;
+        let active_view_for_sort = self.active_view.clone();
+        let active_view_for_clear_sort = self.active_view.clone();
+        let can_rename_header = self.is_active_view_custom_list() && self.search_query.trim().is_empty();
+
+        // 主任务纸面容器（承载独立主题三层画布背景 + 页头 + 排序条 + 快添栏 + 任务列表）
+        let main_surface = div()
+            .relative()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .min_h_0()
+            .rounded(px(R_CARD))
+            .border_1()
+            .border_color(pal.border_subtle)
+            .overflow_hidden()
+            .child(render_list_theme_backdrop(&list_theme, self.dark))
+            .child(
+                v_flex()
+                    .relative()
+                    .size_full()
+                    // 列表页头
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .flex_shrink_0()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .px(px(if self.compact_topmost { 14.0 } else { 20.0 }))
+                                    .pt(px(if self.compact_topmost { 11.0 } else { 15.0 }))
+                                    .pb(px(10.0))
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(10.0))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(3.0))
+                                            .child(if is_renaming_here {
+                                                h_flex()
+                                                    .gap(px(6.0))
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .px(px(8.0))
+                                                            .py(px(3.0))
+                                                            .rounded(px(R_CONTROL))
+                                                            .bg(pal.surface_bg)
+                                                            .border_1()
+                                                            .border_color(pal.accent)
+                                                            .child(
+                                                                Input::new(&self.rename_list_input)
+                                                                    .appearance(false),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        Button::new("rename-save-btn")
+                                                            .primary()
+                                                            .h(px(BTN_H_COMPACT))
+                                                            .px(px(9.0))
+                                                            .label("保存")
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                let v = this
+                                                                    .rename_list_input
+                                                                    .read(cx)
+                                                                    .value()
+                                                                    .to_string();
+                                                                this.commit_rename_list(&v, cx);
+                                                            })),
+                                                    )
+                                                    .into_any_element()
+                                            } else {
+                                                h_flex()
+                                                    .id("todo-list-title-btn")
+                                                    .gap(px(8.0))
+                                                    .items_center()
+                                                    .when(can_rename_header, |el| {
+                                                        el.cursor_pointer()
+                                                            .tooltip(|w, cx| {
+                                                                Tooltip::new("点击重命名此清单")
+                                                                    .build(w, cx)
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.begin_rename_active_list(
+                                                                        window, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                    })
+                                                    .child(
+                                                        lucide_svg(
+                                                            view_icon,
+                                                            if self.compact_topmost { 16.0 } else { 18.0 },
+                                                        )
+                                                        .text_color(list_theme.header_text),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(if self.compact_topmost {
+                                                                16.5
+                                                            } else {
+                                                                20.0
+                                                            }))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(list_theme.header_text)
+                                                            .truncate()
+                                                            .child(view_title.clone()),
+                                                    )
+                                                    .into_any_element()
+                                            })
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(list_theme.header_subtext)
+                                                    .truncate()
+                                                    .child(if self.compact_topmost {
+                                                        format!(
+                                                            "进行中 {active_len} · 已完成 {done_len}"
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "{} · 进行中 {} 项 · 已完成 {} 项",
+                                                            today_iso_date(),
+                                                            active_len,
+                                                            done_len
+                                                        )
+                                                    }),
+                                            ),
+                                    )
+                                    // 右上角动作集群：保持在顶部 (Alt+向上) + ... 更多菜单（含排序/主题/打印/邮件/固定/删除）
+                                    .child(
+                                        h_flex()
+                                            .gap(px(6.0))
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            // 1. 保持在顶部 (Alt+向上) — 1:1 复刻截图 2
+                                            .child(
+                                                div()
+                                                    .id("todo-keep-on-top-btn")
+                                                    .h(px(30.0))
+                                                    .px(px(8.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .bg(if self.compact_topmost {
+                                                        pal.accent
+                                                    } else {
+                                                        list_theme.header_btn_bg
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if self.compact_topmost {
+                                                        pal.accent
+                                                    } else {
+                                                        list_theme.header_btn_border
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .gap(px(5.0))
+                                                    .cursor_pointer()
+                                                    .hover({
+                                                        let hb = list_theme.header_btn_hover;
+                                                        let acc = pal.accent;
+                                                        let cmp = self.compact_topmost;
+                                                        move |s| s.bg(if cmp { acc } else { hb })
+                                                    })
+                                                    .tooltip({
+                                                        let tip = if self.compact_topmost {
+                                                            "退出置顶微窗并恢复原窗 (Alt+向上)"
+                                                        } else {
+                                                            "保持在顶部 (Alt+向上)"
+                                                        };
+                                                        move |w, cx| Tooltip::new(tip).build(w, cx)
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.toggle_compact_topmost(cx);
+                                                    }))
+                                                    .child(
+                                                        lucide_svg("picture-in-picture-2", 14.5)
+                                                            .text_color(if self.compact_topmost {
+                                                                pal.on_accent
+                                                            } else {
+                                                                list_theme.header_text
+                                                            }),
+                                                    )
+                                                    .when(self.compact_topmost, |b| {
+                                                        b.child(
+                                                            div()
+                                                                .text_size(px(11.5))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.on_accent)
+                                                                .child("还原"),
+                                                        )
+                                                    }),
+                                            )
+                                            // 2. `...` 列表更多菜单 — 1:1 复刻截图 3
+                                            .child(
+                                                div()
+                                                    .id("todo-list-more-btn")
+                                                    .size(px(30.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .bg(if matches!(
+                                                        self.active_popover,
+                                                        ActivePopover::ListMoreMenu
+                                                    ) {
+                                                        list_theme.header_btn_hover
+                                                    } else {
+                                                        list_theme.header_btn_bg
+                                                    })
+                                                    .border_1()
+                                                    .border_color(list_theme.header_btn_border)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .hover({
+                                                        let hb = list_theme.header_btn_hover;
+                                                        move |s| s.bg(hb)
+                                                    })
+                                                    .tooltip(|w, cx| {
+                                                        Tooltip::new("列表选项：重命名、排序、主题、打印与快捷方式")
+                                                            .build(w, cx)
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.toggle_popover(
+                                                            ActivePopover::ListMoreMenu,
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child(
+                                                        lucide_svg("ellipsis", 16.0)
+                                                            .text_color(list_theme.header_text),
+                                                    ),
+                                            ),
+                                    ),
+                            )
+                            // 活跃排序指示条（当非默认排序时常驻页头下方，一键反转升降序或清除）
+                            .when(cur_sort != TodoSortBy::Default, |hdr| {
+                                hdr.child(
+                                    h_flex()
+                                        .px(px(if self.compact_topmost { 14.0 } else { 20.0 }))
+                                        .pb(px(8.0))
+                                        .child(
+                                            h_flex()
+                                                .px(px(9.0))
+                                                .py(px(3.5))
+                                                .rounded(px(99.0))
+                                                .bg(if immersive {
+                                                    rgba(0x00000042).into()
+                                                } else {
+                                                    pal.surface_elevated
+                                                })
+                                                .border_1()
+                                                .border_color(if immersive {
+                                                    rgba(0xFFFFFF36).into()
+                                                } else {
+                                                    pal.border_hairline
+                                                })
+                                                .gap(px(6.0))
+                                                .items_center()
+                                                .child(
+                                                    h_flex()
+                                                        .id("sort-pill-flip")
+                                                        .gap(px(5.0))
+                                                        .items_center()
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let _ = this.store.set_view_sort(
+                                                                &active_view_for_sort,
+                                                                cur_sort,
+                                                                !cur_sort_asc,
+                                                            );
+                                                            cx.notify();
+                                                        }))
+                                                        .child(
+                                                            lucide_svg(
+                                                                if cur_sort_asc {
+                                                                    "arrow-up"
+                                                                } else {
+                                                                    "arrow-down"
+                                                                },
+                                                                12.0,
+                                                            )
+                                                            .text_color(list_theme.header_text),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.5))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(list_theme.header_text)
+                                                                .child(format!(
+                                                                    "按{}排序",
+                                                                    cur_sort.label_zh()
+                                                                )),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("sort-pill-clear")
+                                                        .size(px(16.0))
+                                                        .rounded(px(99.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(rgba(0xFFFFFF2A)))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let _ = this.store.set_view_sort(
+                                                                &active_view_for_clear_sort,
+                                                                TodoSortBy::Default,
+                                                                false,
+                                                            );
+                                                            cx.notify();
+                                                        }))
+                                                        .child(
+                                                            lucide_svg("x", 11.0)
+                                                                .text_color(list_theme.header_subtext),
+                                                        ),
+                                                ),
+                                        ),
+                                )
+                            })
+                            // 2px 极细完成进度条
+                            .when(total_in_view > 0, |hdr| {
+                                hdr.child(
+                                    div()
+                                        .w_full()
+                                        .h(px(2.0))
+                                        .bg(if immersive {
+                                            rgba(0xFFFFFF2A).into()
+                                        } else {
+                                            pal.divider
+                                        })
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(gpui_kit::relative(done_ratio))
+                                                .bg(if immersive {
+                                                    rgba(0xFFFFFFCC).into()
+                                                } else {
+                                                    pal.accent
+                                                }),
+                                        ),
+                                )
+                            })
+                            .when(total_in_view == 0 && !immersive, |hdr| {
+                                hdr.child(flat_divider(pal))
+                            }),
+                    )
+                    // Microsoft To Do 导入内嵌面板
+                    .when(self.import_panel_open && !self.compact_topmost, |col| {
+                        col.child(self.render_import_panel(pal, cx))
+                    })
+                    // 快捷添加任务栏（沉浸式主题下自动变为通透浮起玻璃输入条）
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_shrink_0()
+                            .when(immersive, |w| w.px(px(14.0)).pt(px(10.0)).pb(px(6.0)))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .px(px(if immersive { 12.0 } else { 18.0 }))
+                                    .py(px(7.0))
+                                    .gap(px(9.0))
+                                    .items_center()
+                                    .when(immersive, |bar| {
+                                        bar.rounded(px(9.0))
+                                            .bg(list_theme.task_card_bg)
+                                            .border_1()
+                                            .border_color(list_theme.task_card_border)
+                                            .shadow(pill_shadows(pal.dark))
+                                    })
+                                    .child(lucide_svg("plus", 15.5).text_color(pal.accent_text))
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Input::new(&self.new_task_input).appearance(false),
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new("todo-quick-add")
+                                            .outline()
+                                            .h(px(BTN_H_COMPACT))
+                                            .px(px(10.0))
+                                            .label("添加")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let raw = this
+                                                    .new_task_input
+                                                    .read(cx)
+                                                    .value()
+                                                    .trim()
+                                                    .to_string();
+                                                if raw.is_empty() {
+                                                    this.status_notice =
+                                                        Some("请先输入任务标题".into());
+                                                    this.new_task_input.update(cx, |s, cx| {
+                                                        s.focus(window, cx);
+                                                    });
+                                                    cx.notify();
+                                                } else {
+                                                    this.add_new_task(&raw);
+                                                    this.new_task_input.update(cx, |s, cx| {
+                                                        s.set_value("", window, cx);
+                                                    });
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .when(!immersive, |col| col.child(flat_divider(pal)))
+                    // 任务列表滚动区
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .when(immersive, |c| c.py(px(4.0)))
+                            .when(active_len == 0 && done_len == 0, |col| {
+                                col.child(
+                                    v_flex()
+                                        .flex_1()
+                                        .items_center()
+                                        .justify_center()
+                                        .py(px(48.0))
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .size(px(42.0))
+                                                .rounded(px(R_CARD))
+                                                .bg(if immersive {
+                                                    rgba(0x00000030).into()
+                                                } else {
+                                                    pal.surface_elevated
+                                                })
+                                                .border_1()
+                                                .border_color(if immersive {
+                                                    rgba(0xFFFFFF33).into()
+                                                } else {
+                                                    pal.border_hairline
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(
+                                                    lucide_svg("square-check", 19.0)
+                                                        .text_color(list_theme.header_text),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(14.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(list_theme.header_text)
+                                                .child("当前清单一片清净"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(list_theme.header_subtext)
+                                                .child("在上方输入任务名称并按回车，支持 #标签 自动归类"),
+                                        ),
+                                )
+                            })
+                            .children(active_tasks.iter().enumerate().map(|(idx, t)| {
+                                let show_div = idx + 1 < active_len;
+                                self.render_task_row(t, show_div, &list_theme, pal, cx)
+                            }))
+                            .when(done_len > 0, |col| {
+                                col.child(
+                                    h_flex()
+                                        .id("toggle-done-sec")
+                                        .w_full()
+                                        .px(px(18.0))
+                                        .pt(px(12.0))
+                                        .pb(px(6.0))
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_completed = !this.show_completed;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            h_flex()
+                                                .gap(px(5.0))
+                                                .items_center()
+                                                .when(immersive, |pill| {
+                                                    pill.px(px(9.0))
+                                                        .py(px(3.0))
+                                                        .rounded(px(99.0))
+                                                        .bg(rgba(0x00000038))
+                                                })
+                                                .child(
+                                                    lucide_svg(
+                                                        if self.show_completed {
+                                                            "chevron-down"
+                                                        } else {
+                                                            "chevron-right"
+                                                        },
+                                                        13.5,
+                                                    )
+                                                    .text_color(list_theme.header_subtext),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(list_theme.header_text)
+                                                        .child(format!("已完成 ({done_len})")),
+                                                ),
+                                        ),
+                                )
+                                .when(self.show_completed, |c2| {
+                                    c2.children(done_tasks.iter().enumerate().map(|(idx, t)| {
+                                        let show_div = idx + 1 < done_len;
+                                        self.render_task_row(t, show_div, &list_theme, pal, cx)
+                                    }))
+                                })
+                            })
+                            .overflow_y_scrollbar(),
+                    ),
+            );
+
+        let active_popover_layer = self.render_active_popover(pal, cx);
+
+        div()
+            .relative()
+            .size_full()
+            .bg(pal.window_bg)
+            .text_color(pal.text_primary)
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if let Some(tid) = this.selected_task_id.clone() {
+                    this.attach_dropped_paths(&tid, paths.paths(), cx);
+                }
+            }))
+            .child(
+                v_flex()
+                    .size_full()
+                    // 1. 36px 无缝顶栏
+                    .child(
+                        TitleBar::new().child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .pr(px(8.0))
+                                .child(
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .child(tools3000_brand_logo(17.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
+                                                .child(if self.compact_topmost {
+                                                    "To Do · 置顶"
+                                                } else {
+                                                    "Tools3000 To Do"
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .when(!self.compact_topmost, |row| {
+                                            row.child(
+                                                titlebar_clickable(
+                                                    h_flex()
+                                                        .id("todo-top-import")
+                                                        .h(px(BTN_H_COMPACT))
+                                                        .px(px(9.0))
+                                                        .rounded(px(R_CONTROL))
+                                                        .gap(px(5.0))
+                                                        .items_center()
+                                                        .cursor_pointer()
+                                                        .bg(if self.import_panel_open {
+                                                            pal.control_active
+                                                        } else {
+                                                            gpui_kit::transparent_black()
+                                                        })
+                                                        .border_1()
+                                                        .border_color(if self.import_panel_open {
+                                                            pal.border_strong
+                                                        } else {
+                                                            gpui_kit::transparent_black()
+                                                        })
+                                                        .hover(|s| s.bg(pal.wash_strong)),
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_or_toggle_import_panel(cx);
+                                                }))
+                                                .child(
+                                                    lucide_svg("download", 13.5)
+                                                        .text_color(pal.text_secondary),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_primary)
+                                                        .child("导入待办"),
+                                                ),
+                                            )
+                                            .child(
+                                                titlebar_clickable(
+                                                    h_flex()
+                                                        .id("todo-top-export-md")
+                                                        .h(px(BTN_H_COMPACT))
+                                                        .px(px(9.0))
+                                                        .rounded(px(R_CONTROL))
+                                                        .gap(px(5.0))
+                                                        .items_center()
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(pal.wash_strong)),
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let md =
+                                                        export_to_markdown(this.store.database());
+                                                    let path = TodoStore::default_data_dir().join(
+                                                        format!(
+                                                            "todo_export_{}.md",
+                                                            today_iso_date()
+                                                        ),
+                                                    );
+                                                    if std::fs::write(&path, md).is_ok() {
+                                                        this.status_notice = Some(format!(
+                                                            "已导出全库至 {}",
+                                                            path.display()
+                                                        ));
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    lucide_svg("upload", 13.5)
+                                                        .text_color(pal.text_secondary),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_primary)
+                                                        .child("备份"),
+                                                ),
+                                            )
+                                        })
+                                        .child(
+                                            titlebar_clickable(
+                                                div()
+                                                    .id("todo-toggle-theme")
+                                                    .size(px(BTN_H_COMPACT))
+                                                    .rounded(px(R_CONTROL))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(pal.wash_strong)),
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.set_appearance(
+                                                    !this.dark,
+                                                    this.accent.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                lucide_svg(
+                                                    if self.dark { "sun" } else { "moon" },
+                                                    14.0,
+                                                )
+                                                .text_color(pal.text_secondary),
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    )
+                    // 2. 主体三栏区（置顶微窗模式自动收起左侧栏与右侧详情栏，极致专注）
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .items_stretch()
+                            .overflow_hidden()
+                            .when(!self.compact_topmost, |row| {
+                                row.child(self.render_sidebar(pal, cx))
+                            })
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .h_full()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .items_stretch()
+                                    .px(px(if self.compact_topmost { 4.0 } else { 0.0 }))
+                                    .pr(px(4.0))
+                                    .pb(px(4.0))
+                                    .gap(px(6.0))
+                                    .child(main_surface)
+                                    .when_some(selected_task, |row, task| {
+                                        row.child(self.render_detail_pane(&task, pal, cx))
+                                    }),
+                            ),
+                    )
+                    // 3. 底部状态栏（置顶微窗隐藏以节省垂直空间）
+                    .when(!self.compact_topmost, |col| {
+                        col.child(
+                            desktop_status_bar(pal)
+                                .child(
+                                    h_flex()
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .size(px(6.0))
+                                                .rounded(px(99.0))
+                                                .bg(pal.success),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .truncate()
+                                                .child(if let Some(msg) = &self.status_notice {
+                                                    msg.clone()
+                                                } else {
+                                                    format!(
+                                                        "WAL 本地已同步 · 待办 {} 项 · 委派 {} 项 · 已完成 {} 项",
+                                                        global_counts.all_active,
+                                                        global_counts.assigned,
+                                                        global_counts.completed
+                                                    )
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(11.0))
+                                        .text_color(pal.text_muted)
+                                        .child("Alt+向上 保持在顶部 · 支持拖放文件与 Ctrl+V 贴图"),
+                                ),
+                        )
+                    }),
+            )
+            // 悬浮弹出层（提醒/迷你日历/重复/跟进人/移动清单/...菜单/侧栏右键菜单）
+            .when_some(active_popover_layer, |root, overlay| root.child(overlay))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_view_id_handles_all_smart_views_and_custom_lists() {
+        assert_eq!(TodoAppView::normalize_view_id(None), LIST_MY_DAY);
+        assert_eq!(TodoAppView::normalize_view_id(Some("assigned")), LIST_ASSIGNED);
+        assert_eq!(TodoAppView::normalize_view_id(Some("delegated")), LIST_ASSIGNED);
+        assert_eq!(TodoAppView::normalize_view_id(Some("list_abc")), "list_abc");
+    }
+}

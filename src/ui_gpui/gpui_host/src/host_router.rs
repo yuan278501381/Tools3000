@@ -37,7 +37,14 @@ pub enum HostUiCommand {
         folder_scope: Option<String>,
         is_toggle: bool,
     },
-    ShowTodo { view: Option<String> },
+    ShowTodo {
+        view: Option<String>,
+        task_id: Option<String>,
+    },
+    ShowTodoReminder {
+        payload: Value,
+    },
+    ReloadTodo,
     ToggleTray { anchor: TrayAnchorSpec },
     HideTray,
     ShowSuperPanel {
@@ -133,8 +140,25 @@ fn handle_envelope(env: HostEnvelope) {
                 .payload
                 .get("view")
                 .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .map(|s| s.to_string());
-            push_host_command(HostUiCommand::ShowTodo { view });
+            let task_id = env
+                .payload
+                .get("taskId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            push_host_command(HostUiCommand::ShowTodo { view, task_id });
+        }
+        ("todo", "reminderDue") => {
+            push_host_command(HostUiCommand::ShowTodoReminder {
+                payload: env.payload.clone(),
+            });
+        }
+        ("todo", "reload") => {
+            push_host_command(HostUiCommand::ReloadTodo);
         }
         ("tray", "toggle") | ("tray", "show") => {
             let anchor = TrayAnchorSpec {

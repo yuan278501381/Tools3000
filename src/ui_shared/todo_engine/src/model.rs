@@ -1,13 +1,18 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// model.rs — 纯 Rust 待办领域模型（完整覆盖 Microsoft To Do 核心数据结构）
+// model.rs — 纯 Rust 待办领域模型（完整覆盖并超越 Microsoft To Do 核心数据结构）
 // ─────────────────────────────────────────────────────────────────────────────
 
-use chrono::{Datelike, Duration, Local, NaiveDate, Utc, Weekday};
-use serde::{Deserialize, Serialize};
+use chrono::{Datelike, DateTime, Duration, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc, Weekday};
+use serde::de::{self, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashMap;
+use std::fmt;
+use std::path::Path;
 
 pub const LIST_MY_DAY: &str = "my_day";
 pub const LIST_IMPORTANT: &str = "important";
 pub const LIST_PLANNED: &str = "planned";
+pub const LIST_ASSIGNED: &str = "assigned";
 pub const LIST_ALL: &str = "all";
 pub const LIST_TASKS: &str = "tasks";
 pub const LIST_COMPLETED: &str = "completed";
@@ -21,6 +26,7 @@ pub enum RecurrenceRule {
     Weekdays,
     Weekly,
     Monthly,
+    Yearly,
 }
 
 impl RecurrenceRule {
@@ -30,6 +36,7 @@ impl RecurrenceRule {
             "weekdays" | "workdays" => Self::Weekdays,
             "weekly" => Self::Weekly,
             "monthly" => Self::Monthly,
+            "yearly" | "annual" | "annually" => Self::Yearly,
             _ => Self::None,
         }
     }
@@ -41,27 +48,69 @@ impl RecurrenceRule {
             Self::Weekdays => "weekdays",
             Self::Weekly => "weekly",
             Self::Monthly => "monthly",
+            Self::Yearly => "yearly",
         }
     }
 
     pub fn next_due_date(self, base_date: NaiveDate) -> Option<NaiveDate> {
+        self.next_due_date_with_options(base_date, 1, &[])
+    }
+
+    /// 支持自定义间隔（每 N 天/周/月/年）及每周指定星期几（1=周一 .. 7=周日）的精确下次截止日推导
+    pub fn next_due_date_with_options(
+        self,
+        base_date: NaiveDate,
+        interval: u32,
+        weekdays: &[u8],
+    ) -> Option<NaiveDate> {
+        let step = interval.max(1) as i64;
         match self {
             Self::None => None,
-            Self::Daily => Some(base_date + Duration::days(1)),
+            Self::Daily => Some(base_date + Duration::days(step)),
             Self::Weekdays => {
-                let mut next = base_date + Duration::days(1);
-                while matches!(next.weekday(), Weekday::Sat | Weekday::Sun) {
+                let mut next = base_date;
+                let mut remaining = step;
+                while remaining > 0 {
                     next += Duration::days(1);
+                    if !matches!(next.weekday(), Weekday::Sat | Weekday::Sun) {
+                        remaining -= 1;
+                    }
                 }
                 Some(next)
             }
-            Self::Weekly => Some(base_date + Duration::days(7)),
+            Self::Weekly => {
+                let mut days: Vec<u8> = weekdays
+                    .iter()
+                    .copied()
+                    .filter(|&d| (1..=7).contains(&d))
+                    .collect();
+                days.sort_unstable();
+                days.dedup();
+                if !days.is_empty() {
+                    let cur_wd = base_date.weekday().number_from_monday() as u8;
+                    if let Some(&later_wd) = days.iter().find(|&&d| d > cur_wd) {
+                        return Some(base_date + Duration::days((later_wd - cur_wd) as i64));
+                    }
+                    let days_to_next_monday = (8 - cur_wd) as i64;
+                    let first_wd = days[0];
+                    let extra_weeks = (step - 1) * 7;
+                    return Some(
+                        base_date + Duration::days(days_to_next_monday + extra_weeks + (first_wd - 1) as i64),
+                    );
+                }
+                Some(base_date + Duration::days(7 * step))
+            }
             Self::Monthly => {
-                let (y, m) = if base_date.month() == 12 {
-                    (base_date.year() + 1, 1)
-                } else {
-                    (base_date.year(), base_date.month() + 1)
-                };
+                let total_months = (base_date.year() as i64 * 12) + (base_date.month() as i64 - 1) + step;
+                let y = total_months.div_euclid(12) as i32;
+                let m = (total_months.rem_euclid(12) + 1) as u32;
+                let max_day = days_in_month(y, m);
+                let day = base_date.day().min(max_day);
+                NaiveDate::from_ymd_opt(y, m, day)
+            }
+            Self::Yearly => {
+                let y = base_date.year() + step as i32;
+                let m = base_date.month();
                 let max_day = days_in_month(y, m);
                 let day = base_date.day().min(max_day);
                 NaiveDate::from_ymd_opt(y, m, day)
@@ -70,7 +119,7 @@ impl RecurrenceRule {
     }
 }
 
-fn days_in_month(year: i32, month: u32) -> u32 {
+pub fn days_in_month(year: i32, month: u32) -> u32 {
     let next_month_first = if month == 12 {
         NaiveDate::from_ymd_opt(year + 1, 1, 1)
     } else {
@@ -83,11 +132,206 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoSortBy {
+    #[default]
+    Default,
+    Importance,
+    DueDate,
+    MyDay,
+    Alphabetical,
+    CreatedAt,
+}
+
+impl TodoSortBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Importance => "importance",
+            Self::DueDate => "due_date",
+            Self::MyDay => "my_day",
+            Self::Alphabetical => "alphabetical",
+            Self::CreatedAt => "created_at",
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Default => "默认顺序",
+            Self::Importance => "重要性",
+            Self::DueDate => "截止日期",
+            Self::MyDay => "已添加到「我的一天」",
+            Self::Alphabetical => "按字母顺序",
+            Self::CreatedAt => "创建日期",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ListViewPref {
+    #[serde(default)]
+    pub theme_id: String,
+    #[serde(default)]
+    pub sort_by: TodoSortBy,
+    #[serde(default)]
+    pub sort_asc: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TodoStep {
     pub id: String,
     pub title: String,
     pub completed: bool,
+}
+
+/// 结构化本地/托管/导入附件实体（向下 100% 兼容历史纯文件名字符串反序列化）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoAttachment {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub is_managed_copy: bool,
+    #[serde(default)]
+    pub added_at: i64,
+}
+
+impl TodoAttachment {
+    pub fn from_local_path(id: String, path: &Path, is_managed_copy: bool) -> Self {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| path.display().to_string());
+        let size_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        Self {
+            id,
+            name,
+            path: path.display().to_string(),
+            size_bytes,
+            is_managed_copy,
+            added_at: now_unix_ms(),
+        }
+    }
+
+    pub fn from_legacy_name(id: String, raw: String) -> Self {
+        let trimmed = raw.trim().to_string();
+        let looks_like_path =
+            trimmed.contains('\\') || trimmed.contains('/') || (trimmed.len() >= 3 && trimmed.as_bytes()[1] == b':');
+        if looks_like_path {
+            let p = Path::new(&trimmed);
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| trimmed.clone());
+            let size_bytes = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            Self {
+                id,
+                name,
+                path: trimmed,
+                size_bytes,
+                is_managed_copy: false,
+                added_at: 0,
+            }
+        } else {
+            Self {
+                id,
+                name: trimmed,
+                path: String::new(),
+                size_bytes: 0,
+                is_managed_copy: false,
+                added_at: 0,
+            }
+        }
+    }
+
+    pub fn is_image(&self) -> bool {
+        let ext = Path::new(&self.name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif")
+    }
+
+    pub fn exists_locally(&self) -> bool {
+        !self.path.trim().is_empty() && Path::new(&self.path).is_file()
+    }
+
+    pub fn dedup_key(&self) -> String {
+        if !self.path.trim().is_empty() {
+            self.path.trim().to_ascii_lowercase()
+        } else {
+            self.name.trim().to_ascii_lowercase()
+        }
+    }
+}
+
+fn deserialize_attachments<'de, D>(deserializer: D) -> Result<Vec<TodoAttachment>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum AttachmentItem {
+        Legacy(String),
+        Rich(TodoAttachment),
+    }
+
+    struct AttSeqVisitor;
+
+    impl<'de> Visitor<'de> for AttSeqVisitor {
+        type Value = Vec<TodoAttachment>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a sequence of attachment strings or objects")
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: SeqAccess<'de>,
+        {
+            let mut out = Vec::new();
+            let mut idx = 0usize;
+            while let Some(item) = seq.next_element::<AttachmentItem>()? {
+                idx += 1;
+                match item {
+                    AttachmentItem::Legacy(s) => {
+                        if !s.trim().is_empty() {
+                            out.push(TodoAttachment::from_legacy_name(
+                                format!("att_legacy_{idx}"),
+                                s,
+                            ));
+                        }
+                    }
+                    AttachmentItem::Rich(mut att) => {
+                        if att.id.trim().is_empty() {
+                            att.id = format!("att_{idx}");
+                        }
+                        if att.name.trim().is_empty() && !att.path.trim().is_empty() {
+                            att.name = Path::new(&att.path)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| att.path.clone());
+                        }
+                        if !att.name.trim().is_empty() {
+                            out.push(att);
+                        }
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer
+        .deserialize_seq(AttSeqVisitor)
+        .or_else(|e| Err(de::Error::custom(e)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +346,12 @@ pub struct TodoList {
     pub created_at: i64,
     #[serde(default)]
     pub position: String,
+    #[serde(default)]
+    pub theme_id: String,
+    #[serde(default)]
+    pub sort_by: TodoSortBy,
+    #[serde(default)]
+    pub sort_asc: bool,
 }
 
 fn default_list_color() -> String {
@@ -110,6 +360,10 @@ fn default_list_color() -> String {
 
 fn default_list_icon() -> String {
     "list".to_string()
+}
+
+fn default_recurrence_interval() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,7 +387,15 @@ pub struct TodoTask {
     #[serde(default)]
     pub reminder_at: String,
     #[serde(default)]
+    pub reminder_dismissed_at: String,
+    #[serde(default)]
     pub recurrence: RecurrenceRule,
+    #[serde(default = "default_recurrence_interval")]
+    pub recurrence_interval: u32,
+    #[serde(default)]
+    pub recurrence_weekdays: Vec<u8>,
+    #[serde(default)]
+    pub assignee: String,
     #[serde(default)]
     pub steps: Vec<TodoStep>,
     #[serde(default)]
@@ -150,8 +412,8 @@ pub struct TodoTask {
     pub completed_at: Option<i64>,
     #[serde(default)]
     pub position: String,
-    #[serde(default)]
-    pub attachments: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_attachments")]
+    pub attachments: Vec<TodoAttachment>,
 }
 
 fn default_tasks_list_id() -> String {
@@ -166,18 +428,21 @@ pub struct TodoDatabase {
     pub lists: Vec<TodoList>,
     #[serde(default)]
     pub tasks: Vec<TodoTask>,
+    #[serde(default)]
+    pub view_prefs: HashMap<String, ListViewPref>,
 }
 
 fn default_schema_version() -> u32 {
-    1
+    2
 }
 
 impl Default for TodoDatabase {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             lists: Vec::new(),
             tasks: Vec::new(),
+            view_prefs: HashMap::new(),
         }
     }
 }
@@ -187,9 +452,28 @@ pub struct SmartCounts {
     pub my_day: usize,
     pub important: usize,
     pub planned: usize,
+    pub assigned: usize,
     pub all_active: usize,
     pub tasks_inbox: usize,
     pub completed: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DueUrgency {
+    None,
+    Overdue,
+    Today,
+    Tomorrow,
+    Upcoming,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarDayCell {
+    pub date: NaiveDate,
+    pub iso: String,
+    pub day: u32,
+    pub in_current_month: bool,
+    pub is_today: bool,
 }
 
 pub fn today_iso_date() -> String {
@@ -210,6 +494,156 @@ pub fn now_utc_rfc3339() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
+/// 解析本地或 RFC3339 格式的提醒时间为本地 DateTime<Local>
+pub fn parse_reminder_local_dt(raw: &str) -> Option<DateTime<Local>> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.with_timezone(&Local));
+    }
+    const LOCAL_FMTS: &[&str] = &[
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+    ];
+    for fmt in LOCAL_FMTS {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(s, fmt) {
+            if let Some(dt) = Local.from_local_datetime(&ndt).earliest() {
+                return Some(dt);
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_reminder_unix_ms(raw: &str) -> Option<i64> {
+    parse_reminder_local_dt(raw).map(|dt| dt.timestamp_millis())
+}
+
+pub fn format_reminder_local_input(dt: DateTime<Local>) -> String {
+    dt.format("%Y-%m-%d %H:%M").to_string()
+}
+
+/// 人性化提醒展示文案与是否已到点/逾期状态
+pub fn format_reminder_display(raw: &str, now: DateTime<Local>) -> Option<(String, bool)> {
+    let dt = parse_reminder_local_dt(raw)?;
+    let today = now.date_naive();
+    let target_day = dt.date_naive();
+    let hm = dt.format("%H:%M").to_string();
+    let day_label = if target_day == today {
+        format!("今天 {hm}")
+    } else if target_day == today + Duration::days(1) {
+        format!("明天 {hm}")
+    } else if target_day == today - Duration::days(1) {
+        format!("昨天 {hm}")
+    } else if target_day.year() == today.year() {
+        format!("{}月{}日 {hm}", target_day.month(), target_day.day())
+    } else {
+        format!("{} {hm}", target_day.format("%Y-%m-%d"))
+    };
+    Some((day_label, dt <= now))
+}
+
+/// 生成「今天晚些时候」默认提醒时间（向上取整点 + 2 小时；若已晚于 20:00 则顺延至明天 09:00）
+pub fn suggested_later_today_reminder(now: DateTime<Local>) -> String {
+    let cur_hour = now.hour();
+    let target = if cur_hour < 20 {
+        let next_hour = (cur_hour + 2).min(21);
+        now.date_naive().and_hms_opt(next_hour, 0, 0)
+    } else {
+        (now.date_naive() + Duration::days(1)).and_hms_opt(9, 0, 0)
+    };
+    if let Some(ndt) = target {
+        if let Some(dt) = Local.from_local_datetime(&ndt).earliest() {
+            return format_reminder_local_input(dt);
+        }
+    }
+    format_reminder_local_input(now + Duration::hours(2))
+}
+
+/// 生成下一个指定星期几的 09:00 提醒（如“下周一 09:00”）
+pub fn suggested_next_monday_reminder(now: DateTime<Local>) -> String {
+    let cur_wd = now.date_naive().weekday().number_from_monday() as i64;
+    let delta = 8 - cur_wd;
+    let mon = now.date_naive() + Duration::days(delta);
+    format!("{} 09:00", mon.format("%Y-%m-%d"))
+}
+
+pub fn snooze_reminder_from(now: DateTime<Local>, minutes: i64) -> String {
+    format_reminder_local_input(now + Duration::minutes(minutes.max(1)))
+}
+
+/// 重复任务滚出下一期时，保持原提醒时刻 (HH:MM) 顺延到下一期截止日
+pub fn shift_reminder_for_next_due(old_reminder_at: &str, next_due: NaiveDate) -> String {
+    let Some(dt) = parse_reminder_local_dt(old_reminder_at) else {
+        return String::new();
+    };
+    format!("{} {:02}:{:02}", next_due.format("%Y-%m-%d"), dt.hour(), dt.minute())
+}
+
+/// 人性化截止日期描述与紧急程度分级
+pub fn describe_due_date(due_date: &str, today: NaiveDate) -> (String, DueUrgency) {
+    let trimmed = due_date.trim();
+    if trimmed.is_empty() {
+        return (String::new(), DueUrgency::None);
+    }
+    let Some(due) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").ok() else {
+        return (trimmed.to_string(), DueUrgency::Upcoming);
+    };
+    let delta = (due - today).num_days();
+    if delta < 0 {
+        let label = if delta == -1 {
+            "昨天逾期".to_string()
+        } else {
+            format!("逾期 {} 天 · {}", -delta, due.format("%m/%d"))
+        };
+        (label, DueUrgency::Overdue)
+    } else if delta == 0 {
+        ("今天".to_string(), DueUrgency::Today)
+    } else if delta == 1 {
+        ("明天".to_string(), DueUrgency::Tomorrow)
+    } else if delta <= 6 {
+        let wd = match due.weekday() {
+            Weekday::Mon => "周一",
+            Weekday::Tue => "周二",
+            Weekday::Wed => "周三",
+            Weekday::Thu => "周四",
+            Weekday::Fri => "周五",
+            Weekday::Sat => "周六",
+            Weekday::Sun => "周日",
+        };
+        (format!("{wd} ({})", due.format("%m/%d")), DueUrgency::Upcoming)
+    } else if due.year() == today.year() {
+        (format!("{}月{}日", due.month(), due.day()), DueUrgency::Upcoming)
+    } else {
+        (trimmed.to_string(), DueUrgency::Upcoming)
+    }
+}
+
+/// 构建 6×7 周一为首日的标准月历网格（共 42 格）
+pub fn build_month_calendar(year: i32, month: u32, today: NaiveDate) -> Vec<CalendarDayCell> {
+    let Some(first) = NaiveDate::from_ymd_opt(year, month.clamp(1, 12), 1) else {
+        return Vec::new();
+    };
+    let leading = (first.weekday().number_from_monday() - 1) as i64;
+    let start = first - Duration::days(leading);
+    (0..42)
+        .map(|offset| {
+            let d = start + Duration::days(offset);
+            CalendarDayCell {
+                date: d,
+                iso: d.format("%Y-%m-%d").to_string(),
+                day: d.day(),
+                in_current_month: d.year() == year && d.month() == month,
+                is_today: d == today,
+            }
+        })
+        .collect()
+}
+
 /// 自动从任务标题中提取 #标签（中英文与数字/连字符）
 pub fn extract_hashtags(title: &str) -> Vec<String> {
     let mut tags = Vec::new();
@@ -225,4 +659,73 @@ pub fn extract_hashtags(title: &str) -> Vec<String> {
         }
     }
     tags
+}
+
+/// 格式化重复规则自然中文说明（支持自定义间隔与每周星期组合）
+pub fn format_recurrence_summary_zh(
+    rule: RecurrenceRule,
+    interval: u32,
+    weekdays: &[u8],
+) -> String {
+    let n = interval.max(1);
+    match rule {
+        RecurrenceRule::None => "不重复".to_string(),
+        RecurrenceRule::Daily => {
+            if n == 1 {
+                "每天".to_string()
+            } else {
+                format!("每 {n} 天")
+            }
+        }
+        RecurrenceRule::Weekdays => "工作日".to_string(),
+        RecurrenceRule::Weekly => {
+            let wd_str = if weekdays.is_empty() {
+                String::new()
+            } else {
+                let mut sorted: Vec<u8> = weekdays
+                    .iter()
+                    .copied()
+                    .filter(|&d| (1..=7).contains(&d))
+                    .collect();
+                sorted.sort_unstable();
+                sorted.dedup();
+                let labels: Vec<&str> = sorted
+                    .into_iter()
+                    .map(|d| match d {
+                        1 => "一",
+                        2 => "二",
+                        3 => "三",
+                        4 => "四",
+                        5 => "五",
+                        6 => "六",
+                        _ => "日",
+                    })
+                    .collect();
+                if labels.is_empty() {
+                    String::new()
+                } else {
+                    format!("（周{}）", labels.join("、"))
+                }
+            };
+            if n == 1 {
+                format!("每周{wd_str}")
+            } else {
+                format!("每 {n} 周{wd_str}")
+            }
+        }
+        RecurrenceRule::Monthly => {
+            if n == 1 {
+                "每月".to_string()
+            } else {
+                format!("每 {n} 月")
+            }
+        }
+        RecurrenceRule::Yearly => {
+            if n == 1 {
+                "每年".to_string()
+            } else {
+                format!("每 {n} 年")
+            }
+        }
+    }
 }

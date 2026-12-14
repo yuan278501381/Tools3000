@@ -39,20 +39,24 @@ use crate::theme_bridge::{
 use crate::views::search_view::SearchAppView;
 use crate::views::settings_view::SettingsAppView;
 use crate::views::superpanel_view::{SuperPanelView, SUPERPANEL_WINDOW_TITLE};
-use crate::views::todo_view::TodoAppView;
+use crate::views::todo::reminder_popup::{
+    ReminderCardPayload, TodoReminderView, REMINDER_HEIGHT_DIP, REMINDER_WIDTH_DIP,
+    REMINDER_WINDOW_TITLE,
+};
+use crate::views::todo::{TodoAppView, TODO_WINDOW_TITLE};
 use crate::views::tray_view::{
     TrayMenuView, TRAY_DEFAULT_HEIGHT_DIP, TRAY_DEFAULT_WIDTH_DIP, TRAY_WINDOW_TITLE,
 };
 use crate::window_shell::{
     build_app_window_options, build_floating_popup_options, build_search_window_options,
     configure_gpu_fallback_before_app_start, current_working_set_mb, hide_own_window_by_title,
-    is_own_window_visible, place_and_focus_popup_window, reveal_and_focus_own_window,
-    sync_own_window_backdrop_by_title, GpuiHostDiagnostics,
+    is_own_window_visible, place_and_focus_popup_window, place_bottom_right_toast_window,
+    reveal_and_focus_own_window, sync_own_window_backdrop_by_title, GpuiHostDiagnostics,
 };
 
 const TITLE_SETTINGS: &str = "Tools3000 设置中心";
 const TITLE_SEARCH: &str = "Tools3000 全局秒搜";
-const TITLE_TODO: &str = "Tools3000 To Do";
+const TITLE_TODO: &str = TODO_WINDOW_TITLE;
 
 const TRAY_WIDTH_DIP: f32 = TRAY_DEFAULT_WIDTH_DIP;
 const TRAY_HEIGHT_DIP: f32 = TRAY_DEFAULT_HEIGHT_DIP;
@@ -86,11 +90,13 @@ struct OpenWindows {
     settings: Option<(AnyWindowHandle, Entity<SettingsAppView>)>,
     search: Option<(AnyWindowHandle, Entity<SearchAppView>)>,
     todo: Option<(AnyWindowHandle, Entity<TodoAppView>)>,
+    reminder: Option<(AnyWindowHandle, Entity<TodoReminderView>)>,
     tray: Option<(AnyWindowHandle, Entity<TrayMenuView>)>,
     superpanel: Option<(AnyWindowHandle, Entity<SuperPanelView>)>,
     opening_settings: bool,
     opening_search: bool,
     opening_todo: bool,
+    opening_reminder: bool,
     opening_tray: bool,
     opening_superpanel: bool,
 }
@@ -105,6 +111,9 @@ impl OpenWindows {
         }
         if self.todo.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.todo = None;
+        }
+        if self.reminder.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
+            self.reminder = None;
         }
         if self.tray.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.tray = None;
@@ -234,6 +243,7 @@ fn open_or_focus_search(
 fn open_or_focus_todo(
     wins: Rc<RefCell<OpenWindows>>,
     view_name: Option<String>,
+    task_id: Option<String>,
     dark: bool,
     accent: String,
     cx: &mut App,
@@ -241,9 +251,10 @@ fn open_or_focus_todo(
     let existing = wins.borrow().todo.clone();
     if let Some((handle, view)) = existing {
         let target_view = view_name.clone();
+        let target_task = task_id.clone();
         if handle
             .update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.switch_view(target_view, cx));
+                view.update(cx, |v, cx| v.switch_view(target_view, target_task, cx));
                 window.activate_window();
             })
             .is_ok()
@@ -258,10 +269,35 @@ fn open_or_focus_todo(
     }
     wins.borrow_mut().opening_todo = true;
 
-    let opts = build_app_window_options(TITLE_TODO, 1080.0, 700.0, 780.0, 520.0, cx);
+    let preview_compact = has_flag("--todo-compact");
+    let preview_more = has_flag("--todo-more");
+    let preview_detail = has_flag("--todo-detail");
+    let preview_popover = parse_flag_value("--todo-popover");
+    let preview_theme = parse_flag_value("--todo-preview-theme");
+
+    // 最小宽设为 330px，确保「保持在顶部 (Alt+向上)」画中画专注微窗可无阻收缩至 368×596 DIP
+    let opts = build_app_window_options(TITLE_TODO, 1120.0, 720.0, 330.0, 420.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
-        cx.new(|cx| TodoAppView::new(view_name, dark, accent, window, cx))
+        cx.new(|cx| {
+            let mut v = TodoAppView::new(view_name, task_id, dark, accent, window, cx);
+            if preview_compact
+                || preview_more
+                || preview_detail
+                || preview_popover.is_some()
+                || preview_theme.is_some()
+            {
+                v.apply_preview_flags(
+                    preview_compact,
+                    preview_more,
+                    preview_detail,
+                    preview_popover.as_deref(),
+                    preview_theme.as_deref(),
+                    cx,
+                );
+            }
+            v
+        })
     });
     cx.spawn(async move |_| {
         let res = task.await;
@@ -272,6 +308,64 @@ fn open_or_focus_todo(
             drop(guard);
             reveal_and_focus_own_window(TITLE_TODO);
             sync_own_window_backdrop_by_title(TITLE_TODO, dark, current_surface_material());
+        }
+    })
+    .detach();
+}
+
+fn show_todo_reminder_window(
+    wins: Rc<RefCell<OpenWindows>>,
+    payload: Value,
+    dark: bool,
+    accent: String,
+    cx: &mut App,
+) {
+    let card_data = ReminderCardPayload::from_json(&payload);
+    let existing = wins.borrow().reminder.clone();
+    if let Some((handle, view)) = existing {
+        let data_clone = card_data.clone();
+        let ok = handle
+            .update(cx, |_, _, cx| {
+                view.update(cx, |v, cx| v.update_payload(data_clone, cx));
+            })
+            .is_ok();
+        if ok {
+            let _ = place_bottom_right_toast_window(
+                REMINDER_WINDOW_TITLE,
+                REMINDER_WIDTH_DIP,
+                REMINDER_HEIGHT_DIP,
+            );
+            return;
+        }
+        wins.borrow_mut().reminder = None;
+    }
+    if wins.borrow().opening_reminder {
+        return;
+    }
+    wins.borrow_mut().opening_reminder = true;
+
+    let opts = build_floating_popup_options(
+        REMINDER_WINDOW_TITLE,
+        REMINDER_WIDTH_DIP,
+        REMINDER_HEIGHT_DIP,
+        cx,
+    );
+    let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        apply_gpui_theme(dark, &accent, Some(window), cx);
+        cx.new(|cx| TodoReminderView::new(card_data, dark, accent, window, cx))
+    });
+    cx.spawn(async move |_| {
+        let res = task.await;
+        let mut guard = wins.borrow_mut();
+        guard.opening_reminder = false;
+        if let Ok(pair) = res {
+            guard.reminder = Some(pair);
+            drop(guard);
+            let _ = place_bottom_right_toast_window(
+                REMINDER_WINDOW_TITLE,
+                REMINDER_WIDTH_DIP,
+                REMINDER_HEIGHT_DIP,
+            );
         }
     })
     .detach();
@@ -508,9 +602,33 @@ fn main() {
                 .unwrap_or_else(|| if ipc_ok { "ipc".into() } else { "settings".into() });
 
             let initial_page = parse_flag_value("--page");
+            let initial_todo_view = parse_flag_value("--todo-view");
             match open_mode.as_str() {
                 "todo" => {
-                    open_or_focus_todo(wins.clone(), None, initial_dark, initial_accent.clone(), cx);
+                    open_or_focus_todo(
+                        wins.clone(),
+                        initial_todo_view,
+                        None,
+                        initial_dark,
+                        initial_accent.clone(),
+                        cx,
+                    );
+                }
+                "reminder" => {
+                    show_todo_reminder_window(
+                        wins.clone(),
+                        json!({
+                            "taskId": "preview_rem",
+                            "listId": "my_day",
+                            "title": "核对季度版本发布清单与客户演示材料",
+                            "dueDate": "2026-12-14",
+                            "reminderAt": "2026-12-14 14:30",
+                            "assignee": "陈工",
+                        }),
+                        initial_dark,
+                        initial_accent.clone(),
+                        cx,
+                    );
                 }
                 "search" => {
                     open_or_focus_search(wins.clone(), None, None, false, initial_dark, initial_accent.clone(), cx);
@@ -554,7 +672,7 @@ fn main() {
                         initial_accent.clone(),
                         cx,
                     );
-                    open_or_focus_todo(wins.clone(), None, initial_dark, initial_accent.clone(), cx);
+                    open_or_focus_todo(wins.clone(), None, None, initial_dark, initial_accent.clone(), cx);
                     open_or_focus_search(wins.clone(), None, None, false, initial_dark, initial_accent.clone(), cx);
                 }
                 "ipc" => {
@@ -602,12 +720,31 @@ fn main() {
                                     open_or_focus_search(w, initial_query, folder_scope, is_toggle, dk, a, cx);
                                 });
                             }
-                            HostUiCommand::ShowTodo { view } => {
+                            HostUiCommand::ShowTodo { view, task_id } => {
                                 let w = wins.clone();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
                                 let _ = cx.update(|cx| {
-                                    open_or_focus_todo(w, view, dk, a, cx);
+                                    open_or_focus_todo(w, view, task_id, dk, a, cx);
+                                });
+                            }
+                            HostUiCommand::ShowTodoReminder { payload } => {
+                                let w = wins.clone();
+                                let a = cur_accent.clone();
+                                let dk = cur_dark;
+                                let _ = cx.update(|cx| {
+                                    show_todo_reminder_window(w, payload, dk, a, cx);
+                                });
+                            }
+                            HostUiCommand::ReloadTodo => {
+                                let w = wins.clone();
+                                let _ = cx.update(|cx| {
+                                    let todo_slot = w.borrow().todo.clone();
+                                    if let Some((h, v)) = todo_slot {
+                                        let _ = h.update(cx, |_, _, cx| {
+                                            v.update(cx, |view, cx| view.reload_store(cx));
+                                        });
+                                    }
                                 });
                             }
                             HostUiCommand::ToggleTray { anchor } => {
@@ -690,6 +827,7 @@ fn main() {
                                     let settings_slot = w.borrow().settings.clone();
                                     let search_slot = w.borrow().search.clone();
                                     let todo_slot = w.borrow().todo.clone();
+                                    let reminder_slot = w.borrow().reminder.clone();
                                     let tray_slot = w.borrow().tray.clone();
                                     let super_slot = w.borrow().superpanel.clone();
                                     if let Some((h, v)) = settings_slot {
@@ -709,6 +847,11 @@ fn main() {
                                         });
                                     }
                                     if let Some((h, v)) = todo_slot {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
+                                        });
+                                    }
+                                    if let Some((h, v)) = reminder_slot {
                                         let _ = h.update(cx, |_, win, cx| {
                                             v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
                                         });
