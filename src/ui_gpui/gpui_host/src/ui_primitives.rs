@@ -17,11 +17,11 @@ use gpui_kit::component::{h_flex, v_flex, Icon, IconName};
 use gpui_kit::{
     canvas, div, hsla, point, pulsating_between, px, rgb, Animation, AnimationExt as _, Bounds,
     BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement as _, PathBuilder, Pixels, Stateful, Styled as _,
+    ParentElement as _, PathBuilder, Pixels, SharedString, Stateful, Styled as _,
 };
 
 use crate::assets_icons::lucide_svg;
-use crate::theme_bridge::{hex_alpha, GpuiPalette};
+use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette, SurfaceMaterial};
 
 /// 精密桌面控件高度令牌（对齐 Arke / Argus / Windows 11 原生桌面尺度）
 pub const BTN_H_COMPACT: f32 = 26.0;
@@ -31,7 +31,7 @@ pub const TAB_H_STANDARD: f32 = 28.0;
 #[allow(dead_code)]
 pub const TITLEBAR_H: f32 = 36.0;
 #[allow(dead_code)]
-pub const STATUSBAR_H: f32 = 24.0;
+pub const STATUSBAR_H: f32 = 26.0;
 
 /// 同心圆圆角阶梯（r_5 芯片键帽 / r_7 常规控件 / r_10 纸张卡片 / r_14 浮窗）
 #[allow(dead_code)]
@@ -276,53 +276,490 @@ pub fn icon_squircle(icon: IconName, tint_hex: u32, dark: bool, box_px: f32, ico
         .child(Icon::new(icon).size(px(icon_px)).text_color(fg))
 }
 
-/// 精工机械键帽 (<Kbd>)，纯中性微底 + 1px 细线 + 极克制立体底边
-pub fn kbd_cap(text: impl Into<String>, pal: GpuiPalette) -> Div {
-    let label = text.into();
-    div()
-        .px(px(6.5))
-        .py(px(2.0))
-        .rounded(px(R_CHIP))
-        .bg(pal.kbd_bg)
-        .border_1()
-        .border_color(pal.kbd_border)
-        .shadow(vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, if pal.dark { 0.35 } else { 0.08 }),
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
-        .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(pal.text_primary)
-        .child(label)
+/// 3D PBT 实体键帽单一事实源（SSOT）材质色彩令牌，自动适配深浅色与护眼暖纸表面材质
+#[derive(Clone, Copy)]
+struct PbtKeycapTokens {
+    face_bg: Hsla,
+    border_top_side: Hsla,
+    wall_bottom: Hsla,
+    text_col: Hsla,
+    top_highlight: Hsla,
+    contact_shadow: Hsla,
+    ambient_shadow: Hsla,
+    slot_well_bg: Hsla,
+    slot_well_hover_bg: Hsla,
+    slot_inset_shadow: Hsla,
 }
 
-/// 组合键键帽组（如 "Ctrl+Shift+S" 自动拆分为独立键帽）
+fn pbt_keycap_tokens(pal: GpuiPalette) -> PbtKeycapTokens {
+    let warm = pal.material == SurfaceMaterial::Warm;
+    if pal.dark {
+        PbtKeycapTokens {
+            face_bg: Hsla::from(rgb(if warm { 0x2F2A24 } else { 0x272D3C })),
+            border_top_side: Hsla::from(rgb(if warm { 0x4C443B } else { 0x3E475D })),
+            wall_bottom: Hsla::from(rgb(if warm { 0x15120F } else { 0x0F121A })),
+            text_col: Hsla::from(rgb(if warm { 0xF4EEE6 } else { 0xEAF0FA })),
+            top_highlight: hsla(0.0, 0.0, 1.0, 0.11),
+            contact_shadow: hsla(0.0, 0.0, 0.0, 0.48),
+            ambient_shadow: hsla(0.0, 0.0, 0.0, 0.34),
+            slot_well_bg: Hsla::from(rgb(if warm { 0x171411 } else { 0x12151E })),
+            slot_well_hover_bg: Hsla::from(rgb(if warm { 0x1D1A16 } else { 0x171B26 })),
+            slot_inset_shadow: hsla(0.0, 0.0, 0.0, 0.38),
+        }
+    } else {
+        PbtKeycapTokens {
+            face_bg: Hsla::from(rgb(if warm { 0xFDFBF7 } else { 0xFCFDFE })),
+            border_top_side: Hsla::from(rgb(if warm { 0xDDD5C8 } else { 0xD5DCE7 })),
+            wall_bottom: Hsla::from(rgb(if warm { 0xC6BCAC } else { 0xBDC6D7 })),
+            text_col: Hsla::from(rgb(if warm { 0x2F281F } else { 0x262E3D })),
+            top_highlight: hsla(0.0, 0.0, 1.0, 0.96),
+            contact_shadow: hsla(0.0, 0.0, 0.0, 0.08),
+            ambient_shadow: hsla(0.0, 0.0, 0.0, 0.06),
+            slot_well_bg: Hsla::from(rgb(if warm { 0xEFECE4 } else { 0xEDF1F7 })),
+            slot_well_hover_bg: Hsla::from(rgb(if warm { 0xF5F2EB } else { 0xF3F6FB })),
+            slot_inset_shadow: hsla(0.0, 0.0, 0.0, 0.065),
+        }
+    }
+}
+
+/// 严谨切分组合键标记（支持 `"Alt+Shift+Space"`、`"Alt + Space"`、`"Ctrl++"`、`"+"` 等边界情况）
+pub fn split_hotkey_tokens(combo: &str) -> Vec<&str> {
+    let trimmed = combo.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed == "+" {
+        return vec!["+"];
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    let mut rem = trimmed;
+    while !rem.is_empty() {
+        if rem == "+" {
+            parts.push("+");
+            break;
+        }
+        if let Some(pos) = rem.find('+') {
+            let head = rem[..pos].trim();
+            if !head.is_empty() {
+                parts.push(head);
+            }
+            let rest = rem[pos + 1..].trim_start();
+            if rest.is_empty() {
+                break;
+            }
+            // 处理字面加号结尾（如 "Ctrl++" / "Ctrl+Shift++"）
+            if rest == "+" {
+                parts.push("+");
+                break;
+            }
+            rem = rest;
+        } else {
+            let tail = rem.trim();
+            if !tail.is_empty() {
+                parts.push(tail);
+            }
+            break;
+        }
+    }
+    parts
+}
+
+/// 全局标准 3D PBT 实体单键帽（瓷白/曜石键面 + 2.5px 立体厚底键壁 + 顶缘内高光 + 贴地柔影 + 等宽刻字）
+pub fn kbd_cap(text: impl Into<String>, pal: GpuiPalette) -> Div {
+    let label = text.into();
+    let tok = pbt_keycap_tokens(pal);
+    div()
+        .h(px(24.0))
+        .min_w(px(25.0))
+        .px(px(7.5))
+        .pb(px(1.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .bg(tok.face_bg)
+        .border_t_1()
+        .border_l_1()
+        .border_r_1()
+        .border_b(px(2.5))
+        .border_color(tok.border_top_side)
+        .shadow(vec![
+            BoxShadow {
+                color: tok.top_highlight,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: true,
+            },
+            BoxShadow {
+                color: tok.wall_bottom,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: tok.contact_shadow,
+                offset: point(px(0.0), px(1.5)),
+                blur_radius: px(1.5),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: tok.ambient_shadow,
+                offset: point(px(0.0), px(2.5)),
+                blur_radius: px(4.5),
+                spread_radius: px(-1.0),
+                inset: false,
+            },
+        ])
+        .child(
+            div()
+                .font_family(cached_mono_font_family())
+                .text_size(px(11.6))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tok.text_col)
+                .whitespace_nowrap()
+                .child(label),
+        )
+}
+
+/// 精致紧凑型 3D PBT 实体单键帽（专供托盘菜单、右键上下文菜单、搜索/设置底部状态栏等 24~28px 紧致行）
+pub fn kbd_cap_compact(text: impl Into<String>, pal: GpuiPalette) -> Div {
+    let label = text.into();
+    let tok = pbt_keycap_tokens(pal);
+    div()
+        .h(px(20.0))
+        .min_w(px(20.0))
+        .px(px(5.5))
+        .pb(px(0.5))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.0))
+        .bg(tok.face_bg)
+        .border_t_1()
+        .border_l_1()
+        .border_r_1()
+        .border_b(px(2.0))
+        .border_color(tok.border_top_side)
+        .shadow(vec![
+            BoxShadow {
+                color: tok.top_highlight,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: true,
+            },
+            BoxShadow {
+                color: tok.wall_bottom,
+                offset: point(px(0.0), px(0.8)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: tok.contact_shadow,
+                offset: point(px(0.0), px(1.2)),
+                blur_radius: px(1.5),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ])
+        .child(
+            div()
+                .font_family(cached_mono_font_family())
+                .text_size(px(10.8))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tok.text_col)
+                .whitespace_nowrap()
+                .child(label),
+        )
+}
+
+/// 全局标准 3D PBT 组合键帽组（自动拆分为独立实体键帽并以轻盈等宽 `+` 串联，如 `[Alt] + [Shift] + [Space]`）
 pub fn kbd_combo(combo: &str, pal: GpuiPalette) -> Div {
-    let parts: Vec<&str> = combo
-        .split('+')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
+    let parts = split_hotkey_tokens(combo);
     if parts.is_empty() {
         return div()
-            .px(px(8.0))
-            .py(px(2.5))
-            .rounded(px(R_CHIP))
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(pal.text_muted)
+            .whitespace_nowrap()
+            .child("未绑定");
+    }
+    let mut row = h_flex().gap(px(4.0)).items_center().flex_shrink_0();
+    for (idx, part) in parts.into_iter().enumerate() {
+        if idx > 0 {
+            row = row.child(
+                div()
+                    .font_family(cached_mono_font_family())
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_muted)
+                    .child("+"),
+            );
+        }
+        row = row.child(kbd_cap(part, pal));
+    }
+    row
+}
+
+/// 紧凑型 3D PBT 组合键帽组（专供托盘菜单、右键菜单与底部微操作栏，自动拆分并以轻盈 `+` 连接）
+pub fn kbd_combo_compact(combo: &str, pal: GpuiPalette) -> Div {
+    let parts = split_hotkey_tokens(combo);
+    if parts.is_empty() {
+        return div();
+    }
+    let mut row = h_flex().gap(px(3.0)).items_center().flex_shrink_0();
+    for (idx, part) in parts.into_iter().enumerate() {
+        if idx > 0 {
+            row = row.child(
+                div()
+                    .font_family(cached_mono_font_family())
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_muted)
+                    .child("+"),
+            );
+        }
+        row = row.child(kbd_cap_compact(part, pal));
+    }
+    row
+}
+
+/// 机械键盘内凹定位板录制槽（专用于快捷键一览、功能内热键、各设置页 HotkeyRow 与窗口管理热键）
+/// 36px 舒展凹槽配内阴影，让 24px 3D PBT 实体键帽自然浮起，彻底消除旧版白压白与上下挤边问题。
+pub fn hotkey_recorder_slot(
+    id: impl Into<ElementId>,
+    min_w_px: f32,
+    is_recording: bool,
+    has_conflict: bool,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let tok = pbt_keycap_tokens(pal);
+    let bg = if is_recording {
+        pal.accent_soft
+    } else {
+        tok.slot_well_bg
+    };
+    let border = if is_recording {
+        pal.accent
+    } else if has_conflict {
+        pal.danger
+    } else {
+        pal.border_subtle
+    };
+    let shadows = if is_recording {
+        vec![BoxShadow {
+            color: hex_alpha(pal.accent_hex, if pal.dark { 0x42 } else { 0x26 }),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(2.0),
+            inset: false,
+        }]
+    } else if has_conflict {
+        vec![BoxShadow {
+            color: hex_alpha(0xE11D48, if pal.dark { 0x38 } else { 0x22 }),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(1.5),
+            inset: false,
+        }]
+    } else {
+        vec![BoxShadow {
+            color: tok.slot_inset_shadow,
+            offset: point(px(0.0), px(1.2)),
+            blur_radius: px(2.5),
+            spread_radius: px(0.0),
+            inset: true,
+        }]
+    };
+    let hover_bg = if is_recording {
+        pal.accent_soft
+    } else {
+        tok.slot_well_hover_bg
+    };
+
+    div()
+        .id(id)
+        .h(px(36.0))
+        .min_w(px(min_w_px))
+        .px(px(10.0))
+        .rounded(px(9.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .shadow(shadows)
+        .hover(move |s| s.bg(hover_bg).border_color(pal.accent))
+}
+
+/// 录制槽内统一等待按键提示（键盘矢量图标 + 主色加粗提示文案）
+pub fn hotkey_recording_prompt(text: &'static str, pal: GpuiPalette) -> Div {
+    h_flex()
+        .gap(px(6.0))
+        .items_center()
+        .child(lucide_svg("keyboard", 13.5).text_color(pal.accent_text))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.accent_text)
+                .whitespace_nowrap()
+                .child(text),
+        )
+}
+
+/// 将快捷键字符串统一规范为宽敞舒展的物理键帽文案（如 `"Ctrl+Shift+R"` -> `"Ctrl + Shift + R"`）
+pub fn format_display_keycap_combo(raw: &str) -> String {
+    let parts = split_hotkey_tokens(raw);
+    if parts.is_empty() {
+        String::new()
+    } else {
+        parts.join(" + ")
+    }
+}
+
+/// 逼真 3D 实体机械键帽（高定单颗连贯按键：等宽字形 + 瓷白/曜石键面 + 2.5px 立体厚底键壁 + 顶缘内高光 + 贴地投影）
+/// 专为新手引导快捷键矩阵与高显眼度快捷键胶囊打造，与全局 `kbd_cap` 共享同一套 PBT 色彩令牌。
+pub fn physical_keycap(combo: &str, mono_font: SharedString, pal: GpuiPalette) -> Div {
+    let formatted = format_display_keycap_combo(combo);
+    if formatted.is_empty() {
+        return div()
+            .px(px(9.0))
+            .py(px(3.0))
+            .rounded(px(6.5))
             .bg(pal.control_track)
             .border_1()
             .border_color(pal.border_hairline)
-            .text_size(px(11.5))
+            .text_size(px(11.8))
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_muted)
-            .child("未绑定");
+            .child("窗口管理中设置");
     }
-    h_flex()
-        .gap(px(3.5))
+
+    let tok = pbt_keycap_tokens(pal);
+
+    div()
+        .h(px(27.0))
+        .min_w(px(32.0))
+        .px(px(10.0))
+        .pb(px(1.0))
+        .flex_shrink_0()
+        .flex()
         .items_center()
-        .children(parts.into_iter().map(|p| kbd_cap(p, pal)))
+        .justify_center()
+        .rounded(px(7.0))
+        .bg(tok.face_bg)
+        .border_t_1()
+        .border_l_1()
+        .border_r_1()
+        .border_b(px(2.5))
+        .border_color(tok.border_top_side)
+        .child(
+            div()
+                .font_family(mono_font)
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tok.text_col)
+                .whitespace_nowrap()
+                .child(formatted),
+        )
+        .shadow(vec![
+            BoxShadow {
+                color: tok.top_highlight,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: true,
+            },
+            BoxShadow {
+                color: tok.wall_bottom,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(0.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: tok.contact_shadow,
+                offset: point(px(0.0), px(1.5)),
+                blur_radius: px(1.5),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: tok.ambient_shadow,
+                offset: point(px(0.0), px(3.0)),
+                blur_radius: px(6.0),
+                spread_radius: px(-1.0),
+                inset: false,
+            },
+        ])
+}
+
+/// 迷你 3D 实体语法键帽（用于底部搜索前缀速查条：`app:` / `bm:` / `cmd:` / `content:` / `Space`）
+pub fn physical_syntax_keycap(
+    token: &str,
+    accented: bool,
+    mono_font: SharedString,
+    pal: GpuiPalette,
+) -> Div {
+    let face_bg = if accented {
+        pal.accent_soft
+    } else if pal.dark {
+        Hsla::from(rgb(0x252A38))
+    } else {
+        Hsla::from(rgb(0xFFFFFF))
+    };
+    let border_col = if accented {
+        pal.accent_border
+    } else if pal.dark {
+        Hsla::from(rgb(0x3B4357))
+    } else {
+        Hsla::from(rgb(0xD6DCE8))
+    };
+    let text_col = if accented {
+        pal.text_primary
+    } else {
+        pal.accent_text
+    };
+    div()
+        .h(px(23.0))
+        .px(px(7.5))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .bg(face_bg)
+        .border_t_1()
+        .border_l_1()
+        .border_r_1()
+        .border_b(px(2.0))
+        .border_color(border_col)
+        .shadow(vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if pal.dark { 0.32 } else { 0.07 }),
+            offset: point(px(0.0), px(1.5)),
+            blur_radius: px(2.5),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        .child(
+            div()
+                .font_family(mono_font)
+                .text_size(px(11.6))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(text_col)
+                .whitespace_nowrap()
+                .child(token.to_string()),
+        )
 }
 
 /// 雕塑级精致分组卡片（r_10 + 纯净/半透白瓷平面 + 轻细描边 + 轻盈空气影）
@@ -622,5 +1059,14 @@ mod tests {
         assert_ne!(dark.window_bg, dark.paper_bg);
         assert_eq!(light.accent_hex, 0x2563EB);
         assert_eq!(dark.accent_hex, 0x3B82F6);
+        assert_eq!(format_display_keycap_combo("Alt+Space"), "Alt + Space");
+        assert_eq!(format_display_keycap_combo("Win+Shift+~"), "Win + Shift + ~");
+        assert_eq!(format_display_keycap_combo(" F1 "), "F1");
+        assert_eq!(format_display_keycap_combo("  "), "");
+        assert_eq!(split_hotkey_tokens("Alt+Shift+Space"), vec!["Alt", "Shift", "Space"]);
+        assert_eq!(split_hotkey_tokens("Ctrl++"), vec!["Ctrl", "+"]);
+        assert_eq!(split_hotkey_tokens("+"), vec!["+"]);
+        assert_eq!(split_hotkey_tokens("  "), Vec::<&str>::new());
+        assert!(!cached_mono_font_family().is_empty());
     }
 }

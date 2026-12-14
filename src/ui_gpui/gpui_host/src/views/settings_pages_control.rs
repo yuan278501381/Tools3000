@@ -19,6 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -40,11 +41,11 @@ use super::{
 };
 use crate::assets_icons::lucide_svg;
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
-use crate::theme_bridge::{hex_alpha, GpuiPalette};
+use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    elevated_card, flat_divider, floating_shadows, friendly_backend_error, kbd_cap, kbd_combo,
-    pulsing_status_pill, segmented_item, segmented_track, status_pill, BTN_H_COMPACT,
-    BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
+    elevated_card, flat_divider, floating_shadows, friendly_backend_error, hotkey_recorder_slot,
+    hotkey_recording_prompt, kbd_cap, kbd_combo, pulsing_status_pill, segmented_item,
+    segmented_track, status_pill, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -5181,16 +5182,14 @@ impl SettingsAppView {
                                                     .children(quick_ks.iter().enumerate().map(|(ki, k)| {
                                                         let ksin = ks_in_quick.clone();
                                                         let ks_val = (*k).to_string();
-                                                        std_button(
-                                                            SharedString::from(format!("gst-qks-{ki}")),
-                                                            *k,
-                                                            BTN_H_COMPACT,
-                                                        )
-                                                        .outline()
-                                                        .on_click(cx.listener(move |_, _, window, cx| {
-                                                            ksin.update(cx, |s, cx| s.set_value(ks_val.clone(), window, cx));
-                                                            cx.notify();
-                                                        }))
+                                                        div()
+                                                            .id(SharedString::from(format!("gst-qks-{ki}")))
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(move |_, _, window, cx| {
+                                                                ksin.update(cx, |s, cx| s.set_value(ks_val.clone(), window, cx));
+                                                                cx.notify();
+                                                            }))
+                                                            .child(kbd_combo(k, pal))
                                                     })),
                                             )
                                             .into_any_element()
@@ -9955,19 +9954,18 @@ impl SettingsAppView {
                                         h_flex()
                                             .gap(px(6.0))
                                             .items_center()
-                                            .child(if is_rec {
-                                                micro_tag("等待按键中... (Esc 取消)", true, pal)
-                                            } else {
-                                                kbd_combo(&cur_combo, pal)
-                                            })
                                             .child(
-                                                std_button(
+                                                hotkey_recorder_slot(
                                                     SharedString::from(format!("wm-hk-rec-{hi}")),
-                                                    if is_rec { "取消" } else { "录制" },
-                                                    BTN_H_COMPACT,
+                                                    144.0,
+                                                    is_rec,
+                                                    false,
+                                                    pal,
                                                 )
-                                                .when(is_rec, |b| b.primary())
-                                                .when(!is_rec, |b| b.outline())
+                                                .tooltip(|w, cx| {
+                                                    Tooltip::new("点击录制或修改窗口管理快捷键 (Esc 取消)")
+                                                        .build(w, cx)
+                                                })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let tid = format!("wm-hk:{hk_key_rec}");
                                                     if this.inline_hotkey_target.as_deref() == Some(tid.as_str()) {
@@ -9975,20 +9973,35 @@ impl SettingsAppView {
                                                     } else {
                                                         this.begin_inline_hotkey_recording(tid, false, cx);
                                                     }
-                                                })),
+                                                }))
+                                                .child(if is_rec {
+                                                    hotkey_recording_prompt("请按键... (Esc 取消)", pal)
+                                                        .into_any_element()
+                                                } else if cur_combo.trim().is_empty() {
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_muted)
+                                                        .whitespace_nowrap()
+                                                        .child("未绑定 · 点击录制")
+                                                        .into_any_element()
+                                                } else {
+                                                    kbd_combo(&cur_combo, pal).into_any_element()
+                                                }),
                                             )
-                                            .when(!cur_combo.is_empty(), |r| {
-                                                r.child(
-                                                    icon_button(
-                                                        SharedString::from(format!("wm-hk-clr-{hi}")),
-                                                        "x",
-                                                        "清空快捷键",
-                                                        BTN_H_COMPACT,
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.save_wm_hotkey_field(hk_key_clr, "", cx);
-                                                    })),
+                                            .child(if !cur_combo.is_empty() {
+                                                icon_button(
+                                                    SharedString::from(format!("wm-hk-clr-{hi}")),
+                                                    "x",
+                                                    "清空快捷键",
+                                                    BTN_H_COMPACT,
                                                 )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.save_wm_hotkey_field(hk_key_clr, "", cx);
+                                                }))
+                                                .into_any_element()
+                                            } else {
+                                                div().w(px(26.0)).flex_shrink_0().into_any_element()
                                             }),
                                     )
                             })),
@@ -11003,16 +11016,14 @@ impl SettingsAppView {
                                                 .flex_wrap()
                                                 .children(quick_triggers.iter().enumerate().map(|(qi, k)| {
                                                     let k_str = *k;
-                                                    std_button(
-                                                        SharedString::from(format!("rm-qtrig-{qi}")),
-                                                        *k,
-                                                        BTN_H_COMPACT,
-                                                    )
-                                                    .outline()
-                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                        this.rm_from_key_input.update(cx, |s, cx| s.set_value(k_str, window, cx));
-                                                        cx.notify();
-                                                    }))
+                                                    div()
+                                                        .id(SharedString::from(format!("rm-qtrig-{qi}")))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                            this.rm_from_key_input.update(cx, |s, cx| s.set_value(k_str, window, cx));
+                                                            cx.notify();
+                                                        }))
+                                                        .child(kbd_combo(k_str, pal))
                                                 })),
                                         ),
                                 )
@@ -11101,16 +11112,14 @@ impl SettingsAppView {
                                                 .flex_wrap()
                                                 .children(quick_target_keys.iter().enumerate().map(|(ki, k)| {
                                                     let k_str = *k;
-                                                    std_button(
-                                                        SharedString::from(format!("rm-qtk-{ki}")),
-                                                        *k,
-                                                        BTN_H_COMPACT,
-                                                    )
-                                                    .outline()
-                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                        this.rm_to_val_input.update(cx, |s, cx| s.set_value(k_str, window, cx));
-                                                        cx.notify();
-                                                    }))
+                                                    div()
+                                                        .id(SharedString::from(format!("rm-qtk-{ki}")))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                            this.rm_to_val_input.update(cx, |s, cx| s.set_value(k_str, window, cx));
+                                                            cx.notify();
+                                                        }))
+                                                        .child(kbd_cap(k_str, pal))
                                                 })),
                                         )
                                         .into_any_element(),
@@ -11145,16 +11154,14 @@ impl SettingsAppView {
                                                 .flex_wrap()
                                                 .children(quick_target_combos.iter().enumerate().map(|(ki, k)| {
                                                     let k_str = *k;
-                                                    std_button(
-                                                        SharedString::from(format!("rm-qtc-{ki}")),
-                                                        *k,
-                                                        BTN_H_COMPACT,
-                                                    )
-                                                    .outline()
-                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                        this.rm_to_val_input.update(cx, |s, cx| s.set_value(k_str, window, cx));
-                                                        cx.notify();
-                                                    }))
+                                                    div()
+                                                        .id(SharedString::from(format!("rm-qtc-{ki}")))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                            this.rm_to_val_input.update(cx, |s, cx| s.set_value(k_str, window, cx));
+                                                            cx.notify();
+                                                        }))
+                                                        .child(kbd_combo(k_str, pal))
                                                 })),
                                         )
                                         .into_any_element(),
@@ -11634,7 +11641,7 @@ impl SettingsAppView {
                                             .items_center()
                                             .flex_wrap()
                                             .child(if active_tab == "caps" {
-                                                kbd_cap(format!("Caps + {trig}"), pal)
+                                                kbd_combo(&format!("Caps+{trig}"), pal)
                                             } else if active_tab == "shortcut" {
                                                 kbd_combo(&trig, pal)
                                             } else {
@@ -14491,7 +14498,18 @@ impl SettingsAppView {
                                     .bg(pal.surface_elevated)
                                     .border_1()
                                     .border_color(pal.border_hairline)
-                                    .child(kbd_cap(cls_name, pal))
+                                    .child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.5))
+                                            .rounded(px(R_CHIP))
+                                            .bg(pal.control_track)
+                                            .font_family(cached_mono_font_family())
+                                            .text_size(px(11.4))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .child(cls_name),
+                                    )
                                     .child(
                                         icon_button(
                                             SharedString::from(format!("rem-cls-del-{i}")),

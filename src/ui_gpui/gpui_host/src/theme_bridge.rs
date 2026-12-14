@@ -754,10 +754,12 @@ pub fn resolved_ui_font_family(cx: &App) -> SharedString {
         .clone()
 }
 
+/// 模块级等宽字体缓存，保证无 `&App` 上下文的纯视觉原语（如全局 3D 实体键帽）也能 0 开销使用同一等宽字族
+static CACHED_MONO_FONT: OnceLock<SharedString> = OnceLock::new();
+
 /// 解析全局唯一合法等宽字体名（用于键帽、路径、PID、数据指标）
 pub fn resolved_mono_font_family(cx: &App) -> SharedString {
-    static MONO_FONT: OnceLock<SharedString> = OnceLock::new();
-    MONO_FONT
+    CACHED_MONO_FONT
         .get_or_init(|| {
             for candidate in ["Cascadia Mono", "Cascadia Code", "Consolas"] {
                 if family_is_installed(cx, candidate) {
@@ -767,6 +769,14 @@ pub fn resolved_mono_font_family(cx: &App) -> SharedString {
             SharedString::from("Consolas")
         })
         .clone()
+}
+
+/// 获取已缓存的全局等宽字体名（启动首帧主题同步后即命中真实 Cascadia Mono / Code；单测冷态安全回退 Consolas）
+pub fn cached_mono_font_family() -> SharedString {
+    CACHED_MONO_FONT
+        .get()
+        .cloned()
+        .unwrap_or_else(|| SharedString::from("Consolas"))
 }
 
 /// 将 Tools3000 宝石色盘、5 档表面材质与 Win11 DWM 硬件背景原子同步至 GPUI 全局主题与当前窗口

@@ -25,7 +25,8 @@ use tools3000_todo_engine::{
 use crate::assets_icons::lucide_svg;
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    flat_divider, floating_shadows, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL,
+    flat_divider, floating_shadows, kbd_cap_compact, kbd_combo_compact, BTN_H_COMPACT,
+    BTN_H_STANDARD, R_CARD, R_CONTROL,
 };
 
 use super::theme::{
@@ -1866,12 +1867,7 @@ impl TodoAppView {
                         ),
                 )
                 .when(!kbd.is_empty(), |r| {
-                    r.child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(pal.text_muted)
-                            .child(kbd),
-                    )
+                    r.child(kbd_combo_compact(kbd, pal))
                 })
         };
 
@@ -2177,12 +2173,7 @@ impl TodoAppView {
                                         .child("重命名组"),
                                 ),
                         )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(pal.text_muted)
-                                .child("F2"),
-                        ),
+                        .child(kbd_cap_compact("F2", pal)),
                 )
                 .child(
                     h_flex()
@@ -2272,12 +2263,7 @@ impl TodoAppView {
                         ),
                 )
                 .when(!kbd.is_empty(), |r| {
-                    r.child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(pal.text_muted)
-                            .child(kbd),
-                    )
+                    r.child(kbd_combo_compact(kbd, pal))
                 })
         };
 

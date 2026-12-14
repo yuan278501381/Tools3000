@@ -41,9 +41,9 @@ use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
     animated_page_enter, desktop_status_bar, elevated_card, flat_divider, floating_shadows,
-    friendly_backend_error, kbd_cap, paper_surface, pill_shadows, pulsing_status_pill,
-    segmented_item, segmented_track, svg_squircle, titlebar_clickable, tools3000_brand_logo,
-    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
+    friendly_backend_error, kbd_cap_compact, kbd_combo_compact, paper_surface, pill_shadows,
+    pulsing_status_pill, segmented_item, segmented_track, svg_squircle, titlebar_clickable,
+    tools3000_brand_logo, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
 };
 use crate::window_shell::{
     find_own_window_by_title, hide_own_window_by_title, is_own_window_visible,
@@ -7259,13 +7259,7 @@ impl SearchAppView {
                         ),
                 )
                 .when(!shortcut.is_empty(), |r| {
-                    r.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(10.5))
-                            .text_color(pal.text_muted)
-                            .child(shortcut),
-                    )
+                    r.child(kbd_combo_compact(shortcut, pal))
                 })
         };
 
@@ -9075,12 +9069,7 @@ impl Render for SearchAppView {
                                         this.rebuild_index(cx);
                                     }))
                                     .child(lucide_svg("refresh-cw", 11.0).text_color(pal.text_muted))
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(pal.text_muted)
-                                            .child("F5"),
-                                    ),
+                                    .child(kbd_cap_compact("F5", pal)),
                             )
                             // Live / 已暂停 实时监控切换胶囊
                             .child(
@@ -9163,52 +9152,71 @@ impl Render for SearchAppView {
                                 )
                             }),
                     )
-                    // 右侧可点击微操作键帽
+                    // 右侧可点击微操作实体键帽（键帽与中文动作语义分离，一目了然）
                     .child(
                         h_flex()
                             .flex_shrink_0()
-                            .gap(px(5.0))
+                            .gap(px(9.0))
                             .items_center()
                             .child(
-                                div()
+                                h_flex()
                                     .id("status-act-open")
+                                    .gap(px(4.5))
+                                    .items_center()
                                     .cursor_pointer()
+                                    .hover(|s| s.text_color(pal.text_primary))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.handle_enter_primary(false, window, cx);
                                     }))
-                                    .child(kbd_cap("Enter 打开", pal)),
+                                    .child(kbd_cap_compact("Enter", pal))
+                                    .child("打开"),
                             )
                             .child(
-                                div()
+                                h_flex()
                                     .id("status-act-preview")
+                                    .gap(px(4.5))
+                                    .items_center()
                                     .cursor_pointer()
+                                    .hover(|s| s.text_color(pal.text_primary))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.quick_look_selected(true, cx);
                                     }))
-                                    .child(kbd_cap("Alt+P 预览", pal)),
+                                    .child(kbd_combo_compact("Alt+P", pal))
+                                    .child("预览"),
                             )
                             .child(
-                                div()
+                                h_flex()
                                     .id("status-act-copy")
+                                    .gap(px(4.5))
+                                    .items_center()
                                     .cursor_pointer()
+                                    .hover(|s| s.text_color(pal.text_primary))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.copy_selected_file_entity(cx);
                                     }))
-                                    .child(kbd_cap("Ctrl+C 复制", pal)),
+                                    .child(kbd_combo_compact("Ctrl+C", pal))
+                                    .child("复制"),
                             )
                             .child(
-                                div()
+                                h_flex()
                                     .id("status-act-export")
+                                    .gap(px(4.5))
+                                    .items_center()
                                     .cursor_pointer()
+                                    .hover(|s| s.text_color(pal.text_primary))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.export_results_csv(cx);
                                     }))
-                                    .child(kbd_cap("Ctrl+E 导出", pal)),
+                                    .child(kbd_combo_compact("Ctrl+E", pal))
+                                    .child("导出"),
                             )
                             .child(
-                                div()
+                                h_flex()
                                     .id("status-act-syntax")
+                                    .gap(px(4.5))
+                                    .items_center()
                                     .cursor_pointer()
+                                    .hover(|s| s.text_color(pal.text_primary))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.syntax_help_open = !this.syntax_help_open;
                                         if this.syntax_help_open {
@@ -9217,7 +9225,8 @@ impl Render for SearchAppView {
                                         }
                                         cx.notify();
                                     }))
-                                    .child(kbd_cap("? 语法", pal)),
+                                    .child(kbd_cap_compact("?", pal))
+                                    .child("语法"),
                             ),
                     ),
             )
