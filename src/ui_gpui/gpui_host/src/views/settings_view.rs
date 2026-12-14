@@ -553,6 +553,7 @@ pub fn format_recorded_hotkey_ex(ev: &KeyDownEvent, allow_single_key: bool) -> O
     Some(parts.join("+"))
 }
 
+#[allow(dead_code)]
 pub fn format_recorded_hotkey(ev: &KeyDownEvent) -> Option<String> {
     format_recorded_hotkey_ex(ev, false)
 }

@@ -291,6 +291,7 @@ pub fn hex_alpha(hex: u32, alpha_u8: u8) -> Hsla {
 pub struct GpuiPalette {
     pub dark: bool,
     pub material: SurfaceMaterial,
+    #[allow(dead_code)]
     pub translucent_active: bool,
     /// 外壳底色（与标题栏、侧栏无缝一体；Mica/Acrylic 下极轻薄透出系统 DWM 质感）
     pub window_bg: Hsla,
