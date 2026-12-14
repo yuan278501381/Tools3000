@@ -21,8 +21,9 @@ use std::sync::OnceLock;
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{
-    font, hsla, px, rgb, rgba, App, Hsla, SharedString, Window, WindowBackgroundAppearance,
+    font, hsla, px, App, Hsla, SharedString, Window, WindowBackgroundAppearance,
 };
+pub use crate::color_management::{calibrate_srgb_hsla, calibrated_rgb, calibrated_rgba};
 use tools3000_design_tokens::find_bundled_noto_sans_sc_font;
 use tools3000_win32_shell::{
     probe_backdrop_capabilities, resolve_effective_dwm_backdrop, DwmBackdropMode,
@@ -188,75 +189,93 @@ pub fn desired_gpui_background_appearance(material: SurfaceMaterial) -> WindowBa
 pub struct AccentSpec {
     pub id: &'static str,
     pub label_zh: &'static str,
+    /// 选色盘色珠 / 预览点色阶（500 通透色阶，与 WebView2 TitleBar.tsx 色珠 1:1 一致）
+    pub swatch_hex: u32,
+    /// 亮色主控件填充色（与 WebView2 index.css `[data-theme="light"] --primary` 600 精工色阶 1:1 一致；
+    /// 经 Per-Monitor Windows ICC 自动校准后在广色域屏上呈现温润高级质感，在 sRGB 屏上保持清晰对比）
     pub hex: u32,
     pub hover_hex: u32,
+    /// 亮色文字态强调色（600 高对比色阶，保障白底文字 WCAG AA 清晰度）
+    pub light_text_hex: u32,
     pub dark_hex: u32,
     pub dark_hover_hex: u32,
     pub dark_text_hex: u32,
     pub grad_end_hex: u32,
 }
 
-/// 6 款 WebView2 同源现代宝石级主题强调色（通透鲜活且满足 WCAG AA 可读对比度）
+/// 6 款 1:1 对齐 WebView2 `index.css` 的现代宝石强调色（浅色 600 精工主色 + 深色/色珠 500 通透色阶）
 pub const ACCENT_PRESETS: &[AccentSpec] = &[
     AccentSpec {
         id: "blue",
-        label_zh: "宝石蓝",
+        label_zh: "深海蓝",
+        swatch_hex: 0x3B82F6,
         hex: 0x2563EB,
         hover_hex: 0x1D4ED8,
+        light_text_hex: 0x2563EB,
         dark_hex: 0x3B82F6,
-        dark_hover_hex: 0x2563EB,
+        dark_hover_hex: 0x60A5FA,
         dark_text_hex: 0x60A5FA,
         grad_end_hex: 0x4F46E5,
     },
     AccentSpec {
         id: "cyan",
-        label_zh: "冰川青",
+        label_zh: "极光青",
+        swatch_hex: 0x06B6D4,
         hex: 0x0891B2,
         hover_hex: 0x0E7490,
+        light_text_hex: 0x0891B2,
         dark_hex: 0x06B6D4,
-        dark_hover_hex: 0x0891B2,
+        dark_hover_hex: 0x22D3EE,
         dark_text_hex: 0x22D3EE,
         grad_end_hex: 0x0284C7,
     },
     AccentSpec {
-        id: "violet",
-        label_zh: "紫罗兰",
-        hex: 0x7C3AED,
-        hover_hex: 0x6D28D9,
-        dark_hex: 0x8B5CF6,
-        dark_hover_hex: 0x7C3AED,
-        dark_text_hex: 0xA78BFA,
-        grad_end_hex: 0x6366F1,
-    },
-    AccentSpec {
-        id: "mint",
-        label_zh: "翡翠绿",
-        hex: 0x059669,
-        hover_hex: 0x047857,
-        dark_hex: 0x10B981,
-        dark_hover_hex: 0x059669,
-        dark_text_hex: 0x34D399,
-        grad_end_hex: 0x0D9488,
-    },
-    AccentSpec {
         id: "amber",
-        label_zh: "琥珀金",
+        label_zh: "曜石金",
+        swatch_hex: 0xF59E0B,
         hex: 0xD97706,
         hover_hex: 0xB45309,
+        light_text_hex: 0xB45309,
         dark_hex: 0xF59E0B,
-        dark_hover_hex: 0xD97706,
+        dark_hover_hex: 0xFBBF24,
         dark_text_hex: 0xFBBF24,
         grad_end_hex: 0xEA580C,
     },
     AccentSpec {
+        id: "mint",
+        label_zh: "薄荷绿",
+        swatch_hex: 0x10B981,
+        hex: 0x059669,
+        hover_hex: 0x047857,
+        light_text_hex: 0x059669,
+        dark_hex: 0x10B981,
+        dark_hover_hex: 0x34D399,
+        dark_text_hex: 0x34D399,
+        grad_end_hex: 0x0D9488,
+    },
+    AccentSpec {
         id: "coral",
-        label_zh: "珊瑚红",
+        label_zh: "暮霞珊瑚",
+        swatch_hex: 0xF43F5E,
         hex: 0xE11D48,
         hover_hex: 0xBE123C,
+        light_text_hex: 0xE11D48,
         dark_hex: 0xF43F5E,
-        dark_hover_hex: 0xE11D48,
+        dark_hover_hex: 0xFB7185,
         dark_text_hex: 0xFB7185,
         grad_end_hex: 0xDB2777,
+    },
+    AccentSpec {
+        id: "violet",
+        label_zh: "魅紫",
+        swatch_hex: 0x8B5CF6,
+        hex: 0x7C3AED,
+        hover_hex: 0x6D28D9,
+        light_text_hex: 0x7C3AED,
+        dark_hex: 0x8B5CF6,
+        dark_hover_hex: 0xA78BFA,
+        dark_text_hex: 0xA78BFA,
+        grad_end_hex: 0x6366F1,
     },
 ];
 
@@ -284,7 +303,7 @@ pub fn find_accent_spec(id: &str) -> AccentSpec {
 
 #[inline]
 pub fn hex_alpha(hex: u32, alpha_u8: u8) -> Hsla {
-    Hsla::from(rgba((hex << 8) | (alpha_u8 as u32)))
+    calibrated_rgba(hex, alpha_u8)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -378,13 +397,17 @@ impl GpuiPalette {
         let spec = find_accent_spec(accent_id);
         let accent_hex = if dark { spec.dark_hex } else { spec.hex };
         let accent_hover_hex = if dark { spec.dark_hover_hex } else { spec.hover_hex };
-        let accent_text_hex = if dark { spec.dark_text_hex } else { spec.hex };
+        let accent_text_hex = if dark {
+            spec.dark_text_hex
+        } else {
+            spec.light_text_hex
+        };
 
-        let accent = Hsla::from(rgb(accent_hex));
-        let accent_hover = Hsla::from(rgb(accent_hover_hex));
-        let accent_text = Hsla::from(rgb(accent_text_hex));
-        let accent_grad_end = Hsla::from(rgb(spec.grad_end_hex));
-        let on_accent = Hsla::from(rgb(0xFFFFFF));
+        let accent = calibrated_rgb(accent_hex);
+        let accent_hover = calibrated_rgb(accent_hover_hex);
+        let accent_text = calibrated_rgb(accent_text_hex);
+        let accent_grad_end = calibrated_rgb(spec.grad_end_hex);
+        let on_accent = calibrated_rgb(0xFFFFFF);
 
         let effective_dwm = resolve_effective_dwm_backdrop(material.dwm_mode(), supports_win11_backdrop);
         let translucent_active = effective_dwm != DwmBackdropMode::None;
@@ -411,12 +434,12 @@ impl GpuiPalette {
                     hex_alpha(0x1C2029, 0xCF),
                     hex_alpha(0x252936, 0xD8),
                     hsla(0.0, 0.0, 1.0, 0.10),
-                    Hsla::from(rgb(0x1C1F28)),
+                    calibrated_rgb(0x1C1F28),
                     hex_alpha(0x0E1016, 0xB8),
                     hex_alpha(0x2A2F3D, 0xE6),
-                    Hsla::from(rgb(0xF4F4F6)),
-                    Hsla::from(rgb(0xA8ACB8)),
-                    Hsla::from(rgb(0x7C8292)),
+                    calibrated_rgb(0xF4F4F6),
+                    calibrated_rgb(0xA8ACB8),
+                    calibrated_rgb(0x7C8292),
                     hex_alpha(0x252935, 0xE0),
                 ),
                 // 2. 深色 · 深层云母 (Obsidian Mica Alt)
@@ -426,12 +449,12 @@ impl GpuiPalette {
                     hex_alpha(0x1C202A, 0xC8),
                     hex_alpha(0x252A38, 0xD4),
                     hsla(0.0, 0.0, 1.0, 0.11),
-                    Hsla::from(rgb(0x1C1F28)),
+                    calibrated_rgb(0x1C1F28),
                     hex_alpha(0x0E1016, 0xB0),
                     hex_alpha(0x2A2F3E, 0xE2),
-                    Hsla::from(rgb(0xF4F4F6)),
-                    Hsla::from(rgb(0xACB0BC)),
-                    Hsla::from(rgb(0x808696)),
+                    calibrated_rgb(0xF4F4F6),
+                    calibrated_rgb(0xACB0BC),
+                    calibrated_rgb(0x808696),
                     hex_alpha(0x252A36, 0xDC),
                 ),
                 // 3. 深色 · 磨砂亚克力 (Obsidian Frosted Glass)
@@ -441,43 +464,43 @@ impl GpuiPalette {
                     hex_alpha(0x1E222D, 0xCC),
                     hex_alpha(0x272C3A, 0xD8),
                     hsla(0.0, 0.0, 1.0, 0.115),
-                    Hsla::from(rgb(0x1E222C)),
+                    calibrated_rgb(0x1E222C),
                     hex_alpha(0x0F1218, 0xB8),
                     hex_alpha(0x2D3242, 0xE6),
-                    Hsla::from(rgb(0xF5F6F8)),
-                    Hsla::from(rgb(0xB0B5C2)),
-                    Hsla::from(rgb(0x838A9B)),
+                    calibrated_rgb(0xF5F6F8),
+                    calibrated_rgb(0xB0B5C2),
+                    calibrated_rgb(0x838A9B),
                     hex_alpha(0x282D3B, 0xDF),
                 ),
                 // 4. 深色 · 护眼暖纸 (Warm Espresso Obsidian)
                 (SurfaceMaterial::Warm, _) => (
-                    Hsla::from(rgb(0x141210)),
-                    Hsla::from(rgb(0x1A1815)),
-                    Hsla::from(rgb(0x221F1B)),
-                    Hsla::from(rgb(0x2B2722)),
-                    Hsla::from(rgb(0x2D2823)),
-                    Hsla::from(rgb(0x24211D)),
-                    Hsla::from(rgb(0x161411)),
-                    Hsla::from(rgb(0x322D27)),
-                    Hsla::from(rgb(0xF3EFE9)),
-                    Hsla::from(rgb(0xB6ADA3)),
-                    Hsla::from(rgb(0x867D73)),
-                    Hsla::from(rgb(0x2C2823)),
+                    calibrated_rgb(0x141210),
+                    calibrated_rgb(0x1A1815),
+                    calibrated_rgb(0x221F1B),
+                    calibrated_rgb(0x2B2722),
+                    calibrated_rgb(0x2D2823),
+                    calibrated_rgb(0x24211D),
+                    calibrated_rgb(0x161411),
+                    calibrated_rgb(0x322D27),
+                    calibrated_rgb(0xF3EFE9),
+                    calibrated_rgb(0xB6ADA3),
+                    calibrated_rgb(0x867D73),
+                    calibrated_rgb(0x2C2823),
                 ),
                 // 5. 深色 · 纯净瓷纸 / Win10 降级 (Obsidian Atelier，1:1 对齐 WebView2 曜石工坊)
                 _ => (
-                    Hsla::from(rgb(0x0E1014)),
-                    Hsla::from(rgb(0x13151B)),
-                    Hsla::from(rgb(0x1A1D25)),
-                    Hsla::from(rgb(0x222631)),
-                    Hsla::from(rgb(0x242834)),
-                    Hsla::from(rgb(0x1D2029)),
-                    Hsla::from(rgb(0x111319)),
-                    Hsla::from(rgb(0x2B303E)),
-                    Hsla::from(rgb(0xF4F4F6)),
-                    Hsla::from(rgb(0xA8ACB8)),
-                    Hsla::from(rgb(0x787D8C)),
-                    Hsla::from(rgb(0x252935)),
+                    calibrated_rgb(0x0E1014),
+                    calibrated_rgb(0x13151B),
+                    calibrated_rgb(0x1A1D25),
+                    calibrated_rgb(0x222631),
+                    calibrated_rgb(0x242834),
+                    calibrated_rgb(0x1D2029),
+                    calibrated_rgb(0x111319),
+                    calibrated_rgb(0x2B303E),
+                    calibrated_rgb(0xF4F4F6),
+                    calibrated_rgb(0xA8ACB8),
+                    calibrated_rgb(0x787D8C),
+                    calibrated_rgb(0x252935),
                 ),
             };
 
@@ -520,9 +543,9 @@ impl GpuiPalette {
                 on_accent,
                 kbd_bg,
                 kbd_border: hsla(0.0, 0.0, 1.0, 0.14),
-                success: Hsla::from(rgb(0x34D399)),
-                warning: Hsla::from(rgb(0xFBBF24)),
-                danger: Hsla::from(rgb(0xF87171)),
+                success: calibrated_rgb(0x34D399),
+                warning: calibrated_rgb(0xFBBF24),
+                danger: calibrated_rgb(0xF87171),
             }
         } else {
             let (
@@ -540,85 +563,85 @@ impl GpuiPalette {
                 text_muted,
                 kbd_bg,
             ) = match (material, translucent_active) {
-                // 1. 浅色 · 云母轻透 (Studio Mica：外框/侧栏轻透壁纸色相，白瓷纸张与卡片浮起)
+                // 1. 浅色 · 云母轻透 (Studio Mica：侧栏轻透壁纸色相，主纸张 93% 温润 Zinc 瓷白防灰脏)
                 (SurfaceMaterial::Mica, true) => (
-                    hex_alpha(0xF6F7FB, 0x26),
-                    hex_alpha(0xFCFCFE, 0xCC),
-                    hex_alpha(0xFFFFFF, 0xE3),
-                    hex_alpha(0xF4F5F8, 0xDE),
-                    hex_alpha(0xFFFFFF, 0xDE),
-                    Hsla::from(rgb(0xFFFFFF)),
-                    hex_alpha(0xFFFFFF, 0xEB),
-                    hex_alpha(0xFFFFFF, 0xEB),
+                    hex_alpha(0xF5F5F7, 0x2A),
+                    hex_alpha(0xFAFAFA, 0xEE),
+                    hex_alpha(0xFFFFFF, 0xF5),
+                    hex_alpha(0xF4F4F5, 0xEE),
+                    hex_alpha(0xFFFFFF, 0xEC),
+                    calibrated_rgb(0xFFFFFF),
+                    hex_alpha(0xFFFFFF, 0xF5),
+                    hex_alpha(0xFFFFFF, 0xF5),
                     0x18181Bu32,
-                    Hsla::from(rgb(0x18181B)),
-                    Hsla::from(rgb(0x52525B)),
-                    Hsla::from(rgb(0x71717A)),
-                    hex_alpha(0xF4F5F8, 0xE6),
+                    calibrated_rgb(0x18181B),
+                    calibrated_rgb(0x52525B),
+                    calibrated_rgb(0x71717A),
+                    hex_alpha(0xF4F4F5, 0xEE),
                 ),
-                // 2. 浅色 · 深层云母 (Studio Mica Alt：壁纸色相更通透饱满)
+                // 2. 浅色 · 深层云母 (Studio Mica Alt：壁纸色相更通透饱满，正文仍保持洁净可读)
                 (SurfaceMaterial::MicaAlt, true) => (
-                    hex_alpha(0xF5F6FA, 0x18),
-                    hex_alpha(0xFCFCFE, 0xC0),
-                    hex_alpha(0xFFFFFF, 0xDB),
-                    hex_alpha(0xF4F5F8, 0xD8),
-                    hex_alpha(0xFFFFFF, 0xD8),
-                    Hsla::from(rgb(0xFFFFFF)),
-                    hex_alpha(0xFFFFFF, 0xE8),
-                    hex_alpha(0xFFFFFF, 0xE8),
+                    hex_alpha(0xF4F4F6, 0x1A),
+                    hex_alpha(0xFAFAFA, 0xDF),
+                    hex_alpha(0xFFFFFF, 0xEB),
+                    hex_alpha(0xF4F4F5, 0xE4),
+                    hex_alpha(0xFFFFFF, 0xE4),
+                    calibrated_rgb(0xFFFFFF),
+                    hex_alpha(0xFFFFFF, 0xF0),
+                    hex_alpha(0xFFFFFF, 0xF0),
                     0x18181Bu32,
-                    Hsla::from(rgb(0x18181B)),
-                    Hsla::from(rgb(0x4B4B55)),
-                    Hsla::from(rgb(0x6B6B76)),
-                    hex_alpha(0xF4F5F8, 0xE0),
+                    calibrated_rgb(0x18181B),
+                    calibrated_rgb(0x4B4B55),
+                    calibrated_rgb(0x6B6B76),
+                    hex_alpha(0xF4F4F5, 0xE6),
                 ),
                 // 3. 浅色 · 磨砂亚克力 (Frosted Milk Glass：实时透出背后窗口流动光影，前景极净可读)
                 (SurfaceMaterial::Acrylic, true) => (
-                    hex_alpha(0xF8F9FC, 0x6E),
-                    hex_alpha(0xFCFDFF, 0xBD),
-                    hex_alpha(0xFFFFFF, 0xD9),
-                    hex_alpha(0xF5F6FA, 0xD6),
-                    hex_alpha(0xFFFFFF, 0xE0),
-                    Hsla::from(rgb(0xFFFFFF)),
+                    hex_alpha(0xF8F8FA, 0x6E),
+                    hex_alpha(0xFAFAFB, 0xD2),
+                    hex_alpha(0xFFFFFF, 0xE6),
+                    hex_alpha(0xF4F4F5, 0xE0),
                     hex_alpha(0xFFFFFF, 0xE8),
-                    hex_alpha(0xFFFFFF, 0xEB),
+                    calibrated_rgb(0xFFFFFF),
+                    hex_alpha(0xFFFFFF, 0xEE),
+                    hex_alpha(0xFFFFFF, 0xF0),
                     0x18181Bu32,
-                    Hsla::from(rgb(0x18181B)),
-                    Hsla::from(rgb(0x4A4A54)),
-                    Hsla::from(rgb(0x6A6A75)),
-                    hex_alpha(0xF4F5F9, 0xE2),
+                    calibrated_rgb(0x18181B),
+                    calibrated_rgb(0x4A4A54),
+                    calibrated_rgb(0x6A6A75),
+                    hex_alpha(0xF4F4F5, 0xE6),
                 ),
                 // 4. 浅色 · 护眼暖纸 (Warm Editorial：Notion / Things 3 米杏宣纸感)
                 (SurfaceMaterial::Warm, _) => (
-                    Hsla::from(rgb(0xEFECE5)),
-                    Hsla::from(rgb(0xF9F7F2)),
-                    Hsla::from(rgb(0xFFFDF9)),
-                    Hsla::from(rgb(0xF2EFE7)),
-                    Hsla::from(rgb(0xFFFDF9)),
-                    Hsla::from(rgb(0xFFFDF9)),
-                    Hsla::from(rgb(0xFFFDF9)),
-                    Hsla::from(rgb(0xFFFDF9)),
+                    calibrated_rgb(0xEFECE5),
+                    calibrated_rgb(0xF9F7F2),
+                    calibrated_rgb(0xFFFDF9),
+                    calibrated_rgb(0xF2EFE7),
+                    calibrated_rgb(0xFFFDF9),
+                    calibrated_rgb(0xFFFDF9),
+                    calibrated_rgb(0xFFFDF9),
+                    calibrated_rgb(0xFFFDF9),
                     0x292524u32,
-                    Hsla::from(rgb(0x1F1D1A)),
-                    Hsla::from(rgb(0x57534E)),
-                    Hsla::from(rgb(0x78716C)),
-                    Hsla::from(rgb(0xF3EFE6)),
+                    calibrated_rgb(0x1F1D1A),
+                    calibrated_rgb(0x57534E),
+                    calibrated_rgb(0x78716C),
+                    calibrated_rgb(0xF3EFE6),
                 ),
-                // 5. 浅色 · 纯净瓷纸 / Win10 降级 (Studio Alabaster：Zinc 建筑级矿石白瓷三层表面)
+                // 5. 浅色 · 纯净瓷纸 / Win10 降级 (Studio Alabaster：1:1 对齐 WebView2 Zinc 温润瓷白三层表面)
                 _ => (
-                    Hsla::from(rgb(0xF2F3F6)),
-                    Hsla::from(rgb(0xFAFAFC)),
-                    Hsla::from(rgb(0xFFFFFF)),
-                    Hsla::from(rgb(0xF4F5F8)),
-                    Hsla::from(rgb(0xFFFFFF)),
-                    Hsla::from(rgb(0xFFFFFF)),
-                    Hsla::from(rgb(0xFFFFFF)),
-                    Hsla::from(rgb(0xFFFFFF)),
+                    calibrated_rgb(0xF2F3F5),
+                    calibrated_rgb(0xFAFAFA),
+                    calibrated_rgb(0xFFFFFF),
+                    calibrated_rgb(0xF4F4F5),
+                    calibrated_rgb(0xFFFFFF),
+                    calibrated_rgb(0xFFFFFF),
+                    calibrated_rgb(0xFFFFFF),
+                    calibrated_rgb(0xFFFFFF),
                     0x18181Bu32,
-                    Hsla::from(rgb(0x18181B)),
-                    Hsla::from(rgb(0x52525B)),
-                    Hsla::from(rgb(0x71717A)),
-                    Hsla::from(rgb(0xF4F5F8)),
+                    calibrated_rgb(0x18181B),
+                    calibrated_rgb(0x52525B),
+                    calibrated_rgb(0x71717A),
+                    calibrated_rgb(0xF4F4F5),
                 ),
             };
 
@@ -656,14 +679,14 @@ impl GpuiPalette {
                 accent_text,
                 accent_grad_end,
                 accent_soft: hex_alpha(accent_hex, 0x16),
-                accent_glow: hex_alpha(accent_hex, 0x0F),
-                accent_border: hex_alpha(accent_hex, 0x4C),
+                accent_glow: hex_alpha(accent_hex, 0x0E),
+                accent_border: hex_alpha(accent_hex, 0x36),
                 on_accent,
                 kbd_bg,
                 kbd_border: hex_alpha(ink_hex, 0x20),
-                success: Hsla::from(rgb(0x047857)),
-                warning: Hsla::from(rgb(0xB45309)),
-                danger: Hsla::from(rgb(0xDC2626)),
+                success: calibrated_rgb(0x047857),
+                warning: calibrated_rgb(0xB45309),
+                danger: calibrated_rgb(0xDC2626),
             }
         }
     }
@@ -889,8 +912,14 @@ mod tests {
     #[test]
     fn gemstone_accents_match_webview2_modern_palette_and_normalize_legacy_ids() {
         let blue = find_accent_spec("blue");
+        assert_eq!(blue.swatch_hex, 0x3B82F6);
         assert_eq!(blue.hex, 0x2563EB);
+        assert_eq!(blue.light_text_hex, 0x2563EB);
         assert_eq!(blue.dark_hex, 0x3B82F6);
+        assert_eq!(blue.label_zh, "深海蓝");
+        let mint = find_accent_spec("mint");
+        assert_eq!(mint.swatch_hex, 0x10B981);
+        assert_eq!(mint.hex, 0x059669);
         assert_eq!(normalize_accent_id("emerald"), "mint");
         assert_eq!(normalize_accent_id("rose"), "coral");
         assert_eq!(find_accent_spec("emerald").id, "mint");

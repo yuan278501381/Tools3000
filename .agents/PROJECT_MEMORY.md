@@ -6,6 +6,21 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] GPUI 0.3.0 V15 & V16 全显示器 Per-Monitor ICC/ACM/HDR 色彩管理引擎、设置中心黄金排版与 1120x820 比例、搜索 V16 全量视觉与能力对齐 (`exp/ui-gpui`)
+- **1. Windows 广色域屏色差硬件根因与全显示器 Per-Monitor 色彩管理引擎 (`src/ui_gpui/gpui_host/src/color_management.rs`, `theme_bridge.rs`, `ui_primitives.rs`, `todo/theme.rs`, `main.rs`)**：
+  - **硬件级暗坑实证**：GPUI D3D11 创建无色彩管理的 `DXGI_FORMAT_B8G8R8A8_UNORM` 交换链，而 Chromium/WebView2 会读取 Windows 显示器 `.icm`（如 Dell XPS 15 9510 UHD `SDC414D` 100% P3/AdobeRGB）。当 Windows ACM 关闭时，WebView2 将 `#059669` 经 ICC 矩阵映射为 `#56966F` 还原出真实 sRGB 翡翠绿，而未管理的 GPUI 直出 `#10B981/#059669` 导致面板暴力拉伸成刺眼荧光绿；
+  - **7 类全显示器世界级架构（零硬编码妥协）**：纯 Rust 实现 Win32 CCD (`DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2` 向下兼容 `_INFO`) + Per-Monitor `CreateDCW(szDevice) + GetICMProfileW` + ICC v2/v4 矩阵与 `curv`/`para`(0..4) TRC 解析器与 6 重 Fail-Closed 合法性守卫：普通 sRGB / 已开 Win11 ACM / 已开 HDR / 虚拟机 / 畸形偏色 ICC 一律零损耗 Identity 直通（严防双重压色或白底染色）；广色域屏且 ACM 关闭时按窗口所在显示器独立缓存并实时校准全 5 窗色板（实测薄荷绿 `#56946E` vs WebView2 `#56966F` 达成 ΔE < 0.5）；
+  - 同步将 `ACCENT_PRESETS` 对齐 WebView2 `index.css` 浅色 600 主色 + 500 色珠色阶，并全站落地 5.5px 瑞士圆点克制徽章与冰川青双色手势轨迹。
+- **2. 设置中心黄金排版、微雕图标盒与 1120x820 挺拔比例记忆 (`settings_view.rs`, `settings_topbar.rs`, `settings_pages_system.rs`, `window_shell.rs`)**：
+  - 「功能模块」页以 `36x36` 圆角微雕图标盒 + `.outline()` 边框「进入配置」按钮 + 紧凑开关取代大号裸染图标；
+  - 侧边栏彻底修复 `NORMAL(400)` 违规字重与压缩行距：宽度 `232px`（顶栏收起钮对齐 `214px`）、行高 `34px`、字号 `13.5px MEDIUM(500)`（选中 `SEMIBOLD(600)`）、图标 `15.5px`、分组标题 `12.0px SEMIBOLD` + 分隔线、亮底搜索槽内置 `Ctrl+K` 键帽；
+  - 设置中心默认逻辑尺寸由 `1180x760` 升级为 `1120x820`（150% DPI 实测 `1684x1232`，宽高比 `1.367`，小屏自动工作区安全夹紧）并持久化至 `%LOCALAPPDATA%\Tools3000\settings_window_placement.json`，跨屏拖动实时重同步目标屏 ICC。
+- **3. 搜索 V15/V16 视觉、物理双轴滚动隔离、48+ 扩展属性、系统分类、热键语义与自适应海量视口 (`ViewportSession.h`, `MftParserQuery.cpp`, `SearchPlugin.cpp`, `host_router.rs`, `search_{view,table,properties,overlays}.rs`)**：
+  - **C++ 自适应双模式海量虚拟视口**：彻底消除固定 2000 万上限，按查询模式自适应切换 `DirectChunked` 零拷贝分块与 `CompactSorted4B/8B`，修复末尾短页残留灰色骨架行（Bug #1）并节流 300 万空输入 `Live Watch`（`>= 20s` + 选中态免打断）；
+  - **视觉与滚动隔离**：雪白 `#fcfcfd` 画布 + 图 2 级多行圆角全文代码卡（暖琥珀片段高亮 + 冷蓝文件名高亮）；彻底移除表体 `.overflow_x_scroll()` 改由显式 `hscroll_px` 驱动，普通纵滚 `stop_propagation()` 零横漂；右侧预留独立 `14px` 四态自适应贴边滚动条；
+  - **默认 7 列 + 48+ 扩展属性 + 「系统」分类**：Schema v3 默认 7 列（含 `打开次数` 与 `扩展名`）、表头拖拽调序、9 分类 48+ Windows Shell 属性选择器与 `search.batchGetProperties`；新增 `书签` 后离线 `系统` 分类（`cmd:` 2ms 离线直达、输入显式前缀自动跨分类联动）及 11 项分类纯指针拖拽调序；
+  - **搜索热键智能切换与跨屏/多虚拟桌面位置记忆**：修复 `host_router.rs` 空 `initialQuery: ""` 未归一为 `None` 的真缺陷；实机验证未选中再按 `Alt+Space` 关闭并落盘 `search_window_placement.json`，再开 `delta=(0,0,0,0)` 0px 还原（`IVirtualDesktopManager` 守护绝不拉回旧虚拟桌面），选中结果行再按直接触发 QuickLook；全量 57/57 Rust 单测、C++ 7 域单测、Defender 0 威胁、无缓存冒烟 6.90s、CAT-TIA 5/5 E2E 与 150% DPI 实机终审 0 ERROR 全绿。
+
 ### [2026-12-14] GPUI 0.3.0 V14 自适应快捷键槽、Everything 级高密度搜索表格、WGestures 2 全屏手势直绘与动画工作台、设置页与 OCR 美学升级 (`exp/ui-gpui`)
 - **1. 内容自适应快捷键录制槽与 Flexbox 溢出治理 (`ui_primitives.rs`, `settings_view.rs`, `settings_pages_{system,control,media}.rs`)**：
   - 将 `hotkey_recorder_slot` 由固定宽槽改为内容自适应（`h(34px) / min_w(38px) / px(6.5px)`）并同步收紧 `IntStepper`/`FloatStepper` 最小宽度，彻底消除短快捷键组合（如 `[Alt] + [V]`）两侧留白；

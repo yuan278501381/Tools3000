@@ -1875,6 +1875,265 @@ public:
             return fallbackResp;
         });
 
+        // ── 全规模自适应虚拟视口分页协议（支持任意文件规模，恒定 O(1) 传输与内存）──
+        mb.registerHandler("search.openViewport", [](const nlohmann::json& params) -> nlohmann::json {
+            if (!params.is_object()) return invalidSearchRequest("search params must be an object");
+            std::string query;
+            if (const auto queryIt = params.find("query"); queryIt != params.end()) {
+                if (!queryIt->is_string()) {
+                    return invalidSearchRequest("query must be a string");
+                }
+                query = queryIt->get<std::string>();
+            }
+            if (query.size() > tools3000::service::search_limits::MaxQueryUtf8Bytes) {
+                return invalidSearchRequest("query exceeds 1024-byte limit");
+            }
+
+            const auto makeOfflineViewportResp = [&](nlohmann::json items, auto t0) -> nlohmann::json {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t0).count();
+                const size_t cnt = items.is_array() ? items.size() : 0u;
+                nlohmann::json resp = {
+                    {"success", true},
+                    {"available", true},
+                    {"status", "ready"},
+                    {"sessionId", 0u},
+                    {"sessionMode", "local_offline"},
+                    {"totalMatched", cnt},
+                    {"offset", 0u},
+                    {"pinnedResults", nlohmann::json::array()},
+                    {"results", std::move(items)},
+                    {"elapsedMs", elapsed}
+                };
+                if (params.contains("queryId")) {
+                    resp["queryId"] = params["queryId"];
+                }
+                return resp;
+            };
+
+            if (!query.empty()) {
+                const auto bmParsed = tools3000::search::BrowserBookmarkIndex::parseBookmarkQuery(query);
+                if (bmParsed.isExplicitBookmarkQuery) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    auto bmResults = tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
+                        bmParsed.cleanQuery, 200u, 1);
+                    tools3000::search::LauncherFrecencyStore::instance().applyToResults(bmResults);
+                    if (bmResults.is_array() && bmResults.size() > 1) {
+                        std::stable_sort(bmResults.begin(), bmResults.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
+                            const double fa = a.value("frecencyScore", 0.0);
+                            const double fb = b.value("frecencyScore", 0.0);
+                            if (fa != fb) return fa > fb;
+                            return a.value("matchRank", 0) > b.value("matchRank", 0);
+                        });
+                    }
+                    return makeOfflineViewportResp(std::move(bmResults), t0);
+                }
+
+                const auto cmdParsed = tools3000::search::SystemCommandCatalog::parseCommandQuery(query);
+                if (cmdParsed.isExplicitCommandQuery) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    auto cmdResults = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
+                        cmdParsed.cleanQuery, 200u, /*allowEmptyQuery=*/true,
+                        isPreferChineseLanguageFromConfig(), cmdParsed.settingsOnly);
+                    tools3000::search::LauncherFrecencyStore::instance().applyToResults(cmdResults);
+                    tools3000::search::FusionOptions opts;
+                    opts.profile = tools3000::search::RankingProfile::LauncherFirst;
+                    opts.maxTotalResults = 200u;
+                    auto sorted = tools3000::search::fuseSearchResults(
+                        nlohmann::json::array(), nlohmann::json::array(), cmdResults, nlohmann::json::array(), opts);
+                    return makeOfflineViewportResp(std::move(sorted), t0);
+                }
+
+                const auto appParsed = tools3000::search::InstalledAppIndex::parseAppQuery(query);
+                if (appParsed.isExplicitAppQuery) {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    auto appResults = tools3000::search::InstalledAppIndex::instance().searchLocalApps(
+                        appParsed.cleanQuery, 200u, /*allowEmptyQuery=*/true);
+                    nlohmann::json cmdResults = nlohmann::json::array();
+                    if (!appParsed.cleanQuery.empty()) {
+                        cmdResults = tools3000::search::SystemCommandCatalog::searchCommandsToJson(
+                            appParsed.cleanQuery, 12u, /*allowEmptyQuery=*/false,
+                            isPreferChineseLanguageFromConfig());
+                    }
+                    auto& frecencyStore = tools3000::search::LauncherFrecencyStore::instance();
+                    frecencyStore.applyToResults(appResults);
+                    frecencyStore.applyToResults(cmdResults);
+                    tools3000::search::FusionOptions opts;
+                    opts.profile = tools3000::search::RankingProfile::LauncherFirst;
+                    opts.maxTotalResults = 200u;
+                    auto sorted = tools3000::search::fuseSearchResults(
+                        nlohmann::json::array(), appResults, cmdResults, nlohmann::json::array(), opts);
+                    return makeOfflineViewportResp(std::move(sorted), t0);
+                }
+
+                query = expandClientUserEnvUtf8(query, tools3000::service::search_limits::MaxQueryUtf8Bytes);
+            }
+
+            if (!validStringArray(params, "drives", tools3000::service::search_limits::MaxDriveItems, 2) ||
+                !validStringArray(params, "excludes", tools3000::service::search_limits::MaxExcludeItems,
+                                  tools3000::service::search_limits::MaxExcludeUtf8Bytes)) {
+                return invalidSearchRequest("search options exceed their limits");
+            }
+
+            nlohmann::json req = params;
+            req["action"] = "openViewport";
+            req["query"] = query;
+            {
+                std::vector<std::string> mergedExcludes;
+                std::unordered_set<std::string> seenLowerEx;
+                const auto appendExclude = [&](const std::string& rawItem) {
+                    const std::string expanded = expandClientUserEnvUtf8(
+                        rawItem, tools3000::service::search_limits::MaxExcludeUtf8Bytes);
+                    if (expanded.empty() || expanded.size() > tools3000::service::search_limits::MaxExcludeUtf8Bytes) return;
+                    std::string key = expanded;
+                    std::replace(key.begin(), key.end(), '/', '\\');
+                    while (key.size() > 3 && key.back() == '\\') key.pop_back();
+                    std::transform(key.begin(), key.end(), key.begin(),
+                                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    if (seenLowerEx.insert(key).second &&
+                        mergedExcludes.size() < tools3000::service::search_limits::MaxExcludeItems) {
+                        mergedExcludes.push_back(expanded);
+                    }
+                };
+                if (req.contains("excludes") && req["excludes"].is_array()) {
+                    for (const auto& exItem : req["excludes"]) {
+                        if (exItem.is_string()) appendExclude(exItem.get<std::string>());
+                    }
+                }
+                for (const auto& customPath : getCustomExcludedPathsFromConfig()) {
+                    appendExclude(customPath);
+                }
+                if (!mergedExcludes.empty()) {
+                    req["excludes"] = std::move(mergedExcludes);
+                }
+            }
+            {
+                auto& cfg = tools3000::core::ConfigManager::instance();
+                if (!req.contains("pinyinEnabled") || !req["pinyinEnabled"].is_boolean()) {
+                    req["pinyinEnabled"] = tools3000::search::resolveEffectivePinyinEnabled(cfg);
+                }
+                if (!req.contains("matchPath") || !req["matchPath"].is_boolean()) {
+                    req["matchPath"] = cfg.get<bool>("/search/matchPath", false);
+                }
+                if (!req.contains("caseSensitive") || !req["caseSensitive"].is_boolean()) {
+                    req["caseSensitive"] = cfg.get<bool>("/search/caseSensitive", false);
+                }
+                if (!req.contains("excludeSystem") || !req["excludeSystem"].is_boolean()) {
+                    const bool fbHidden = req.contains("excludeHidden") && req["excludeHidden"].is_boolean()
+                        ? req["excludeHidden"].get<bool>()
+                        : cfg.get<bool>("/search/excludeHidden", false);
+                    req["excludeSystem"] = cfg.get<bool>("/search/excludeSystem", fbHidden);
+                }
+            }
+
+            const std::string sortField = req.value("sortField", std::string("relevance"));
+            DWORD pipeError = ERROR_SUCCESS;
+            auto response = querySearchService(req.dump(), pipeError, /*autoStart=*/true, 30000);
+            if (response) {
+                try {
+                    auto result = nlohmann::json::parse(*response);
+                    const bool isInit = result.value("initializing", false);
+                    if (!isInit) {
+                        g_serviceConfirmedReady.store(true, std::memory_order_relaxed);
+                        if (!g_memoryPolicySynced.load(std::memory_order_acquire)) {
+                            (void)pushMemoryPolicyToRunningService(false);
+                        }
+                    }
+                    result["available"] = !isInit;
+                    result["status"] = isInit ? "starting" : "ready";
+
+                    // 仅对非空查询且默认相关性排序融合高置信置顶本地应用/命令/书签；
+                    // 空查询全量浏览或显式列排序保持纯粹全盘文件表格顺序。
+                    nlohmann::json pinnedArr = nlohmann::json::array();
+                    if (!query.empty() && !result.value("cancelled", false)) {
+                        if (isInit) {
+                            pinnedArr = buildLocalFusedResultsShared(
+                                query, nlohmann::json::array(), true, 24u, /*pinnedOnly=*/false);
+                        } else if (sortField == "relevance") {
+                            pinnedArr = buildLocalFusedResultsShared(
+                                query, nlohmann::json::array(), false, 16u, /*pinnedOnly=*/true);
+                        }
+                    }
+                    result["pinnedResults"] = std::move(pinnedArr);
+                    return result;
+                } catch (...) {
+                    LOG_WARN("SearchPlugin openViewport failed to parse service JSON");
+                }
+            }
+
+            if (isPipeTransientBusyError(pipeError)) {
+                return {
+                    {"success", false},
+                    {"results", nlohmann::json::array()},
+                    {"pinnedResults", nlohmann::json::array()},
+                    {"available", true},
+                    {"status", "busy"},
+                    {"busy", true},
+                    {"error", "search service busy"}
+                };
+            }
+            const bool isConfirmedReady = g_serviceConfirmedReady.load(std::memory_order_relaxed);
+            const bool isStarting = pipeError == ERROR_FILE_NOT_FOUND ||
+                                    g_warmupInFlight.load(std::memory_order_acquire) ||
+                                    (!isConfirmedReady &&
+                                     (pipeError == ERROR_TIMEOUT || g_serviceSpawnedByUs.load()));
+            nlohmann::json fallbackPinned = nlohmann::json::array();
+            if (isStarting && !query.empty()) {
+                fallbackPinned = buildLocalFusedResultsShared(
+                    query, nlohmann::json::array(), true, 24u, /*pinnedOnly=*/false);
+            }
+            return {
+                {"success", false},
+                {"results", nlohmann::json::array()},
+                {"pinnedResults", std::move(fallbackPinned)},
+                {"available", false},
+                {"initializing", isStarting},
+                {"status", isStarting ? "starting" : "unavailable"},
+                {"error", isStarting ? "search service starting" : "search service unavailable"}
+            };
+        });
+
+        mb.registerHandler("search.fetchViewportPage", [](const nlohmann::json& params) -> nlohmann::json {
+            if (!params.is_object()) {
+                return {{"success", false}, {"stale", true}, {"results", nlohmann::json::array()}};
+            }
+            if (g_searchPipe.empty() || !isAnySearchPipeReady(1)) {
+                return {{"success", false}, {"stale", true}, {"results", nlohmann::json::array()}};
+            }
+            nlohmann::json req = {
+                {"action", "fetchViewportPage"},
+                {"sessionId", params.value("sessionId", uint64_t{0})},
+                {"offset", params.value("offset", uint64_t{0})},
+                {"limit", params.value("limit", uint64_t{128})}
+            };
+            DWORD pipeError = ERROR_SUCCESS;
+            auto resp = querySearchService(req.dump(), pipeError, /*autoStart=*/false, 5000);
+            if (resp && !resp->empty()) {
+                try {
+                    return nlohmann::json::parse(*resp);
+                } catch (...) {
+                }
+            }
+            return {{"success", false}, {"stale", true}, {"results", nlohmann::json::array()}};
+        });
+
+        auto dispatchCloseViewportFast = [](uint64_t sessionId) {
+            if (g_searchPipe.empty() || !isAnySearchPipeReady(1)) {
+                return;
+            }
+            std::thread([sessionId]() {
+                DWORD err = 0;
+                nlohmann::json req = {{"action", "closeViewport"}, {"sessionId", sessionId}};
+                querySearchService(req.dump(), err, /*autoStart=*/false, 1500);
+            }).detach();
+        };
+
+        mb.registerHandler("search.closeViewport", [dispatchCloseViewportFast](const nlohmann::json& params) -> nlohmann::json {
+            const uint64_t sid = params.is_object() ? params.value("sessionId", uint64_t{0}) : 0u;
+            dispatchCloseViewportFast(sid);
+            return {{"success", true}};
+        });
+
         // 0ms 纯进程内瞬搜通道（绝不触碰搜索服务管道，严守 DEMAND_START）：
         // 在全盘 300 万文件并发扫描期间（>30ms 或大词命中上万条排队时）先将高置信应用与精选书签秒显于顶栏，
         // 彻底根治搜 chrome/vscode 出现 0.5s 空白转圈的体感断层。
@@ -2144,8 +2403,9 @@ public:
             }).detach();
         };
 
-        mb.registerHandler("search.windowHidden", [dispatchCancelFast](const nlohmann::json&) -> nlohmann::json {
+        mb.registerHandler("search.windowHidden", [dispatchCancelFast, dispatchCloseViewportFast](const nlohmann::json&) -> nlohmann::json {
             dispatchCancelFast();
+            dispatchCloseViewportFast(0u);
             return {{"success", true}};
         });
 
@@ -2187,7 +2447,7 @@ public:
             const bool previewShortcutCustomized = cfg.get<bool>("/search/previewShortcutCustomized", false);
             std::string previewShortcut = tools3000::core::resolveEffectiveSearchPreviewShortcut(
                 rawPreviewShortcut, hotkey, previewShortcutCustomized);
-            int maxResults = cfg.get<int>("/search/maxResults", 50);
+            int maxResults = cfg.get<int>("/search/maxResults", 0);
             std::string defaultCategory = cfg.get<std::string>("/search/defaultCategory", "all");
             bool caseSensitive = cfg.get<bool>("/search/caseSensitive", false);
             bool matchPath = cfg.get<bool>("/search/matchPath", false);

@@ -15,6 +15,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets_icons;
+mod color_management;
 mod host_router;
 mod memory_governor;
 mod theme_bridge;
@@ -56,10 +57,14 @@ use crate::views::tray_view::{
 };
 use crate::window_shell::{
     build_app_window_options, build_floating_popup_options, build_floating_popup_options_at,
-    build_search_window_options, configure_gpu_fallback_before_app_start,
-    configure_gpu_fallback_fast_before_app_start, current_working_set_mb, hide_own_window_by_title,
-    is_own_window_visible, place_and_focus_popup_window, place_bottom_right_toast_window,
-    predict_popup_origin_dip, reveal_and_focus_own_window, sync_own_window_backdrop_by_title,
+    build_search_window_options, build_settings_window_options,
+    configure_gpu_fallback_before_app_start, configure_gpu_fallback_fast_before_app_start,
+    current_working_set_mb, hide_own_window_by_title, is_own_window_visible,
+    is_search_window_foreground_on_current_desktop, place_and_focus_popup_window,
+    place_bottom_right_toast_window, predict_popup_origin_dip,
+    restore_search_window_placement_on_cursor_monitor, restore_settings_window_placement,
+    reveal_and_focus_own_window, save_search_window_placement, save_settings_window_placement,
+    sync_own_window_backdrop_by_title, DEFAULT_SETTINGS_HEIGHT_DIP, DEFAULT_SETTINGS_WIDTH_DIP,
     GpuiHostDiagnostics,
 };
 
@@ -386,6 +391,11 @@ fn open_or_focus_settings(
             .is_ok();
         if ok {
             reveal_and_focus_own_window(TITLE_SETTINGS);
+            if color_management::sync_to_window_title(TITLE_SETTINGS) {
+                let _ = handle.update(cx, |_, window, cx| {
+                    apply_gpui_theme(dark, &accent, Some(window), cx);
+                });
+            }
             return;
         }
         wins.borrow_mut().settings = None;
@@ -395,19 +405,36 @@ fn open_or_focus_settings(
     }
     wins.borrow_mut().opening_settings = true;
 
-    let opts = build_app_window_options(TITLE_SETTINGS, 1180.0, 760.0, 820.0, 580.0, cx);
+    let opts = build_settings_window_options(
+        TITLE_SETTINGS,
+        DEFAULT_SETTINGS_WIDTH_DIP,
+        DEFAULT_SETTINGS_HEIGHT_DIP,
+        820.0,
+        580.0,
+        cx,
+    );
+    let accent_after = accent.clone();
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| SettingsAppView::new(diag, page, dark, accent, window, cx))
     });
-    cx.spawn(async move |_| {
+    cx.spawn(async move |cx| {
         let res = task.await;
         let mut guard = wins.borrow_mut();
         guard.opening_settings = false;
         if let Ok(pair) = res {
+            let handle = pair.0;
             guard.settings = Some(pair);
             drop(guard);
+            let _ = restore_settings_window_placement(TITLE_SETTINGS);
             reveal_and_focus_own_window(TITLE_SETTINGS);
+            if color_management::sync_to_window_title(TITLE_SETTINGS) {
+                let _ = cx.update(|cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        apply_gpui_theme(dark, &accent_after, Some(window), cx);
+                    });
+                });
+            }
             sync_own_window_backdrop_by_title(TITLE_SETTINGS, dark, current_surface_material());
         }
     })
@@ -425,22 +452,41 @@ fn open_or_focus_search(
 ) {
     let existing = wins.borrow().search.clone();
     if let Some((handle, view)) = existing {
-        // toggle 语义：若当前已可见且未携带新的目录作用域/查询，直接热隐藏归还前台
+        // 世界级热键语义（仅在当前活动虚拟桌面的前台获焦态生效，避免误杀后台或跨桌面窗口）：
+        //   - 若用户已显式选中结果行 -> 再次按搜索快捷键直接触发 QuickLook 快速预览；
+        //   - 若未选中任何结果行 -> 再次按搜索快捷键优雅保存位置并关闭隐藏搜索窗。
         if is_toggle
-            && initial_query.is_none()
+            && initial_query.as_deref().map_or(true, |s| s.trim().is_empty())
             && folder_scope.is_none()
-            && is_own_window_visible(TITLE_SEARCH)
+            && is_search_window_foreground_on_current_desktop(TITLE_SEARCH)
         {
+            let mut handled_as_preview = false;
+            let _ = handle.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| {
+                    handled_as_preview = v.handle_search_hotkey_when_foreground(window, cx);
+                });
+            });
+            if handled_as_preview {
+                return;
+            }
+            save_search_window_placement(TITLE_SEARCH);
             let _ = handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.on_hidden_by_toggle(window, cx));
             });
             hide_own_window_by_title(TITLE_SEARCH);
             return;
         }
+        // 多显示器 / 多虚拟桌面精准落位：在当前鼠标所在显示器与当前活动虚拟桌面还原上次尺寸与位置
+        let _ = restore_search_window_placement_on_cursor_monitor(TITLE_SEARCH);
+        let color_changed = color_management::sync_to_window_title(TITLE_SEARCH);
         let q_clone = initial_query.clone();
         let scope_clone = folder_scope.clone();
+        let accent_sync = accent.clone();
         if handle
             .update(cx, |_, window, cx| {
+                if color_changed {
+                    apply_gpui_theme(dark, &accent_sync, Some(window), cx);
+                }
                 view.update(cx, |v, cx| {
                     if let Some(scope) = scope_clone {
                         v.apply_folder_scope(Some(scope), window, cx);
@@ -461,7 +507,7 @@ fn open_or_focus_search(
     }
     wins.borrow_mut().opening_search = true;
 
-    let opts = build_search_window_options(TITLE_SEARCH, 960.0, 620.0, cx);
+    let opts = build_search_window_options(TITLE_SEARCH, 980.0, 640.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| SearchAppView::new(initial_query, folder_scope, dark, accent, window, cx))
@@ -473,6 +519,7 @@ fn open_or_focus_search(
         if let Ok(pair) = res {
             guard.search = Some(pair);
             drop(guard);
+            let _ = restore_search_window_placement_on_cursor_monitor(TITLE_SEARCH);
             reveal_and_focus_own_window(TITLE_SEARCH);
             sync_own_window_backdrop_by_title(TITLE_SEARCH, dark, current_surface_material());
         }
@@ -883,9 +930,20 @@ fn main() {
             .detach();
 
             let wins = Rc::new(RefCell::new(OpenWindows::default()));
+            // 冷启动立即探测主显示器 ICC / ACM / HDR 色彩管线（普通 sRGB 与 ACM/HDR 零开销直通）
+            color_management::sync_to_primary_monitor();
             {
                 let wins_closed = wins.clone();
                 cx.on_window_closed(move |_cx, closed_id| {
+                    let is_settings = wins_closed
+                        .borrow()
+                        .settings
+                        .as_ref()
+                        .map(|(h, _)| h.window_id() == closed_id)
+                        .unwrap_or(false);
+                    if is_settings {
+                        save_settings_window_placement(TITLE_SETTINGS);
+                    }
                     wins_closed.borrow_mut().clear_closed(closed_id);
                 })
                 .detach();

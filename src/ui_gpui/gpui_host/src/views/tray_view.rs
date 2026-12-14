@@ -3530,17 +3530,6 @@ impl Render for TrayMenuView {
                                 |this, _, _, cx| this.run_tray_action("openSettings", cx),
                                 cx,
                             ))
-                            .when(todo_active, |col| {
-                                col.child(self.render_action_row(
-                                    "todo",
-                                    "square-check",
-                                    "待办清单 (To Do)",
-                                    &self.shortcuts.todo,
-                                    pal,
-                                    |this, _, _, cx| this.run_tray_action("todo", cx),
-                                    cx,
-                                ))
-                            })
                             .when(capture_active, |col| {
                                 col.child(self.render_action_row(
                                     "screenshot",
@@ -3589,6 +3578,17 @@ impl Render for TrayMenuView {
                                     &self.shortcuts.clipboard,
                                     pal,
                                     |this, _, _, cx| this.run_tray_action("clipboard", cx),
+                                    cx,
+                                ))
+                            })
+                            .when(todo_active, |col| {
+                                col.child(self.render_action_row(
+                                    "todo",
+                                    "square-check",
+                                    "待办清单 (To Do)",
+                                    &self.shortcuts.todo,
+                                    pal,
+                                    |this, _, _, cx| this.run_tray_action("todo", cx),
                                     cx,
                                 ))
                             })

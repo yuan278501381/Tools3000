@@ -1908,3 +1908,1251 @@ void MftParser::releaseQueryCaches() {
     m_CachedGeneration = 0;
 }
 
+namespace {
+
+inline uint16_t foldLowerCodeUnit(wchar_t ch) noexcept {
+    if (ch >= L'A' && ch <= L'Z') {
+        return static_cast<uint16_t>(ch - L'A' + L'a');
+    }
+    if (ch < 0x80 || (ch >= 0x2000 && ch <= 0x9FFF)) {
+        return static_cast<uint16_t>(ch);
+    }
+    return static_cast<uint16_t>(std::towlower(ch));
+}
+
+inline void packNamePrefixKey4(const tools3000::service::FileIndexStore& store,
+                               const tools3000::service::StoredFileRecord& rec,
+                               uint64_t& outPrimary,
+                               uint16_t& outChar5) noexcept {
+    std::string_view asciiView;
+    std::wstring_view wideView;
+    store.rawNameView(rec, asciiView, wideView);
+    uint16_t c[5] = {0, 0, 0, 0, 0};
+    if (!asciiView.empty()) {
+        const size_t n = (std::min)(asciiView.size(), static_cast<size_t>(5));
+        for (size_t i = 0; i < n; ++i) {
+            unsigned char b = static_cast<unsigned char>(asciiView[i]);
+            if (b >= 'A' && b <= 'Z') b = static_cast<unsigned char>(b - 'A' + 'a');
+            c[i] = static_cast<uint16_t>(b);
+        }
+    } else if (!wideView.empty()) {
+        const size_t n = (std::min)(wideView.size(), static_cast<size_t>(5));
+        for (size_t i = 0; i < n; ++i) {
+            c[i] = foldLowerCodeUnit(wideView[i]);
+        }
+    }
+    outPrimary = (static_cast<uint64_t>(c[0]) << 48) |
+                 (static_cast<uint64_t>(c[1]) << 32) |
+                 (static_cast<uint64_t>(c[2]) << 16) |
+                 static_cast<uint64_t>(c[3]);
+    outChar5 = c[4];
+}
+
+inline void packExtPrefixKey4(const tools3000::service::FileIndexStore& store,
+                              const tools3000::service::StoredFileRecord& rec,
+                              uint64_t& outPrimary,
+                              uint16_t& outChar5) noexcept {
+    if (rec.isDirectory()) {
+        outPrimary = 0;
+        outChar5 = 0;
+        return;
+    }
+    std::string_view asciiView;
+    std::wstring_view wideView;
+    store.rawNameView(rec, asciiView, wideView);
+    uint16_t c[5] = {0, 0, 0, 0, 0};
+    bool hasExt = false;
+    if (!asciiView.empty()) {
+        const size_t dot = asciiView.rfind('.');
+        if (dot != std::string_view::npos && dot > 0 && dot + 1 < asciiView.size()) {
+            hasExt = true;
+            const std::string_view ext = asciiView.substr(dot + 1);
+            const size_t n = (std::min)(ext.size(), static_cast<size_t>(5));
+            for (size_t i = 0; i < n; ++i) {
+                unsigned char b = static_cast<unsigned char>(ext[i]);
+                if (b >= 'A' && b <= 'Z') b = static_cast<unsigned char>(b - 'A' + 'a');
+                c[i] = static_cast<uint16_t>(b);
+            }
+        }
+    } else if (!wideView.empty()) {
+        const size_t dot = wideView.rfind(L'.');
+        if (dot != std::wstring_view::npos && dot > 0 && dot + 1 < wideView.size()) {
+            hasExt = true;
+            const std::wstring_view ext = wideView.substr(dot + 1);
+            const size_t n = (std::min)(ext.size(), static_cast<size_t>(5));
+            for (size_t i = 0; i < n; ++i) {
+                c[i] = foldLowerCodeUnit(ext[i]);
+            }
+        }
+    }
+    if (!hasExt) {
+        outPrimary = 1;
+        outChar5 = 0;
+        return;
+    }
+    outPrimary = (static_cast<uint64_t>(c[0]) << 48) |
+                 (static_cast<uint64_t>(c[1]) << 32) |
+                 (static_cast<uint64_t>(c[2]) << 16) |
+                 static_cast<uint64_t>(c[3]);
+    if (outPrimary <= 1) {
+        outPrimary = 2;
+    }
+    outChar5 = c[4];
+}
+
+inline void packPathPrefixKey(const tools3000::service::FileIndexStore& store,
+                              char driveLetter,
+                              const tools3000::service::StoredFileRecord& rec,
+                              uint64_t& outPrimary,
+                              uint16_t& outSecondary) noexcept {
+    const uint64_t driveByte = static_cast<uint64_t>(
+        static_cast<unsigned char>(std::toupper(static_cast<unsigned char>(driveLetter))));
+    uint16_t p0 = 0;
+    uint16_t p1 = 0;
+    uint16_t p2 = 0;
+    if (rec.parentFrn != 0) {
+        if (const auto* parent = store.find(rec.parentFrn)) {
+            uint64_t pPrimary = 0;
+            uint16_t p5 = 0;
+            packNamePrefixKey4(store, *parent, pPrimary, p5);
+            p0 = static_cast<uint16_t>((pPrimary >> 48) & 0xFFFFu);
+            p1 = static_cast<uint16_t>((pPrimary >> 32) & 0xFFFFu);
+            p2 = static_cast<uint16_t>((pPrimary >> 16) & 0xFFFFu);
+        }
+    }
+    outPrimary = (driveByte << 56) |
+                 (static_cast<uint64_t>(p0) << 40) |
+                 (static_cast<uint64_t>(p1) << 24) |
+                 (static_cast<uint64_t>(p2) << 8) |
+                 static_cast<uint64_t>((rec.parentFrn ^ (rec.parentFrn >> 17)) & 0xFFu);
+    outSecondary = static_cast<uint16_t>((rec.parentFrn ^ (rec.parentFrn >> 16)) & 0xFFFFu);
+}
+
+inline uint64_t packRelevanceSortKey(const ViewportSlotHit& hit,
+                                     const tools3000::service::StoredFileRecord& rec,
+                                     bool promotedByFrecency) noexcept {
+    const uint64_t effTier = promotedByFrecency
+        ? static_cast<uint64_t>(tools3000::service::kPathTierAppLauncher)
+        : static_cast<uint64_t>(hit.pathTier & 0x07u);
+    const uint64_t clampedRank = static_cast<uint64_t>(
+        std::clamp<int>(hit.matchRank, 0, 31));
+    const uint64_t notExactStem = (hit.flags & 0x02u) ? 0ULL : 1ULL;
+    const uint64_t invFolderPrio = static_cast<uint64_t>(
+        8191 - std::clamp<int>(hit.folderPriority, 0, 8191));
+    const uint64_t invMtime = static_cast<uint64_t>(UINT32_MAX - rec.lastWriteSec);
+    const uint64_t nameLen = static_cast<uint64_t>(rec.nameLength() & 0x3FFu);
+    return (effTier << 61) |
+           (clampedRank << 56) |
+           (notExactStem << 55) |
+           (invFolderPrio << 42) |
+           (invMtime << 10) |
+           nameLen;
+}
+
+}  // namespace
+
+bool MftParser::BuildDirectChunkTable(const SearchExcludeOptions& excludeOpts,
+                                      const CancellationCheck& isCancelled,
+                                      DirectVolumeChunkTable& outTable) {
+    outTable.totalLive = 0;
+    outTable.chunkPrefixSums.clear();
+    if (isCancelled && isCancelled()) return false;
+
+    flushPendingUsnChanges();
+
+    tools3000::service::PathExclusionMatcher excludeMatcher;
+    excludeMatcher.compile(excludeOpts.patterns);
+    const bool hasExcludes = !excludeMatcher.empty();
+    const bool allSingleSeg = excludeMatcher.hasOnlySingleSegmentPatterns();
+
+    auto eqAsciiLower = [](std::wstring_view s, std::wstring_view lowerLit) noexcept -> bool {
+        if (s.size() != lowerLit.size()) return false;
+        for (size_t i = 0; i < s.size(); ++i) {
+            wchar_t ch = s[i];
+            if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+            if (ch != lowerLit[i]) return false;
+        }
+        return true;
+    };
+
+    std::shared_lock lock(m_MapMutex);
+    const size_t totalSlots = m_Store.slotCount();
+    if (totalSlots == 0) return true;
+
+    const size_t numChunks = (totalSlots + kDirectChunkSlots - 1) / kDirectChunkSlots;
+    std::vector<uint32_t> chunkCounts(numChunks, 0);
+
+    const unsigned int hw = std::thread::hardware_concurrency();
+    const size_t workerCount = (numChunks < 4) ? 1u : static_cast<size_t>(std::clamp(hw, 1u, 16u));
+    const size_t chunksPerWorker = (numChunks + workerCount - 1) / workerCount;
+    size_t activeWorkers = 0;
+    for (size_t w = 0; w < workerCount; ++w) {
+        if (w * chunksPerWorker < numChunks) ++activeWorkers;
+    }
+
+    constexpr size_t kMaxAncestorDepth = 512;
+    auto isAncestorExcluded = [&](DWORDLONG parentFrn,
+                                  DWORDLONG& lastParent,
+                                  bool& lastRes,
+                                  std::unordered_map<DWORDLONG, bool>& exCache,
+                                  tools3000::service::FileViewScratch& dirScratch) -> bool {
+        if (excludeMatcher.singleSegmentPatterns().empty() || parentFrn == 0) return false;
+        if (parentFrn == lastParent) return lastRes;
+        auto it = exCache.find(parentFrn);
+        if (it != exCache.end()) {
+            lastParent = parentFrn;
+            lastRes = it->second;
+            return lastRes;
+        }
+        DWORDLONG chain[kMaxAncestorDepth];
+        size_t chainLen = 0;
+        DWORDLONG cur = parentFrn;
+        bool excluded = false;
+        while (cur != 0 && chainLen < kMaxAncestorDepth) {
+            auto cIt = exCache.find(cur);
+            if (cIt != exCache.end()) { excluded = cIt->second; break; }
+            chain[chainLen++] = cur;
+            const auto* node = m_Store.find(cur);
+            if (!node) break;
+            const FileRecord dirRec = m_Store.view(*node, dirScratch);
+            const DWORDLONG nextParent = dirRec.parentFileReferenceNumber;
+            if (dirRec.fileName.empty() || dirRec.fileName == L"." ||
+                nextParent == cur || nextParent == 0) {
+                if (dirRec.fileName.empty() || dirRec.fileName == L".") --chainLen;
+                break;
+            }
+            if (std::find(chain, chain + chainLen, nextParent) != (chain + chainLen)) break;
+            cur = nextParent;
+        }
+        for (size_t idx = chainLen; idx > 0; --idx) {
+            const DWORDLONG stepFrn = chain[idx - 1];
+            if (!excluded) {
+                if (const auto* node = m_Store.find(stepFrn)) {
+                    const FileRecord dirRec = m_Store.view(*node, dirScratch);
+                    if (excludeMatcher.matchesSingleSegmentName(dirRec.fileName)) {
+                        excluded = true;
+                    }
+                }
+            }
+            exCache.emplace(stepFrn, excluded);
+        }
+        lastParent = parentFrn;
+        lastRes = excluded;
+        return excluded;
+    };
+
+    tools3000::service::QueryThreadPool::instance().parallelFor(activeWorkers, [&](size_t w) {
+        const size_t cStart = w * chunksPerWorker;
+        const size_t cEnd = (std::min)(cStart + chunksPerWorker, numChunks);
+        std::unordered_map<DWORDLONG, bool> exCache;
+        DWORDLONG lastParent = UINT64_MAX;
+        bool lastRes = false;
+        tools3000::service::FileViewScratch candScratch;
+        tools3000::service::FileViewScratch dirScratch;
+
+        for (size_t c = cStart; c < cEnd; ++c) {
+            if (isCancelled && isCancelled()) break;
+            const size_t s0 = c * kDirectChunkSlots;
+            const size_t s1 = (std::min)(s0 + kDirectChunkSlots, totalSlots);
+            uint32_t live = 0;
+            for (size_t i = s0; i < s1; ++i) {
+                const auto* stored = m_Store.at(i);
+                if (!stored) continue;
+                const uint32_t attrs = stored->unpackAttributes();
+                if (excludeOpts.excludeHidden && (attrs & FILE_ATTRIBUTE_HIDDEN)) continue;
+                if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
+                if (stored->isTierComputed()) {
+                    if ((stored->dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
+                        (stored->dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
+                        continue;
+                    }
+                }
+                if (stored->nameLength() == 0) continue;
+                if (hasExcludes) {
+                    if (isAncestorExcluded(stored->parentFrn, lastParent, lastRes, exCache, dirScratch)) {
+                        continue;
+                    }
+                    const FileRecord record = m_Store.view(*stored, candScratch);
+                    if (record.fileName.empty() || record.fileName == L".") continue;
+                    if (record.isDirectory && eqAsciiLower(record.fileName, L"$recycle.bin")) continue;
+                    if (excludeMatcher.matchesSingleSegmentName(record.fileName)) continue;
+                    if (!allSingleSeg) {
+                        const std::wstring p = buildFullPath(stored->frn);
+                        const std::wstring lowerP = tools3000::service::PathExclusionMatcher::normalizePathForMatch(p);
+                        if (excludeMatcher.matchesNormalizedFullPath(lowerP, false)) continue;
+                    }
+                }
+                ++live;
+            }
+            chunkCounts[c] = live;
+        }
+    });
+
+    if (isCancelled && isCancelled()) return false;
+
+    outTable.chunkPrefixSums.resize(numChunks);
+    uint64_t running = 0;
+    for (size_t c = 0; c < numChunks; ++c) {
+        running += chunkCounts[c];
+        outTable.chunkPrefixSums[c] = running;
+    }
+    outTable.totalLive = running;
+    return true;
+}
+
+void MftParser::ResolveDirectChunkRange(const DirectVolumeChunkTable& table,
+                                        size_t localOffset,
+                                        size_t count,
+                                        const SearchExcludeOptions& excludeOpts,
+                                        std::vector<uint32_t>& outSlots) const {
+    if (count == 0 || localOffset >= table.totalLive || table.chunkPrefixSums.empty()) return;
+
+    tools3000::service::PathExclusionMatcher excludeMatcher;
+    excludeMatcher.compile(excludeOpts.patterns);
+    const bool hasExcludes = !excludeMatcher.empty();
+    const bool allSingleSeg = excludeMatcher.hasOnlySingleSegmentPatterns();
+
+    auto eqAsciiLower = [](std::wstring_view s, std::wstring_view lowerLit) noexcept -> bool {
+        if (s.size() != lowerLit.size()) return false;
+        for (size_t i = 0; i < s.size(); ++i) {
+            wchar_t ch = s[i];
+            if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+            if (ch != lowerLit[i]) return false;
+        }
+        return true;
+    };
+
+    // O(log(N/4096)) 定位起始分块
+    const uint64_t target = static_cast<uint64_t>(localOffset);
+    auto it = std::upper_bound(table.chunkPrefixSums.begin(), table.chunkPrefixSums.end(), target);
+    if (it == table.chunkPrefixSums.end()) return;
+    size_t chunkIdx = static_cast<size_t>(it - table.chunkPrefixSums.begin());
+    uint64_t seenBeforeChunk = (chunkIdx == 0) ? 0ULL : table.chunkPrefixSums[chunkIdx - 1];
+    size_t toSkip = static_cast<size_t>(target - seenBeforeChunk);
+
+    std::shared_lock lock(m_MapMutex);
+    const size_t totalSlots = m_Store.slotCount();
+    std::unordered_map<DWORDLONG, bool> exCache;
+    DWORDLONG lastParent = UINT64_MAX;
+    bool lastRes = false;
+    tools3000::service::FileViewScratch candScratch;
+    tools3000::service::FileViewScratch dirScratch;
+
+    constexpr size_t kMaxAncestorDepth = 512;
+    auto isAncestorExcluded = [&](DWORDLONG parentFrn) -> bool {
+        if (excludeMatcher.singleSegmentPatterns().empty() || parentFrn == 0) return false;
+        if (parentFrn == lastParent) return lastRes;
+        auto cit = exCache.find(parentFrn);
+        if (cit != exCache.end()) {
+            lastParent = parentFrn;
+            lastRes = cit->second;
+            return lastRes;
+        }
+        DWORDLONG chain[kMaxAncestorDepth];
+        size_t chainLen = 0;
+        DWORDLONG cur = parentFrn;
+        bool excluded = false;
+        while (cur != 0 && chainLen < kMaxAncestorDepth) {
+            auto cIt = exCache.find(cur);
+            if (cIt != exCache.end()) { excluded = cIt->second; break; }
+            chain[chainLen++] = cur;
+            const auto* node = m_Store.find(cur);
+            if (!node) break;
+            const FileRecord dirRec = m_Store.view(*node, dirScratch);
+            const DWORDLONG nextParent = dirRec.parentFileReferenceNumber;
+            if (dirRec.fileName.empty() || dirRec.fileName == L"." ||
+                nextParent == cur || nextParent == 0) {
+                if (dirRec.fileName.empty() || dirRec.fileName == L".") --chainLen;
+                break;
+            }
+            if (std::find(chain, chain + chainLen, nextParent) != (chain + chainLen)) break;
+            cur = nextParent;
+        }
+        for (size_t idx = chainLen; idx > 0; --idx) {
+            const DWORDLONG stepFrn = chain[idx - 1];
+            if (!excluded) {
+                if (const auto* node = m_Store.find(stepFrn)) {
+                    const FileRecord dirRec = m_Store.view(*node, dirScratch);
+                    if (excludeMatcher.matchesSingleSegmentName(dirRec.fileName)) {
+                        excluded = true;
+                    }
+                }
+            }
+            exCache.emplace(stepFrn, excluded);
+        }
+        lastParent = parentFrn;
+        lastRes = excluded;
+        return excluded;
+    };
+
+    outSlots.reserve(outSlots.size() + count);
+    size_t collected = 0;
+    const size_t startSlot = chunkIdx * kDirectChunkSlots;
+    for (size_t i = startSlot; i < totalSlots && collected < count; ++i) {
+        const auto* stored = m_Store.at(i);
+        if (!stored) continue;
+        const uint32_t attrs = stored->unpackAttributes();
+        if (excludeOpts.excludeHidden && (attrs & FILE_ATTRIBUTE_HIDDEN)) continue;
+        if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
+        if (stored->isTierComputed()) {
+            if ((stored->dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
+                (stored->dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
+                continue;
+            }
+        }
+        if (stored->nameLength() == 0) continue;
+        if (hasExcludes) {
+            if (isAncestorExcluded(stored->parentFrn)) continue;
+            const FileRecord record = m_Store.view(*stored, candScratch);
+            if (record.fileName.empty() || record.fileName == L".") continue;
+            if (record.isDirectory && eqAsciiLower(record.fileName, L"$recycle.bin")) continue;
+            if (excludeMatcher.matchesSingleSegmentName(record.fileName)) continue;
+            if (!allSingleSeg) {
+                const std::wstring p = buildFullPath(stored->frn);
+                const std::wstring lowerP = tools3000::service::PathExclusionMatcher::normalizePathForMatch(p);
+                if (excludeMatcher.matchesNormalizedFullPath(lowerP, false)) continue;
+            }
+        }
+        if (toSkip > 0) {
+            --toSkip;
+            continue;
+        }
+        outSlots.push_back(static_cast<uint32_t>(i));
+        ++collected;
+    }
+}
+
+void MftParser::CollectViewportSlots(uint16_t volumeIdx,
+                                     const std::wstring& query,
+                                     const SearchExcludeOptions& excludeOpts,
+                                     const CancellationCheck& isCancelled,
+                                     const SearchParseOptions& parseOpts,
+                                     std::vector<ViewportSlotHit>& outHits) {
+    if (isCancelled && isCancelled()) return;
+
+    flushPendingUsnChanges();
+
+    tools3000::service::PathExclusionMatcher excludeMatcher;
+    excludeMatcher.compile(excludeOpts.patterns);
+    const bool allExcludePatternsSingleSegment = excludeMatcher.hasOnlySingleSegmentPatterns();
+
+    auto eqAsciiLower = [](std::wstring_view s, std::wstring_view lowerLit) noexcept -> bool {
+        if (s.size() != lowerLit.size()) return false;
+        for (size_t i = 0; i < s.size(); ++i) {
+            wchar_t ch = s[i];
+            if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+            if (ch != lowerLit[i]) return false;
+        }
+        return true;
+    };
+
+    const bool isEmptyQuery = query.empty();
+    const std::wstring lowerQuery = isEmptyQuery ? std::wstring{} : normalize(query);
+    const auto expr = isEmptyQuery ? SearchExpression{} : SearchExpression::parse(query, parseOpts);
+    const bool queryExplicitRecycle = !isEmptyQuery && lowerQuery.find(L"recycle") != std::wstring::npos;
+    const bool queryExplicitRecent = !isEmptyQuery && (lowerQuery.find(L"recent") != std::wstring::npos ||
+                                                       lowerQuery.find(L"lnk") != std::wstring::npos);
+
+    const wchar_t driveW = static_cast<wchar_t>(m_DriveLetter);
+    const uint64_t rootClauseMask = isEmptyQuery
+        ? 0ULL
+        : expr.computeDirectorySegmentMask(std::wstring_view(&driveW, 1));
+    const int32_t baseDrivePriority = (m_DriveLetter != 'C' && m_DriveLetter != 'c') ? 800 : 200;
+
+    constexpr size_t kFlatMaskCacheSize = 4096;
+    constexpr size_t kFlatMaskCacheMask = kFlatMaskCacheSize - 1;
+    constexpr size_t kMaxAncestorChainDepth = 512;
+
+    struct FlatMaskSlot {
+        DWORDLONG frn = UINT64_MAX;
+        uint64_t mask = 0;
+    };
+
+    auto hashFrnSlot = [](DWORDLONG frn) noexcept -> size_t {
+        uint64_t x = frn;
+        x ^= x >> 33;
+        x *= 0xff51afd7ed558ccdULL;
+        x ^= x >> 33;
+        return static_cast<size_t>(x) & kFlatMaskCacheMask;
+    };
+
+    std::shared_lock lock(m_MapMutex);
+    const size_t totalRecords = m_Store.slotCount();
+    if (totalRecords == 0) return;
+
+    const unsigned int hwThreads = std::thread::hardware_concurrency();
+    unsigned int numThreads = (hwThreads <= 2) ? (std::max)(1u, hwThreads) : (std::min)(hwThreads, 16u);
+    if (totalRecords < 10000) numThreads = 1;
+
+    const size_t chunkSize = (totalRecords + numThreads - 1) / numThreads;
+    unsigned int activeThreads = 0;
+    for (unsigned int t = 0; t < numThreads; ++t) {
+        if (t * chunkSize < totalRecords) ++activeThreads;
+    }
+    if (activeThreads == 0) return;
+
+    auto isAncestorExcludedByPattern = [&](DWORDLONG parentFrn,
+                                           DWORDLONG& lastExParentFrn,
+                                           bool& lastExResult,
+                                           std::unordered_map<DWORDLONG, bool>& exCache,
+                                           tools3000::service::FileViewScratch& dirScratch) -> bool {
+        if (excludeMatcher.singleSegmentPatterns().empty() || parentFrn == 0) {
+            return false;
+        }
+        if (parentFrn == lastExParentFrn) {
+            return lastExResult;
+        }
+        auto it = exCache.find(parentFrn);
+        if (it != exCache.end()) {
+            lastExParentFrn = parentFrn;
+            lastExResult = it->second;
+            return lastExResult;
+        }
+        DWORDLONG chain[kMaxAncestorChainDepth];
+        size_t chainLen = 0;
+        DWORDLONG cur = parentFrn;
+        bool excluded = false;
+        while (cur != 0 && chainLen < kMaxAncestorChainDepth) {
+            auto cIt = exCache.find(cur);
+            if (cIt != exCache.end()) {
+                excluded = cIt->second;
+                break;
+            }
+            chain[chainLen++] = cur;
+            const auto* node = m_Store.find(cur);
+            if (!node) break;
+            const FileRecord dirRec = m_Store.view(*node, dirScratch);
+            const DWORDLONG nextParent = dirRec.parentFileReferenceNumber;
+            if (dirRec.fileName.empty() || dirRec.fileName == L"." ||
+                nextParent == cur || nextParent == 0) {
+                if (dirRec.fileName.empty() || dirRec.fileName == L".") --chainLen;
+                break;
+            }
+            if (std::find(chain, chain + chainLen, nextParent) != (chain + chainLen)) break;
+            cur = nextParent;
+        }
+        for (size_t idx = chainLen; idx > 0; --idx) {
+            const DWORDLONG stepFrn = chain[idx - 1];
+            if (!excluded) {
+                const auto* node = m_Store.find(stepFrn);
+                if (node) {
+                    const FileRecord dirRec = m_Store.view(*node, dirScratch);
+                    if (excludeMatcher.matchesSingleSegmentName(dirRec.fileName)) {
+                        excluded = true;
+                    }
+                }
+            }
+            exCache.emplace(stepFrn, excluded);
+        }
+        lastExParentFrn = parentFrn;
+        lastExResult = excluded;
+        return excluded;
+    };
+
+    // ── 快速路径：空查询全盘浏览 (Everything 打开即列出全部 350 万~500 万文件) ──
+    if (isEmptyQuery) {
+        std::vector<std::vector<ViewportSlotHit>> threadHits(activeThreads);
+        tools3000::service::QueryThreadPool::instance().parallelFor(activeThreads, [&](size_t t) {
+            const size_t startIdx = t * chunkSize;
+            const size_t endIdx = (std::min)(startIdx + chunkSize, totalRecords);
+            auto& localHits = threadHits[t];
+            localHits.reserve(endIdx - startIdx);
+            std::unordered_map<DWORDLONG, bool> localExCache;
+            DWORDLONG lastExParentFrn = UINT64_MAX;
+            bool lastExResult = false;
+            tools3000::service::FileViewScratch candScratch;
+            tools3000::service::FileViewScratch dirScratch;
+            const bool hasExcludes = !excludeMatcher.empty();
+
+            for (size_t i = startIdx; i < endIdx; ++i) {
+                if (((i - startIdx) & 0x3FFu) == 0 && isCancelled && isCancelled()) break;
+                const auto* stored = m_Store.at(i);
+                if (!stored) continue;
+                const uint32_t attrs = stored->unpackAttributes();
+                if (excludeOpts.excludeHidden && (attrs & FILE_ATTRIBUTE_HIDDEN)) continue;
+                if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
+                if (stored->isTierComputed()) {
+                    if ((stored->dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
+                        (stored->dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
+                        continue;
+                    }
+                }
+                if (hasExcludes) {
+                    if (isAncestorExcludedByPattern(
+                            stored->parentFrn, lastExParentFrn, lastExResult, localExCache, dirScratch)) {
+                        continue;
+                    }
+                    const FileRecord record = m_Store.view(*stored, candScratch);
+                    if (record.fileName.empty() || record.fileName == L".") continue;
+                    if (record.isDirectory && eqAsciiLower(record.fileName, L"$recycle.bin")) continue;
+                    if (excludeMatcher.matchesSingleSegmentName(record.fileName)) continue;
+                    if (!allExcludePatternsSingleSegment) {
+                        const std::wstring p = buildFullPath(stored->frn);
+                        const std::wstring lowerP = tools3000::service::PathExclusionMatcher::normalizePathForMatch(p);
+                        if (excludeMatcher.matchesNormalizedFullPath(lowerP, false)) continue;
+                    }
+                } else {
+                    if (stored->nameLength() == 0) continue;
+                }
+
+                localHits.push_back(ViewportSlotHit{
+                    static_cast<uint32_t>(i),
+                    volumeIdx,
+                    stored->pathTier(),
+                    stored->isDirectory() ? uint8_t{1} : uint8_t{0},
+                    0,
+                    static_cast<int16_t>(stored->folderPriority()),
+                    stored->lastWriteSec,
+                });
+            }
+        });
+
+        if (isCancelled && isCancelled()) return;
+        size_t addedTotal = 0;
+        for (const auto& th : threadHits) addedTotal += th.size();
+        outHits.reserve(outHits.size() + addedTotal);
+        for (auto& th : threadHits) {
+            outHits.insert(outHits.end(), th.begin(), th.end());
+        }
+        return;
+    }
+
+    // ── 通用路径：任意搜索表达式的全量槽位收集（零截断，支持 500 万行）──
+    const bool hasSeparableClauses = expr.hasSeparablePathGroups();
+    const size_t cancelMask = expr.hasRegexClause() ? 0x3Fu : 0xFFu;
+
+    auto getFastDirClauseMask = [&](DWORDLONG parentFrn,
+                                    DWORDLONG& lastMaskParentFrn,
+                                    uint64_t& lastDirMask,
+                                    std::vector<FlatMaskSlot>& maskCache,
+                                    tools3000::service::FileViewScratch& dirScratch) -> uint64_t {
+        if (!hasSeparableClauses) return 0ULL;
+        if (parentFrn == 0) return rootClauseMask;
+        if (parentFrn == lastMaskParentFrn) return lastDirMask;
+        if (maskCache.empty()) maskCache.resize(kFlatMaskCacheSize);
+        const size_t topSlot = hashFrnSlot(parentFrn);
+        if (maskCache[topSlot].frn == parentFrn) {
+            lastMaskParentFrn = parentFrn;
+            lastDirMask = maskCache[topSlot].mask;
+            return lastDirMask;
+        }
+        DWORDLONG chain[kMaxAncestorChainDepth];
+        size_t chainLen = 0;
+        DWORDLONG cur = parentFrn;
+        uint64_t baseMask = rootClauseMask;
+        while (cur != 0 && chainLen < kMaxAncestorChainDepth) {
+            const size_t s = hashFrnSlot(cur);
+            if (maskCache[s].frn == cur) {
+                baseMask = maskCache[s].mask;
+                break;
+            }
+            chain[chainLen++] = cur;
+            const auto* node = m_Store.find(cur);
+            if (!node) break;
+            const FileRecord dirRec = m_Store.view(*node, dirScratch);
+            const DWORDLONG nextParent = dirRec.parentFileReferenceNumber;
+            if (dirRec.fileName.empty() || dirRec.fileName == L"." ||
+                nextParent == cur || nextParent == 0) {
+                if (dirRec.fileName.empty() || dirRec.fileName == L".") --chainLen;
+                break;
+            }
+            if (std::find(chain, chain + chainLen, nextParent) != (chain + chainLen)) break;
+            cur = nextParent;
+        }
+        for (size_t idx = chainLen; idx > 0; --idx) {
+            const DWORDLONG stepFrn = chain[idx - 1];
+            const auto* node = m_Store.find(stepFrn);
+            if (node) {
+                const FileRecord dirRec = m_Store.view(*node, dirScratch);
+                if (!dirRec.fileName.empty() && dirRec.fileName != L".") {
+                    baseMask |= expr.computeDirectorySegmentMask(
+                        dirRec.fileName, dirRec.pinyinInitials, dirRec.pinyinFull);
+                }
+            }
+            maskCache[hashFrnSlot(stepFrn)] = FlatMaskSlot{stepFrn, baseMask};
+        }
+        lastMaskParentFrn = parentFrn;
+        lastDirMask = baseMask;
+        return baseMask;
+    };
+
+    auto effectiveTier = [&expr](uint8_t rawTier, int rank) noexcept -> uint8_t {
+        if (expr.isDirectoryFallbackRank(rank)) {
+            return rawTier < tools3000::service::kPathTierGenericShortcut
+                ? tools3000::service::kPathTierGenericShortcut
+                : rawTier;
+        }
+        if (!expr.hasContentFilter() && rank == 0 &&
+            rawTier == tools3000::service::kPathTierSystemAppData) {
+            return tools3000::service::kPathTierPrimaryUser;
+        }
+        return rawTier;
+    };
+
+    std::vector<std::vector<FlatMaskSlot>> threadFlatMaskCaches(activeThreads);
+    const bool useOptimisticDirPreFilter = expr.isFullySeparable() && hasSeparableClauses;
+    const uint64_t negMask = expr.getNegatedSeparableGroupMask();
+    uint64_t maximalDirMasks[8] = {rootClauseMask & ~negMask};
+    size_t maximalDirMaskCount = 1;
+
+    if (useOptimisticDirPreFilter) {
+        std::vector<std::vector<uint64_t>> threadDirMasks(activeThreads);
+        tools3000::service::QueryThreadPool::instance().parallelFor(activeThreads, [&](size_t t) {
+            const size_t startIdx = t * chunkSize;
+            const size_t endIdx = (std::min)(startIdx + chunkSize, totalRecords);
+            auto& flatMaskCache = threadFlatMaskCaches[t];
+            DWORDLONG lastMaskParentFrn = UINT64_MAX;
+            uint64_t lastDirClauseMask = 0;
+            auto& localMasks = threadDirMasks[t];
+            tools3000::service::FileViewScratch candScratch;
+            tools3000::service::FileViewScratch dirScratch;
+            for (size_t i = startIdx; i < endIdx; ++i) {
+                if (((i - startIdx) & cancelMask) == 0 && isCancelled && isCancelled()) break;
+                const auto* stored = m_Store.at(i);
+                if (!stored || !stored->isDirectory()) continue;
+                const FileRecord dirRec = m_Store.view(*stored, candScratch);
+                if (dirRec.fileName.empty() || dirRec.fileName == L".") continue;
+                const uint64_t segMask = expr.computeDirectorySegmentMask(
+                    dirRec.fileName, dirRec.pinyinInitials, dirRec.pinyinFull);
+                if (segMask != 0) {
+                    const uint64_t parentMask = getFastDirClauseMask(
+                        dirRec.parentFileReferenceNumber, lastMaskParentFrn, lastDirClauseMask, flatMaskCache, dirScratch);
+                    const uint64_t rawFullMask = parentMask | segMask;
+                    if ((rawFullMask & negMask) == 0 && rawFullMask != 0 &&
+                        std::find(localMasks.begin(), localMasks.end(), rawFullMask) == localMasks.end()) {
+                        localMasks.push_back(rawFullMask);
+                    }
+                }
+            }
+        });
+        if (isCancelled && isCancelled()) return;
+
+        std::vector<uint64_t> allMasks;
+        if ((rootClauseMask & negMask) == 0) allMasks.push_back(rootClauseMask);
+        for (const auto& tm : threadDirMasks) {
+            for (uint64_t m : tm) {
+                if (std::find(allMasks.begin(), allMasks.end(), m) == allMasks.end()) allMasks.push_back(m);
+            }
+        }
+        std::vector<uint64_t> antichain;
+        for (size_t i = 0; i < allMasks.size(); ++i) {
+            bool dominated = false;
+            for (size_t j = 0; j < allMasks.size(); ++j) {
+                if (i != j && (allMasks[i] & allMasks[j]) == allMasks[i] && allMasks[i] != allMasks[j]) {
+                    dominated = true;
+                    break;
+                }
+            }
+            if (!dominated) antichain.push_back(allMasks[i]);
+        }
+        if (antichain.empty()) {
+            maximalDirMasks[0] = rootClauseMask & ~negMask;
+            maximalDirMaskCount = 1;
+        } else if (antichain.size() <= 8) {
+            maximalDirMaskCount = antichain.size();
+            for (size_t k = 0; k < maximalDirMaskCount; ++k) maximalDirMasks[k] = antichain[k];
+        } else {
+            uint64_t unionMask = 0;
+            for (uint64_t m : antichain) unionMask |= m;
+            maximalDirMasks[0] = unionMask;
+            maximalDirMaskCount = 1;
+        }
+    }
+
+    struct PendingViewportStat {
+        uint32_t slotIdx = 0;
+        DWORDLONG frn = 0;
+        uint64_t dirMask = 0;
+        std::wstring fileName;
+        std::wstring normalizedName;
+        std::wstring pinyinInitials;
+        std::wstring pinyinFull;
+        std::wstring fullPath;
+        bool isDirectory = false;
+        uint32_t fileAttributes = 0;
+        uint64_t fileSize = 0;
+        uint64_t creationTime = 0;
+        uint64_t lastWriteTime = 0;
+        int32_t folderPriority = 200;
+        uint8_t pathTier = tools3000::service::kPathTierPrimaryUser;
+    };
+
+    std::vector<std::vector<ViewportSlotHit>> threadHits(activeThreads);
+    std::vector<std::vector<PendingViewportStat>> threadPending(activeThreads);
+
+    tools3000::service::QueryThreadPool::instance().parallelFor(activeThreads, [&](size_t t) {
+        const size_t startIdx = t * chunkSize;
+        const size_t endIdx = (std::min)(startIdx + chunkSize, totalRecords);
+        auto& flatMaskCache = threadFlatMaskCaches[t];
+        DWORDLONG lastMaskParentFrn = UINT64_MAX;
+        uint64_t lastDirClauseMask = 0;
+        auto& localHits = threadHits[t];
+        auto& localPending = threadPending[t];
+        localHits.reserve(512);
+        std::unordered_map<DWORDLONG, bool> localExCache;
+        DWORDLONG lastExParentFrn = UINT64_MAX;
+        bool lastExResult = false;
+        std::wstring scratchPath;
+        tools3000::service::FileViewScratch candScratch;
+        tools3000::service::FileViewScratch dirScratch;
+
+        for (size_t i = startIdx; i < endIdx; ++i) {
+            if (((i - startIdx) & cancelMask) == 0 && isCancelled && isCancelled()) break;
+            const auto* stored = m_Store.at(i);
+            if (!stored) continue;
+            const uint32_t attrs = stored->unpackAttributes();
+            if (excludeOpts.excludeHidden && (attrs & FILE_ATTRIBUTE_HIDDEN)) continue;
+            if (excludeOpts.excludeSystem && (attrs & FILE_ATTRIBUTE_SYSTEM)) continue;
+
+            const FileRecord record = m_Store.view(*stored, candScratch);
+            if (useOptimisticDirPreFilter) {
+                bool possible = false;
+                for (size_t m = 0; m < maximalDirMaskCount; ++m) {
+                    if (expr.matchesSeparable(record, driveW, maximalDirMasks[m])) {
+                        possible = true;
+                        break;
+                    }
+                }
+                if (!possible) continue;
+            }
+
+            const DWORDLONG id = record.fileReferenceNumber;
+            const uint64_t dirMask = getFastDirClauseMask(
+                record.parentFileReferenceNumber, lastMaskParentFrn, lastDirClauseMask, flatMaskCache, dirScratch);
+
+            bool hasLazyPath = false;
+            scratchPath.clear();
+            auto getPath = [&]() -> const std::wstring& {
+                if (!hasLazyPath) {
+                    scratchPath = buildFullPath(id);
+                    hasLazyPath = true;
+                }
+                return scratchPath;
+            };
+
+            SearchExpression::InMemoryMatchStatus matchStatus = SearchExpression::InMemoryMatchStatus::Matched;
+            if (expr.isFullySeparable()) {
+                if (!expr.matchesSeparable(record, driveW, dirMask)) continue;
+            } else {
+                matchStatus = expr.evaluateInMemoryWithDirMask(
+                    record, driveW, dirMask, stored->isMetadataHydrated(), getPath);
+                if (matchStatus == SearchExpression::InMemoryMatchStatus::Rejected) continue;
+            }
+
+            uint8_t dirClassFlags = 0;
+            uint8_t pTier = tools3000::service::kPathTierPrimaryUser;
+            int32_t fPriority = baseDrivePriority;
+            if (stored->isTierComputed()) {
+                dirClassFlags = stored->dirClassFlags;
+                pTier = stored->pathTier();
+                fPriority = stored->folderPriority();
+            } else {
+                uint8_t parentClassFlags = 0;
+                uint8_t parentStateBits = 0;
+                int32_t parentPriority = baseDrivePriority;
+                if (record.parentFileReferenceNumber != 0) {
+                    if (const auto* pNode = m_Store.find(record.parentFileReferenceNumber)) {
+                        parentClassFlags = pNode->dirClassFlags;
+                        parentStateBits = pNode->dirStateBits;
+                        parentPriority = pNode->folderPriority();
+                    }
+                }
+                dirClassFlags = parentClassFlags;
+                tools3000::service::computeLeafTierAndPriority(
+                    record.fileName, record.isDirectory, record.parentFileReferenceNumber,
+                    parentClassFlags, parentStateBits, parentPriority, pTier, fPriority);
+            }
+
+            if (!queryExplicitRecycle &&
+                ((dirClassFlags & tools3000::service::kDirClassRecycleBin) != 0 ||
+                 (record.isDirectory && eqAsciiLower(record.fileName, L"$recycle.bin")))) {
+                continue;
+            }
+            if (!queryExplicitRecent &&
+                (dirClassFlags & tools3000::service::kDirClassRecentDir) != 0) {
+                continue;
+            }
+            if (!excludeMatcher.empty()) {
+                if (isAncestorExcludedByPattern(
+                        record.parentFileReferenceNumber, lastExParentFrn, lastExResult, localExCache, dirScratch)) {
+                    continue;
+                }
+                if (excludeMatcher.matchesSingleSegmentName(record.fileName)) continue;
+                if (!allExcludePatternsSingleSegment) {
+                    const std::wstring& p = getPath();
+                    const std::wstring lowerP = tools3000::service::PathExclusionMatcher::normalizePathForMatch(p);
+                    if (excludeMatcher.matchesNormalizedFullPath(lowerP, false)) continue;
+                }
+            }
+
+            if (matchStatus == SearchExpression::InMemoryMatchStatus::NeedsDiskStat) {
+                if (localPending.size() < 8192) {
+                    (void)getPath();
+                    PendingViewportStat ps;
+                    ps.slotIdx = static_cast<uint32_t>(i);
+                    ps.frn = id;
+                    ps.dirMask = dirMask;
+                    ps.fileName = std::wstring(record.fileName);
+                    ps.normalizedName = std::wstring(record.normalizedName);
+                    if (record.pinyinInitials.data() != record.fileName.data()) {
+                        ps.pinyinInitials = std::wstring(record.pinyinInitials);
+                    }
+                    if (record.pinyinFull.data() != record.fileName.data()) {
+                        ps.pinyinFull = std::wstring(record.pinyinFull);
+                    }
+                    ps.fullPath = std::move(scratchPath);
+                    ps.isDirectory = record.isDirectory;
+                    ps.fileAttributes = record.fileAttributes;
+                    ps.fileSize = record.fileSize;
+                    ps.creationTime = record.creationTime;
+                    ps.lastWriteTime = record.lastWriteTime;
+                    ps.folderPriority = fPriority;
+                    ps.pathTier = pTier;
+                    localPending.push_back(std::move(ps));
+                }
+                continue;
+            }
+
+            const int rnk = expr.calculateRank(record);
+            const bool exactStem = expr.isExactStemMatch(record);
+            uint8_t hitFlags = (record.isDirectory ? 1u : 0u) | (exactStem ? 2u : 0u);
+            localHits.push_back(ViewportSlotHit{
+                static_cast<uint32_t>(i),
+                volumeIdx,
+                effectiveTier(pTier, rnk),
+                hitFlags,
+                static_cast<int16_t>(rnk),
+                static_cast<int16_t>(fPriority),
+                stored->lastWriteSec,
+            });
+        }
+    });
+
+    lock.unlock();
+
+    if (isCancelled && isCancelled()) return;
+
+    size_t totalDirect = 0;
+    size_t totalPending = 0;
+    for (unsigned int t = 0; t < activeThreads; ++t) {
+        totalDirect += threadHits[t].size();
+        totalPending += threadPending[t].size();
+    }
+    outHits.reserve(outHits.size() + totalDirect + totalPending);
+    for (unsigned int t = 0; t < activeThreads; ++t) {
+        outHits.insert(outHits.end(), threadHits[t].begin(), threadHits[t].end());
+    }
+
+    if (totalPending > 0) {
+        std::vector<PendingViewportStat> allPending;
+        allPending.reserve(totalPending);
+        for (unsigned int t = 0; t < activeThreads; ++t) {
+            allPending.insert(allPending.end(),
+                              std::make_move_iterator(threadPending[t].begin()),
+                              std::make_move_iterator(threadPending[t].end()));
+        }
+        struct HydratedSlot {
+            uint64_t frn = 0;
+            uint64_t size = 0;
+            uint64_t ctime = 0;
+            uint64_t mtime = 0;
+        };
+        const size_t batchSize = 64;
+        const size_t numBatches = (allPending.size() + batchSize - 1) / batchSize;
+        std::vector<std::vector<ViewportSlotHit>> batchHits(numBatches);
+        std::vector<std::vector<HydratedSlot>> batchHydrated(numBatches);
+        tools3000::service::QueryThreadPool::instance().parallelFor(numBatches, [&](size_t bIdx) {
+            const size_t s = bIdx * batchSize;
+            const size_t e = (std::min)(s + batchSize, allPending.size());
+            auto& bh = batchHits[bIdx];
+            auto& bhy = batchHydrated[bIdx];
+            for (size_t k = s; k < e; ++k) {
+                if (isCancelled && isCancelled()) break;
+                auto& item = allPending[k];
+                uint64_t fSize = item.fileSize;
+                uint64_t cTime = item.creationTime;
+                uint64_t mTime = item.lastWriteTime;
+                const bool statOk = queryFrnDiskMetadata(item.frn, item.fullPath, fSize, cTime, mTime);
+                if (statOk) {
+                    item.fileSize = fSize;
+                    item.creationTime = cTime;
+                    item.lastWriteTime = mTime;
+                    bhy.push_back(HydratedSlot{item.frn, fSize, cTime, mTime});
+                } else if (isRealTimeValidationEnabled()) {
+                    continue;
+                }
+                FileRecord viewRec{};
+                viewRec.fileReferenceNumber = item.frn;
+                viewRec.fileName = item.fileName;
+                viewRec.normalizedName = item.normalizedName;
+                viewRec.pinyinInitials = item.pinyinInitials.empty()
+                    ? std::wstring_view(item.fileName)
+                    : std::wstring_view(item.pinyinInitials);
+                viewRec.pinyinFull = !item.pinyinFull.empty()
+                    ? std::wstring_view(item.pinyinFull)
+                    : (item.pinyinInitials.empty() ? std::wstring_view(item.fileName) : std::wstring_view{});
+                viewRec.isDirectory = item.isDirectory;
+                viewRec.fileAttributes = item.fileAttributes;
+                viewRec.fileSize = item.fileSize;
+                viewRec.creationTime = item.creationTime;
+                viewRec.lastWriteTime = item.lastWriteTime;
+                if (expr.evaluateInMemoryWithDirMask(
+                        viewRec, driveW, item.dirMask, true,
+                        [&item]() { return item.fullPath; }) == SearchExpression::InMemoryMatchStatus::Matched) {
+                    const int rnk = expr.calculateRank(viewRec);
+                    const bool exactStem = expr.isExactStemMatch(viewRec);
+                    const uint8_t flags = (item.isDirectory ? 1u : 0u) | (exactStem ? 2u : 0u);
+                    bh.push_back(ViewportSlotHit{
+                        item.slotIdx,
+                        volumeIdx,
+                        effectiveTier(item.pathTier, rnk),
+                        flags,
+                        static_cast<int16_t>(rnk),
+                        static_cast<int16_t>(item.folderPriority),
+                        tools3000::service::FileIndexStore::fileTimeToUnixSec(item.lastWriteTime),
+                    });
+                }
+            }
+        });
+        if (!(isCancelled && isCancelled())) {
+            for (auto& bh : batchHits) {
+                outHits.insert(outHits.end(), bh.begin(), bh.end());
+            }
+            bool anyHydrated = false;
+            for (const auto& bhy : batchHydrated) {
+                if (!bhy.empty()) { anyHydrated = true; break; }
+            }
+            if (anyHydrated) {
+                std::unique_lock writeLock(m_MapMutex);
+                for (const auto& bhy : batchHydrated) {
+                    for (const auto& hs : bhy) {
+                        m_Store.updateMetadata(hs.frn, hs.size, hs.ctime, hs.mtime);
+                    }
+                }
+            }
+        }
+    }
+}
+
+void MftParser::ExtractViewportSortKeys(
+    const std::vector<ViewportSlotHit>& hits,
+    size_t beginIdx,
+    size_t endIdx,
+    ViewportSortField sortField,
+    bool emptyQuery,
+    const tools3000::service::db::RunHistorySnapshot* runHistorySnap,
+    const std::unordered_set<std::wstring>* runHistoryBasenamesLower,
+    std::vector<ViewportSortKeyEntry>& outKeys,
+    const CancellationCheck& isCancelled) const {
+    if (beginIdx >= endIdx || endIdx > hits.size()) return;
+    const size_t count = endIdx - beginIdx;
+    const bool hasRunHistory = (runHistorySnap != nullptr && !runHistorySnap->empty() &&
+                                runHistoryBasenamesLower != nullptr && !runHistoryBasenamesLower->empty());
+
+    std::shared_lock lock(m_MapMutex);
+
+    const unsigned int hwThreads = std::thread::hardware_concurrency();
+    unsigned int numThreads = (count < 20000) ? 1u : std::clamp(hwThreads, 1u, 12u);
+    const size_t chunk = (count + numThreads - 1) / numThreads;
+    unsigned int active = 0;
+    for (unsigned int t = 0; t < numThreads; ++t) {
+        if (t * chunk < count) ++active;
+    }
+
+    tools3000::service::QueryThreadPool::instance().parallelFor(active, [&](size_t t) {
+        const size_t lo = beginIdx + t * chunk;
+        const size_t hi = (std::min)(lo + chunk, endIdx);
+        tools3000::service::FileViewScratch scratch;
+
+        for (size_t idx = lo; idx < hi; ++idx) {
+            if (((idx - lo) & 0x7FFu) == 0 && isCancelled && isCancelled()) break;
+            const auto& h = hits[idx];
+            const auto* rec = m_Store.at(h.slotIdx);
+            ViewportSortKeyEntry entry{};
+            entry.slotIdx = h.slotIdx;
+            entry.volumeIdx = h.volumeIdx;
+            if (!rec) {
+                entry.primaryKey = UINT64_MAX;
+                outKeys[idx] = entry;
+                continue;
+            }
+
+            switch (sortField) {
+                case ViewportSortField::Name: {
+                    packNamePrefixKey4(m_Store, *rec, entry.primaryKey, entry.secondaryKey);
+                    break;
+                }
+                case ViewportSortField::Path: {
+                    packPathPrefixKey(m_Store, m_DriveLetter, *rec, entry.primaryKey, entry.secondaryKey);
+                    break;
+                }
+                case ViewportSortField::Size: {
+                    entry.primaryKey = rec->isDirectory() ? 0ULL : m_Store.fileSizeOf(*rec);
+                    entry.secondaryKey = rec->isDirectory() ? 0u : 1u;
+                    break;
+                }
+                case ViewportSortField::Modified: {
+                    entry.primaryKey = static_cast<uint64_t>(rec->lastWriteSec);
+                    entry.secondaryKey = rec->isDirectory() ? 1u : 0u;
+                    break;
+                }
+                case ViewportSortField::Created: {
+                    const uint64_t ctime = m_Store.creationTimeOf(*rec);
+                    entry.primaryKey = (ctime != 0) ? ctime : m_Store.lastWriteTimeOf(*rec);
+                    entry.secondaryKey = rec->isDirectory() ? 1u : 0u;
+                    break;
+                }
+                case ViewportSortField::Accessed: {
+                    entry.primaryKey = m_Store.lastWriteTimeOf(*rec);
+                    entry.secondaryKey = rec->isDirectory() ? 1u : 0u;
+                    break;
+                }
+                case ViewportSortField::Ext:
+                case ViewportSortField::Type: {
+                    packExtPrefixKey4(m_Store, *rec, entry.primaryKey, entry.secondaryKey);
+                    break;
+                }
+                case ViewportSortField::Attributes: {
+                    entry.primaryKey = static_cast<uint64_t>(rec->unpackAttributes());
+                    entry.secondaryKey = rec->isDirectory() ? 1u : 0u;
+                    break;
+                }
+                case ViewportSortField::RunCount: {
+                    uint64_t rc = 0;
+                    if (hasRunHistory) {
+                        const FileRecord view = m_Store.view(*rec, scratch);
+                        if (runHistoryBasenamesLower->find(std::wstring(view.normalizedName)) !=
+                            runHistoryBasenamesLower->end()) {
+                            const std::wstring full = buildFullPath(rec->frn);
+                            rc = runHistorySnap->getRunCount(full);
+                        }
+                    }
+                    entry.primaryKey = rc;
+                    entry.secondaryKey = static_cast<uint16_t>(rec->lastWriteSec >> 16);
+                    break;
+                }
+                case ViewportSortField::Relevance:
+                default: {
+                    if (emptyQuery) {
+                        // Everything 空查询默认体验：按名称自然升序铺陈全盘文件
+                        packNamePrefixKey4(m_Store, *rec, entry.primaryKey, entry.secondaryKey);
+                    } else {
+                        bool promoted = false;
+                        uint16_t frecBonus = 0;
+                        if (hasRunHistory) {
+                            const FileRecord view = m_Store.view(*rec, scratch);
+                            if (runHistoryBasenamesLower->find(std::wstring(view.normalizedName)) !=
+                                runHistoryBasenamesLower->end()) {
+                                const std::wstring full = buildFullPath(rec->frn);
+                                const auto st = runHistorySnap->lookup(full);
+                                if (st.frecencyScore >= 300.0) {
+                                    promoted = true;
+                                }
+                                if (st.frecencyScore > 0.0) {
+                                    frecBonus = static_cast<uint16_t>(
+                                        (std::min)(65535.0, st.frecencyScore * 10.0));
+                                }
+                            }
+                        }
+                        entry.primaryKey = packRelevanceSortKey(h, *rec, promoted);
+                        entry.secondaryKey = static_cast<uint16_t>(UINT16_MAX - frecBonus);
+                    }
+                    break;
+                }
+            }
+
+            outKeys[idx] = entry;
+        }
+    });
+}
+
+std::vector<SearchResult> MftParser::MaterializeViewportSlice(
+    const std::vector<uint32_t>& slotIndices,
+    bool hydrateMissingMetadata) {
+    std::vector<SearchResult> out;
+    out.reserve(slotIndices.size());
+    if (slotIndices.empty()) return out;
+
+    struct SliceMeta {
+        uint64_t frn = 0;
+        bool alreadyHydrated = false;
+        bool valid = false;
+    };
+    std::vector<SliceMeta> metas(slotIndices.size());
+
+    {
+        std::shared_lock lock(m_MapMutex);
+        for (size_t i = 0; i < slotIndices.size(); ++i) {
+            const auto* rec = m_Store.at(slotIndices[i]);
+            if (!rec) {
+                out.push_back(SearchResult{});
+                continue;
+            }
+            metas[i] = SliceMeta{rec->frn, rec->isMetadataHydrated(), true};
+            out.push_back(SearchResult{
+                m_Store.copyFileName(*rec),
+                buildFullPath(rec->frn),
+                rec->isDirectory(),
+                m_Store.fileSizeOf(*rec),
+                m_Store.creationTimeOf(*rec),
+                m_Store.lastWriteTimeOf(*rec),
+                0,
+                rec->folderPriority(),
+                rec->pathTier(),
+                0ULL,
+                rec->unpackAttributes(),
+            });
+        }
+    }
+
+    if (!hydrateMissingMetadata) {
+        return out;
+    }
+
+    // 严格低预算按页水化：翻页响应必须锁定 < 15ms（机械盘 < 6ms），不阻塞 144FPS 拖拽滚动条
+    const auto budget = m_IsRotationalDisk
+        ? std::chrono::milliseconds(6)
+        : std::chrono::milliseconds(15);
+    const size_t maxStats = m_IsRotationalDisk ? 16u : 64u;
+    const auto t0 = std::chrono::steady_clock::now();
+    size_t statsDone = 0;
+
+    struct HydratedEntry {
+        uint64_t frn = 0;
+        uint64_t size = 0;
+        uint64_t ctime = 0;
+        uint64_t mtime = 0;
+    };
+    std::vector<HydratedEntry> toWriteBack;
+    toWriteBack.reserve(32);
+
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (!metas[i].valid || out[i].fullPath.empty()) continue;
+        const bool needsStat = !metas[i].alreadyHydrated ||
+                               (!out[i].isDirectory && out[i].fileSize == 0) ||
+                               out[i].creationTime == 0 ||
+                               out[i].lastAccessTime == 0;
+        if (!needsStat) continue;
+        if (statsDone >= maxStats) break;
+        if ((statsDone & 0x03u) == 0 && (std::chrono::steady_clock::now() - t0) >= budget) break;
+
+        if (hydrateResultProperties(out[i]) == HydrateResult::Valid) {
+            if (!metas[i].alreadyHydrated && (out[i].fileSize != 0 || out[i].lastWriteTime != 0)) {
+                toWriteBack.push_back(HydratedEntry{
+                    metas[i].frn, out[i].fileSize, out[i].creationTime, out[i].lastWriteTime});
+            }
+        }
+        ++statsDone;
+    }
+
+    if (!toWriteBack.empty()) {
+        std::unique_lock writeLock(m_MapMutex);
+        for (const auto& e : toWriteBack) {
+            m_Store.updateMetadata(e.frn, e.size, e.ctime, e.mtime);
+        }
+    }
+
+    return out;
+}
+
+

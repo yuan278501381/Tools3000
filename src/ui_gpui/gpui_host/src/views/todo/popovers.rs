@@ -25,7 +25,7 @@ use tools3000_todo_engine::{
 use crate::assets_icons::lucide_svg;
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    flat_divider, floating_shadows, kbd_cap_compact, kbd_combo_compact, BTN_H_COMPACT,
+    flat_divider, floating_shadows, kbd_cap_compact, menu_shortcut_hint, BTN_H_COMPACT,
     BTN_H_STANDARD, R_CARD, R_CONTROL,
 };
 
@@ -1867,7 +1867,7 @@ impl TodoAppView {
                         ),
                 )
                 .when(!kbd.is_empty(), |r| {
-                    r.child(kbd_combo_compact(kbd, pal))
+                    r.child(menu_shortcut_hint(kbd, pal))
                 })
         };
 
@@ -1878,7 +1878,7 @@ impl TodoAppView {
                     div()
                         .px(px(12.0))
                         .py(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(px(11.8))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_muted)
                         .truncate()
@@ -2263,7 +2263,7 @@ impl TodoAppView {
                         ),
                 )
                 .when(!kbd.is_empty(), |r| {
-                    r.child(kbd_combo_compact(kbd, pal))
+                    r.child(menu_shortcut_hint(kbd, pal))
                 })
         };
 
