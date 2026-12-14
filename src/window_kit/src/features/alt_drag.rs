@@ -7,7 +7,10 @@
 use crate::core::config::WindowKitConfig;
 use crate::core::constants::{ALT_DRAG_MIN_WINDOW_HEIGHT, ALT_DRAG_MIN_WINDOW_WIDTH};
 use crate::core::geometry::RectI;
-use crate::core::win_utils::{is_hung_window, is_manageable_window, rect_from_win32};
+use crate::core::win_utils::{
+    enumerate_monitors, enumerate_user_windows, get_window_visual_rect, is_hung_window,
+    is_manageable_window, rect_from_win32,
+};
 use crate::wk_debug;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -30,6 +33,35 @@ struct ActiveDragSession {
     mode: AltDragMode,
     start_cursor: (i32, i32),
     start_rect: RectI,
+    visual_rect: RectI,
+    edges: Vec<RectI>,
+}
+
+const SNAP_DISTANCE: i32 = 10;
+
+fn snap_delta(frame: RectI, edges: &[RectI]) -> (i32, i32) {
+    let mut horizontal = None;
+    let mut vertical = None;
+    let consider = |best: &mut Option<i32>, distance: i32| {
+        if distance.abs() <= SNAP_DISTANCE && distance.abs() < best.unwrap_or(i32::MAX).abs() {
+            *best = Some(distance);
+        }
+    };
+    for edge in edges {
+        if frame.top <= edge.bottom && frame.bottom >= edge.top {
+            for side in [edge.left, edge.right] {
+                consider(&mut horizontal, side - frame.left);
+                consider(&mut horizontal, side - frame.right);
+            }
+        }
+        if frame.left <= edge.right && frame.right >= edge.left {
+            for side in [edge.top, edge.bottom] {
+                consider(&mut vertical, side - frame.top);
+                consider(&mut vertical, side - frame.bottom);
+            }
+        }
+    }
+    (horizontal.unwrap_or(0), vertical.unwrap_or(0))
 }
 
 pub struct AltDragManager {
@@ -155,7 +187,21 @@ impl AltDragManager {
             cursor_x,
             cursor_y
         );
+        let mut edges = Vec::new();
+        let mut visual_rect = start_rect;
+        if mode == AltDragMode::Move {
+            visual_rect = get_window_visual_rect(target).unwrap_or(start_rect);
+            edges.extend(enumerate_monitors().into_iter().map(|monitor| monitor.work_rect));
+            edges.extend(
+                enumerate_user_windows(false, &excluded)
+                    .into_iter()
+                    .filter(|window| window.hwnd != target)
+                    .filter_map(|window| get_window_visual_rect(window.hwnd)),
+            );
+        }
         self.session = Some(ActiveDragSession {
+            visual_rect,
+            edges,
             target,
             mode,
             start_cursor: (cursor_x, cursor_y),
@@ -179,8 +225,16 @@ impl AltDragManager {
 
         match sess.mode {
             AltDragMode::Move => {
-                let nx = sess.start_rect.left + dx;
-                let ny = sess.start_rect.top + dy;
+                let visual = sess.visual_rect;
+                let proposed = RectI::from_xywh(
+                    visual.left + dx,
+                    visual.top + dy,
+                    visual.width(),
+                    visual.height(),
+                );
+                let (snap_x, snap_y) = snap_delta(proposed, &sess.edges);
+                let nx = sess.start_rect.left + dx + snap_x;
+                let ny = sess.start_rect.top + dy + snap_y;
                 unsafe {
                     let _ = SetWindowPos(
                         sess.target,
@@ -241,5 +295,30 @@ impl AltDragManager {
                 None
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aligns_work_area_corner_on_negative_monitor() {
+        let work = RectI::new(-1920, 0, 0, 1040);
+        let frame = RectI::new(-1914, 550, -1200, 1049);
+        assert_eq!(snap_delta(frame, &[work]), (-6, -9));
+    }
+
+    #[test]
+    fn nearest_adjacent_edge_wins_and_releases() {
+        let edges = [RectI::new(208, 0, 400, 400), RectI::new(197, 0, 350, 400)];
+        assert_eq!(snap_delta(RectI::new(20, 40, 200, 220), &edges), (-3, 0));
+        assert_eq!(snap_delta(RectI::new(6, 40, 186, 220), &edges), (0, 0));
+    }
+
+    #[test]
+    fn ignores_windows_outside_perpendicular_span() {
+        let frame = RectI::new(0, 0, 100, 100);
+        assert_eq!(snap_delta(frame, &[RectI::new(105, 250, 305, 450)]), (0, 0));
     }
 }
