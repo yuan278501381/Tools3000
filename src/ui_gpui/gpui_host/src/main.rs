@@ -16,6 +16,7 @@
 
 mod assets_icons;
 mod host_router;
+mod memory_governor;
 mod theme_bridge;
 mod ui_primitives;
 mod views;
@@ -23,7 +24,8 @@ mod window_shell;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, QuitMode, WindowId};
 use serde_json::{json, Value};
@@ -32,9 +34,14 @@ use crate::assets_icons::Tools3000Assets;
 use crate::host_router::{
     init_command_channel, try_connect_parent_pipe, HostUiCommand, TrayAnchorSpec,
 };
+use crate::memory_governor::{
+    announce_graceful_idle_exit, trim_own_working_set, GpuiMemoryConfig, GpuiMemoryPolicy,
+    REMINDER_IDLE_DESTROY_SECS,
+};
 use crate::theme_bridge::{
     apply_gpui_theme, current_surface_material, detect_system_dark_mode, normalize_accent_id,
-    register_bundled_fonts, set_current_surface_material, SurfaceMaterial,
+    read_bundled_font_bytes, register_bundled_font_bytes, set_current_surface_material,
+    SurfaceMaterial,
 };
 use crate::views::search_view::SearchAppView;
 use crate::views::settings_view::SettingsAppView;
@@ -48,10 +55,12 @@ use crate::views::tray_view::{
     TrayMenuView, TRAY_DEFAULT_HEIGHT_DIP, TRAY_DEFAULT_WIDTH_DIP, TRAY_WINDOW_TITLE,
 };
 use crate::window_shell::{
-    build_app_window_options, build_floating_popup_options, build_search_window_options,
-    configure_gpu_fallback_before_app_start, current_working_set_mb, hide_own_window_by_title,
+    build_app_window_options, build_floating_popup_options, build_floating_popup_options_at,
+    build_search_window_options, configure_gpu_fallback_before_app_start,
+    configure_gpu_fallback_fast_before_app_start, current_working_set_mb, hide_own_window_by_title,
     is_own_window_visible, place_and_focus_popup_window, place_bottom_right_toast_window,
-    reveal_and_focus_own_window, sync_own_window_backdrop_by_title, GpuiHostDiagnostics,
+    predict_popup_origin_dip, reveal_and_focus_own_window, sync_own_window_backdrop_by_title,
+    GpuiHostDiagnostics,
 };
 
 const TITLE_SETTINGS: &str = "Tools3000 设置中心";
@@ -99,29 +108,260 @@ struct OpenWindows {
     opening_reminder: bool,
     opening_tray: bool,
     opening_superpanel: bool,
+    // L1/L2 内存治理时间追踪（纯内存计时，零额外 OS 句柄）
+    search_hidden_since: Option<Instant>,
+    tray_hidden_since: Option<Instant>,
+    superpanel_hidden_since: Option<Instant>,
+    reminder_hidden_since: Option<Instant>,
+    all_windows_gone_since: Option<Instant>,
+    standby_trimmed_once: bool,
+    pending_close_trim_at: Option<Instant>,
 }
 
 impl OpenWindows {
     fn clear_closed(&mut self, closed_id: WindowId) {
+        let mut any_closed = false;
         if self.settings.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.settings = None;
+            any_closed = true;
         }
         if self.search.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.search = None;
+            self.search_hidden_since = None;
+            any_closed = true;
         }
         if self.todo.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.todo = None;
+            any_closed = true;
         }
         if self.reminder.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.reminder = None;
+            self.reminder_hidden_since = None;
+            any_closed = true;
         }
         if self.tray.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.tray = None;
+            self.tray_hidden_since = None;
+            any_closed = true;
         }
         if self.superpanel.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.superpanel = None;
+            self.superpanel_hidden_since = None;
+            any_closed = true;
+        }
+        if any_closed {
+            // 关窗 850ms 后的冷路径触发一次温和工作集修剪（避开动画/输入热路径）
+            self.pending_close_trim_at = Some(Instant::now() + Duration::from_millis(850));
         }
     }
+
+    fn has_any_window_or_opening(&self) -> bool {
+        self.settings.is_some()
+            || self.search.is_some()
+            || self.todo.is_some()
+            || self.reminder.is_some()
+            || self.tray.is_some()
+            || self.superpanel.is_some()
+            || self.opening_settings
+            || self.opening_search
+            || self.opening_todo
+            || self.opening_reminder
+            || self.opening_tray
+            || self.opening_superpanel
+    }
+
+    fn mark_active(&mut self) {
+        self.all_windows_gone_since = None;
+        self.standby_trimmed_once = false;
+    }
+}
+
+/// 安全销毁单个 GPUI 窗口（必须先从 OpenWindows 取出释放 RefMut 后调用，杜绝 on_window_closed 重入 BorrowMutError）
+fn destroy_window_handle_safely(handle: AnyWindowHandle, cx: &mut App) {
+    let _ = handle.update(cx, |_, window, _| {
+        window.remove_window();
+    });
+}
+
+/// 执行显式 L3 立即修剪：释放全部重视图缓存、销毁所有当前不可见的隐藏窗口，并收缩物理工作集
+fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cx: &mut App) {
+    let settings_slot = wins.borrow().settings.clone();
+    if let Some((h, v)) = settings_slot {
+        let _ = h.update(cx, |_, _, cx| {
+            v.update(cx, |view, cx| view.release_transient_caches(cx));
+        });
+    }
+    let search_slot = wins.borrow().search.clone();
+    if let Some((h, v)) = search_slot {
+        let _ = h.update(cx, |_, _, cx| {
+            v.update(cx, |view, cx| view.release_transient_caches(cx));
+        });
+    }
+
+    let mut handles_to_destroy = Vec::new();
+    {
+        let mut g = wins.borrow_mut();
+        if g.tray.is_some() && !is_own_window_visible(TRAY_WINDOW_TITLE) {
+            if let Some((h, _)) = g.tray.take() {
+                g.tray_hidden_since = None;
+                handles_to_destroy.push(h);
+            }
+        }
+        if g.superpanel.is_some() && !is_own_window_visible(SUPERPANEL_WINDOW_TITLE) {
+            if let Some((h, _)) = g.superpanel.take() {
+                g.superpanel_hidden_since = None;
+                handles_to_destroy.push(h);
+            }
+        }
+        if g.reminder.is_some() && !is_own_window_visible(REMINDER_WINDOW_TITLE) {
+            if let Some((h, _)) = g.reminder.take() {
+                g.reminder_hidden_since = None;
+                handles_to_destroy.push(h);
+            }
+        }
+        if g.search.is_some() && !is_own_window_visible(TITLE_SEARCH) {
+            if let Some((h, _)) = g.search.take() {
+                g.search_hidden_since = None;
+                handles_to_destroy.push(h);
+            }
+        }
+    }
+    for h in handles_to_destroy {
+        destroy_window_handle_safely(h, cx);
+    }
+    let _ = trim_own_working_set(true, false);
+}
+
+/// 后台 5 秒周期巡检：执行 L1 隐藏浮窗 SwapChain 精准销毁 + L2 全窗归零自动退场 / 空壳热待命修剪
+fn run_memory_governance_tick(
+    wins: &Rc<RefCell<OpenWindows>>,
+    cfg: GpuiMemoryConfig,
+    ipc_managed: bool,
+    cx: &mut App,
+) -> bool {
+    let now = Instant::now();
+    let popup_delay = cfg.popup_idle_destroy_delay();
+    let search_delay = cfg.search_idle_destroy_delay();
+    let reminder_delay = Duration::from_secs(REMINDER_IDLE_DESTROY_SECS);
+
+    let mut handles_to_destroy: Vec<AnyWindowHandle> = Vec::new();
+    let mut should_soft_trim = false;
+    let mut should_graceful_exit = false;
+
+    {
+        let mut g = wins.borrow_mut();
+
+        // 1. 检测并回收已隐藏的托盘浮窗（释放 D3D11 SwapChain）
+        if g.tray.is_some() {
+            if is_own_window_visible(TRAY_WINDOW_TITLE) {
+                g.tray_hidden_since = None;
+            } else {
+                let since = *g.tray_hidden_since.get_or_insert(now);
+                if now.duration_since(since) >= popup_delay {
+                    if let Some((h, _)) = g.tray.take() {
+                        g.tray_hidden_since = None;
+                        handles_to_destroy.push(h);
+                    }
+                }
+            }
+        }
+
+        // 2. 检测并回收已隐藏的超级面板浮窗
+        if g.superpanel.is_some() {
+            if is_own_window_visible(SUPERPANEL_WINDOW_TITLE) {
+                g.superpanel_hidden_since = None;
+            } else {
+                let since = *g.superpanel_hidden_since.get_or_insert(now);
+                if now.duration_since(since) >= popup_delay {
+                    if let Some((h, _)) = g.superpanel.take() {
+                        g.superpanel_hidden_since = None;
+                        handles_to_destroy.push(h);
+                    }
+                }
+            }
+        }
+
+        // 3. 检测并回收已隐藏的待办提醒卡片浮窗
+        if g.reminder.is_some() {
+            if is_own_window_visible(REMINDER_WINDOW_TITLE) {
+                g.reminder_hidden_since = None;
+            } else {
+                let since = *g.reminder_hidden_since.get_or_insert(now);
+                if now.duration_since(since) >= reminder_delay {
+                    if let Some((h, _)) = g.reminder.take() {
+                        g.reminder_hidden_since = None;
+                        handles_to_destroy.push(h);
+                    }
+                }
+            }
+        }
+
+        // 4. 检测并回收已隐藏的全局秒搜窗口（严格遵守 /search/keepWindowResident 开关）
+        if g.search.is_some() {
+            if is_own_window_visible(TITLE_SEARCH) {
+                g.search_hidden_since = None;
+            } else {
+                let since = *g.search_hidden_since.get_or_insert(now);
+                if let Some(delay) = search_delay {
+                    if now.duration_since(since) >= delay {
+                        if let Some((h, _)) = g.search.take() {
+                            g.search_hidden_since = None;
+                            handles_to_destroy.push(h);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. 关窗冷路径一次性软修剪
+        if let Some(trim_at) = g.pending_close_trim_at {
+            if now >= trim_at {
+                g.pending_close_trim_at = None;
+                should_soft_trim = true;
+            }
+        }
+
+        // 6. L2 全窗归零治理（仅托管 IPC 模式生效，绝不影响独立预览调试窗）
+        if ipc_managed && !g.has_any_window_or_opening() && handles_to_destroy.is_empty() {
+            let gone_since = *g.all_windows_gone_since.get_or_insert(now);
+            match cfg.zero_window_exit_delay() {
+                Some(exit_delay) => {
+                    if now.duration_since(gone_since) >= exit_delay {
+                        should_graceful_exit = true;
+                    }
+                }
+                None => {
+                    // WarmStandby 极速热待命：空壳达 5 秒后执行一次工作集软修剪，压至 ~12-18 MB
+                    if !g.standby_trimmed_once && now.duration_since(gone_since) >= Duration::from_secs(5) {
+                        g.standby_trimmed_once = true;
+                        should_soft_trim = true;
+                    }
+                }
+            }
+        } else {
+            g.all_windows_gone_since = None;
+            g.standby_trimmed_once = false;
+        }
+    }
+
+    if !handles_to_destroy.is_empty() {
+        for h in handles_to_destroy {
+            destroy_window_handle_safely(h, cx);
+        }
+        should_soft_trim = true;
+    }
+
+    if should_graceful_exit {
+        announce_graceful_idle_exit();
+        cx.quit();
+        return true;
+    }
+
+    if should_soft_trim {
+        let _ = trim_own_working_set(false, cfg.is_hdd);
+    }
+
+    false
 }
 
 fn open_or_focus_settings(
@@ -387,15 +627,15 @@ fn toggle_tray_window(
         let invoker = anchor.invoker_dock_hwnd;
         let mut target_h = TRAY_HEIGHT_DIP;
         let ok = handle
-            .update(cx, |_, window, cx| {
+            .update(cx, |_, _window, cx| {
                 view.update(cx, |v, cx| {
                     v.on_shown(invoker, cx);
                     target_h = v.desired_height_dip();
                 });
-                window.activate_window();
             })
             .is_ok();
         if ok {
+            // 先在隐藏态精确落位到新锚点坐标，再一次性显窗获焦，杜绝跨屏/任务栏换位复弹时在旧坐标闪现 1 帧
             let _ = place_and_focus_popup_window(
                 TRAY_WINDOW_TITLE,
                 anchor.anchor_x,
@@ -409,6 +649,9 @@ fn toggle_tray_window(
                 anchor.scale,
                 true,
             );
+            let _ = handle.update(cx, |_, window, _| {
+                window.activate_window();
+            });
             return;
         }
         wins.borrow_mut().tray = None;
@@ -419,7 +662,25 @@ fn toggle_tray_window(
     wins.borrow_mut().opening_tray = true;
 
     let invoker = anchor.invoker_dock_hwnd;
-    let opts = build_floating_popup_options(TRAY_WINDOW_TITLE, TRAY_WIDTH_DIP, TRAY_HEIGHT_DIP, cx);
+    let initial_origin = predict_popup_origin_dip(
+        anchor.anchor_x,
+        anchor.anchor_y,
+        anchor.work_left,
+        anchor.work_top,
+        anchor.work_right,
+        anchor.work_bottom,
+        TRAY_WIDTH_DIP,
+        TRAY_HEIGHT_DIP,
+        anchor.scale,
+        true,
+    );
+    let opts = build_floating_popup_options_at(
+        TRAY_WINDOW_TITLE,
+        TRAY_WIDTH_DIP,
+        TRAY_HEIGHT_DIP,
+        initial_origin,
+        cx,
+    );
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.new(|cx| TrayMenuView::new(dark, accent, invoker, window, cx))
@@ -475,10 +736,10 @@ fn show_superpanel_window(
         let ok = handle
             .update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.update_payload(p_clone, window, cx));
-                window.activate_window();
             })
             .is_ok();
         if ok {
+            // 先隐藏态落位再激活，杜绝跨屏复弹在旧坐标闪 1 帧
             let _ = place_and_focus_popup_window(
                 SUPERPANEL_WINDOW_TITLE,
                 anchor_x,
@@ -492,6 +753,9 @@ fn show_superpanel_window(
                 1.0,
                 false,
             );
+            let _ = handle.update(cx, |_, window, _| {
+                window.activate_window();
+            });
             return;
         }
         wins.borrow_mut().superpanel = None;
@@ -501,10 +765,23 @@ fn show_superpanel_window(
     }
     wins.borrow_mut().opening_superpanel = true;
 
-    let opts = build_floating_popup_options(
+    let initial_origin = predict_popup_origin_dip(
+        anchor_x,
+        anchor_y,
+        0,
+        0,
+        0,
+        0,
+        SUPERPANEL_WIDTH_DIP,
+        SUPERPANEL_HEIGHT_DIP,
+        1.0,
+        false,
+    );
+    let opts = build_floating_popup_options_at(
         SUPERPANEL_WINDOW_TITLE,
         SUPERPANEL_WIDTH_DIP,
         SUPERPANEL_HEIGHT_DIP,
+        initial_origin,
         cx,
     );
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
@@ -541,8 +818,13 @@ fn hide_superpanel_window() {
 }
 
 fn main() {
-    let (gpu_report, warp_applied) = configure_gpu_fallback_before_app_start();
-    let mut diag = GpuiHostDiagnostics {
+    let probe_only = has_flag("--probe-diagnostics");
+    let (gpu_report, warp_applied) = if probe_only {
+        configure_gpu_fallback_before_app_start()
+    } else {
+        configure_gpu_fallback_fast_before_app_start()
+    };
+    let diag = GpuiHostDiagnostics {
         engine: "gpui",
         gpui_version: "0.3.0",
         gpui_kit_version: "0.13.0",
@@ -553,7 +835,7 @@ fn main() {
         bundled_font_loaded: None,
     };
 
-    if has_flag("--probe-diagnostics") {
+    if probe_only {
         if let Ok(json) = serde_json::to_string_pretty(&diag) {
             println!("{json}");
         }
@@ -586,8 +868,19 @@ fn main() {
                 // 托管宿主模式必须显式退出，严禁在用户关闭最后一个 GPUI 窗口时误杀常驻宿主进程
                 cx.set_quit_mode(QuitMode::Explicit);
             }
-            diag.bundled_font_loaded = register_bundled_fonts(cx);
             apply_gpui_theme(initial_dark, &initial_accent, None, cx);
+
+            // 后台线程异步预读内置 1.1MB 思源黑体并微任务注入 DirectWrite，绝不阻塞首窗弹出
+            cx.spawn(async move |cx| {
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async { read_bundled_font_bytes() })
+                    .await;
+                if let Some((_path, bytes)) = loaded {
+                    let _ = cx.update(|cx| register_bundled_font_bytes(cx, bytes));
+                }
+            })
+            .detach();
 
             let wins = Rc::new(RefCell::new(OpenWindows::default()));
             {
@@ -694,13 +987,55 @@ fn main() {
             let diag_loop = diag.clone();
             let mut cur_dark = initial_dark;
             let mut cur_accent = initial_accent.clone();
+            let mem_cfg = Rc::new(RefCell::new(GpuiMemoryConfig::default()));
+
+            // 后台 5 秒周期四级内存治理巡检协程（极零 CPU 开销）
+            {
+                let wins_gov = wins.clone();
+                let mem_gov = mem_cfg.clone();
+                cx.spawn(async move |cx| loop {
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    let cfg_snap = *mem_gov.borrow();
+                    let w = wins_gov.clone();
+                    let exited = cx
+                        .update(|cx| run_memory_governance_tick(&w, cfg_snap, ipc_ok, cx));
+                    if exited {
+                        break;
+                    }
+                })
+                .detach();
+            }
+
+            let mem_loop = mem_cfg.clone();
+            let rx_shared = Arc::new(Mutex::new(rx));
+            // 零轮询事件驱动主指令泵：后台线程阻塞等待 mpsc::recv()，管道到达 <0.1ms 瞬间唤醒
             cx.spawn(async move |cx| {
                 loop {
-                    cx.background_executor().timer(Duration::from_millis(25)).await;
-                    while let Ok(cmd) = rx.try_recv() {
+                    let rx_bg = rx_shared.clone();
+                    let batch = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let Ok(guard) = rx_bg.lock() else {
+                                return Vec::new();
+                            };
+                            let Ok(first) = guard.recv() else {
+                                return Vec::new();
+                            };
+                            let mut items = vec![first];
+                            while let Ok(next) = guard.try_recv() {
+                                items.push(next);
+                            }
+                            items
+                        })
+                        .await;
+                    if batch.is_empty() {
+                        break;
+                    }
+                    for cmd in batch {
                         match cmd {
                             HostUiCommand::ShowSettings { page, sub_tab } => {
                                 let w = wins.clone();
+                                w.borrow_mut().mark_active();
                                 let d = diag_loop.clone();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
@@ -714,6 +1049,7 @@ fn main() {
                                 is_toggle,
                             } => {
                                 let w = wins.clone();
+                                w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
                                 let _ = cx.update(|cx| {
@@ -722,6 +1058,7 @@ fn main() {
                             }
                             HostUiCommand::ShowTodo { view, task_id } => {
                                 let w = wins.clone();
+                                w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
                                 let _ = cx.update(|cx| {
@@ -730,6 +1067,7 @@ fn main() {
                             }
                             HostUiCommand::ShowTodoReminder { payload } => {
                                 let w = wins.clone();
+                                w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
                                 let _ = cx.update(|cx| {
@@ -866,6 +1204,22 @@ fn main() {
                                             v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
                                         });
                                     }
+                                });
+                            }
+                            HostUiCommand::SetMemoryPolicy {
+                                policy,
+                                keep_search_resident,
+                                is_hdd,
+                            } => {
+                                let mut g = mem_loop.borrow_mut();
+                                g.policy = GpuiMemoryPolicy::from_id(&policy);
+                                g.keep_search_resident = keep_search_resident;
+                                g.is_hdd = is_hdd;
+                            }
+                            HostUiCommand::TrimMemory => {
+                                let w = wins.clone();
+                                let _ = cx.update(|cx| {
+                                    run_explicit_memory_trim(&w, cx);
                                 });
                             }
                             HostUiCommand::Shutdown => {

@@ -1821,11 +1821,47 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             openSearchWithScope(true);
         });
 
+        auto pushGpuiMemoryPolicyNow = []() {
+            auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+            if (!gpui.isConnected()) return;
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            const std::string policy = cfg.get<std::string>("/general/gpuiMemoryPolicy", "warm_standby");
+            const bool keepSearch = cfg.get<bool>("/search/keepWindowResident", false);
+            bool isHdd = false;
+            try {
+                isHdd = tools3000::core::WinUtils::isPathOnRotationalDisk(
+                    tools3000::core::WinUtils::getAppDataDirectory());
+            } catch (...) {
+            }
+            (void)gpui.sendCommand("*", "setMemoryPolicy", {
+                {"policy", policy},
+                {"keepSearchResident", keepSearch},
+                {"isHdd", isHdd},
+            });
+        };
+        tools3000::ui::NativeUiHostClient::gpuiInstance().registerReadyListener(
+            "gpui_memory_policy_sync",
+            [pushGpuiMemoryPolicyNow](const nlohmann::json&) {
+                pushGpuiMemoryPolicyNow();
+            });
+
         tools3000::core::EventBus::instance().subscribe<tools3000::core::ConfigChangedEvent>(
-            [](const tools3000::core::ConfigChangedEvent& e) {
+            [pushGpuiMemoryPolicyNow](const tools3000::core::ConfigChangedEvent& e) {
                 if (e.key == "/search/keepWindowResident") {
-                    tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                    tools3000::core::MainThreadDispatcher::instance().postDeferred([pushGpuiMemoryPolicyNow]() {
                         tools3000::ui::SearchWindow::instance().syncIdleDestroyTimerFromConfig();
+                        pushGpuiMemoryPolicyNow();
+                    });
+                } else if (e.key == "/general/gpuiMemoryPolicy") {
+                    tools3000::core::MainThreadDispatcher::instance().postDeferred([pushGpuiMemoryPolicyNow]() {
+                        pushGpuiMemoryPolicyNow();
+                    });
+                } else if (e.key == "/perf/trimMemoryRequested") {
+                    tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
+                        auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+                        if (gpui.isConnected()) {
+                            (void)gpui.sendCommand("*", "trimMemory", nlohmann::json::object());
+                        }
                     });
                 } else if (e.key == "/hotkeys/globalExcludedApps") {
                     tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {

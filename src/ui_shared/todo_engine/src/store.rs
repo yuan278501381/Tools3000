@@ -9,10 +9,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::model::{
-    extract_hashtags, now_unix_ms, now_utc_rfc3339, parse_reminder_unix_ms,
+    extract_hashtags, normalize_line_breaks, now_unix_ms, now_utc_rfc3339, parse_reminder_unix_ms,
     shift_reminder_for_next_due, today_iso_date, ListViewPref, RecurrenceRule, SmartCounts,
-    TodoAttachment, TodoDatabase, TodoList, TodoSortBy, TodoStep, TodoTask, LIST_ALL,
-    LIST_ASSIGNED, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
+    TodoAttachment, TodoDatabase, TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask,
+    LIST_ALL, LIST_ASSIGNED, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
 };
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,12 @@ pub(crate) fn next_unique_id(prefix: &str) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum WalRecord {
+    UpsertGroup {
+        group: TodoListGroup,
+    },
+    DeleteGroup {
+        group_id: String,
+    },
     UpsertList {
         list: TodoList,
     },
@@ -124,6 +130,21 @@ impl TodoStore {
             }
         }
 
+        // 自愈 Microsoft To Do UWP 历史导入遗留的孤立 `\r` (U+000D) 换行符，统一规范为 `\n`
+        let mut normalized_any = false;
+        for task in &mut db.tasks {
+            let norm_title = normalize_line_breaks(&task.title);
+            if norm_title != task.title {
+                task.title = norm_title;
+                normalized_any = true;
+            }
+            let norm_note = normalize_line_breaks(&task.note);
+            if norm_note != task.note {
+                task.note = norm_note;
+                normalized_any = true;
+            }
+        }
+
         let mut store = Self {
             data_dir: dir,
             snapshot_path,
@@ -132,7 +153,7 @@ impl TodoStore {
             wal_entries_since_compact: replayed,
         };
         store.refresh_my_day_for_today(&today_iso_date());
-        if replayed > 0 {
+        if replayed > 0 || normalized_any {
             let _ = store.compact_snapshot();
         }
         Ok(store)
@@ -170,6 +191,22 @@ impl TodoStore {
 
     fn apply_record_in_mem(db: &mut TodoDatabase, rec: WalRecord) {
         match rec {
+            WalRecord::UpsertGroup { group } => {
+                if let Some(existing) = db.groups.iter_mut().find(|g| g.id == group.id) {
+                    *existing = group;
+                } else {
+                    db.groups.push(group);
+                }
+            }
+            WalRecord::DeleteGroup { group_id } => {
+                db.groups.retain(|g| g.id != group_id);
+                // 安全解散组：绝不删清单或任务，全部归还顶层独立清单
+                for l in &mut db.lists {
+                    if l.group_id == group_id {
+                        l.group_id.clear();
+                    }
+                }
+            }
             WalRecord::UpsertList { list } => {
                 if let Some(existing) = db.lists.iter_mut().find(|l| l.id == list.id) {
                     *existing = list;
@@ -285,10 +322,179 @@ impl TodoStore {
             theme_id: String::new(),
             sort_by: TodoSortBy::Default,
             sort_asc: false,
+            group_id: String::new(),
         };
         Self::apply_record_in_mem(&mut self.db, WalRecord::UpsertList { list: list.clone() });
         self.append_wal(WalRecord::UpsertList { list: list.clone() })?;
         Ok(list)
+    }
+
+    pub fn create_group(&mut self, name: &str) -> Result<TodoListGroup, String> {
+        let clean = name.trim();
+        let resolved_name = if clean.is_empty() {
+            "未命名的组".to_string()
+        } else {
+            clean.to_string()
+        };
+        let group = TodoListGroup {
+            id: next_unique_id("grp"),
+            name: resolved_name,
+            position: now_utc_rfc3339(),
+            collapsed: false,
+            created_at: now_unix_ms(),
+        };
+        Self::apply_record_in_mem(&mut self.db, WalRecord::UpsertGroup { group: group.clone() });
+        self.append_wal(WalRecord::UpsertGroup { group: group.clone() })?;
+        Ok(group)
+    }
+
+    pub fn rename_group(
+        &mut self,
+        group_id: &str,
+        new_name: &str,
+    ) -> Result<Option<TodoListGroup>, String> {
+        let clean = new_name.trim();
+        if clean.is_empty() {
+            return Err("group_name_empty".to_string());
+        }
+        let Some(group) = self.db.groups.iter_mut().find(|g| g.id == group_id) else {
+            return Ok(None);
+        };
+        group.name = clean.to_string();
+        let cloned = group.clone();
+        self.append_wal(WalRecord::UpsertGroup {
+            group: cloned.clone(),
+        })?;
+        Ok(Some(cloned))
+    }
+
+    pub fn toggle_group_collapsed(&mut self, group_id: &str) -> Result<Option<bool>, String> {
+        let Some(group) = self.db.groups.iter_mut().find(|g| g.id == group_id) else {
+            return Ok(None);
+        };
+        group.collapsed = !group.collapsed;
+        let next = group.collapsed;
+        let cloned = group.clone();
+        self.append_wal(WalRecord::UpsertGroup { group: cloned })?;
+        Ok(Some(next))
+    }
+
+    /// 安全解散清单分组：仅删除组容器，组内所有清单安全释放回顶层（绝不删除清单与任务）
+    pub fn delete_group(&mut self, group_id: &str) -> Result<bool, String> {
+        if !self.db.groups.iter().any(|g| g.id == group_id) {
+            return Ok(false);
+        }
+        let rec = WalRecord::DeleteGroup {
+            group_id: group_id.to_string(),
+        };
+        Self::apply_record_in_mem(&mut self.db, rec.clone());
+        self.append_wal(rec)?;
+        Ok(true)
+    }
+
+    /// 将自定义清单移入指定分组（`group_id` 为空字符串时表示移出分组回到顶层）
+    pub fn assign_list_to_group(&mut self, list_id: &str, group_id: &str) -> Result<bool, String> {
+        let target = group_id.trim();
+        if !target.is_empty() && !self.db.groups.iter().any(|g| g.id == target) {
+            return Err("group_not_found".to_string());
+        }
+        let Some(list) = self.db.lists.iter_mut().find(|l| l.id == list_id) else {
+            return Ok(false);
+        };
+        if list.group_id == target {
+            return Ok(true);
+        }
+        list.group_id = target.to_string();
+        let cloned = list.clone();
+        self.append_wal(WalRecord::UpsertList { list: cloned })?;
+        Ok(true)
+    }
+
+    /// 深拷贝指定清单及其全部任务（保留分组、主题、排序及所有子步骤/备注/标签/附件）
+    pub fn duplicate_list(&mut self, list_id: &str) -> Result<Option<TodoList>, String> {
+        let Some(orig) = self.db.lists.iter().find(|l| l.id == list_id).cloned() else {
+            return Ok(None);
+        };
+        let now = now_unix_ms();
+        let base_copy_name = format!("{} (副本)", orig.name);
+        let mut copy_name = base_copy_name.clone();
+        let mut suffix = 2usize;
+        while self
+            .db
+            .lists
+            .iter()
+            .any(|l| l.name.eq_ignore_ascii_case(&copy_name))
+        {
+            copy_name = format!("{} (副本 {})", orig.name, suffix);
+            suffix += 1;
+        }
+        let new_list = TodoList {
+            id: next_unique_id("list"),
+            name: copy_name,
+            color: orig.color.clone(),
+            icon: orig.icon.clone(),
+            created_at: now,
+            position: now_utc_rfc3339(),
+            theme_id: orig.theme_id.clone(),
+            sort_by: orig.sort_by,
+            sort_asc: orig.sort_asc,
+            group_id: orig.group_id.clone(),
+        };
+        let source_tasks: Vec<TodoTask> = self
+            .db
+            .tasks
+            .iter()
+            .filter(|t| t.list_id == list_id)
+            .cloned()
+            .collect();
+
+        Self::apply_record_in_mem(
+            &mut self.db,
+            WalRecord::UpsertList {
+                list: new_list.clone(),
+            },
+        );
+        self.append_wal(WalRecord::UpsertList {
+            list: new_list.clone(),
+        })?;
+
+        for src in source_tasks {
+            let copied_steps = src
+                .steps
+                .into_iter()
+                .map(|s| TodoStep {
+                    id: next_unique_id("step"),
+                    title: s.title,
+                    completed: s.completed,
+                })
+                .collect();
+            let copied_atts = src
+                .attachments
+                .into_iter()
+                .map(|mut a| {
+                    a.id = next_unique_id("att");
+                    a.is_managed_copy = false;
+                    a
+                })
+                .collect();
+            let cloned_task = TodoTask {
+                id: next_unique_id("task"),
+                list_id: new_list.id.clone(),
+                steps: copied_steps,
+                attachments: copied_atts,
+                created_at: now,
+                updated_at: now,
+                ..src
+            };
+            Self::apply_record_in_mem(
+                &mut self.db,
+                WalRecord::UpsertTask {
+                    task: cloned_task.clone(),
+                },
+            );
+            self.append_wal(WalRecord::UpsertTask { task: cloned_task })?;
+        }
+        Ok(Some(new_list))
     }
 
     pub fn rename_list(&mut self, list_id: &str, new_name: &str) -> Result<Option<TodoList>, String> {
@@ -390,10 +596,12 @@ impl TodoStore {
     }
 
     pub fn add_task(&mut self, params: QuickAddParams) -> Result<TodoTask, String> {
-        let clean_title = params.title.trim();
+        let normalized_title = normalize_line_breaks(&params.title);
+        let clean_title = normalized_title.trim();
         if clean_title.is_empty() {
             return Err("task_title_empty".to_string());
         }
+        let normalized_note = normalize_line_breaks(&params.note);
         let today = today_iso_date();
         let now = now_unix_ms();
 
@@ -426,7 +634,7 @@ impl TodoStore {
             id: next_unique_id("task"),
             list_id: resolved_list,
             title: clean_title.to_string(),
-            note: params.note,
+            note: normalized_note,
             completed: false,
             important: auto_important,
             in_my_day,
@@ -547,14 +755,15 @@ impl TodoStore {
             return Ok(None);
         };
         if let Some(t) = title {
-            let trimmed = t.trim();
+            let normalized = normalize_line_breaks(t);
+            let trimmed = normalized.trim();
             if !trimmed.is_empty() {
                 task.title = trimmed.to_string();
                 task.tags = extract_hashtags(trimmed);
             }
         }
         if let Some(n) = note {
-            task.note = n.to_string();
+            task.note = normalize_line_breaks(n);
         }
         if let Some(d) = due_date {
             task.due_date = d.trim().to_string();

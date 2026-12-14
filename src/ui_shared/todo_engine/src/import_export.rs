@@ -11,9 +11,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::model::{
-    extract_hashtags, format_recurrence_summary_zh, now_unix_ms, now_utc_rfc3339, today_iso_date,
-    RecurrenceRule, TodoAttachment, TodoDatabase, TodoList, TodoSortBy, TodoStep, TodoTask,
-    LIST_TASKS,
+    extract_hashtags, format_recurrence_summary_zh, normalize_line_breaks, now_unix_ms,
+    now_utc_rfc3339, today_iso_date, RecurrenceRule, TodoAttachment, TodoDatabase, TodoList,
+    TodoListGroup, TodoSortBy, TodoStep, TodoTask, LIST_TASKS,
 };
 use crate::store::{next_unique_id, TodoStore};
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
@@ -49,10 +49,18 @@ pub struct ImportSummary {
 }
 
 #[derive(Debug, Clone, Default)]
+struct ExplicitGroupSpec {
+    name: String,
+    position: String,
+    collapsed: bool,
+}
+
+#[derive(Debug, Clone, Default)]
 struct ExplicitListSpec {
     name: String,
     position: String,
     theme_id: String,
+    group_name: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -450,7 +458,7 @@ fn is_default_inbox_list_name(name: &str) -> bool {
 fn normalize_dedup_key(list_id: &str, title: &str) -> (String, String) {
     (
         list_id.trim().to_ascii_lowercase(),
-        title.trim().to_ascii_lowercase(),
+        normalize_line_breaks(title).trim().to_ascii_lowercase(),
     )
 }
 
@@ -481,6 +489,26 @@ fn commit_parsed_batch(
     explicit_lists: &[ExplicitListSpec],
     preserve_list_order: bool,
     tasks: Vec<ParsedTask>,
+    warnings: Vec<String>,
+) -> Result<ImportSummary, String> {
+    commit_parsed_batch_with_groups(
+        store,
+        source_label,
+        &[],
+        explicit_lists,
+        preserve_list_order,
+        tasks,
+        warnings,
+    )
+}
+
+fn commit_parsed_batch_with_groups(
+    store: &mut TodoStore,
+    source_label: &str,
+    explicit_groups: &[ExplicitGroupSpec],
+    explicit_lists: &[ExplicitListSpec],
+    preserve_list_order: bool,
+    tasks: Vec<ParsedTask>,
     mut warnings: Vec<String>,
 ) -> Result<ImportSummary, String> {
     let mut summary = ImportSummary {
@@ -492,6 +520,35 @@ fn commit_parsed_batch(
     let now = now_unix_ms();
     let today = today_iso_date();
 
+    // 先处理显式清单分组（大小写不敏感幂等合并）
+    let mut group_name_to_id: HashMap<String, String> = HashMap::new();
+    for g in &db.groups {
+        group_name_to_id.insert(normalize_list_key(&g.name), g.id.clone());
+    }
+    for gspec in explicit_groups {
+        let gname = gspec.name.trim();
+        if gname.is_empty() {
+            continue;
+        }
+        let gkey = normalize_list_key(gname);
+        if !group_name_to_id.contains_key(&gkey) {
+            let new_group = TodoListGroup {
+                id: next_unique_id("grp"),
+                name: gname.to_string(),
+                position: if gspec.position.is_empty() {
+                    now_utc_rfc3339()
+                } else {
+                    gspec.position.clone()
+                },
+                collapsed: gspec.collapsed,
+                created_at: now,
+            };
+            let gid = new_group.id.clone();
+            db.groups.push(new_group);
+            group_name_to_id.insert(gkey, gid);
+        }
+    }
+
     // 现有清单名 -> db.lists 下标映射（大小写不敏感）
     let mut list_name_to_idx: HashMap<String, usize> = HashMap::new();
     for (idx, existing) in db.lists.iter().enumerate() {
@@ -501,12 +558,32 @@ fn commit_parsed_batch(
     let mut ordered_list_ids: Vec<String> = Vec::new();
     let mut ordered_list_id_set: HashSet<String> = HashSet::new();
 
-    // 先处理显式声明清单（包含空清单与原始 position），确保已存在清单同步更新 position
+    // 先处理显式声明清单（包含空清单、原始 position 与分组归属），确保已存在清单同步更新
     for spec in explicit_lists {
         let trimmed = spec.name.trim();
         if is_default_inbox_list_name(trimmed) {
             continue;
         }
+        let resolved_group_id = if spec.group_name.trim().is_empty() {
+            String::new()
+        } else {
+            let gkey = normalize_list_key(&spec.group_name);
+            if let Some(gid) = group_name_to_id.get(&gkey) {
+                gid.clone()
+            } else {
+                let new_group = TodoListGroup {
+                    id: next_unique_id("grp"),
+                    name: spec.group_name.trim().to_string(),
+                    position: now_utc_rfc3339(),
+                    collapsed: false,
+                    created_at: now,
+                };
+                let gid = new_group.id.clone();
+                db.groups.push(new_group);
+                group_name_to_id.insert(gkey, gid.clone());
+                gid
+            }
+        };
         let key = normalize_list_key(trimmed);
         let list_id = if let Some(&idx) = list_name_to_idx.get(&key) {
             if !spec.position.is_empty() {
@@ -514,6 +591,9 @@ fn commit_parsed_batch(
             }
             if db.lists[idx].theme_id.is_empty() && !spec.theme_id.is_empty() {
                 db.lists[idx].theme_id = spec.theme_id.clone();
+            }
+            if db.lists[idx].group_id.is_empty() && !resolved_group_id.is_empty() {
+                db.lists[idx].group_id = resolved_group_id;
             }
             db.lists[idx].id.clone()
         } else {
@@ -532,6 +612,7 @@ fn commit_parsed_batch(
                 theme_id: spec.theme_id.clone(),
                 sort_by: TodoSortBy::Default,
                 sort_asc: false,
+                group_id: resolved_group_id,
             };
             let id = new_list.id.clone();
             let idx = db.lists.len();
@@ -582,10 +663,12 @@ fn commit_parsed_batch(
     }
 
     for parsed in tasks {
-        let title = parsed.title.trim();
+        let normalized_title = normalize_line_breaks(&parsed.title);
+        let title = normalized_title.trim();
         if title.is_empty() {
             continue;
         }
+        let normalized_note = normalize_line_breaks(&parsed.note);
         let target_list_id = {
             let trimmed = parsed.list_name.trim();
             if is_default_inbox_list_name(trimmed) {
@@ -606,6 +689,7 @@ fn commit_parsed_batch(
                         theme_id: String::new(),
                         sort_by: TodoSortBy::Default,
                         sort_asc: false,
+                        group_id: String::new(),
                     };
                     let id = new_list.id.clone();
                     let idx = db.lists.len();
@@ -624,12 +708,16 @@ fn commit_parsed_batch(
             let existing = &mut db.tasks[idx];
             let mut changed = false;
 
+            if existing.title != title {
+                existing.title = title.to_string();
+                changed = true;
+            }
             if !parsed.position.is_empty() && existing.position != parsed.position {
                 existing.position = parsed.position;
                 changed = true;
             }
-            if existing.note.trim().is_empty() && !parsed.note.trim().is_empty() {
-                existing.note = parsed.note;
+            if existing.note.trim().is_empty() && !normalized_note.trim().is_empty() {
+                existing.note = normalized_note;
                 changed = true;
             }
 
@@ -798,7 +886,7 @@ fn commit_parsed_batch(
             id: next_unique_id("task"),
             list_id: target_list_id,
             title: title.to_string(),
-            note: parsed.note,
+            note: normalized_note,
             completed: parsed.completed,
             important: parsed.important,
             in_my_day: parsed.in_my_day,
@@ -1341,6 +1429,20 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                 .iter()
                 .map(|l| (l.id.clone(), l.name.clone()))
                 .collect();
+            let grp_id_to_name: HashMap<String, String> = parsed
+                .groups
+                .iter()
+                .map(|g| (g.id.clone(), g.name.clone()))
+                .collect();
+            let explicit_groups: Vec<ExplicitGroupSpec> = parsed
+                .groups
+                .iter()
+                .map(|g| ExplicitGroupSpec {
+                    name: g.name.clone(),
+                    position: g.position.clone(),
+                    collapsed: g.collapsed,
+                })
+                .collect();
             let explicit_lists: Vec<ExplicitListSpec> = parsed
                 .lists
                 .iter()
@@ -1348,6 +1450,7 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                     name: l.name.clone(),
                     position: l.position.clone(),
                     theme_id: l.theme_id.clone(),
+                    group_name: grp_id_to_name.get(&l.group_id).cloned().unwrap_or_default(),
                 })
                 .collect();
             let tasks: Vec<ParsedTask> = parsed
@@ -1393,9 +1496,10 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                     },
                 })
                 .collect();
-            return commit_parsed_batch(
+            return commit_parsed_batch_with_groups(
                 store,
                 "Tools3000 JSON Backup",
+                &explicit_groups,
                 &explicit_lists,
                 true,
                 tasks,
@@ -1450,6 +1554,7 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                     name: lname.to_string(),
                     position: lpos,
                     theme_id: ltheme,
+                    group_name: String::new(),
                 });
             }
             if let Some(t_arr) = list_obj
@@ -1711,6 +1816,7 @@ pub fn import_from_markdown_str(store: &mut TodoStore, raw_md: &str) -> Result<I
                     name: name.clone(),
                     position: String::new(),
                     theme_id: String::new(),
+                    group_name: String::new(),
                 });
             }
             current_list = name;
@@ -2305,12 +2411,21 @@ pub fn import_from_microsoft_todo_sqlite(
             None
         };
 
-        let list_table = pick_table(
-            &["task_folders", "task_lists", "lists", "folders", "tasklists"],
-            &["name", "display_name", "title", "subject"],
+        let group_table = pick_table(
+            &["task_folder_groups", "folder_groups", "list_groups"],
+            &["name", "display_name", "title"],
             &[],
         );
         let mut excluded: Vec<&str> = Vec::new();
+        if let Some((ref t, _)) = group_table {
+            excluded.push(t.as_str());
+        }
+
+        let list_table = pick_table(
+            &["task_folders", "task_lists", "lists", "folders", "tasklists"],
+            &["name", "display_name", "title", "subject"],
+            &excluded,
+        );
         if let Some((ref t, _)) = list_table {
             excluded.push(t.as_str());
         }
@@ -2344,10 +2459,77 @@ pub fn import_from_microsoft_todo_sqlite(
             return Err("microsoft_todo_tasks_table_not_found".to_string());
         };
 
+        // 3.5 解析清单分组表（task_folder_groups），按 position DESC 还原原始组顺序与折叠状态
+        let mut group_id_to_name: HashMap<String, String> = HashMap::new();
+        let mut raw_groups: Vec<(usize, String, String, bool)> = Vec::new();
+        if let Some((ref gt_name, _)) = group_table {
+            let sql = format!("SELECT * FROM {}", quote_sqlite_ident(gt_name));
+            if let Ok((cols, rows)) = conn.query_rows(&sql) {
+                let col_id = find_col_idx(&cols, &["local_id", "id", "server_id", "group_id"]);
+                let col_alt_id = find_col_idx(&cols, &["server_id", "id", "local_id"]);
+                let col_name = find_col_idx(&cols, &["name", "display_name", "title"]);
+                let col_del = find_col_idx(&cols, &["deleted", "is_deleted"]);
+                let col_pos = find_col_idx(&cols, &["position", "order_date_time", "order_index"]);
+                let col_expanded = find_col_idx(&cols, &["is_expanded", "expanded"]);
+                let col_collapsed = find_col_idx(&cols, &["is_collapsed", "collapsed"]);
+
+                for (orig_idx, row) in rows.into_iter().enumerate() {
+                    if let Some(di) = col_del {
+                        if parse_bool_loose(row.get(di).map(String::as_str).unwrap_or("")) {
+                            continue;
+                        }
+                    }
+                    let gname = col_name
+                        .and_then(|i| row.get(i))
+                        .map(String::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if gname.is_empty() {
+                        continue;
+                    }
+                    let pos = col_pos
+                        .and_then(|i| row.get(i))
+                        .map(String::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let collapsed = if let Some(ci) = col_collapsed {
+                        parse_bool_loose(row.get(ci).map(String::as_str).unwrap_or(""))
+                    } else if let Some(ei) = col_expanded {
+                        let raw_e = row.get(ei).map(String::as_str).unwrap_or("").trim();
+                        !raw_e.is_empty() && !parse_bool_loose(raw_e)
+                    } else {
+                        false
+                    };
+                    raw_groups.push((orig_idx, gname.to_string(), pos, collapsed));
+                    if let Some(id_val) = col_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
+                        group_id_to_name.insert(id_val.clone(), gname.to_string());
+                    }
+                    if let Some(alt_val) = col_alt_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
+                        group_id_to_name.insert(alt_val.clone(), gname.to_string());
+                    }
+                }
+            }
+        }
+        raw_groups.sort_by(|a, b| {
+            a.2.is_empty()
+                .cmp(&b.2.is_empty())
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let explicit_groups: Vec<ExplicitGroupSpec> = raw_groups
+            .into_iter()
+            .map(|(_, name, position, collapsed)| ExplicitGroupSpec {
+                name,
+                position,
+                collapsed,
+            })
+            .collect();
+
         // 4. 解析清单表（按 Microsoft To Do position DESC 还原 100% 原始目录顺序，未设 position 排最后）
         let mut folder_id_to_name: HashMap<String, String> = HashMap::new();
         let mut folder_id_to_sort_asc: HashMap<String, bool> = HashMap::new();
-        let mut raw_folders: Vec<(usize, String, String, String)> = Vec::new();
+        let mut raw_folders: Vec<(usize, String, String, String, String)> = Vec::new();
         if let Some((ref lt_name, _)) = list_table {
             let sql = format!("SELECT * FROM {}", quote_sqlite_ident(lt_name));
             if let Ok((cols, rows)) = conn.query_rows(&sql) {
@@ -2359,6 +2541,17 @@ pub fn import_from_microsoft_todo_sqlite(
                 let col_pos = find_col_idx(&cols, &["position", "order_date_time", "order_index"]);
                 let col_sort_dir = find_col_idx(&cols, &["sorting_direction", "sort_direction"]);
                 let col_theme = find_col_idx(&cols, &["theme_color", "theme_background", "theme", "color"]);
+                let col_group = find_col_idx(
+                    &cols,
+                    &[
+                        "parent_folder_group_local_id",
+                        "folder_group_local_id",
+                        "parent_folder_group_id",
+                        "folder_group_id",
+                        "group_local_id",
+                        "group_id",
+                    ],
+                );
 
                 for (orig_idx, row) in rows.into_iter().enumerate() {
                     if let Some(di) = col_del {
@@ -2390,6 +2583,13 @@ pub fn import_from_microsoft_todo_sqlite(
                         .and_then(|i| row.get(i))
                         .map(|s| map_ms_theme_to_theme_id(s))
                         .unwrap_or_default();
+                    let group_name = col_group
+                        .and_then(|i| row.get(i))
+                        .map(String::as_str)
+                        .map(str::trim)
+                        .and_then(|gid| group_id_to_name.get(gid))
+                        .cloned()
+                        .unwrap_or_default();
                     let sort_asc = col_sort_dir
                         .and_then(|i| row.get(i))
                         .map(String::as_str)
@@ -2401,7 +2601,7 @@ pub fn import_from_microsoft_todo_sqlite(
                     let mapped_name = if wk == "defaultlist" || wk == "1" || wk == "true" {
                         String::new()
                     } else {
-                        raw_folders.push((orig_idx, raw_name.to_string(), pos, theme_id));
+                        raw_folders.push((orig_idx, raw_name.to_string(), pos, theme_id, group_name));
                         raw_name.to_string()
                     };
                     if let Some(id_val) = col_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
@@ -2423,10 +2623,11 @@ pub fn import_from_microsoft_todo_sqlite(
         });
         let explicit_lists: Vec<ExplicitListSpec> = raw_folders
             .into_iter()
-            .map(|(_, name, position, theme_id)| ExplicitListSpec {
+            .map(|(_, name, position, theme_id, group_name)| ExplicitListSpec {
                 name,
                 position,
                 theme_id,
+                group_name,
             })
             .collect();
 
@@ -2759,9 +2960,10 @@ pub fn import_from_microsoft_todo_sqlite(
             ));
         }
 
-        commit_parsed_batch(
+        commit_parsed_batch_with_groups(
             store,
             "Microsoft To Do (本机数据库)",
+            &explicit_groups,
             &explicit_lists,
             true,
             parsed_tasks,

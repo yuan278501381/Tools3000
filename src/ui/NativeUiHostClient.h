@@ -119,6 +119,7 @@ private:
     mutable std::mutex m_lifecycleMutex;
     std::atomic<bool> m_connected{false};
     std::atomic<bool> m_shuttingDown{false};
+    std::atomic<bool> m_gracefulIdleExit{false};
     std::atomic<bool> m_autoRestartEnabled{true};
     std::atomic<uint64_t> m_sessionId{0};
     std::atomic<DWORD> m_hostPid{0};

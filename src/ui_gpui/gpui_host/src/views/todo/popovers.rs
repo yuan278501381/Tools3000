@@ -5,7 +5,7 @@
 // 杜绝额外系统窗口闪烁，100%~200%+ DPI 自适应且无任何裁切。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use chrono::{Duration, Local};
+use chrono::{Datelike, Duration, Local};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -14,7 +14,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rgb, rgba, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use tools3000_todo_engine::{
     build_month_calendar, offset_iso_date, suggested_later_today_reminder,
@@ -63,6 +63,7 @@ fn opaque_popover_border(dark: bool) -> gpui_kit::Rgba {
 impl TodoAppView {
     pub(super) fn render_active_popover(
         &self,
+        window: &Window,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
@@ -70,6 +71,10 @@ impl TodoAppView {
         if matches!(pop, ActivePopover::None) {
             return None;
         }
+
+        let vp = window.viewport_size();
+        let vw: f32 = vp.width.into();
+        let vh: f32 = vp.height.into();
 
         let card_shell = |width: f32| {
             v_flex()
@@ -84,62 +89,180 @@ impl TodoAppView {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
+                .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                    cx.stop_propagation();
+                })
         };
 
-        let (align_right, top_offset, content): (bool, f32, gpui_kit::AnyElement) = match pop {
-            ActivePopover::None => return None,
-            ActivePopover::Reminder => (
-                true,
-                84.0,
-                self.render_reminder_popover(card_shell(308.0), pal, cx)
-                    .into_any_element(),
-            ),
-            ActivePopover::DueDate { year, month } => (
-                true,
-                84.0,
-                self.render_duedate_popover(card_shell(296.0), year, month, pal, cx)
-                    .into_any_element(),
-            ),
-            ActivePopover::Recurrence => (
-                true,
-                84.0,
-                self.render_recurrence_popover(card_shell(312.0), pal, cx)
-                    .into_any_element(),
-            ),
-            ActivePopover::Assignee => (
-                true,
-                110.0,
-                self.render_assignee_popover(card_shell(298.0), pal, cx)
-                    .into_any_element(),
-            ),
-            ActivePopover::MoveToList => (
-                true,
-                68.0,
-                self.render_move_list_popover(card_shell(256.0), pal, cx)
-                    .into_any_element(),
-            ),
-            ActivePopover::ListMoreMenu => (
-                true,
-                88.0,
-                self.render_list_more_menu(card_shell(284.0), pal, cx)
-                    .into_any_element(),
-            ),
-            ActivePopover::SidebarListMenu { list_id, list_name } => (
-                false,
-                148.0,
-                self.render_sidebar_context_menu(card_shell(226.0), list_id, list_name, pal, cx)
-                    .into_any_element(),
-            ),
-        };
-
-        let right_inset = if matches!(self.active_popover, ActivePopover::ListMoreMenu) {
-            if self.selected_task_id.is_some() && !self.compact_topmost {
-                352.0
-            } else {
-                18.0
+        // 精准光标落位菜单（清单右键 / 分组右键 / 任务右键 + 级联移动浮卡）
+        let positioned_node: Option<gpui_kit::AnyElement> = match &pop {
+            ActivePopover::SidebarListMenu {
+                list_id,
+                list_name,
+                anchor,
+            } => {
+                let menu_w = 242.0f32;
+                let menu_h = 376.0f32;
+                let left = anchor.0.clamp(10.0, (vw - menu_w - 10.0).max(10.0));
+                let top = anchor.1.clamp(42.0, (vh - menu_h - 14.0).max(42.0));
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .child(self.render_sidebar_context_menu(
+                            card_shell(menu_w),
+                            list_id.clone(),
+                            list_name.clone(),
+                            pal,
+                            cx,
+                        ))
+                        .into_any_element(),
+                )
             }
+            ActivePopover::SidebarGroupMenu {
+                group_id,
+                group_name,
+                anchor,
+            } => {
+                let menu_w = 224.0f32;
+                let menu_h = 132.0f32;
+                let left = anchor.0.clamp(10.0, (vw - menu_w - 10.0).max(10.0));
+                let top = anchor.1.clamp(42.0, (vh - menu_h - 14.0).max(42.0));
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .child(self.render_sidebar_group_menu(
+                            card_shell(menu_w),
+                            group_id.clone(),
+                            group_name.clone(),
+                            pal,
+                            cx,
+                        ))
+                        .into_any_element(),
+                )
+            }
+            ActivePopover::TaskContextMenu {
+                task_id,
+                anchor,
+                move_sub_open,
+            } => {
+                let menu_w = 236.0f32;
+                let menu_h = 324.0f32;
+                let sub_w = 246.0f32;
+                let left = anchor.0.clamp(10.0, (vw - menu_w - 10.0).max(10.0));
+                let top = anchor.1.clamp(42.0, (vh - menu_h - 14.0).max(42.0));
+                let sub_on_right = left + menu_w + 6.0 + sub_w <= vw - 8.0;
+                let sub_left = if sub_on_right {
+                    left + menu_w + 6.0
+                } else {
+                    (left - sub_w - 6.0).max(10.0)
+                };
+                let sub_top = (top + 120.0).clamp(44.0, (vh - 380.0).max(44.0));
+
+                Some(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(left))
+                                .top(px(top))
+                                .child(self.render_task_context_menu(
+                                    card_shell(menu_w),
+                                    task_id.clone(),
+                                    *anchor,
+                                    *move_sub_open,
+                                    pal,
+                                    cx,
+                                )),
+                        )
+                        .when(*move_sub_open, |wrap| {
+                            wrap.child(
+                                div()
+                                    .absolute()
+                                    .left(px(sub_left))
+                                    .top(px(sub_top))
+                                    .child(self.render_cascade_move_list_card(
+                                        card_shell(sub_w),
+                                        task_id.clone(),
+                                        pal,
+                                        cx,
+                                    )),
+                            )
+                        })
+                        .into_any_element(),
+                )
+            }
+            _ => None,
+        };
+
+        let inner_node = if let Some(node) = positioned_node {
+            node
         } else {
-            16.0
+            let (align_right, top_offset, content): (bool, f32, gpui_kit::AnyElement) = match pop {
+                ActivePopover::None
+                | ActivePopover::SidebarListMenu { .. }
+                | ActivePopover::SidebarGroupMenu { .. }
+                | ActivePopover::TaskContextMenu { .. } => return None,
+                ActivePopover::Reminder => (
+                    true,
+                    84.0,
+                    self.render_reminder_popover(card_shell(308.0), pal, cx)
+                        .into_any_element(),
+                ),
+                ActivePopover::DueDate { year, month } => (
+                    true,
+                    84.0,
+                    self.render_duedate_popover(card_shell(296.0), year, month, pal, cx)
+                        .into_any_element(),
+                ),
+                ActivePopover::Recurrence => (
+                    true,
+                    84.0,
+                    self.render_recurrence_popover(card_shell(312.0), pal, cx)
+                        .into_any_element(),
+                ),
+                ActivePopover::Assignee => (
+                    true,
+                    110.0,
+                    self.render_assignee_popover(card_shell(298.0), pal, cx)
+                        .into_any_element(),
+                ),
+                ActivePopover::MoveToList => (
+                    true,
+                    68.0,
+                    self.render_move_list_popover(card_shell(268.0), pal, cx)
+                        .into_any_element(),
+                ),
+                ActivePopover::ListMoreMenu => (
+                    true,
+                    88.0,
+                    self.render_list_more_menu(card_shell(286.0), pal, cx)
+                        .into_any_element(),
+                ),
+            };
+
+            let right_inset = if matches!(self.active_popover, ActivePopover::ListMoreMenu) {
+                if self.selected_task_id.is_some() && !self.compact_topmost {
+                    352.0
+                } else {
+                    18.0
+                }
+            } else {
+                16.0
+            };
+
+            div()
+                .absolute()
+                .top(px(top_offset))
+                .when(align_right, |d| d.right(px(right_inset)))
+                .when(!align_right, |d| d.left(px(16.0)))
+                .child(content)
+                .into_any_element()
         };
 
         Some(
@@ -151,16 +274,16 @@ impl TodoAppView {
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.active_popover = ActivePopover::None;
                     this.more_menu_delete_confirm = false;
+                    this.ctx_menu_group_expanded = false;
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(top_offset))
-                        .when(align_right, |d| d.right(px(right_inset)))
-                        .when(!align_right, |d| d.left(px(16.0)))
-                        .child(content),
-                )
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                    this.active_popover = ActivePopover::None;
+                    this.more_menu_delete_confirm = false;
+                    this.ctx_menu_group_expanded = false;
+                    cx.notify();
+                }))
+                .child(inner_node)
                 .into_any_element(),
         )
     }
@@ -1290,6 +1413,7 @@ impl TodoAppView {
         };
 
         let vid_reset = active_view_id.clone();
+        let vid_neutral = active_view_id.clone();
         let vid_img = active_view_id.clone();
         let vid_pin_start = active_view_id.clone();
         let vname_pin_start = view_title.clone();
@@ -1424,25 +1548,51 @@ impl TodoAppView {
                                         .text_color(pal.text_primary)
                                         .child("主题"),
                                 )
-                                .when(!cur_theme_id.is_empty(), |r| {
-                                    r.child(
-                                        div()
-                                            .id("th-reset-default")
-                                            .px(px(6.0))
-                                            .py(px(1.5))
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(pal.wash_strong))
-                                            .text_size(px(11.0))
-                                            .text_color(pal.accent_text)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let _ = this.store.set_view_theme(&vid_reset, "");
-                                                this.status_notice = Some("已恢复默认中性纸面".into());
-                                                cx.notify();
-                                            }))
-                                            .child("恢复默认"),
-                                    )
-                                }),
+                                .child(
+                                    h_flex()
+                                        .gap(px(4.0))
+                                        .items_center()
+                                        .when(cur_theme_id != "neutral", |r| {
+                                            r.child(
+                                                div()
+                                                    .id("th-set-neutral")
+                                                    .px(px(6.0))
+                                                    .py(px(1.5))
+                                                    .rounded(px(4.0))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(pal.wash_strong))
+                                                    .text_size(px(11.0))
+                                                    .text_color(pal.text_secondary)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.preview_theme_override = None;
+                                                        let _ = this.store.set_view_theme(&vid_neutral, "neutral");
+                                                        this.status_notice = Some("已切换为纯净中性纸面".into());
+                                                        cx.notify();
+                                                    }))
+                                                    .child("纯净纸面"),
+                                            )
+                                        })
+                                        .when(!cur_theme_id.is_empty(), |r| {
+                                            r.child(
+                                                div()
+                                                    .id("th-reset-default")
+                                                    .px(px(6.0))
+                                                    .py(px(1.5))
+                                                    .rounded(px(4.0))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(pal.wash_strong))
+                                                    .text_size(px(11.0))
+                                                    .text_color(pal.accent_text)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.preview_theme_override = None;
+                                                        let _ = this.store.set_view_theme(&vid_reset, "");
+                                                        this.status_notice = Some("已恢复默认氛围主题".into());
+                                                        cx.notify();
+                                                    }))
+                                                    .child("恢复默认"),
+                                            )
+                                        }),
+                                ),
                         )
                         .child(render_swatch_row(
                             SOLID_THEME_PRESETS,
@@ -1648,7 +1798,7 @@ impl TodoAppView {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // 7. 左侧自定义清单右键菜单（重命名 / 主题设置 / 创建快捷方式 / 删除列表）
+    // 7. 左侧自定义清单右键菜单（1:1 对齐用户图 1：重命名/移入分组/打印/邮件/固定开始/复制列表/删除）
     // ─────────────────────────────────────────────────────────────────────────
     fn render_sidebar_context_menu(
         &self,
@@ -1660,31 +1810,69 @@ impl TodoAppView {
     ) -> impl IntoElement {
         let lid_ren = list_id.clone();
         let lid_th = list_id.clone();
+        let lid_print = list_id.clone();
+        let lid_mail = list_id.clone();
         let lid_pin = list_id.clone();
         let lname_pin = list_name.clone();
-        let lid_del = list_id.clone();
+        let lid_dup = list_id.clone();
+        let lid_del_keep = list_id.clone();
+        let lid_del_all = list_id.clone();
+        let lid_ungroup = list_id.clone();
 
-        let item = |id: &'static str, icon: &'static str, lbl: &'static str, danger: bool| {
+        let cur_group_id = self
+            .store
+            .database()
+            .lists
+            .iter()
+            .find(|l| l.id == list_id)
+            .map(|l| l.group_id.clone())
+            .unwrap_or_default();
+        let groups = self.store.database().groups.clone();
+        let total_tasks_in_list = self.store.total_count_for_list(&list_id);
+
+        let item = |id: &'static str, icon: &'static str, lbl: &'static str, kbd: &'static str, danger: bool| {
             h_flex()
                 .id(id)
                 .h(px(33.0))
                 .px(px(12.0))
                 .gap(px(9.0))
                 .items_center()
+                .justify_between()
                 .cursor_pointer()
-                .hover(|s| s.bg(pal.wash_strong))
-                .child(lucide_svg(icon, 14.0).text_color(if danger {
-                    pal.danger
-                } else {
-                    pal.text_secondary
-                }))
+                .hover(|s| {
+                    s.bg(if danger {
+                        hex_alpha(0xE11D48, if pal.dark { 0x26 } else { 0x12 })
+                    } else {
+                        pal.wash_strong
+                    })
+                })
                 .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if danger { pal.danger } else { pal.text_primary })
-                        .child(lbl),
+                    h_flex()
+                        .gap(px(9.0))
+                        .items_center()
+                        .min_w_0()
+                        .child(lucide_svg(icon, 14.0).text_color(if danger {
+                            pal.danger
+                        } else {
+                            pal.text_secondary
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if danger { pal.danger } else { pal.text_primary })
+                                .truncate()
+                                .child(lbl),
+                        ),
                 )
+                .when(!kbd.is_empty(), |r| {
+                    r.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(pal.text_muted)
+                            .child(kbd),
+                    )
+                })
         };
 
         shell.child(
@@ -1698,16 +1886,16 @@ impl TodoAppView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_muted)
                         .truncate()
-                        .child(list_name),
+                        .child(list_name.clone()),
                 )
                 .child(flat_divider(pal))
-                .child(item("ctx-ren", "pencil", "重命名列表", false).on_click(cx.listener(
+                .child(item("ctx-ren", "pencil", "重命名列表", "F2", false).on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.active_view = lid_ren.clone();
                         this.begin_rename_active_list(window, cx);
                     },
                 )))
-                .child(item("ctx-theme", "palette", "设置主题与排序...", false).on_click(
+                .child(item("ctx-theme", "palette", "设置主题与排序...", "", false).on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.active_view = lid_th.clone();
                         this.active_popover = ActivePopover::ListMoreMenu;
@@ -1715,21 +1903,638 @@ impl TodoAppView {
                         cx.notify();
                     }),
                 ))
-                .child(item("ctx-pin", "pin", "固定到「开始」菜单", false).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                // 移入分组 / 移出分组（拖拽之外的零失误双通道）
+                .when(!groups.is_empty(), |col| {
+                    let has_grp = !cur_group_id.is_empty();
+                    col.child(
+                        item("ctx-grp-toggle", "folder-input", "移入分组", "", false)
+                            .child(
+                                lucide_svg(
+                                    if self.ctx_menu_group_expanded {
+                                        "chevron-down"
+                                    } else {
+                                        "chevron-right"
+                                    },
+                                    13.0,
+                                )
+                                .text_color(pal.text_muted),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ctx_menu_group_expanded = !this.ctx_menu_group_expanded;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.ctx_menu_group_expanded, |c2| {
+                        c2.child(
+                            v_flex()
+                                .mx(px(10.0))
+                                .mb(px(4.0))
+                                .p(px(4.0))
+                                .rounded(px(R_CONTROL))
+                                .bg(opaque_popover_sub_bg(pal.dark))
+                                .border_1()
+                                .border_color(pal.border_hairline)
+                                .gap(px(2.0))
+                                .children(groups.iter().map(|g| {
+                                    let is_in = cur_group_id == g.id;
+                                    let lid_assign = list_id.clone();
+                                    let gid_assign = g.id.clone();
+                                    let gname = g.name.clone();
+                                    h_flex()
+                                        .id(SharedString::from(format!("ctx-grp-{}", g.id)))
+                                        .h(px(27.0))
+                                        .px(px(8.0))
+                                        .rounded(px(5.0))
+                                        .items_center()
+                                        .justify_between()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(pal.wash_strong))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let _ = this
+                                                .store
+                                                .assign_list_to_group(&lid_assign, &gid_assign);
+                                            this.status_notice =
+                                                Some(format!("已移入分组「{gname}」"));
+                                            this.active_popover = ActivePopover::None;
+                                            this.ctx_menu_group_expanded = false;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(if is_in {
+                                                    pal.accent_text
+                                                } else {
+                                                    pal.text_primary
+                                                })
+                                                .truncate()
+                                                .child(g.name.clone()),
+                                        )
+                                        .when(is_in, |r| {
+                                            r.child(
+                                                lucide_svg("check", 12.0)
+                                                    .text_color(pal.accent_text),
+                                            )
+                                        })
+                                }))
+                                .when(has_grp, |c3| {
+                                    c3.child(flat_divider(pal)).child(
+                                        h_flex()
+                                            .id("ctx-grp-remove")
+                                            .h(px(27.0))
+                                            .px(px(8.0))
+                                            .rounded(px(5.0))
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let _ = this
+                                                    .store
+                                                    .assign_list_to_group(&lid_ungroup, "");
+                                                this.status_notice =
+                                                    Some("已移出分组回到顶层列表".into());
+                                                this.active_popover = ActivePopover::None;
+                                                this.ctx_menu_group_expanded = false;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                lucide_svg("folder-minus", 12.5)
+                                                    .text_color(pal.text_muted),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(pal.text_secondary)
+                                                    .child("移出当前分组"),
+                                            ),
+                                    )
+                                }),
+                        )
+                    })
+                })
+                .child(div().my(px(4.0)).child(flat_divider(pal)))
+                .child(item("ctx-print", "printer", "打印此列表", "", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.active_view = lid_print.clone();
                         this.active_popover = ActivePopover::None;
-                        this.create_shortcut_for_list(&lid_pin, &lname_pin, false, cx);
+                        this.print_active_list(cx);
+                    },
+                )))
+                .child(item("ctx-email", "mail", "以电子邮件发送列表", "", false).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.active_view = lid_mail.clone();
+                        this.active_popover = ActivePopover::None;
+                        this.email_active_list(cx);
                     }),
                 ))
-                .child(div().my(px(4.0)).child(flat_divider(pal)))
-                .child(item("ctx-del", "trash-2", "删除列表...", true).on_click(cx.listener(
+                .child(item("ctx-pin", "pin", "固定到「开始」", "", false).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        this.active_view = lid_del.clone();
-                        this.active_popover = ActivePopover::ListMoreMenu;
-                        this.more_menu_delete_confirm = true;
+                        this.active_popover = ActivePopover::None;
+                        this.create_shortcut_for_list(&lid_pin, &lname_pin, false, cx);
+                    },
+                )))
+                .child(item("ctx-dup", "copy", "复制列表", "", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Ok(Some(dup)) = this.store.duplicate_list(&lid_dup) {
+                            this.active_view = dup.id;
+                            this.status_notice = Some(format!("已复制清单「{}」", dup.name));
+                        }
+                        this.active_popover = ActivePopover::None;
                         cx.notify();
                     },
-                ))),
+                )))
+                .child(div().my(px(4.0)).child(flat_divider(pal)))
+                .child(if !self.more_menu_delete_confirm {
+                    item("ctx-del", "trash-2", "删除列表", "Delete", true)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.more_menu_delete_confirm = true;
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                } else {
+                    v_flex()
+                        .mx(px(10.0))
+                        .my(px(4.0))
+                        .p(px(9.0))
+                        .rounded(px(R_CARD))
+                        .bg(hex_alpha(0xE11D48, if pal.dark { 0x1E } else { 0x0C }))
+                        .border_1()
+                        .border_color(hex_alpha(0xE11D48, if pal.dark { 0x50 } else { 0x3A }))
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(11.8))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.danger)
+                                .child(format!("确认删除「{list_name}」（含 {total_tasks_in_list} 项）？")),
+                        )
+                        .child(
+                            Button::new("ctx-del-keep")
+                                .outline()
+                                .w_full()
+                                .h(px(BTN_H_COMPACT))
+                                .label("仅删清单（保留任务）")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.store.delete_list_with_options(&lid_del_keep, false);
+                                    if this.active_view == lid_del_keep {
+                                        this.active_view = LIST_MY_DAY.to_string();
+                                    }
+                                    this.active_popover = ActivePopover::None;
+                                    this.more_menu_delete_confirm = false;
+                                    this.status_notice =
+                                        Some("已删除清单，任务已安全移入「收集箱」".into());
+                                    cx.notify();
+                                })),
+                        )
+                        .when(total_tasks_in_list > 0, |c| {
+                            c.child(
+                                Button::new("ctx-del-all")
+                                    .danger()
+                                    .w_full()
+                                    .h(px(BTN_H_COMPACT))
+                                    .label(format!("连同 {total_tasks_in_list} 项任务一并删"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this.store.delete_list_with_options(&lid_del_all, true);
+                                        if this.active_view == lid_del_all {
+                                            this.active_view = LIST_MY_DAY.to_string();
+                                        }
+                                        this.selected_task_id = None;
+                                        this.active_popover = ActivePopover::None;
+                                        this.more_menu_delete_confirm = false;
+                                        this.status_notice = Some("已删除清单及内部任务".into());
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new("ctx-del-cancel")
+                                .ghost()
+                                .w_full()
+                                .h(px(BTN_H_COMPACT))
+                                .label("取消")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.more_menu_delete_confirm = false;
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element()
+                })
+                .overflow_y_scrollbar(),
         )
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 8. 左侧清单分组右键菜单（重命名组 / 安全解散组）
+    // ─────────────────────────────────────────────────────────────────────────
+    fn render_sidebar_group_menu(
+        &self,
+        shell: gpui_kit::Div,
+        group_id: String,
+        group_name: String,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let gid_ren = group_id.clone();
+        let gid_del = group_id.clone();
+        shell.child(
+            v_flex()
+                .py(px(5.0))
+                .child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(4.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_muted)
+                        .truncate()
+                        .child(group_name),
+                )
+                .child(flat_divider(pal))
+                .child(
+                    h_flex()
+                        .id("grp-ctx-rename")
+                        .h(px(33.0))
+                        .px(px(12.0))
+                        .gap(px(9.0))
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(pal.wash_strong))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.begin_rename_group(&gid_ren, window, cx);
+                        }))
+                        .child(
+                            h_flex()
+                                .gap(px(9.0))
+                                .items_center()
+                                .child(lucide_svg("pencil", 14.0).text_color(pal.text_secondary))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_primary)
+                                        .child("重命名组"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(pal.text_muted)
+                                .child("F2"),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .id("grp-ctx-ungroup")
+                        .h(px(33.0))
+                        .px(px(12.0))
+                        .gap(px(9.0))
+                        .items_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(hex_alpha(0xE11D48, if pal.dark { 0x26 } else { 0x12 })))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = this.store.delete_group(&gid_del);
+                            this.active_popover = ActivePopover::None;
+                            this.status_notice = Some("已解散分组，内部清单已安全释放回顶层".into());
+                            cx.notify();
+                        }))
+                        .child(lucide_svg("folder-minus", 14.0).text_color(pal.danger))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.danger)
+                                .child("解散组（保留所有清单）"),
+                        ),
+                ),
+        )
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 9. 任务行右键上下文菜单（1:1 对齐用户图 3 + 级联可搜索「将任务移动到...」）
+    // ─────────────────────────────────────────────────────────────────────────
+    fn render_task_context_menu(
+        &self,
+        shell: gpui_kit::Div,
+        task_id: String,
+        anchor: (f32, f32),
+        move_sub_open: bool,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some(task) = self.store.get_task(&task_id).cloned() else {
+            return shell;
+        };
+
+        let tid_myday = task_id.clone();
+        let tid_imp = task_id.clone();
+        let tid_done = task_id.clone();
+        let tid_today = task_id.clone();
+        let tid_tmr = task_id.clone();
+        let tid_pick = task_id.clone();
+        let tid_move = task_id.clone();
+        let tid_del = task_id.clone();
+
+        let menu_row = |id: &'static str, icon: &'static str, lbl: &'static str, kbd: &'static str, danger: bool| {
+            h_flex()
+                .id(id)
+                .h(px(33.0))
+                .px(px(12.0))
+                .gap(px(9.0))
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .hover(|s| {
+                    s.bg(if danger {
+                        hex_alpha(0xE11D48, if pal.dark { 0x26 } else { 0x12 })
+                    } else {
+                        pal.wash_strong
+                    })
+                })
+                .child(
+                    h_flex()
+                        .gap(px(9.0))
+                        .items_center()
+                        .min_w_0()
+                        .child(lucide_svg(icon, 14.0).text_color(if danger {
+                            pal.danger
+                        } else {
+                            pal.text_secondary
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if danger { pal.danger } else { pal.text_primary })
+                                .truncate()
+                                .child(lbl),
+                        ),
+                )
+                .when(!kbd.is_empty(), |r| {
+                    r.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(pal.text_muted)
+                            .child(kbd),
+                    )
+                })
+        };
+
+        shell.child(
+            v_flex()
+                .py(px(5.0))
+                .child(
+                    menu_row(
+                        "tctx-myday",
+                        "sun",
+                        if task.in_my_day {
+                            "从「我的一天」中删除"
+                        } else {
+                            "添加到「我的一天」"
+                        },
+                        "Ctrl+T",
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.store.toggle_my_day(&tid_myday);
+                        this.active_popover = ActivePopover::None;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    menu_row(
+                        "tctx-imp",
+                        "star",
+                        if task.important { "取消重要标记" } else { "标记为重要" },
+                        "",
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.store.toggle_important(&tid_imp);
+                        this.active_popover = ActivePopover::None;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    menu_row(
+                        "tctx-done",
+                        if task.completed { "circle" } else { "square-check" },
+                        if task.completed { "标记为未完成" } else { "标记为已完成" },
+                        "",
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.store.toggle_completed(&tid_done);
+                        this.active_popover = ActivePopover::None;
+                        cx.notify();
+                    })),
+                )
+                .child(div().my(px(4.0)).child(flat_divider(pal)))
+                .child(
+                    menu_row("tctx-due-today", "calendar", "今天到期", "", false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let d = today_iso_date();
+                            let _ = this.store.update_task_details(&tid_today, None, None, Some(&d), None);
+                            this.active_popover = ActivePopover::None;
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    menu_row("tctx-due-tmr", "calendar", "明天到期", "", false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let d = offset_iso_date(1);
+                            let _ = this.store.update_task_details(&tid_tmr, None, None, Some(&d), None);
+                            this.active_popover = ActivePopover::None;
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    menu_row("tctx-due-pick", "calendar", "选择日期...", "", false).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.select_task(&tid_pick, window, cx);
+                            let today = Local::now().date_naive();
+                            this.active_popover = ActivePopover::DueDate {
+                                year: today.year(),
+                                month: today.month(),
+                            };
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(div().my(px(4.0)).child(flat_divider(pal)))
+                .child(
+                    h_flex()
+                        .id("tctx-move-trigger")
+                        .h(px(33.0))
+                        .px(px(12.0))
+                        .gap(px(9.0))
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .bg(if move_sub_open {
+                            pal.wash_strong
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
+                        .hover(|s| s.bg(pal.wash_strong))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let next_open = !move_sub_open;
+                            this.active_popover = ActivePopover::TaskContextMenu {
+                                task_id: tid_move.clone(),
+                                anchor,
+                                move_sub_open: next_open,
+                            };
+                            if next_open {
+                                this.move_list_filter.clear();
+                                this.move_list_search_input.update(cx, |s, cx| {
+                                    s.set_value("", window, cx);
+                                    s.focus(window, cx);
+                                });
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            h_flex()
+                                .gap(px(9.0))
+                                .items_center()
+                                .child(lucide_svg("folder-input", 14.0).text_color(pal.text_secondary))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_primary)
+                                        .child("将任务移动到..."),
+                                ),
+                        )
+                        .child(lucide_svg("chevron-right", 13.5).text_color(pal.text_muted)),
+                )
+                .child(div().my(px(4.0)).child(flat_divider(pal)))
+                .child(
+                    menu_row("tctx-del", "trash-2", "删除任务", "Delete", true).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let _ = this.store.delete_task(&tid_del);
+                            if this.selected_task_id.as_deref() == Some(tid_del.as_str()) {
+                                this.selected_task_id = None;
+                            }
+                            this.active_popover = ActivePopover::None;
+                            this.status_notice = Some("已删除任务".into());
+                            cx.notify();
+                        }),
+                    ),
+                ),
+        )
+    }
+
+    /// 任务右键二级级联浮卡：「将任务移动到...」（内置顶部瞬筛搜索框，48 个客户清单 1 秒定位）
+    fn render_cascade_move_list_card(
+        &self,
+        shell: gpui_kit::Div,
+        task_id: String,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let cur_list_id = self
+            .store
+            .get_task(&task_id)
+            .map(|t| t.list_id.clone())
+            .unwrap_or_else(|| LIST_TASKS.to_string());
+        let filter_q = self.move_list_filter.trim().to_ascii_lowercase();
+        let all_lists = self.store.database().lists.clone();
+
+        let make_row = |id_key: String, target_id: String, name: String, icon: &'static str, active: bool, cx: &mut Context<Self>| {
+            let tid_mv = task_id.clone();
+            let notice_name = name.clone();
+            h_flex()
+                .id(SharedString::from(id_key))
+                .h(px(31.0))
+                .px(px(10.0))
+                .rounded(px(R_CONTROL))
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .bg(if active {
+                    pal.wash_strong
+                } else {
+                    gpui_kit::transparent_black()
+                })
+                .hover(|s| s.bg(pal.wash_strong))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let _ = this.store.move_task_to_list(&tid_mv, &target_id);
+                    this.status_notice = Some(format!("已将任务移至「{notice_name}」"));
+                    this.active_popover = ActivePopover::None;
+                    cx.notify();
+                }))
+                .child(
+                    h_flex()
+                        .gap(px(8.0))
+                        .items_center()
+                        .min_w_0()
+                        .child(lucide_svg(icon, 13.5).text_color(if active {
+                            pal.accent_text
+                        } else {
+                            pal.text_secondary
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(12.2))
+                                .text_color(pal.text_primary)
+                                .truncate()
+                                .child(name),
+                        ),
+                )
+                .when(active, |r| {
+                    r.child(lucide_svg("check", 12.5).text_color(pal.accent_text))
+                })
+        };
+
+        let show_inbox = filter_q.is_empty() || "收集箱".contains(&filter_q) || "tasks".contains(&filter_q);
+        let filtered_lists: Vec<_> = all_lists
+            .into_iter()
+            .filter(|l| filter_q.is_empty() || l.name.to_ascii_lowercase().contains(&filter_q))
+            .collect();
+
+        shell
+            .child(
+                h_flex()
+                    .px(px(9.0))
+                    .py(px(7.0))
+                    .gap(px(6.0))
+                    .items_center()
+                    .bg(opaque_popover_sub_bg(pal.dark))
+                    .child(lucide_svg("search", 13.0).text_color(pal.text_muted))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.move_list_search_input)
+                                .appearance(false)
+                                .cleanable(true),
+                        ),
+                    ),
+            )
+            .child(flat_divider(pal))
+            .child(
+                v_flex()
+                    .p(px(5.0))
+                    .gap(px(2.0))
+                    .max_h(px(330.0))
+                    .when(show_inbox, |col| {
+                        col.child(make_row(
+                            "cas-mv-inbox".into(),
+                            LIST_TASKS.to_string(),
+                            "收集箱".into(),
+                            "layers",
+                            cur_list_id == LIST_TASKS,
+                            cx,
+                        ))
+                    })
+                    .children(filtered_lists.into_iter().map(|l| {
+                        let act = cur_list_id == l.id;
+                        make_row(format!("cas-mv-{}", l.id), l.id, l.name, "list", act, cx)
+                    }))
+                    .overflow_y_scrollbar(),
+            )
     }
 }

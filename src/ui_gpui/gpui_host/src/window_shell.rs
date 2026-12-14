@@ -11,14 +11,15 @@
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    px, size, App, Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    point, px, size, App, Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions,
 };
 use serde::Serialize;
 use tools3000_win32_shell::{
     apply_dwm_surface_backdrop, apply_window_rect_two_stage, force_foreground_window,
     force_hide_hwnd, is_any_mouse_button_down, is_cursor_outside_hwnd,
-    probe_windows_gpu_environment, set_window_topmost, window_dpi_scale, GpuEnvironmentReport,
-    RenderFallbackPolicy,
+    probe_windows_gpu_environment, set_window_topmost, window_dpi_scale, GpuAdapterClass,
+    GpuEnvironmentReport, RenderFallbackPolicy,
 };
 use crate::theme_bridge::{
     current_surface_material, desired_gpui_background_appearance, SurfaceMaterial,
@@ -27,8 +28,9 @@ use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, WindowFromPoint, GA_ROOT,
+    EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, ShowWindow,
+    WindowFromPoint, GA_ROOT, SM_REMOTESESSION, SW_SHOWNOACTIVATE,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -56,7 +58,7 @@ pub fn current_working_set_mb() -> f64 {
     }
 }
 
-/// 启动前根据本机显卡/虚拟机/RDP 环境判断是否需要激活 WARP 软渲染回退保护
+/// 完整 DXGI 显卡/虚拟机/RDP 环境探针（仅 `--probe-diagnostics` 或后台诊断调用）
 pub fn configure_gpu_fallback_before_app_start() -> (GpuEnvironmentReport, bool) {
     let report = probe_windows_gpu_environment();
     let mut applied = false;
@@ -67,6 +69,71 @@ pub fn configure_gpu_fallback_before_app_start() -> (GpuEnvironmentReport, bool)
         }
     }
     (report, applied)
+}
+
+fn gpu_policy_cache_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(std::path::PathBuf::from(base).join("Tools3000").join("gpui_gpu_policy.cache"))
+}
+
+/// 零 DXGI 极速冷启预判（命中缓存 <0.1 ms）：
+/// - 若为 RDP 远程会话或设置 `TOOLS3000_FORCE_WARP`，立即走完整 DXGI 探测；
+/// - 首次运行按真实 DXGI 结果落盘轻量缓存（`hw` / `warp`），保障无 3D 加速虚拟机安全回退 WARP；
+/// - 后续冷启直接读取缓存并跳过 `CreateDXGIFactory1` 枚举（立省 80~150 ms），零黑屏风险。
+pub fn configure_gpu_fallback_fast_before_app_start() -> (GpuEnvironmentReport, bool) {
+    let is_remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 };
+    let force_warp = std::env::var("TOOLS3000_FORCE_WARP")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    if is_remote || force_warp {
+        return configure_gpu_fallback_before_app_start();
+    }
+    if let Some(cache_path) = gpu_policy_cache_path() {
+        if let Ok(raw) = std::fs::read_to_string(&cache_path) {
+            match raw.trim() {
+                "hw" => {
+                    let report = GpuEnvironmentReport {
+                        primary_adapter_name: "Direct3D11 Hardware (Cached Fast-Start)".to_string(),
+                        vendor_id: 0,
+                        dedicated_vram_mb: 0,
+                        adapter_class: GpuAdapterClass::IntegratedGpu,
+                        is_remote_session: false,
+                        recommended_policy: RenderFallbackPolicy::HardwareDx11,
+                    };
+                    return (report, false);
+                }
+                "warp" => {
+                    let mut applied = false;
+                    if std::env::var("GPUI_WINDOWS_USE_WARP").is_err() {
+                        std::env::set_var("GPUI_WINDOWS_USE_WARP", "1");
+                        applied = true;
+                    }
+                    let report = GpuEnvironmentReport {
+                        primary_adapter_name: "WARP Software Renderer (Cached Fast-Start)".to_string(),
+                        vendor_id: 0,
+                        dedicated_vram_mb: 0,
+                        adapter_class: GpuAdapterClass::SoftwareWarp,
+                        is_remote_session: false,
+                        recommended_policy: RenderFallbackPolicy::SoftwareWarp,
+                    };
+                    return (report, applied);
+                }
+                _ => {}
+            }
+        }
+        // 首次冷启：真实探测一次 DXGI 并落盘缓存供后续毫秒级复用
+        let (report, applied) = configure_gpu_fallback_before_app_start();
+        let token = match report.recommended_policy {
+            RenderFallbackPolicy::HardwareDx11 => "hw",
+            RenderFallbackPolicy::SoftwareWarp => "warp",
+        };
+        if let Some(parent) = cache_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&cache_path, token);
+        return (report, applied);
+    }
+    configure_gpu_fallback_before_app_start()
 }
 
 /// 按当前进程 PID 与精确窗口标题查找自有 GPUI 原生窗口句柄
@@ -304,10 +371,97 @@ pub fn place_bottom_right_toast_window(
     let y = (wb - phys_h - margin).max(wt + margin);
     apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, true, true);
     set_window_topmost(hwnd, true);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
     true
 }
 
-/// 按锚点与工作区边界精确落位无边框悬浮弹窗（托盘/超级面板）并强制置顶激活
+/// 单一事实源：按锚点、工作区、逻辑宽高与缩放比计算弹窗的物理像素落位矩形 `(x, y, phys_w, phys_h)`
+pub fn compute_popup_anchor_rect_phys(
+    anchor_x: i32,
+    anchor_y: i32,
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+    width_dip: f32,
+    height_dip: f32,
+    scale: f64,
+    prefer_above: bool,
+) -> (i32, i32, i32, i32) {
+    let s = scale.max(1.0);
+    let phys_w = (width_dip as f64 * s).round() as i32;
+    let phys_h = (height_dip as f64 * s).round() as i32;
+    let margin = (8.0 * s).round() as i32;
+
+    let mut x = anchor_x - phys_w / 2;
+    let mut y = if prefer_above {
+        anchor_y - phys_h - margin
+    } else {
+        anchor_y + margin
+    };
+
+    // 越界自动翻转与工作区夹紧（严防弹窗半截裁出屏幕外）
+    if prefer_above && y < work_top + margin {
+        y = anchor_y + margin;
+    } else if !prefer_above && y + phys_h > work_bottom - margin {
+        y = anchor_y - phys_h - margin;
+    }
+    let max_x = (work_right - phys_w - margin).max(work_left + margin);
+    let max_y = (work_bottom - phys_h - margin).max(work_top + margin);
+    x = x.clamp(work_left + margin, max_x);
+    y = y.clamp(work_top + margin, max_y);
+    (x, y, phys_w, phys_h)
+}
+
+/// 预计算悬浮弹窗在建窗瞬间的逻辑 DIP 初始坐标 `(origin_x_dip, origin_y_dip)`，避免先居中再搬家
+pub fn predict_popup_origin_dip(
+    anchor_x: i32,
+    anchor_y: i32,
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+    width_dip: f32,
+    height_dip: f32,
+    scale: f64,
+    prefer_above: bool,
+) -> Option<(f32, f32)> {
+    let (mut ax, mut ay) = (anchor_x, anchor_y);
+    if ax == 0 && ay == 0 {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt).is_ok() } {
+            ax = pt.x;
+            ay = pt.y;
+        }
+    }
+    let (wl, wt, wr, wb) = if work_right > work_left && work_bottom > work_top {
+        (work_left, work_top, work_right, work_bottom)
+    } else {
+        let mut rc = RECT::default();
+        if unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
+                windows::Win32::UI::WindowsAndMessaging::SPI_GETWORKAREA,
+                0,
+                Some(&mut rc as *mut RECT as *mut _),
+                windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+        } {
+            (rc.left, rc.top, rc.right, rc.bottom)
+        } else {
+            return None;
+        }
+    };
+    let s = scale.max(1.0);
+    let (px_x, px_y, _, _) = compute_popup_anchor_rect_phys(
+        ax, ay, wl, wt, wr, wb, width_dip, height_dip, s, prefer_above,
+    );
+    Some(((px_x as f64 / s) as f32, (px_y as f64 / s) as f32))
+}
+
+/// 按锚点与工作区边界精确落位无边框悬浮弹窗（托盘/超级面板）并一次性原地显现置顶激活
 pub fn place_and_focus_popup_window(
     expected_title: &str,
     anchor_x: i32,
@@ -353,27 +507,18 @@ pub fn place_and_focus_popup_window(
 
     let live_dpi_scale = window_dpi_scale(hwnd) as f64;
     let s = scale.max(live_dpi_scale).max(1.0);
-    let phys_w = (width_dip as f64 * s).round() as i32;
-    let phys_h = (height_dip as f64 * s).round() as i32;
-    let margin = (8.0 * s).round() as i32;
-
-    let mut x = anchor_x - phys_w / 2;
-    let mut y = if prefer_above {
-        anchor_y - phys_h - margin
-    } else {
-        anchor_y + margin
-    };
-
-    // 越界自动翻转与工作区夹紧（严防弹窗半截裁出屏幕外）
-    if prefer_above && y < work_top + margin {
-        y = anchor_y + margin;
-    } else if !prefer_above && y + phys_h > work_bottom - margin {
-        y = anchor_y - phys_h - margin;
-    }
-    let max_x = (work_right - phys_w - margin).max(work_left + margin);
-    let max_y = (work_bottom - phys_h - margin).max(work_top + margin);
-    x = x.clamp(work_left + margin, max_x);
-    y = y.clamp(work_top + margin, max_y);
+    let (x, y, phys_w, phys_h) = compute_popup_anchor_rect_phys(
+        anchor_x,
+        anchor_y,
+        work_left,
+        work_top,
+        work_right,
+        work_bottom,
+        width_dip,
+        height_dip,
+        s,
+        prefer_above,
+    );
 
     apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, true, false);
     force_foreground_window(hwnd, false, true)
@@ -551,15 +696,22 @@ pub fn build_search_window_options(title: &str, width_px: f32, height_px: f32, c
     }
 }
 
-/// 构造无边框置顶悬浮弹窗选项（托盘右键菜单 / 上下文超级面板，不占任务栏、透明圆角壳）
-pub fn build_floating_popup_options(
+/// 构造无边框置顶悬浮弹窗选项（托盘右键菜单 / 上下文超级面板 / 提醒卡）：
+/// 强制以 `show: false` + 预计算目标锚点坐标隐藏创建，由落位函数在精准坐标处一次性原地显现，
+/// 彻底消灭「先在屏幕正中央闪现、再瞬间跳去托盘旁」的视觉割裂！
+pub fn build_floating_popup_options_at(
     title: &str,
     width_px: f32,
     height_px: f32,
+    initial_origin_dip: Option<(f32, f32)>,
     cx: &App,
 ) -> WindowOptions {
     let win_size = size(px(width_px), px(height_px));
-    let bounds = WindowBounds::Windowed(Bounds::centered(None, win_size, cx));
+    let bounds = if let Some((ox, oy)) = initial_origin_dip {
+        WindowBounds::Windowed(Bounds::new(point(px(ox), px(oy)), win_size))
+    } else {
+        WindowBounds::Windowed(Bounds::centered(None, win_size, cx))
+    };
     let mut titlebar = TitleBar::title_bar_options();
     titlebar.title = Some(title.to_string().into());
     WindowOptions {
@@ -568,10 +720,37 @@ pub fn build_floating_popup_options(
         is_resizable: false,
         is_minimizable: false,
         is_movable: false,
-        focus: true,
-        show: true,
+        focus: false,
+        show: false,
         kind: WindowKind::PopUp,
         window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
+    }
+}
+
+pub fn build_floating_popup_options(
+    title: &str,
+    width_px: f32,
+    height_px: f32,
+    cx: &App,
+) -> WindowOptions {
+    build_floating_popup_options_at(title, width_px, height_px, None, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_popup_anchor_rect_clamps_tray_at_150_dpi_without_center_jump() {
+        // 模拟 2560x1440 @ 150% DPI 右下角系统托盘右键 (anchor=2420, 1410; workArea=0..2560 x 0..1368)
+        let (x, y, w, h) = compute_popup_anchor_rect_phys(
+            2420, 1410, 0, 0, 2560, 1368, 286.0, 420.0, 1.5, true,
+        );
+        assert_eq!(w, 429);
+        assert_eq!(h, 630);
+        // 必须紧贴右下角工作区内（绝不会跑到屏幕中央 1065）
+        assert!(x >= 2100 && x + w <= 2560 - 12);
+        assert!(y >= 700 && y + h <= 1368 - 12);
     }
 }

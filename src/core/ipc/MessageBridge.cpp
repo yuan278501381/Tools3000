@@ -3217,7 +3217,14 @@ void MessageBridge::registerBuiltinHandlers() {
                 {"idlePrivateWsWatermarkMB", b.idlePrivateWsWatermarkBytes / kMiB},
                 {"idleTotalWsWatermarkMB", b.idleTotalWsWatermarkBytes / kMiB},
                 {"statsSaveIntervalSec", b.statsSaveIntervalMs / 1000u},
-                {"hddPagefileGuardActive", snap.hddPagefileGuardActive}
+                {"hddPagefileGuardActive", snap.hddPagefileGuardActive},
+                {"gpuiMemoryPolicy", ConfigManager::instance().get<std::string>("/general/gpuiMemoryPolicy", "warm_standby")},
+                {"gpuiIdleExitSsdSec", 45},
+                {"gpuiIdleExitHddSec", 600},
+                {"gpuiPopupIdleDestroySsdSec", 20},
+                {"gpuiPopupIdleDestroyHddSec", 90},
+                {"gpuiSearchIdleDestroySsdSec", 120},
+                {"gpuiSearchIdleDestroyHddSec", 600}
             }}
         };
     });
@@ -3236,8 +3243,10 @@ void MessageBridge::registerBuiltinHandlers() {
     });
     registerHandler("perf.trimMemory", [](const json&) -> json {
         const auto before = PerformanceMonitor::instance().sampleNow();
-        // 用户在设置页显式点击「立即清理内存」：绕过节流且允许在 HDD 上执行完整工作集收缩
+        // 用户在设置页显式点击「立即清理内存」：绕过节流且允许在 HDD 上执行完整工作集收缩，
+        // 同时通过 EventBus 零耦合通知 GPUI 宿主执行隐藏窗销毁与物理工作集修剪
         WinUtils::trimWorkingSet(true, true);
+        EventBus::instance().publish(ConfigChangedEvent{"/perf/trimMemoryRequested", "1"});
         const auto after = PerformanceMonitor::instance().sampleNow();
         WinUtils::scheduleQuietIdleTrim(1500);
         return {
@@ -3644,6 +3653,7 @@ void MessageBridge::registerBuiltinHandlers() {
             {"anonymousUpdatePing", config.get<bool>("/general/anonymousUpdatePing", true)},
             {"showChangelogOnUpdate", config.get<bool>("/general/showChangelogOnUpdate", true)},
             {"autoReleaseSettingsMemory", config.get<bool>("/general/autoReleaseSettingsMemory", true)},
+            {"gpuiMemoryPolicy", config.get<std::string>("/general/gpuiMemoryPolicy", "warm_standby")},
             {"fullscreenMode", WinUtils::fullscreenPolicyModeToString(parsedFullscreenMode)},
             {"keycastEnabled", config.get<bool>("/general/keycastEnabled", true)},
             {"showOnboarding", config.get<bool>("/general/showOnboarding", false)},
@@ -3743,6 +3753,9 @@ void MessageBridge::registerBuiltinHandlers() {
         static const std::unordered_set<std::string> surfaceMaterials = {
             "mica", "mica_alt", "acrylic", "solid", "warm"
         };
+        static const std::unordered_set<std::string> gpuiMemoryPolicies = {
+            "auto_exit", "warm_standby"
+        };
         if (!params.is_object() || params.empty()) {
             return {{"success", false}, {"error", "no settings supplied"}};
         }
@@ -3778,6 +3791,10 @@ void MessageBridge::registerBuiltinHandlers() {
                 (!value.is_string() || !surfaceMaterials.contains(value.get<std::string>()))) {
                 return {{"success", false}, {"error", "invalid surface material"}};
             }
+            if (key == "gpuiMemoryPolicy" &&
+                (!value.is_string() || !gpuiMemoryPolicies.contains(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid gpui memory policy"}};
+            }
             if (key == "logLevel" && (!value.is_string() || !logLevels.contains(value.get<std::string>()))) {
                 return {{"success", false}, {"error", "invalid log level"}};
             }
@@ -3799,7 +3816,7 @@ void MessageBridge::registerBuiltinHandlers() {
                     return {{"success", false}, {"error", "invalid log retention days"}};
                 }
             }
-            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "surfaceMaterial" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
+            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "surfaceMaterial" && key != "gpuiMemoryPolicy" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
                 return {{"success", false}, {"error", "unsupported setting: " + key}};
             }
             if (key == "accentColor" && value.is_string()) {
@@ -3838,6 +3855,12 @@ void MessageBridge::registerBuiltinHandlers() {
             WinUtils::setFullscreenPolicyMode(
                 WinUtils::parseFullscreenPolicyMode(sanitizedPatch["fullscreenMode"].get<std::string>()));
             syncFullscreenRuntimeState();
+        }
+        if (sanitizedPatch.contains("gpuiMemoryPolicy")) {
+            EventBus::instance().publish(ConfigChangedEvent{
+                "/general/gpuiMemoryPolicy",
+                sanitizedPatch["gpuiMemoryPolicy"].get<std::string>()
+            });
         }
         if (sanitizedPatch.contains("language")) {
             const std::string newLang = sanitizedPatch["language"].get<std::string>();
