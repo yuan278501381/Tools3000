@@ -1221,6 +1221,8 @@ fn main() {
                                 let lg = lang.clone();
                                 let w = wins.clone();
                                 let _ = cx.update(|cx| {
+                                    // 仅触发唯一一次全局主题与 2 阶段零闪烁 DWM 同步；
+                                    // 各子视图仅同步本地状态字段，彻底杜绝 7 连重刷与透明弹窗被误改 DWM 材质！
                                     apply_gpui_theme(dk, &ac, None, cx);
                                     let settings_slot = w.borrow().settings.clone();
                                     let search_slot = w.borrow().search.clone();
@@ -1229,10 +1231,9 @@ fn main() {
                                     let tray_slot = w.borrow().tray.clone();
                                     let super_slot = w.borrow().superpanel.clone();
                                     if let Some((h, v)) = settings_slot {
-                                        let _ = h.update(cx, |_, win, cx| {
+                                        let _ = h.update(cx, |_, _win, cx| {
                                             v.update(cx, |view, cx| {
-                                                view.surface_material = cur_mat;
-                                                view.set_appearance(dk, ac.clone(), win, cx);
+                                                view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
                                                 if let Some(ref lang_tag) = lg {
                                                     view.apply_language_tag(lang_tag, cx);
                                                 }
@@ -1240,28 +1241,28 @@ fn main() {
                                         });
                                     }
                                     if let Some((h, v)) = search_slot {
-                                        let _ = h.update(cx, |_, win, cx| {
-                                            v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
+                                        let _ = h.update(cx, |_, _win, cx| {
+                                            v.update(cx, |view, cx| view.sync_appearance_from_host(dk, ac.clone(), cx));
                                         });
                                     }
                                     if let Some((h, v)) = todo_slot {
-                                        let _ = h.update(cx, |_, win, cx| {
-                                            v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
+                                        let _ = h.update(cx, |_, _win, cx| {
+                                            v.update(cx, |view, cx| view.sync_appearance_from_host(dk, ac.clone(), cx));
                                         });
                                     }
                                     if let Some((h, v)) = reminder_slot {
-                                        let _ = h.update(cx, |_, win, cx| {
-                                            v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
+                                        let _ = h.update(cx, |_, _win, cx| {
+                                            v.update(cx, |view, cx| view.sync_appearance_from_host(dk, ac.clone(), cx));
                                         });
                                     }
                                     if let Some((h, v)) = tray_slot {
-                                        let _ = h.update(cx, |_, win, cx| {
-                                            v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
+                                        let _ = h.update(cx, |_, _win, cx| {
+                                            v.update(cx, |view, cx| view.sync_appearance_from_host(dk, ac.clone(), cx));
                                         });
                                     }
                                     if let Some((h, v)) = super_slot {
-                                        let _ = h.update(cx, |_, win, cx| {
-                                            v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
+                                        let _ = h.update(cx, |_, _win, cx| {
+                                            v.update(cx, |view, cx| view.sync_appearance_from_host(dk, ac.clone(), cx));
                                         });
                                     }
                                 });

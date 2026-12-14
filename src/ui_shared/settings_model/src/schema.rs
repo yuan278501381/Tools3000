@@ -2001,4 +2001,11 @@ mod tests {
         assert!(is_modified(&domains, def_int));
         assert_eq!(count_modified_settings(&domains), 1);
     }
+
+    #[test]
+    fn region_history_cycle_key_choices_match_cpp_capture_whitelist() {
+        let def = find_setting_by_id("cap-reg-key").expect("cap-reg-key must exist");
+        let vals: Vec<&str> = def.choices.iter().map(|c| c.value).collect();
+        assert_eq!(vals, vec!["R", "`", "F2", "F4", ""]);
+    }
 }

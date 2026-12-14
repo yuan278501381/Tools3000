@@ -987,7 +987,9 @@ impl SettingsAppView {
                 .map(|ent| {
                     let s = ent.read(cx);
                     s.recording_hotkey.is_some()
-                        || (s.active_modal.is_some() && key.eq_ignore_ascii_case("escape"))
+                        || s.inline_hotkey_target.is_some()
+                        || ((s.active_modal.is_some() || s.gesture_editor_open)
+                            && key.eq_ignore_ascii_case("escape"))
                         || is_global_shortcut
                 })
                 .unwrap_or(false);
@@ -1007,12 +1009,12 @@ impl SettingsAppView {
         }));
 
         subs.push(cx.observe_window_bounds(window, |this, window, cx| {
-            // 窗口跨屏拖动或用户缩放时：实时同步当前显示器 ICC 色彩空间并记忆尺寸位置
+            // 窗口跨屏拖动时实时同步当前显示器 ICC 色彩空间；
+            // 严禁在 120Hz 拖缩放热路径同步写盘，位置持久化由失焦与关闭事件负责，保障零掉帧丝滑缩放！
             if crate::color_management::sync_to_window_title("Tools3000 设置中心") {
                 apply_gpui_theme(this.dark, &this.accent, Some(window), cx);
                 cx.notify();
             }
-            crate::window_shell::save_settings_window_placement("Tools3000 设置中心");
         }));
 
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
@@ -1295,8 +1297,12 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let canonical = normalize_accent_id(&accent).to_string();
+        if self.dark == dark && self.accent == canonical {
+            return;
+        }
         self.dark = dark;
-        self.accent = normalize_accent_id(&accent).to_string();
+        self.accent = canonical;
         apply_gpui_theme(dark, &self.accent, Some(window), cx);
         cx.notify();
     }
@@ -1307,9 +1313,50 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.surface_material == material && current_surface_material() == material {
+            return;
+        }
         self.surface_material = material;
         set_current_surface_material(material);
         apply_gpui_theme(self.dark, &self.accent, Some(window), cx);
+        cx.notify();
+    }
+
+    /// 来自宿主广播的轻量化外观同步（全局主题已由 main.rs 原子施加一次，这里仅做变更同步避免回声重刷）
+    pub fn sync_appearance_from_host(
+        &mut self,
+        dark: bool,
+        accent: String,
+        material: SurfaceMaterial,
+        cx: &mut Context<Self>,
+    ) {
+        let canonical = normalize_accent_id(&accent).to_string();
+        if self.dark == dark && self.accent == canonical && self.surface_material == material {
+            return;
+        }
+        self.dark = dark;
+        self.accent = canonical;
+        self.surface_material = material;
+        cx.notify();
+    }
+
+    pub(super) fn scroll_main_to_top(&self) {
+        self.main_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+    }
+
+    pub(super) fn close_gesture_editor(&mut self, cx: &mut Context<Self>) {
+        self.gesture_editor_open = false;
+        self.gesture_editing_idx = None;
+        self.ui_flags.insert("gst_screen_recording".into(), false);
+        self.ui_flags.insert("gst_manual_tweak_open".into(), false);
+        if is_ipc_connected() {
+            call_rpc_fire_and_forget("settings", "gesture.cancelScreenRecord", json!({}));
+            call_rpc_fire_and_forget(
+                "settings",
+                "gesture.setRecordingMode",
+                json!({ "recording": false }),
+            );
+        }
         cx.notify();
     }
 
@@ -2296,12 +2343,20 @@ impl SettingsAppView {
                     .filter(|s| !s.is_empty())
                     .map(String::from);
                 if let Some(p) = path_opt {
+                    if let Some(inp) = self.text_inputs.get("fl-manual-path").cloned() {
+                        let p_fill = p.clone();
+                        inp.update(cx, |s, cx| s.set_value(p_fill, window, cx));
+                    }
                     self.invoke_host_action(
                         "system.openFileLocksmith",
                         json!({ "path": p }),
                         "已打开文件占用解锁检测器".into(),
                         cx,
                     );
+                } else if !val.get("cancelled").and_then(Value::as_bool).unwrap_or(false) {
+                    if let Some(err) = val.get("error").and_then(Value::as_str) {
+                        self.toast_text = Some((friendly_backend_error(err), true));
+                    }
                 }
             } else if tag == "_search_browse_excl" {
                 if let Some(p) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
@@ -3102,6 +3157,24 @@ impl SettingsAppView {
         if self.active_topbar_popover.is_some() && key == "escape" {
             self.active_topbar_popover = None;
             cx.notify();
+            return;
+        }
+        // 1.6 手势规则居中编辑弹窗打开时按 Esc：若正在全屏录制先取消录制，否则优雅关闭弹窗
+        if self.gesture_editor_open && key == "escape" {
+            let rec = self
+                .ui_flags
+                .get("gst_screen_recording")
+                .copied()
+                .unwrap_or(false);
+            if rec {
+                self.ui_flags.insert("gst_screen_recording".into(), false);
+                if is_ipc_connected() {
+                    call_rpc_fire_and_forget("settings", "gesture.cancelScreenRecord", json!({}));
+                }
+                cx.notify();
+            } else {
+                self.close_gesture_editor(cx);
+            }
             return;
         }
         // 2. 模态窗打开时按 Esc 立即关闭，Onboarding 支持左右方向键切步
@@ -5182,14 +5255,23 @@ impl Render for SettingsAppView {
             )
             // 4. 顶栏语言 / 外观与材质实体浮卡层（严防 Mica 透字重影，与模态窗互斥）
             .when_some(
-                if self.active_modal.is_none() {
+                if self.active_modal.is_none() && !self.gesture_editor_open {
                     self.render_topbar_popover_overlay(pal, f32::from(viewport_w), cx)
                 } else {
                     None
                 },
                 |root, pop_el| root.child(pop_el),
             )
-            // 5. 全局内嵌模态窗层 (Onboarding / Feedback / WhatsNew / Confirm / WindowPicker / HotkeyExclusion)
+            // 5. 手势规则新建 / 编辑居中悬浮模态窗（独立于列表滚动条，随时点击即在屏幕正中呈现）
+            .when_some(
+                if self.active_modal.is_none() {
+                    self.render_gesture_editor_modal(pal, window, cx)
+                } else {
+                    None
+                },
+                |root, gst_modal_el| root.child(gst_modal_el),
+            )
+            // 6. 全局内嵌模态窗层 (Onboarding / Feedback / WhatsNew / Confirm / WindowPicker / HotkeyExclusion)
             .when_some(self.render_active_modal(pal, window, cx), |root, modal_el| {
                 root.child(modal_el)
             })

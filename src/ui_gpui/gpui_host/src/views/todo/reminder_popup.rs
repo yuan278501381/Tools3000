@@ -21,7 +21,7 @@ use tools3000_todo_engine::{
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
 use crate::host_router::{push_host_command, HostUiCommand};
-use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
+use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
     floating_shadows, tools3000_brand_logo, BTN_H_COMPACT, R_CONTROL,
 };
@@ -94,16 +94,12 @@ impl TodoReminderView {
         cx.notify();
     }
 
-    pub fn set_appearance(
-        &mut self,
-        dark: bool,
-        accent: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn sync_appearance_from_host(&mut self, dark: bool, accent: String, cx: &mut Context<Self>) {
+        if self.dark == dark && self.accent == accent {
+            return;
+        }
         self.dark = dark;
-        self.accent = accent.clone();
-        apply_gpui_theme(dark, &accent, Some(window), cx);
+        self.accent = accent;
         cx.notify();
     }
 

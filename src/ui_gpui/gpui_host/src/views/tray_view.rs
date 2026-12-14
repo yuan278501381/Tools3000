@@ -32,7 +32,7 @@ use tools3000_ipc_client::call_rpc;
 use crate::assets_icons::lucide_svg;
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
 use crate::theme_bridge::{
-    apply_gpui_theme, detect_system_dark_mode, hex_alpha, normalize_accent_id,
+    detect_system_dark_mode, hex_alpha, normalize_accent_id,
     set_current_surface_material, GpuiPalette, SurfaceMaterial,
 };
 use crate::ui_primitives::{
@@ -959,16 +959,12 @@ impl TrayMenuView {
         );
     }
 
-    pub fn set_appearance(
-        &mut self,
-        dark: bool,
-        accent: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn sync_appearance_from_host(&mut self, dark: bool, accent: String, cx: &mut Context<Self>) {
+        if self.dark == dark && self.accent == accent {
+            return;
+        }
         self.dark = dark;
-        self.accent = accent.clone();
-        apply_gpui_theme(dark, &accent, Some(window), cx);
+        self.accent = accent;
         cx.notify();
     }
 

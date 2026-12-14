@@ -103,7 +103,10 @@ void walkChromiumNode(
         const std::string url = node.value("url", "");
         if (!BrowserBookmarkIndex::isSafeHttpUrl(url)) return;
         const std::string urlLower = toLowerAscii(url);
-        if (!seenUrls.insert(urlLower).second) return;
+        std::string dedupKey = toLowerAscii(browserSource);
+        dedupKey.push_back('\n');
+        dedupKey.append(urlLower);
+        if (!seenUrls.insert(std::move(dedupKey)).second) return;
 
         std::string title = node.value("name", "");
         if (title.empty()) title = url;
@@ -299,7 +302,10 @@ void loadFirefoxPlacesBookmarks(
         std::string url(reinterpret_cast<const char*>(urlRaw));
         if (!BrowserBookmarkIndex::isSafeHttpUrl(url)) continue;
         const std::string urlLower = toLowerAscii(url);
-        if (!seenUrls.insert(urlLower).second) continue;
+        std::string dedupKey = toLowerAscii(browserSource);
+        dedupKey.push_back('\n');
+        dedupKey.append(urlLower);
+        if (!seenUrls.insert(std::move(dedupKey)).second) continue;
 
         const unsigned char* titleRaw = sql.columnText(stmt, 0);
         const unsigned char* folderRaw = sql.columnText(stmt, 2);
@@ -372,13 +378,20 @@ bool BrowserBookmarkIndex::shouldMixBookmarksInGeneralQuery(std::string_view raw
     }
 
     // 排除所有显式文件搜索操作符与专用前缀，做到 100% 零语法冲突
-    static constexpr std::array<std::string_view, 24> kFileOps = {
+    static constexpr std::array<std::string_view, 36> kFileOps = {
         "content:", "c:", "ext:", "path:", "parent:", "p:", "file:", "folder:", "dir:",
-        "size:", "dm:", "date:", "modified:", "regex:", "r:", "case:", "cs:", "exact:",
+        "size:", "dm:", "date:", "modified:", "dc:", "datecreated:", "regex:", "r:",
+        "case:", "cs:", "exact:", "wfn:", "wholefilename:", "ww:", "wholeword:",
+        "startwith:", "endwith:", "empty:", "len:", "depth:", "parents:",
         "app:", "cmd:", "bm:", "set:", "setting:", "settings:"
     };
     const std::string low = toLowerAscii(trimmed);
-    if (low.find("内容:") != std::string::npos) return false;
+    static constexpr std::array<std::string_view, 8> kZhFileOps = {
+        "内容:", "后缀:", "大小:", "日期:", "修改日期:", "创建日期:", "路径:", "文件夹:"
+    };
+    for (const auto& zop : kZhFileOps) {
+        if (low.find(zop) != std::string::npos) return false;
+    }
     for (const auto& op : kFileOps) {
         const size_t pos = low.find(op);
         if (pos != std::string::npos && (pos == 0 || std::isspace(static_cast<unsigned char>(low[pos - 1])))) {
@@ -404,7 +417,10 @@ void BrowserBookmarkIndex::parseChromiumBookmarkJson(
     std::unordered_set<std::string> seenUrls;
     seenUrls.reserve(out.size() + 256);
     for (const auto& existing : out) {
-        seenUrls.insert(existing.urlLower);
+        std::string k = toLowerAscii(existing.browserSource);
+        k.push_back('\n');
+        k.append(existing.urlLower);
+        seenUrls.insert(std::move(k));
     }
 
     for (const auto& [key, subtree] : rootsIt->items()) {
@@ -582,7 +598,10 @@ void BrowserBookmarkIndex::refreshIfNeededLocked() {
             if (seenFirefoxUrls.empty() && !fresh.empty()) {
                 seenFirefoxUrls.reserve(fresh.size() + 256);
                 for (const auto& existing : fresh) {
-                    seenFirefoxUrls.insert(existing.urlLower);
+                    std::string k = toLowerAscii(existing.browserSource);
+                    k.push_back('\n');
+                    k.append(existing.urlLower);
+                    seenFirefoxUrls.insert(std::move(k));
                 }
             }
             loadFirefoxPlacesBookmarks(
@@ -606,11 +625,96 @@ void BrowserBookmarkIndex::refreshIfNeededLocked() {
     m_loadedOnce = true;
 }
 
+namespace {
+
+std::string normalizeBookmarkFolderPathLower(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    size_t i = 0;
+    while (i < raw.size()) {
+        size_t j = i;
+        while (j < raw.size() && raw[j] != '/' && raw[j] != '\\') {
+            ++j;
+        }
+        const std::string_view seg = trimView(raw.substr(i, j - i));
+        if (!seg.empty()) {
+            if (!out.empty()) out.push_back('/');
+            for (unsigned char ch : seg) {
+                const char c = static_cast<char>(ch);
+                out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c);
+            }
+        }
+        i = (j < raw.size()) ? (j + 1) : j;
+    }
+    return out;
+}
+
+bool bookmarkFolderMatchesRule(std::string_view entryFolderLower, std::string_view ruleFolderLower) noexcept {
+    if (entryFolderLower.empty() || ruleFolderLower.empty()) return false;
+    if (entryFolderLower == ruleFolderLower) return true;
+    // 前缀匹配（排除某目录及其所有子目录，如 "工作" 命中 "工作/项目A"，不误伤 "工作日"）
+    if (entryFolderLower.size() > ruleFolderLower.size() &&
+        entryFolderLower.starts_with(ruleFolderLower) &&
+        entryFolderLower[ruleFolderLower.size()] == '/') {
+        return true;
+    }
+    // 任意嵌套子段边界匹配（如 "临时" 命中 "收藏夹栏/临时" 与 "收藏夹栏/临时/草稿"，不误伤 "临时工"）
+    size_t pos = 0;
+    while ((pos = entryFolderLower.find(ruleFolderLower, pos)) != std::string_view::npos) {
+        const bool leftOk = (pos == 0 || entryFolderLower[pos - 1] == '/');
+        const size_t endPos = pos + ruleFolderLower.size();
+        const bool rightOk = (endPos == entryFolderLower.size() || entryFolderLower[endPos] == '/');
+        if (leftOk && rightOk) return true;
+        pos += 1;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool BrowserBookmarkIndex::isEntryExcluded(
+    const BookmarkEntry& entry,
+    const BookmarkFilterConfig& filter) {
+    if (filter.excludedBrowsers.empty() && filter.excludedFolders.empty()) {
+        return false;
+    }
+    const std::string browserLower = toLowerAscii(entry.browserSource);
+    for (const auto& exBrowser : filter.excludedBrowsers) {
+        const std::string exLow = toLowerAscii(trimView(exBrowser));
+        if (!exLow.empty() && exLow == browserLower) {
+            return true;
+        }
+    }
+    if (!filter.excludedFolders.empty() && !entry.folderPath.empty()) {
+        const std::string normEntryFolder = normalizeBookmarkFolderPathLower(entry.folderPath);
+        for (const auto& rawRule : filter.excludedFolders) {
+            const std::string_view trimmed = trimView(rawRule);
+            if (trimmed.empty()) continue;
+            const size_t colonPos = trimmed.find(':');
+            if (colonPos != std::string_view::npos && colonPos > 0 && colonPos + 1 < trimmed.size()) {
+                const std::string ruleBrowser = toLowerAscii(trimView(trimmed.substr(0, colonPos)));
+                const std::string ruleFolder = normalizeBookmarkFolderPathLower(trimmed.substr(colonPos + 1));
+                if (!ruleBrowser.empty() && ruleBrowser == browserLower &&
+                    bookmarkFolderMatchesRule(normEntryFolder, ruleFolder)) {
+                    return true;
+                }
+            } else {
+                const std::string ruleFolder = normalizeBookmarkFolderPathLower(trimmed);
+                if (bookmarkFolderMatchesRule(normEntryFolder, ruleFolder)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 nlohmann::json BrowserBookmarkIndex::searchEntriesToJson(
     const std::vector<BookmarkEntry>& entries,
     std::string_view query,
     size_t limit,
-    int minScore) {
+    int minScore,
+    const BookmarkFilterConfig* filter) {
     const auto terms = splitTermsLower(query);
     const size_t cap = limit == 0 ? 50u : (std::min<size_t>)(limit, 200u);
 
@@ -622,6 +726,9 @@ nlohmann::json BrowserBookmarkIndex::searchEntriesToJson(
     hits.reserve((std::min<size_t>)(entries.size(), 256u));
 
     for (const auto& item : entries) {
+        if (filter && isEntryExcluded(item, *filter)) {
+            continue;
+        }
         if (terms.empty()) {
             hits.push_back({&item, 50});
             continue;
@@ -689,13 +796,14 @@ nlohmann::json BrowserBookmarkIndex::searchEntriesToJson(
         return a.entry->dateAddedMicros > b.entry->dateAddedMicros;
     });
 
-    if (hits.size() > cap) {
-        hits.resize(cap);
-    }
-
+    // 过滤完成后再按 URL 输出去重：既防止同 URL 跨浏览器刷屏，又确保排除 Edge 后 Chrome 同 URL 书签自动接棒呈现
     nlohmann::json arr = nlohmann::json::array();
+    std::unordered_set<std::string> emittedUrls;
+    emittedUrls.reserve((std::min<size_t>)(hits.size(), cap));
     for (const auto& hit : hits) {
+        if (arr.size() >= cap) break;
         const auto& e = *hit.entry;
+        if (!emittedUrls.insert(e.urlLower).second) continue;
         // Chromium WebKit 1601 微秒 * 10 = Windows FILETIME 100ns 刻度，天然兼容前端时间格式化器
         const uint64_t fileTime = e.dateAddedMicros > 0 ? e.dateAddedMicros * 10u : 0u;
         arr.push_back({
@@ -713,10 +821,35 @@ nlohmann::json BrowserBookmarkIndex::searchEntriesToJson(
     return arr;
 }
 
-nlohmann::json BrowserBookmarkIndex::searchLocalBookmarks(std::string_view query, size_t limit, int minScore) {
+nlohmann::json BrowserBookmarkIndex::searchLocalBookmarks(
+    std::string_view query,
+    size_t limit,
+    int minScore,
+    const BookmarkFilterConfig* filter) {
     std::lock_guard<std::mutex> lock(m_mutex);
     refreshIfNeededLocked();
-    return searchEntriesToJson(m_entries, query, limit, minScore);
+    return searchEntriesToJson(m_entries, query, limit, minScore, filter);
+}
+
+std::vector<DiscoveredBrowserSummary> BrowserBookmarkIndex::getDiscoveredBrowsersSummary() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    refreshIfNeededLocked();
+    std::unordered_map<std::string, size_t> counts;
+    for (const auto& item : m_entries) {
+        if (!item.browserSource.empty()) {
+            counts[item.browserSource] += 1;
+        }
+    }
+    std::vector<DiscoveredBrowserSummary> out;
+    out.reserve(counts.size());
+    for (const auto& [browser, cnt] : counts) {
+        out.push_back({browser, cnt});
+    }
+    std::sort(out.begin(), out.end(), [](const DiscoveredBrowserSummary& a, const DiscoveredBrowserSummary& b) {
+        if (a.count != b.count) return a.count > b.count;
+        return a.browser < b.browser;
+    });
+    return out;
 }
 
 void BrowserBookmarkIndex::clearCache() {

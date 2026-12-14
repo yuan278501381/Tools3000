@@ -1202,6 +1202,34 @@ static std::vector<std::pair<std::string, double>> getDialogPriorityPathsFromCon
 }
 
 /// 单一事实源：融合进程内离线应用 / 系统命令 / 工作区 / 浏览器书签与可选服务端文件列表。
+static std::vector<std::string> normalizeStringListJson(const nlohmann::json& raw, size_t maxItems = 64) {
+    std::vector<std::string> out;
+    if (!raw.is_array()) return out;
+    std::unordered_set<std::string> seenLower;
+    for (const auto& item : raw) {
+        if (!item.is_string() || out.size() >= maxItems) continue;
+        std::string s = item.get<std::string>();
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+        if (s.empty()) continue;
+        const std::string low = tools3000::core::WinUtils::toLower(s);
+        if (seenLower.insert(low).second) {
+            out.push_back(std::move(s));
+        }
+    }
+    return out;
+}
+
+static tools3000::search::BookmarkFilterConfig readBookmarkFilterFromConfig() {
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    tools3000::search::BookmarkFilterConfig filter;
+    filter.excludedBrowsers = normalizeStringListJson(
+        cfg.get<nlohmann::json>("/search/excludedBookmarkBrowsers", nlohmann::json::array()), 32);
+    filter.excludedFolders = normalizeStringListJson(
+        cfg.get<nlohmann::json>("/search/excludedBookmarkFolders", nlohmann::json::array()), 64);
+    return filter;
+}
+
 /// 既供 `search.query` 正式融合，也供 `search.queryLocalInstant` 实现 0ms 本地瞬出（严守 DEMAND_START）。
 static nlohmann::json buildLocalFusedResultsShared(
     const std::string& query,
@@ -1212,6 +1240,7 @@ static nlohmann::json buildLocalFusedResultsShared(
     auto& cfg = tools3000::core::ConfigManager::instance();
     const bool includeBookmarks = cfg.get<bool>("/search/includeBookmarks", true);
     const bool enableAppsAndCommands = cfg.get<bool>("/search/enableAppsAndCommands", true);
+    const auto bmFilter = readBookmarkFilterFromConfig();
     const auto rankingProfile = launcherFirstFallback
         ? tools3000::search::RankingProfile::LauncherFirst
         : tools3000::search::parseRankingProfile(
@@ -1221,7 +1250,7 @@ static nlohmann::json buildLocalFusedResultsShared(
     if (includeBookmarks &&
         tools3000::search::BrowserBookmarkIndex::shouldMixBookmarksInGeneralQuery(query)) {
         mixedBookmarks = tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
-            query, 6u, 55);
+            query, 6u, 55, &bmFilter);
     }
 
     nlohmann::json mixedCommands = nlohmann::json::array();
@@ -1576,8 +1605,9 @@ public:
             const auto bmParsed = tools3000::search::BrowserBookmarkIndex::parseBookmarkQuery(query);
             if (bmParsed.isExplicitBookmarkQuery) {
                 const auto t0 = std::chrono::steady_clock::now();
+                const auto bmFilter = readBookmarkFilterFromConfig();
                 auto bmResults = tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
-                    bmParsed.cleanQuery, safeOfflineLimit, 1);
+                    bmParsed.cleanQuery, safeOfflineLimit, 1, &bmFilter);
                 tools3000::search::LauncherFrecencyStore::instance().applyToResults(bmResults);
                 if (bmResults.is_array() && bmResults.size() > 1) {
                     std::stable_sort(bmResults.begin(), bmResults.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
@@ -1915,8 +1945,9 @@ public:
                 const auto bmParsed = tools3000::search::BrowserBookmarkIndex::parseBookmarkQuery(query);
                 if (bmParsed.isExplicitBookmarkQuery) {
                     const auto t0 = std::chrono::steady_clock::now();
+                    const auto bmFilter = readBookmarkFilterFromConfig();
                     auto bmResults = tools3000::search::BrowserBookmarkIndex::instance().searchLocalBookmarks(
-                        bmParsed.cleanQuery, 200u, 1);
+                        bmParsed.cleanQuery, 200u, 1, &bmFilter);
                     tools3000::search::LauncherFrecencyStore::instance().applyToResults(bmResults);
                     if (bmResults.is_array() && bmResults.size() > 1) {
                         std::stable_sort(bmResults.begin(), bmResults.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
@@ -2492,6 +2523,14 @@ public:
 
             const auto customExcludedPaths = getCustomExcludedPathsFromConfig();
             const auto customFormats = getCustomContentExtsFromConfig();
+            const auto bmFilterCfg = readBookmarkFilterFromConfig();
+            nlohmann::json discoveredBrowsersJson = nlohmann::json::array();
+            for (const auto& bs : tools3000::search::BrowserBookmarkIndex::instance().getDiscoveredBrowsersSummary()) {
+                discoveredBrowsersJson.push_back({
+                    {"browser", bs.browser},
+                    {"count", bs.count}
+                });
+            }
             std::vector<std::string> disabledFormats = normalizeFormatListJson(
                 cfg.get<nlohmann::json>("/search/disabledContentFormats", nlohmann::json::array()));
             if (disabledFormats.empty() && uiPreferences.contains("disabledContentFormats")) {
@@ -2551,6 +2590,9 @@ public:
                 {"autoScopeActiveFolder", autoScopeActiveFolder},
                 {"iconStyle", iconStyle},
                 {"includeBookmarks", includeBookmarks},
+                {"excludedBookmarkBrowsers", bmFilterCfg.excludedBrowsers},
+                {"excludedBookmarkFolders", bmFilterCfg.excludedFolders},
+                {"discoveredBookmarkBrowsers", std::move(discoveredBrowsersJson)},
                 {"externalApiEnabled", externalApiEnabled},
                 {"everythingIpcCompat", everythingIpcCompat},
                 {"externalApiExcludePaths", externalApiExcludePaths},
@@ -2708,6 +2750,14 @@ public:
             }
             if (params.contains("includeBookmarks") && params["includeBookmarks"].is_boolean()) {
                 searchPatch["includeBookmarks"] = params["includeBookmarks"].get<bool>();
+            }
+            if (params.contains("excludedBookmarkBrowsers") && params["excludedBookmarkBrowsers"].is_array()) {
+                searchPatch["excludedBookmarkBrowsers"] =
+                    normalizeStringListJson(params["excludedBookmarkBrowsers"], 32);
+            }
+            if (params.contains("excludedBookmarkFolders") && params["excludedBookmarkFolders"].is_array()) {
+                searchPatch["excludedBookmarkFolders"] =
+                    normalizeStringListJson(params["excludedBookmarkFolders"], 64);
             }
             if (params.contains("enableAppsAndCommands") && params["enableAppsAndCommands"].is_boolean()) {
                 searchPatch["enableAppsAndCommands"] = params["enableAppsAndCommands"].get<bool>();
@@ -3131,6 +3181,8 @@ public:
         // COM 线程亲和性，必须留在调用窗口的同步路径上；其内部需要时会自行异步。
         for (const char* method : {
                  "search.query",
+                 "search.openViewport",
+                 "search.fetchViewportPage",
                  "search.queryLocalInstant",
                  "search.getIndexGeneration",
                  "search.getSettings",
