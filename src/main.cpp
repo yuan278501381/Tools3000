@@ -1803,7 +1803,10 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
                 if (gpui.ensureConnected(4000)) {
                     gpui.grantForegroundToHost();
-                    gpui.sendCommand("search", "show", {{"initialQuery", initialQuery}});
+                    gpui.sendCommand(
+                        "search",
+                        forceCurrentFolderScope ? "show" : "toggle",
+                        {{"initialQuery", initialQuery}});
                     return;
                 }
             }
@@ -2560,6 +2563,38 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         }
         ShellExecuteW(nullptr, L"open", logDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return {{"success", true}, {"path", tools3000::core::WinUtils::wstringToUtf8(logDir.wstring())}};
+    });
+
+    // 注册通用目录打开 IPC 处理器（统一承载打开数据目录、备份目录、离线模型目录等入口）
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler("system.openFolder", [](const nlohmann::json& params) -> nlohmann::json {
+        std::string rawPath = jsonStringOr(params, "path");
+        std::filesystem::path target;
+        if (rawPath.empty()) {
+            target = tools3000::core::WinUtils::getAppDataDirectory();
+        } else {
+            target = std::filesystem::path(tools3000::core::WinUtils::utf8ToWstring(rawPath));
+        }
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(target, ec)) {
+            const bool ok = tools3000::core::WinUtils::openFolderAndSelectItem(target.wstring());
+            return {{"success", ok}, {"path", tools3000::core::WinUtils::wstringToUtf8(target.wstring())}};
+        }
+        if (!std::filesystem::exists(target, ec)) {
+            std::filesystem::create_directories(target, ec);
+        }
+        const HINSTANCE hInst = ShellExecuteW(nullptr, L"open", target.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        const bool ok = reinterpret_cast<INT_PTR>(hInst) > 32;
+        return {{"success", ok}, {"path", tools3000::core::WinUtils::wstringToUtf8(target.wstring())}};
+    });
+
+    // 注册立即截屏识字 IPC 处理器（直接复用 ActionTriggerOcrEvent 管线）
+    tools3000::core::MessageBridge::instance().registerHostHandler("capture.startOcr", [](const nlohmann::json&) -> nlohmann::json {
+        auto& bus = tools3000::core::EventBus::instance();
+        if (bus.subscriberCount<tools3000::core::ActionTriggerOcrEvent>() == 0) {
+            return {{"success", false}, {"error", "ocr_module_not_loaded"}};
+        }
+        bus.publish(tools3000::core::ActionTriggerOcrEvent{});
+        return {{"success", true}};
     });
 
     tools3000::core::MessageBridge::instance().registerHostHandler("system.openFileLocksmith", [](const nlohmann::json& params) -> nlohmann::json {
@@ -5058,7 +5093,10 @@ void showSearchWindowForActiveEngine(const std::string& initialQuery, bool allow
         auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
         if (gpui.ensureConnected(4000)) {
             gpui.grantForegroundToHost();
-            gpui.sendCommand("search", "show", {{"initialQuery", initialQuery}});
+            gpui.sendCommand(
+                "search",
+                allowToggleMinimize ? "toggle" : "show",
+                {{"initialQuery", initialQuery}});
             return;
         }
     }

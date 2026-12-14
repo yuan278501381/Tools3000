@@ -20,7 +20,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, Disableable as _};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, hsla, px, rgb, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
@@ -34,7 +34,7 @@ use tools3000_settings_model::{
     BUILTIN_CMD_GROUP_ORDER, COMMON_APP_PRESETS,
 };
 
-use super::gesture_studio::render_gesture_stroke_preview;
+use super::gesture_studio::{render_gesture_stroke_preview, GesturePreviewOptions};
 use super::{
     canonical_wm_action, default_demo_snap_layouts, extract_snap_layouts_array, flat_trash_button,
     format_bytes_human, icon_button, metric_tile, parse_hex_color, resolve_snap_layout_zones,
@@ -1121,27 +1121,45 @@ fn format_remap_target_summary(
     }
 }
 
-/// 紧凑单行微标签胶囊（严格遵循字号 >= 11.8px 与 Medium 字重底线）
+/// 紧凑单行微标签胶囊（Calm Technology 瑞士微点模式：中性沉降微灰底 + 炭黑字，杜绝满屏高饱和蓝膏药）
 fn micro_tag(text: impl Into<String>, accent: bool, pal: GpuiPalette) -> Div {
-    div()
-        .px(px(6.5))
+    let label = text.into();
+    if accent {
+        calm_dot_badge(label, pal.accent, pal)
+    } else {
+        div()
+            .px(px(6.5))
+            .py(px(1.5))
+            .rounded(px(R_CHIP))
+            .bg(pal.control_track)
+            .border_1()
+            .border_color(pal.border_hairline)
+            .text_size(px(11.8))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(pal.text_secondary)
+            .child(label)
+    }
+}
+
+/// Calm Technology 瑞士 5.5px 语义微点胶囊（1:1 对标旧版 WebView2 UIKit.css `.uikit-badge`）
+fn calm_dot_badge(text: impl Into<String>, dot_color: gpui_kit::Hsla, pal: GpuiPalette) -> Div {
+    h_flex()
+        .px(px(7.0))
         .py(px(1.5))
+        .gap(px(5.0))
+        .items_center()
         .rounded(px(R_CHIP))
-        .bg(if accent { pal.accent_soft } else { pal.control_track })
+        .bg(pal.control_track)
         .border_1()
-        .border_color(if accent {
-            pal.accent_border
-        } else {
-            pal.border_hairline
-        })
-        .text_size(px(11.8))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(if accent {
-            pal.accent_text
-        } else {
-            pal.text_secondary
-        })
-        .child(text.into())
+        .border_color(pal.border_hairline)
+        .child(div().size(px(5.5)).rounded(px(99.0)).flex_shrink_0().bg(dot_color))
+        .child(
+            div()
+                .text_size(px(11.8))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(pal.text_secondary)
+                .child(text.into()),
+        )
 }
 
 /// 柔和语义告警/提示横幅（info / warning / danger）
@@ -4386,21 +4404,47 @@ impl SettingsAppView {
                                 .gap(px(8.0))
                                 .flex_wrap()
                                 .children(guide_items.iter().enumerate().map(|(gi, (code_tok, title, hint))| {
+                                    let hover_key = format!("guide:{gi}");
+                                    let is_hovered = self
+                                        .ui_strings
+                                        .get("_gst_hover_guide")
+                                        .map(|s| s == &hover_key)
+                                        .unwrap_or(false);
+                                    let hk_enter = hover_key.clone();
                                     h_flex()
+                                        .id(SharedString::from(format!("gst-guide-card-{gi}")))
                                         .w(px(214.0))
                                         .p(px(10.0))
                                         .rounded(px(9.0))
                                         .bg(pal.surface_elevated)
                                         .border_1()
-                                        .border_color(pal.border_hairline)
+                                        .border_color(if is_hovered {
+                                            pal.accent_border
+                                        } else {
+                                            pal.border_hairline
+                                        })
                                         .gap(px(10.0))
                                         .items_center()
+                                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                            if *hovered {
+                                                this.ui_strings.insert("_gst_hover_guide".into(), hk_enter.clone());
+                                                cx.notify();
+                                            } else if this.ui_strings.get("_gst_hover_guide").map(String::as_str) == Some(hk_enter.as_str()) {
+                                                this.ui_strings.remove("_gst_hover_guide");
+                                                cx.notify();
+                                            }
+                                        }))
                                         .child(render_gesture_stroke_preview(
                                             SharedString::from(format!("gst-guide-anim-{gi}")),
                                             code_tok,
-                                            56.0,
-                                            38.0,
-                                            true,
+                                            GesturePreviewOptions {
+                                                width: 58.0,
+                                                height: 38.0,
+                                                animate: is_hovered,
+                                                dimmed: false,
+                                                highlighted: is_hovered,
+                                                show_studio_grid: false,
+                                            },
                                             pal,
                                         ))
                                         .child(
@@ -4417,7 +4461,7 @@ impl SettingsAppView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.4))
+                                                        .text_size(px(11.8))
                                                         .text_color(pal.text_muted)
                                                         .child(*hint),
                                                 ),
@@ -5157,16 +5201,21 @@ impl SettingsAppView {
                                         .when(is_narrow, |d| d.flex_col())
                                         .when(!is_narrow, |d| d.flex_row().items_center())
                                         .gap(px(14.0))
-                                        // 左侧：188×96 GPU 实时动态手势轨迹预览舞台
+                                        // 左侧：192×100 GPU 演播室动态手势预览舞台（含微点阵背景 + 4 段丝滑流光）
                                         .child(render_gesture_stroke_preview(
                                             SharedString::from(format!(
                                                 "gst-ed-stage-{}",
                                                 cur_code_preview
                                             )),
                                             &cur_code_preview,
-                                            188.0,
-                                            96.0,
-                                            true,
+                                            GesturePreviewOptions {
+                                                width: 192.0,
+                                                height: 100.0,
+                                                animate: true,
+                                                dimmed: false,
+                                                highlighted: is_screen_recording,
+                                                show_studio_grid: true,
+                                            },
                                             pal,
                                         ))
                                         // 右侧：WGestures 2 屏幕直接绘制主控区
@@ -6180,6 +6229,7 @@ impl SettingsAppView {
                                 let instant = m.get("instantExecute").and_then(Value::as_bool).unwrap_or(false);
                                 let silent = m.get("silentToast").and_then(Value::as_bool).unwrap_or(false);
                                 let action_val = m.get("action").cloned().unwrap_or_else(|| json!({}));
+                                let atype = action_val.get("type").and_then(Value::as_i64).unwrap_or(-1);
                                 let (aname, abdg, adet) = format_gesture_action_summary(&action_val, &self.domains);
                                 let adesc = action_val
                                     .get("description")
@@ -6217,13 +6267,31 @@ impl SettingsAppView {
                                 let code_edit = code.clone();
                                 let action_edit = action_val.clone();
 
+                                let row_hover_key = format!("{active_profile_name}:{orig_idx}");
+                                let is_row_hovered = self
+                                    .ui_strings
+                                    .get("_gst_hover_row")
+                                    .map(|s| s == &row_hover_key)
+                                    .unwrap_or(false);
+                                let rhk_enter = row_hover_key.clone();
+
                                 div()
+                                    .id(SharedString::from(format!("gst-rule-row-{orig_idx}")))
                                     .w_full()
                                     .px(px(6.0))
                                     .py(px(8.0))
                                     .rounded(px(R_CONTROL))
                                     .when(row_idx > 0, |r| r.border_t_1().border_color(pal.divider))
                                     .hover(move |s| s.bg(pal.wash))
+                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                        if *hovered {
+                                            this.ui_strings.insert("_gst_hover_row".into(), rhk_enter.clone());
+                                            cx.notify();
+                                        } else if this.ui_strings.get("_gst_hover_row").map(String::as_str) == Some(rhk_enter.as_str()) {
+                                            this.ui_strings.remove("_gst_hover_row");
+                                            cx.notify();
+                                        }
+                                    }))
                                     .flex()
                                     .when(is_narrow, |d| d.flex_col())
                                     .when(!is_narrow, |d| d.flex_row().items_center().justify_between())
@@ -6232,16 +6300,21 @@ impl SettingsAppView {
                                         h_flex()
                                             .flex_1()
                                             .min_w_0()
-                                            .gap(px(10.0))
+                                            .gap(px(12.0))
                                             .items_center()
                                             .child(render_gesture_stroke_preview(
                                                 SharedString::from(format!(
                                                     "gst-row-anim-{active_profile_name}-{orig_idx}-{code}"
                                                 )),
                                                 &code,
-                                                68.0,
-                                                42.0,
-                                                true,
+                                                GesturePreviewOptions {
+                                                    width: 64.0,
+                                                    height: 40.0,
+                                                    animate: is_row_hovered,
+                                                    dimmed: !enabled,
+                                                    highlighted: is_row_hovered,
+                                                    show_studio_grid: false,
+                                                },
                                                 pal,
                                             ))
                                             .child(
@@ -6270,8 +6343,17 @@ impl SettingsAppView {
                                                                 false,
                                                                 pal,
                                                             ))
-                                                            .child(micro_tag(abdg, true, pal))
-                                                            .when(instant, |r| r.child(micro_tag("即时", false, pal)))
+                                                            .child(calm_dot_badge(
+                                                                abdg,
+                                                                match atype {
+                                                                    0 => pal.accent,
+                                                                    2 => pal.success,
+                                                                    3 => pal.warning,
+                                                                    _ => pal.text_muted,
+                                                                },
+                                                                pal,
+                                                            ))
+                                                            .when(instant, |r| r.child(calm_dot_badge("即时", pal.warning, pal)))
                                                             .when(silent, |r| r.child(micro_tag("静默", false, pal))),
                                                     )
                                                     .child(
@@ -6297,6 +6379,7 @@ impl SettingsAppView {
                                             .flex_shrink_0()
                                             .child(
                                                 Switch::new(SharedString::from(format!("gst-m-sw-{orig_idx}")))
+                                                    .small()
                                                     .checked(enabled)
                                                     .on_change(cx.listener(move |this, next_en, _, cx| {
                                                         let mut next_maps = maps_sw.clone();

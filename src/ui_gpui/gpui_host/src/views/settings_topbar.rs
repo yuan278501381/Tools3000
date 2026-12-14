@@ -34,7 +34,7 @@ use crate::theme_bridge::{
 };
 use crate::ui_primitives::{
     floating_shadows, pill_shadows, segmented_item, segmented_track, titlebar_clickable,
-    tools3000_brand_logo_framed, BTN_H_COMPACT, R_CARD, R_CONTROL, TITLEBAR_H,
+    tools3000_brand_logo, BTN_H_COMPACT, R_CARD, R_CONTROL, TITLEBAR_H,
 };
 
 use super::SettingsAppView;
@@ -394,31 +394,70 @@ impl SettingsAppView {
             .text_color(pal.text_secondary),
         );
 
-        let brand_cluster = h_flex()
-            .gap(px(8.0))
+        let elevated = self.elevated;
+        // Calm Technology 瑞士微盾胶囊：中性微灰底 + 炭黑文字 + 仅盾牌图标带语义色，告别顶栏刺眼大蓝框
+        let priv_badge = h_flex()
+            .id("titlebar-priv-badge")
+            .px(px(6.5))
+            .py(px(1.5))
+            .rounded(px(99.0))
+            .gap(px(4.0))
             .items_center()
-            // 复刻 WebView2 TitleBar 24x24 精雕微晶底托 + 官方红 T 矢量 Logo，稳坐最左上角零遮挡
-            .child(tools3000_brand_logo_framed(pal, 24.0, 14.5))
+            .flex_shrink_0()
+            .bg(pal.control_track)
+            .border_1()
+            .border_color(pal.border_hairline)
+            .tooltip(move |w, cx| {
+                Tooltip::new(if elevated {
+                    "当前已以管理员权限运行，手势与快捷键可穿透任务管理器等高权限窗口"
+                } else {
+                    "当前以标准用户权限运行，可在常规设置中开启管理员权限运行"
+                })
+                .build(w, cx)
+            })
+            .child(lucide_svg("shield", 11.0).text_color(if elevated {
+                pal.accent_text
+            } else {
+                pal.text_muted
+            }))
             .child(
                 div()
-                    .text_size(px(13.2))
+                    .text_size(px(11.8))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if elevated {
+                        pal.text_secondary
+                    } else {
+                        pal.text_muted
+                    })
+                    .child(if elevated { "管理员" } else { "标准" }),
+            );
+
+        let brand_cluster = h_flex()
+            .gap(px(7.5))
+            .items_center()
+            // 无框大气官方红 T 矢量 Logo（与托盘、搜索、待办顶栏完全统一）+ 权限胶囊紧跟标题
+            .child(tools3000_brand_logo(19.0))
+            .child(
+                div()
+                    .text_size(px(13.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(pal.text_primary)
                     .child("Tools3000"),
-            );
+            )
+            .child(priv_badge);
 
         if collapsed {
-            // 收起态：保留 Logo + Tools3000 稳坐左上角，右侧留舒展呼吸间距放置展开按钮
+            // 收起态：保留 Logo + Tools3000 + 权限徽标稳坐左上角，右侧留舒展呼吸间距放置展开按钮
             h_flex()
                 .items_center()
                 .gap(px(10.0))
                 .child(brand_cluster)
                 .child(toggle_btn)
         } else {
-            // 展开态（方案 B）：容器宽度严格对齐下方 218px 侧栏右缘（扣除 TitleBar 约 12px 左内边距），
+            // 展开态（方案 B）：容器宽度严格对齐下方 232px 侧栏右缘（扣除 TitleBar 左内边距），
             // 收起按钮精准停靠在侧栏交界线处，视觉主次与几何对齐达到世界级基准
             h_flex()
-                .w(px(196.0))
+                .w(px(214.0))
                 .items_center()
                 .justify_between()
                 .child(brand_cluster)
@@ -450,11 +489,11 @@ impl SettingsAppView {
         };
 
         let canonical_accent = normalize_accent_id(&self.accent);
-        let accent_dot_hex = ACCENT_PRESETS
+        let accent_dot_color = ACCENT_PRESETS
             .iter()
             .find(|p| p.id == canonical_accent)
-            .map(|p| if pal.dark { p.dark_hex } else { p.hex })
-            .unwrap_or(pal.accent_hex);
+            .map(|p| crate::theme_bridge::calibrated_rgb(p.swatch_hex))
+            .unwrap_or(pal.accent);
 
         let lang_trigger_tip = format!("界面语言：{lang_pill_label}（点击展开 16 语种与自定义语言包）");
         let theme_trigger_tip = format!(
@@ -619,12 +658,12 @@ impl SettingsAppView {
                         pal.text_muted
                     }),
                 )
-                // 强调色宝石预览小圆点（1:1 对标 WebView2 TitleBar.tsx:488）
+                // 强调色宝石预览小圆点（1:1 对标 WebView2 TitleBar.tsx:488 + Per-Monitor ICC 校准）
                 .child(
                     div()
                         .size(px(8.0))
                         .rounded(px(99.0))
-                        .bg(rgb(accent_dot_hex))
+                        .bg(accent_dot_color)
                         .border_1()
                         .border_color(if pal.dark {
                             hex_alpha(0xFFFFFF, 0x3A)
@@ -1232,7 +1271,7 @@ impl SettingsAppView {
             for spec in pair {
                 let selected = canonical_accent == spec.id;
                 let aid_s = spec.id.to_string();
-                let dot_hex = if pal.dark { spec.dark_hex } else { spec.hex };
+                let dot_color = crate::theme_bridge::calibrated_rgb(spec.swatch_hex);
 
                 row = row.child(
                     h_flex()
@@ -1273,7 +1312,8 @@ impl SettingsAppView {
                                 .size(px(15.0))
                                 .flex_shrink_0()
                                 .rounded(px(99.0))
-                                .bg(rgb(dot_hex))
+                                .bg(dot_color)
+                                .shadow(pill_shadows(pal.dark))
                                 .flex()
                                 .items_center()
                                 .justify_center()

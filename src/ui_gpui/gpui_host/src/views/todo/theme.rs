@@ -12,11 +12,11 @@
 use std::path::PathBuf;
 
 use gpui_kit::{
-    canvas, div, img, point, px, rgb, rgba, Bounds, Hsla, IntoElement, ObjectFit, ParentElement as _,
+    canvas, div, img, point, px, rgba, Bounds, Hsla, IntoElement, ObjectFit, ParentElement as _,
     PathBuilder, Styled as _, StyledImage as _, Window,
 };
 
-use crate::theme_bridge::{hex_alpha, GpuiPalette};
+use crate::theme_bridge::{calibrated_rgb as rgb, hex_alpha, GpuiPalette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListThemeKind {

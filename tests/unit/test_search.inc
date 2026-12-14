@@ -7592,3 +7592,107 @@ TEST(FileIndexStoreTest, BatchSubtreeUpdatesCoalesceDirectoryTierChangesAndPrune
     ASSERT_NE(store.find(22), nullptr);
     EXPECT_EQ(store.find(22)->pathTier(), tools3000::service::kPathTierPrimaryUser);
 }
+
+TEST(ViewportSessionTest, DirectChunkedAndCompactSorted4BSupportEmptyBrowseGlobalSortAndRelease) {
+    auto parser = std::make_shared<MftParser>();
+    std::vector<FileRecordInit> records;
+    records.reserve(260);
+
+    // 根目录 + 250 个文件（覆盖不同体积、修改时间、名称与隐藏属性）
+    {
+        FileRecordInit dir{};
+        dir.fileReferenceNumber = 100;
+        dir.parentFileReferenceNumber = 0;
+        dir.fileName = L"Projects";
+        dir.isDirectory = true;
+        dir.fileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+        dir.lastWriteTime = 133500000000000000ULL;
+        records.push_back(std::move(dir));
+    }
+    for (int i = 0; i < 250; ++i) {
+        FileRecordInit rec{};
+        rec.fileReferenceNumber = static_cast<uint64_t>(1000 + i);
+        rec.parentFileReferenceNumber = 100;
+        rec.fileName = L"item_" + std::to_wstring(1000 - i) + (i % 2 == 0 ? L".txt" : L".bin");
+        rec.isDirectory = false;
+        rec.fileAttributes = (i == 7) ? (FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_HIDDEN) : FILE_ATTRIBUTE_ARCHIVE;
+        rec.fileSize = static_cast<uint64_t>(i + 1) * 1024ULL;
+        rec.lastWriteTime = 133500000000000000ULL + static_cast<uint64_t>(i) * 10000000ULL;
+        rec.creationTime = rec.lastWriteTime;
+        records.push_back(std::move(rec));
+    }
+    ASSERT_TRUE(parser->importSnapshot(std::move(records), 100, 0x12345678));
+
+    auto& vpStore = tools3000::service::viewport::ViewportSessionStore::instance();
+    vpStore.clearAll();
+
+    // 1. 模式 A：空查询 DirectChunked 零拷贝分块直通（排除隐藏文件）
+    SearchExcludeOptions exOpts;
+    exOpts.excludeHidden = true;
+    MftParser::DirectVolumeChunkTable tbl;
+    ASSERT_TRUE(parser->BuildDirectChunkTable(exOpts, {}, tbl));
+    EXPECT_EQ(tbl.totalLive, 250u);  // 1 目录 + 250 文件 - 1 隐藏文件 = 250
+
+    std::vector<std::shared_ptr<MftParser>> vols = {parser};
+    std::vector<MftParser::DirectVolumeChunkTable> tables = {tbl};
+    const uint64_t sidDirect = vpStore.storeDirectChunkedSession(
+        L"S-1-5-21-test", true, false, 1, vols, exOpts, std::move(tables));
+    EXPECT_EQ(vpStore.activeMode(), tools3000::service::viewport::ViewportSessionMode::DirectChunked);
+    EXPECT_EQ(vpStore.activeEntryCount(), 250u);
+
+    auto page0 = vpStore.fetchPage(sidDirect, 0, 64, L"S-1-5-21-test", nullptr, false);
+    ASSERT_TRUE(page0.found && !page0.stale);
+    EXPECT_EQ(page0.totalMatched, 250u);
+    EXPECT_EQ(page0.items.size(), 64u);
+
+    auto tailPage = vpStore.fetchPage(sidDirect, 240, 64, L"S-1-5-21-test", nullptr, false);
+    ASSERT_TRUE(tailPage.found && !tailPage.stale);
+    EXPECT_EQ(tailPage.items.size(), 10u);
+    EXPECT_EQ(tailPage.totalMatched, 250u);
+
+    // 1b. 非管理员 ACL 跳过尾部项时：必须自动回填并精确收紧 totalMatched，杜绝尾部永久骨架行
+    {
+        tools3000::service::pipe_auth::PipeClientAuthSession restricted{};
+        restricted.isAdmin = false;
+        restricted.usersRootPrefix = L"c:\\";
+        restricted.userProfilePrefix = L"c:\\other\\";
+        auto filteredTail = vpStore.fetchPage(sidDirect, 240, 64, L"S-1-5-21-test", &restricted, false);
+        ASSERT_TRUE(filteredTail.found && !filteredTail.stale);
+        EXPECT_EQ(filteredTail.items.size(), 0u);
+        EXPECT_EQ(filteredTail.totalMatched, 240u);
+    }
+
+    // 2. 模式 B：全局按体积降序 CompactSorted4B（仅 4 字节/行）
+    std::vector<ViewportSlotHit> hits;
+    parser->CollectViewportSlots(0, L".txt", exOpts, {}, {}, hits);
+    EXPECT_EQ(hits.size(), 125u);  // 偶数索引 0,2,...,248 共 125 个 .txt
+
+    std::vector<ViewportSortKeyEntry> keys(hits.size());
+    parser->ExtractViewportSortKeys(
+        hits, 0, hits.size(), ViewportSortField::Size, false, nullptr, nullptr, keys);
+    ASSERT_TRUE(tools3000::service::viewport::sortViewportKeysParallel(
+        keys, ViewportSortField::Size, /*ascending=*/false, false, {}));
+
+    const uint64_t sidSorted = vpStore.storeSortedSessionFromKeys(
+        L"S-1-5-21-test", true, false, 2, ViewportSortField::Size, false, vols, keys);
+    EXPECT_EQ(vpStore.activeMode(), tools3000::service::viewport::ViewportSessionMode::CompactSorted4B);
+    EXPECT_EQ(keys.size(), 0u);  // 排序键缓冲已立刻归还
+
+    // 旧会话已自动失效
+    auto oldCheck = vpStore.fetchPage(sidDirect, 0, 16, L"S-1-5-21-test", nullptr, false);
+    EXPECT_TRUE(oldCheck.stale);
+
+    // 新会话第 0 条应为体积最大的 .txt (i=248 -> 249 KiB)
+    auto sortedP0 = vpStore.fetchPage(sidSorted, 0, 16, L"S-1-5-21-test", nullptr, false);
+    ASSERT_TRUE(sortedP0.found && !sortedP0.stale);
+    ASSERT_EQ(sortedP0.items.size(), 16u);
+    EXPECT_EQ(sortedP0.items[0].fileSize, 249ULL * 1024ULL);
+    EXPECT_GE(sortedP0.items[0].fileSize, sortedP0.items[1].fileSize);
+    EXPECT_GE(sortedP0.items[1].fileSize, sortedP0.items[15].fileSize);
+
+    // 3. 关闭会话后立即释放归零
+    EXPECT_TRUE(vpStore.closeSession(sidSorted, L"S-1-5-21-test"));
+    EXPECT_EQ(vpStore.activeEntryCount(), 0u);
+    vpStore.clearAll();
+}
+

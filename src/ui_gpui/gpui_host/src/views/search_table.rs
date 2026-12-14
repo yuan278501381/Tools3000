@@ -1,27 +1,34 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// search_table.rs — Tools3000 Everything 旗舰级高密度多列表格引擎
+// search_table.rs — Tools3000 旗舰级 Everything + Spotlight 虚拟多列表格引擎
 //
-// 核心能力（高内聚、零硬编码、0 Emoji）：
-//   1. 8 列单一事实源 (SearchColumn)：默认 4 列 (名称 / 路径 / 大小 / 修改日期)
-//      + 4 可选列 (创建日期 / 扩展名 / 类型 / 匹配摘要)，Name 必选防全空；
-//   2. 弹性自适应列宽引擎 + 手动 8px 拖拽手柄 + 双击分割线按内容 Auto-Fit
-//      + `%LOCALAPPDATA%\Tools3000\search_columns.json` 容错持久化；
-//   3. 右键表头 & 表头右端极克制图标按钮唤起不透明 `.occlude()` 列选择浮卡；
-//   4. 7 列全字段升降序排序（保留 topHitPinned 置顶保护与清晰中文类型分类）；
-//   5. 高密度单行斑马纹 + 选中态主色微高亮与 3px 左指示条 + 全文 1 行摘要保底。
+// 核心架构（高内聚、零硬编码、0 Emoji、世界级美学与双轴物理滚动隔离）：
+//   1. 48+ 统一列模型 (`TableColId`)：
+//      - 默认 7 列（Schema v3 无损迁移）：名称 / 路径 / 大小 / 打开次数 / 修改日期 / 创建日期 / 扩展名；
+//      - 支持全部 11 个 Tier 1 核心列 + 37 个 Tier 2 Shell 扩展属性 + Tier 3 任意 `System.*` 动态属性；
+//      - 1:1 跟手列宽拖拽 + 5px 防误触表头拖拽重排 + 3 态点击排序（默认向 -> 反向 -> 恢复相关性）；
+//   2. 旧版图 2 级视觉质感（雪白通透画布 + 圆角悬浮行 + 双色高亮 + 独立多行全文代码块卡片）：
+//      - 标准 36px / 紧凑 31px / 舒适 42px 三档行高，文件名 13.5px 饱满字重；
+//      - 文件名柔蓝底块高亮 + 正文摘要暖琥珀荧光笔高亮 + 全量 1~5 行内嵌代码块（行号点击即复制）；
+//   3. 物理双轴滚动彻底隔离（0 `.overflow_x_scroll()` 垂直滚轮劫持）：
+//      - 普通鼠标滚轮 100% 锁死纵向滚动并 `stop_propagation()`，滚到顶/底也绝不横向飘移 1px；
+//      - 仅 `Shift+滚轮` / 触摸板原生水平分量 / 拖拽底部横滚条才触发受控横向偏移 (`hscroll_px`)；
+//   4. 统一纵滚引擎 + 贴窗最右缘 14px 专属槽 4 态自适应微晶胶囊滚动条：
+//      - 支持千万级等高 `f64` 虚拟视口 + 多行全文摘要精确变高前缀和滚动；
+//      - 0 压字、静默 4px -> 表体悬停 6px -> 滚槽悬停 11px -> 拖拽 12px 主题色 + `#行号/总数` 定位浮标。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering as AtomicOrdering;
 
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, hsla, point, px, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div, hsla, px, ClipboardItem, Context, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -29,46 +36,416 @@ use crate::assets_icons::lucide_svg;
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{flat_divider, floating_shadows, R_CHIP, R_CONTROL, R_OVERLAY};
 
-use super::{render_highlighted_text, visual_for_category, SearchAppView, SearchHit};
+use super::search_properties::{
+    compute_local_extended_property, find_extended_property_spec, resolve_any_column_text,
+    ViewportPropertyCache,
+};
+use super::{
+    format_relative_dir_in_scope, format_thousands_u64, render_highlighted_text,
+    render_snippet_highlighted_text, visual_for_category, SearchAppView, SearchHit,
+};
 
-/// 表头固定高度（紧凑干练，对标 Everything / Windows 11 资源管理器）
-pub const TABLE_HEADER_HEIGHT: f32 = 30.0;
-/// 表头最右侧列设置小按钮槽位宽（同时兼作表体纵滚条呼吸留白区，防止数值被滚动条遮挡）
+/// 服务端虚拟视口每页行数（单页 <= 128 行，< 1~3 ms 管道传输）
+pub const VIEWPORT_PAGE_SIZE: usize = 128;
+/// 前端 LRU 页缓存上限（16 页 × 128 行 = 2,048 行，恒定 < 1.5 MB RAM，适配任意文件规模无上限）
+pub const VIEWPORT_MAX_CACHED_PAGES: usize = 16;
+
+/// 表头固定高度（轻盈通透，对标 Everything / Windows 11 资源管理器）
+pub const TABLE_HEADER_HEIGHT: f32 = 32.0;
+/// 表头右端列设置按钮宽度
 pub const COLUMN_SETTINGS_BTN_W: f32 = 28.0;
-/// 未开启 `Snippet` 列时，全文命中行下方附带 1 行正文摘要的额外行高
-pub const INLINE_SNIPPET_EXTRA_H: f32 = 20.0;
+/// 贴窗最右缘独立纵向滚动条槽宽（0 压字 + 14px 费茨定律易抓热区）
+pub const SCROLLBAR_GUTTER_W: f32 = 14.0;
+/// 底部横向滚动条槽高（仅横向溢出时显示）
+pub const HSCROLL_GUTTER_H: f32 = 12.0;
 
-const COLUMNS_CONFIG_SCHEMA_VERSION: u32 = 1;
+const COLUMNS_CONFIG_SCHEMA_VERSION: u32 = 3;
 const COLUMNS_CONFIG_FILE_NAME: &str = "search_columns.json";
+const COLUMN_REORDER_DRAG_THRESHOLD_PX: f32 = 5.0;
 
-/// 按列表密度设置返回单行基准高度（高密度 Everything 旗舰尺度）
-pub fn row_height_for_density(density: &str) -> f32 {
-    match density {
-        "compact" => 25.0,
-        "comfortable" => 34.0,
-        _ => 29.0,
+// ─────────────────────────────────────────────────────────────────────────────
+// 全规模自适应前端虚拟分页缓存（0 硬编码行数上限，恒定 O(1) 内存 + 尾页自动防骨架）
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Default)]
+pub struct VirtualViewportStore {
+    pub active: bool,
+    pub session_id: u64,
+    pub session_mode: String,
+    pub service_total: usize,
+    pub pinned_prefix: Vec<SearchHit>,
+    pub pages: HashMap<usize, Vec<SearchHit>>,
+    page_lru: VecDeque<usize>,
+    pub pages_in_flight: HashSet<usize>,
+    pub stale_reopen_dispatched: bool,
+}
+
+impl VirtualViewportStore {
+    pub fn reset(&mut self) {
+        self.active = false;
+        self.session_id = 0;
+        self.session_mode.clear();
+        self.service_total = 0;
+        self.pinned_prefix.clear();
+        self.pinned_prefix.shrink_to_fit();
+        self.pages.clear();
+        self.pages.shrink_to_fit();
+        self.page_lru.clear();
+        self.page_lru.shrink_to_fit();
+        self.pages_in_flight.clear();
+        self.stale_reopen_dispatched = false;
+    }
+
+    pub fn install_open(
+        &mut self,
+        session_id: u64,
+        session_mode: String,
+        total_matched: usize,
+        pinned: Vec<SearchHit>,
+        first_page: Vec<SearchHit>,
+    ) {
+        self.active = true;
+        self.session_id = session_id;
+        self.session_mode = session_mode;
+        self.service_total = total_matched;
+        self.pinned_prefix = pinned;
+        self.pages.clear();
+        self.page_lru.clear();
+        self.pages_in_flight.clear();
+        self.stale_reopen_dispatched = false;
+        if !first_page.is_empty() {
+            self.insert_page(0, first_page);
+        }
+    }
+
+    #[inline]
+    pub fn total_len(&self) -> usize {
+        self.pinned_prefix.len().saturating_add(self.service_total)
+    }
+
+    pub fn get(&self, row_idx: usize) -> Option<&SearchHit> {
+        let p_len = self.pinned_prefix.len();
+        if row_idx < p_len {
+            return self.pinned_prefix.get(row_idx);
+        }
+        let svc_idx = row_idx - p_len;
+        if svc_idx >= self.service_total {
+            return None;
+        }
+        let page_idx = svc_idx / VIEWPORT_PAGE_SIZE;
+        let in_page = svc_idx % VIEWPORT_PAGE_SIZE;
+        self.pages.get(&page_idx)?.get(in_page)
+    }
+
+    pub fn insert_page(&mut self, page_idx: usize, items: Vec<SearchHit>) {
+        self.pages_in_flight.remove(&page_idx);
+        let page_start = page_idx.saturating_mul(VIEWPORT_PAGE_SIZE);
+        let is_tail_page = page_start.saturating_add(VIEWPORT_PAGE_SIZE) >= self.service_total;
+        let expected_len = self
+            .service_total
+            .saturating_sub(page_start)
+            .min(VIEWPORT_PAGE_SIZE);
+        if is_tail_page && items.len() < expected_len {
+            let tightened = page_start.saturating_add(items.len());
+            self.tighten_service_total(tightened);
+        }
+        if page_start < self.service_total || !items.is_empty() {
+            self.pages.insert(page_idx, items);
+            if let Some(pos) = self.page_lru.iter().position(|&p| p == page_idx) {
+                self.page_lru.remove(pos);
+            }
+            self.page_lru.push_back(page_idx);
+            while self.page_lru.len() > VIEWPORT_MAX_CACHED_PAGES {
+                if let Some(evict) = self.page_lru.pop_front() {
+                    if evict != page_idx {
+                        self.pages.remove(&evict);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 服务端真实 EOF 回缩或末页不足时立即收紧 `service_total` 并剔除越界页，彻底杜绝尾部永久骨架行
+    pub fn tighten_service_total(&mut self, next_total: usize) {
+        self.service_total = next_total;
+        if next_total == 0 {
+            self.pages.clear();
+            self.page_lru.clear();
+            return;
+        }
+        let max_valid_page = (next_total - 1) / VIEWPORT_PAGE_SIZE;
+        self.pages.retain(|&p, _| p <= max_valid_page);
+        self.page_lru.retain(|&p| p <= max_valid_page);
+    }
+
+    pub fn missing_pages_for_range(&self, row_range: Range<usize>) -> Vec<usize> {
+        if !self.active || self.session_id == 0 || self.service_total == 0 {
+            return Vec::new();
+        }
+        let p_len = self.pinned_prefix.len();
+        if row_range.end <= p_len {
+            return Vec::new();
+        }
+        let svc_start = row_range.start.saturating_sub(p_len);
+        let svc_end = row_range
+            .end
+            .saturating_sub(p_len)
+            .min(self.service_total);
+        if svc_start >= svc_end {
+            return Vec::new();
+        }
+        let max_page = (self.service_total - 1) / VIEWPORT_PAGE_SIZE;
+        let first_p = (svc_start / VIEWPORT_PAGE_SIZE).saturating_sub(1);
+        let last_p = ((svc_end - 1) / VIEWPORT_PAGE_SIZE)
+            .saturating_add(1)
+            .min(max_page);
+
+        let mut missing = Vec::new();
+        for p in first_p..=last_p {
+            if !self.pages.contains_key(&p) && !self.pages_in_flight.contains(&p) {
+                missing.push(p);
+            }
+        }
+        missing
+    }
+
+    pub fn update_path_in_cache(&mut self, target_path: &str, mut f: impl FnMut(&mut SearchHit)) {
+        for h in &mut self.pinned_prefix {
+            if h.path == target_path {
+                f(h);
+            }
+        }
+        for page in self.pages.values_mut() {
+            for h in page.iter_mut() {
+                if h.path == target_path {
+                    f(h);
+                }
+            }
+        }
+    }
+
+    pub fn collect_sample_hits(&self, max_items: usize) -> Vec<SearchHit> {
+        let mut out = Vec::with_capacity(max_items.min(256));
+        for h in &self.pinned_prefix {
+            if out.len() >= max_items {
+                return out;
+            }
+            out.push(h.clone());
+        }
+        let mut page_keys: Vec<usize> = self.pages.keys().copied().collect();
+        page_keys.sort_unstable();
+        for pk in page_keys {
+            if let Some(items) = self.pages.get(&pk) {
+                for h in items {
+                    if out.len() >= max_items {
+                        return out;
+                    }
+                    out.push(h.clone());
+                }
+            }
+        }
+        out
     }
 }
 
-/// 搜索表格全部 8 列枚举（单一事实源）
+// ─────────────────────────────────────────────────────────────────────────────
+// 高精度 f64 纵滚（等高千万行 + 变高全文摘要双模）与显式横滚状态机
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy)]
+pub struct VScrollDrag {
+    pub start_y: f32,
+    pub start_pos: f64,
+    pub track_h: f32,
+    pub thumb_h: f32,
+    pub max_scroll: f64,
+    pub is_var_height: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HScrollDrag {
+    pub start_x: f32,
+    pub start_px: f32,
+    pub track_w: f32,
+    pub thumb_w: f32,
+    pub max_scroll_px: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct VScrollMetrics {
+    pub viewport_rows: f64,
+    pub max_top_row: f64,
+    pub clamped_pos: f64,
+    pub first_row: usize,
+    pub visible_end: usize,
+    pub sub_row_px: f32,
+    pub thumb_h: f32,
+    pub thumb_top: f32,
+    pub scrollable: bool,
+}
+
+/// 纯 f64 亚像素等高虚拟视口坐标计算（支持 5,000 万+ 行零抖动精确滚动）
+pub fn compute_vscroll_metrics(
+    total_rows: usize,
+    viewport_h: f32,
+    row_h: f32,
+    scroll_row_pos: f64,
+) -> VScrollMetrics {
+    let safe_row_h = row_h.max(16.0);
+    let safe_vp_h = viewport_h.max(safe_row_h);
+    let viewport_rows = (safe_vp_h as f64) / (safe_row_h as f64);
+    let max_top_row = ((total_rows as f64) - viewport_rows).max(0.0);
+    let clamped_pos = if scroll_row_pos.is_finite() {
+        scroll_row_pos.clamp(0.0, max_top_row)
+    } else {
+        0.0
+    };
+    let first_row = clamped_pos.floor() as usize;
+    let sub_row_px = (clamped_pos.fract() as f32) * safe_row_h;
+    let visible_count = (viewport_rows.ceil() as usize).saturating_add(2);
+    let visible_end = first_row.saturating_add(visible_count).min(total_rows);
+    let scrollable = max_top_row > 0.01;
+    let thumb_h = if scrollable && total_rows > 0 {
+        (((viewport_rows / (total_rows as f64)) * (safe_vp_h as f64)) as f32)
+            .clamp(32.0, safe_vp_h.max(32.0))
+    } else {
+        safe_vp_h
+    };
+    let travel = (safe_vp_h - thumb_h).max(0.0);
+    let thumb_top = if scrollable && travel > 0.0 {
+        ((clamped_pos / max_top_row) * (travel as f64)) as f32
+    } else {
+        0.0
+    };
+    VScrollMetrics {
+        viewport_rows,
+        max_top_row,
+        clamped_pos,
+        first_row,
+        visible_end,
+        sub_row_px,
+        thumb_h,
+        thumb_top,
+        scrollable,
+    }
+}
+
+/// 变高全文摘要行单行总像素高度估算（与实际布局 1:1 匹配）
+pub fn snippet_card_extra_height(snippet_count: usize) -> f32 {
+    if snippet_count == 0 {
+        return 0.0;
+    }
+    let lines = snippet_count.min(5) as f32;
+    // 上间距 4 + 卡片内边距 10 + 每行 22 + 行间 gap 3*(lines-1) + 下呼吸 7
+    4.0 + 10.0 + lines * 22.0 + (lines - 1.0).max(0.0) * 3.0 + 7.0
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct VarVScrollMetrics {
+    #[allow(dead_code)]
+    pub total_h: f64,
+    pub max_scroll_px: f64,
+    pub clamped_px: f64,
+    pub first_row: usize,
+    pub visible_end: usize,
+    pub sub_top_px: f32,
+    pub thumb_h: f32,
+    pub thumb_top: f32,
+    pub scrollable: bool,
+}
+
+/// 变高前缀和虚拟视口定位（供多行全文代码块卡片使用，O(log N) 二分定位 + 0 裁切）
+pub fn compute_var_vscroll_metrics(
+    prefix_tops: &[f64],
+    viewport_h: f32,
+    scroll_px: f64,
+) -> VarVScrollMetrics {
+    let n = prefix_tops.len().saturating_sub(1);
+    let safe_vp = (viewport_h.max(40.0)) as f64;
+    let total_h = prefix_tops.last().copied().unwrap_or(0.0);
+    let max_scroll_px = (total_h - safe_vp).max(0.0);
+    let clamped_px = if scroll_px.is_finite() {
+        scroll_px.clamp(0.0, max_scroll_px)
+    } else {
+        0.0
+    };
+    let first_row = if n == 0 {
+        0
+    } else {
+        let pos = prefix_tops.partition_point(|&top| top <= clamped_px);
+        pos.saturating_sub(1).min(n - 1)
+    };
+    let sub_top_px = if n == 0 {
+        0.0
+    } else {
+        (clamped_px - prefix_tops[first_row]).max(0.0) as f32
+    };
+    let bottom_px = clamped_px + safe_vp + 80.0;
+    let visible_end = if n == 0 {
+        0
+    } else {
+        let pos = prefix_tops.partition_point(|&top| top < bottom_px);
+        pos.clamp(first_row + 1, n)
+    };
+    let scrollable = max_scroll_px > 0.5;
+    let thumb_h = if scrollable && total_h > 0.0 {
+        (((safe_vp / total_h) * safe_vp) as f32).clamp(32.0, viewport_h.max(32.0))
+    } else {
+        viewport_h
+    };
+    let travel = (viewport_h - thumb_h).max(0.0);
+    let thumb_top = if scrollable && travel > 0.0 {
+        ((clamped_px / max_scroll_px) * (travel as f64)) as f32
+    } else {
+        0.0
+    };
+    VarVScrollMetrics {
+        total_h,
+        max_scroll_px,
+        clamped_px,
+        first_row,
+        visible_end,
+        sub_top_px,
+        thumb_h,
+        thumb_top,
+        scrollable,
+    }
+}
+
+/// 按列表密度返回旧版图 2 黄金舒展单行高度（标准 36px / 紧凑 31px / 舒适 42px）
+pub fn row_height_for_density(density: &str) -> f32 {
+    match density {
+        "compact" => 31.0,
+        "comfortable" => 42.0,
+        _ => 36.0,
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 统一列标识模型（Tier 1 11 列 + Tier 2 37 扩展属性 + Tier 3 任意 System.*）
+// ─────────────────────────────────────────────────────────────────────────────
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SearchColumn {
     Name,
     Path,
     Size,
+    RunCount,
     DateModified,
     DateCreated,
+    DateAccessed,
     Extension,
     Type,
+    Attributes,
     Snippet,
 }
 
-/// 单列完整元信息契约
 #[derive(Debug, Clone, Copy)]
 pub struct ColumnSpec {
     pub id: &'static str,
     pub label_zh: &'static str,
+    #[allow(dead_code)]
     pub default_visible: bool,
     pub required: bool,
     pub default_width: f32,
@@ -77,30 +454,35 @@ pub struct ColumnSpec {
     pub autofit_max_width: f32,
     pub flex_weight: f32,
     pub align_right: bool,
+    #[allow(dead_code)]
     pub sortable: bool,
     pub default_sort_asc: bool,
     pub sort_field: Option<&'static str>,
 }
 
-/// 全部 8 列标准顺序
 pub const ALL_COLUMNS: &[SearchColumn] = &[
     SearchColumn::Name,
     SearchColumn::Path,
     SearchColumn::Size,
+    SearchColumn::RunCount,
     SearchColumn::DateModified,
     SearchColumn::DateCreated,
+    SearchColumn::DateAccessed,
     SearchColumn::Extension,
     SearchColumn::Type,
+    SearchColumn::Attributes,
     SearchColumn::Snippet,
 ];
 
-/// 默认显示 4 列（与 Everything 100% 一致）
-#[cfg(test)]
-pub const DEFAULT_VISIBLE_COLUMNS: &[SearchColumn] = &[
+/// 默认显示 7 列（名称 / 路径 / 大小 / 打开次数 / 修改日期 / 创建日期 / 扩展名）
+pub const DEFAULT_VISIBLE_BUILTIN: &[SearchColumn] = &[
     SearchColumn::Name,
     SearchColumn::Path,
     SearchColumn::Size,
+    SearchColumn::RunCount,
     SearchColumn::DateModified,
+    SearchColumn::DateCreated,
+    SearchColumn::Extension,
 ];
 
 impl SearchColumn {
@@ -111,10 +493,10 @@ impl SearchColumn {
                 label_zh: "名称",
                 default_visible: true,
                 required: true,
-                default_width: 260.0,
+                default_width: 240.0,
                 min_width: 120.0,
                 max_width: 960.0,
-                autofit_max_width: 520.0,
+                autofit_max_width: 540.0,
                 flex_weight: 1.0,
                 align_right: false,
                 sortable: true,
@@ -126,11 +508,11 @@ impl SearchColumn {
                 label_zh: "路径",
                 default_visible: true,
                 required: false,
-                default_width: 340.0,
-                min_width: 120.0,
-                max_width: 1280.0,
-                autofit_max_width: 620.0,
-                flex_weight: 1.4,
+                default_width: 290.0,
+                min_width: 110.0,
+                max_width: 1600.0,
+                autofit_max_width: 640.0,
+                flex_weight: 1.45,
                 align_right: false,
                 sortable: true,
                 default_sort_asc: true,
@@ -141,9 +523,9 @@ impl SearchColumn {
                 label_zh: "大小",
                 default_visible: true,
                 required: false,
-                default_width: 92.0,
-                min_width: 68.0,
-                max_width: 220.0,
+                default_width: 86.0,
+                min_width: 72.0,
+                max_width: 240.0,
                 autofit_max_width: 160.0,
                 flex_weight: 0.0,
                 align_right: true,
@@ -151,15 +533,30 @@ impl SearchColumn {
                 default_sort_asc: false,
                 sort_field: Some("size"),
             },
+            Self::RunCount => ColumnSpec {
+                id: "runCount",
+                label_zh: "打开次数",
+                default_visible: true,
+                required: false,
+                default_width: 96.0,
+                min_width: 90.0,
+                max_width: 180.0,
+                autofit_max_width: 132.0,
+                flex_weight: 0.0,
+                align_right: true,
+                sortable: true,
+                default_sort_asc: false,
+                sort_field: Some("runCount"),
+            },
             Self::DateModified => ColumnSpec {
                 id: "modified",
                 label_zh: "修改日期",
                 default_visible: true,
                 required: false,
-                default_width: 146.0,
-                min_width: 126.0,
+                default_width: 142.0,
+                min_width: 124.0,
                 max_width: 260.0,
-                autofit_max_width: 200.0,
+                autofit_max_width: 196.0,
                 flex_weight: 0.0,
                 align_right: true,
                 sortable: true,
@@ -169,25 +566,40 @@ impl SearchColumn {
             Self::DateCreated => ColumnSpec {
                 id: "created",
                 label_zh: "创建日期",
-                default_visible: false,
+                default_visible: true,
                 required: false,
-                default_width: 146.0,
-                min_width: 126.0,
+                default_width: 142.0,
+                min_width: 124.0,
                 max_width: 260.0,
-                autofit_max_width: 200.0,
+                autofit_max_width: 196.0,
                 flex_weight: 0.0,
                 align_right: true,
                 sortable: true,
                 default_sort_asc: false,
                 sort_field: Some("created"),
             },
+            Self::DateAccessed => ColumnSpec {
+                id: "accessed",
+                label_zh: "访问日期",
+                default_visible: false,
+                required: false,
+                default_width: 142.0,
+                min_width: 124.0,
+                max_width: 260.0,
+                autofit_max_width: 196.0,
+                flex_weight: 0.0,
+                align_right: true,
+                sortable: true,
+                default_sort_asc: false,
+                sort_field: Some("accessed"),
+            },
             Self::Extension => ColumnSpec {
                 id: "ext",
                 label_zh: "扩展名",
-                default_visible: false,
+                default_visible: true,
                 required: false,
                 default_width: 78.0,
-                min_width: 64.0,
+                min_width: 72.0,
                 max_width: 180.0,
                 autofit_max_width: 140.0,
                 flex_weight: 0.0,
@@ -201,15 +613,30 @@ impl SearchColumn {
                 label_zh: "类型",
                 default_visible: false,
                 required: false,
-                default_width: 104.0,
-                min_width: 76.0,
-                max_width: 240.0,
-                autofit_max_width: 180.0,
+                default_width: 112.0,
+                min_width: 78.0,
+                max_width: 260.0,
+                autofit_max_width: 200.0,
                 flex_weight: 0.0,
                 align_right: false,
                 sortable: true,
                 default_sort_asc: true,
                 sort_field: Some("type"),
+            },
+            Self::Attributes => ColumnSpec {
+                id: "attributes",
+                label_zh: "属性",
+                default_visible: false,
+                required: false,
+                default_width: 78.0,
+                min_width: 66.0,
+                max_width: 180.0,
+                autofit_max_width: 120.0,
+                flex_weight: 0.0,
+                align_right: false,
+                sortable: true,
+                default_sort_asc: true,
+                sort_field: Some("attributes"),
             },
             Self::Snippet => ColumnSpec {
                 id: "snippet",
@@ -234,10 +661,13 @@ impl SearchColumn {
             "name" => Some(Self::Name),
             "path" => Some(Self::Path),
             "size" => Some(Self::Size),
+            "runcount" | "run_count" | "opencount" => Some(Self::RunCount),
             "modified" | "datemodified" | "date_modified" => Some(Self::DateModified),
             "created" | "datecreated" | "date_created" => Some(Self::DateCreated),
+            "accessed" | "dateaccessed" | "date_accessed" => Some(Self::DateAccessed),
             "ext" | "extension" => Some(Self::Extension),
             "type" => Some(Self::Type),
+            "attributes" | "attr" => Some(Self::Attributes),
             "snippet" => Some(Self::Snippet),
             _ => None,
         }
@@ -254,12 +684,181 @@ impl SearchColumn {
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub fn clamp_width(self, raw: f32) -> f32 {
         let sp = self.spec();
         if !raw.is_finite() {
             return sp.default_width;
         }
         raw.clamp(sp.min_width, sp.max_width)
+    }
+}
+
+/// 统一动态表格列标识（无缝融合 Tier 1 内置列 + Tier 2/3 Windows Shell 扩展属性列）
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TableColId {
+    Builtin(SearchColumn),
+    Extended(String),
+}
+
+pub fn default_visible_col_ids() -> Vec<TableColId> {
+    DEFAULT_VISIBLE_BUILTIN
+        .iter()
+        .map(|&c| TableColId::Builtin(c))
+        .collect()
+}
+
+impl TableColId {
+    pub fn from_raw_id(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(b) = SearchColumn::from_id(trimmed) {
+            return Some(Self::Builtin(b));
+        }
+        if let Some(ext) = find_extended_property_spec(trimmed) {
+            return Some(Self::Extended(ext.id.to_string()));
+        }
+        if super::search_properties::is_valid_custom_system_property_id(trimmed) {
+            return Some(Self::Extended(trimmed.to_string()));
+        }
+        None
+    }
+
+    pub fn id_str(&self) -> &str {
+        match self {
+            Self::Builtin(b) => b.id(),
+            Self::Extended(s) => s.as_str(),
+        }
+    }
+
+    pub fn label_zh(&self) -> String {
+        match self {
+            Self::Builtin(b) => b.label_zh().to_string(),
+            Self::Extended(s) => find_extended_property_spec(s)
+                .map(|sp| sp.label_zh.to_string())
+                .unwrap_or_else(|| {
+                    s.strip_prefix("System.")
+                        .unwrap_or(s)
+                        .to_string()
+                }),
+        }
+    }
+
+    pub fn is_required(&self) -> bool {
+        matches!(self, Self::Builtin(SearchColumn::Name))
+    }
+
+    pub fn default_width(&self) -> f32 {
+        match self {
+            Self::Builtin(b) => b.spec().default_width,
+            Self::Extended(s) => find_extended_property_spec(s)
+                .map(|sp| sp.default_width)
+                .unwrap_or(136.0),
+        }
+    }
+
+    pub fn min_width(&self) -> f32 {
+        match self {
+            Self::Builtin(b) => b.spec().min_width,
+            Self::Extended(s) => find_extended_property_spec(s)
+                .map(|sp| sp.min_width)
+                .unwrap_or(84.0),
+        }
+    }
+
+    pub fn max_width(&self) -> f32 {
+        match self {
+            Self::Builtin(b) => b.spec().max_width,
+            Self::Extended(s) => find_extended_property_spec(s)
+                .map(|sp| sp.max_width)
+                .unwrap_or(420.0),
+        }
+    }
+
+    pub fn autofit_max_width(&self) -> f32 {
+        match self {
+            Self::Builtin(b) => b.spec().autofit_max_width,
+            Self::Extended(s) => find_extended_property_spec(s)
+                .map(|sp| sp.max_width.min(340.0))
+                .unwrap_or(280.0),
+        }
+    }
+
+    pub fn flex_weight(&self) -> f32 {
+        match self {
+            Self::Builtin(b) => b.spec().flex_weight,
+            Self::Extended(_) => 0.0,
+        }
+    }
+
+    pub fn align_right(&self) -> bool {
+        match self {
+            Self::Builtin(b) => b.spec().align_right,
+            Self::Extended(s) => find_extended_property_spec(s)
+                .map(|sp| sp.align_right)
+                .unwrap_or(false),
+        }
+    }
+
+    pub fn is_mono(&self) -> bool {
+        match self {
+            Self::Builtin(b) => matches!(
+                b,
+                SearchColumn::Size
+                    | SearchColumn::RunCount
+                    | SearchColumn::DateModified
+                    | SearchColumn::DateCreated
+                    | SearchColumn::DateAccessed
+                    | SearchColumn::Extension
+                    | SearchColumn::Attributes
+            ),
+            Self::Extended(s) => find_extended_property_spec(s)
+                .map(|sp| sp.is_mono)
+                .unwrap_or(false),
+        }
+    }
+
+    pub fn requires_backend_prop(&self) -> Option<&str> {
+        match self {
+            Self::Builtin(SearchColumn::Type) => Some("type"),
+            Self::Builtin(_) => None,
+            Self::Extended(s) => {
+                if let Some(sp) = find_extended_property_spec(s) {
+                    if sp.requires_backend {
+                        Some(sp.id)
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(s.as_str())
+                }
+            }
+        }
+    }
+
+    pub fn sort_field_id(&self) -> Option<String> {
+        match self {
+            Self::Builtin(b) => b.spec().sort_field.map(|s| s.to_string()),
+            Self::Extended(s) => Some(s.clone()),
+        }
+    }
+
+    pub fn default_sort_asc(&self) -> bool {
+        match self {
+            Self::Builtin(b) => b.spec().default_sort_asc,
+            Self::Extended(s) => find_extended_property_spec(s)
+                .map(|sp| sp.default_sort_asc)
+                .unwrap_or(true),
+        }
+    }
+
+    pub fn clamp_width(&self, raw: f32) -> f32 {
+        if !raw.is_finite() {
+            return self.default_width();
+        }
+        raw.clamp(self.min_width(), self.max_width())
     }
 }
 
@@ -278,10 +877,12 @@ struct PersistedColumnsPayload {
     widths: HashMap<String, f32>,
     #[serde(default = "default_auto_fit")]
     auto_fit: bool,
+    #[serde(default)]
+    recent: Vec<String>,
 }
 
 fn default_schema_version() -> u32 {
-    COLUMNS_CONFIG_SCHEMA_VERSION
+    1
 }
 
 fn default_auto_fit() -> bool {
@@ -290,87 +891,159 @@ fn default_auto_fit() -> bool {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchColumnsConfig {
-    pub visible: Vec<SearchColumn>,
-    pub widths: HashMap<SearchColumn, f32>,
+    pub visible: Vec<TableColId>,
+    pub widths: HashMap<TableColId, f32>,
     pub auto_fit: bool,
+    pub recent: Vec<TableColId>,
 }
 
 impl Default for SearchColumnsConfig {
     fn default() -> Self {
         let mut widths = HashMap::with_capacity(ALL_COLUMNS.len());
-        let mut visible = Vec::with_capacity(4);
+        let visible = default_visible_col_ids();
         for &col in ALL_COLUMNS {
-            let sp = col.spec();
-            widths.insert(col, sp.default_width);
-            if sp.default_visible {
-                visible.push(col);
-            }
+            widths.insert(TableColId::Builtin(col), col.spec().default_width);
         }
         Self {
             visible,
             widths,
             auto_fit: true,
+            recent: Vec::new(),
         }
     }
 }
 
 impl SearchColumnsConfig {
     pub fn is_visible(&self, col: SearchColumn) -> bool {
-        self.visible.contains(&col)
+        self.visible.contains(&TableColId::Builtin(col))
     }
 
-    pub fn width_for(&self, col: SearchColumn) -> f32 {
+    pub fn is_col_visible(&self, col: &TableColId) -> bool {
+        self.visible.contains(col)
+    }
+
+    pub fn width_for_col(&self, col: &TableColId) -> f32 {
         self.widths
-            .get(&col)
+            .get(col)
             .copied()
             .map(|w| col.clamp_width(w))
-            .unwrap_or_else(|| col.spec().default_width)
+            .unwrap_or_else(|| col.default_width())
     }
 
-    pub fn set_width(&mut self, col: SearchColumn, width: f32) {
-        self.widths.insert(col, col.clamp_width(width));
+    pub fn set_col_width(&mut self, col: TableColId, width: f32) {
+        let clamped = col.clamp_width(width);
+        self.widths.insert(col, clamped);
     }
 
-    /// 切换指定列显示状态；核心必选列 (`Name`) 禁止取消勾选
+    pub fn record_recent(&mut self, col: &TableColId) {
+        if col.is_required() {
+            return;
+        }
+        self.recent.retain(|c| c != col);
+        self.recent.insert(0, col.clone());
+        if self.recent.len() > 8 {
+            self.recent.truncate(8);
+        }
+    }
+
     pub fn toggle_column(&mut self, col: SearchColumn) -> bool {
-        if col.spec().required {
+        self.toggle_col(&TableColId::Builtin(col))
+    }
+
+    pub fn toggle_col(&mut self, col: &TableColId) -> bool {
+        if col.is_required() {
             return false;
         }
-        if let Some(pos) = self.visible.iter().position(|&c| c == col) {
+        if let Some(pos) = self.visible.iter().position(|c| c == col) {
             self.visible.remove(pos);
         } else {
-            self.visible.push(col);
-            self.sort_visible_by_canonical_order();
+            self.visible.push(col.clone());
         }
+        self.record_recent(col);
         self.ensure_invariants();
         true
     }
 
-    /// 按标准列顺序整理已勾选列，保持视觉一致（Name -> Path -> Size -> DateModified -> ...）
-    fn sort_visible_by_canonical_order(&mut self) {
-        let order_idx = |c: SearchColumn| -> usize {
-            ALL_COLUMNS
-                .iter()
-                .position(|&x| x == c)
-                .unwrap_or(usize::MAX)
+    pub fn hide_col(&mut self, col: &TableColId) -> bool {
+        if col.is_required() {
+            return false;
+        }
+        if let Some(pos) = self.visible.iter().position(|c| c == col) {
+            self.visible.remove(pos);
+            self.record_recent(col);
+            self.ensure_invariants();
+            return true;
+        }
+        false
+    }
+
+    pub fn set_visible_order(&mut self, next: Vec<TableColId>) {
+        self.visible = next;
+        self.ensure_invariants();
+    }
+
+    pub fn reorder_col(&mut self, col: &TableColId, insert_slot: usize) -> bool {
+        let Some(from_idx) = self.visible.iter().position(|c| c == col) else {
+            return false;
         };
-        self.visible.sort_by_key(|&c| order_idx(c));
+        let clamped_slot = insert_slot.min(self.visible.len());
+        if clamped_slot == from_idx || clamped_slot == from_idx + 1 {
+            return false;
+        }
+        let item = self.visible.remove(from_idx);
+        let target_idx = if clamped_slot > from_idx {
+            clamped_slot - 1
+        } else {
+            clamped_slot
+        };
+        self.visible.insert(target_idx, item);
+        true
+    }
+
+    /// 收集当前可见列中需要走 `search.batchGetProperties` 惰性提取的后端属性 ID
+    pub fn active_backend_property_ids(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for c in &self.visible {
+            if let Some(pid) = c.requires_backend_prop() {
+                if !out.iter().any(|x| x == pid) {
+                    out.push(pid.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    fn sort_visible_by_canonical_order(&mut self) {
+        let order_idx = |c: &TableColId| -> usize {
+            match c {
+                TableColId::Builtin(b) => ALL_COLUMNS
+                    .iter()
+                    .position(|x| x == b)
+                    .unwrap_or(100),
+                TableColId::Extended(_) => 200,
+            }
+        };
+        self.visible.sort_by_key(order_idx);
     }
 
     fn ensure_invariants(&mut self) {
         let mut seen = HashSet::new();
-        self.visible.retain(|c| seen.insert(*c));
-        if !self.visible.contains(&SearchColumn::Name) {
-            self.visible.insert(0, SearchColumn::Name);
+        self.visible.retain(|c| seen.insert(c.clone()));
+        let name_col = TableColId::Builtin(SearchColumn::Name);
+        if !self.visible.contains(&name_col) {
+            self.visible.insert(0, name_col);
         }
-        for &col in ALL_COLUMNS {
-            let clamped = self.width_for(col);
+        let existing_keys: Vec<TableColId> = self.visible.clone();
+        for col in existing_keys {
+            let clamped = self.width_for_col(&col);
             self.widths.insert(col, clamped);
         }
     }
 
     pub fn reset_to_default(&mut self) {
+        let keep_recent = self.recent.clone();
         *self = Self::default();
+        self.recent = keep_recent;
     }
 
     pub fn from_json_str(raw: &str) -> Self {
@@ -378,34 +1051,69 @@ impl SearchColumnsConfig {
             return Self::default();
         };
         let mut cfg = Self::default();
-        let parsed_visible: Vec<SearchColumn> = payload
+        let parsed_visible: Vec<TableColId> = payload
             .visible
             .iter()
-            .filter_map(|id| SearchColumn::from_id(id))
+            .filter_map(|id| TableColId::from_raw_id(id))
             .collect();
         if !parsed_visible.is_empty() {
             cfg.visible = parsed_visible;
         }
         for (id, w) in payload.widths {
-            if let Some(col) = SearchColumn::from_id(&id) {
-                cfg.widths.insert(col, col.clamp_width(w));
+            if let Some(col) = TableColId::from_raw_id(&id) {
+                cfg.set_col_width(col, w);
             }
         }
         cfg.auto_fit = payload.auto_fit;
+        cfg.recent = payload
+            .recent
+            .iter()
+            .filter_map(|id| TableColId::from_raw_id(id))
+            .filter(|c| !c.is_required())
+            .take(8)
+            .collect();
+
+        // Schema v1 -> v2 -> v3 无损迁移（不冲掉 v2/v3 自定义列序）
+        if payload.version < 2 {
+            for col in [
+                SearchColumn::RunCount,
+                SearchColumn::DateCreated,
+                SearchColumn::Extension,
+            ] {
+                let cid = TableColId::Builtin(col);
+                if !cfg.visible.contains(&cid) {
+                    cfg.visible.push(cid);
+                }
+            }
+            cfg.sort_visible_by_canonical_order();
+        } else if payload.version < COLUMNS_CONFIG_SCHEMA_VERSION {
+            let ext_cid = TableColId::Builtin(SearchColumn::Extension);
+            if !cfg.visible.contains(&ext_cid) {
+                cfg.visible.push(ext_cid);
+            }
+        }
         cfg.ensure_invariants();
         cfg
     }
 
     pub fn to_json_string(&self) -> String {
-        let mut widths = HashMap::with_capacity(ALL_COLUMNS.len());
+        let mut widths = HashMap::with_capacity(self.widths.len().max(ALL_COLUMNS.len()));
         for &col in ALL_COLUMNS {
-            widths.insert(col.id().to_string(), (self.width_for(col) * 10.0).round() / 10.0);
+            let cid = TableColId::Builtin(col);
+            widths.insert(
+                col.id().to_string(),
+                (self.width_for_col(&cid) * 10.0).round() / 10.0,
+            );
+        }
+        for (cid, &w) in &self.widths {
+            widths.insert(cid.id_str().to_string(), (cid.clamp_width(w) * 10.0).round() / 10.0);
         }
         let payload = PersistedColumnsPayload {
             version: COLUMNS_CONFIG_SCHEMA_VERSION,
-            visible: self.visible.iter().map(|c| c.id().to_string()).collect(),
+            visible: self.visible.iter().map(|c| c.id_str().to_string()).collect(),
             widths,
             auto_fit: self.auto_fit,
+            recent: self.recent.iter().map(|c| c.id_str().to_string()).collect(),
         };
         serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
     }
@@ -424,7 +1132,13 @@ impl SearchColumnsConfig {
             return Self::default();
         };
         match std::fs::read_to_string(&path) {
-            Ok(raw) => Self::from_json_str(&raw),
+            Ok(raw) => {
+                let loaded = Self::from_json_str(&raw);
+                if !raw.contains("\"version\": 3") && !raw.contains("\"version\":3") {
+                    loaded.save_to_default_path();
+                }
+                loaded
+            }
             Err(_) => Self::default(),
         }
     }
@@ -442,125 +1156,120 @@ impl SearchColumnsConfig {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 自适应列宽计算与内容自动拟合 (Auto-Fit)
+// 自适应列宽计算与 1:1 手动拖拽列宽引擎
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedColumnLayout {
-    pub columns: Vec<(SearchColumn, f32)>,
+    pub columns: Vec<(TableColId, f32)>,
     pub table_total_width: f32,
     pub overflows_x: bool,
 }
 
-/// 根据当前容器可用宽度计算每列最终像素宽度：
-/// - `auto_fit == true` 或 视口比所有可见列基础宽之和更宽：按弹性权重摊分多余/不足空间，
-///   保障表格 100% 铺满视口、右侧零白边，且绝不压破任何列 `min_width`；
-/// - 用户手动拉宽列 (`auto_fit == false` 且总宽 > 可用宽)：尊重用户手调宽度并开启横向滚动。
 pub fn compute_resolved_column_widths(
     config: &SearchColumnsConfig,
     available_table_w: f32,
 ) -> ResolvedColumnLayout {
-    let visible: Vec<SearchColumn> = if config.visible.is_empty() {
-        vec![SearchColumn::Name]
+    let visible: Vec<TableColId> = if config.visible.is_empty() {
+        vec![TableColId::Builtin(SearchColumn::Name)]
     } else {
         config.visible.clone()
     };
 
-    let budget = (available_table_w - COLUMN_SETTINGS_BTN_W).max(200.0);
-    let mut widths: Vec<f32> = visible.iter().map(|&c| config.width_for(c)).collect();
+    // 预留 16px 悬浮圆角行左右内收 + 右端 28px 列设置按钮槽位
+    let budget = (available_table_w - COLUMN_SETTINGS_BTN_W - 12.0).max(200.0);
+    let mut widths: Vec<f32> = visible.iter().map(|c| config.width_for_col(c)).collect();
     let sum_base: f32 = widths.iter().sum();
 
-    if sum_base < budget - 0.5 {
-        // 视口有盈余：无论 auto_fit 真假，均按弹性权重摊分盈余以消灭右侧白边
-        let extra = budget - sum_base;
-        let flex_sum: f32 = visible.iter().map(|c| c.spec().flex_weight).sum();
-        if flex_sum > 0.0 {
-            for (idx, &col) in visible.iter().enumerate() {
-                let weight = col.spec().flex_weight;
-                if weight > 0.0 {
-                    widths[idx] += extra * (weight / flex_sum);
+    if config.auto_fit {
+        if sum_base < budget - 0.5 {
+            let extra = budget - sum_base;
+            let flex_sum: f32 = visible.iter().map(|c| c.flex_weight()).sum();
+            if flex_sum > 0.0 {
+                for (idx, col) in visible.iter().enumerate() {
+                    let weight = col.flex_weight();
+                    if weight > 0.0 {
+                        widths[idx] += extra * (weight / flex_sum);
+                    }
                 }
+            } else if let Some(first) = widths.first_mut() {
+                *first += extra;
             }
-        } else if let Some(first) = widths.first_mut() {
-            *first += extra;
-        }
-    } else if config.auto_fit && sum_base > budget + 0.5 {
-        // 自动适配态下视口较窄：优先回收弹性列余量（守住 min_width），再温和收敛固定列至 min_width
-        let mut remaining_deficit = sum_base - budget;
-
-        // 第 1 轮：按弹性权重在可收缩弹性列间回收
-        for _ in 0..4 {
-            if remaining_deficit <= 0.5 {
-                break;
-            }
-            let shrinkable_weight: f32 = visible
-                .iter()
-                .enumerate()
-                .filter(|(i, c)| {
-                    c.spec().flex_weight > 0.0 && widths[*i] > c.spec().min_width + 0.5
-                })
-                .map(|(_, c)| c.spec().flex_weight)
-                .sum();
-            if shrinkable_weight <= 0.0 {
-                break;
-            }
-            let mut absorbed = 0.0f32;
-            for (i, &col) in visible.iter().enumerate() {
-                let sp = col.spec();
-                if sp.flex_weight > 0.0 && widths[i] > sp.min_width + 0.5 {
-                    let share = remaining_deficit * (sp.flex_weight / shrinkable_weight);
-                    let max_take = (widths[i] - sp.min_width).max(0.0);
-                    let take = share.min(max_take);
-                    widths[i] -= take;
-                    absorbed += take;
+        } else if sum_base > budget + 0.5 {
+            let mut remaining_deficit = sum_base - budget;
+            for _ in 0..4 {
+                if remaining_deficit <= 0.5 {
+                    break;
                 }
+                let shrinkable_weight: f32 = visible
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, c)| c.flex_weight() > 0.0 && widths[*i] > c.min_width() + 0.5)
+                    .map(|(_, c)| c.flex_weight())
+                    .sum();
+                if shrinkable_weight <= 0.0 {
+                    break;
+                }
+                let mut absorbed = 0.0f32;
+                for (i, col) in visible.iter().enumerate() {
+                    let fw = col.flex_weight();
+                    let min_w = col.min_width();
+                    if fw > 0.0 && widths[i] > min_w + 0.5 {
+                        let share = remaining_deficit * (fw / shrinkable_weight);
+                        let take = share.min((widths[i] - min_w).max(0.0));
+                        widths[i] -= take;
+                        absorbed += take;
+                    }
+                }
+                if absorbed <= 0.01 {
+                    break;
+                }
+                remaining_deficit -= absorbed;
             }
-            if absorbed <= 0.01 {
-                break;
-            }
-            remaining_deficit -= absorbed;
-        }
-
-        // 第 2 轮：弹性列已触底但仍超宽时，按各列剩余可缩空间收敛（绝不压破 min_width）
-        if remaining_deficit > 0.5 {
-            let total_slack: f32 = visible
-                .iter()
-                .enumerate()
-                .map(|(i, c)| (widths[i] - c.spec().min_width).max(0.0))
-                .sum();
-            if total_slack > 0.5 {
-                let ratio = (remaining_deficit / total_slack).min(1.0);
-                for (i, &col) in visible.iter().enumerate() {
-                    let slack = (widths[i] - col.spec().min_width).max(0.0);
-                    widths[i] -= slack * ratio;
+            if remaining_deficit > 0.5 {
+                let total_slack: f32 = visible
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| (widths[i] - c.min_width()).max(0.0))
+                    .sum();
+                if total_slack > 0.5 {
+                    let ratio = (remaining_deficit / total_slack).min(1.0);
+                    for (i, col) in visible.iter().enumerate() {
+                        let slack = (widths[i] - col.min_width()).max(0.0);
+                        widths[i] -= slack * ratio;
+                    }
                 }
             }
         }
     }
 
-    // 取整到 1px 并消除舍入误差，防止最后 1~2px 意外触发横向滚动条
-    for (i, &col) in visible.iter().enumerate() {
-        widths[i] = widths[i].round().max(col.spec().min_width);
+    for (i, col) in visible.iter().enumerate() {
+        widths[i] = widths[i].round().max(col.min_width());
     }
     let mut columns_total: f32 = widths.iter().sum();
-    let should_snap_to_budget =
-        sum_base < budget - 0.5 || (config.auto_fit && columns_total <= budget + 2.0);
-    if should_snap_to_budget && (columns_total - budget.floor()).abs() >= 1.0 {
+
+    if config.auto_fit
+        && columns_total <= budget + 2.0
+        && (columns_total - budget.floor()).abs() >= 1.0
+    {
         let delta = budget.floor() - columns_total;
-        // 优先把 1~2px 舍入余数给 Path，其次 Name
         let target_idx = visible
             .iter()
-            .position(|&c| c == SearchColumn::Path)
-            .or_else(|| visible.iter().position(|&c| c == SearchColumn::Name))
+            .position(|c| *c == TableColId::Builtin(SearchColumn::Path))
+            .or_else(|| {
+                visible
+                    .iter()
+                    .position(|c| *c == TableColId::Builtin(SearchColumn::Name))
+            })
             .unwrap_or(0);
-        let min_w = visible[target_idx].spec().min_width;
+        let min_w = visible[target_idx].min_width();
         let adjusted = (widths[target_idx] + delta).max(min_w);
         columns_total += adjusted - widths[target_idx];
         widths[target_idx] = adjusted;
     }
 
-    let columns: Vec<(SearchColumn, f32)> = visible.into_iter().zip(widths).collect();
-    let table_total_width = columns_total + COLUMN_SETTINGS_BTN_W;
+    let columns: Vec<(TableColId, f32)> = visible.into_iter().zip(widths).collect();
+    let table_total_width = columns_total + COLUMN_SETTINGS_BTN_W + 12.0;
     let overflows_x = table_total_width > available_table_w + 1.5;
 
     ResolvedColumnLayout {
@@ -570,7 +1279,6 @@ pub fn compute_resolved_column_widths(
     }
 }
 
-/// 估算单段文本在指定字号下的视觉宽度（像素），区分全角汉字与窄/宽 ASCII 字符
 pub fn estimate_text_width_px(text: &str, font_size: f32, monospace: bool) -> f32 {
     if text.is_empty() {
         return 0.0;
@@ -590,74 +1298,45 @@ pub fn estimate_text_width_px(text: &str, font_size: f32, monospace: bool) -> f3
                 units += 0.56;
             }
         } else {
-            // 中日韩等全角字形
             units += 1.02;
         }
     }
     units * font_size
 }
 
-/// 根据当前结果集自动拟合单列最佳像素宽度（双击分割手柄调用）
-pub fn estimate_autofit_column_width(col: SearchColumn, hits: &[SearchHit]) -> f32 {
-    let sp = col.spec();
-    // 表头本身所需最小宽度（文字 + 左右 padding + 排序箭头空间 + 拖拽区）
-    let header_w = estimate_text_width_px(sp.label_zh, 12.0, false) + 40.0;
+pub fn estimate_autofit_col_width(
+    col: &TableColId,
+    hits: &[SearchHit],
+    prop_cache: &ViewportPropertyCache,
+) -> f32 {
+    let header_w = estimate_text_width_px(&col.label_zh(), 12.0, false) + 42.0;
     let mut max_w = header_w;
-
-    for hit in hits.iter().take(200) {
+    let is_mono = col.is_mono();
+    for hit in hits.iter().take(240) {
         let cell_w = match col {
-            SearchColumn::Name => {
-                let mut w = 20.0 + 7.0 + estimate_text_width_px(&hit.name, 12.5, false) + 22.0;
+            TableColId::Builtin(SearchColumn::Name) => {
+                let mut w = 22.0 + 9.0 + estimate_text_width_px(&hit.name, 13.5, false) + 24.0;
                 if matches!(hit.result_type.as_str(), "app" | "command" | "bookmark") {
-                    w += 42.0;
-                }
-                if hit.run_count > 0 {
-                    w += 28.0;
+                    w += 54.0;
                 }
                 w
             }
-            SearchColumn::Path => estimate_text_width_px(&hit.parent_dir, 12.0, false) + 20.0,
-            SearchColumn::Size => {
-                let s = format_table_size(hit);
-                estimate_text_width_px(&s, 12.0, true) + 20.0
-            }
-            SearchColumn::DateModified => {
-                estimate_text_width_px(&hit.modified_label, 12.0, true) + 20.0
-            }
-            SearchColumn::DateCreated => {
-                estimate_text_width_px(&hit.created_label, 12.0, true) + 20.0
-            }
-            SearchColumn::Extension => {
-                let ext = format_table_extension(hit);
-                estimate_text_width_px(ext, 11.5, true) + 22.0
-            }
-            SearchColumn::Type => {
-                let t = format_table_type(hit);
-                estimate_text_width_px(t, 12.0, false) + 20.0
-            }
-            SearchColumn::Snippet => {
-                if let Some(snip) = hit.snippets.first() {
-                    let prefix_w =
-                        estimate_text_width_px(&format!("L{}", snip.line_number), 10.5, true) + 14.0;
-                    prefix_w + estimate_text_width_px(&snip.line_content, 11.8, false) + 24.0
-                } else {
-                    0.0
-                }
+            _ => {
+                let txt = resolve_any_column_text(col, hit, prop_cache);
+                estimate_text_width_px(&txt, 12.5, is_mono) + 24.0
             }
         };
         if cell_w > max_w {
             max_w = cell_w;
         }
     }
-
-    max_w.ceil().clamp(sp.min_width, sp.autofit_max_width)
+    max_w.ceil().clamp(col.min_width(), col.autofit_max_width())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Everything 风格单元格格式化（大小 / 扩展名 / 中文类型）
+// 单元格格式化
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// 紧凑等宽文件体积格式化（`192 B` / `14 KB` / `1.9 MB` / `2.4 GB`）
 pub fn format_bytes_compact(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
@@ -668,15 +1347,12 @@ pub fn format_bytes_compact(bytes: u64) -> String {
     } else if b >= MB {
         format!("{:.1} MB", b / MB)
     } else if b >= KB {
-        format!("{:.0} KB", b / KB)
+        format!("{:.1} KB", b / KB)
     } else {
         format!("{bytes} B")
     }
 }
 
-/// 表格「大小」列格式化（100% 复刻 Everything 清爽习惯）：
-/// - 普通磁盘文件显示紧凑等宽大小（如 `1.9 MB` / `192 B`）；
-/// - 文件夹 / 应用 / 书签 / 命令清爽留空。
 pub fn format_table_size(hit: &SearchHit) -> String {
     if hit.is_dir || hit.result_type != "file" {
         return String::new();
@@ -684,17 +1360,52 @@ pub fn format_table_size(hit: &SearchHit) -> String {
     format_bytes_compact(hit.size_bytes)
 }
 
-/// 表格「扩展名」列格式化（直接使用真实 `hit.ext_label`）
+pub fn format_table_run_count(hit: &SearchHit) -> String {
+    if hit.run_count > 0 {
+        hit.run_count.to_string()
+    } else {
+        String::new()
+    }
+}
+
+pub fn format_file_attributes_mask(attrs: u32, is_dir: bool) -> String {
+    if attrs == 0 {
+        return if is_dir { "D".into() } else { String::new() };
+    }
+    let mut out = String::with_capacity(7);
+    if attrs & 0x0001 != 0 {
+        out.push('R');
+    }
+    if attrs & 0x0002 != 0 {
+        out.push('H');
+    }
+    if attrs & 0x0004 != 0 {
+        out.push('S');
+    }
+    if attrs & 0x0010 != 0 || is_dir {
+        out.push('D');
+    }
+    if attrs & 0x0020 != 0 {
+        out.push('A');
+    }
+    if attrs & 0x0800 != 0 {
+        out.push('C');
+    }
+    if attrs & 0x4000 != 0 {
+        out.push('E');
+    }
+    out
+}
+
 pub fn format_table_extension(hit: &SearchHit) -> &str {
     hit.ext_label.as_str()
 }
 
-/// 表格「类型」列格式化（返回清晰精准中文类型标签）
 pub fn format_table_type(hit: &SearchHit) -> &'static str {
     match hit.result_type.as_str() {
         "app" => return "应用",
         "bookmark" => return "书签",
-        "command" => return "命令",
+        "command" => return if hit.is_system_setting { "系统设置" } else { "系统命令" },
         _ => {}
     }
     if hit.is_dir {
@@ -727,36 +1438,51 @@ pub fn format_table_type(hit: &SearchHit) -> &'static str {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 全 7 列排序引擎与字段归一化
+// 全 48+ 列排序引擎（含 Tier 1 服务端全局排序 + Tier 2/3 扩展属性排序）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// 归一化远程配置中的排序字段（全量覆盖 7 可排序列 + relevance）
-pub fn canonical_sort_field(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "name" => "name",
-        "path" => "path",
-        "size" => "size",
-        "modified" | "datemodified" => "modified",
-        "created" | "datecreated" => "created",
-        "ext" | "extension" => "ext",
-        "type" => "type",
-        _ => "relevance",
+pub fn canonical_sort_field(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("relevance") {
+        return "relevance".to_string();
     }
+    if let Some(cid) = TableColId::from_raw_id(trimmed) {
+        if let Some(sf) = cid.sort_field_id() {
+            return sf;
+        }
+    }
+    "relevance".to_string()
 }
 
-/// 各排序列首次点击时的默认方向：
-/// - 名称 / 路径 / 扩展名 / 类型默认升序 (`asc`)；
-/// - 大小 / 修改日期 / 创建日期 / 相关度默认降序 (`desc`)。
 pub fn default_sort_direction_for_field(field: &str) -> &'static str {
-    SearchColumn::from_id(field)
-        .filter(|c| c.spec().sortable)
-        .map(|c| if c.spec().default_sort_asc { "asc" } else { "desc" })
+    TableColId::from_raw_id(field)
+        .map(|c| if c.default_sort_asc() { "asc" } else { "desc" })
         .unwrap_or("desc")
 }
 
-/// 全列稳定排序（支持 `name` / `path` / `size` / `modified` / `created` / `ext` / `type`），
-/// 并严格保留 `top_hit_pinned` 顶置分层保护。
-pub fn sort_hits_by_field(hits: &mut [SearchHit], sort_field: &str, sort_direction: &str) {
+pub fn is_server_sortable_field(field: &str) -> bool {
+    matches!(
+        field,
+        "relevance"
+            | "name"
+            | "path"
+            | "size"
+            | "runCount"
+            | "modified"
+            | "created"
+            | "accessed"
+            | "ext"
+            | "type"
+            | "attributes"
+    )
+}
+
+pub fn sort_hits_by_field(
+    hits: &mut [SearchHit],
+    sort_field: &str,
+    sort_direction: &str,
+    prop_cache: &ViewportPropertyCache,
+) {
     if hits.len() <= 1 || sort_field == "relevance" {
         return;
     }
@@ -783,17 +1509,10 @@ pub fn sort_hits_by_field(hits: &mut [SearchHit], sort_field: &str, sort_directi
                     a.size_bytes.cmp(&b.size_bytes)
                 }
             }
+            "runCount" => a.run_count.cmp(&b.run_count),
             "modified" => {
-                let a_ts = if a.last_write_time > 0 {
-                    a.last_write_time
-                } else {
-                    a.creation_time
-                };
-                let b_ts = if b.last_write_time > 0 {
-                    b.last_write_time
-                } else {
-                    b.creation_time
-                };
+                let a_ts = if a.last_write_time > 0 { a.last_write_time } else { a.creation_time };
+                let b_ts = if b.last_write_time > 0 { b.last_write_time } else { b.creation_time };
                 if a_ts == 0 && b_ts == 0 {
                     Ordering::Equal
                 } else if a_ts == 0 {
@@ -801,8 +1520,7 @@ pub fn sort_hits_by_field(hits: &mut [SearchHit], sort_field: &str, sort_directi
                 } else if b_ts == 0 {
                     return Ordering::Less;
                 } else {
-                    a_ts.cmp(&b_ts)
-                        .then_with(|| a.creation_time.cmp(&b.creation_time))
+                    a_ts.cmp(&b_ts).then_with(|| a.creation_time.cmp(&b.creation_time))
                 }
             }
             "created" => {
@@ -816,12 +1534,63 @@ pub fn sort_hits_by_field(hits: &mut [SearchHit], sort_field: &str, sort_directi
                     a.creation_time.cmp(&b.creation_time)
                 }
             }
+            "accessed" => {
+                if a.last_access_time == 0 && b.last_access_time == 0 {
+                    Ordering::Equal
+                } else if a.last_access_time == 0 {
+                    return Ordering::Greater;
+                } else if b.last_access_time == 0 {
+                    return Ordering::Less;
+                } else {
+                    a.last_access_time.cmp(&b.last_access_time)
+                }
+            }
             "ext" => a
                 .ext_label
                 .to_ascii_lowercase()
                 .cmp(&b.ext_label.to_ascii_lowercase()),
             "type" => format_table_type(a).cmp(format_table_type(b)),
-            _ => Ordering::Equal,
+            "attributes" => format_file_attributes_mask(a.attributes, a.is_dir)
+                .cmp(&format_file_attributes_mask(b.attributes, b.is_dir)),
+            other => {
+                // Tier 2 / Tier 3 扩展属性排序（优先数值键，其次文本键，空值恒置底）
+                let a_num = prop_cache
+                    .get(&a.path, other)
+                    .and_then(|v| v.sort_number)
+                    .or_else(|| {
+                        compute_local_extended_property(other, a)
+                            .and_then(|s| s.parse::<f64>().ok())
+                    });
+                let b_num = prop_cache
+                    .get(&b.path, other)
+                    .and_then(|v| v.sort_number)
+                    .or_else(|| {
+                        compute_local_extended_property(other, b)
+                            .and_then(|s| s.parse::<f64>().ok())
+                    });
+                match (a_num, b_num) {
+                    (Some(an), Some(bn)) => an.partial_cmp(&bn).unwrap_or(Ordering::Equal),
+                    (Some(_), None) => return Ordering::Less,
+                    (None, Some(_)) => return Ordering::Greater,
+                    (None, None) => {
+                        let a_txt = compute_local_extended_property(other, a)
+                            .or_else(|| prop_cache.get(&a.path, other).map(|v| v.display.clone()))
+                            .unwrap_or_default();
+                        let b_txt = compute_local_extended_property(other, b)
+                            .or_else(|| prop_cache.get(&b.path, other).map(|v| v.display.clone()))
+                            .unwrap_or_default();
+                        if a_txt.is_empty() && b_txt.is_empty() {
+                            Ordering::Equal
+                        } else if a_txt.is_empty() {
+                            return Ordering::Greater;
+                        } else if b_txt.is_empty() {
+                            return Ordering::Less;
+                        } else {
+                            a_txt.to_lowercase().cmp(&b_txt.to_lowercase())
+                        }
+                    }
+                }
+            }
         };
 
         let directed = if asc { ord } else { ord.reverse() };
@@ -854,85 +1623,129 @@ pub fn sort_hits_by_field(hits: &mut [SearchHit], sort_field: &str, sort_directi
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 列宽拖拽状态机
+// 列宽拖拽与表头拖拽重排状态机
 // ─────────────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ColumnResizeDrag {
-    pub col: SearchColumn,
+    pub col: TableColId,
     pub start_x: f32,
     pub start_width: f32,
 }
 
+#[derive(Debug, Clone)]
+pub struct ColumnReorderDrag {
+    pub col: TableColId,
+    pub from_index: usize,
+    pub start_x: f32,
+    pub start_y: f32,
+    pub current_x: f32,
+    pub current_y: f32,
+    pub active: bool,
+    pub target_slot: usize,
+    pub table_origin_x: f32,
+    pub table_origin_y: f32,
+    pub scroll_x: f32,
+    pub col_edges: Vec<f32>,
+    pub col_width: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ColumnMenuState {
+    pub x: f32,
+    pub y: f32,
+    pub target_col: Option<TableColId>,
+}
+
+/// 根据指针在表头内容坐标系的横坐标 `content_x` 与列边界前缀和 `col_edges`，
+/// 计算目标插入间隙索引 `0..=N`（跨过列中点即平滑吸附，单调零抖动）
+pub fn compute_reorder_target_slot(content_x: f32, col_edges: &[f32]) -> usize {
+    if col_edges.len() < 2 {
+        return 0;
+    }
+    let col_count = col_edges.len() - 1;
+    for i in 0..col_count {
+        let mid = 0.5 * (col_edges[i] + col_edges[i + 1]);
+        if content_x < mid {
+            return i;
+        }
+    }
+    col_count
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
-// SearchAppView 表格控制与渲染实现
+// SearchAppView 表格控制、物理双轴隔离与 4 态贴边微晶滚动条渲染
 // ─────────────────────────────────────────────────────────────────────────────
 
 impl SearchAppView {
-    /// 打开表头列选择菜单（自动夹紧在当前视口内防越界）
     pub(super) fn open_column_menu_at(
         &mut self,
         raw_x: f32,
         raw_y: f32,
+        target_col: Option<TableColId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let vp = window.viewport_size();
         let vp_w: f32 = vp.width.into();
         let vp_h: f32 = vp.height.into();
-        let menu_w = 224.0f32;
-        let menu_h = 336.0f32;
+        let menu_w = 248.0f32;
+        let menu_h = 520.0f32;
         let clamped_x = raw_x.min((vp_w - menu_w - 10.0).max(10.0)).max(10.0);
         let clamped_y = raw_y.min((vp_h - menu_h - 10.0).max(40.0)).max(40.0);
 
         self.context_menu = None;
+        self.cat_context_menu = None;
         self.history_dropdown_open = false;
-        self.column_menu = Some((clamped_x, clamped_y));
+        self.pinned_popover_open = false;
+        self.column_menu = Some(ColumnMenuState {
+            x: clamped_x,
+            y: clamped_y,
+            target_col,
+        });
         cx.notify();
     }
 
     pub(super) fn toggle_column_visibility(
         &mut self,
-        col: SearchColumn,
+        col: TableColId,
         cx: &mut Context<Self>,
     ) {
-        if !self.columns_config.toggle_column(col) {
+        if !self.columns_config.toggle_col(&col) {
             return;
         }
-        // 开启/关闭列时顺滑自适应，保持铺满视口无白边
         self.columns_config.save_to_default_path();
         cx.notify();
     }
 
-    pub(super) fn auto_fit_single_column(&mut self, col: SearchColumn, cx: &mut Context<Self>) {
-        // 先将当前屏幕解析宽度固化为基准，再更新被双击列宽度，防止其他列突兀跳动
-        for (&c, &w) in &self.last_resolved_widths {
-            self.columns_config.set_width(c, w);
+    pub(super) fn auto_fit_single_column(&mut self, col: TableColId, cx: &mut Context<Self>) {
+        for (c, &w) in &self.last_resolved_widths {
+            self.columns_config.set_col_width(c.clone(), w);
         }
-        let fitted = estimate_autofit_column_width(col, &self.results);
-        self.columns_config.set_width(col, fitted);
+        let sample = self.collect_sample_hits_for_autofit(160);
+        let fitted = estimate_autofit_col_width(&col, &sample, &self.prop_cache);
+        let label = col.label_zh();
+        self.columns_config.set_col_width(col, fitted);
         self.columns_config.auto_fit = false;
         self.columns_config.save_to_default_path();
-        self.action_notice = Some(format!(
-            "已按内容自动拟合「{}」列宽 ({:.0}px)",
-            col.label_zh(),
-            fitted
-        ));
+        self.action_notice = Some(format!("已按内容自动拟合「{label}」列宽 ({fitted:.0}px)"));
         cx.notify();
     }
 
     pub(super) fn auto_fit_all_columns(&mut self, cx: &mut Context<Self>) {
-        for &col in ALL_COLUMNS {
-            let fitted = if self.results.is_empty() {
-                col.spec().default_width
+        let sample = self.collect_sample_hits_for_autofit(160);
+        let cols: Vec<TableColId> = self.columns_config.visible.clone();
+        for col in cols {
+            let fitted = if sample.is_empty() {
+                col.default_width()
             } else {
-                estimate_autofit_column_width(col, &self.results)
+                estimate_autofit_col_width(&col, &sample, &self.prop_cache)
             };
-            self.columns_config.set_width(col, fitted);
+            self.columns_config.set_col_width(col, fitted);
         }
         self.columns_config.auto_fit = true;
         self.columns_config.save_to_default_path();
-        self.table_x_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.hscroll_px = 0.0;
         self.column_menu = None;
         self.action_notice = Some("已自动调整所有列宽至自适应布局".into());
         cx.notify();
@@ -941,27 +1754,26 @@ impl SearchAppView {
     pub(super) fn reset_columns_to_default(&mut self, cx: &mut Context<Self>) {
         self.columns_config.reset_to_default();
         self.columns_config.save_to_default_path();
-        self.table_x_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.hscroll_px = 0.0;
         self.column_menu = None;
-        self.action_notice = Some("已恢复默认 4 列与初始列宽".into());
+        self.action_notice = Some("已恢复默认 7 列与初始顺序".into());
         cx.notify();
     }
 
     pub(super) fn begin_column_resize(
         &mut self,
-        col: SearchColumn,
+        col: TableColId,
         start_x: f32,
         cx: &mut Context<Self>,
     ) {
-        // 锁定当前全部可见列实际渲染宽，确保拖动按下瞬间 0 跳变
-        for (&c, &w) in &self.last_resolved_widths {
-            self.columns_config.set_width(c, w);
+        for (c, &w) in &self.last_resolved_widths {
+            self.columns_config.set_col_width(c.clone(), w);
         }
         let start_width = self
             .last_resolved_widths
             .get(&col)
             .copied()
-            .unwrap_or_else(|| self.columns_config.width_for(col));
+            .unwrap_or_else(|| self.columns_config.width_for_col(&col));
         self.columns_config.auto_fit = false;
         self.column_menu = None;
         self.context_menu = None;
@@ -978,7 +1790,7 @@ impl SearchAppView {
         ev: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some(drag) = self.column_resize_drag else {
+        let Some(drag) = self.column_resize_drag.clone() else {
             return;
         };
         if ev.pressed_button != Some(MouseButton::Left) {
@@ -987,9 +1799,9 @@ impl SearchAppView {
         }
         let cur_x: f32 = ev.position.x.into();
         let next_w = drag.col.clamp_width(drag.start_width + (cur_x - drag.start_x));
-        let prev_w = self.columns_config.width_for(drag.col);
+        let prev_w = self.columns_config.width_for_col(&drag.col);
         if (next_w - prev_w).abs() >= 0.5 {
-            self.columns_config.set_width(drag.col, next_w);
+            self.columns_config.set_col_width(drag.col, next_w);
             cx.notify();
         }
     }
@@ -1001,201 +1813,1358 @@ impl SearchAppView {
         }
     }
 
-    /// 渲染 Everything 旗舰级高密度多列表格（固定表头 + 同步横向滚动 + 视口贴边纵向滚动条）
-    pub(super) fn render_results_table(
+    pub(super) fn begin_column_reorder_candidate(
+        &mut self,
+        col: TableColId,
+        start_x: f32,
+        start_y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if self.column_resize_drag.is_some() {
+            return;
+        }
+        let Some(from_index) = self.columns_config.visible.iter().position(|c| c == &col) else {
+            return;
+        };
+        let mut col_edges = Vec::with_capacity(self.columns_config.visible.len() + 1);
+        let mut acc = 8.0f32;
+        col_edges.push(acc);
+        for c in &self.columns_config.visible {
+            let w = self
+                .last_resolved_widths
+                .get(c)
+                .copied()
+                .unwrap_or_else(|| self.columns_config.width_for_col(c));
+            acc += w;
+            col_edges.push(acc);
+        }
+        let col_width = col_edges
+            .get(from_index + 1)
+            .zip(col_edges.get(from_index))
+            .map(|(r, l)| (r - l).max(64.0))
+            .unwrap_or_else(|| col.default_width());
+        let table_origin_x = f32::from_bits(self.measured_table_x.load(AtomicOrdering::Relaxed));
+        let table_origin_y = f32::from_bits(self.measured_table_y.load(AtomicOrdering::Relaxed));
+
+        self.column_menu = None;
+        self.context_menu = None;
+        self.column_reorder_drag = Some(ColumnReorderDrag {
+            col,
+            from_index,
+            start_x,
+            start_y,
+            current_x: start_x,
+            current_y: start_y,
+            active: false,
+            target_slot: from_index,
+            table_origin_x: if table_origin_x.is_finite() { table_origin_x } else { 0.0 },
+            table_origin_y: if table_origin_y.is_finite() && table_origin_y > 0.0 {
+                table_origin_y
+            } else {
+                122.0
+            },
+            scroll_x: self.hscroll_px,
+            col_edges,
+            col_width,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn handle_column_reorder_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ref mut drag) = self.column_reorder_drag else {
+            return;
+        };
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.finish_column_reorder(cx);
+            return;
+        }
+        let cur_x: f32 = ev.position.x.into();
+        let cur_y: f32 = ev.position.y.into();
+        let dx = cur_x - drag.start_x;
+        let dy = cur_y - drag.start_y;
+        if !drag.active && (dx.abs() >= COLUMN_REORDER_DRAG_THRESHOLD_PX || dy.abs() >= 12.0) {
+            drag.active = true;
+        }
+        if drag.active {
+            drag.current_x = cur_x;
+            drag.current_y = cur_y;
+            let content_x = cur_x - drag.table_origin_x + drag.scroll_x;
+            drag.target_slot = compute_reorder_target_slot(content_x, &drag.col_edges);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_column_reorder(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.column_reorder_drag.take() else {
+            return;
+        };
+        if !drag.active {
+            // 移动距离 < 5px：视为精准表头点击 -> 触发 3 态列排序（默认向 -> 反向 -> 恢复相关性）
+            if let Some(sf) = drag.col.sort_field_id() {
+                self.column_menu = None;
+                self.cycle_column_sort(&sf, cx);
+            } else {
+                cx.notify();
+            }
+            return;
+        }
+        if self.columns_config.reorder_col(&drag.col, drag.target_slot) {
+            self.columns_config.save_to_default_path();
+            self.action_notice = Some(format!("已调整列顺序：「{}」", drag.col.label_zh()));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_column_reorder(&mut self, cx: &mut Context<Self>) {
+        if self.column_reorder_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn render_column_resize_scrim(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("search-col-resize-scrim")
+            .absolute()
+            .inset_0()
+            .cursor_col_resize()
+            .occlude()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                this.handle_column_resize_move(ev, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_column_resize(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_column_resize(cx);
+                }),
+            )
+    }
+
+    pub(super) fn render_column_reorder_scrim(
         &self,
+        window: &Window,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let drag = self.column_reorder_drag.as_ref();
+        let vp_w: f32 = window.viewport_size().width.into();
+        let ghost_el = drag.filter(|d| d.active).map(|d| {
+            let is_sorted = d
+                .col
+                .sort_field_id()
+                .map(|sf| self.settings.sort_field == sf)
+                .unwrap_or(false);
+            let sort_asc = self.settings.sort_direction == "asc";
+            let pill_w = d.col_width.clamp(88.0, 180.0);
+            let left_x = (d.current_x - pill_w * 0.5).clamp(8.0, (vp_w - pill_w - 8.0).max(8.0));
+            let top_y = (d.table_origin_y - 1.0).max(40.0);
+
+            h_flex()
+                .absolute()
+                .left(px(left_x))
+                .top(px(top_y))
+                .w(px(pill_w))
+                .h(px(TABLE_HEADER_HEIGHT))
+                .px(px(8.0))
+                .gap(px(5.0))
+                .items_center()
+                .rounded(px(R_CONTROL))
+                .bg(pal.overlay_bg)
+                .border_1()
+                .border_color(pal.accent_border)
+                .shadow(floating_shadows(pal.dark))
+                .child(lucide_svg("grip-vertical", 12.0).text_color(pal.accent_text))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .child(d.col.label_zh()),
+                )
+                .when(is_sorted, |el| {
+                    el.child(
+                        lucide_svg(
+                            if sort_asc { "chevron-up" } else { "chevron-down" },
+                            12.0,
+                        )
+                        .text_color(pal.accent_text),
+                    )
+                })
+        });
+
+        div()
+            .id("search-col-reorder-scrim")
+            .absolute()
+            .inset_0()
+            .cursor_grabbing()
+            .occlude()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                this.handle_column_reorder_move(ev, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_column_reorder(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_column_reorder(cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.cancel_column_reorder(cx);
+                }),
+            )
+            .when_some(ghost_el, |root, pill| root.child(pill))
+    }
+
+    pub(super) fn render_vscroll_drag_scrim(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("search-vscroll-drag-scrim")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                this.handle_vscroll_drag_move(ev, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_vscroll_drag(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_vscroll_drag(cx);
+                }),
+            )
+    }
+
+    pub(super) fn render_hscroll_drag_scrim(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("search-hscroll-drag-scrim")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                this.handle_hscroll_drag_move(ev, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_hscroll_drag(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_hscroll_drag(cx);
+                }),
+            )
+    }
+
+    pub(super) fn handle_vscroll_drag_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.vscroll_drag else {
+            return;
+        };
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.finish_vscroll_drag(cx);
+            return;
+        }
+        let travel = (drag.track_h - drag.thumb_h).max(1.0) as f64;
+        let cur_y: f32 = ev.position.y.into();
+        let dy = (cur_y - drag.start_y) as f64;
+        let next_pos =
+            (drag.start_pos + (dy / travel) * drag.max_scroll).clamp(0.0, drag.max_scroll);
+        if drag.is_var_height {
+            if (next_pos - self.var_vscroll_px).abs() >= 0.5 {
+                self.var_vscroll_px = next_pos;
+                cx.notify();
+            }
+        } else if (next_pos - self.vscroll_row_pos).abs() >= 0.05 {
+            self.vscroll_row_pos = next_pos;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_vscroll_drag(&mut self, cx: &mut Context<Self>) {
+        if self.vscroll_drag.take().is_some() {
+            self.viewport_page_throttle_pending = false;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn handle_hscroll_drag_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.hscroll_drag else {
+            return;
+        };
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.finish_hscroll_drag(cx);
+            return;
+        }
+        let travel = (drag.track_w - drag.thumb_w).max(1.0);
+        let cur_x: f32 = ev.position.x.into();
+        let dx = cur_x - drag.start_x;
+        let next_px = (drag.start_px + (dx / travel) * drag.max_scroll_px)
+            .clamp(0.0, drag.max_scroll_px);
+        if (next_px - self.hscroll_px).abs() >= 0.5 {
+            self.hscroll_px = next_px;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_hscroll_drag(&mut self, cx: &mut Context<Self>) {
+        if self.hscroll_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn render_skeleton_table_row(
+        &self,
+        idx: usize,
+        columns: &[(TableColId, f32)],
+        base_row_h: f32,
+        pal: GpuiPalette,
+    ) -> impl IntoElement {
+        let even_bg = if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.015)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.018)
+        };
+        let skel_col = if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.075)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.062)
+        };
+        let jitter = ((idx.wrapping_mul(37) % 5) as f32) * 14.0;
+
+        div()
+            .id(SharedString::from(format!("res-skel-{idx}")))
+            .w_full()
+            .px(px(6.0))
+            .flex_shrink_0()
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(base_row_h))
+                    .rounded(px(8.0))
+                    .items_center()
+                    .bg(if idx % 2 == 1 {
+                        even_bg
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .children(columns.iter().map(|(col, col_w)| {
+                        let col_w = *col_w;
+                        let bar_w = match col {
+                            TableColId::Builtin(SearchColumn::Name) => {
+                                (col_w * 0.52 + jitter).min(col_w - 42.0).max(52.0)
+                            }
+                            TableColId::Builtin(SearchColumn::Path) => {
+                                (col_w * 0.62 + jitter).min(col_w - 28.0).max(60.0)
+                            }
+                            _ => (col_w * 0.52).min(col_w - 18.0).max(28.0),
+                        };
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .pl(px(if *col == TableColId::Builtin(SearchColumn::Name) {
+                                10.0
+                            } else {
+                                8.0
+                            }))
+                            .pr(px(8.0))
+                            .items_center()
+                            .when(col.align_right(), |el| el.justify_end())
+                            .child(div().w(px(bar_w)).h(px(10.0)).rounded(px(4.0)).bg(skel_col))
+                    }))
+                    .child(div().w(px(COLUMN_SETTINGS_BTN_W)).h_full().flex_shrink_0()),
+            )
+    }
+
+    /// 渲染单行搜索结果（旧版图 2 级雪白圆角悬浮行 + 双色高亮 + 独立多行全文代码块卡片）
+    #[allow(clippy::too_many_arguments)]
+    fn render_single_table_row(
+        &self,
+        idx: usize,
+        hit: &SearchHit,
+        columns: &[(TableColId, f32)],
+        base_row_h: f32,
+        name_font_px: f32,
+        icon_box_px: f32,
+        icon_svg_px: f32,
+        show_snippets_block: bool,
+        run_count_col_visible: bool,
+        keywords: &[String],
+        mono_font: &SharedString,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.selected_idx == Some(idx);
+        let is_even = !selected && (idx % 2 == 1);
+        let has_snippets = show_snippets_block && !hit.snippets.is_empty();
+
+        // 区分系统设置 / 系统命令 / 应用 / 书签四色语义徽章（对齐旧版 SearchResultRow.tsx）
+        let badge_info: Option<(String, gpui_kit::Hsla, gpui_kit::Hsla, gpui_kit::Hsla)> =
+            match hit.result_type.as_str() {
+                "app" => Some((
+                    "应用".into(),
+                    crate::theme_bridge::calibrate_srgb_hsla(if pal.dark {
+                        hsla(160.0 / 360.0, 0.65, 0.40, 0.18)
+                    } else {
+                        hsla(160.0 / 360.0, 0.72, 0.42, 0.12)
+                    }),
+                    crate::theme_bridge::calibrate_srgb_hsla(if pal.dark {
+                        hsla(160.0 / 360.0, 0.65, 0.48, 0.34)
+                    } else {
+                        hsla(160.0 / 360.0, 0.72, 0.38, 0.28)
+                    }),
+                    crate::theme_bridge::calibrate_srgb_hsla(if pal.dark {
+                        hsla(156.0 / 360.0, 0.72, 0.60, 1.0)
+                    } else {
+                        hsla(160.0 / 360.0, 0.85, 0.28, 1.0)
+                    }),
+                )),
+                "command" if hit.is_system_setting => Some((
+                    "设置".into(),
+                    pal.accent_soft,
+                    pal.accent_border,
+                    pal.accent_text,
+                )),
+                "command" => Some((
+                    "命令".into(),
+                    crate::theme_bridge::calibrate_srgb_hsla(if pal.dark {
+                        hsla(38.0 / 360.0, 0.90, 0.50, 0.18)
+                    } else {
+                        hsla(38.0 / 360.0, 0.92, 0.50, 0.13)
+                    }),
+                    crate::theme_bridge::calibrate_srgb_hsla(if pal.dark {
+                        hsla(38.0 / 360.0, 0.90, 0.55, 0.34)
+                    } else {
+                        hsla(38.0 / 360.0, 0.88, 0.44, 0.30)
+                    }),
+                    crate::theme_bridge::calibrate_srgb_hsla(if pal.dark {
+                        hsla(42.0 / 360.0, 0.96, 0.64, 1.0)
+                    } else {
+                        hsla(32.0 / 360.0, 0.92, 0.36, 1.0)
+                    }),
+                )),
+                "bookmark" => Some((
+                    hit.browser_source
+                        .clone()
+                        .unwrap_or_else(|| "书签".into()),
+                    pal.accent_soft,
+                    pal.accent_border,
+                    pal.accent_text,
+                )),
+                _ => None,
+            };
+
+        let even_bg = if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.015)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.018)
+        };
+        let hover_bg = if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.044)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.032)
+        };
+        let selected_bg = hex_alpha(pal.accent_hex, if pal.dark { 0x24 } else { 0x13 });
+        let selected_border = hex_alpha(pal.accent_hex, if pal.dark { 0x48 } else { 0x36 });
+        let row_bg = if selected {
+            selected_bg
+        } else if is_even {
+            even_bg
+        } else {
+            gpui_kit::transparent_black()
+        };
+
+        let snippet_box_bg = if pal.dark {
+            hsla(0.0, 0.0, 0.0, 0.28)
+        } else {
+            hsla(240.0 / 360.0, 0.06, 0.10, 0.030)
+        };
+        let snippet_box_border = if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.075)
+        } else {
+            hsla(240.0 / 360.0, 0.06, 0.10, 0.068)
+        };
+        let dash_color = if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.28)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.28)
+        };
+
+        let folder_scope_ref = self.folder_scope.as_deref();
+
+        let main_row = h_flex()
+            .w_full()
+            .h(px(base_row_h))
+            .items_center()
+            .children(columns.iter().map(|(col, col_w)| {
+                let col_w = *col_w;
+                match col {
+                    TableColId::Builtin(SearchColumn::Name) => {
+                        let badge = badge_info.clone();
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .pl(px(11.0))
+                            .pr(px(10.0))
+                            .gap(px(9.0))
+                            .items_center()
+                            .child(self.render_hit_icon(hit, icon_box_px, icon_svg_px, pal))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(name_font_px))
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(pal.text_primary)
+                                    .truncate()
+                                    .child(render_highlighted_text(
+                                        hit.name.clone(),
+                                        keywords,
+                                        pal,
+                                    )),
+                            )
+                            .when_some(badge, |r, (tag, bbg, bbd, bfg)| {
+                                r.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(5.5))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(bbg)
+                                        .border_1()
+                                        .border_color(bbd)
+                                        .text_size(px(11.8))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(bfg)
+                                        .child(tag),
+                                )
+                            })
+                            .when(!run_count_col_visible && hit.run_count > 0, |r| {
+                                r.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(5.0))
+                                        .rounded(px(4.0))
+                                        .bg(pal.accent_soft)
+                                        .text_size(px(11.8))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.accent_text)
+                                        .child(format!("×{}", hit.run_count)),
+                                )
+                            })
+                            .into_any_element()
+                    }
+                    TableColId::Builtin(SearchColumn::Path) => {
+                        let display_dir = if hit.result_type == "command" {
+                            hit.command_hint
+                                .clone()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| hit.path.clone())
+                        } else if hit.result_type == "bookmark" {
+                            hit.path.clone()
+                        } else if hit.result_type == "app"
+                            && hit.path.to_ascii_lowercase().starts_with("shell:appsfolder\\")
+                        {
+                            "Windows 应用".to_string()
+                        } else if let Some(scope) = folder_scope_ref {
+                            format_relative_dir_in_scope(&hit.parent_dir, Some(scope))
+                        } else {
+                            hit.parent_dir.clone()
+                        };
+                        let empty_dir = display_dir.is_empty();
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(9.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if empty_dir {
+                                        dash_color
+                                    } else if selected {
+                                        pal.text_primary
+                                    } else {
+                                        pal.text_secondary
+                                    })
+                                    .truncate()
+                                    .child(if empty_dir {
+                                        div().child("—").into_any_element()
+                                    } else {
+                                        render_highlighted_text(display_dir, keywords, pal)
+                                            .into_any_element()
+                                    }),
+                            )
+                            .into_any_element()
+                    }
+                    TableColId::Builtin(SearchColumn::Size) => {
+                        let size_txt = format_table_size(hit);
+                        let is_empty = size_txt.is_empty();
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(9.0))
+                            .items_center()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(12.3))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_empty {
+                                        dash_color
+                                    } else {
+                                        pal.text_secondary
+                                    })
+                                    .truncate()
+                                    .child(if is_empty { "—".to_string() } else { size_txt }),
+                            )
+                            .into_any_element()
+                    }
+                    TableColId::Builtin(SearchColumn::RunCount) => {
+                        let count_txt = format_table_run_count(hit);
+                        let has_runs = hit.run_count > 0;
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(9.0))
+                            .items_center()
+                            .justify_end()
+                            .child(if has_runs {
+                                div()
+                                    .px(px(6.5))
+                                    .py(px(0.5))
+                                    .rounded(px(99.0))
+                                    .bg(pal.accent_soft)
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.accent_text)
+                                    .child(count_txt)
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(12.2))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(dash_color)
+                                    .child("—")
+                                    .into_any_element()
+                            })
+                            .into_any_element()
+                    }
+                    TableColId::Builtin(SearchColumn::DateModified) => {
+                        let txt = &hit.modified_label;
+                        let is_empty = txt.is_empty() || txt == "—";
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(9.0))
+                            .items_center()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(12.2))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_empty {
+                                        dash_color
+                                    } else if selected {
+                                        pal.text_secondary
+                                    } else {
+                                        pal.text_muted
+                                    })
+                                    .truncate()
+                                    .child(if is_empty { "—".to_string() } else { txt.clone() }),
+                            )
+                            .into_any_element()
+                    }
+                    TableColId::Builtin(SearchColumn::DateCreated) => {
+                        let txt = &hit.created_label;
+                        let is_empty = txt.is_empty() || txt == "—";
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(9.0))
+                            .items_center()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(12.2))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_empty {
+                                        dash_color
+                                    } else if selected {
+                                        pal.text_secondary
+                                    } else {
+                                        pal.text_muted
+                                    })
+                                    .truncate()
+                                    .child(if is_empty { "—".to_string() } else { txt.clone() }),
+                            )
+                            .into_any_element()
+                    }
+                    TableColId::Builtin(SearchColumn::DateAccessed) => {
+                        let txt = &hit.accessed_label;
+                        let is_empty = txt.is_empty() || txt == "—";
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(9.0))
+                            .items_center()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(12.2))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_empty { dash_color } else { pal.text_muted })
+                                    .truncate()
+                                    .child(if is_empty { "—".to_string() } else { txt.clone() }),
+                            )
+                            .into_any_element()
+                    }
+                    TableColId::Builtin(SearchColumn::Extension) => {
+                        let ext = format_table_extension(hit);
+                        let is_empty = ext.is_empty();
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(9.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_empty {
+                                        dash_color
+                                    } else {
+                                        pal.text_secondary
+                                    })
+                                    .truncate()
+                                    .child(if is_empty { "—".to_string() } else { ext.to_string() }),
+                            )
+                            .into_any_element()
+                    }
+                    TableColId::Builtin(SearchColumn::Type) => {
+                        let txt = resolve_any_column_text(col, hit, &self.prop_cache);
+                        let is_empty = txt.is_empty();
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(9.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(px(12.2))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_empty {
+                                        dash_color
+                                    } else {
+                                        pal.text_secondary
+                                    })
+                                    .truncate()
+                                    .child(if is_empty { "—".to_string() } else { txt }),
+                            )
+                            .into_any_element()
+                    }
+                    TableColId::Builtin(SearchColumn::Attributes) => {
+                        let attr_txt = format_file_attributes_mask(hit.attributes, hit.is_dir);
+                        let is_empty = attr_txt.is_empty();
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(9.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_empty { dash_color } else { pal.text_muted })
+                                    .truncate()
+                                    .child(if is_empty { "—".to_string() } else { attr_txt }),
+                            )
+                            .into_any_element()
+                    }
+                    TableColId::Builtin(SearchColumn::Snippet) => {
+                        let snip_opt = hit.snippets.first().cloned();
+                        let extra_cnt = hit.snippets.len().saturating_sub(1);
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(9.0))
+                            .gap(px(6.0))
+                            .items_center()
+                            .when_some(snip_opt, |cell, snip| {
+                                cell.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(5.0))
+                                        .rounded(px(4.0))
+                                        .bg(pal.accent_soft)
+                                        .font_family(mono_font.clone())
+                                        .text_size(px(11.8))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.accent_text)
+                                        .child(format!("L{}", snip.line_number)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family(mono_font.clone())
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_primary)
+                                        .truncate()
+                                        .child(render_snippet_highlighted_text(
+                                            snip.line_content,
+                                            keywords,
+                                            pal,
+                                        )),
+                                )
+                                .when(extra_cnt > 0, |r| {
+                                    r.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(11.8))
+                                            .text_color(pal.text_muted)
+                                            .child(format!("+{extra_cnt}")),
+                                    )
+                                })
+                            })
+                            .into_any_element()
+                    }
+                    TableColId::Extended(_) => {
+                        let txt = resolve_any_column_text(col, hit, &self.prop_cache);
+                        let is_empty = txt.is_empty();
+                        h_flex()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .px(px(9.0))
+                            .items_center()
+                            .when(col.align_right(), |el| el.justify_end())
+                            .child(
+                                div()
+                                    .when(col.is_mono(), |el| el.font_family(mono_font.clone()))
+                                    .text_size(px(12.2))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if is_empty {
+                                        dash_color
+                                    } else if selected {
+                                        pal.text_primary
+                                    } else {
+                                        pal.text_secondary
+                                    })
+                                    .truncate()
+                                    .child(if is_empty { "—".to_string() } else { txt }),
+                            )
+                            .into_any_element()
+                    }
+                }
+            }))
+            .child(div().w(px(COLUMN_SETTINGS_BTN_W)).h_full().flex_shrink_0());
+
+        // ── 旧版图 2 灵魂复刻：独立圆角浅灰全文代码块卡片（完整展开 1~5 条命中行 + L{n} 单行点击复制 + 琥珀荧光高亮）──
+        let snippets_card = if has_snippets {
+            let snips = hit.snippets.iter().take(5).cloned().collect::<Vec<_>>();
+            Some(
+                v_flex()
+                    .ml(px(34.0))
+                    .mr(px(14.0))
+                    .mt(px(3.0))
+                    .mb(px(6.0))
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .gap(px(3.0))
+                    .rounded(px(6.0))
+                    .bg(snippet_box_bg)
+                    .border_1()
+                    .border_color(snippet_box_border)
+                    .children(snips.into_iter().enumerate().map(|(si, snip)| {
+                        let line_num = snip.line_number;
+                        let copy_text = snip.line_content.trim().to_string();
+                        h_flex()
+                            .w_full()
+                            .h(px(22.0))
+                            .gap(px(8.0))
+                            .items_center()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("snip-cp-{idx}-{si}")))
+                                    .flex_shrink_0()
+                                    .px(px(5.5))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(pal.accent_soft)
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(11.8))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.accent_text)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.accent).text_color(gpui_kit::white()))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_text.clone(),
+                                        ));
+                                        this.action_notice =
+                                            Some(format!("已复制第 L{line_num} 行命中内容"));
+                                        cx.notify();
+                                    }))
+                                    .child(format!("L{line_num}")),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(12.2))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_primary)
+                                    .truncate()
+                                    .child(render_snippet_highlighted_text(
+                                        snip.line_content,
+                                        keywords,
+                                        pal,
+                                    )),
+                            )
+                    })),
+            )
+        } else {
+            None
+        };
+
+        div()
+            .id(SharedString::from(format!("res-row-{idx}")))
+            .w_full()
+            .px(px(6.0))
+            .flex_shrink_0()
+            .child(
+                v_flex()
+                    .relative()
+                    .w_full()
+                    .rounded(px(8.0))
+                    .bg(row_bg)
+                    .border_1()
+                    .border_color(if selected {
+                        selected_border
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .when(!selected, |el| el.hover(move |s| s.bg(hover_bg)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.selected_idx = Some(idx);
+                            this.context_menu = None;
+                            this.column_menu = None;
+                            this.cat_context_menu = None;
+                            if ev.click_count >= 2 {
+                                if let Some(h) = this.hit_cloned(idx) {
+                                    this.open_hit(h, false, window, cx);
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.selected_idx = Some(idx);
+                            this.column_menu = None;
+                            this.cat_context_menu = None;
+                            this.open_context_menu_for_hit(idx, ev, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    // 选中态左侧居中 3px 主题色强调竖条
+                    .when(selected, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(px(3.0))
+                                .top(px(7.0))
+                                .bottom(px(7.0))
+                                .w(px(3.0))
+                                .rounded(px(99.0))
+                                .bg(pal.accent),
+                        )
+                    })
+                    .child(main_row)
+                    .when_some(snippets_card, |c, card| c.child(card)),
+            )
+    }
+
+    /// 渲染 Everything + Spotlight 旗舰级多列表格（物理双轴隔离 + 贴窗最右缘 14px 4 态自适应微晶滚动条）
+    pub(super) fn render_results_table(
+        &mut self,
         layout: &ResolvedColumnLayout,
+        available_table_w: f32,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let keywords = self.highlight_keywords.clone();
-        let results_len = self.results.len();
+        let total_rows = self.total_row_count();
         let base_row_h = row_height_for_density(self.settings.density);
-        let snippet_col_visible = self.columns_config.is_visible(SearchColumn::Snippet);
-        let mono_font = cached_mono_font_family();
-        let active_drag_col = self.column_resize_drag.map(|d| d.col);
-
-        let (icon_box_px, icon_svg_px) = match self.settings.density {
-            "compact" => (18.0f32, 12.0f32),
-            "comfortable" => (22.0f32, 14.0f32),
-            _ => (20.0f32, 13.0f32),
+        let name_font_px = match self.settings.density {
+            "compact" => 13.0f32,
+            "comfortable" => 14.2f32,
+            _ => 13.5f32,
         };
+        let (icon_box_px, icon_svg_px) = match self.settings.density {
+            "compact" => (18.0f32, 13.0f32),
+            "comfortable" => (22.0f32, 15.0f32),
+            _ => (20.0f32, 14.0f32),
+        };
+        let snippet_col_visible = self.columns_config.is_visible(SearchColumn::Snippet);
+        let show_snippets_block = self.settings.show_inline_snippets && !snippet_col_visible;
+        let run_count_col_visible = self.columns_config.is_visible(SearchColumn::RunCount);
+        let mono_font = cached_mono_font_family();
+
+        let active_drag_col = self.column_resize_drag.as_ref().map(|d| d.col.clone());
+        let active_reorder = self.column_reorder_drag.as_ref().filter(|d| d.active);
+        let active_reorder_col = active_reorder.map(|d| d.col.clone());
+        let active_reorder_insert_x = active_reorder.and_then(|d| {
+            if d.target_slot == d.from_index || d.target_slot == d.from_index + 1 {
+                None
+            } else {
+                d.col_edges.get(d.target_slot).copied()
+            }
+        });
+
+        let has_var_snippets = !self.viewport.active
+            && show_snippets_block
+            && self.results.iter().any(|h| !h.snippets.is_empty());
+
+        // 受控横向偏移夹紧（0 `.overflow_x_scroll()`，绝不劫持垂直滚轮！）
+        let max_hscroll = (layout.table_total_width - available_table_w).max(0.0);
+        if max_hscroll <= 1.0 {
+            self.hscroll_px = 0.0;
+        } else {
+            self.hscroll_px = self.hscroll_px.clamp(0.0, max_hscroll);
+        }
+        let cur_hscroll = self.hscroll_px;
+        let show_hscroll_bar = max_hscroll > 1.5;
 
         let header_bg = if pal.dark {
-            hsla(0.0, 0.0, 1.0, 0.03)
+            hsla(0.0, 0.0, 1.0, 0.018)
         } else {
-            hsla(0.0, 0.0, 0.0, 0.024)
+            hsla(240.0 / 360.0, 0.06, 0.97, 1.0)
         };
-        let zebra_bg = if pal.dark {
-            hsla(0.0, 0.0, 1.0, 0.024)
+        let sep_line_col = if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.08)
         } else {
-            hsla(0.0, 0.0, 0.0, 0.019)
-        };
-        let selected_bg = hex_alpha(pal.accent_hex, if pal.dark { 0x28 } else { 0x17 });
-        let row_divider_col = if pal.dark {
-            hsla(0.0, 0.0, 1.0, 0.045)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.045)
+            hsla(240.0 / 360.0, 0.06, 0.12, 0.085)
         };
 
-        // ── 1. 固定吸顶表头（支持左键排序、右键弹出列选择菜单、8px 拖拽手柄与双击自动拟合）──
-        let header_row = h_flex()
+        let mut divider_positions: Vec<(TableColId, f32)> =
+            Vec::with_capacity(layout.columns.len());
+        let mut acc_x = 6.0f32;
+        for (col, col_w) in &layout.columns {
+            acc_x += *col_w;
+            divider_positions.push((col.clone(), acc_x));
+        }
+        let active_guide_x = active_drag_col.as_ref().and_then(|dc| {
+            divider_positions
+                .iter()
+                .find(|(c, _)| c == dc)
+                .map(|(_, x)| *x)
+        });
+
+        // ── 1. 轻盈吸顶表头（5px 死区点击 3 态排序 / 拖动重排 + 12px 跨缝列宽手柄 + 贴右列设置钮）──
+        let header_inner = div()
+            .id("search-table-header-inner")
+            .relative()
+            .w(px(layout.table_total_width.max(available_table_w)))
+            .h_full()
+            .ml(px(-cur_hscroll))
+            .child(
+                h_flex()
+                    .size_full()
+                    .pl(px(6.0))
+                    .items_center()
+                    .children(layout.columns.iter().map(|(col, col_w)| {
+                        let col = col.clone();
+                        let col_w = *col_w;
+                        let sort_field_id = col.sort_field_id();
+                        let is_sorted = sort_field_id
+                            .as_deref()
+                            .map(|sf| self.settings.sort_field == sf)
+                            .unwrap_or(false);
+                        let sort_asc = self.settings.sort_direction == "asc";
+                        let is_reordering_this = active_reorder_col.as_ref() == Some(&col);
+                        let col_for_left = col.clone();
+                        let col_for_right = col.clone();
+
+                        div()
+                            .relative()
+                            .w(px(col_w))
+                            .h_full()
+                            .flex_shrink_0()
+                            .when(is_reordering_this, |el| {
+                                el.opacity(0.36).bg(hex_alpha(
+                                    pal.accent_hex,
+                                    if pal.dark { 0x1E } else { 0x12 },
+                                ))
+                            })
+                            .child(
+                                h_flex()
+                                    .id(SharedString::from(format!("col-hdr-{}", col.id_str())))
+                                    .size_full()
+                                    .pl(px(if col == TableColId::Builtin(SearchColumn::Name) {
+                                        11.0
+                                    } else {
+                                        9.0
+                                    }))
+                                    .pr(px(10.0))
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .when(col.align_right(), |el| el.justify_end())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.wash))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            if this.column_resize_drag.is_some() {
+                                                return;
+                                            }
+                                            cx.stop_propagation();
+                                            this.begin_column_reorder_candidate(
+                                                col_for_left.clone(),
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                            this.open_column_menu_at(
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                                Some(col_for_right.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if is_sorted {
+                                                pal.accent_text
+                                            } else {
+                                                pal.text_secondary
+                                            })
+                                            .child(col.label_zh()),
+                                    )
+                                    .when(is_sorted, |el| {
+                                        el.child(
+                                            lucide_svg(
+                                                if sort_asc { "chevron-up" } else { "chevron-down" },
+                                                12.0,
+                                            )
+                                            .text_color(pal.accent_text),
+                                        )
+                                    }),
+                            )
+                    }))
+                    .child(div().w(px(COLUMN_SETTINGS_BTN_W)).h_full().flex_shrink_0()),
+            )
+            .children(divider_positions.into_iter().map(|(col, right_x)| {
+                let is_dragging_this = active_drag_col.as_ref() == Some(&col);
+                let col_for_drag = col.clone();
+                div()
+                    .id(SharedString::from(format!("col-resize-{}", col.id_str())))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px((right_x - 6.0).max(0.0)))
+                    .w(px(12.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_col_resize()
+                    .hover(|s| {
+                        s.bg(hex_alpha(
+                            pal.accent_hex,
+                            if pal.dark { 0x26 } else { 0x16 },
+                        ))
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if ev.click_count >= 2 {
+                                this.auto_fit_single_column(col_for_drag.clone(), cx);
+                            } else {
+                                this.begin_column_resize(
+                                    col_for_drag.clone(),
+                                    f32::from(ev.position.x),
+                                    cx,
+                                );
+                            }
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(if is_dragging_this { 2.0 } else { 1.0 }))
+                            .h(px(if is_dragging_this {
+                                TABLE_HEADER_HEIGHT - 6.0
+                            } else {
+                                13.0
+                            }))
+                            .rounded(px(99.0))
+                            .bg(if is_dragging_this {
+                                pal.accent
+                            } else {
+                                sep_line_col
+                            }),
+                    )
+            }))
+            .when_some(active_reorder_insert_x, |hdr, ix| {
+                hdr.child(
+                    div()
+                        .absolute()
+                        .top(px(2.0))
+                        .bottom(px(2.0))
+                        .left(px((ix - 1.25).max(0.0)))
+                        .w(px(2.5))
+                        .rounded(px(2.0))
+                        .bg(pal.accent),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(1.0))
+                        .left(px((ix - 4.0).max(0.0)))
+                        .size(px(8.0))
+                        .rounded(px(99.0))
+                        .bg(pal.accent),
+                )
+            });
+
+        let header_bar = div()
             .id("search-table-header")
+            .relative()
             .w_full()
             .h(px(TABLE_HEADER_HEIGHT))
             .flex_shrink_0()
+            .overflow_hidden()
             .bg(header_bg)
             .border_b_1()
             .border_color(pal.border_hairline)
-            .items_center()
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.open_column_menu_at(
                         f32::from(ev.position.x),
                         f32::from(ev.position.y),
+                        None,
                         window,
                         cx,
                     );
                     cx.stop_propagation();
                 }),
             )
-            .children(layout.columns.iter().map(|&(col, col_w)| {
-                let sp = col.spec();
-                let is_sorted = sp
-                    .sort_field
-                    .map(|sf| self.settings.sort_field == sf)
-                    .unwrap_or(false);
-                let sort_asc = self.settings.sort_direction == "asc";
-                let is_dragging_this = active_drag_col == Some(col);
-                let sort_field_opt = sp.sort_field;
-
-                div()
-                    .relative()
-                    .w(px(col_w))
-                    .h_full()
-                    .flex_shrink_0()
-                    .child(
-                        h_flex()
-                            .id(SharedString::from(format!("col-hdr-{}", sp.id)))
-                            .size_full()
-                            .pl(px(if col == SearchColumn::Name { 10.0 } else { 8.0 }))
-                            .pr(px(10.0))
-                            .gap(px(4.0))
-                            .items_center()
-                            .when(sp.align_right, |el| el.justify_end())
-                            .when(sp.sortable, |el| {
-                                el.cursor_pointer().hover(|s| s.bg(pal.wash))
-                            })
-                            .when_some(sort_field_opt, |el, sf| {
-                                el.on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.column_resize_drag.is_some() {
-                                        return;
-                                    }
-                                    this.column_menu = None;
-                                    this.set_sort(sf, cx);
-                                }))
-                            })
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(if is_sorted {
-                                        pal.text_primary
-                                    } else {
-                                        pal.text_secondary
-                                    })
-                                    .child(sp.label_zh),
-                            )
-                            .when(is_sorted, |el| {
-                                el.child(
-                                    lucide_svg(
-                                        if sort_asc {
-                                            "chevron-up"
-                                        } else {
-                                            "chevron-down"
-                                        },
-                                        12.0,
-                                    )
-                                    .text_color(pal.accent_text),
-                                )
-                            }),
-                    )
-                    // 排序列底缘主色极细高亮指示条
-                    .when(is_sorted, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .left(px(6.0))
-                                .right(px(8.0))
-                                .bottom_0()
-                                .h(px(1.5))
-                                .rounded(px(99.0))
-                                .bg(pal.accent),
-                        )
-                    })
-                    // 右边缘 8px 交互列宽拖拽手柄（视觉 1px 极细分割线，悬浮/拖拽高亮 2px 主色）
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("col-resize-{}", sp.id)))
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right_0()
-                            .w(px(8.0))
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .pr(px(1.0))
-                            .cursor_col_resize()
-                            .occlude()
-                            .hover(|s| s.bg(hex_alpha(pal.accent_hex, if pal.dark { 0x24 } else { 0x14 })))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    if ev.click_count >= 2 {
-                                        this.auto_fit_single_column(col, cx);
-                                    } else {
-                                        this.begin_column_resize(col, f32::from(ev.position.x), cx);
-                                    }
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(if is_dragging_this { 2.0 } else { 1.0 }))
-                                    .h(px(if is_dragging_this {
-                                        TABLE_HEADER_HEIGHT - 4.0
-                                    } else {
-                                        14.0
-                                    }))
-                                    .rounded(px(99.0))
-                                    .bg(if is_dragging_this {
-                                        pal.accent
-                                    } else {
-                                        pal.border_subtle
-                                    }),
-                            ),
-                    )
-            }))
-            // 表头最右端极克制列设置按钮（点击同样打开列选择浮卡）
+            .child(header_inner)
+            // 表头最右端常驻列设置按钮（紧邻右侧 14px 滚动槽，永不悬空，横滚时始终可达）
             .child(
                 div()
                     .id("col-hdr-settings-btn")
+                    .absolute()
+                    .top_0()
+                    .right_0()
                     .w(px(COLUMN_SETTINGS_BTN_W))
                     .h_full()
-                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
                     .bg(if self.column_menu.is_some() {
-                        pal.wash_strong
+                        pal.control_active
                     } else {
-                        gpui_kit::transparent_black()
+                        header_bg
                     })
+                    .border_l_1()
+                    .border_color(pal.border_hairline)
                     .hover(|s| s.bg(pal.wash_strong))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1206,8 +3175,9 @@ impl SearchAppView {
                                 cx.notify();
                             } else {
                                 this.open_column_menu_at(
-                                    f32::from(ev.position.x) - 196.0,
+                                    f32::from(ev.position.x) - 216.0,
                                     f32::from(ev.position.y) + 14.0,
+                                    None,
                                     window,
                                     cx,
                                 );
@@ -1225,447 +3195,543 @@ impl SearchAppView {
                     ),
             );
 
-        // ── 2. 纵向滚动多列结果表体（每个直接子元素 = 1 条结果，精准对齐 list_scroll_handle）──
-        let rows_list = v_flex()
-            .id("search-results-scroll")
+        // ── 2. 统一纵滚计算（等高千万行 f64 模式 vs 变高全文多行代码块前缀和模式）──
+        let body_vp_h = (self.effective_table_body_height()
+            - if show_hscroll_bar { HSCROLL_GUTTER_H } else { 0.0 })
+            .max(60.0);
+        let row_stride = base_row_h + 2.0;
+
+        let (
+            vis_range,
+            sub_top_px,
+            v_scrollable,
+            v_thumb_h,
+            v_thumb_top,
+            v_max_scroll,
+            v_cur_pos,
+            v_page_step,
+            v_display_first_row,
+        ) = if has_var_snippets {
+            let mut prefix = Vec::with_capacity(self.results.len() + 1);
+            let mut acc = 0.0f64;
+            prefix.push(0.0);
+            for h in &self.results {
+                acc += (base_row_h + 2.0 + snippet_card_extra_height(h.snippets.len())) as f64;
+                prefix.push(acc);
+            }
+            let vm = compute_var_vscroll_metrics(&prefix, body_vp_h, self.var_vscroll_px);
+            self.var_vscroll_px = vm.clamped_px;
+            self.last_var_prefix_tops = prefix;
+            (
+                vm.first_row..vm.visible_end,
+                vm.sub_top_px,
+                vm.scrollable,
+                vm.thumb_h,
+                vm.thumb_top,
+                vm.max_scroll_px,
+                vm.clamped_px,
+                (body_vp_h as f64 * 0.85).max(80.0),
+                vm.first_row,
+            )
+        } else {
+            self.last_var_prefix_tops.clear();
+            let vm = compute_vscroll_metrics(total_rows, body_vp_h, row_stride, self.vscroll_row_pos);
+            self.vscroll_row_pos = vm.clamped_pos;
+            (
+                vm.first_row..vm.visible_end,
+                vm.sub_row_px,
+                vm.scrollable,
+                vm.thumb_h,
+                vm.thumb_top,
+                vm.max_top_row,
+                vm.clamped_pos,
+                (vm.viewport_rows - 1.0).max(1.0),
+                vm.first_row,
+            )
+        };
+
+        self.ensure_viewport_pages_loaded(vis_range.clone(), cx);
+        self.prefetch_native_icons_for_range(vis_range.clone(), cx);
+        self.prefetch_extended_properties_for_range(vis_range.clone(), cx);
+
+        let mut rendered_rows = Vec::with_capacity(vis_range.len());
+        for idx in vis_range {
+            if let Some(hit) = self.hit_cloned(idx) {
+                rendered_rows.push(
+                    self.render_single_table_row(
+                        idx,
+                        &hit,
+                        &layout.columns,
+                        base_row_h,
+                        name_font_px,
+                        icon_box_px,
+                        icon_svg_px,
+                        show_snippets_block,
+                        run_count_col_visible,
+                        &keywords,
+                        &mono_font,
+                        pal,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            } else {
+                rendered_rows.push(
+                    self.render_skeleton_table_row(idx, &layout.columns, base_row_h, pal)
+                        .into_any_element(),
+                );
+            }
+        }
+
+        let measured_h_slot = self.measured_table_h.clone();
+        let measured_x_slot = self.measured_table_x.clone();
+        let measured_y_slot = self.measured_table_y.clone();
+
+        // ── 3. 表体视口：严格物理双轴滚轮隔离（垂直滚轮 100% 锁死 Y 轴 + stop_propagation）──
+        let body_viewport = div()
+            .id("search-results-vviewport")
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.list_scroll_handle)
-            .children(self.results.iter().enumerate().map(|(idx, hit)| {
-                let selected = idx == self.selected_idx;
-                let show_divider = idx + 1 < results_len;
-                let is_zebra = !selected && (idx % 2 == 1);
-                let show_inline_snippet = !snippet_col_visible && !hit.snippets.is_empty();
-                let first_snippet = hit.snippets.first().cloned();
-                let extra_snip_cnt = hit.snippets.len().saturating_sub(1);
-                let badge_tag: Option<String> = match hit.result_type.as_str() {
-                    "app" => Some("APP".into()),
-                    "command" => Some("CMD".into()),
-                    "bookmark" => Some(
-                        hit.browser_source
-                            .clone()
-                            .unwrap_or_else(|| "书签".into()),
+            .overflow_hidden()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.table_body_hovered != *hovered {
+                    this.table_body_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                // 严禁任何滚轮事件泄漏冒泡至父层引发误横滚
+                cx.stop_propagation();
+                let (raw_dx, raw_dy): (f64, f64) = match ev.delta {
+                    ScrollDelta::Lines(pt) => ((pt.x as f64) * 36.0, (pt.y as f64) * 3.0),
+                    ScrollDelta::Pixels(pt) => (
+                        f32::from(pt.x) as f64,
+                        (f32::from(pt.y) as f64) / (row_stride as f64),
                     ),
-                    _ => None,
                 };
 
-                let row_bg = if selected {
-                    selected_bg
-                } else if is_zebra {
-                    zebra_bg
-                } else {
-                    gpui_kit::transparent_black()
-                };
+                // 仅 Shift+滚轮 或 触摸板/倾斜滚轮原生水平分量大于垂直分量时才横向滚动
+                let wants_horizontal = ev.modifiers.shift
+                    || (raw_dx.abs() > 0.1
+                        && match ev.delta {
+                            ScrollDelta::Lines(pt) => pt.x.abs() > pt.y.abs(),
+                            ScrollDelta::Pixels(pt) => {
+                                f32::from(pt.x).abs() > f32::from(pt.y).abs()
+                            }
+                        });
 
-                // 主信息单行（逐列定宽严格与表头 1:1 像素对齐）
-                let main_row = h_flex()
-                    .w_full()
-                    .h(px(base_row_h))
-                    .items_center()
-                    .children(layout.columns.iter().map(|&(col, col_w)| {
-                        match col {
-                            SearchColumn::Name => {
-                                let name_badge = badge_tag.clone();
-                                h_flex()
-                                    .w(px(col_w))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .pl(px(10.0))
-                                    .pr(px(8.0))
-                                    .gap(px(6.0))
-                                    .items_center()
-                                    .child(self.render_hit_icon(hit, icon_box_px, icon_svg_px, pal))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(px(12.5))
-                                            .font_weight(if selected {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::MEDIUM
-                                            })
-                                            .text_color(pal.text_primary)
-                                            .truncate()
-                                            .child(render_highlighted_text(
-                                                hit.name.clone(),
-                                                &keywords,
-                                                pal,
-                                            )),
-                                    )
-                                    .when_some(name_badge, |r, tag| {
-                                        r.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .px(px(4.5))
-                                                .py(px(0.5))
-                                                .rounded(px(R_CHIP))
-                                                .bg(pal.control_track)
-                                                .border_1()
-                                                .border_color(pal.border_hairline)
-                                                .text_size(px(11.8))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_secondary)
-                                                .child(tag),
-                                        )
-                                    })
-                                    .when(hit.run_count > 0, |r| {
-                                        r.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .px(px(4.5))
-                                                .rounded(px(R_CHIP))
-                                                .bg(pal.accent_soft)
-                                                .text_size(px(11.8))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.accent_text)
-                                                .child(format!("×{}", hit.run_count)),
-                                        )
-                                    })
-                                    .into_any_element()
-                            }
-                            SearchColumn::Path => h_flex()
-                                .w(px(col_w))
-                                .h_full()
-                                .flex_shrink_0()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .px(px(8.0))
-                                .items_center()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .truncate()
-                                        .child(render_highlighted_text(
-                                            hit.parent_dir.clone(),
-                                            &keywords,
-                                            pal,
-                                        )),
-                                )
-                                .into_any_element(),
-                            SearchColumn::Size => {
-                                let size_str = format_table_size(hit);
-                                h_flex()
-                                    .w(px(col_w))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .px(px(8.0))
-                                    .items_center()
-                                    .justify_end()
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .text_right()
-                                            .font_family(mono_font.clone())
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_secondary)
-                                            .truncate()
-                                            .child(size_str),
-                                    )
-                                    .into_any_element()
-                            }
-                            SearchColumn::DateModified => h_flex()
-                                .w(px(col_w))
-                                .h_full()
-                                .flex_shrink_0()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .px(px(8.0))
-                                .items_center()
-                                .justify_end()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .text_right()
-                                        .font_family(mono_font.clone())
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .truncate()
-                                        .child(hit.modified_label.clone()),
-                                )
-                                .into_any_element(),
-                            SearchColumn::DateCreated => h_flex()
-                                .w(px(col_w))
-                                .h_full()
-                                .flex_shrink_0()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .px(px(8.0))
-                                .items_center()
-                                .justify_end()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .text_right()
-                                        .font_family(mono_font.clone())
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .truncate()
-                                        .child(hit.created_label.clone()),
-                                )
-                                .into_any_element(),
-                            SearchColumn::Extension => h_flex()
-                                .w(px(col_w))
-                                .h_full()
-                                .flex_shrink_0()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .px(px(8.0))
-                                .items_center()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .font_family(mono_font.clone())
-                                        .text_size(px(11.8))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .truncate()
-                                        .child(format_table_extension(hit).to_string()),
-                                )
-                                .into_any_element(),
-                            SearchColumn::Type => h_flex()
-                                .w(px(col_w))
-                                .h_full()
-                                .flex_shrink_0()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .px(px(8.0))
-                                .items_center()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .truncate()
-                                        .child(format_table_type(hit)),
-                                )
-                                .into_any_element(),
-                            SearchColumn::Snippet => {
-                                let snip_opt = first_snippet.clone();
-                                h_flex()
-                                    .w(px(col_w))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .px(px(8.0))
-                                    .gap(px(5.0))
-                                    .items_center()
-                                    .when_some(snip_opt, |cell, snip| {
-                                        cell.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .px(px(4.5))
-                                                .rounded(px(R_CHIP))
-                                                .bg(pal.accent_soft)
-                                                .font_family(mono_font.clone())
-                                                .text_size(px(11.8))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.accent_text)
-                                                .child(format!("L{}", snip.line_number)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(pal.text_secondary)
-                                                .truncate()
-                                                .child(render_highlighted_text(
-                                                    snip.line_content,
-                                                    &keywords,
-                                                    pal,
-                                                )),
-                                        )
-                                        .when(extra_snip_cnt > 0, |r| {
-                                            r.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_size(px(11.8))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_muted)
-                                                    .child(format!("+{extra_snip_cnt}处")),
-                                            )
-                                        })
-                                    })
-                                    .into_any_element()
+                if wants_horizontal {
+                    if max_hscroll > 1.0 {
+                        let step_px = if ev.modifiers.shift && raw_dx.abs() < 0.1 {
+                            -(raw_dy as f32) * 42.0
+                        } else {
+                            -(raw_dx as f32)
+                        };
+                        let next_x = (this.hscroll_px + step_px).clamp(0.0, max_hscroll);
+                        if (next_x - this.hscroll_px).abs() >= 0.5 {
+                            this.hscroll_px = next_x;
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+
+                // 默认垂直滚轮 100% 只驱动纵向滚动（即使触顶/触底也绝不横滚 1px！）
+                if raw_dy.abs() > 1e-6 {
+                    if has_var_snippets {
+                        let dy_px = match ev.delta {
+                            ScrollDelta::Lines(pt) => -(pt.y as f64) * (row_stride as f64) * 2.5,
+                            ScrollDelta::Pixels(pt) => -(f32::from(pt.y) as f64),
+                        };
+                        let next = (this.var_vscroll_px + dy_px).clamp(0.0, v_max_scroll);
+                        if (next - this.var_vscroll_px).abs() >= 0.5 {
+                            this.var_vscroll_px = next;
+                            cx.notify();
+                        }
+                    } else {
+                        let next = (this.vscroll_row_pos - raw_dy).clamp(0.0, v_max_scroll);
+                        if (next - this.vscroll_row_pos).abs() > 1e-4 {
+                            this.vscroll_row_pos = next;
+                            cx.notify();
+                        }
+                    }
+                }
+            }))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        let h: f32 = bounds.size.height.into();
+                        if h.is_finite() && h >= 48.0 {
+                            let prev = f32::from_bits(measured_h_slot.load(AtomicOrdering::Relaxed));
+                            if (h - prev).abs() >= 1.0 {
+                                measured_h_slot.store(h.to_bits(), AtomicOrdering::Relaxed);
                             }
                         }
-                    }))
-                    // 与表头右端列设置按钮等宽的呼吸留白槽位（防纵向滚动条压字）
-                    .child(div().w(px(COLUMN_SETTINGS_BTN_W)).flex_shrink_0());
-
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
                 v_flex()
+                    .w(px(layout.table_total_width.max(available_table_w)))
+                    .ml(px(-cur_hscroll))
+                    .mt(px(-sub_top_px))
+                    .py(px(4.0))
+                    .gap(px(2.0))
+                    .children(rendered_rows),
+            )
+            .when_some(active_guide_x, |el, gx| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px((gx - cur_hscroll - 0.75).max(0.0)))
+                        .w(px(1.5))
+                        .bg(hex_alpha(
+                            pal.accent_hex,
+                            if pal.dark { 0xB0 } else { 0x88 },
+                        )),
+                )
+            })
+            .when_some(active_reorder_insert_x, |el, ix| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px((ix - cur_hscroll - 1.0).max(0.0)))
+                        .w(px(2.0))
+                        .bg(hex_alpha(
+                            pal.accent_hex,
+                            if pal.dark { 0x88 } else { 0x66 },
+                        )),
+                )
+            });
+
+        // ── 4. 底部受控横向微晶胶囊滚动条（静默 4px -> 悬停/拖拽 9px，仅溢出时出现）──
+        let is_dragging_hscroll = self.hscroll_drag.is_some();
+        let h_thumb_bar = if show_hscroll_bar {
+            let track_w = available_table_w.max(120.0);
+            let h_thumb_w = ((track_w / layout.table_total_width.max(track_w)) * track_w)
+                .clamp(36.0, track_w);
+            let h_travel = (track_w - h_thumb_w).max(0.0);
+            let h_thumb_left = if max_hscroll > 0.0 && h_travel > 0.0 {
+                (cur_hscroll / max_hscroll) * h_travel
+            } else {
+                0.0
+            };
+            let h_bar_thick = if is_dragging_hscroll {
+                9.0f32
+            } else if self.hscroll_gutter_hovered {
+                8.0f32
+            } else {
+                4.0f32
+            };
+            let h_pad_v = ((HSCROLL_GUTTER_H - h_bar_thick) * 0.5).max(1.0);
+            let h_bg = if is_dragging_hscroll {
+                pal.accent
+            } else if self.hscroll_gutter_hovered {
+                if pal.dark { hsla(0.0, 0.0, 1.0, 0.42) } else { hsla(0.0, 0.0, 0.0, 0.36) }
+            } else if pal.dark {
+                hsla(0.0, 0.0, 1.0, 0.20)
+            } else {
+                hsla(0.0, 0.0, 0.0, 0.16)
+            };
+
+            Some(
+                div()
+                    .id("search-hscroll-track")
+                    .relative()
                     .w_full()
+                    .h(px(HSCROLL_GUTTER_H))
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(if self.hscroll_gutter_hovered || is_dragging_hscroll {
+                        pal.border_hairline
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if this.hscroll_gutter_hovered != *hovered {
+                            this.hscroll_gutter_hovered = *hovered;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let ox = f32::from_bits(
+                                this.measured_table_x.load(AtomicOrdering::Relaxed),
+                            );
+                            let rel_x = (f32::from(ev.position.x) - ox).clamp(0.0, track_w);
+                            if rel_x < h_thumb_left {
+                                this.hscroll_px = (this.hscroll_px - track_w * 0.65).clamp(0.0, max_hscroll);
+                            } else if rel_x > h_thumb_left + h_thumb_w {
+                                this.hscroll_px = (this.hscroll_px + track_w * 0.65).clamp(0.0, max_hscroll);
+                            }
+                            cx.notify();
+                        }),
+                    )
                     .child(
-                        v_flex()
-                            .id(SharedString::from(format!("hit-{idx}")))
-                            .relative()
-                            .w_full()
+                        div()
+                            .id("search-hscroll-thumb")
+                            .absolute()
+                            .top(px(h_pad_v))
+                            .h(px(h_bar_thick))
+                            .left(px(h_thumb_left))
+                            .w(px(h_thumb_w))
+                            .rounded(px(99.0))
+                            .bg(h_bg)
                             .cursor_pointer()
-                            .bg(row_bg)
-                            .hover(|s| {
-                                s.bg(if selected {
-                                    selected_bg
-                                } else {
-                                    pal.wash
-                                })
-                            })
-                            .on_click(cx.listener(
-                                move |this, ev: &gpui_kit::ClickEvent, window, cx| {
-                                    this.selected_idx = idx;
-                                    this.context_menu = None;
-                                    this.column_menu = None;
-                                    if ev.click_count() >= 2 {
-                                        this.open_selected(false, window, cx);
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.hscroll_drag = Some(HScrollDrag {
+                                        start_x: f32::from(ev.position.x),
+                                        start_px: cur_hscroll,
+                                        track_w,
+                                        thumb_w: h_thumb_w,
+                                        max_scroll_px: max_hscroll,
+                                    });
+                                    cx.notify();
+                                }),
+                            ),
+                    ),
+            )
+        } else {
+            None
+        };
+
+        // ── 5. 贴窗最右缘 14px 专属槽：4 态自适应微晶胶囊纵向滚动条（永远 0 压字！）──
+        //   State 0 静默/滚轮滚动: 4px 轻透细丝
+        //   State 1 鼠标在列表区:  6px 轻唤醒胶囊
+        //   State 2 鼠标悬停滚槽: 11px 饱满易抓大胶囊
+        //   State 3 按住拖拽滑块: 12px 主题色胶囊 + 实时 `#行号 / 总数` 定位气泡
+        let is_dragging_vscroll = self.vscroll_drag.is_some();
+        let (v_capsule_w, v_thumb_color) = if is_dragging_vscroll {
+            (12.0f32, pal.accent)
+        } else if self.vscroll_gutter_hovered {
+            (
+                11.0f32,
+                if pal.dark {
+                    hsla(0.0, 0.0, 1.0, 0.44)
+                } else {
+                    hsla(0.0, 0.0, 0.0, 0.38)
+                },
+            )
+        } else if self.table_body_hovered {
+            (
+                6.0f32,
+                if pal.dark {
+                    hsla(0.0, 0.0, 1.0, 0.24)
+                } else {
+                    hsla(0.0, 0.0, 0.0, 0.20)
+                },
+            )
+        } else {
+            (
+                4.0f32,
+                if pal.dark {
+                    hsla(0.0, 0.0, 1.0, 0.14)
+                } else {
+                    hsla(0.0, 0.0, 0.0, 0.12)
+                },
+            )
+        };
+        let v_pad_h = ((SCROLLBAR_GUTTER_W - v_capsule_w) * 0.5).max(1.0);
+
+        let right_scrollbar_gutter = v_flex()
+            .w(px(SCROLLBAR_GUTTER_W))
+            .h_full()
+            .flex_shrink_0()
+            // 顶部对齐表头高度，视觉连续无断差
+            .child(
+                div()
+                    .w_full()
+                    .h(px(TABLE_HEADER_HEIGHT))
+                    .flex_shrink_0()
+                    .bg(header_bg)
+                    .border_b_1()
+                    .border_color(pal.border_hairline),
+            )
+            .child(
+                div()
+                    .id("search-vscroll-track")
+                    .relative()
+                    .flex_1()
+                    .w_full()
+                    .bg(if self.vscroll_gutter_hovered || is_dragging_vscroll {
+                        if pal.dark {
+                            hsla(0.0, 0.0, 1.0, 0.03)
+                        } else {
+                            hsla(0.0, 0.0, 0.0, 0.024)
+                        }
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if this.vscroll_gutter_hovered != *hovered {
+                            this.vscroll_gutter_hovered = *hovered;
+                            cx.notify();
+                        }
+                    }))
+                    .when(v_scrollable, |track| {
+                        track
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let table_y = f32::from_bits(
+                                        this.measured_table_y.load(AtomicOrdering::Relaxed),
+                                    );
+                                    let click_rel_y =
+                                        (f32::from(ev.position.y) - (table_y + TABLE_HEADER_HEIGHT))
+                                            .clamp(0.0, body_vp_h);
+                                    if click_rel_y < v_thumb_top {
+                                        if has_var_snippets {
+                                            this.var_vscroll_px = (this.var_vscroll_px - v_page_step)
+                                                .clamp(0.0, v_max_scroll);
+                                        } else {
+                                            this.vscroll_row_pos =
+                                                (this.vscroll_row_pos - v_page_step)
+                                                    .clamp(0.0, v_max_scroll);
+                                        }
+                                    } else if click_rel_y > v_thumb_top + v_thumb_h {
+                                        if has_var_snippets {
+                                            this.var_vscroll_px = (this.var_vscroll_px + v_page_step)
+                                                .clamp(0.0, v_max_scroll);
+                                        } else {
+                                            this.vscroll_row_pos =
+                                                (this.vscroll_row_pos + v_page_step)
+                                                    .clamp(0.0, v_max_scroll);
+                                        }
                                     }
                                     cx.notify();
-                                },
-                            ))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(
-                                    move |this, ev: &MouseDownEvent, window, cx| {
-                                        this.column_menu = None;
-                                        this.open_context_menu_for_hit(idx, ev, window, cx);
-                                        cx.stop_propagation();
-                                    },
-                                ),
+                                }),
                             )
-                            // 选中行左侧 3px 主色指示竖条
-                            .when(selected, |row| {
-                                row.child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .top(px(3.0))
-                                        .bottom(px(3.0))
-                                        .w(px(3.0))
-                                        .rounded(px(99.0))
-                                        .bg(pal.accent),
-                                )
-                            })
-                            .child(main_row)
-                            // 全文检索体验保底：未开启 Snippet 列且有正文摘要时，在主行下方展示极简 1 行摘要
-                            .when(show_inline_snippet, |row| {
-                                row.when_some(first_snippet, |r, snip| {
-                                    r.child(
-                                        h_flex()
-                                            .w_full()
-                                            .h(px(INLINE_SNIPPET_EXTRA_H))
-                                            .pl(px(10.0 + icon_box_px + 6.0))
-                                            .pr(px(COLUMN_SETTINGS_BTN_W + 8.0))
-                                            .pb(px(2.0))
-                                            .gap(px(5.0))
-                                            .items_center()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px(px(4.5))
-                                                    .rounded(px(R_CHIP))
-                                                    .bg(pal.accent_soft)
-                                                    .font_family(mono_font.clone())
-                                                    .text_size(px(11.8))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.accent_text)
-                                                    .child(format!("L{}", snip.line_number)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_size(px(11.8))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_secondary)
-                                                    .truncate()
-                                                    .child(render_highlighted_text(
-                                                        snip.line_content,
-                                                        &keywords,
-                                                        pal,
-                                                    )),
-                                            )
-                                            .when(extra_snip_cnt > 0, |inner| {
-                                                inner.child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .text_size(px(11.8))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_muted)
-                                                        .child(format!("+{extra_snip_cnt}处")),
-                                                )
-                                            }),
-                                    )
-                                })
-                            }),
-                    )
-                    .when(show_divider, |c| {
-                        c.child(div().w_full().h(px(1.0)).bg(row_divider_col))
-                    })
-            }));
+                            .child(
+                                div()
+                                    .id("search-vscroll-thumb")
+                                    .absolute()
+                                    .left(px(v_pad_h))
+                                    .w(px(v_capsule_w))
+                                    .top(px(v_thumb_top))
+                                    .h(px(v_thumb_h))
+                                    .rounded(px(99.0))
+                                    .bg(v_thumb_color)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.vscroll_drag = Some(VScrollDrag {
+                                                start_y: f32::from(ev.position.y),
+                                                start_pos: v_cur_pos,
+                                                track_h: body_vp_h,
+                                                thumb_h: v_thumb_h,
+                                                max_scroll: v_max_scroll,
+                                                is_var_height: has_var_snippets,
+                                            });
+                                            cx.notify();
+                                        }),
+                                    ),
+                            )
+                    }),
+            );
 
-        // ── 3. 外层横向滚动容器 + 固定贴边纵/横滚动条 ──
-        div()
+        // ── 6. 组合：左侧内容主区（表头 + 表体 + 可选横滚槽）+ 右侧贴窗 14px 专属滚动槽 ──
+        h_flex()
             .relative()
             .size_full()
             .overflow_hidden()
             .child(
-                div()
-                    .id("search-table-x-scroll")
-                    .size_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.table_x_scroll_handle)
-                    .child(
-                        v_flex()
-                            .w(px(layout.table_total_width))
-                            .min_w_full()
-                            .h_full()
-                            .min_h_0()
-                            .child(header_row)
-                            .child(rows_list),
-                    ),
+                canvas(
+                    move |bounds, _, _| {
+                        let ox: f32 = bounds.origin.x.into();
+                        let oy: f32 = bounds.origin.y.into();
+                        if ox.is_finite() {
+                            measured_x_slot.store(ox.to_bits(), AtomicOrdering::Relaxed);
+                        }
+                        if oy.is_finite() {
+                            measured_y_slot.store(oy.to_bits(), AtomicOrdering::Relaxed);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             )
-            // 纵向滚动条始终悬浮贴在视口最右缘（避开顶部表头与列设置按钮）
             .child(
-                div()
-                    .absolute()
-                    .top(px(TABLE_HEADER_HEIGHT))
-                    .bottom_0()
-                    .right_0()
-                    .w(px(14.0))
-                    .vertical_scrollbar(&self.list_scroll_handle),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(header_bar)
+                    .child(body_viewport)
+                    .when_some(h_thumb_bar, |col, hbar| col.child(hbar)),
             )
-            .when(layout.overflows_x, |el| {
-                el.horizontal_scrollbar(&self.table_x_scroll_handle)
+            .child(right_scrollbar_gutter)
+            // 百万行高速拖滑块时的实时行号浮标
+            .when(is_dragging_vscroll && total_rows > 1_000, |root| {
+                let display_row = (v_display_first_row + 1).min(total_rows);
+                let badge_top = (TABLE_HEADER_HEIGHT + v_thumb_top + v_thumb_h * 0.5 - 13.0)
+                    .clamp(
+                        TABLE_HEADER_HEIGHT + 4.0,
+                        (TABLE_HEADER_HEIGHT + body_vp_h - 30.0).max(TABLE_HEADER_HEIGHT + 4.0),
+                    );
+                root.child(
+                    div()
+                        .absolute()
+                        .top(px(badge_top))
+                        .right(px(SCROLLBAR_GUTTER_W + 6.0))
+                        .h(px(24.0))
+                        .px(px(9.0))
+                        .rounded(px(R_CONTROL))
+                        .bg(pal.overlay_bg)
+                        .border_1()
+                        .border_color(pal.border_strong)
+                        .shadow(floating_shadows(pal.dark))
+                        .flex()
+                        .items_center()
+                        .font_family(mono_font.clone())
+                        .text_size(px(11.8))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .child(format!(
+                            "#{} / {}",
+                            format_thousands_u64(display_row as u64),
+                            format_thousands_u64(total_rows as u64)
+                        )),
+                )
             })
     }
 
-    /// 渲染表头右键 / 右端设置按钮弹出的不透明实体列选择浮卡（`.occlude()` 防穿透）
+    /// 渲染表头右键 / 右端设置按钮弹出的完整列管理浮卡（含单列拟合/隐藏 + Tier1 勾选 + 最近使用 + 添加 48+ 属性列 + 管理列）
     pub(super) fn render_column_menu_overlay(
         &self,
-        pos: (f32, f32),
+        menu: &ColumnMenuState,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (x, y) = pos;
         let visible_count = self.columns_config.visible.len();
-        let total_count = ALL_COLUMNS.len();
+        let target_col = menu.target_col.clone();
+        let recent_ext: Vec<TableColId> = self
+            .columns_config
+            .recent
+            .iter()
+            .filter(|c| matches!(c, TableColId::Extended(_)))
+            .take(5)
+            .cloned()
+            .collect();
 
         div()
             .id("search-col-menu-backdrop")
@@ -1690,9 +3756,9 @@ impl SearchAppView {
                 v_flex()
                     .id("search-col-menu-card")
                     .absolute()
-                    .left(px(x))
-                    .top(px(y))
-                    .w(px(224.0))
+                    .left(px(menu.x))
+                    .top(px(menu.y))
+                    .w(px(248.0))
                     .p(px(5.0))
                     .rounded(px(R_OVERLAY))
                     .bg(pal.overlay_bg)
@@ -1703,40 +3769,112 @@ impl SearchAppView {
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    // 顶部标题栏
+                    // 顶部标题与拖拽提示
                     .child(
-                        h_flex()
+                        v_flex()
                             .px(px(9.0))
-                            .py(px(5.0))
-                            .items_center()
-                            .justify_between()
+                            .py(px(4.0))
+                            .gap(px(2.0))
                             .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_secondary)
-                                    .child("选择显示列"),
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child("选择与管理列"),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(cached_mono_font_family())
+                                            .text_size(px(11.8))
+                                            .text_color(pal.text_muted)
+                                            .child(format!("已显 {visible_count} 列")),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .font_family(cached_mono_font_family())
                                     .text_size(px(11.8))
-                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child(format!("{visible_count}/{total_count}")),
+                                    .child("拖拽表头可自由调序 · 双击分隔线拟合列宽"),
                             ),
                     )
+                    // 针对当前右键列的快捷项（单列拟合 + 隐藏当前列）
+                    .when_some(target_col, |card, tcol| {
+                        let tlabel = tcol.label_zh();
+                        let tcol_fit = tcol.clone();
+                        let tcol_hide = tcol.clone();
+                        let can_hide = !tcol.is_required();
+                        card.child(flat_divider(pal))
+                            .child(
+                                h_flex()
+                                    .id("col-menu-fit-target")
+                                    .w_full()
+                                    .h(px(27.0))
+                                    .px(px(9.0))
+                                    .rounded(px(R_CONTROL))
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.wash_strong))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.column_menu = None;
+                                        this.auto_fit_single_column(tcol_fit.clone(), cx);
+                                    }))
+                                    .child(lucide_svg("maximize-2", 12.5).text_color(pal.text_secondary))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .truncate()
+                                            .child(format!("自动调整「{tlabel}」列宽")),
+                                    ),
+                            )
+                            .when(can_hide, |c2| {
+                                c2.child(
+                                    h_flex()
+                                        .id("col-menu-hide-target")
+                                        .w_full()
+                                        .h(px(27.0))
+                                        .px(px(9.0))
+                                        .rounded(px(R_CONTROL))
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(pal.wash_strong))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.column_menu = None;
+                                            if this.columns_config.hide_col(&tcol_hide) {
+                                                this.columns_config.save_to_default_path();
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(lucide_svg("eye-off", 12.5).text_color(pal.text_secondary))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_primary)
+                                                .truncate()
+                                                .child(format!("隐藏「{tlabel}」列")),
+                                        ),
+                                )
+                            })
+                    })
                     .child(flat_divider(pal))
-                    // 全部 8 列勾选行
+                    // Tier 1 全部 11 个基础列快速勾选
                     .children(ALL_COLUMNS.iter().map(|&col| {
                         let sp = col.spec();
-                        let checked = self.columns_config.is_visible(col);
+                        let cid = TableColId::Builtin(col);
+                        let checked = self.columns_config.is_col_visible(&cid);
                         let required = sp.required;
-
                         h_flex()
                             .id(SharedString::from(format!("col-menu-item-{}", sp.id)))
                             .w_full()
-                            .h(px(28.0))
+                            .h(px(25.0))
                             .px(px(9.0))
                             .rounded(px(R_CONTROL))
                             .gap(px(8.0))
@@ -1746,7 +3884,7 @@ impl SearchAppView {
                                 el.cursor_pointer()
                                     .hover(|s| s.bg(pal.wash_strong))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_column_visibility(col, cx);
+                                        this.toggle_column_visibility(cid.clone(), cx);
                                     }))
                             })
                             .child(
@@ -1756,7 +3894,7 @@ impl SearchAppView {
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .size(px(15.0))
+                                            .size(px(14.0))
                                             .rounded(px(4.0))
                                             .flex_shrink_0()
                                             .flex()
@@ -1783,7 +3921,7 @@ impl SearchAppView {
                                             })
                                             .when(checked, |box_el| {
                                                 box_el.child(
-                                                    lucide_svg("check", 11.0).text_color(
+                                                    lucide_svg("check", 10.5).text_color(
                                                         if required {
                                                             pal.text_muted
                                                         } else {
@@ -1810,23 +3948,116 @@ impl SearchAppView {
                                 row.child(
                                     div()
                                         .px(px(5.0))
-                                        .py(px(1.0))
                                         .rounded(px(R_CHIP))
                                         .bg(pal.control_track)
                                         .text_size(px(11.8))
-                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
                                         .child("必选"),
                                 )
                             })
                     }))
+                    // 最近使用的扩展属性快捷开关
+                    .when(!recent_ext.is_empty(), |card| {
+                        card.child(flat_divider(pal))
+                            .child(
+                                div()
+                                    .px(px(9.0))
+                                    .py(px(2.0))
+                                    .text_size(px(11.8))
+                                    .text_color(pal.text_muted)
+                                    .child("最近使用的扩展列"),
+                            )
+                            .children(recent_ext.into_iter().map(|rc| {
+                                let checked = self.columns_config.is_col_visible(&rc);
+                                let label = rc.label_zh();
+                                let rid = rc.id_str().to_string();
+                                h_flex()
+                                    .id(SharedString::from(format!("col-menu-recent-{rid}")))
+                                    .w_full()
+                                    .h(px(25.0))
+                                    .px(px(9.0))
+                                    .rounded(px(R_CONTROL))
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.wash_strong))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_column_visibility(rc.clone(), cx);
+                                    }))
+                                    .child(
+                                        lucide_svg(
+                                            if checked { "check" } else { "plus" },
+                                            11.5,
+                                        )
+                                        .text_color(if checked {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_muted
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(pal.text_primary)
+                                            .truncate()
+                                            .child(label),
+                                    )
+                            }))
+                    })
                     .child(flat_divider(pal))
-                    // 动作 1：自动调整所有列宽（自适应）
+                    // Tier 2 / Tier 3 属性选择器与列管理器弹窗入口
+                    .child(
+                        h_flex()
+                            .id("col-menu-add-props")
+                            .w_full()
+                            .h(px(27.0))
+                            .px(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .gap(px(8.0))
+                            .items_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(pal.wash_strong))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_property_picker_modal(false, window, cx);
+                            }))
+                            .child(lucide_svg("plus", 13.0).text_color(pal.accent_text))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.accent_text)
+                                    .child("添加属性列（48+ 媒体/EXIF/哈希）…"),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .id("col-menu-organize")
+                            .w_full()
+                            .h(px(27.0))
+                            .px(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .gap(px(8.0))
+                            .items_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(pal.wash_strong))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_column_manager_modal(cx);
+                            }))
+                            .child(lucide_svg("columns-3", 13.0).text_color(pal.text_secondary))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_primary)
+                                    .child("管理表格列与顺序…"),
+                            ),
+                    )
+                    .child(flat_divider(pal))
                     .child(
                         h_flex()
                             .id("col-menu-autofit-all")
                             .w_full()
-                            .h(px(28.0))
+                            .h(px(27.0))
                             .px(px(9.0))
                             .rounded(px(R_CONTROL))
                             .gap(px(8.0))
@@ -1836,25 +4067,20 @@ impl SearchAppView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.auto_fit_all_columns(cx);
                             }))
-                            .child(
-                                lucide_svg("sliders-horizontal", 13.0)
-                                    .text_color(pal.text_secondary),
-                            )
+                            .child(lucide_svg("sliders-horizontal", 12.5).text_color(pal.text_secondary))
                             .child(
                                 div()
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_primary)
-                                    .truncate()
                                     .child("自动调整所有列宽（自适应）"),
                             ),
                     )
-                    // 动作 2：恢复默认列与宽度
                     .child(
                         h_flex()
                             .id("col-menu-reset-default")
                             .w_full()
-                            .h(px(28.0))
+                            .h(px(27.0))
                             .px(px(9.0))
                             .rounded(px(R_CONTROL))
                             .gap(px(8.0))
@@ -1864,14 +4090,13 @@ impl SearchAppView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reset_columns_to_default(cx);
                             }))
-                            .child(lucide_svg("rotate-ccw", 13.0).text_color(pal.text_secondary))
+                            .child(lucide_svg("rotate-ccw", 12.5).text_color(pal.text_secondary))
                             .child(
                                 div()
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_primary)
-                                    .truncate()
-                                    .child("恢复默认列与宽度"),
+                                    .child("恢复默认 7 列与顺序"),
                             ),
                     ),
             )
@@ -1879,7 +4104,7 @@ impl SearchAppView {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 单元测试：默认 4 列契约、持久化容错、自适应列宽、Auto-Fit 拟合、全列排序
+// 单元测试
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -1887,7 +4112,7 @@ mod tests {
     use super::*;
     use crate::views::search_view::ContentSnippet;
 
-    fn make_hit(
+    fn mock_hit(
         name: &str,
         parent_dir: &str,
         is_dir: bool,
@@ -1896,292 +4121,197 @@ mod tests {
         last_write_time: u64,
         creation_time: u64,
         ext_label: &str,
+        run_count: u64,
+        top_hit_pinned: bool,
     ) -> SearchHit {
         SearchHit {
-            name: name.to_string(),
+            name: name.into(),
             path: if parent_dir.is_empty() {
-                name.to_string()
+                name.into()
             } else {
                 format!("{parent_dir}\\{name}")
             },
-            parent_dir: parent_dir.to_string(),
+            parent_dir: parent_dir.into(),
             is_dir,
             size_bytes,
             last_write_time,
             creation_time,
-            modified_label: "2026-04-05 03:49".to_string(),
-            created_label: "2026-01-12 09:15".to_string(),
-            category: if is_dir { "folder" } else { "file" },
-            result_type: result_type.to_string(),
-            ext_label: ext_label.to_string(),
+            last_access_time: last_write_time,
+            modified_label: if last_write_time > 0 { "2026-04-05 03:49".into() } else { "—".into() },
+            created_label: if creation_time > 0 { "2026-04-04 22:28".into() } else { "—".into() },
+            accessed_label: if last_write_time > 0 { "2026-04-05 09:00".into() } else { "—".into() },
+            attributes: if is_dir { 0x10 } else { 0x20 },
+            category: if is_dir { "folder" } else { "document" },
+            result_type: result_type.into(),
+            ext_label: ext_label.into(),
             browser_source: None,
             command_hint: None,
-            run_count: 0,
-            top_hit_pinned: false,
+            icon_hint: None,
+            is_system_setting: false,
+            run_count,
+            top_hit_pinned,
             match_rank: 0,
             content_relevance_tier: None,
             content_relevance_score: 0.0,
             snippets: Vec::new(),
-            icon_cache_key: String::new(),
-            icon_ext: String::new(),
+            icon_cache_key: format!("ext:{ext_label}"),
+            icon_ext: ext_label.to_ascii_lowercase(),
             icon_request_path: None,
         }
     }
 
     #[test]
-    fn default_four_columns_contract_matches_everything_and_protects_name() {
+    fn default_seven_columns_contract_includes_extension_run_count_and_protects_name() {
         let mut cfg = SearchColumnsConfig::default();
-        assert_eq!(
-            cfg.visible,
-            vec![
-                SearchColumn::Name,
-                SearchColumn::Path,
-                SearchColumn::Size,
-                SearchColumn::DateModified,
-            ]
-        );
-        assert!(cfg.auto_fit);
-        assert!(!cfg.is_visible(SearchColumn::DateCreated));
-        assert!(!cfg.is_visible(SearchColumn::Extension));
-        assert!(!cfg.is_visible(SearchColumn::Type));
-        assert!(!cfg.is_visible(SearchColumn::Snippet));
-
-        // 核心 Name 列不可取消勾选
-        assert!(!cfg.toggle_column(SearchColumn::Name));
-        assert!(cfg.is_visible(SearchColumn::Name));
-
-        // 可选列可自由切换并保持标准列顺序
-        assert!(cfg.toggle_column(SearchColumn::Extension));
+        assert_eq!(cfg.visible, default_visible_col_ids());
+        assert_eq!(cfg.visible.len(), 7);
+        assert!(cfg.is_visible(SearchColumn::RunCount));
+        assert!(cfg.is_visible(SearchColumn::DateCreated));
         assert!(cfg.is_visible(SearchColumn::Extension));
-        assert!(cfg.toggle_column(SearchColumn::Size));
-        assert!(!cfg.is_visible(SearchColumn::Size));
-        assert_eq!(
-            cfg.visible,
-            vec![
-                SearchColumn::Name,
-                SearchColumn::Path,
-                SearchColumn::DateModified,
-                SearchColumn::Extension,
-            ]
-        );
+        assert!(SearchColumn::RunCount.spec().min_width >= 88.0);
+        assert!(!cfg.toggle_column(SearchColumn::Name));
+        assert!(cfg.toggle_col(&TableColId::Extended("dimensions".into())));
+        assert!(cfg.is_col_visible(&TableColId::Extended("dimensions".into())));
     }
 
     #[test]
-    fn columns_config_json_roundtrip_and_resilience_clamp() {
+    fn column_reorder_moves_cleanly_preserves_custom_order_on_toggle_and_persists() {
         let mut cfg = SearchColumnsConfig::default();
-        cfg.toggle_column(SearchColumn::DateCreated);
-        cfg.toggle_column(SearchColumn::Type);
-        cfg.set_width(SearchColumn::Name, 310.0);
-        cfg.set_width(SearchColumn::Size, 108.0);
-        cfg.auto_fit = false;
+        let ext = TableColId::Builtin(SearchColumn::Extension);
+        let size = TableColId::Builtin(SearchColumn::Size);
+        assert!(cfg.reorder_col(&ext, 1));
+        assert_eq!(cfg.visible[0], TableColId::Builtin(SearchColumn::Name));
+        assert_eq!(cfg.visible[1], ext);
+        assert!(!cfg.reorder_col(&ext, 1));
+        assert!(!cfg.reorder_col(&ext, 2));
+        assert!(cfg.reorder_col(&size, cfg.visible.len()));
+        assert_eq!(cfg.visible.last(), Some(&size));
+        assert!(cfg.toggle_column(SearchColumn::Type));
+        assert_eq!(cfg.visible[1], ext);
 
-        let serialized = cfg.to_json_string();
-        let restored = SearchColumnsConfig::from_json_str(&serialized);
-        assert_eq!(restored.visible, cfg.visible);
-        assert!(!restored.auto_fit);
-        assert!((restored.width_for(SearchColumn::Name) - 310.0).abs() < 0.2);
-        assert!((restored.width_for(SearchColumn::Size) - 108.0).abs() < 0.2);
+        let saved = cfg.to_json_string();
+        let reloaded = SearchColumnsConfig::from_json_str(&saved);
+        assert_eq!(reloaded.visible, cfg.visible);
 
-        // 损坏 JSON 静默回退默认 4 列
-        let corrupted = SearchColumnsConfig::from_json_str("{not-valid-json");
-        assert_eq!(corrupted.visible, DEFAULT_VISIBLE_COLUMNS);
-        assert!(corrupted.auto_fit);
+        let edges = [0.0f32, 200.0, 400.0, 500.0];
+        assert_eq!(compute_reorder_target_slot(-10.0, &edges), 0);
+        assert_eq!(compute_reorder_target_slot(99.0, &edges), 0);
+        assert_eq!(compute_reorder_target_slot(101.0, &edges), 1);
+        assert_eq!(compute_reorder_target_slot(301.0, &edges), 2);
+        assert_eq!(compute_reorder_target_slot(451.0, &edges), 3);
+    }
 
-        // 缺失 Name、包含重复/未知列、极端越界宽度必须被安全修复与夹紧
-        let malformed = r#"{
-            "version": 1,
-            "visible": ["path", "unknown_col", "path", "size"],
-            "widths": { "name": 12.0, "size": 9999.0, "modified": -50.0 },
+    #[test]
+    fn columns_config_json_migrates_v1_and_v2_to_v3_with_extension_and_extended_props() {
+        let legacy_v2 = r#"{
+            "version": 2,
+            "visible": ["name", "size", "path", "runCount", "modified", "created"],
+            "widths": { "path": 420.0 },
             "autoFit": false
         }"#;
-        let healed = SearchColumnsConfig::from_json_str(malformed);
+        let migrated_v2 = SearchColumnsConfig::from_json_str(legacy_v2);
+        assert!(migrated_v2.is_visible(SearchColumn::Extension));
+        assert_eq!(migrated_v2.visible[1], TableColId::Builtin(SearchColumn::Size));
+        assert_eq!(migrated_v2.visible[2], TableColId::Builtin(SearchColumn::Path));
+
+        let with_ext = r#"{
+            "version": 3,
+            "visible": ["name", "dimensions", "System.Photo.Flash"],
+            "widths": { "dimensions": 150.0 },
+            "autoFit": false
+        }"#;
+        let parsed = SearchColumnsConfig::from_json_str(with_ext);
+        assert!(parsed.is_col_visible(&TableColId::Extended("dimensions".into())));
+        assert!(parsed.is_col_visible(&TableColId::Extended("System.Photo.Flash".into())));
         assert_eq!(
-            healed.visible,
-            vec![SearchColumn::Name, SearchColumn::Path, SearchColumn::Size]
-        );
-        assert_eq!(
-            healed.width_for(SearchColumn::Name),
-            SearchColumn::Name.spec().min_width
-        );
-        assert_eq!(
-            healed.width_for(SearchColumn::Size),
-            SearchColumn::Size.spec().max_width
-        );
-        assert_eq!(
-            healed.width_for(SearchColumn::DateModified),
-            SearchColumn::DateModified.spec().min_width
+            parsed.active_backend_property_ids(),
+            vec!["dimensions".to_string(), "System.Photo.Flash".to_string()]
         );
     }
 
     #[test]
-    fn adaptive_column_widths_fill_wide_viewport_and_respect_manual_overflow() {
+    fn manual_path_drag_shrink_moves_right_edge_1_to_1_without_cancellation() {
         let mut cfg = SearchColumnsConfig::default();
-
-        // 1. 宽视口（1280px）自动铺满，右侧无白边且不溢出横滚
-        let wide = compute_resolved_column_widths(&cfg, 1280.0);
-        assert!(!wide.overflows_x);
-        assert!((wide.table_total_width - 1280.0).abs() <= 2.0);
-        let name_w = wide
-            .columns
-            .iter()
-            .find(|(c, _)| *c == SearchColumn::Name)
-            .unwrap()
-            .1;
-        let path_w = wide
-            .columns
-            .iter()
-            .find(|(c, _)| *c == SearchColumn::Path)
-            .unwrap()
-            .1;
-        let size_w = wide
-            .columns
-            .iter()
-            .find(|(c, _)| *c == SearchColumn::Size)
-            .unwrap()
-            .1;
-        // Path 弹性权重 (1.4) > Name (1.0)，且数值列宽度保持稳定
-        assert!(path_w > name_w);
-        assert!((size_w - SearchColumn::Size.spec().default_width).abs() < 1.0);
-
-        // 2. 窄视口（640px）自动收敛且所有列严格守住 min_width
-        let narrow = compute_resolved_column_widths(&cfg, 640.0);
-        for &(col, w) in &narrow.columns {
-            assert!(
-                w >= col.spec().min_width,
-                "column {:?} width {w} fell below min {}",
-                col,
-                col.spec().min_width
-            );
+        let initial = compute_resolved_column_widths(&cfg, 1280.0);
+        assert!(!initial.overflows_x);
+        for (c, w) in &initial.columns {
+            cfg.set_col_width(c.clone(), *w);
         }
-        assert!(!narrow.overflows_x);
+        let path_id = TableColId::Builtin(SearchColumn::Path);
+        let name_id = TableColId::Builtin(SearchColumn::Name);
+        let orig_name_w = cfg.width_for_col(&name_id);
+        let orig_path_w = cfg.width_for_col(&path_id);
 
-        // 3. 手动拉宽列超出视口时尊重用户宽度并开启横向滚动
         cfg.auto_fit = false;
-        cfg.set_width(SearchColumn::Name, 500.0);
-        cfg.set_width(SearchColumn::Path, 700.0);
-        let manual_overflow = compute_resolved_column_widths(&cfg, 900.0);
-        assert!(manual_overflow.overflows_x);
-        assert!(manual_overflow.table_total_width > 1400.0);
-
-        // 4. 手动模式下若视口变得比总宽更宽，自动铺满消除白边
-        cfg.set_width(SearchColumn::Name, 180.0);
-        cfg.set_width(SearchColumn::Path, 200.0);
-        let manual_wide = compute_resolved_column_widths(&cfg, 1200.0);
-        assert!(!manual_wide.overflows_x);
-        assert!((manual_wide.table_total_width - 1200.0).abs() <= 2.0);
+        cfg.set_col_width(path_id.clone(), orig_path_w - 120.0);
+        let shrunk = compute_resolved_column_widths(&cfg, 1280.0);
+        let new_name_w = shrunk.columns.iter().find(|(c, _)| c == &name_id).unwrap().1;
+        let new_path_w = shrunk.columns.iter().find(|(c, _)| c == &path_id).unwrap().1;
+        assert!((new_name_w - orig_name_w).abs() < 1.5);
+        assert!((new_path_w - (orig_path_w - 120.0)).abs() < 1.5);
     }
 
     #[test]
-    fn autofit_column_width_scales_with_content_and_stays_within_bounds() {
-        let mut h1 = make_hit(
-            "极简文档.docx",
-            "D:\\Work\\2026\\年度架构评审\\核心产出文档目录",
-            false,
-            "file",
-            2_000_000,
-            100,
-            50,
-            "DOCX",
-        );
-        h1.snippets.push(ContentSnippet {
-            line_number: 128,
-            line_content: "pub fn compute_resolved_column_widths(config: &SearchColumnsConfig)".into(),
-        });
-        let h2 = make_hit("a.txt", "C:\\", false, "file", 192, 200, 150, "TXT");
-
-        let short_name = estimate_autofit_column_width(SearchColumn::Name, &[h2.clone()]);
-        let long_name = estimate_autofit_column_width(SearchColumn::Name, &[h1.clone(), h2.clone()]);
-        assert!(long_name >= short_name);
-        assert!(long_name >= SearchColumn::Name.spec().min_width);
-        assert!(long_name <= SearchColumn::Name.spec().autofit_max_width);
-
-        let path_w = estimate_autofit_column_width(SearchColumn::Path, &[h1.clone(), h2.clone()]);
-        assert!(path_w > SearchColumn::Path.spec().min_width);
-        assert!(path_w <= SearchColumn::Path.spec().autofit_max_width);
-
-        let snippet_w = estimate_autofit_column_width(SearchColumn::Snippet, &[h1]);
-        assert!(snippet_w > SearchColumn::Snippet.spec().min_width);
-        assert!(snippet_w <= SearchColumn::Snippet.spec().autofit_max_width);
+    fn sort_hits_supports_run_count_and_extended_properties_with_pinned_guard() {
+        let mut hits = vec![
+            mock_hit("pinned.exe", "C:\\Apps", false, "app", 0, 100, 100, "APP", 1, true),
+            mock_hit("beta.txt", "D:\\Z", false, "file", 200, 300, 100, "TXT", 2, false),
+            mock_hit("alpha.rs", "D:\\A", false, "file", 5000, 200, 400, "RS", 18, false),
+            mock_hit("docs", "D:\\M", true, "file", 0, 500, 200, "DIR", 7, false),
+        ];
+        let cache = ViewportPropertyCache::default();
+        sort_hits_by_field(&mut hits, "runCount", "desc", &cache);
+        assert_eq!(hits[0].name, "pinned.exe");
+        assert_eq!(hits[1].name, "alpha.rs");
+        assert_eq!(hits[2].name, "docs");
+        assert_eq!(hits[3].name, "beta.txt");
     }
 
     #[test]
-    fn table_cell_formatters_follow_everything_conventions() {
-        let file = make_hit("方案.docx", "D:\\Docs", false, "file", 1_992_294, 1, 1, "DOCX");
-        let small = make_hit("note.txt", "D:\\Docs", false, "file", 192, 1, 1, "TXT");
-        let dir = make_hit("Projects", "D:\\", true, "file", 0, 1, 1, "DIR");
-        let app = make_hit("VS Code", "C:\\Apps", false, "app", 0, 1, 1, "APP");
-        let code = make_hit("search_table.rs", "C:\\repo", false, "file", 8192, 1, 1, "RS");
-
-        assert_eq!(format_table_size(&file), "1.9 MB");
-        assert_eq!(format_table_size(&small), "192 B");
-        assert_eq!(format_table_size(&dir), "");
-        assert_eq!(format_table_size(&app), "");
-
-        assert_eq!(format_table_type(&file), "Word 文档");
-        assert_eq!(format_table_type(&dir), "文件夹");
-        assert_eq!(format_table_type(&app), "应用");
-        assert_eq!(format_table_type(&code), "代码");
-        assert_eq!(format_table_extension(&file), "DOCX");
+    fn short_tail_page_tightens_service_total_preventing_permanent_skeletons() {
+        let mut vp = VirtualViewportStore::default();
+        let page0 = (0..VIEWPORT_PAGE_SIZE)
+            .map(|i| mock_hit(&format!("f{i}.txt"), "D:\\A", false, "file", 10, 100, 100, "TXT", 0, false))
+            .collect();
+        vp.install_open(99, "direct_chunked".into(), 200, Vec::new(), page0);
+        let tail_items: Vec<SearchHit> = (0..61)
+            .map(|i| mock_hit(&format!("t{i}.txt"), "D:\\Z", false, "file", 10, 100, 100, "TXT", 0, false))
+            .collect();
+        vp.insert_page(1, tail_items);
+        assert_eq!(vp.service_total, 189);
+        assert_eq!(vp.total_len(), 189);
+        assert!(vp.get(188).is_some());
+        assert!(vp.get(189).is_none());
     }
 
     #[test]
-    fn sort_hits_supports_all_seven_sortable_columns_with_pinned_guard() {
-        let mut pinned_app = make_hit("ZuluApp", "C:\\Apps", false, "app", 0, 10, 10, "APP");
-        pinned_app.top_hit_pinned = true;
+    fn var_vscroll_metrics_handle_multi_line_snippet_cards_without_clipping() {
+        let mut prefix = vec![0.0f64];
+        for i in 0..50usize {
+            let extra = snippet_card_extra_height((i % 3) + 1);
+            prefix.push(prefix.last().unwrap() + (38.0 + extra) as f64);
+        }
+        let m = compute_var_vscroll_metrics(&prefix, 480.0, 900.0);
+        assert!(m.scrollable);
+        assert!(m.first_row > 0 && m.visible_end <= 50);
+        assert!(m.thumb_h >= 32.0);
+        let m_end = compute_var_vscroll_metrics(&prefix, 480.0, 999999.0);
+        assert_eq!(m_end.visible_end, 50);
+        assert_eq!(m_end.clamped_px, m_end.max_scroll_px);
+    }
 
-        let h_a = make_hit("alpha.rs", "D:\\z_dir", false, "file", 500, 300, 100, "RS");
-        let h_b = make_hit("beta.docx", "C:\\a_dir", false, "file", 5000, 100, 400, "DOCX");
-        let h_dir = make_hit("gamma_dir", "E:\\m_dir", true, "file", 0, 200, 200, "DIR");
-
-        // 1. 名称升序（pinned 始终居首）
-        let mut list = vec![h_b.clone(), pinned_app.clone(), h_dir.clone(), h_a.clone()];
-        sort_hits_by_field(&mut list, "name", "asc");
-        assert_eq!(list[0].name, "ZuluApp");
-        assert_eq!(list[1].name, "alpha.rs");
-        assert_eq!(list[2].name, "beta.docx");
-        assert_eq!(list[3].name, "gamma_dir");
-
-        // 2. 路径升序
-        sort_hits_by_field(&mut list, "path", "asc");
-        assert_eq!(list[0].name, "ZuluApp");
-        assert_eq!(list[1].name, "beta.docx"); // C:\a_dir
-        assert_eq!(list[2].name, "alpha.rs"); // D:\z_dir
-        assert_eq!(list[3].name, "gamma_dir"); // E:\m_dir
-
-        // 3. 大小降序（文件夹始终置底）
-        sort_hits_by_field(&mut list, "size", "desc");
-        assert_eq!(list[0].name, "ZuluApp");
-        assert_eq!(list[1].name, "beta.docx"); // 5000
-        assert_eq!(list[2].name, "alpha.rs"); // 500
-        assert_eq!(list[3].name, "gamma_dir"); // dir -> 置底
-
-        // 4. 修改日期降序
-        sort_hits_by_field(&mut list, "modified", "desc");
-        assert_eq!(list[1].name, "alpha.rs"); // 300
-        assert_eq!(list[2].name, "gamma_dir"); // 200
-        assert_eq!(list[3].name, "beta.docx"); // 100
-
-        // 5. 创建日期降序
-        sort_hits_by_field(&mut list, "created", "desc");
-        assert_eq!(list[1].name, "beta.docx"); // 400
-        assert_eq!(list[2].name, "gamma_dir"); // 200
-        assert_eq!(list[3].name, "alpha.rs"); // 100
-
-        // 6. 扩展名升序
-        sort_hits_by_field(&mut list, "ext", "asc");
-        assert_eq!(list[1].ext_label, "DIR");
-        assert_eq!(list[2].ext_label, "DOCX");
-        assert_eq!(list[3].ext_label, "RS");
-
-        // 7. 类型升序 + 默认排序方向
-        sort_hits_by_field(&mut list, "type", "asc");
-        assert_eq!(list[0].name, "ZuluApp");
-        assert_eq!(default_sort_direction_for_field("name"), "asc");
-        assert_eq!(default_sort_direction_for_field("path"), "asc");
-        assert_eq!(default_sort_direction_for_field("ext"), "asc");
-        assert_eq!(default_sort_direction_for_field("type"), "asc");
-        assert_eq!(default_sort_direction_for_field("size"), "desc");
-        assert_eq!(default_sort_direction_for_field("modified"), "desc");
-        assert_eq!(default_sort_direction_for_field("created"), "desc");
+    #[test]
+    fn vscroll_f64_metrics_stay_subpixel_exact_at_50_million_rows() {
+        let total = 50_000_000usize;
+        let m = compute_vscroll_metrics(total, 540.0, 38.0, 49_999_980.5);
+        assert!(m.scrollable);
+        assert_eq!(m.first_row, 49_999_980);
+        assert!((m.sub_row_px - 19.0).abs() < 0.01);
+        assert_eq!(m.visible_end, 49_999_997);
+        let m_end = compute_vscroll_metrics(total, 540.0, 38.0, total as f64);
+        assert_eq!(m_end.visible_end, total);
+        let mut long_hit = mock_hit("a.txt", "D:\\X", false, "file", 10, 1, 1, "TXT", 0, false);
+        long_hit.snippets.push(ContentSnippet { line_number: 6, line_content: "EXPIRATION=99991231".into() });
+        assert!(snippet_card_extra_height(long_hit.snippets.len()) > 30.0);
     }
 }

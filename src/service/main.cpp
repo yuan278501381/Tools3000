@@ -43,6 +43,7 @@
 #include "SearchCancellation.h"
 #include "SearchHistoryProtocol.h"
 #include "SearchRequestLimits.h"
+#include "ViewportSession.h"
 #include "content/ContentSearchEngine.h"
 #include "content/ContentMatchUtils.h"
 #include "content/ContentTextCache.h"
@@ -1175,6 +1176,7 @@ void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr,
     if (outBeforeWs) *outBeforeWs = beforeWs;
 
     clearAllContentCachesForTrim();
+    tools3000::service::viewport::ViewportSessionStore::instance().clearAll();
     tools3000::service::content::ContentTextCache::instance().clear();
     tools3000::service::launcher::AppsFolderCatalog::instance().invalidate();
 
@@ -1553,7 +1555,7 @@ nlohmann::json ProcessSearchQuery(
                 isAllowedDuringInit =
                     (action == "shutdown" || action == "cancel" || action == "getDbStats" ||
                      action == "getMemoryStats" || action == "updateMemoryPolicy" ||
-                     action == "getIndexGeneration");
+                     action == "getIndexGeneration" || action == "closeViewport");
             } catch (...) {
                 // Invalid requests are also deferred while startup owns the
                 // parser collection, rather than racing initialization.
@@ -1962,6 +1964,344 @@ nlohmann::json ProcessSearchQuery(
                         recordPersistedUsns(allParsers);
                     }
                     return {{"success", ok}};
+                }
+                if (act == "closeViewport") {
+                    const uint64_t sid = reqJson.value("sessionId", uint64_t{0});
+                    tools3000::service::viewport::ViewportSessionStore::instance().closeSession(
+                        sid, effectiveClientSid);
+                    return {{"success", true}};
+                }
+                if (act == "fetchViewportPage") {
+                    const auto pageT0 = std::chrono::steady_clock::now();
+                    markUserActivity();
+                    const uint64_t sid = reqJson.value("sessionId", uint64_t{0});
+                    const size_t offset = static_cast<size_t>(reqJson.value("offset", uint64_t{0}));
+                    const size_t limit = static_cast<size_t>(
+                        reqJson.value("limit", static_cast<uint64_t>(tools3000::service::viewport::kDefaultPageSize)));
+                    auto slice = tools3000::service::viewport::ViewportSessionStore::instance().fetchPage(
+                        sid, offset, limit, effectiveClientSid, &authSession, /*hydrateMissingMetadata=*/true);
+                    if (!slice.found || slice.stale) {
+                        return {
+                            {"success", false},
+                            {"stale", true},
+                            {"sessionId", sid},
+                            {"offset", offset},
+                            {"totalMatched", 0},
+                            {"results", nlohmann::json::array()}
+                        };
+                    }
+                    const auto histSnap = tools3000::service::db::RunHistoryManager::instance().captureSnapshot();
+                    nlohmann::json arr = nlohmann::json::array();
+                    for (const auto& r : slice.items) {
+                        if (isExternalClient &&
+                            tools3000::service::external_api::isSensitiveCredentialPath(r.fullPath)) {
+                            continue;
+                        }
+                        const auto histStats = histSnap.lookup(r.fullPath);
+                        arr.push_back({
+                            {"name", WStringToString(r.fileName)},
+                            {"path", WStringToString(r.fullPath)},
+                            {"isDirectory", r.isDirectory},
+                            {"size", r.fileSize},
+                            {"creationTime", r.creationTime},
+                            {"lastWriteTime", r.lastWriteTime},
+                            {"lastAccessTime", r.lastAccessTime},
+                            {"attributes", r.fileAttributes},
+                            {"matchRank", r.matchRank},
+                            {"runCount", histStats.runCount},
+                            {"frecencyScore", histStats.frecencyScore}
+                        });
+                    }
+                    const auto pageElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - pageT0).count();
+                    return {
+                        {"success", true},
+                        {"stale", false},
+                        {"sessionId", slice.sessionId},
+                        {"offset", slice.offset},
+                        {"totalMatched", slice.totalMatched},
+                        {"elapsedMs", pageElapsedMs},
+                        {"results", std::move(arr)}
+                    };
+                }
+                if (act == "openViewport") {
+                    const auto vpT0 = std::chrono::steady_clock::now();
+                    markUserActivity();
+
+                    std::wstring vpQuery;
+                    if (reqJson.contains("query")) {
+                        if (!reqJson["query"].is_string()) {
+                            return {{"success", false}, {"results", nlohmann::json::array()}, {"error", "query must be a string"}};
+                        }
+                        const auto& qUtf8 = reqJson["query"].get_ref<const std::string&>();
+                        if (qUtf8.size() > tools3000::service::search_limits::MaxQueryUtf8Bytes) {
+                            return {{"success", false}, {"results", nlohmann::json::array()}, {"error", "query exceeds 1024-byte limit"}};
+                        }
+                        if (!qUtf8.empty()) {
+                            vpQuery = expandQueryEnvForClient(
+                                StringToWString(qUtf8), hClientToken, isSameUserProcessSid);
+                        }
+                    }
+
+                    uint64_t vpQueryId = 0;
+                    if (const auto qidIt = reqJson.find("queryId"); qidIt != reqJson.end() && !qidIt->is_null()) {
+                        if (qidIt->is_number_unsigned()) vpQueryId = qidIt->get<uint64_t>();
+                        else if (qidIt->is_number_integer() && qidIt->get<int64_t>() > 0) {
+                            vpQueryId = static_cast<uint64_t>(qidIt->get<int64_t>());
+                        }
+                    }
+
+                    std::vector<char> vpDrives;
+                    if (reqJson.contains("drives") && reqJson["drives"].is_array()) {
+                        for (const auto& d : reqJson["drives"]) {
+                            if (d.is_string()) {
+                                const std::string s = d.get<std::string>();
+                                if (!s.empty() && std::isalpha(static_cast<unsigned char>(s[0]))) {
+                                    vpDrives.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(s[0]))));
+                                }
+                            }
+                        }
+                    }
+
+                    SearchExcludeOptions vpExcludeOpts;
+                    if (reqJson.contains("excludes") && reqJson["excludes"].is_array()) {
+                        for (const auto& ex : reqJson["excludes"]) {
+                            if (ex.is_string()) {
+                                const auto& s = ex.get_ref<const std::string&>();
+                                if (!s.empty() && s.size() <= tools3000::service::search_limits::MaxExcludeUtf8Bytes &&
+                                    vpExcludeOpts.patterns.size() < tools3000::service::search_limits::MaxExcludeItems) {
+                                    vpExcludeOpts.patterns.push_back(expandQueryEnvForClient(
+                                        StringToWString(s), hClientToken, isSameUserProcessSid));
+                                }
+                            }
+                        }
+                    }
+                    vpExcludeOpts.excludeHidden = reqJson.value("excludeHidden", false);
+                    vpExcludeOpts.excludeSystem = reqJson.value("excludeSystem", false);
+
+                    SearchParseOptions vpParseOpts;
+                    if (reqJson.contains("pinyinEnabled") && reqJson["pinyinEnabled"].is_boolean()) {
+                        vpParseOpts.pinyinEnabled = reqJson["pinyinEnabled"].get<bool>();
+                    } else {
+                        vpParseOpts.pinyinEnabled = (PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE);
+                    }
+                    vpParseOpts.matchPath = reqJson.value("matchPath", false);
+                    vpParseOpts.caseSensitive = reqJson.value("caseSensitive", false);
+
+                    const std::string sortFieldStr = reqJson.value("sortField", std::string("relevance"));
+                    const std::string sortDirStr = reqJson.value("sortDirection", std::string("asc"));
+                    const auto sortField = tools3000::service::viewport::parseSortField(sortFieldStr);
+                    const bool sortAsc = (sortDirStr != "desc");
+                    const size_t pageSize = std::clamp(
+                        static_cast<size_t>(reqJson.value("pageSize", static_cast<uint64_t>(tools3000::service::viewport::kDefaultPageSize))),
+                        tools3000::service::viewport::kMinPageSize,
+                        tools3000::service::viewport::kMaxPageSize);
+
+                    auto& epochTracker = tools3000::service::query::sharedEpochTracker();
+                    const uint64_t serverEpoch = epochTracker.issueServerEpoch(vpQueryId);
+                    g_QueryConcurrencyGate.notifyAll();
+                    const auto vpCancelled = [&epochTracker, serverEpoch]() noexcept {
+                        return !g_IsRunning.load(std::memory_order_acquire) ||
+                               epochTracker.isServerEpochStale(serverEpoch);
+                    };
+
+                    const size_t maxHeavyConcurrency =
+                        tools3000::service::lifecycle::computeMaxConcurrentHeavyQueries(
+                            g_MainPipeWorkerCount.load(std::memory_order_acquire),
+                            isSystemOrDbOnRotationalHdd());
+                    auto lease = g_QueryConcurrencyGate.acquireOrCancel(maxHeavyConcurrency, vpCancelled);
+                    if (!lease.acquired()) {
+                        return {
+                            {"success", false},
+                            {"cancelled", true},
+                            {"results", nlohmann::json::array()},
+                            {"elapsedMs", 0}
+                        };
+                    }
+
+                    ScopedInFlightUserQuery activeGuard;
+                    setAllParsersColdUsnBatching(false);
+                    flushAllPendingUsnChanges();
+                    if (!vpDrives.empty()) {
+                        ensureRequestedDrivesMounted(vpDrives);
+                    }
+
+                    auto driveMatch = [&](char dl) {
+                        if (vpDrives.empty()) return true;
+                        for (char d : vpDrives) {
+                            if (std::toupper(static_cast<unsigned char>(d)) ==
+                                std::toupper(static_cast<unsigned char>(dl))) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
+
+                    const auto allParsers = snapshotParsers();
+                    std::vector<std::shared_ptr<MftParser>> activeVolumes;
+                    activeVolumes.reserve(allParsers.size());
+                    size_t totalIndexed = 0;
+                    uint64_t combinedGen = 0;
+                    for (const auto& p : allParsers) {
+                        if (p && driveMatch(p->getDriveLetter())) {
+                            totalIndexed += p->getFileCount();
+                            combinedGen += p->getIndexGeneration();
+                            activeVolumes.push_back(p);
+                        }
+                    }
+
+                    const bool isEmptyBrowse = vpQuery.empty();
+                    const bool useDirectZeroCopy = isEmptyBrowse && (sortField == ViewportSortField::Relevance);
+                    uint64_t newSessionId = 0;
+                    size_t totalMatched = 0;
+                    const char* sessionModeStr = "sorted_4b";
+
+                    if (useDirectZeroCopy) {
+                        // 模式 A（2,000 万行仅占 ~20 KB，零排序，毫秒直出！）
+                        std::vector<MftParser::DirectVolumeChunkTable> tables(activeVolumes.size());
+                        for (size_t vi = 0; vi < activeVolumes.size(); ++vi) {
+                            if (vpCancelled()) {
+                                return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+                            }
+                            if (!activeVolumes[vi]->BuildDirectChunkTable(vpExcludeOpts, vpCancelled, tables[vi])) {
+                                return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+                            }
+                            totalMatched += static_cast<size_t>(tables[vi].totalLive);
+                        }
+                        newSessionId = tools3000::service::viewport::ViewportSessionStore::instance()
+                            .storeDirectChunkedSession(
+                                effectiveClientSid,
+                                authSession.isAdmin,
+                                isExternalClient,
+                                combinedGen,
+                                activeVolumes,
+                                vpExcludeOpts,
+                                std::move(tables));
+                        sessionModeStr = "direct_chunked";
+                    } else {
+                        // 模式 B（有词检索或全盘显式列排序：4 字节紧凑编码 + 多核并行原地排序）
+                        std::vector<ViewportSlotHit> allHits;
+                        std::vector<std::pair<size_t, size_t>> volumeSpans;
+                        volumeSpans.reserve(activeVolumes.size());
+                        for (size_t vi = 0; vi < activeVolumes.size(); ++vi) {
+                            if (vpCancelled()) {
+                                return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+                            }
+                            const size_t before = allHits.size();
+                            activeVolumes[vi]->CollectViewportSlots(
+                                static_cast<uint16_t>(vi),
+                                vpQuery,
+                                vpExcludeOpts,
+                                vpCancelled,
+                                vpParseOpts,
+                                allHits);
+                            volumeSpans.emplace_back(before, allHits.size());
+                        }
+                        if (vpCancelled()) {
+                            return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+                        }
+
+                        totalMatched = allHits.size();
+                        std::vector<ViewportSortKeyEntry> sortKeys(totalMatched);
+                        const bool needRunHistory =
+                            (sortField == ViewportSortField::RunCount) ||
+                            (sortField == ViewportSortField::Relevance && !isEmptyBrowse);
+                        tools3000::service::db::RunHistorySnapshot runSnap;
+                        std::unordered_set<std::wstring> runBasenames;
+                        if (needRunHistory) {
+                            runSnap = tools3000::service::db::RunHistoryManager::instance().captureSnapshot();
+                            runBasenames = tools3000::service::viewport::buildRunHistoryBasenamesLower(runSnap);
+                        }
+
+                        for (size_t vi = 0; vi < activeVolumes.size(); ++vi) {
+                            if (vpCancelled()) {
+                                return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+                            }
+                            const auto [bIdx, eIdx] = volumeSpans[vi];
+                            if (bIdx < eIdx) {
+                                activeVolumes[vi]->ExtractViewportSortKeys(
+                                    allHits,
+                                    bIdx,
+                                    eIdx,
+                                    sortField,
+                                    isEmptyBrowse,
+                                    needRunHistory ? &runSnap : nullptr,
+                                    needRunHistory ? &runBasenames : nullptr,
+                                    sortKeys,
+                                    vpCancelled);
+                            }
+                        }
+
+                        // 排序键已全部提取完毕，立即释放 ViewportSlotHit 降低 2,000 万行内存峰值
+                        allHits.clear();
+                        allHits.shrink_to_fit();
+
+                        if (!tools3000::service::viewport::sortViewportKeysParallel(
+                                sortKeys, sortField, sortAsc, isEmptyBrowse, vpCancelled)) {
+                            return {{"success", false}, {"cancelled", true}, {"results", nlohmann::json::array()}, {"elapsedMs", 0}};
+                        }
+
+                        newSessionId = tools3000::service::viewport::ViewportSessionStore::instance()
+                            .storeSortedSessionFromKeys(
+                                effectiveClientSid,
+                                authSession.isAdmin,
+                                isExternalClient,
+                                combinedGen,
+                                sortField,
+                                sortAsc,
+                                activeVolumes,
+                                sortKeys);
+                        sessionModeStr = "sorted_4b";
+                    }
+
+                    // 物化第 0 页（<= 256 行）
+                    auto firstPage = tools3000::service::viewport::ViewportSessionStore::instance().fetchPage(
+                        newSessionId, 0, pageSize, effectiveClientSid, &authSession, /*hydrateMissingMetadata=*/true);
+                    const auto histSnap = tools3000::service::db::RunHistoryManager::instance().captureSnapshot();
+                    nlohmann::json arr = nlohmann::json::array();
+                    for (const auto& r : firstPage.items) {
+                        if (isExternalClient &&
+                            tools3000::service::external_api::isSensitiveCredentialPath(r.fullPath)) {
+                            continue;
+                        }
+                        const auto histStats = histSnap.lookup(r.fullPath);
+                        arr.push_back({
+                            {"name", WStringToString(r.fileName)},
+                            {"path", WStringToString(r.fullPath)},
+                            {"isDirectory", r.isDirectory},
+                            {"size", r.fileSize},
+                            {"creationTime", r.creationTime},
+                            {"lastWriteTime", r.lastWriteTime},
+                            {"lastAccessTime", r.lastAccessTime},
+                            {"attributes", r.fileAttributes},
+                            {"matchRank", r.matchRank},
+                            {"runCount", histStats.runCount},
+                            {"frecencyScore", histStats.frecencyScore}
+                        });
+                    }
+                    const auto vpElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - vpT0).count();
+                    spdlog::debug(
+                        "openViewport done: mode={}, queryLen={}, sort={}({}), totalMatched={}, totalIndexed={}, elapsedMs={}",
+                        sessionModeStr, vpQuery.size(), sortFieldStr, sortAsc ? "asc" : "desc",
+                        totalMatched, totalIndexed, vpElapsedMs);
+                    return {
+                        {"success", true},
+                        {"available", true},
+                        {"status", "ready"},
+                        {"sessionId", newSessionId},
+                        {"sessionMode", sessionModeStr},
+                        {"totalMatched", totalMatched},
+                        {"totalIndexedFiles", totalIndexed},
+                        {"indexGeneration", combinedGen},
+                        {"offset", 0},
+                        {"pageSize", pageSize},
+                        {"sortField", tools3000::service::viewport::sortFieldToString(sortField)},
+                        {"sortDirection", sortAsc ? "asc" : "desc"},
+                        {"elapsedMs", vpElapsedMs},
+                        {"cancelled", false},
+                        {"results", std::move(arr)}
+                    };
                 }
                 if (act == "shutdown") {
                     const bool shouldSaveSnapshot = reqJson.value("saveSnapshot", false);

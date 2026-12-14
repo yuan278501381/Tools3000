@@ -240,11 +240,11 @@ pub fn header_icon_badge(lucide_name: &str, pal: GpuiPalette, box_px: f32, icon_
         .child(lucide_svg(lucide_name, compact_icon).text_color(pal.text_secondary))
 }
 
-/// 语义态微晶 SVG 图标（用于搜索结果文件类型分流，大幅降低底色饱和度避免刺眼）
+/// 语义态微晶 SVG 图标（用于搜索结果文件类型分流，自动接入 Per-Monitor Windows ICC 色彩校准）
 pub fn svg_squircle(lucide_name: &str, tint_hex: u32, dark: bool, box_px: f32, icon_px: f32) -> Div {
     let bg = hex_alpha(tint_hex, if dark { 0x1E } else { 0x10 });
     let border = hex_alpha(tint_hex, if dark { 0x34 } else { 0x20 });
-    let fg = Hsla::from(rgb(tint_hex));
+    let fg = crate::theme_bridge::calibrated_rgb(tint_hex);
     div()
         .size(px(box_px))
         .rounded(px(R_CONTROL))
@@ -263,7 +263,7 @@ pub fn svg_squircle(lucide_name: &str, tint_hex: u32, dark: bool, box_px: f32, i
 pub fn icon_squircle(icon: IconName, tint_hex: u32, dark: bool, box_px: f32, icon_px: f32) -> Div {
     let bg = hex_alpha(tint_hex, if dark { 0x1E } else { 0x10 });
     let border = hex_alpha(tint_hex, if dark { 0x34 } else { 0x20 });
-    let fg = Hsla::from(rgb(tint_hex));
+    let fg = crate::theme_bridge::calibrated_rgb(tint_hex);
     div()
         .size(px(box_px))
         .rounded(px(R_CONTROL))
@@ -508,7 +508,7 @@ pub fn kbd_combo(combo: &str, pal: GpuiPalette) -> Div {
     row
 }
 
-/// 紧凑型 3D PBT 组合键帽组（专供托盘菜单、右键菜单与底部微操作栏，自动拆分并以轻盈 `+` 连接）
+/// 紧凑型 3D PBT 组合键帽组（专供托盘菜单与底部微操作栏，自动拆分并以轻盈 `+` 连接）
 pub fn kbd_combo_compact(combo: &str, pal: GpuiPalette) -> Div {
     let parts = split_hotkey_tokens(combo);
     if parts.is_empty() {
@@ -529,6 +529,23 @@ pub fn kbd_combo_compact(combo: &str, pal: GpuiPalette) -> Div {
         row = row.child(kbd_cap_compact(part, pal));
     }
     row
+}
+
+/// 右键上下文菜单轻盈等宽快捷键提示（对标 WebView2 / WinUI 3 / macOS 菜单：绝不挤压左侧菜单文案）
+pub fn menu_shortcut_hint(combo: &str, pal: GpuiPalette) -> Div {
+    let trimmed = combo.trim();
+    if trimmed.is_empty() {
+        return div();
+    }
+    div()
+        .flex_shrink_0()
+        .pl(px(10.0))
+        .font_family(cached_mono_font_family())
+        .text_size(px(11.8))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(pal.text_muted)
+        .whitespace_nowrap()
+        .child(trimmed.to_string())
 }
 
 /// 机械键盘内凹定位板录制槽（内容自适应宽度：紧贴内部 3D 实体键帽或提示文案自动伸缩，零多余空白）

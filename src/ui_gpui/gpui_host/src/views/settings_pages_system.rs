@@ -26,7 +26,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, Disableable as _};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, fill, linear_color_stop, linear_gradient, point, px, rgb, size, Bounds, Context,
@@ -54,7 +54,7 @@ use crate::theme_bridge::{
 use tools3000_win32_shell::probe_backdrop_capabilities;
 use crate::ui_primitives::{
     elevated_card, flat_divider, gradient_hero_card, hotkey_empty_prompt, hotkey_recorder_slot,
-    hotkey_recording_prompt, kbd_cap, kbd_combo, mono_nav_icon, pipeline_flow_chips,
+    hotkey_recording_prompt, kbd_cap, kbd_combo, pipeline_flow_chips,
     section_heading, segmented_item, segmented_track, status_pill, tools3000_brand_logo_framed,
     BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
 };
@@ -885,7 +885,7 @@ impl SettingsAppView {
                                     .children(ACCENT_PRESETS.iter().map(|spec| {
                                         let active = canonical_accent == spec.id;
                                         let aid_s = spec.id.to_string();
-                                        let dot_hex = if pal.dark { spec.dark_hex } else { spec.hex };
+                                        let dot_color = crate::theme_bridge::calibrated_rgb(spec.swatch_hex);
                                         let tip_lbl = spec.label_zh;
                                         div()
                                             .id(SharedString::from(format!("accent-{}", spec.id)))
@@ -895,7 +895,7 @@ impl SettingsAppView {
                                             .items_center()
                                             .justify_center()
                                             .cursor_pointer()
-                                            .when(active, |el| el.border_2().border_color(rgb(dot_hex)))
+                                            .when(active, |el| el.border_2().border_color(dot_color))
                                             .when(!active, |el| {
                                                 el.border_1()
                                                     .border_color(gpui_kit::transparent_black())
@@ -912,7 +912,7 @@ impl SettingsAppView {
                                                     );
                                                 }
                                             }))
-                                            .child(div().size(px(18.0)).rounded(px(99.0)).bg(rgb(dot_hex)))
+                                            .child(div().size(px(18.0)).rounded(px(99.0)).bg(dot_color))
                                     }))
                                     .child(
                                         div()
@@ -3612,7 +3612,30 @@ impl SettingsAppView {
                                                 .min_w_0()
                                                 .gap(px(12.0))
                                                 .items_center()
-                                                .child(mono_nav_icon(row.icon, row.enabled, pal, 28.0))
+                                                // 对标 WebView2 模块页微雕方盒图标底（消除大号裸染高饱和视觉压迫）
+                                                .child(
+                                                    div()
+                                                        .size(px(36.0))
+                                                        .rounded(px(9.0))
+                                                        .flex_shrink_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .bg(if row.enabled {
+                                                            pal.surface_elevated
+                                                        } else {
+                                                            pal.control_track
+                                                        })
+                                                        .border_1()
+                                                        .border_color(pal.border_hairline)
+                                                        .child(lucide_svg(row.icon, 18.0).text_color(
+                                                            if row.enabled {
+                                                                pal.accent_text
+                                                            } else {
+                                                                pal.text_muted
+                                                            },
+                                                        )),
+                                                )
                                                 .child(
                                                     v_flex()
                                                         .flex_1()
@@ -3704,11 +3727,11 @@ impl SettingsAppView {
                                                     r.child(
                                                         std_button(
                                                             SharedString::from(format!("plg-go-{}", row.norm_id)),
-                                                            "进入设置",
+                                                            "进入配置",
                                                             BTN_H_COMPACT,
                                                         )
-                                                        .ghost()
-                                                        .icon(t3k_btn_icon("chevron-right"))
+                                                        .outline()
+                                                        .icon(t3k_btn_icon("sliders-horizontal"))
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.navigate(pid, None, cx);
                                                         })),
@@ -3733,6 +3756,7 @@ impl SettingsAppView {
                                                 })
                                                 .child(
                                                     Switch::new(SharedString::from(format!("plg-sw-{}", row.norm_id)))
+                                                        .small()
                                                         .checked(row.enabled)
                                                         .disabled(switch_disabled)
                                                         .on_change(cx.listener(move |this, next_en, _, cx| {
@@ -4330,13 +4354,7 @@ impl SettingsAppView {
                                                     pal,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.invoke_host_action_and_refresh(
-                                                        "hotkey.update",
-                                                        json!({ "name": clr_name, "shortcut": "" }),
-                                                        "已清空该快捷键绑定",
-                                                        "hotkeys",
-                                                        cx,
-                                                    );
+                                                    this.apply_hotkey_binding(&clr_name, "", cx);
                                                 }))
                                                 .into_any_element()
                                             } else {
@@ -7126,7 +7144,7 @@ impl SettingsAppView {
                                                 this.update_state = json!({ "status": "checking" });
                                             }
                                             this.invoke_host_action_and_refresh(
-                                                "app.checkForUpdate",
+                                                "app.checkForUpdates",
                                                 json!({}),
                                                 "已向发布通道发起最新版本检查",
                                                 "about",

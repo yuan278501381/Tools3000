@@ -3381,7 +3381,7 @@ impl SettingsAppView {
                                         .children(ACCENT_PRESETS.iter().map(|spec| {
                                             let active = ob_accent_canonical == spec.id;
                                             let aid = spec.id.to_string();
-                                            let dot_hex = if pal.dark { spec.dark_hex } else { spec.hex };
+                                            let dot_color = crate::theme_bridge::calibrated_rgb(spec.swatch_hex);
                                             let tip_s = spec.label_zh;
                                             div()
                                                 .id(SharedString::from(format!("ob-acc-{}", spec.id)))
@@ -3391,7 +3391,7 @@ impl SettingsAppView {
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .when(active, |el| el.border_2().border_color(rgb(dot_hex)))
+                                                .when(active, |el| el.border_2().border_color(dot_color))
                                                 .when(!active, |el| {
                                                     el.border_1()
                                                         .border_color(gpui_kit::transparent_black())
@@ -3402,7 +3402,7 @@ impl SettingsAppView {
                                                     this.onboarding_accent = aid.clone();
                                                     this.set_appearance(this.dark, aid.clone(), window, cx);
                                                 }))
-                                                .child(div().size(px(18.0)).rounded(px(99.0)).bg(rgb(dot_hex)))
+                                                .child(div().size(px(18.0)).rounded(px(99.0)).bg(dot_color))
                                         }))
                                         .child(
                                             div()

@@ -32,6 +32,7 @@
 #include "service/ServiceLifecyclePolicy.h"
 #include "service/ServiceMemoryPolicy.h"
 #include "service/MftParser.h"
+#include "service/ViewportSession.h"
 #include "service/content/ContentSearchEngine.h"
 #include "service/content/PlainTextExtractor.h"
 #include "service/content/ZipXmlExtractor.h"

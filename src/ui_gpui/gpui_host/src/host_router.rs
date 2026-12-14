@@ -128,6 +128,8 @@ fn handle_envelope(env: HostEnvelope) {
                 .get("query")
                 .or_else(|| env.payload.get("initialQuery"))
                 .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .map(|s| s.to_string());
             let folder_scope = env
                 .payload
@@ -303,4 +305,35 @@ pub fn is_ipc_connected() -> bool {
         .get()
         .and_then(|s| s.lock().ok().map(|g| g.as_ref().map(|h| h.is_running()).unwrap_or(false)))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_toggle_with_empty_initial_query_normalizes_to_none() {
+        let rx = init_command_channel();
+        while rx.try_recv().is_ok() {}
+        handle_envelope(HostEnvelope {
+            id: 0,
+            kind: "cmd".into(),
+            target: "search".into(),
+            method: "toggle".into(),
+            payload: json!({ "initialQuery": "" }),
+        });
+        let cmd = rx.try_recv().expect("expected ShowSearch command");
+        match cmd {
+            HostUiCommand::ShowSearch {
+                initial_query,
+                folder_scope,
+                is_toggle,
+            } => {
+                assert!(is_toggle, "toggle method must preserve is_toggle=true");
+                assert_eq!(initial_query, None, "empty initialQuery must normalize to None");
+                assert_eq!(folder_scope, None);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
 }
