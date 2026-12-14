@@ -1839,6 +1839,34 @@ pub fn should_dismiss_on_escape(key: &str, ctrl: bool, alt: bool, platform: bool
     key.eq_ignore_ascii_case("escape") && !ctrl && !alt && !platform
 }
 
+/// 判断触发新查询前是否应显式发送 `search.cancel`：
+/// 后端 SearchPlugin::search.cancel 会派发独立 detached 线程调用服务端 cancelAll()，
+/// 若与紧随其后的非空 search.query 并发竞争，后到达的 cancelAll() 会误杀最新查询导致 UI 永久转圈。
+/// 因此仅在清空回首页（无新 search.query 接管代际）且此前有在途查询时发送显式 cancel；
+/// 任何非空新查询均由服务端 issueServerEpoch 原子顶替旧查询，彻底杜绝跨线程竞态误杀。
+pub fn should_dispatch_explicit_cancel_before_query(
+    was_running: bool,
+    next_backend_query_empty: bool,
+) -> bool {
+    was_running && next_backend_query_empty
+}
+
+/// 自适应键盘输入防抖（毫秒）：空串 0ms 瞬回首页，文件名/路径 65ms 合并连击，全文/混合 180ms 护航
+pub fn resolve_search_debounce_ms(
+    backend_query: &str,
+    category: &str,
+    search_mode: &str,
+) -> u64 {
+    if backend_query.trim().is_empty() {
+        return 0;
+    }
+    if is_effective_content_search(backend_query, category, search_mode) || search_mode == "both" {
+        180
+    } else {
+        65
+    }
+}
+
 /// 将多词 / 反斜杠路径拆分为标准化词元
 pub fn tokenize_search_query(query: &str) -> Vec<String> {
     query
@@ -2806,6 +2834,9 @@ enum AsyncUiUpdate {
         progressive_slice: bool,
         silent: bool,
     },
+    QueryCancelled {
+        seq: u64,
+    },
     IconsLoaded(Vec<(String, Option<Arc<Image>>)>),
     IndexGeneration {
         running: bool,
@@ -2875,6 +2906,8 @@ pub struct SearchAppView {
     searching: bool,
     service_initializing: bool,
     query_seq: u64,
+    debounce_seq: u64,
+    cancel_heal_budget_seq: u64,
     history_record_seq: u64,
     main_query_arrived_for_seq: u64,
     progressive_scan: Option<ProgressiveScanState>,
@@ -3000,7 +3033,7 @@ impl SearchAppView {
                         this.query = next;
                         this.history_dropdown_open = false;
                         this.context_menu = None;
-                        this.trigger_search(cx);
+                        this.schedule_debounced_search(cx);
                         this.schedule_auto_record_history(cx);
                     }
                 }
@@ -3051,6 +3084,8 @@ impl SearchAppView {
             searching: false,
             service_initializing: false,
             query_seq: 0,
+            debounce_seq: 0,
+            cancel_heal_budget_seq: 0,
             history_record_seq: 0,
             main_query_arrived_for_seq: 0,
             progressive_scan: None,
@@ -3308,6 +3343,7 @@ impl SearchAppView {
         let mut need_icon_prefetch = false;
         let mut next_progressive_slice: Option<(u64, String, &'static str, u64, u64, usize)> = None;
         let mut need_cold_retry_seq: Option<u64> = None;
+        let mut need_cancel_heal_seq: Option<u64> = None;
 
         for msg in drained {
             match msg {
@@ -3479,6 +3515,20 @@ impl SearchAppView {
                         need_icon_prefetch = true;
                     }
                 }
+                AsyncUiUpdate::QueryCancelled { seq } => {
+                    // 仅当被取消的是当前最新活跃代际时才接管收尾与单次自愈，绝不让转圈态永久挂死
+                    if seq == self.query_seq && (self.searching || self.progressive_scan.is_some()) {
+                        self.searching = false;
+                        self.service_initializing = false;
+                        self.progressive_scan = None;
+                        self.scan_progress = None;
+                        let has_non_empty = !self.query.trim().is_empty() || self.folder_scope.is_some();
+                        if has_non_empty && self.cancel_heal_budget_seq != seq {
+                            self.cancel_heal_budget_seq = seq;
+                            need_cancel_heal_seq = Some(seq);
+                        }
+                    }
+                }
                 AsyncUiUpdate::IconsLoaded(entries) => {
                     for (k, img_opt) in entries {
                         self.icon_in_flight.remove(&k);
@@ -3573,6 +3623,9 @@ impl SearchAppView {
         }
         if let Some(retry_seq) = need_cold_retry_seq {
             self.schedule_cold_start_retry(retry_seq, cx);
+        }
+        if let Some(heal_seq) = need_cancel_heal_seq {
+            self.schedule_cancel_self_heal(heal_seq, cx);
         }
         true
     }
@@ -4116,6 +4169,7 @@ impl SearchAppView {
 
     fn stop_active_search(&mut self, cx: &mut Context<Self>) {
         let was_running = self.searching || self.progressive_scan.is_some();
+        self.debounce_seq = self.debounce_seq.wrapping_add(1);
         self.query_seq = self.query_seq.wrapping_add(1);
         self.searching = false;
         self.service_initializing = false;
@@ -4125,6 +4179,63 @@ impl SearchAppView {
             call_rpc_fire_and_forget("search", "search.cancel", json!({}));
         }
         cx.notify();
+    }
+
+    fn schedule_debounced_search(&mut self, cx: &mut Context<Self>) {
+        let q = self.query.trim().to_string();
+        let is_content_only = self.search_mode == "content" || self.category == "content";
+        // 计算器与高亮词 0ms 瞬时响应，绝不等待防抖
+        self.calc_result = if is_content_only && !q.starts_with('=') && !q.starts_with('\u{FF1D}')
+        {
+            None
+        } else {
+            eval_quick_calculator(&q)
+        };
+        self.highlight_keywords = extract_highlight_keywords(&q);
+
+        let mode = if self.category == "content" {
+            "content"
+        } else {
+            canonical_backend_search_mode(self.search_mode)
+        };
+        let backend_q = compose_backend_query(&q, self.category, self.folder_scope.as_deref());
+        let delay_ms = resolve_search_debounce_ms(&backend_q, self.category, mode);
+        if delay_ms == 0 {
+            self.trigger_search(cx);
+            return;
+        }
+
+        self.debounce_seq = self.debounce_seq.wrapping_add(1);
+        let my_debounce = self.debounce_seq;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay_ms))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.debounce_seq == my_debounce {
+                    view.trigger_search(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn schedule_cancel_self_heal(&mut self, cancelled_seq: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(45))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.query_seq == cancelled_seq
+                    && view.window_visible
+                    && (!view.query.trim().is_empty() || view.folder_scope.is_some())
+                {
+                    view.trigger_search_internal(None, false, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn trigger_search(&mut self, cx: &mut Context<Self>) {
@@ -4137,6 +4248,7 @@ impl SearchAppView {
         silent: bool,
         cx: &mut Context<Self>,
     ) {
+        self.debounce_seq = self.debounce_seq.wrapping_add(1);
         let q = self.query.trim().to_string();
         let is_content_only = self.search_mode == "content" || self.category == "content";
         self.calc_result = if is_content_only && !q.starts_with('=') && !q.starts_with('\u{FF1D}')
@@ -4147,13 +4259,7 @@ impl SearchAppView {
         };
         self.highlight_keywords = extract_highlight_keywords(&q);
 
-        // 若此前存在在途慢查询（尤其全文），先立刻通知后端取消
-        if (self.searching || self.progressive_scan.is_some())
-            && retry_started.is_none()
-            && is_ipc_connected()
-        {
-            call_rpc_fire_and_forget("search", "search.cancel", json!({}));
-        }
+        let was_running = self.searching || self.progressive_scan.is_some();
         self.progressive_scan = None;
         self.scan_progress = None;
 
@@ -4169,6 +4275,15 @@ impl SearchAppView {
         }
 
         let backend_q = compose_backend_query(&q, self.category, self.folder_scope.as_deref());
+
+        // 仅在清空回首页且此前有在途查询时发送显式 search.cancel；
+        // 非空新查询直接交由服务端 issueServerEpoch 原子顶替旧查询，杜绝 detached cancel 线程误杀最新查询！
+        if should_dispatch_explicit_cancel_before_query(was_running, backend_q.is_empty())
+            && retry_started.is_none()
+            && is_ipc_connected()
+        {
+            call_rpc_fire_and_forget("search", "search.cancel", json!({}));
+        }
 
         if is_ipc_connected() {
             if backend_q.is_empty() {
@@ -4321,6 +4436,7 @@ impl SearchAppView {
         queue: &Arc<Mutex<VecDeque<AsyncUiUpdate>>>,
     ) {
         if val.get("cancelled").and_then(Value::as_bool).unwrap_or(false) {
+            Self::push_async(queue, AsyncUiUpdate::QueryCancelled { seq });
             return;
         }
         let raw_err = val
@@ -9274,5 +9390,23 @@ mod tests {
         assert_eq!(hit.snippets[0].line_number, 12);
         assert_ne!(hit.modified_label, "全盘索引");
         assert_eq!(hit.modified_label.len(), 16);
+    }
+
+    #[test]
+    fn explicit_cancel_never_races_against_non_empty_replacement_query() {
+        assert!(!should_dispatch_explicit_cancel_before_query(true, false));
+        assert!(!should_dispatch_explicit_cancel_before_query(false, false));
+        assert!(!should_dispatch_explicit_cancel_before_query(false, true));
+        assert!(should_dispatch_explicit_cancel_before_query(true, true));
+    }
+
+    #[test]
+    fn adaptive_search_debounce_matches_query_tier() {
+        assert_eq!(resolve_search_debounce_ms("", "all", "name"), 0);
+        assert_eq!(resolve_search_debounce_ms("   ", "all", "name"), 0);
+        assert_eq!(resolve_search_debounce_ms("docs\\design", "all", "name"), 65);
+        assert_eq!(resolve_search_debounce_ms("content:password", "all", "name"), 180);
+        assert_eq!(resolve_search_debounce_ms("report", "content", "name"), 180);
+        assert_eq!(resolve_search_debounce_ms("report", "all", "both"), 180);
     }
 }
