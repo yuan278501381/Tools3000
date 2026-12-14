@@ -46,6 +46,8 @@ import { SearchEmptyState } from './search/SearchEmptyState';
 import { SearchCalculatorBanner } from './search/SearchCalculatorBanner';
 import { evaluateSearchCalculator } from './search/calculatorEngine';
 import { SearchFooter } from './search/SearchFooter';
+import { LocalLaunchModal } from './search/LocalLaunchModal';
+import { loadLaunches, matchLaunch, prioritizeLaunch } from './search/localLaunch';
 import { SearchHeader } from './search/SearchHeader';
 import { SearchCategoryBar } from './search/SearchCategoryBar';
 
@@ -461,6 +463,8 @@ export default function SearchApp() {
   }, []);
 
   const [pinnedSearches, setPinnedSearches] = useState<PinnedSearchItem[]>(() => loadPinnedSearches());
+  const [launches, setLaunches] = useState(loadLaunches);
+  const [launchModalOpen, setLaunchModalOpen] = useState(false);
   const [pinnedModalOpen, setPinnedModalOpen] = useState(false);
   const [pinnedModalDraft, setPinnedModalDraft] = useState<PinnedSearchDraft | null>(null);
 
@@ -1970,7 +1974,7 @@ export default function SearchApp() {
 
   const activePropertyCacheForSort = sortFieldNeedsBackendProp ? propertyCacheForSort : undefined;
 
-  const sortedResults = useMemo(() => {
+  const ordinaryResults = useMemo(() => {
     return getSortedResults(
       snapshot.results,
       sortField,
@@ -1979,6 +1983,12 @@ export default function SearchApp() {
       currentLocale,
     );
   }, [snapshot.results, sortField, sortDirection, activePropertyCacheForSort, currentLocale]);
+
+  const launch = isComposing ? undefined : matchLaunch(launches, query);
+  const sortedResults = useMemo(
+    () => prioritizeLaunch(ordinaryResults, launch),
+    [ordinaryResults, launch],
+  );
 
   const resultsHidden = showSyntaxHelp || sortedResults.length === 0;
 
@@ -2521,6 +2531,7 @@ export default function SearchApp() {
 
   const updateQuery = useCallback((next: string) => {
     setQuery(next);
+    if (matchLaunch(launches, next)) setSelectedIndex(0);
     setActionError('');
     if (!next.trim()) {
       setIsServiceStarting(false);
@@ -2540,7 +2551,7 @@ export default function SearchApp() {
       setSelectedIndex(0);
       setLoading(false);
     }
-  }, [setIsServiceStarting, setLoading, setResults, setSelectedIndex]);
+  }, [launches, setIsServiceStarting, setLoading, setResults, setSelectedIndex]);
 
   useEffect(() => {
     clearQueryForFreshShowRef.current = () => {
@@ -2880,8 +2891,9 @@ export default function SearchApp() {
     setShowColumnManager,
     showPropertyPicker,
     setShowPropertyPicker,
-    showPinnedModal: pinnedModalOpen,
+    showPinnedModal: pinnedModalOpen || launchModalOpen,
     onClosePinnedModal: () => {
+      setLaunchModalOpen(false);
       setPinnedModalOpen(false);
       setPinnedModalDraft(null);
     },
@@ -2963,6 +2975,7 @@ export default function SearchApp() {
       <AppToaster theme={toasterTheme} surface="search" />
       <section className={`search-container ${isMaximized ? 'search-container--maximized' : ''}`} aria-label={t('search.title', 'Quick file search')}>
         <SearchHeader
+          onManageLaunches={() => setLaunchModalOpen(true)}
           inputRef={inputRef}
           query={query}
           onUpdateQuery={updateQuery}
@@ -3556,6 +3569,19 @@ export default function SearchApp() {
           </Suspense>
         )}
 
+        {launchModalOpen && (
+          <LocalLaunchModal
+            items={launches}
+            onChange={items => {
+              setLaunches(items);
+              setSelectedIndex(0);
+            }}
+            onClose={() => {
+              setLaunchModalOpen(false);
+              inputRef.current?.focus();
+            }}
+          />
+        )}
         <SearchPinnedEditorModal
           open={pinnedModalOpen}
           initialDraft={pinnedModalDraft}

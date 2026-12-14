@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import {
   Search,
   Pin,
+  AppWindow,
   BookmarkPlus,
   BookmarkCheck,
   Minus,
@@ -55,6 +56,7 @@ export interface SearchHeaderProps {
   onToggleMaximized?: () => void;
   onMinimizeWindow?: () => void;
   onCloseWindow?: () => void;
+  onManageLaunches?: () => void;
   showViewSettings: boolean;
   onToggleViewSettings: () => void;
   showSyntaxHelp: boolean;
@@ -97,6 +99,7 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
   onMinimizeWindow,
   onCloseWindow,
   showViewSettings,
+  onManageLaunches,
   onToggleViewSettings,
   showSyntaxHelp,
   onToggleSyntaxHelp,
@@ -467,6 +470,12 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
         <Pin size={16} className="search-pin-icon" aria-hidden="true" />
       </button>
 
+      {onManageLaunches && (
+        <button type="button" className="search-help-btn" onClick={onManageLaunches}
+          title={t('search.localLaunch')} aria-label={t('search.localLaunch')}>
+          <AppWindow size={16} />
+        </button>
+      )}
       <button
         className={`search-help-btn search-view-settings-btn ${showViewSettings ? 'search-help-btn--active' : ''}`}
         data-popover-trigger="view-settings"
