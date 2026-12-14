@@ -37,7 +37,10 @@ use super::{
 };
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
-use crate::theme_bridge::{detect_system_dark_mode, hex_alpha, GpuiPalette, ACCENT_PRESETS};
+use crate::theme_bridge::{
+    detect_system_dark_mode, find_accent_spec, hex_alpha, normalize_accent_id,
+    set_current_surface_material, GpuiPalette, SurfaceMaterial, ACCENT_PRESETS, MATERIAL_PRESETS,
+};
 use crate::ui_primitives::{
     elevated_card, floating_shadows, friendly_backend_error, kbd_cap, kbd_combo, pill_shadows,
     segmented_item, segmented_track, status_pill, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
@@ -340,10 +343,20 @@ impl SettingsAppView {
                         .max_w_full()
                         .max_h(px(max_h_px))
                         .rounded(px(if is_onboarding { 18.0 } else { R_OVERLAY }))
-                        .bg(if is_onboarding && !pal.dark {
-                            pal.paper_bg
+                        .bg(if is_onboarding {
+                            if pal.dark {
+                                match pal.material {
+                                    SurfaceMaterial::Warm => Hsla::from(rgb(0x1A1815)),
+                                    _ => Hsla::from(rgb(0x14171F)),
+                                }
+                            } else {
+                                match pal.material {
+                                    SurfaceMaterial::Warm => Hsla::from(rgb(0xF9F7F2)),
+                                    _ => Hsla::from(rgb(0xF6F7FA)),
+                                }
+                            }
                         } else {
-                            pal.surface_bg
+                            pal.overlay_bg
                         })
                         .border_1()
                         .border_color(pal.border_subtle)
@@ -2394,6 +2407,8 @@ impl SettingsAppView {
             self.view_mode = self.onboarding_view_mode;
             self.advanced_expanded = matches!(self.view_mode, SettingsViewMode::Advanced);
             self.theme_mode = self.onboarding_theme.clone();
+            self.surface_material = self.onboarding_material;
+            set_current_surface_material(self.onboarding_material);
             let dark = match self.theme_mode.as_str() {
                 "dark" => true,
                 "light" => false,
@@ -2412,6 +2427,7 @@ impl SettingsAppView {
                     json!({
                         "theme": self.theme_mode,
                         "accentColor": self.accent,
+                        "surfaceMaterial": self.surface_material.as_str(),
                         "showOnboarding": false,
                     }),
                 );
@@ -2474,15 +2490,32 @@ impl SettingsAppView {
             .cloned()
             .unwrap_or_else(|| "workflows".to_string());
 
-        let ob_accent_label = ACCENT_PRESETS
-            .iter()
-            .find(|s| s.id == self.onboarding_accent)
-            .map(|s| s.label_zh)
-            .unwrap_or("沉静蓝");
+        let ob_accent_canonical = normalize_accent_id(&self.onboarding_accent);
+        let ob_accent_label = find_accent_spec(ob_accent_canonical).label_zh;
 
-        // 浮层卡片衬底：浅色用纯白卡片浮在暖白纸张上，深色用微抬升面板浮在炭黑底上
-        let card_bg = if pal.dark { pal.surface_elevated } else { pal.surface_bg };
-        let inner_well_bg = if pal.dark { pal.paper_bg } else { pal.paper_bg };
+        // 弹窗内悬浮卡片衬底：保证在云母/亚克力半透窗口模式下弹窗自身依然通透锐利不发虚
+        let card_bg = if pal.dark {
+            match pal.material {
+                SurfaceMaterial::Warm => Hsla::from(rgb(0x24211D)),
+                _ => Hsla::from(rgb(0x1E222D)),
+            }
+        } else {
+            match pal.material {
+                SurfaceMaterial::Warm => Hsla::from(rgb(0xFFFDF9)),
+                _ => Hsla::from(rgb(0xFFFFFF)),
+            }
+        };
+        let inner_well_bg = if pal.dark {
+            match pal.material {
+                SurfaceMaterial::Warm => Hsla::from(rgb(0x1A1815)),
+                _ => Hsla::from(rgb(0x151821)),
+            }
+        } else {
+            match pal.material {
+                SurfaceMaterial::Warm => Hsla::from(rgb(0xF5F2EB)),
+                _ => Hsla::from(rgb(0xF4F5F8)),
+            }
+        };
 
         // 居中画廊式页头辅助（Step 0 独立大标题零副标题，其余步骤大标题 + 克制居中副标题）
         let gallery_header = |title: &'static str, subtitle: Option<&'static str>| {
@@ -2964,19 +2997,37 @@ impl SettingsAppView {
                     )
                     .into_any_element()
             }
-            // ── Step 3: 定制您的专属工作区（居中画廊风：视图层级 + 迷你窗口主题预览 + 强调色胶囊）──
+            // ── Step 3: 定制您的专属工作区（居中画廊风：视图层级 + 迷你窗口主题预览 + 5 档材质 + 6 色强调色）──
             3 => v_flex()
                 .w_full()
                 .items_center()
-                .child(gallery_header(
-                    "定制您的专属工作区",
-                    Some("视图层级仅控制设置项展示详略，绝不擅自开关您已启用或停用的任何功能模块"),
-                ))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .text_center()
+                        .gap(px(5.0))
+                        .mb(px(14.0))
+                        .child(
+                            div()
+                                .text_size(px(22.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(pal.text_primary)
+                                .child("定制您的专属工作区"),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(620.0))
+                                .text_size(px(12.6))
+                                .text_color(pal.text_muted)
+                                .child("视图层级仅控制设置项展示详略，绝不擅自开关您已启用或停用的任何功能模块"),
+                        ),
+                )
                 .child(
                     v_flex()
                         .w_full()
                         .max_w(px(760.0))
-                        .gap(px(12.0))
+                        .gap(px(9.5))
                         // 1. 视图层级 3 联居中卡
                         .child(
                             h_flex()
@@ -2997,7 +3048,8 @@ impl SettingsAppView {
                                             .id(SharedString::from(format!("ob-vm-{}", vm.as_str())))
                                             .flex_1()
                                             .min_w_0()
-                                            .p(px(13.0))
+                                            .px(px(12.0))
+                                            .py(px(10.5))
                                             .rounded(px(12.0))
                                             .cursor_pointer()
                                             .bg(card_bg)
@@ -3010,7 +3062,7 @@ impl SettingsAppView {
                                             })
                                             .items_center()
                                             .text_center()
-                                            .gap(px(6.0))
+                                            .gap(px(5.0))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.onboarding_view_mode = vm;
                                                 cx.notify();
@@ -3046,7 +3098,7 @@ impl SettingsAppView {
                                                     .w_full()
                                                     .min_w_0()
                                                     .text_size(px(11.8))
-                                                    .line_height(px(17.0))
+                                                    .line_height(px(16.5))
                                                     .text_color(pal.text_muted)
                                                     .child(desc),
                                             )
@@ -3062,8 +3114,8 @@ impl SettingsAppView {
                                 .children(
                                     [
                                         ("system", "跟随系统"),
-                                        ("light", "浅色纸张"),
-                                        ("dark", "深色炭黑"),
+                                        ("light", "浅色瓷白"),
+                                        ("dark", "深色曜石"),
                                     ]
                                     .into_iter()
                                     .map(|(tid, label)| {
@@ -3073,32 +3125,32 @@ impl SettingsAppView {
                                             h_flex()
                                                 .flex_1()
                                                 .h_full()
-                                                .bg(rgb(if is_dark_half { 0x18191B } else { 0xFBFBFB }))
+                                                .bg(rgb(if is_dark_half { 0x13151B } else { 0xFAFAFC }))
                                                 .child(
                                                     v_flex()
                                                         .w(px(26.0))
                                                         .h_full()
                                                         .p(px(5.0))
-                                                        .gap(px(4.0))
-                                                        .bg(rgb(if is_dark_half { 0x101012 } else { 0xF0F1F3 }))
+                                                        .gap(px(3.5))
+                                                        .bg(rgb(if is_dark_half { 0x0E1014 } else { 0xF2F3F6 }))
                                                         .child(div().h(px(3.5)).w(px(12.0)).rounded(px(2.0)).bg(pal.accent))
-                                                        .child(div().h(px(3.0)).w(px(14.0)).rounded(px(2.0)).bg(rgb(if is_dark_half { 0x2F3136 } else { 0xD8DCE2 })))
-                                                        .child(div().h(px(3.0)).w(px(10.0)).rounded(px(2.0)).bg(rgb(if is_dark_half { 0x2F3136 } else { 0xD8DCE2 }))),
+                                                        .child(div().h(px(3.0)).w(px(14.0)).rounded(px(2.0)).bg(rgb(if is_dark_half { 0x2F3340 } else { 0xD4D7DF })))
+                                                        .child(div().h(px(3.0)).w(px(10.0)).rounded(px(2.0)).bg(rgb(if is_dark_half { 0x2F3340 } else { 0xD4D7DF }))),
                                                 )
                                                 .child(
                                                     v_flex()
                                                         .flex_1()
-                                                        .p(px(6.0))
-                                                        .gap(px(5.0))
-                                                        .child(div().h(px(4.0)).w(px(34.0)).rounded(px(2.0)).bg(rgb(if is_dark_half { 0x3A3D44 } else { 0xCDD3DC })))
+                                                        .p(px(5.5))
+                                                        .gap(px(4.5))
+                                                        .child(div().h(px(3.5)).w(px(34.0)).rounded(px(2.0)).bg(rgb(if is_dark_half { 0x3B4050 } else { 0xCDD3DC })))
                                                         .child(
                                                             div()
                                                                 .flex_1()
                                                                 .w_full()
                                                                 .rounded(px(4.0))
-                                                                .bg(rgb(if is_dark_half { 0x222429 } else { 0xFFFFFF }))
+                                                                .bg(rgb(if is_dark_half { 0x1A1D25 } else { 0xFFFFFF }))
                                                                 .border_1()
-                                                                .border_color(rgb(if is_dark_half { 0x30333A } else { 0xE5E7EB })),
+                                                                .border_color(rgb(if is_dark_half { 0x2B303D } else { 0xE5E7EB })),
                                                         ),
                                                 )
                                         };
@@ -3106,7 +3158,7 @@ impl SettingsAppView {
                                             .id(SharedString::from(format!("ob-theme-{tid}")))
                                             .flex_1()
                                             .min_w_0()
-                                            .p(px(10.0))
+                                            .p(px(9.0))
                                             .rounded(px(12.0))
                                             .cursor_pointer()
                                             .bg(card_bg)
@@ -3118,7 +3170,7 @@ impl SettingsAppView {
                                                     .hover(move |s| s.border_color(pal.accent_border))
                                             })
                                             .items_center()
-                                            .gap(px(8.0))
+                                            .gap(px(6.5))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.onboarding_theme = next_t.clone();
                                                 let dark = match next_t.as_str() {
@@ -3132,7 +3184,7 @@ impl SettingsAppView {
                                             .child(
                                                 h_flex()
                                                     .w_full()
-                                                    .h(px(54.0))
+                                                    .h(px(44.0))
                                                     .rounded(px(7.0))
                                                     .overflow_hidden()
                                                     .border_1()
@@ -3150,7 +3202,7 @@ impl SettingsAppView {
                                                     })
                                                     .child(
                                                         div()
-                                                            .text_size(px(12.5))
+                                                            .text_size(px(12.4))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(if active { pal.accent_text } else { pal.text_primary })
                                                             .child(label),
@@ -3159,12 +3211,12 @@ impl SettingsAppView {
                                     }),
                                 ),
                         )
-                        // 3. 主题强调色胶囊条
+                        // 3. 表面材质 5 档实时切换条
                         .child(
                             h_flex()
                                 .w_full()
-                                .px(px(16.0))
-                                .py(px(11.0))
+                                .px(px(15.0))
+                                .py(px(8.5))
                                 .rounded(px(12.0))
                                 .bg(card_bg)
                                 .border_1()
@@ -3177,13 +3229,92 @@ impl SettingsAppView {
                                     h_flex()
                                         .gap(px(7.0))
                                         .items_center()
-                                        .child(lucide_svg("palette", 14.5).text_color(pal.accent_text))
+                                        .flex_shrink_0()
+                                        .child(lucide_svg("layers", 14.0).text_color(pal.accent_text))
                                         .child(
                                             div()
-                                                .text_size(px(12.6))
+                                                .text_size(px(12.5))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_primary)
-                                                .child("全局工程强调色（点击实时预览）"),
+                                                .child("窗口表面材质"),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap(px(5.5))
+                                        .items_center()
+                                        .flex_wrap()
+                                        .children(MATERIAL_PRESETS.iter().map(|spec| {
+                                            let active = self.onboarding_material == spec.material;
+                                            let next_m = spec.material;
+                                            let tip_s = spec.desc_zh;
+                                            h_flex()
+                                                .id(SharedString::from(format!("ob-mat-{}", spec.id)))
+                                                .h(px(26.0))
+                                                .px(px(10.0))
+                                                .rounded(px(7.0))
+                                                .cursor_pointer()
+                                                .items_center()
+                                                .gap(px(4.5))
+                                                .when(active, |el| {
+                                                    el.bg(pal.accent_soft)
+                                                        .border_1()
+                                                        .border_color(pal.accent_border)
+                                                })
+                                                .when(!active, |el| {
+                                                    el.bg(inner_well_bg)
+                                                        .border_1()
+                                                        .border_color(pal.border_hairline)
+                                                        .hover(move |s| s.border_color(pal.accent_border))
+                                                })
+                                                .tooltip(move |w, cx| Tooltip::new(tip_s).build(w, cx))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.onboarding_material = next_m;
+                                                    this.set_surface_material(next_m, window, cx);
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(if active {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::MEDIUM
+                                                        })
+                                                        .text_color(if active {
+                                                            pal.accent_text
+                                                        } else {
+                                                            pal.text_secondary
+                                                        })
+                                                        .child(spec.label_zh),
+                                                )
+                                        })),
+                                ),
+                        )
+                        // 4. 主题强调色胶囊条（6 款现代宝石色）
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .px(px(15.0))
+                                .py(px(8.5))
+                                .rounded(px(12.0))
+                                .bg(card_bg)
+                                .border_1()
+                                .border_color(pal.border_subtle)
+                                .shadow(pill_shadows(pal.dark))
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    h_flex()
+                                        .gap(px(7.0))
+                                        .items_center()
+                                        .child(lucide_svg("palette", 14.0).text_color(pal.accent_text))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_primary)
+                                                .child("全局主题强调色（点击实时预览）"),
                                         ),
                                 )
                                 .child(
@@ -3191,7 +3322,7 @@ impl SettingsAppView {
                                         .gap(px(7.0))
                                         .items_center()
                                         .children(ACCENT_PRESETS.iter().map(|spec| {
-                                            let active = self.onboarding_accent == spec.id;
+                                            let active = ob_accent_canonical == spec.id;
                                             let aid = spec.id.to_string();
                                             let dot_hex = if pal.dark { spec.dark_hex } else { spec.hex };
                                             let tip_s = spec.label_zh;

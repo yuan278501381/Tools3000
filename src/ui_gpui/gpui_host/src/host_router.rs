@@ -49,6 +49,7 @@ pub enum HostUiCommand {
     SetAppearance {
         dark: Option<bool>,
         accent: Option<String>,
+        surface_material: Option<String>,
         #[allow(dead_code)]
         lang: Option<String>,
     },
@@ -174,13 +175,23 @@ fn handle_envelope(env: HostEnvelope) {
                 .get("accentColor")
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
+            let surface_material = env
+                .payload
+                .get("surfaceMaterial")
+                .and_then(Value::as_str)
+                .map(|s| s.to_string());
             let lang = env
                 .payload
                 .get("languageTag")
                 .or_else(|| env.payload.get("language"))
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
-            push_host_command(HostUiCommand::SetAppearance { dark, accent, lang });
+            push_host_command(HostUiCommand::SetAppearance {
+                dark,
+                accent,
+                surface_material,
+                lang,
+            });
         }
         (_, ev_name) if env.kind == "event" => {
             push_host_command(HostUiCommand::HostEvent {

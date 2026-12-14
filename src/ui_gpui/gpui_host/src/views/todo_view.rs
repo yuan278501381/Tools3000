@@ -39,8 +39,8 @@ use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
     animated_page_enter, desktop_status_bar, elevated_card, flat_divider, friendly_backend_error,
-    mono_nav_icon, paper_surface, titlebar_clickable, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD,
-    R_CONTROL,
+    mono_nav_icon, paper_surface, pill_shadows, titlebar_clickable, BTN_H_COMPACT, BTN_H_STANDARD,
+    R_CARD, R_CONTROL,
 };
 
 fn recurrence_label_zh(r: RecurrenceRule) -> &'static str {
@@ -1015,17 +1015,15 @@ impl TodoAppView {
                             .items_center()
                             .justify_between()
                             .cursor_pointer()
-                            .bg(if active {
-                                pal.wash_strong
-                            } else {
-                                gpui_kit::transparent_black()
+                            .when(active, |el| {
+                                el.bg(pal.nav_active_bg)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .shadow(pill_shadows(pal.dark))
                             })
-                            .hover(|s| {
-                                s.bg(if active {
-                                    pal.wash_strong
-                                } else {
-                                    pal.wash
-                                })
+                            .when(!active, |el| {
+                                el.bg(gpui_kit::transparent_black())
+                                    .hover(|s| s.bg(pal.wash))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.active_view = id_str.clone();
@@ -1108,17 +1106,15 @@ impl TodoAppView {
                             .justify_between()
                             .gap(px(4.0))
                             .cursor_pointer()
-                            .bg(if active {
-                                pal.wash_strong
-                            } else {
-                                gpui_kit::transparent_black()
+                            .when(active, |el| {
+                                el.bg(pal.nav_active_bg)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .shadow(pill_shadows(pal.dark))
                             })
-                            .hover(|s| {
-                                s.bg(if active {
-                                    pal.wash_strong
-                                } else {
-                                    pal.wash
-                                })
+                            .when(!active, |el| {
+                                el.bg(gpui_kit::transparent_black())
+                                    .hover(|s| s.bg(pal.wash))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.active_view = lid_open.clone();

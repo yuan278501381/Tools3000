@@ -33,20 +33,45 @@ pub const TITLEBAR_H: f32 = 36.0;
 #[allow(dead_code)]
 pub const STATUSBAR_H: f32 = 24.0;
 
-/// 同心圆圆角阶梯（r_4 芯片键帽 / r_6 常规控件 / r_8 纸张卡片 / r_12 浮窗）
+/// 同心圆圆角阶梯（r_5 芯片键帽 / r_7 常规控件 / r_10 纸张卡片 / r_14 浮窗）
 #[allow(dead_code)]
-pub const R_CHIP: f32 = 4.0;
+pub const R_CHIP: f32 = 5.0;
 #[allow(dead_code)]
-pub const R_CONTROL: f32 = 6.0;
+pub const R_CONTROL: f32 = 7.0;
 #[allow(dead_code)]
-pub const R_CARD: f32 = 8.0;
+pub const R_CARD: f32 = 10.0;
 #[allow(dead_code)]
-pub const R_OVERLAY: f32 = 12.0;
+pub const R_OVERLAY: f32 = 14.0;
 
-/// 正文卡片阴影：Arke × Argus 扁平精密哲学下正文卡片零厚阴影，改用 1px 细线建立纯净层次
-#[allow(dead_code)]
-pub fn card_shadows(_dark: bool) -> Vec<BoxShadow> {
-    Vec::new()
+/// 正文卡片轻盈空气阴影（对齐 WebView2 Studio Alabaster / Obsidian Atelier `--shadow-sm`，
+/// 既保留精致白瓷浮起感，又绝不产生厚重脏灰晕染）
+pub fn card_shadows(dark: bool) -> Vec<BoxShadow> {
+    if dark {
+        vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.24),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(3.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    } else {
+        vec![
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.038),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.032),
+                offset: point(px(0.0), px(3.0)),
+                blur_radius: px(10.0),
+                spread_radius: px(-3.0),
+                inset: false,
+            },
+        ]
+    }
 }
 
 /// 分段激活块极轻 1px 贴地轮廓影（浅色下令白色分段块自然立起，零脏灰晕染）
@@ -109,7 +134,7 @@ pub fn brand_logo_badge(pal: GpuiPalette, glyph: &'static str, size_px: f32) -> 
         .child(glyph)
 }
 
-/// 克制单色官方 Lucide 导航图标（未选中静谧中性灰，选中清晰深墨/信号色）
+/// 克制单色官方 Lucide 导航图标（未选中静谧中性灰，选中精致宝石强调色）
 pub fn mono_nav_icon(lucide_name: &str, active: bool, pal: GpuiPalette, size_px: f32) -> Div {
     div()
         .size(px(size_px + 3.0))
@@ -119,7 +144,7 @@ pub fn mono_nav_icon(lucide_name: &str, active: bool, pal: GpuiPalette, size_px:
         .justify_center()
         .child(
             lucide_svg(lucide_name, size_px).text_color(if active {
-                pal.text_primary
+                pal.accent_text
             } else {
                 pal.text_secondary
             }),
@@ -230,16 +255,17 @@ pub fn kbd_combo(combo: &str, pal: GpuiPalette) -> Div {
         .children(parts.into_iter().map(|p| kbd_cap(p, pal)))
 }
 
-/// 扁平精密分组卡片（r_8 + 纯净背景 + 1px 精确细线，零厚阴影）
+/// 雕塑级精致分组卡片（r_10 + 纯净/半透白瓷平面 + 轻细描边 + 轻盈空气影）
 pub fn elevated_card(pal: GpuiPalette) -> Div {
     v_flex()
         .rounded(px(R_CARD))
         .bg(pal.surface_bg)
         .border_1()
         .border_color(pal.border_subtle)
+        .shadow(card_shadows(pal.dark))
 }
 
-/// Arke 式嵌入式纸张画布（嵌于 #F3F3F3 / #101012 外框内的 r_8 纯净纸面）
+/// 嵌入式纸张画布（嵌于云母 / 亚克力 / 白瓷 / 曜石外框内的 r_10 浮起主画布）
 #[allow(dead_code)]
 pub fn paper_surface(pal: GpuiPalette) -> Div {
     v_flex()
@@ -251,6 +277,7 @@ pub fn paper_surface(pal: GpuiPalette) -> Div {
         .bg(pal.paper_bg)
         .border_1()
         .border_color(pal.border_subtle)
+        .shadow(card_shadows(pal.dark))
         .overflow_hidden()
 }
 
@@ -515,13 +542,15 @@ mod tests {
     }
 
     #[test]
-    fn quiet_precision_palette_has_neutral_paper_and_no_card_shadows() {
-        assert!(card_shadows(false).is_empty());
-        assert!(card_shadows(true).is_empty());
-        let light = GpuiPalette::from_tokens(false, "blue");
-        let dark = GpuiPalette::from_tokens(true, "blue");
+    fn studio_alabaster_and_obsidian_palette_have_airy_card_shadows_and_layered_surfaces() {
+        assert!(!card_shadows(false).is_empty());
+        assert!(!card_shadows(true).is_empty());
+        let light = GpuiPalette::build_palette(false, "blue", crate::theme_bridge::SurfaceMaterial::Solid, false);
+        let dark = GpuiPalette::build_palette(true, "blue", crate::theme_bridge::SurfaceMaterial::Solid, false);
         assert!(!light.dark && dark.dark);
         assert_ne!(light.window_bg, light.paper_bg);
         assert_ne!(dark.window_bg, dark.paper_bg);
+        assert_eq!(light.accent_hex, 0x2563EB);
+        assert_eq!(dark.accent_hex, 0x3B82F6);
     }
 }
