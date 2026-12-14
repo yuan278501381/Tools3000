@@ -115,8 +115,8 @@ fn resized_rect(
     let (snap_x, snap_y) = snap_delta(resize(visual, raw_x, raw_y), edges, mode);
     resize(
         start,
-        limit(dx + snap_x, width, left_edge),
-        limit(dy + snap_y, height, top_edge),
+        if dx == raw_x { limit(dx + snap_x, width, left_edge) } else { raw_x },
+        if dy == raw_y { limit(dy + snap_y, height, top_edge) } else { raw_y },
     )
 }
 
@@ -398,6 +398,11 @@ mod tests {
     #[test]
     fn resize_respects_minimum_even_when_snap_would_shrink_further() {
         let start = RectI::new(0, 0, 400, 300);
+        let nearby = [RectI::new(235, 105, 600, 500)];
+        assert_eq!(
+            resized_rect(start, start, &nearby, true, false, 241, -201),
+            RectI::new(240, 0, 400, 100)
+        );
         let edges = [RectI::new(245, 95, 600, 500)];
         assert_eq!(
             resized_rect(start, start, &edges, true, false, 238, -198),
