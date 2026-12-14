@@ -19,9 +19,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, hsla, px, rgb, AnyElement, ClipboardItem, Context, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    canvas, div, hsla, point, px, rgb, AnyElement, Bounds, ClipboardItem, Context, FontWeight,
+    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
@@ -39,13 +39,71 @@ use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{detect_system_dark_mode, hex_alpha, GpuiPalette, ACCENT_PRESETS};
 use crate::ui_primitives::{
-    elevated_card, floating_shadows, friendly_backend_error, kbd_cap, kbd_combo,
+    elevated_card, floating_shadows, friendly_backend_error, kbd_cap, kbd_combo, pill_shadows,
     segmented_item, segmented_track, status_pill, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
     R_CONTROL, R_OVERLAY,
 };
 
 const GITHUB_RELEASES_URL: &str = "https://github.com/yuan278501381/Tools3000/releases";
 const GITHUB_ISSUES_URL: &str = "https://github.com/yuan278501381/Tools3000/issues";
+
+/// 使用 GPUI 原生 Canvas 分层绘制柔和顶部径向氛围微光（100% 联动深浅双主题与 6 款强调色）
+fn onboarding_top_ambient_glow(pal: GpuiPalette) -> AnyElement {
+    let accent = pal.accent;
+    let is_dark = pal.dark;
+    canvas(
+        |_bounds, _w, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window, _cx| {
+            let x0 = f32::from(bounds.origin.x);
+            let y0 = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width).max(1.0);
+            let h = f32::from(bounds.size.height).max(1.0);
+            let cx = x0 + w * 0.5;
+            let cy = y0 - h * 0.14;
+
+            // 28 层同心椭圆柔光叠加近似 Gaussian 径向渐隐，消除可见阶梯环，零位图开销
+            const LAYERS: usize = 28;
+            const SEGMENTS: usize = 64;
+            let per_layer_alpha = if is_dark { 0.0072 } else { 0.0044 };
+            for layer in 0..LAYERS {
+                let t = layer as f32 / (LAYERS - 1) as f32;
+                let frac = 1.0 - t * 0.84;
+                let rx = w * 0.58 * frac;
+                let ry = h * 1.08 * frac;
+                let mut pb = PathBuilder::fill();
+                for s in 0..=SEGMENTS {
+                    let theta = (s as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
+                    let px_x = cx + rx * theta.cos();
+                    let px_y = cy + ry * theta.sin();
+                    let pt = point(px(px_x), px(px_y));
+                    if s == 0 {
+                        pb.move_to(pt);
+                    } else {
+                        pb.line_to(pt);
+                    }
+                }
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, hsla(accent.h, accent.s, accent.l, per_layer_alpha));
+                }
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .right_0()
+    .h(px(210.0))
+    .into_any_element()
+}
+
+/// 欢迎页克制低饱和彩色语义图标令牌（自动适配浅深双主题对比度）
+fn onboarding_chromatic(light_hex: u32, dark_hex: u32, pal: GpuiPalette) -> (Hsla, Hsla) {
+    let hex = if pal.dark { dark_hex } else { light_hex };
+    (
+        Hsla::from(rgb(hex)),
+        hex_alpha(hex, if pal.dark { 0x26 } else { 0x16 }),
+    )
+}
 
 /// 解析分号/逗号（中英文）分隔的多个进程名并去重规范化
 fn split_process_entries(raw: &str) -> Vec<String> {
@@ -140,11 +198,12 @@ impl SettingsAppView {
     ) -> Option<AnyElement> {
         let modal = self.active_modal.clone()?;
         let is_whats_new = matches!(modal, ActiveModal::WhatsNew);
+        let is_onboarding = matches!(modal, ActiveModal::Onboarding { .. });
 
         let (max_w_px, max_h_px, body) = match modal {
             ActiveModal::Onboarding { step } => (
-                820.0_f32,
-                670.0_f32,
+                860.0_f32,
+                608.0_f32,
                 self.render_onboarding_modal(step, pal, window, cx)
                     .into_any_element(),
             ),
@@ -280,8 +339,12 @@ impl SettingsAppView {
                         .w(px(max_w_px))
                         .max_w_full()
                         .max_h(px(max_h_px))
-                        .rounded(px(R_OVERLAY))
-                        .bg(pal.surface_bg)
+                        .rounded(px(if is_onboarding { 18.0 } else { R_OVERLAY }))
+                        .bg(if is_onboarding && !pal.dark {
+                            pal.paper_bg
+                        } else {
+                            pal.surface_bg
+                        })
                         .border_1()
                         .border_color(pal.border_subtle)
                         .shadow(floating_shadows(pal.dark))
@@ -2381,16 +2444,11 @@ impl SettingsAppView {
     ) -> impl IntoElement {
         const TOTAL_STEPS: u8 = 5;
         let step_idx = (step as usize).min((TOTAL_STEPS - 1) as usize);
-        let step_meta: &[(&str, &str)] = &[
-            ("欢迎使用 Tools3000", "轻量、原生的 Windows 桌面效率工具箱 — 八大核心能力全景"),
-            ("实时核心快捷键矩阵", "以下键位实时同步自您当前的真实配置，开箱即用"),
-            ("高频场景实战展厅", "按住鼠标右键划动手势，或体验分屏、粘贴队列与远控守护"),
-            ("个性化外观与视图层级", "即时预览界面详略层级、深浅纸张双主题与工程强调色"),
-            ("开箱实战 4 条秘籍", "一切就绪，掌握这 4 条技巧立即事半功倍"),
-        ];
 
-        // 实时从 self.hotkeys_list 读取真实快捷键
+        // 实时从 self.hotkeys_list 读取真实快捷键（纳入 Super Panel 与 Open To Do 新核心能力）
         let hk_search = self.resolve_live_onboarding_hotkey(&["Toggle Search", "Search"], "Alt+Space");
+        let hk_super = self.resolve_live_onboarding_hotkey(&["Super Panel", "Show Super Panel"], "Alt+Shift+Space");
+        let hk_todo = self.resolve_live_onboarding_hotkey(&["Open To Do", "Toggle To Do"], "Alt+Shift+D");
         let hk_clip = self.resolve_live_onboarding_hotkey(&["Toggle Clipboard", "Clipboard"], "Alt+V");
         let hk_q_next = self.resolve_live_onboarding_hotkey(&["Paste Queue Next"], "Alt+Q");
         let hk_q_rec = self.resolve_live_onboarding_hotkey(&["Toggle Paste Queue Recording"], "Alt+Shift+Q");
@@ -2398,7 +2456,6 @@ impl SettingsAppView {
         let hk_ws = self.resolve_live_onboarding_hotkey(&["WindowKit: Open Workspace Hub"], "Win+Ctrl+~");
         let hk_cap = self.resolve_live_onboarding_hotkey(&["Screenshot", "Capture"], "F1");
         let hk_pin = self.resolve_live_onboarding_hotkey(&["Pin Paste", "Paste as Pin"], "F3");
-        let hk_rec = self.resolve_live_onboarding_hotkey(&["Record", "Screen Record"], "Ctrl+Shift+R");
         let hk_ocr = self.resolve_live_onboarding_hotkey(&["OCR", "Text OCR"], "Ctrl+Shift+O");
         let hk_tr = self.resolve_live_onboarding_hotkey(&["Translate Selection", "Quick Translate"], "Alt+X");
         let hk_dlg = self.resolve_live_onboarding_hotkey(&["Dialog Quick Jump"], "Ctrl+G");
@@ -2415,7 +2472,7 @@ impl SettingsAppView {
             .ui_strings
             .get("ob_showcase_tab")
             .cloned()
-            .unwrap_or_else(|| "windows".to_string());
+            .unwrap_or_else(|| "workflows".to_string());
 
         let ob_accent_label = ACCENT_PRESETS
             .iter()
@@ -2423,181 +2480,252 @@ impl SettingsAppView {
             .map(|s| s.label_zh)
             .unwrap_or("沉静蓝");
 
+        // 浮层卡片衬底：浅色用纯白卡片浮在暖白纸张上，深色用微抬升面板浮在炭黑底上
+        let card_bg = if pal.dark { pal.surface_elevated } else { pal.surface_bg };
+        let inner_well_bg = if pal.dark { pal.paper_bg } else { pal.paper_bg };
+
+        // 居中画廊式页头辅助（Step 0 独立大标题零副标题，其余步骤大标题 + 克制居中副标题）
+        let gallery_header = |title: &'static str, subtitle: Option<&'static str>| {
+            v_flex()
+                .w_full()
+                .items_center()
+                .text_center()
+                .gap(px(6.0))
+                .mb(px(if subtitle.is_some() { 20.0 } else { 24.0 }))
+                .child(
+                    div()
+                        .text_size(px(if subtitle.is_some() { 22.5 } else { 25.0 }))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(pal.text_primary)
+                        .child(title),
+                )
+                .when_some(subtitle, |col, sub| {
+                    col.child(
+                        div()
+                            .max_w(px(620.0))
+                            .text_size(px(13.0))
+                            .line_height(px(19.5))
+                            .text_color(pal.text_muted)
+                            .child(sub),
+                    )
+                })
+        };
+
         let step_body: AnyElement = match step_idx {
-            // ── Step 0: 8 大核心能力 2x4 全景 ──
+            // ── Step 0: 旗舰 4×2 竖版居中能力橱窗（纳入动作流与独立待办，严格控字零孤字换行）──
             0 => {
                 let cards: &[(&str, &str, &str)] = &[
-                    ("search", "全局极速秒搜", "文件、正文、书签、应用与系统命令一站聚合，按需启动零偷跑"),
-                    ("camera", "截图贴图与标注", "智能窗口吸附、原位实况选字、长截图与离线高精度 OCR/翻译"),
-                    ("mouse", "鼠标手势与边缘控制", "分应用作用域手势、边缘滚轮调音/亮度，专业软件自动避让"),
-                    ("clipboard-list", "剪贴板与粘贴队列", "5000 条持久化历史，支持顺序接力粘贴与一键 Tab 自动连填"),
-                    ("layout-grid", "SnapZones 分屏与工作区", "拖窗磁吸分屏、一键快照恢复整套桌面布局与增强切窗"),
-                    ("folder-symlink", "文件对话框助手", "打开/保存对话框按 Ctrl+G 快跳收藏夹、内嵌即搜与路径记忆"),
-                    ("video", "演播室自动运镜录屏", "点击自动平滑推拉镜头、双路音频录制与高清 MP4/GIF 导出"),
-                    ("cast", "聚光灯、远控与独立 To Do", "双击 Ctrl 交互放大、远控防卡键急救与独立任务栏 WAL 待办"),
+                    ("search", "全局极速秒搜", "文件、正文、书签与命令一站毫秒检索"),
+                    ("camera", "截图贴图与录屏", "智能吸附、实况选字、离线 OCR 与运镜录屏"),
+                    ("zap", "动作流与超级面板", "选中文字或文件一键串联翻译与自动化"),
+                    ("square-check", "独立待办清单", "原生 WAL 零丢失存储，支持 MS To Do 导入"),
+                    ("mouse", "鼠标手势与改键", "分应用右键手势、边缘调音调亮与键盘重映射"),
+                    ("clipboard-list", "剪贴板与粘贴队列", "5000 条持久历史、顺序接力与 Tab 自动连填"),
+                    ("layout-grid", "磁吸分屏与工作区", "拖窗自动分屏、整套桌面快照与增强切窗"),
+                    ("folder-symlink", "对话助手与演示远控", "Ctrl+G 快跳目录、双击聚光灯与远控急救"),
                 ];
                 v_flex()
-                    .gap(px(8.0))
-                    .children((0..4).map(|row_i| {
-                        let left = cards[row_i * 2];
-                        let right = cards[row_i * 2 + 1];
-                        let render_card = |(ic, title, desc): (&'static str, &'static str, &'static str)| {
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .p(px(11.0))
-                                .rounded(px(R_CARD))
-                                .bg(pal.paper_bg)
-                                .border_1()
-                                .border_color(pal.border_hairline)
-                                .gap(px(10.0))
-                                .items_start()
-                                .child(
-                                    div()
-                                        .size(px(30.0))
-                                        .rounded(px(R_CONTROL))
-                                        .bg(pal.surface_elevated)
-                                        .border_1()
-                                        .border_color(pal.border_hairline)
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(lucide_svg(ic, 15.0).text_color(pal.accent_text)),
-                                )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap(px(2.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.8))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_primary)
-                                                .child(title),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.8))
-                                                .line_height(px(17.0))
-                                                .text_color(pal.text_muted)
-                                                .child(desc),
-                                        ),
-                                )
-                        };
-                        h_flex()
-                            .gap(px(8.0))
-                            .child(render_card(left))
-                            .child(render_card(right))
-                    }))
-                    .into_any_element()
-            }
-            // ── Step 1: 实时 12 项核心快捷键矩阵 + 全能搜索前缀语法条 ──
-            1 => {
-                let rows: Vec<(&str, &str, String)> = vec![
-                    ("search", "全局快速搜索", hk_search.clone()),
-                    ("clipboard-list", "历史剪贴板", hk_clip.clone()),
-                    ("play", "粘贴队列 · 顺序粘贴", hk_q_next.clone()),
-                    ("repeat", "粘贴队列 · 连复制录制", hk_q_rec.clone()),
-                    ("layout-grid", "磁吸分屏 · 布局管理", hk_snap.clone()),
-                    ("app-window", "工作区快照 · 快捷面板", hk_ws.clone()),
-                    ("camera", "区域截图与标注", hk_cap.clone()),
-                    ("pin", "剪贴板直接贴图", hk_pin.clone()),
-                    ("video", "区域屏幕录制", hk_rec.clone()),
-                    ("scan-text", "离线文字识别 (OCR)", hk_ocr.clone()),
-                    ("globe", "划词 / 剪贴板翻译", hk_tr.clone()),
-                    ("folder-symlink", "文件对话框快跳", hk_dlg.clone()),
-                ];
-                v_flex()
-                    .gap(px(10.0))
+                    .w_full()
+                    .items_center()
+                    .child(gallery_header("欢迎使用 Tools3000", None))
                     .child(
                         v_flex()
-                            .gap(px(6.0))
-                            .children((0..6).map(|r_i| {
-                                let render_cell = |(ic, lbl, combo): &(&'static str, &'static str, String)| {
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h(px(38.0))
-                                        .px(px(11.0))
-                                        .rounded(px(R_CONTROL))
-                                        .bg(pal.paper_bg)
-                                        .border_1()
-                                        .border_color(pal.border_hairline)
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
-                                        .child(
-                                            h_flex()
-                                                .gap(px(7.0))
-                                                .items_center()
-                                                .min_w_0()
-                                                .child(lucide_svg(ic, 13.5).text_color(pal.text_secondary))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.2))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_primary)
-                                                        .child(*lbl),
-                                                ),
-                                        )
-                                        .child(kbd_combo(combo, pal))
-                                };
+                            .w_full()
+                            .max_w(px(796.0))
+                            .gap(px(11.0))
+                            .children((0..2).map(|row_i| {
                                 h_flex()
-                                    .gap(px(8.0))
-                                    .child(render_cell(&rows[r_i * 2]))
-                                    .child(render_cell(&rows[r_i * 2 + 1]))
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(px(11.0))
+                                    .items_stretch()
+                                    .children((0..4).map(|col_i| {
+                                        let idx = row_i * 4 + col_i;
+                                        let (ic, title, desc) = cards[idx];
+                                        v_flex()
+                                            .id(SharedString::from(format!("ob-feat-{idx}")))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h(px(154.0))
+                                            .px(px(13.0))
+                                            .py(px(16.0))
+                                            .rounded(px(13.0))
+                                            .bg(card_bg)
+                                            .border_1()
+                                            .border_color(pal.border_subtle)
+                                            .shadow(pill_shadows(pal.dark))
+                                            .items_center()
+                                            .justify_center()
+                                            .text_center()
+                                            .gap(px(8.0))
+                                            .hover(move |s| {
+                                                s.border_color(pal.accent_border).bg(if pal.dark {
+                                                    pal.wash_strong
+                                                } else {
+                                                    pal.surface_bg
+                                                })
+                                            })
+                                            .child(
+                                                div()
+                                                    .size(px(38.0))
+                                                    .rounded(px(10.0))
+                                                    .bg(pal.accent_soft)
+                                                    .border_1()
+                                                    .border_color(pal.accent_border)
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(lucide_svg(ic, 18.0).text_color(pal.accent_text)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.2))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child(title),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .text_size(px(11.8))
+                                                    .line_height(px(17.5))
+                                                    .text_color(pal.text_muted)
+                                                    .child(desc),
+                                            )
+                                    }))
                             })),
                     )
+                    .into_any_element()
+            }
+            // ── Step 1: 实时 12 项核心快捷键矩阵（克制多色语义图标 + 浅蓝微光前缀速查条）──
+            1 => {
+                let rows: Vec<(&str, u32, u32, &str, String)> = vec![
+                    ("search", 0x0067C0, 0x60A5FA, "全局快速搜索", hk_search.clone()),
+                    ("zap", 0x7C3AED, 0xA78BFA, "呼出超级动作面板", hk_super.clone()),
+                    ("square-check", 0x0D9488, 0x2DD4BF, "独立待办清单 (To Do)", hk_todo.clone()),
+                    ("clipboard-list", 0x0284C7, 0x38BDF8, "历史剪贴板", hk_clip.clone()),
+                    ("play", 0x059669, 0x34D399, "粘贴队列 · 顺序粘贴", hk_q_next.clone()),
+                    ("repeat", 0xE11D48, 0xFB7185, "粘贴队列 · 连续录制", hk_q_rec.clone()),
+                    ("camera", 0x16A34A, 0x4ADE80, "区域截图与标注", hk_cap.clone()),
+                    ("pin", 0xEA580C, 0xFB923C, "剪贴板直接贴图", hk_pin.clone()),
+                    ("scan-text", 0xDB2777, 0xF472B6, "离线文字识别 (OCR)", hk_ocr.clone()),
+                    ("globe", 0x0891B2, 0x22D3EE, "划词 / 剪贴板翻译", hk_tr.clone()),
+                    ("layout-grid", 0x4F46E5, 0x818CF8, "磁吸分屏 · 布局编辑", hk_snap.clone()),
+                    ("folder-symlink", 0xCA8A04, 0xFBBF24, "文件对话框快跳", hk_dlg.clone()),
+                ];
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .child(gallery_header(
+                        "核心快捷键一图掌握",
+                        Some("所有键位均实时同步自您当前的真实配置，随时可在「快捷键一览」自由调整"),
+                    ))
                     .child(
-                        h_flex()
-                            .px(px(12.0))
-                            .py(px(9.0))
-                            .rounded(px(R_CONTROL))
-                            .bg(pal.surface_elevated)
-                            .border_1()
-                            .border_color(pal.border_hairline)
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
+                        v_flex()
+                            .w_full()
+                            .max_w(px(760.0))
+                            .gap(px(12.0))
                             .child(
-                                h_flex()
-                                    .gap(px(6.0))
-                                    .items_center()
-                                    .child(lucide_svg("search", 13.5).text_color(pal.accent_text))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_secondary)
-                                            .child("全能搜索前缀语法"),
-                                    ),
+                                v_flex()
+                                    .w_full()
+                                    .gap(px(8.0))
+                                    .children((0..6).map(|r_i| {
+                                        let render_cell = |idx: usize| {
+                                            let (ic, l_hex, d_hex, lbl, ref combo) = rows[idx];
+                                            let (fg, _) = onboarding_chromatic(l_hex, d_hex, pal);
+                                            h_flex()
+                                                .id(SharedString::from(format!("ob-hk-{idx}")))
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h(px(40.0))
+                                                .px(px(13.0))
+                                                .rounded(px(10.0))
+                                                .bg(card_bg)
+                                                .border_1()
+                                                .border_color(pal.border_subtle)
+                                                .shadow(pill_shadows(pal.dark))
+                                                .hover(move |s| {
+                                                    s.border_color(pal.accent_border).bg(pal.accent_soft)
+                                                })
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    h_flex()
+                                                        .gap(px(8.0))
+                                                        .items_center()
+                                                        .min_w_0()
+                                                        .child(lucide_svg(ic, 14.5).text_color(fg))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.5))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_primary)
+                                                                .child(lbl),
+                                                        ),
+                                                )
+                                                .child(kbd_combo(combo, pal))
+                                        };
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .gap(px(10.0))
+                                            .child(render_cell(r_i * 2))
+                                            .child(render_cell(r_i * 2 + 1))
+                                    })),
                             )
                             .child(
                                 h_flex()
-                                    .gap(px(5.0))
+                                    .w_full()
+                                    .px(px(14.0))
+                                    .py(px(10.0))
+                                    .rounded(px(11.0))
+                                    .bg(pal.accent_soft)
+                                    .border_1()
+                                    .border_color(pal.accent_border)
                                     .items_center()
+                                    .justify_between()
                                     .flex_wrap()
-                                    .child(kbd_cap("app:", pal))
-                                    .child(kbd_cap("bm:", pal))
-                                    .child(kbd_cap("cmd:", pal))
-                                    .child(kbd_cap("content:", pal))
-                                    .child(div().text_size(px(11.8)).text_color(pal.text_muted).child("+"))
-                                    .child(kbd_cap("Alt+P / Space", pal))
+                                    .gap(px(8.0))
                                     .child(
-                                        div()
-                                            .text_size(px(11.8))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_secondary)
-                                            .child("QuickLook 快速预览"),
+                                        h_flex()
+                                            .gap(px(6.5))
+                                            .items_center()
+                                            .child(lucide_svg("search", 13.5).text_color(pal.accent_text))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.2))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child("全能搜索前缀语法"),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap(px(5.5))
+                                            .items_center()
+                                            .flex_wrap()
+                                            .child(kbd_cap("app:", pal))
+                                            .child(kbd_cap("bm:", pal))
+                                            .child(kbd_cap("cmd:", pal))
+                                            .child(kbd_cap("content:", pal))
+                                            .child(div().text_size(px(11.8)).text_color(pal.text_muted).child("+"))
+                                            .child(kbd_cap("Alt+P / Space", pal))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.8))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_secondary)
+                                                    .child("QuickLook 预览"),
+                                            ),
                                     ),
                             ),
                     )
                     .into_any_element()
             }
-            // ── Step 2: 场景实战展厅（左 6 手势卡 + 边缘滚轮 / 右 3 联实战 Tab） ──
+            // ── Step 2: 手势与高频场景双翼实战展厅（右翼升级为 4 联 Tab：动作流与待办 / 分屏 / 粘贴队列 / 演示远控）──
             2 => {
                 let gestures: &[(&str, &str)] = &[
                     ("↓", "最小化窗口"),
@@ -2607,507 +2735,628 @@ impl SettingsAppView {
                     ("↓ →", "关闭标签页"),
                     ("→ ↓", "恢复关闭标签"),
                 ];
-                let tab_items: Vec<(&str, String, Option<String>)> = match showcase_tab.as_str() {
+                let tab_items: Vec<(&str, u32, u32, String, Option<String>)> = match showcase_tab.as_str() {
+                    "windows" => vec![
+                        ("layout-grid", 0x4F46E5, 0x818CF8, "拖窗时按住 Shift 或右键磁吸分区，随时定制多屏网格布局".into(), Some(hk_snap.clone())),
+                        ("app-window", 0x7C3AED, 0xA78BFA, "一键快照当前打开应用与窗口排布，随时整套恢复桌面工作区".into(), Some(hk_ws.clone())),
+                        ("layers", 0x0284C7, 0x38BDF8, "Quick Switch 增强 Alt+Tab 支持拼音搜窗、置顶、透明度与托盘收纳".into(), None),
+                        ("zap", 0x059669, 0x34D399, "独立纯 Rust 引擎仅占约 0.6 MB，停用即零后台开销".into(), None),
+                    ],
                     "queue" => vec![
-                        ("play", "开启连续录制，连续 Ctrl+C 自动按顺序排队装弹".into(), Some(hk_q_rec.clone())),
-                        ("clipboard-list", "在目标表单逐条顺序粘贴，日常 Ctrl+V 完全不受影响".into(), Some(hk_q_next.clone())),
-                        ("layers", "剪贴板内支持多行文本一键拆弹入队，悬浮胶囊点击「Tab 连填」自动跳格".into(), None),
-                        ("sparkles", "零抢焦点悬浮胶囊实时预览下一条，点击红标 REC 可随时停录、跳过或清空".into(), None),
+                        ("play", 0xE11D48, 0xFB7185, "开启连续录制后，多次 Ctrl+C 将自动按顺序排队装弹".into(), Some(hk_q_rec.clone())),
+                        ("clipboard-list", 0x059669, 0x34D399, "在目标表单逐条顺序粘贴，普通 Ctrl+V 完全不受影响".into(), Some(hk_q_next.clone())),
+                        ("layers", 0x0284C7, 0x38BDF8, "剪贴板支持多行文本一键拆弹入队，悬浮胶囊点击「Tab 连填」自动跳格".into(), None),
+                        ("sparkles", 0xD97706, 0xFBBF24, "零抢焦点悬浮胶囊实时预览下一条，点击红标 REC 随时停录或清空".into(), None),
                     ],
                     "present" => vec![
-                        ("sparkles", "双击 Ctrl 启动电影级交互放大或聚光灯聚焦，放大期间可正常点击打字".into(), Some("Double+Ctrl".into())),
-                        ("keyboard", "内置原生按键回显 HUD 与三键分色水波纹，教学演示更直观".into(), None),
-                        ("cast", "远控客户端（RDP / RustDesk / ToDesk / 向日葵）获焦时自动让出系统热键".into(), None),
-                        ("rotate-ccw", "修饰键卡死时一键 11 通道应急冲刷释放全部卡键状态".into(), Some(hk_remote_flush.clone())),
+                        ("sparkles", 0x0284C7, 0x38BDF8, "双击 Ctrl 启动交互式屏幕放大或聚光灯聚焦，放大态仍可正常打字".into(), Some("Double+Ctrl".into())),
+                        ("keyboard", 0x7C3AED, 0xA78BFA, "内置原生按键回显 HUD 与三键分色水波纹，教学演示更直观".into(), None),
+                        ("cast", 0x4F46E5, 0x818CF8, "远控客户端（RDP / RustDesk / ToDesk / 向日葵）获焦时自动让出热键".into(), None),
+                        ("rotate-ccw", 0xDC2626, 0xF87171, "修饰键卡死时一键 11 通道应急冲刷释放全部卡键状态".into(), Some(hk_remote_flush.clone())),
                     ],
+                    // 默认优先展示全新旗舰能力：动作流与独立待办
                     _ => vec![
-                        ("layout-grid", "拖动窗口按住 Shift 或右键磁吸分区，随时定制多屏网格布局".into(), Some(hk_snap.clone())),
-                        ("app-window", "一键捕获当前应用与窗口排布为工作区快照，需要时一键整套恢复".into(), Some(hk_ws.clone())),
-                        ("layers", "Quick Switch 增强 Alt+Tab 支持拼音搜窗、置顶、透明度调节与托盘收纳".into(), None),
-                        ("zap", "窗口管理默认关闭零后台占用，随时可在「窗口管理」按需开启".into(), None),
+                        ("zap", 0x7C3AED, 0xA78BFA, "超级动作面板：选中文字或文件一键呼出动作流，支持无弹窗原位翻译替换".into(), Some(hk_super.clone())),
+                        ("sliders-horizontal", 0x0067C0, 0x60A5FA, "自由编排工作流：将截图、OCR、翻译、短语与系统命令按快捷键或手势任意串联".into(), None),
+                        ("square-check", 0x059669, 0x34D399, "独立任务栏待办：原生纯 Rust + WAL 零丢失存储，支持我的一天、循环与子步骤".into(), Some(hk_todo.clone())),
+                        ("download", 0xD97706, 0xFBBF24, "Microsoft To Do 一键无损迁移：自动探测本机数据库，100% 保留清单与任务原序".into(), None),
                     ],
                 };
 
-                h_flex()
-                    .gap(px(12.0))
-                    .items_stretch()
-                    // 左栏：鼠标常用手势 + 边缘滚轮
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .child(gallery_header(
+                        "手势操控与高频场景实战",
+                        Some("按住鼠标右键划动手势，并在右侧探索动作流、独立待办、分屏与粘贴队列"),
+                    ))
                     .child(
-                        v_flex()
-                            .w(px(286.0))
-                            .flex_shrink_0()
-                            .p(px(12.0))
-                            .rounded(px(R_CARD))
-                            .bg(pal.paper_bg)
-                            .border_1()
-                            .border_color(pal.border_hairline)
-                            .gap(px(9.0))
-                            .child(
-                                h_flex()
-                                    .gap(px(6.0))
-                                    .items_center()
-                                    .child(lucide_svg("mouse", 14.5).text_color(pal.accent_text))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("右键高频鼠标手势"),
-                                    ),
-                            )
+                        h_flex()
+                            .w_full()
+                            .max_w(px(796.0))
+                            .gap(px(14.0))
+                            .items_stretch()
+                            // 左翼：鼠标手势 2×3 精致横向胶囊 + 浅蓝边缘滚轮提示
                             .child(
                                 v_flex()
-                                    .gap(px(6.0))
-                                    .children((0..3).map(|ri| {
-                                        let g_card = |(arrow, lbl): (&'static str, &'static str)| {
-                                            v_flex()
-                                                .flex_1()
-                                                .p(px(8.0))
-                                                .rounded(px(R_CONTROL))
-                                                .bg(pal.surface_bg)
-                                                .border_1()
-                                                .border_color(pal.border_hairline)
-                                                .items_center()
-                                                .gap(px(3.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(14.5))
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .text_color(pal.accent_text)
-                                                        .child(arrow),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.8))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_secondary)
-                                                        .child(lbl),
-                                                )
-                                        };
-                                        h_flex()
-                                            .gap(px(6.0))
-                                            .child(g_card(gestures[ri * 2]))
-                                            .child(g_card(gestures[ri * 2 + 1]))
-                                    })),
-                            )
-                            .child(
-                                h_flex()
-                                    .p(px(9.0))
-                                    .rounded(px(R_CONTROL))
-                                    .bg(pal.surface_elevated)
+                                    .w(px(302.0))
+                                    .flex_shrink_0()
+                                    .p(px(15.0))
+                                    .rounded(px(14.0))
+                                    .bg(card_bg)
                                     .border_1()
-                                    .border_color(pal.border_hairline)
-                                    .gap(px(7.0))
-                                    .items_start()
-                                    .child(lucide_svg("sliders-horizontal", 13.5).text_color(pal.accent_text))
+                                    .border_color(pal.border_subtle)
+                                    .shadow(pill_shadows(pal.dark))
+                                    .gap(px(10.0))
                                     .child(
-                                        div()
-                                            .flex_1()
-                                            .text_size(px(11.8))
-                                            .line_height(px(17.0))
-                                            .text_color(pal.text_secondary)
-                                            .child("屏幕左右边缘滚动滚轮：直接调节系统音量或外接显示器硬件亮度"),
-                                    ),
-                            ),
-                    )
-                    // 右栏：3 联交互展厅
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .p(px(12.0))
-                            .rounded(px(R_CARD))
-                            .bg(pal.paper_bg)
-                            .border_1()
-                            .border_color(pal.border_hairline)
-                            .gap(px(10.0))
-                            .child(
-                                segmented_track(pal).w_full().children(
-                                    [
-                                        ("windows", "分屏与工作区"),
-                                        ("queue", "粘贴队列"),
-                                        ("present", "演示与远控"),
-                                    ]
-                                    .into_iter()
-                                    .map(|(tid, lbl)| {
-                                        let active = showcase_tab == tid;
-                                        let nt = tid.to_string();
-                                        segmented_item(
-                                            SharedString::from(format!("ob-sc-{tid}")),
-                                            lbl,
-                                            active,
-                                            24.0,
-                                            pal,
-                                        )
-                                        .flex_1()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.ui_strings.insert("ob_showcase_tab".into(), nt.clone());
-                                            cx.notify();
-                                        }))
-                                    }),
-                                ),
-                            )
-                            .child(
-                                v_flex()
-                                    .gap(px(7.0))
-                                    .children(tab_items.into_iter().map(|(ic, txt, kbd_opt)| {
                                         h_flex()
-                                            .p(px(9.0))
-                                            .rounded(px(R_CONTROL))
-                                            .bg(pal.surface_bg)
-                                            .border_1()
-                                            .border_color(pal.border_hairline)
-                                            .gap(px(9.0))
+                                            .pb(px(8.0))
+                                            .border_b_1()
+                                            .border_color(pal.divider)
+                                            .gap(px(7.0))
                                             .items_center()
-                                            .justify_between()
+                                            .child(lucide_svg("mouse", 15.0).text_color(pal.accent_text))
                                             .child(
+                                                div()
+                                                    .text_size(px(13.2))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child("右键高频鼠标手势"),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .gap(px(7.5))
+                                            .children((0..3).map(|ri| {
+                                                let g_card = |(arrow, lbl): (&'static str, &'static str)| {
+                                                    h_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .px(px(8.0))
+                                                        .py(px(7.0))
+                                                        .rounded(px(9.0))
+                                                        .bg(inner_well_bg)
+                                                        .border_1()
+                                                        .border_color(pal.border_hairline)
+                                                        .items_center()
+                                                        .gap(px(8.0))
+                                                        .child(
+                                                            div()
+                                                                .size(px(28.0))
+                                                                .rounded(px(7.0))
+                                                                .bg(pal.accent_soft)
+                                                                .flex_shrink_0()
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .text_size(px(12.2))
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .text_color(pal.accent_text)
+                                                                .child(arrow),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_size(px(12.0))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_primary)
+                                                                .child(lbl),
+                                                        )
+                                                };
                                                 h_flex()
+                                                    .gap(px(7.5))
+                                                    .child(g_card(gestures[ri * 2]))
+                                                    .child(g_card(gestures[ri * 2 + 1]))
+                                            })),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .mt(px(2.0))
+                                            .p(px(10.0))
+                                            .rounded(px(10.0))
+                                            .bg(pal.accent_soft)
+                                            .border_1()
+                                            .border_color(pal.accent_border)
+                                            .gap(px(8.0))
+                                            .items_start()
+                                            .child(lucide_svg("sliders-horizontal", 14.0).text_color(pal.accent_text))
+                                            .child(
+                                                div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .gap(px(8.0))
-                                                    .items_start()
-                                                    .child(lucide_svg(ic, 14.0).text_color(pal.accent_text))
+                                                    .text_size(px(11.8))
+                                                    .line_height(px(17.5))
+                                                    .text_color(pal.text_secondary)
+                                                    .child("屏幕左右边缘滚动滚轮：直接调节系统音量或外接显示器硬件亮度"),
+                                            ),
+                                    ),
+                            )
+                            // 右翼：4 联场景实战展厅（动作流与待办 / 分屏工作区 / 粘贴队列 / 演示远控）
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .p(px(15.0))
+                                    .rounded(px(14.0))
+                                    .bg(card_bg)
+                                    .border_1()
+                                    .border_color(pal.border_subtle)
+                                    .shadow(pill_shadows(pal.dark))
+                                    .gap(px(10.0))
+                                    .child(
+                                        segmented_track(pal).w_full().children(
+                                            [
+                                                ("workflows", "动作流与待办"),
+                                                ("windows", "分屏工作区"),
+                                                ("queue", "粘贴队列"),
+                                                ("present", "演示与远控"),
+                                            ]
+                                            .into_iter()
+                                            .map(|(tid, lbl)| {
+                                                let active = showcase_tab == tid;
+                                                let nt = tid.to_string();
+                                                segmented_item(
+                                                    SharedString::from(format!("ob-sc-{tid}")),
+                                                    lbl,
+                                                    active,
+                                                    26.0,
+                                                    pal,
+                                                )
+                                                .flex_1()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.ui_strings.insert("ob_showcase_tab".into(), nt.clone());
+                                                    cx.notify();
+                                                }))
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .gap(px(7.5))
+                                            .children(tab_items.into_iter().map(|(ic, l_hex, d_hex, txt, kbd_opt)| {
+                                                let (fg, bg_tint) = onboarding_chromatic(l_hex, d_hex, pal);
+                                                h_flex()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .px(px(10.0))
+                                                    .py(px(8.5))
+                                                    .rounded(px(9.5))
+                                                    .bg(inner_well_bg)
+                                                    .border_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .gap(px(9.0))
+                                                    .items_center()
+                                                    .justify_between()
                                                     .child(
-                                                        div()
+                                                        h_flex()
                                                             .flex_1()
-                                                            .text_size(px(12.0))
-                                                            .line_height(px(17.5))
-                                                            .text_color(pal.text_secondary)
-                                                            .child(txt),
-                                                    ),
-                                            )
-                                            .when_some(kbd_opt, |row, combo| row.child(kbd_combo(&combo, pal)))
-                                    })),
+                                                            .min_w_0()
+                                                            .gap(px(9.0))
+                                                            .items_center()
+                                                            .child(
+                                                                div()
+                                                                    .size(px(26.0))
+                                                                    .rounded(px(7.0))
+                                                                    .bg(bg_tint)
+                                                                    .flex_shrink_0()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .child(lucide_svg(ic, 13.5).text_color(fg)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .text_size(px(12.0))
+                                                                    .line_height(px(17.5))
+                                                                    .text_color(pal.text_primary)
+                                                                    .child(txt),
+                                                            ),
+                                                    )
+                                                    .when_some(kbd_opt, |row, combo| row.child(kbd_combo(&combo, pal)))
+                                            })),
+                                    ),
                             ),
                     )
                     .into_any_element()
             }
-            // ── Step 3: 个性化外观与视图层级（保留 GPUI 创新亮点） ──
+            // ── Step 3: 定制您的专属工作区（居中画廊风：视图层级 + 迷你窗口主题预览 + 强调色胶囊）──
             3 => v_flex()
-                .gap(px(12.0))
+                .w_full()
+                .items_center()
+                .child(gallery_header(
+                    "定制您的专属工作区",
+                    Some("视图层级仅控制设置项展示详略，绝不擅自开关您已启用或停用的任何功能模块"),
+                ))
                 .child(
-                    h_flex()
-                        .px(px(11.0))
-                        .py(px(8.0))
-                        .rounded(px(R_CONTROL))
-                        .bg(pal.surface_elevated)
-                        .border_1()
-                        .border_color(pal.border_hairline)
-                        .gap(px(7.0))
-                        .items_center()
-                        .child(lucide_svg("info", 14.0).text_color(pal.accent_text))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(12.0))
-                                .text_color(pal.text_secondary)
-                                .child("界面展示层级仅控制设置项展开详略，绝不擅自开关您已启用或停用的任何功能模块。"),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap(px(8.0))
-                        .children(
-                            [
-                                (SettingsViewMode::Simple, "简洁模式", "仅展最核心开关与快捷键，其余收进高级选项"),
-                                (SettingsViewMode::Standard, "标准模式（推荐）", "平衡高频配置与进阶调优，适合绝大多数用户"),
-                                (SettingsViewMode::Advanced, "高级模式", "默认直接展开全部 190+ 项底层精细参数"),
-                            ]
-                            .into_iter()
-                            .map(|(vm, title, desc)| {
-                                let active = self.onboarding_view_mode == vm;
-                                v_flex()
-                                    .id(SharedString::from(format!("ob-vm-{}", vm.as_str())))
-                                    .flex_1()
-                                    .p(px(11.0))
-                                    .rounded(px(R_CARD))
-                                    .cursor_pointer()
-                                    .bg(pal.paper_bg)
-                                    .when(active, |el| el.border(px(1.5)).border_color(pal.accent))
-                                    .when(!active, |el| {
-                                        el.border_1()
-                                            .border_color(pal.border_subtle)
-                                            .hover(move |s| s.bg(pal.wash))
-                                    })
-                                    .gap(px(4.0))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.onboarding_view_mode = vm;
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.8))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(if active { pal.accent_text } else { pal.text_primary })
-                                                    .child(title),
-                                            )
-                                            .when(active, |r| {
-                                                r.child(lucide_svg("check", 14.0).text_color(pal.accent_text))
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.8))
-                                            .line_height(px(17.0))
-                                            .text_color(pal.text_muted)
-                                            .child(desc),
-                                    )
-                            }),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap(px(8.0))
-                        .children(
-                            [
-                                ("system", "跟随系统", "monitor"),
-                                ("light", "浅色纸张", "sun"),
-                                ("dark", "深色炭黑", "moon"),
-                            ]
-                            .into_iter()
-                            .map(|(tid, label, ic)| {
-                                let active = self.onboarding_theme == tid;
-                                let next_t = tid.to_string();
-                                h_flex()
-                                    .id(SharedString::from(format!("ob-theme-{tid}")))
-                                    .flex_1()
-                                    .p(px(12.0))
-                                    .rounded(px(R_CARD))
-                                    .cursor_pointer()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(8.0))
-                                    .bg(pal.paper_bg)
-                                    .when(active, |el| el.border(px(1.5)).border_color(pal.accent))
-                                    .when(!active, |el| {
-                                        el.border_1()
-                                            .border_color(pal.border_subtle)
-                                            .hover(move |s| s.bg(pal.wash))
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.onboarding_theme = next_t.clone();
-                                        let dark = match next_t.as_str() {
-                                            "dark" => true,
-                                            "light" => false,
-                                            _ => detect_system_dark_mode(),
-                                        };
-                                        this.theme_mode = next_t.clone();
-                                        this.set_appearance(dark, this.onboarding_accent.clone(), window, cx);
-                                    }))
-                                    .child(
-                                        lucide_svg(ic, 16.0)
-                                            .text_color(if active { pal.accent_text } else { pal.text_secondary }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.8))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(if active { pal.accent_text } else { pal.text_primary })
-                                            .child(label),
-                                    )
-                            }),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .p(px(12.0))
-                        .rounded(px(R_CARD))
-                        .bg(pal.paper_bg)
-                        .border_1()
-                        .border_color(pal.border_hairline)
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .text_size(px(12.8))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pal.text_secondary)
-                                .child("主题强调色（点击实时预览）"),
-                        )
+                    v_flex()
+                        .w_full()
+                        .max_w(px(760.0))
+                        .gap(px(12.0))
+                        // 1. 视图层级 3 联居中卡
                         .child(
                             h_flex()
-                                .gap(px(7.0))
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(10.0))
+                                .items_stretch()
+                                .children(
+                                    [
+                                        (SettingsViewMode::Simple, "sparkles", "简洁模式", "仅展示核心开关与热键，隐藏进阶参数"),
+                                        (SettingsViewMode::Standard, "sliders-horizontal", "标准模式 · 推荐", "兼顾日常高效配置与进阶调优选项"),
+                                        (SettingsViewMode::Advanced, "layers", "高级模式", "直接展开全部 190+ 项底层精细参数"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(vm, ic, title, desc)| {
+                                        let active = self.onboarding_view_mode == vm;
+                                        v_flex()
+                                            .id(SharedString::from(format!("ob-vm-{}", vm.as_str())))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .p(px(13.0))
+                                            .rounded(px(12.0))
+                                            .cursor_pointer()
+                                            .bg(card_bg)
+                                            .shadow(pill_shadows(pal.dark))
+                                            .when(active, |el| el.border(px(1.5)).border_color(pal.accent))
+                                            .when(!active, |el| {
+                                                el.border_1()
+                                                    .border_color(pal.border_subtle)
+                                                    .hover(move |s| s.border_color(pal.accent_border))
+                                            })
+                                            .items_center()
+                                            .text_center()
+                                            .gap(px(6.0))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.onboarding_view_mode = vm;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(6.0))
+                                                    .items_center()
+                                                    .child(
+                                                        lucide_svg(ic, 14.5).text_color(if active {
+                                                            pal.accent_text
+                                                        } else {
+                                                            pal.text_secondary
+                                                        }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.0))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(if active {
+                                                                pal.accent_text
+                                                            } else {
+                                                                pal.text_primary
+                                                            })
+                                                            .child(title),
+                                                    )
+                                                    .when(active, |r| {
+                                                        r.child(lucide_svg("check", 13.5).text_color(pal.accent_text))
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .text_size(px(11.8))
+                                                    .line_height(px(17.0))
+                                                    .text_color(pal.text_muted)
+                                                    .child(desc),
+                                            )
+                                    }),
+                                ),
+                        )
+                        // 2. 迷你窗口可视化主题预览 3 联卡
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(10.0))
+                                .children(
+                                    [
+                                        ("system", "跟随系统"),
+                                        ("light", "浅色纸张"),
+                                        ("dark", "深色炭黑"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(tid, label)| {
+                                        let active = self.onboarding_theme == tid;
+                                        let next_t = tid.to_string();
+                                        let preview_half = |is_dark_half: bool| {
+                                            h_flex()
+                                                .flex_1()
+                                                .h_full()
+                                                .bg(rgb(if is_dark_half { 0x18191B } else { 0xFBFBFB }))
+                                                .child(
+                                                    v_flex()
+                                                        .w(px(26.0))
+                                                        .h_full()
+                                                        .p(px(5.0))
+                                                        .gap(px(4.0))
+                                                        .bg(rgb(if is_dark_half { 0x101012 } else { 0xF0F1F3 }))
+                                                        .child(div().h(px(3.5)).w(px(12.0)).rounded(px(2.0)).bg(pal.accent))
+                                                        .child(div().h(px(3.0)).w(px(14.0)).rounded(px(2.0)).bg(rgb(if is_dark_half { 0x2F3136 } else { 0xD8DCE2 })))
+                                                        .child(div().h(px(3.0)).w(px(10.0)).rounded(px(2.0)).bg(rgb(if is_dark_half { 0x2F3136 } else { 0xD8DCE2 }))),
+                                                )
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .p(px(6.0))
+                                                        .gap(px(5.0))
+                                                        .child(div().h(px(4.0)).w(px(34.0)).rounded(px(2.0)).bg(rgb(if is_dark_half { 0x3A3D44 } else { 0xCDD3DC })))
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .w_full()
+                                                                .rounded(px(4.0))
+                                                                .bg(rgb(if is_dark_half { 0x222429 } else { 0xFFFFFF }))
+                                                                .border_1()
+                                                                .border_color(rgb(if is_dark_half { 0x30333A } else { 0xE5E7EB })),
+                                                        ),
+                                                )
+                                        };
+                                        v_flex()
+                                            .id(SharedString::from(format!("ob-theme-{tid}")))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .p(px(10.0))
+                                            .rounded(px(12.0))
+                                            .cursor_pointer()
+                                            .bg(card_bg)
+                                            .shadow(pill_shadows(pal.dark))
+                                            .when(active, |el| el.border(px(1.5)).border_color(pal.accent))
+                                            .when(!active, |el| {
+                                                el.border_1()
+                                                    .border_color(pal.border_subtle)
+                                                    .hover(move |s| s.border_color(pal.accent_border))
+                                            })
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.onboarding_theme = next_t.clone();
+                                                let dark = match next_t.as_str() {
+                                                    "dark" => true,
+                                                    "light" => false,
+                                                    _ => detect_system_dark_mode(),
+                                                };
+                                                this.theme_mode = next_t.clone();
+                                                this.set_appearance(dark, this.onboarding_accent.clone(), window, cx);
+                                            }))
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .h(px(54.0))
+                                                    .rounded(px(7.0))
+                                                    .overflow_hidden()
+                                                    .border_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .when(tid == "system", |r| r.child(preview_half(false)).child(preview_half(true)))
+                                                    .when(tid == "light", |r| r.child(preview_half(false)))
+                                                    .when(tid == "dark", |r| r.child(preview_half(true))),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(5.0))
+                                                    .items_center()
+                                                    .when(active, |r| {
+                                                        r.child(lucide_svg("square-check", 13.0).text_color(pal.accent_text))
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.5))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(if active { pal.accent_text } else { pal.text_primary })
+                                                            .child(label),
+                                                    ),
+                                            )
+                                    }),
+                                ),
+                        )
+                        // 3. 主题强调色胶囊条
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .px(px(16.0))
+                                .py(px(11.0))
+                                .rounded(px(12.0))
+                                .bg(card_bg)
+                                .border_1()
+                                .border_color(pal.border_subtle)
+                                .shadow(pill_shadows(pal.dark))
                                 .items_center()
-                                .children(ACCENT_PRESETS.iter().map(|spec| {
-                                    let active = self.onboarding_accent == spec.id;
-                                    let aid = spec.id.to_string();
-                                    let dot_hex = if pal.dark { spec.dark_hex } else { spec.hex };
-                                    let tip_s = spec.label_zh;
-                                    div()
-                                        .id(SharedString::from(format!("ob-acc-{}", spec.id)))
-                                        .size(px(26.0))
-                                        .rounded(px(99.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .when(active, |el| el.border_2().border_color(rgb(dot_hex)))
-                                        .when(!active, |el| {
-                                            el.border_1()
-                                                .border_color(gpui_kit::transparent_black())
-                                                .hover(move |s| s.border_color(pal.border_strong))
-                                        })
-                                        .tooltip(move |w, cx| Tooltip::new(tip_s).build(w, cx))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.onboarding_accent = aid.clone();
-                                            this.set_appearance(this.dark, aid.clone(), window, cx);
-                                        }))
-                                        .child(div().size(px(18.0)).rounded(px(99.0)).bg(rgb(dot_hex)))
-                                }))
+                                .justify_between()
+                                .gap(px(10.0))
                                 .child(
-                                    div()
-                                        .pl(px(4.0))
-                                        .text_size(px(12.2))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .child(ob_accent_label),
+                                    h_flex()
+                                        .gap(px(7.0))
+                                        .items_center()
+                                        .child(lucide_svg("palette", 14.5).text_color(pal.accent_text))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.6))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_primary)
+                                                .child("全局工程强调色（点击实时预览）"),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap(px(7.0))
+                                        .items_center()
+                                        .children(ACCENT_PRESETS.iter().map(|spec| {
+                                            let active = self.onboarding_accent == spec.id;
+                                            let aid = spec.id.to_string();
+                                            let dot_hex = if pal.dark { spec.dark_hex } else { spec.hex };
+                                            let tip_s = spec.label_zh;
+                                            div()
+                                                .id(SharedString::from(format!("ob-acc-{}", spec.id)))
+                                                .size(px(26.0))
+                                                .rounded(px(99.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .when(active, |el| el.border_2().border_color(rgb(dot_hex)))
+                                                .when(!active, |el| {
+                                                    el.border_1()
+                                                        .border_color(gpui_kit::transparent_black())
+                                                        .hover(move |s| s.border_color(pal.border_strong))
+                                                })
+                                                .tooltip(move |w, cx| Tooltip::new(tip_s).build(w, cx))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.onboarding_accent = aid.clone();
+                                                    this.set_appearance(this.dark, aid.clone(), window, cx);
+                                                }))
+                                                .child(div().size(px(18.0)).rounded(px(99.0)).bg(rgb(dot_hex)))
+                                        }))
+                                        .child(
+                                            div()
+                                                .pl(px(4.0))
+                                                .text_size(px(12.2))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(ob_accent_label),
+                                        ),
                                 ),
                         ),
                 )
                 .into_any_element(),
-            // ── Step 4: 开箱实战 4 条秘籍 & 启程 ──
+            // ── Step 4: 仪式感收尾（68px 强调色光环主徽章 + 居中大标题 + 4 条精致居中胶囊贴士）──
             _ => {
-                let tips: &[(&str, &str, &str)] = &[
-                    ("image", "Picasa 极速看图器一键接管", "在「Picasa 看图器」页面可一键设为 Windows 默认看图工具，支持 41 种常规/RAW/HDR 格式与毫秒秒开"),
-                    ("text-cursor-input", "快捷短语 ;date / ;now 开箱即用", "在任意应用输入 ;date 或 ;now 即可瞬间展开日期与时间，内置 15 枚动态宏并随时可自定义或关闭"),
-                    ("cloud", "三通道端到端加密云备份", "在「常规设置」开启 OneDrive / WebDAV / S3-R2-OSS 加密云备份（AES-256-GCM），多台电脑一键同步配置"),
-                    ("layers", "模块化按需独立启停", "每一项功能模块都可在「功能模块」或托盘随时单独开关；停用即卸载、零钩子、零后台常驻占用"),
+                let tips: &[(&str, &str)] = &[
+                    ("square-check", "可将「Tools3000 To Do」固定到任务栏独立使用，或一键无损导入 Microsoft To Do 历史清单"),
+                    ("zap", "在「动作流与超级面板」自由串联截图、OCR、原位翻译替换与键盘/手势触发，打造专属效率流"),
+                    ("image", "在「Picasa 看图器」一键设为默认看图工具；在任意应用键入 ;date 或 ;now 瞬间展开短语"),
+                    ("cloud", "所有功能模块均可在「功能模块」或托盘随时单独开关（停用零占用），并支持三通道加密云备份"),
                 ];
                 v_flex()
-                    .gap(px(9.0))
-                    .children(tips.iter().map(|(ic, title, desc)| {
-                        h_flex()
-                            .p(px(12.0))
-                            .rounded(px(R_CARD))
-                            .bg(pal.paper_bg)
-                            .border_1()
-                            .border_color(pal.border_hairline)
-                            .gap(px(11.0))
-                            .items_start()
+                    .w_full()
+                    .items_center()
+                    .text_center()
+                    // 标志性圆形微光主视觉徽章
+                    .child(
+                        div()
+                            .size(px(82.0))
+                            .rounded(px(99.0))
+                            .bg(pal.accent_soft)
+                            .mb(px(14.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .child(
                                 div()
-                                    .size(px(30.0))
-                                    .rounded(px(R_CONTROL))
-                                    .bg(pal.accent_soft)
-                                    .border_1()
-                                    .border_color(pal.accent_border)
-                                    .flex_shrink_0()
+                                    .size(px(64.0))
+                                    .rounded(px(99.0))
+                                    .bg(pal.accent)
+                                    .shadow(floating_shadows(pal.dark))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(lucide_svg(ic, 15.0).text_color(pal.accent_text)),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .gap(px(2.5))
+                                    .child(lucide_svg("sparkles", 28.0).text_color(pal.on_accent)),
+                            ),
+                    )
+                    .child(gallery_header(
+                        "一切就绪，开始高效体验",
+                        Some("掌握这 4 条开箱实用小贴士，让每天的桌面操作快人一步"),
+                    ))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(620.0))
+                            .gap(px(9.0))
+                            .children(tips.iter().map(|(ic, text)| {
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .px(px(15.0))
+                                    .py(px(10.5))
+                                    .rounded(px(11.0))
+                                    .bg(card_bg)
+                                    .border_1()
+                                    .border_color(pal.border_subtle)
+                                    .shadow(pill_shadows(pal.dark))
+                                    .gap(px(10.0))
+                                    .items_center()
+                                    .child(lucide_svg(ic, 15.5).text_color(pal.accent_text))
                                     .child(
                                         div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child(*title),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_left()
+                                            .text_size(px(12.2))
                                             .line_height(px(18.0))
-                                            .text_color(pal.text_muted)
-                                            .child(*desc),
-                                    ),
-                            )
-                    }))
+                                            .text_color(pal.text_secondary)
+                                            .child(*text),
+                                    )
+                            })),
+                    )
                     .into_any_element()
             }
         };
 
-        v_flex()
+        div()
+            .relative()
             .w_full()
-            .h_full()
-            .max_h(px(666.0))
-            .p(px(20.0))
-            .gap(px(14.0))
-            // 顶部标题与「跳过引导」
+            .h(px(596.0))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            // 1. 顶部温润径向氛围光晕层（底层非交互）
+            .child(onboarding_top_ambient_glow(pal))
+            // 2. 右上角悬浮极简「跳过引导」（终页已有主行动钮，自动隐藏）
+            .when(step_idx + 1 < TOTAL_STEPS as usize, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .top(px(14.0))
+                        .right(px(18.0))
+                        .child(
+                            std_button("ob-skip-btn", "跳过引导", BTN_H_COMPACT)
+                                .ghost()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.complete_onboarding_and_close(false, window, cx);
+                                })),
+                        ),
+                )
+            })
+            // 3. 居中画廊主内容舞台（充裕四周留白）
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(
-                        v_flex()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(16.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_primary)
-                                    .child(step_meta[step_idx].0),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.2))
-                                    .text_color(pal.text_muted)
-                                    .child(format!("步骤 {} / {} · {}", step_idx + 1, TOTAL_STEPS, step_meta[step_idx].1)),
-                            ),
-                    )
-                    .child(
-                        std_button("ob-skip-btn", "跳过引导", BTN_H_COMPACT)
-                            .ghost()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.complete_onboarding_and_close(false, window, cx);
-                            })),
-                    ),
-            )
-            // 5 段可点击顶进度条
-            .child(
-                h_flex()
-                    .gap(px(6.0))
-                    .children((0..TOTAL_STEPS).map(|i| {
-                        let passed = (i as usize) <= step_idx;
-                        div()
-                            .id(SharedString::from(format!("ob-bar-{i}")))
-                            .flex_1()
-                            .h(px(3.5))
-                            .rounded(px(99.0))
-                            .cursor_pointer()
-                            .bg(if passed { pal.accent } else { pal.control_track })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.active_modal = Some(ActiveModal::Onboarding { step: i });
-                                cx.notify();
-                            }))
-                    })),
-            )
-            // 主体内容（支持小屏滚动）
-            .child(
-                div()
-                    .id("ob-body-scroll")
+                v_flex()
                     .flex_1()
-                    .min_h(px(260.0))
-                    .max_h(px(460.0))
-                    .overflow_y_scrollbar()
-                    .child(div().pr(px(4.0)).child(step_body)),
+                    .min_h_0()
+                    .w_full()
+                    .px(px(32.0))
+                    .pt(px(36.0))
+                    .pb(px(10.0))
+                    .items_center()
+                    .justify_center()
+                    .child(step_body),
             )
-            // 底部圆点进度条 + 上一步 / 下一步 / 开始使用
+            // 4. 极简通透底部导航栏（无硬横切线、无多余灰字、Step 0 零灰掉死按钮）
             .child(
                 h_flex()
-                    .pt(px(10.0))
-                    .border_t_1()
-                    .border_color(pal.divider)
+                    .w_full()
+                    .px(px(32.0))
+                    .pt(px(8.0))
+                    .pb(px(24.0))
                     .items_center()
                     .justify_between()
                     .child(
                         h_flex()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .items_center()
                             .children((0..TOTAL_STEPS).map(|i| {
                                 let cur = (i as usize) == step_idx;
                                 div()
                                     .id(SharedString::from(format!("ob-dot-{i}")))
-                                    .w(px(if cur { 22.0 } else { 8.0 }))
+                                    .w(px(if cur { 24.0 } else { 8.0 }))
                                     .h(px(8.0))
                                     .rounded(px(99.0))
                                     .cursor_pointer()
@@ -3116,31 +3365,24 @@ impl SettingsAppView {
                                         this.active_modal = Some(ActiveModal::Onboarding { step: i });
                                         cx.notify();
                                     }))
-                            }))
-                            .child(
-                                div()
-                                    .pl(px(6.0))
-                                    .text_size(px(11.8))
-                                    .text_color(pal.text_muted)
-                                    .child("支持键盘 ← / → 切步"),
-                            ),
+                            })),
                     )
                     .child(
                         h_flex()
                             .gap(px(8.0))
-                            .child(
-                                std_button("ob-prev", "上一步", BTN_H_STANDARD)
-                                    .outline()
-                                    .when(step_idx == 0, |b| b.disabled(true))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if step_idx > 0 {
+                            .items_center()
+                            .when(step_idx > 0, |row| {
+                                row.child(
+                                    std_button("ob-prev", "上一步", BTN_H_STANDARD)
+                                        .ghost()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
                                             this.active_modal = Some(ActiveModal::Onboarding {
                                                 step: (step_idx - 1) as u8,
                                             });
                                             cx.notify();
-                                        }
-                                    })),
-                            )
+                                        })),
+                                )
+                            })
                             .child(if step_idx < (TOTAL_STEPS - 1) as usize {
                                 std_button("ob-next", "下一步", BTN_H_STANDARD)
                                     .primary()
