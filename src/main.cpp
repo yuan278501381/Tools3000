@@ -2101,8 +2101,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         tools3000::ui::InPlaceTextReplacer::instance().triggerSilentTranslateReplace(cursorPt, fg);
     });
 
-    // 上下文感知原生超级面板全局热键（默认 Alt+Q）
-    const tools3000::core::HotkeyDef superPanelFallback{tools3000::core::ModKey::Alt, 'Q'};
+    // 上下文感知原生超级面板全局热键（默认 Alt+Shift+Space，与粘贴队列 Alt+Q 零冲突）
+    const tools3000::core::HotkeyDef superPanelFallback{
+        tools3000::core::ModKey::Alt | tools3000::core::ModKey::Shift, VK_SPACE};
     const auto superPanelText = tools3000::core::ConfigManager::instance().get<std::string>(
         "/hotkeys/Super Panel", superPanelFallback.toString());
     const auto superPanelHotkey = superPanelText.empty() ? tools3000::core::HotkeyDef{}
