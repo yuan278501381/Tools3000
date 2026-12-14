@@ -15,9 +15,12 @@ use gpui_kit::{
 };
 use serde::Serialize;
 use tools3000_win32_shell::{
-    apply_window_rect_two_stage, force_foreground_window, force_hide_hwnd,
-    is_any_mouse_button_down, is_cursor_outside_hwnd, probe_windows_gpu_environment,
-    window_dpi_scale, GpuEnvironmentReport, RenderFallbackPolicy,
+    apply_dwm_surface_backdrop, apply_window_rect_two_stage, force_foreground_window,
+    force_hide_hwnd, is_any_mouse_button_down, is_cursor_outside_hwnd,
+    probe_windows_gpu_environment, window_dpi_scale, GpuEnvironmentReport, RenderFallbackPolicy,
+};
+use crate::theme_bridge::{
+    current_surface_material, desired_gpui_background_appearance, SurfaceMaterial,
 };
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
@@ -98,6 +101,26 @@ pub fn find_own_window_by_title(expected_title: &str) -> Option<HWND> {
         let _ = EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut SearchCtx as isize));
     }
     ctx.found
+}
+
+/// 为单个主应用窗句柄应用 Win11 官方 DWM 材质与深浅色同步
+pub fn sync_own_window_backdrop_by_title(
+    expected_title: &str,
+    dark: bool,
+    material: SurfaceMaterial,
+) -> bool {
+    if let Some(hwnd) = find_own_window_by_title(expected_title) {
+        return apply_dwm_surface_backdrop(hwnd, dark, material.dwm_mode());
+    }
+    false
+}
+
+/// 一次性同步全部 3 个标准主应用窗（设置中心 / 全局秒搜 / To Do）的 Win11 DWM 表面材质；
+/// 托盘与超级面板为自定义大圆角悬浮 PopUp，维持 Transparent 透明圆角壳以避免方角玻璃溢出
+pub fn sync_all_app_windows_backdrop(dark: bool, material: SurfaceMaterial) {
+    for title in ["Tools3000 设置中心", "Tools3000 全局秒搜", "Tools3000 To Do"] {
+        let _ = sync_own_window_backdrop_by_title(title, dark, material);
+    }
 }
 
 /// 强制显现并突破 Windows 前台锁置顶指定标题的自有 GPUI 窗口
@@ -318,11 +341,12 @@ pub fn build_app_window_options(
         focus: true,
         show: true,
         kind: WindowKind::Normal,
+        window_background: desired_gpui_background_appearance(current_surface_material()),
         ..TitleBar::window_options()
     }
 }
 
-/// 构造轻量悬浮搜索窗选项（支持 8 向调整尺寸 + 置顶聚焦 + 无原生绿标题栏）
+/// 构造轻量悬浮搜索窗选项（支持 8 向调整尺寸 + 置顶聚焦 + 无原生绿标题栏 + 5 档材质透底）
 pub fn build_search_window_options(title: &str, width_px: f32, height_px: f32, cx: &App) -> WindowOptions {
     let win_size = size(px(width_px), px(height_px));
     let bounds = WindowBounds::Windowed(Bounds::centered(None, win_size, cx));
@@ -338,6 +362,7 @@ pub fn build_search_window_options(title: &str, width_px: f32, height_px: f32, c
         focus: true,
         show: true,
         kind: WindowKind::Normal,
+        window_background: desired_gpui_background_appearance(current_surface_material()),
         ..TitleBar::window_options()
     }
 }

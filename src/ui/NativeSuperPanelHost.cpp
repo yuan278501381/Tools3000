@@ -150,6 +150,7 @@ void NativeSuperPanelHost::ensureSubscriptions() {
             const json appearance{
                 {"dark", tools3000::core::NativeThemePalette::isEffectiveDarkMode()},
                 {"accentColor", cfg.get<std::string>("/general/accentColor", "blue")},
+                {"surfaceMaterial", cfg.get<std::string>("/general/surfaceMaterial", "mica")},
                 {"languageTag", cfg.get<std::string>("/general/language", "zh")},
                 {"fontFamily", cfg.get<std::string>("/general/fontFamily", "bundled")},
             };

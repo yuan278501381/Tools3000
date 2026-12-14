@@ -28,10 +28,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Icon, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, point, px, rgb, AppContext as _, ClipboardItem, Context, Div, ElementId,
-    Entity, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    canvas, div, hsla, point, px, rgb, AnyElement, AppContext as _, Bounds, ClipboardItem,
+    Context, Div, ElementId, Entity, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, PathBuilder, Pixels, Render, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
@@ -51,7 +51,10 @@ use tools3000_todo_engine::{
 
 use crate::assets_icons::{lucide_svg, nav_icon_name, t3k_icon_path};
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
-use crate::theme_bridge::{apply_gpui_theme, detect_system_dark_mode, GpuiPalette};
+use crate::theme_bridge::{
+    apply_gpui_theme, current_surface_material, detect_system_dark_mode, normalize_accent_id,
+    set_current_surface_material, GpuiPalette, SurfaceMaterial,
+};
 use crate::ui_primitives::{
     animated_page_enter, brand_logo_badge, desktop_status_bar, elevated_card, flat_divider,
     floating_shadows, friendly_backend_error, kbd_combo, mono_nav_icon, paper_surface,
@@ -69,6 +72,52 @@ mod pages_system;
 mod pages_media;
 #[path = "settings_pages_control.rs"]
 mod pages_control;
+
+/// 对标 WebView2 `--surface-sheen`：在设置主内容纸张左上角渲染极轻柔主题色径向微光（零位图开销）
+fn paper_ambient_sheen(pal: GpuiPalette) -> AnyElement {
+    let accent = pal.accent;
+    let is_dark = pal.dark;
+    canvas(
+        |_bounds, _w, _cx| (),
+        move |bounds: Bounds<Pixels>, _, window, _cx| {
+            let x0 = f32::from(bounds.origin.x);
+            let y0 = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width).max(1.0);
+            let h = f32::from(bounds.size.height).max(1.0);
+            let cx = x0 + w * 0.16;
+            let cy = y0 - h * 0.22;
+
+            const LAYERS: usize = 20;
+            const SEGMENTS: usize = 48;
+            let per_layer_alpha = if is_dark { 0.0036 } else { 0.0018 };
+            for layer in 0..LAYERS {
+                let t = layer as f32 / (LAYERS - 1) as f32;
+                let frac = 1.0 - t * 0.84;
+                let rx = w * 0.44 * frac;
+                let ry = h * 1.10 * frac;
+                let mut pb = PathBuilder::fill();
+                for s in 0..=SEGMENTS {
+                    let theta = (s as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
+                    let pt = point(px(cx + rx * theta.cos()), px(cy + ry * theta.sin()));
+                    if s == 0 {
+                        pb.move_to(pt);
+                    } else {
+                        pb.line_to(pt);
+                    }
+                }
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, hsla(accent.h, accent.s, accent.l, per_layer_alpha));
+                }
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .right_0()
+    .h(px(190.0))
+    .into_any_element()
+}
 
 /// 通用取色器预设调色板（含跟随系统/主题的 "auto"）
 pub(super) const COLOR_PICKER_SWATCHES: &[(&str, &str, u32)] = &[
@@ -678,9 +727,11 @@ pub struct SettingsAppView {
 
     // ── 3 个全局模态窗状态 ──
     pub(super) active_modal: Option<ActiveModal>,
+    pub surface_material: SurfaceMaterial,
     pub(super) onboarding_view_mode: SettingsViewMode,
     pub(super) onboarding_theme: String,
     pub(super) onboarding_accent: String,
+    pub(super) onboarding_material: SurfaceMaterial,
     pub(super) feedback_type: &'static str,
     pub(super) feedback_include_logs: bool,
     pub(super) feedback_submitting: bool,
@@ -1063,9 +1114,11 @@ impl SettingsAppView {
             custom_lang_packs: Vec::new(),
             startup_gate_checked: false,
             active_modal: None,
+            surface_material: current_surface_material(),
             onboarding_view_mode: SettingsViewMode::Standard,
             onboarding_theme: initial_theme,
-            onboarding_accent: accent,
+            onboarding_accent: normalize_accent_id(&accent).to_string(),
+            onboarding_material: current_surface_material(),
             feedback_type: "bug",
             feedback_include_logs: true,
             feedback_submitting: false,
@@ -1202,8 +1255,20 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) {
         self.dark = dark;
-        self.accent = accent.clone();
-        apply_gpui_theme(dark, &accent, Some(window), cx);
+        self.accent = normalize_accent_id(&accent).to_string();
+        apply_gpui_theme(dark, &self.accent, Some(window), cx);
+        cx.notify();
+    }
+
+    pub fn set_surface_material(
+        &mut self,
+        material: SurfaceMaterial,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.surface_material = material;
+        set_current_surface_material(material);
+        apply_gpui_theme(self.dark, &self.accent, Some(window), cx);
         cx.notify();
     }
 
@@ -2018,14 +2083,38 @@ impl SettingsAppView {
                         if let Some(el) = v.get("elevated").and_then(Value::as_bool) {
                             self.elevated = el;
                         }
+                        let mut appearance_dirty = false;
                         if let Some(th) = v.get("theme").and_then(Value::as_str) {
-                            self.theme_mode = th.to_string();
+                            if th != self.theme_mode {
+                                self.theme_mode = th.to_string();
+                                let resolved_dark = match th {
+                                    "dark" => true,
+                                    "light" => false,
+                                    _ => detect_system_dark_mode(),
+                                };
+                                if resolved_dark != self.dark {
+                                    self.dark = resolved_dark;
+                                    appearance_dirty = true;
+                                }
+                            }
                         }
                         if let Some(ac) = v.get("accentColor").and_then(Value::as_str) {
-                            if !ac.is_empty() && ac != self.accent {
-                                self.accent = ac.to_string();
-                                apply_gpui_theme(self.dark, &self.accent, Some(window), cx);
+                            let canonical = normalize_accent_id(ac);
+                            if !ac.is_empty() && canonical != self.accent {
+                                self.accent = canonical.to_string();
+                                appearance_dirty = true;
                             }
+                        }
+                        if let Some(mat_str) = v.get("surfaceMaterial").and_then(Value::as_str) {
+                            let mat = SurfaceMaterial::from_id(mat_str);
+                            if mat != self.surface_material {
+                                self.surface_material = mat;
+                                set_current_surface_material(mat);
+                                appearance_dirty = true;
+                            }
+                        }
+                        if appearance_dirty {
+                            apply_gpui_theme(self.dark, &self.accent, Some(window), cx);
                         }
                         if let Some(lg) = v.get("language").and_then(Value::as_str) {
                             self.lang = lg.to_string();
@@ -3964,8 +4053,16 @@ impl SettingsAppView {
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .bg(if active { pal.wash_strong } else { gpui_kit::transparent_black() })
-                                .hover(move |s| s.bg(if active { pal.wash_strong } else { pal.wash }))
+                                .when(active, |el| {
+                                    el.bg(pal.nav_active_bg)
+                                        .border_1()
+                                        .border_color(pal.border_hairline)
+                                        .shadow(pill_shadows(pal.dark))
+                                })
+                                .when(!active, |el| {
+                                    el.bg(gpui_kit::transparent_black())
+                                        .hover(move |s| s.bg(pal.wash))
+                                })
                                 .tooltip(move |w, cx| Tooltip::new(tip_text).build(w, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.navigate(&pid, None, cx);
@@ -4137,8 +4234,16 @@ impl SettingsAppView {
                                     .items_center()
                                     .gap(px(9.0))
                                     .cursor_pointer()
-                                    .bg(if active { pal.wash_strong } else { gpui_kit::transparent_black() })
-                                    .hover(move |s| s.bg(if active { pal.wash_strong } else { pal.wash }))
+                                    .when(active, |el| {
+                                        el.bg(pal.nav_active_bg)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .shadow(pill_shadows(pal.dark))
+                                    })
+                                    .when(!active, |el| {
+                                        el.bg(gpui_kit::transparent_black())
+                                            .hover(move |s| s.bg(pal.wash))
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.navigate(&pid, None, cx);
                                     }))
@@ -4298,9 +4403,11 @@ impl SettingsAppView {
     }
 
     pub(super) fn open_onboarding_modal(&mut self, cx: &mut Context<Self>) {
+        self.toast_text = None;
         self.onboarding_view_mode = self.view_mode;
         self.onboarding_theme = self.theme_mode.clone();
-        self.onboarding_accent = self.accent.clone();
+        self.onboarding_accent = normalize_accent_id(&self.accent).to_string();
+        self.onboarding_material = self.surface_material;
         self.active_modal = Some(ActiveModal::Onboarding { step: 0 });
         cx.notify();
     }
@@ -4799,7 +4906,10 @@ impl Render for SettingsAppView {
                             .overflow_hidden()
                             .child(
                                 paper_surface(pal)
+                                    .relative()
                                     .size_full()
+                                    // 对标 WebView2 `--surface-sheen`：左上角极轻柔主题色环境光泽，消除白底发死感
+                                    .child(paper_ambient_sheen(pal))
                                     // 极净页头区（移除占空间大图标，保留干练排版与中性已修改筛选）
                                     .child(
                                         h_flex()
@@ -4943,8 +5053,14 @@ impl Render for SettingsAppView {
                                             .vertical_scrollbar(&self.main_scroll_handle),
                                     ),
                             )
-                            // 右下角空气感悬浮 Toast（限宽 420px）
-                            .when_some(self.toast_text.clone(), |overlay, (msg, is_err)| {
+                            // 右下角空气感悬浮 Toast（限宽 420px；模态窗打开时自动隐藏防叠层）
+                            .when_some(
+                                if self.active_modal.is_none() {
+                                    self.toast_text.clone()
+                                } else {
+                                    None
+                                },
+                                |overlay, (msg, is_err)| {
                                 overlay.child(
                                     h_flex()
                                         .absolute()
@@ -5036,7 +5152,7 @@ impl Render for SettingsAppView {
                         h_flex()
                             .gap(px(8.0))
                             .items_center()
-                            .child("GPUI 0.3")
+                            .child(format!("GPUI 0.3 · {}", self.surface_material.label_zh()))
                             .child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
                             .child(format!("物理内存 {gpui_ram_mb:.1} MB"))
                             .when(!is_narrow, |r| {

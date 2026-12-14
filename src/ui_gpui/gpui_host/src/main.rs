@@ -32,7 +32,10 @@ use crate::assets_icons::Tools3000Assets;
 use crate::host_router::{
     init_command_channel, try_connect_parent_pipe, HostUiCommand, TrayAnchorSpec,
 };
-use crate::theme_bridge::{apply_gpui_theme, detect_system_dark_mode, register_bundled_fonts};
+use crate::theme_bridge::{
+    apply_gpui_theme, current_surface_material, detect_system_dark_mode, normalize_accent_id,
+    register_bundled_fonts, set_current_surface_material, SurfaceMaterial,
+};
 use crate::views::search_view::SearchAppView;
 use crate::views::settings_view::SettingsAppView;
 use crate::views::superpanel_view::{SuperPanelView, SUPERPANEL_WINDOW_TITLE};
@@ -42,7 +45,7 @@ use crate::window_shell::{
     build_app_window_options, build_floating_popup_options, build_search_window_options,
     configure_gpu_fallback_before_app_start, current_working_set_mb, hide_own_window_by_title,
     is_own_window_visible, place_and_focus_popup_window, reveal_and_focus_own_window,
-    GpuiHostDiagnostics,
+    sync_own_window_backdrop_by_title, GpuiHostDiagnostics,
 };
 
 const TITLE_SETTINGS: &str = "Tools3000 设置中心";
@@ -154,6 +157,7 @@ fn open_or_focus_settings(
             guard.settings = Some(pair);
             drop(guard);
             reveal_and_focus_own_window(TITLE_SETTINGS);
+            sync_own_window_backdrop_by_title(TITLE_SETTINGS, dark, current_surface_material());
         }
     })
     .detach();
@@ -219,6 +223,7 @@ fn open_or_focus_search(
             guard.search = Some(pair);
             drop(guard);
             reveal_and_focus_own_window(TITLE_SEARCH);
+            sync_own_window_backdrop_by_title(TITLE_SEARCH, dark, current_surface_material());
         }
     })
     .detach();
@@ -264,6 +269,7 @@ fn open_or_focus_todo(
             guard.todo = Some(pair);
             drop(guard);
             reveal_and_focus_own_window(TITLE_TODO);
+            sync_own_window_backdrop_by_title(TITLE_TODO, dark, current_surface_material());
         }
     })
     .detach();
@@ -461,7 +467,12 @@ fn main() {
     } else {
         detect_system_dark_mode()
     };
-    let initial_accent = "blue".to_string();
+    let initial_accent = parse_flag_value("--accent")
+        .map(|s| normalize_accent_id(&s).to_string())
+        .unwrap_or_else(|| "blue".to_string());
+    if let Some(mat_flag) = parse_flag_value("--material") {
+        set_current_surface_material(SurfaceMaterial::from_id(&mat_flag));
+    }
 
     gpui_kit::application()
         .with_assets(Tools3000Assets)
@@ -644,15 +655,24 @@ fn main() {
                                     }
                                 });
                             }
-                            HostUiCommand::SetAppearance { dark, accent, lang } => {
+                            HostUiCommand::SetAppearance {
+                                dark,
+                                accent,
+                                surface_material,
+                                lang,
+                            } => {
                                 if let Some(d) = dark {
                                     cur_dark = d;
                                 }
                                 if let Some(a) = accent {
-                                    cur_accent = a;
+                                    cur_accent = normalize_accent_id(&a).to_string();
+                                }
+                                if let Some(mat) = surface_material {
+                                    set_current_surface_material(SurfaceMaterial::from_id(&mat));
                                 }
                                 let dk = cur_dark;
                                 let ac = cur_accent.clone();
+                                let cur_mat = current_surface_material();
                                 let lg = lang.clone();
                                 let w = wins.clone();
                                 let _ = cx.update(|cx| {
@@ -665,6 +685,7 @@ fn main() {
                                     if let Some((h, v)) = settings_slot {
                                         let _ = h.update(cx, |_, win, cx| {
                                             v.update(cx, |view, cx| {
+                                                view.surface_material = cur_mat;
                                                 view.set_appearance(dk, ac.clone(), win, cx);
                                                 if let Some(ref lang_tag) = lg {
                                                     view.apply_language_tag(lang_tag, cx);

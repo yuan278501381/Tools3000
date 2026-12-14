@@ -546,6 +546,7 @@ void broadcastAppearanceChangedEvent(bool notifyWindowKit = true) {
     tools3000::core::MessageBridge::instance().pushEvent("appearance:changed", {
         {"theme", config.get<std::string>("/general/theme", "system")},
         {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
+        {"surfaceMaterial", config.get<std::string>("/general/surfaceMaterial", "mica")},
         {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
         {"language", config.get<std::string>("/general/language", "auto")},
         {"systemLanguage", tools3000::core::UiI18n::getSystemLanguageTag()},
@@ -1085,6 +1086,7 @@ void syncRuntimeSettingsFromConfig(const char* source) {
 
     const std::string theme = config.get<std::string>("/general/theme", "system");
     const std::string accentColor = config.get<std::string>("/general/accentColor", "blue");
+    const std::string surfaceMaterial = config.get<std::string>("/general/surfaceMaterial", "mica");
     const std::string trayIconTheme = config.get<std::string>("/general/trayIconTheme", "system");
     const std::string fontFamily = config.get<std::string>("/general/fontFamily", "auto");
 
@@ -1097,6 +1099,7 @@ void syncRuntimeSettingsFromConfig(const char* source) {
     tools3000::core::MessageBridge::instance().pushEvent("appearance:changed", {
         {"theme", theme},
         {"accentColor", accentColor},
+        {"surfaceMaterial", surfaceMaterial},
         {"trayIconTheme", trayIconTheme},
         {"language", language},
         {"systemLanguage", tools3000::core::UiI18n::getSystemLanguageTag()},
@@ -3657,6 +3660,7 @@ void MessageBridge::registerBuiltinHandlers() {
             {"logRetentionDays", config.get<uint32_t>("/general/logRetentionDays", 7)},
             {"theme", config.get<std::string>("/general/theme", "system")},
             {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
+            {"surfaceMaterial", config.get<std::string>("/general/surfaceMaterial", "mica")},
             {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
             {"trayLeftClickAction", normalizeTrayLeftClickAction(config.get<std::string>("/general/trayLeftClickAction", std::string(kDefaultTrayLeftClickAction)))},
             {"trayLeftClickFeature", normalizeTrayLeftClickFeature(config.get<std::string>("/general/trayLeftClickFeature", std::string(kDefaultTrayLeftClickFeature)))},
@@ -3734,7 +3738,10 @@ void MessageBridge::registerBuiltinHandlers() {
             "systemLanguage", "rawSystemLanguage", "resolvedLanguage"
         };
         static const std::unordered_set<std::string> accents = {
-            "violet", "cyan", "amber", "blue", "mint", "coral"
+            "violet", "cyan", "amber", "blue", "mint", "coral", "emerald", "rose"
+        };
+        static const std::unordered_set<std::string> surfaceMaterials = {
+            "mica", "mica_alt", "acrylic", "solid", "warm"
         };
         if (!params.is_object() || params.empty()) {
             return {{"success", false}, {"error", "no settings supplied"}};
@@ -3767,6 +3774,10 @@ void MessageBridge::registerBuiltinHandlers() {
                   !isValidHexColor(value.get<std::string>())))) {
                 return {{"success", false}, {"error", "invalid accent color"}};
             }
+            if (key == "surfaceMaterial" &&
+                (!value.is_string() || !surfaceMaterials.contains(value.get<std::string>()))) {
+                return {{"success", false}, {"error", "invalid surface material"}};
+            }
             if (key == "logLevel" && (!value.is_string() || !logLevels.contains(value.get<std::string>()))) {
                 return {{"success", false}, {"error", "invalid log level"}};
             }
@@ -3788,10 +3799,21 @@ void MessageBridge::registerBuiltinHandlers() {
                     return {{"success", false}, {"error", "invalid log retention days"}};
                 }
             }
-            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
+            if (!boolKeys.contains(key) && key != "theme" && key != "accentColor" && key != "surfaceMaterial" && key != "logLevel" && key != "language" && key != "fontFamily" && key != "trayIconTheme" && key != "trayLeftClickAction" && key != "trayLeftClickFeature" && key != "logRetentionDays" && key != "fullscreenMode") {
                 return {{"success", false}, {"error", "unsupported setting: " + key}};
             }
-            sanitizedPatch[key] = value;
+            if (key == "accentColor" && value.is_string()) {
+                const std::string raw = value.get<std::string>();
+                if (raw == "emerald") {
+                    sanitizedPatch[key] = "mint";
+                } else if (raw == "rose") {
+                    sanitizedPatch[key] = "coral";
+                } else {
+                    sanitizedPatch[key] = value;
+                }
+            } else {
+                sanitizedPatch[key] = value;
+            }
         }
         if (sanitizedPatch.empty()) {
             return {{"success", true}};
@@ -3827,6 +3849,7 @@ void MessageBridge::registerBuiltinHandlers() {
             Logger::setRetentionDays(sanitizedPatch["logRetentionDays"].get<uint32_t>());
         }
         if (sanitizedPatch.contains("theme") || sanitizedPatch.contains("accentColor") ||
+            sanitizedPatch.contains("surfaceMaterial") ||
             sanitizedPatch.contains("trayIconTheme") || sanitizedPatch.contains("fontFamily")) {
             const std::string effectiveTheme = config.get<std::string>("/general/theme", "system");
             WinUtils::applyNativeMenuTheme(effectiveTheme);
@@ -3837,9 +3860,10 @@ void MessageBridge::registerBuiltinHandlers() {
             });
         }
         if (sanitizedPatch.contains("theme") || sanitizedPatch.contains("accentColor") ||
+            sanitizedPatch.contains("surfaceMaterial") ||
             sanitizedPatch.contains("trayIconTheme") || sanitizedPatch.contains("language") ||
             sanitizedPatch.contains("fontFamily")) {
-            // 实时同步主题、动态强调色与界面语种至纯 Rust WindowKit 引擎，确保深浅色与强调色毫秒级联动
+            // 实时同步主题、动态强调色、表面材质与界面语种至全部原生引擎，确保毫秒级联动
             broadcastAppearanceChangedEvent(true);
         }
         if (sanitizedPatch.contains("checkUpdates") || sanitizedPatch.contains("autoDownloadUpdates")) {
