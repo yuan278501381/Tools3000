@@ -3049,6 +3049,18 @@ static const std::unordered_map<std::string_view, LogEntry>& getCatalog() {
             "[{}] 拒绝 WebView IPC 提供的未授权语言包导入路径",
             "[{}] Rejected unauthorized language pack import path supplied by WebView IPC"
         }},
+        {"屏幕手势录制已启动: mask=0x{:08X}, timeoutMs={}", {
+            "[{}] 屏幕手势录制已启动: mask=0x{:08X}, timeoutMs={}",
+            "[{}] Screen gesture recording started: mask=0x{:08X}, timeoutMs={}"
+        }},
+        {"屏幕手势录制捕获成功: code={}, trigger={}, edge={}", {
+            "[{}] 屏幕手势录制捕获成功: code={}, trigger={}, edge={}",
+            "[{}] Screen gesture recording captured: code={}, trigger={}, edge={}"
+        }},
+        {"屏幕手势录制已取消: reason={}", {
+            "[{}] 屏幕手势录制已取消: reason={}",
+            "[{}] Screen gesture recording cancelled: reason={}"
+        }},
     };
     return catalog;
 }

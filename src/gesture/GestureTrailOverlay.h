@@ -91,6 +91,20 @@ public:
     /// 无轨迹独立轻提示胶囊（如屏幕边缘滚轮调节硬件亮度百分比实时回显）
     void showStandaloneToast(const std::string& text, DWORD holdMs = 750);
 
+    /// 设置/清除全屏手势录制顶部常驻提示横幅（传入空串关闭横幅并立即隐藏）
+    void setScreenRecordBanner(const std::string& bannerText);
+
+    /// 结束屏幕录制顶部横幅：若有捕获结果标签则平滑淡出确认，否则立即隐藏
+    void finishScreenRecordBanner(const std::string& capturedLabel = "");
+
+    /// 清除屏幕录制期间的临时轨迹点，同时保持顶部录制提示横幅持续显示
+    void clearTrailForScreenRecord();
+
+    /// 是否处于全屏手势录制顶部横幅显示态
+    bool isScreenRecordBannerActive() const noexcept {
+        return m_screenRecordBannerActive.load(std::memory_order_acquire);
+    }
+
     /// 是否绘制手势轨迹线条（与动作提示文字正交解耦）
     void setDrawTrailLine(bool enabled) noexcept { m_drawTrailLine.store(enabled, std::memory_order_release); }
     bool drawTrailLine() const noexcept { return m_drawTrailLine.load(std::memory_order_acquire); }
@@ -186,6 +200,7 @@ private:
     /// 创建 Layered Window (在渲染线程内部调用)
     bool createOverlayWindow(HINSTANCE hInstance);
     bool updateTextFormat(float dpiScale);
+    bool updateBannerTextFormat(float dpiScale);
 
     /// 渲染一帧。成功提交到屏幕后返回 true。
     bool render();
@@ -265,7 +280,8 @@ private:
 
     bool presentToastLocked(const std::string& resultText, bool recognized, bool excessive,
                             int toastCenterX, int toastCenterY, float toastScale,
-                            float pulseIntensity, bool& outNeedLayeredShow);
+                            float pulseIntensity, bool& outNeedLayeredShow,
+                            bool isBannerMode = false);
     void hideToastWindow();
 
     struct GpuSurfaceContext {
@@ -316,7 +332,8 @@ private:
         int toastH,
         float toastScale,
         float fadeAlpha,
-        float pulseIntensity = 0.0f);
+        float pulseIntensity = 0.0f,
+        bool isBannerMode = false);
 
     /// 硬件级更新 Visual 不透明度并提交 DWM，0 次 CPU/GPU 重绘
     void applyVisualOpacityLocked(float alpha);
@@ -349,7 +366,8 @@ private:
         int toastH,
         float toastScale,
         float fadeAlpha,
-        float pulseIntensity = 0.0f);
+        float pulseIntensity = 0.0f,
+        bool isBannerMode = false);
 
     /// 根据当前配置重建 D2D 画笔。调用方必须已持有 m_renderMutex，且渲染目标有效。
     void applyThemeColorsLocked();
@@ -421,6 +439,7 @@ private:
     std::mutex m_trailMutex;
     std::vector<TrailPoint> m_points;
     std::string m_resultText;
+    std::string m_screenRecordBannerText;
 
     // 缓存平滑贝塞尔曲线 PathGeometry 以提升渲染性能（首尾点与视口原点未变时 100% 零重建复用）
     Microsoft::WRL::ComPtr<ID2D1PathGeometry> m_smoothPathGeometry;
@@ -504,6 +523,7 @@ private:
     int m_lastToastH = 0;
     float m_dpiScale = 1.0f;
     float m_textScale = 0.0f;
+    float m_bannerTextScale = 0.0f;
 
     // 累积手势包围盒 (Cumulative Bounding Box Pipeline)
     std::atomic<bool> m_strokeResetPending{false};
@@ -521,6 +541,8 @@ private:
     std::atomic<bool> m_excessiveFade{false};
     std::atomic<bool> m_standaloneToastMode{false};
     std::atomic<DWORD> m_standaloneToastHoldMs{750};
+    std::atomic<bool> m_screenRecordBannerActive{false};
+    std::atomic<bool> m_screenRecordBannerPresented{false};
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_lineBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_glowBrush;
@@ -530,6 +552,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_outlineBrush;
     Microsoft::WRL::ComPtr<IDWriteFactory> m_dwriteFactory;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> m_textFormat;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> m_bannerTextFormat;
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> m_strokeStyle;
 };
 

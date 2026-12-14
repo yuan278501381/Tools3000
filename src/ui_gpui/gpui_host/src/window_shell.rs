@@ -186,7 +186,7 @@ pub fn sync_own_window_backdrop_by_title(
 /// 一次性同步全部 3 个标准主应用窗（设置中心 / 全局秒搜 / To Do）的 Win11 DWM 表面材质；
 /// 托盘与超级面板为自定义大圆角悬浮 PopUp，维持 Transparent 透明圆角壳以避免方角玻璃溢出
 pub fn sync_all_app_windows_backdrop(dark: bool, material: SurfaceMaterial) {
-    for title in ["Tools3000 设置中心", "Tools3000 全局秒搜", "Tools3000 To Do"] {
+    for title in ["Tools3000 设置中心", "Tools3000 搜索", "Tools3000 To Do"] {
         let _ = sync_own_window_backdrop_by_title(title, dark, material);
     }
 }

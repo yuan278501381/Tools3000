@@ -29,12 +29,20 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, img, px, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, FontWeight,
     HighlightStyle, Image, ImageFormat, ImageSource, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    StyledText, Subscription, Window,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, StyledText, Subscription, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
+
+#[path = "search_table.rs"]
+mod search_table;
+
+use search_table::{
+    canonical_sort_field, compute_resolved_column_widths, default_sort_direction_for_field,
+    sort_hits_by_field, ColumnResizeDrag, SearchColumn, SearchColumnsConfig,
+};
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
 use crate::host_router::is_ipc_connected;
@@ -50,7 +58,7 @@ use crate::window_shell::{
     resize_and_center_own_window_dip,
 };
 
-const SEARCH_WINDOW_TITLE: &str = "Tools3000 全局秒搜";
+const SEARCH_WINDOW_TITLE: &str = "Tools3000 搜索";
 const COLD_START_RETRY_INTERVAL_MS: u64 = 450;
 const COLD_START_RETRY_MAX_SECS: u64 = 25;
 const SEARCH_HISTORY_MAX_ITEMS: usize = 25;
@@ -1524,7 +1532,7 @@ pub struct SearchUserSettings {
     pub pinned_searches: Vec<PinnedSearchItem>,
     pub category_order: Vec<String>,
     pub density: &'static str, // "compact" | "standard" | "comfortable"
-    pub sort_field: &'static str, // "relevance" | "modified" | "name" | "size"
+    pub sort_field: &'static str, // "relevance" | "name" | "path" | "size" | "modified" | "created" | "ext" | "type"
     pub sort_direction: &'static str, // "asc" | "desc"
 }
 
@@ -2385,78 +2393,7 @@ fn parse_hit_from_json(v: &Value) -> Option<SearchHit> {
 }
 
 fn sort_hits(hits: &mut [SearchHit], sort_field: &str, sort_direction: &str) {
-    if hits.len() <= 1 || sort_field == "relevance" {
-        return;
-    }
-    let asc = sort_direction == "asc";
-    // 分层保护：topHitPinned 应用/命令始终锚定在最上方，普通文件按所选列排序
-    let has_pinned = hits.iter().any(|h| h.top_hit_pinned);
-    let cmp_item = |a: &SearchHit, b: &SearchHit| -> std::cmp::Ordering {
-        let ord = match sort_field {
-            "modified" => {
-                let a_ts = if a.last_write_time > 0 {
-                    a.last_write_time
-                } else {
-                    a.creation_time
-                };
-                let b_ts = if b.last_write_time > 0 {
-                    b.last_write_time
-                } else {
-                    b.creation_time
-                };
-                if a_ts == 0 && b_ts == 0 {
-                    std::cmp::Ordering::Equal
-                } else if a_ts == 0 {
-                    return std::cmp::Ordering::Greater;
-                } else if b_ts == 0 {
-                    return std::cmp::Ordering::Less;
-                } else {
-                    a_ts.cmp(&b_ts)
-                        .then_with(|| a.creation_time.cmp(&b.creation_time))
-                }
-            }
-            "size" => {
-                if a.is_dir && b.is_dir {
-                    std::cmp::Ordering::Equal
-                } else if a.is_dir {
-                    return std::cmp::Ordering::Greater;
-                } else if b.is_dir {
-                    return std::cmp::Ordering::Less;
-                } else {
-                    a.size_bytes.cmp(&b.size_bytes)
-                }
-            }
-            "name" => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            _ => std::cmp::Ordering::Equal,
-        };
-        let directed = if asc { ord } else { ord.reverse() };
-        if directed != std::cmp::Ordering::Equal {
-            return directed;
-        }
-        a.match_rank
-            .cmp(&b.match_rank)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    };
-
-    if has_pinned {
-        let mut pinned = Vec::new();
-        let mut body = Vec::new();
-        for item in hits.iter().cloned() {
-            if item.top_hit_pinned {
-                pinned.push(item);
-            } else {
-                body.push(item);
-            }
-        }
-        body.sort_by(cmp_item);
-        let mut idx = 0usize;
-        for item in pinned.into_iter().chain(body.into_iter()) {
-            hits[idx] = item;
-            idx += 1;
-        }
-    } else {
-        hits.sort_by(cmp_item);
-    }
+    sort_hits_by_field(hits, sort_field, sort_direction);
 }
 
 fn sort_progressive_content_hits(hits: &mut [SearchHit]) {
@@ -2899,6 +2836,13 @@ pub struct SearchAppView {
     context_menu: Option<ContextMenuState>,
     rename_modal: Option<RenameModalState>,
 
+    // Everything 旗舰级多列表格状态
+    columns_config: SearchColumnsConfig,
+    column_menu: Option<(f32, f32)>,
+    column_resize_drag: Option<ColumnResizeDrag>,
+    table_x_scroll_handle: ScrollHandle,
+    last_resolved_widths: HashMap<SearchColumn, f32>,
+
     // 结果与运行状态
     selected_idx: usize,
     elapsed_ms: u64,
@@ -3016,6 +2960,8 @@ impl SearchAppView {
                 && !this.pinned
                 && this.rename_modal.is_none()
                 && this.context_menu.is_none()
+                && this.column_menu.is_none()
+                && this.column_resize_drag.is_none()
             {
                 let _ = weak_blur.upgrade();
                 this.dismiss_search_window(window, cx);
@@ -3033,6 +2979,7 @@ impl SearchAppView {
                         this.query = next;
                         this.history_dropdown_open = false;
                         this.context_menu = None;
+                        this.column_menu = None;
                         this.schedule_debounced_search(cx);
                         this.schedule_auto_record_history(cx);
                     }
@@ -3071,13 +3018,18 @@ impl SearchAppView {
             pinned: false,
             window_visible: true,
             shown_at: Instant::now(),
-            inspector_open: true,
+            inspector_open: false,
             syntax_help_open: false,
             syntax_tab: "all",
             prefs_drawer_open: false,
             history_dropdown_open: false,
             context_menu: None,
             rename_modal: None,
+            columns_config: SearchColumnsConfig::load_from_default_path(),
+            column_menu: None,
+            column_resize_drag: None,
+            table_x_scroll_handle: ScrollHandle::new(),
+            last_resolved_widths: HashMap::new(),
             selected_idx: 0,
             elapsed_ms: 0,
             total_indexed: 0,
@@ -3136,6 +3088,8 @@ impl SearchAppView {
         self.window_visible = true;
         self.shown_at = Instant::now();
         self.context_menu = None;
+        self.column_menu = None;
+        self.column_resize_drag = None;
         self.history_dropdown_open = false;
         notify_search_shown_and_warmup();
         self.fetch_remote_settings(false, cx);
@@ -3202,6 +3156,8 @@ impl SearchAppView {
     pub fn on_hidden_by_toggle(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.window_visible = false;
         self.context_menu = None;
+        self.column_menu = None;
+        self.column_resize_drag = None;
         self.history_dropdown_open = false;
         self.rename_modal = None;
         self.stop_active_search(cx);
@@ -3789,12 +3745,7 @@ impl SearchAppView {
                 };
             }
             if let Some(sf) = prefs.get("sortField").and_then(Value::as_str) {
-                s.sort_field = match sf {
-                    "modified" => "modified",
-                    "name" => "name",
-                    "size" => "size",
-                    _ => "relevance",
-                };
+                s.sort_field = canonical_sort_field(sf);
             }
             if let Some(sd) = prefs.get("sortDirection").and_then(Value::as_str) {
                 s.sort_direction = if sd == "asc" { "asc" } else { "desc" };
@@ -4763,6 +4714,8 @@ impl SearchAppView {
     fn dismiss_search_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window_visible = false;
         self.context_menu = None;
+        self.column_menu = None;
+        self.column_resize_drag = None;
         self.history_dropdown_open = false;
         self.rename_modal = None;
         self.stop_active_search(cx);
@@ -4933,7 +4886,7 @@ impl SearchAppView {
             };
         } else {
             self.settings.sort_field = field;
-            self.settings.sort_direction = if field == "name" { "asc" } else { "desc" };
+            self.settings.sort_direction = default_sort_direction_for_field(field);
         }
         sort_hits(
             &mut self.results,
@@ -5576,6 +5529,7 @@ impl SearchAppView {
         let clamped_x = raw_x.min((vp_w - menu_w - 10.0).max(10.0)).max(10.0);
         let clamped_y = raw_y.min((vp_h - menu_h - 10.0).max(40.0)).max(40.0);
         self.history_dropdown_open = false;
+        self.column_menu = None;
         self.context_menu = Some(ContextMenuState {
             x: clamped_x,
             y: clamped_y,
@@ -5615,6 +5569,18 @@ impl SearchAppView {
             }
             if self.history_dropdown_open {
                 self.history_dropdown_open = false;
+                self.query_input.update(cx, |st, cx| st.focus(window, cx));
+                cx.notify();
+                return true;
+            }
+            if self.column_resize_drag.is_some() {
+                self.column_resize_drag = None;
+                self.query_input.update(cx, |st, cx| st.focus(window, cx));
+                cx.notify();
+                return true;
+            }
+            if self.column_menu.is_some() {
+                self.column_menu = None;
                 self.query_input.update(cx, |st, cx| st.focus(window, cx));
                 cx.notify();
                 return true;
@@ -5666,14 +5632,19 @@ impl SearchAppView {
                 self.prefs_drawer_open = false;
                 self.syntax_help_open = false;
                 self.context_menu = None;
+                self.column_menu = None;
                 self.fetch_search_history(cx);
             }
             cx.notify();
             return true;
         }
 
-        // 右键菜单或抽屉打开时屏蔽后台列表热键穿透
-        if self.context_menu.is_some() || self.prefs_drawer_open || self.syntax_help_open {
+        // 右键菜单、列选择菜单或抽屉打开时屏蔽后台列表热键穿透
+        if self.context_menu.is_some()
+            || self.column_menu.is_some()
+            || self.prefs_drawer_open
+            || self.syntax_help_open
+        {
             return false;
         }
 
@@ -5861,16 +5832,21 @@ impl SearchAppView {
     fn render_hit_icon(&self, hit: &SearchHit, box_px: f32, icon_px: f32, pal: GpuiPalette) -> gpui_kit::AnyElement {
         if self.settings.icon_style == "native" {
             if let Some(Some(arc_img)) = self.icon_cache.get(&hit.icon_cache_key) {
+                let img_px = if box_px <= 22.0 {
+                    (box_px - 2.0).max(16.0)
+                } else {
+                    (box_px - 4.0).max(16.0)
+                };
                 return div()
                     .size(px(box_px))
-                    .rounded(px(R_CONTROL))
+                    .rounded(px(if box_px <= 22.0 { 4.0 } else { R_CONTROL }))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(
                         img(ImageSource::Image(arc_img.clone()))
-                            .size(px((box_px - 4.0).max(16.0)))
+                            .size(px(img_px))
                             .object_fit(ObjectFit::Contain),
                     )
                     .into_any_element();
@@ -6225,9 +6201,13 @@ impl SearchAppView {
     fn render_prefs_drawer(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
         let sort_opts: &[(&str, &str)] = &[
             ("relevance", "智能相关"),
-            ("modified", "修改时间"),
             ("name", "名称"),
-            ("size", "体积"),
+            ("path", "路径"),
+            ("size", "大小"),
+            ("modified", "修改日期"),
+            ("created", "创建日期"),
+            ("ext", "扩展名"),
+            ("type", "类型"),
         ];
         let density_opts: &[(&str, &str)] = &[
             ("compact", "紧凑"),
@@ -8100,11 +8080,19 @@ impl Render for SearchAppView {
             && self.calc_result.is_none();
         let show_inspector = !is_empty_home && self.inspector_open && !self.results.is_empty();
         let current_pinned = self.is_current_search_pinned();
-        let row_height = match self.settings.density {
-            "compact" => 36.0f32,
-            "comfortable" => 52.0f32,
-            _ => 44.0f32,
-        };
+        let vp_w: f32 = window.viewport_size().width.into();
+        let inspector_deduction = if show_inspector { 312.0 + 10.0 } else { 0.0 };
+        let available_table_w = (vp_w - 28.0 - 2.0 - inspector_deduction).max(320.0);
+        let table_layout = compute_resolved_column_widths(&self.columns_config, available_table_w);
+        if !table_layout.overflows_x && f32::from(self.table_x_scroll_handle.offset().x).abs() > 0.5
+        {
+            self.table_x_scroll_handle
+                .set_offset(gpui_kit::point(px(0.0), px(0.0)));
+        }
+        self.last_resolved_widths.clear();
+        for &(col, w) in &table_layout.columns {
+            self.last_resolved_widths.insert(col, w);
+        }
         let status_dot_color = if self.service_initializing || self.searching {
             pal.accent
         } else if ipc_online {
@@ -8187,14 +8175,30 @@ impl Render for SearchAppView {
             )
         };
 
-        let _ = window;
-
         v_flex()
             .id("search-root")
             .relative()
             .size_full()
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
+            .when(self.column_resize_drag.is_some(), |el| {
+                el.cursor_col_resize()
+            })
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                this.handle_column_resize_move(ev, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_column_resize(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_column_resize(cx);
+                }),
+            )
             .on_key_down(cx.listener(Self::handle_key_down))
             // 1. 精简 36px 中性顶栏（全部交互按钮包裹 titlebar_clickable 防止 HTCAPTION 吞点击）
             .child(
@@ -8266,6 +8270,7 @@ impl Render for SearchAppView {
                                         if this.history_dropdown_open {
                                             this.prefs_drawer_open = false;
                                             this.syntax_help_open = false;
+                                            this.column_menu = None;
                                             this.fetch_search_history(cx);
                                         }
                                         cx.notify();
@@ -8286,6 +8291,7 @@ impl Render for SearchAppView {
                                             if this.prefs_drawer_open {
                                                 this.syntax_help_open = false;
                                                 this.history_dropdown_open = false;
+                                                this.column_menu = None;
                                                 this.fetch_system_drives(cx);
                                                 this.fetch_db_stats(cx);
                                             }
@@ -8336,6 +8342,7 @@ impl Render for SearchAppView {
                                         if this.syntax_help_open {
                                             this.prefs_drawer_open = false;
                                             this.history_dropdown_open = false;
+                                            this.column_menu = None;
                                         }
                                         cx.notify();
                                     }))
@@ -8763,271 +8770,7 @@ impl Render for SearchAppView {
                             })
                             .into_any_element()
                     } else {
-                        let keywords = self.highlight_keywords.clone();
-                        div()
-                            .relative()
-                            .size_full()
-                            .overflow_hidden()
-                            .child(
-                                v_flex()
-                                    .id("search-results-scroll")
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.list_scroll_handle)
-                                    .children(self.results.iter().enumerate().map(|(idx, hit)| {
-                                        let selected = idx == self.selected_idx;
-                                        let show_divider = idx + 1 < results_len;
-                                        let has_snippets = !hit.snippets.is_empty();
-                                        let first_snippet = hit.snippets.first().cloned();
-                                        let extra_snip_cnt = hit.snippets.len().saturating_sub(1);
-                                        let eff_row_h = if has_snippets {
-                                            (row_height + 6.0).max(48.0)
-                                        } else {
-                                            row_height
-                                        };
-                                        let badge_tag: Option<String> = match hit.result_type.as_str() {
-                                            "app" => Some("APP".into()),
-                                            "command" => Some("CMD".into()),
-                                            "bookmark" => Some(
-                                                hit.browser_source
-                                                    .clone()
-                                                    .unwrap_or_else(|| "书签".into()),
-                                            ),
-                                            _ => None,
-                                        };
-                                        // 每条结果的整块作为直接子元素，保证 ScrollHandle::scroll_to_item(idx) 1:1 精准对齐！
-                                        v_flex()
-                                            .w_full()
-                                            .child(
-                                                h_flex()
-                                                    .id(SharedString::from(format!("hit-{idx}")))
-                                                    .relative()
-                                                    .w_full()
-                                                    .h(px(eff_row_h))
-                                                    .px(px(10.0))
-                                                    .gap(px(9.0))
-                                                    .items_center()
-                                                    .cursor_pointer()
-                                                    .bg(if selected {
-                                                        pal.wash_strong
-                                                    } else {
-                                                        gpui_kit::transparent_black()
-                                                    })
-                                                    .hover(|s| {
-                                                        s.bg(if selected {
-                                                            pal.wash_strong
-                                                        } else {
-                                                            pal.wash
-                                                        })
-                                                    })
-                                                    .on_click(cx.listener(
-                                                        move |this,
-                                                              ev: &gpui_kit::ClickEvent,
-                                                              window,
-                                                              cx| {
-                                                            this.selected_idx = idx;
-                                                            this.context_menu = None;
-                                                            if ev.click_count() >= 2 {
-                                                                this.open_selected(false, window, cx);
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                                    .on_mouse_down(
-                                                        MouseButton::Right,
-                                                        cx.listener(
-                                                            move |this,
-                                                                  ev: &MouseDownEvent,
-                                                                  window,
-                                                                  cx| {
-                                                                this.open_context_menu_for_hit(
-                                                                    idx, ev, window, cx,
-                                                                );
-                                                                cx.stop_propagation();
-                                                            },
-                                                        ),
-                                                    )
-                                                    .when(selected, |row| {
-                                                        row.child(
-                                                            div()
-                                                                .absolute()
-                                                                .left(px(0.0))
-                                                                .top(px(7.0))
-                                                                .bottom(px(7.0))
-                                                                .w(px(3.0))
-                                                                .rounded(px(99.0))
-                                                                .bg(pal.accent),
-                                                        )
-                                                    })
-                                                    .child(self.render_hit_icon(hit, 26.0, 14.0, pal))
-                                                    .child(
-                                                        v_flex()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .overflow_hidden()
-                                                            .gap(px(2.0))
-                                                            .child(
-                                                                h_flex()
-                                                                    .gap(px(6.0))
-                                                                    .items_center()
-                                                                    .min_w_0()
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_1()
-                                                                            .min_w_0()
-                                                                            .text_size(px(13.0))
-                                                                            .font_weight(if selected {
-                                                                                FontWeight::SEMIBOLD
-                                                                            } else {
-                                                                                FontWeight::MEDIUM
-                                                                            })
-                                                                            .text_color(pal.text_primary)
-                                                                            .truncate()
-                                                                            .child(render_highlighted_text(
-                                                                                hit.name.clone(),
-                                                                                &keywords,
-                                                                                pal,
-                                                                            )),
-                                                                    )
-                                                                    .when_some(badge_tag, |r, tag| {
-                                                                        r.child(
-                                                                            div()
-                                                                                .flex_shrink_0()
-                                                                                .px(px(5.0))
-                                                                                .py(px(0.5))
-                                                                                .rounded(px(R_CHIP))
-                                                                                .bg(pal.control_track)
-                                                                                .border_1()
-                                                                                .border_color(
-                                                                                    pal.border_hairline,
-                                                                                )
-                                                                                .text_size(px(10.0))
-                                                                                .font_weight(
-                                                                                    FontWeight::SEMIBOLD,
-                                                                                )
-                                                                                .text_color(
-                                                                                    pal.text_secondary,
-                                                                                )
-                                                                                .child(tag),
-                                                                        )
-                                                                    })
-                                                                    .when(hit.run_count > 0, |r| {
-                                                                        r.child(
-                                                                            div()
-                                                                                .flex_shrink_0()
-                                                                                .px(px(4.5))
-                                                                                .rounded(px(R_CHIP))
-                                                                                .bg(pal.accent_soft)
-                                                                                .text_size(px(10.0))
-                                                                                .font_weight(
-                                                                                    FontWeight::SEMIBOLD,
-                                                                                )
-                                                                                .text_color(
-                                                                                    pal.accent_text,
-                                                                                )
-                                                                                .child(format!(
-                                                                                    "×{}",
-                                                                                    hit.run_count
-                                                                                )),
-                                                                        )
-                                                                    }),
-                                                            )
-                                                            .child(if let Some(snip) = first_snippet {
-                                                                h_flex()
-                                                                    .gap(px(5.0))
-                                                                    .items_center()
-                                                                    .min_w_0()
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_shrink_0()
-                                                                            .px(px(4.5))
-                                                                            .rounded(px(R_CHIP))
-                                                                            .bg(pal.accent_soft)
-                                                                            .text_size(px(10.0))
-                                                                            .font_weight(
-                                                                                FontWeight::SEMIBOLD,
-                                                                            )
-                                                                            .text_color(pal.accent_text)
-                                                                            .child(format!(
-                                                                                "L{}",
-                                                                                snip.line_number
-                                                                            )),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_1()
-                                                                            .min_w_0()
-                                                                            .text_size(px(11.5))
-                                                                            .text_color(
-                                                                                pal.text_secondary,
-                                                                            )
-                                                                            .truncate()
-                                                                            .child(render_highlighted_text(
-                                                                                snip.line_content,
-                                                                                &keywords,
-                                                                                pal,
-                                                                            )),
-                                                                    )
-                                                                    .when(extra_snip_cnt > 0, |r| {
-                                                                        r.child(
-                                                                            div()
-                                                                                .flex_shrink_0()
-                                                                                .text_size(px(10.5))
-                                                                                .text_color(
-                                                                                    pal.text_muted,
-                                                                                )
-                                                                                .child(format!(
-                                                                                    "+{extra_snip_cnt}处"
-                                                                                )),
-                                                                        )
-                                                                    })
-                                                                    .into_any_element()
-                                                            } else {
-                                                                div()
-                                                                    .text_size(px(11.5))
-                                                                    .text_color(pal.text_muted)
-                                                                    .truncate()
-                                                                    .child(render_highlighted_text(
-                                                                        hit.parent_dir.clone(),
-                                                                        &keywords,
-                                                                        pal,
-                                                                    ))
-                                                                    .into_any_element()
-                                                            }),
-                                                    )
-                                                    // 右侧元数据：文件体积 + 真实修改时间
-                                                    .child(
-                                                        v_flex()
-                                                            .flex_shrink_0()
-                                                            .items_end()
-                                                            .gap(px(1.5))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(11.5))
-                                                                    .font_weight(FontWeight::MEDIUM)
-                                                                    .text_color(pal.text_secondary)
-                                                                    .child(format_size(
-                                                                        hit.size_bytes,
-                                                                        hit.is_dir,
-                                                                        &hit.result_type,
-                                                                    )),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(10.5))
-                                                                    .text_color(pal.text_muted)
-                                                                    .child(
-                                                                        hit.modified_label.clone(),
-                                                                    ),
-                                                            ),
-                                                    ),
-                                            )
-                                            .when(show_divider, |c| {
-                                                c.child(div().px(px(10.0)).child(flat_divider(pal)))
-                                            })
-                                    })),
-                            )
-                            .vertical_scrollbar(&self.list_scroll_handle)
+                        self.render_results_table(&table_layout, pal, cx)
                             .into_any_element()
                     }))
                     // 可折叠右侧 Live Inspector（空态自动隐藏，非空态随用户开关呈现）
@@ -9222,6 +8965,7 @@ impl Render for SearchAppView {
                                         if this.syntax_help_open {
                                             this.prefs_drawer_open = false;
                                             this.history_dropdown_open = false;
+                                            this.column_menu = None;
                                         }
                                         cx.notify();
                                     }))
@@ -9234,7 +8978,11 @@ impl Render for SearchAppView {
             .when_some(self.context_menu.clone(), |root, menu| {
                 root.child(self.render_context_menu_overlay(&menu, pal, cx))
             })
-            // 6. 浮层 2：F2 内嵌重命名弹窗
+            // 6. 浮层 2：表头右键 / 列设置按钮列选择浮卡
+            .when_some(self.column_menu, |root, pos| {
+                root.child(self.render_column_menu_overlay(pos, pal, cx))
+            })
+            // 7. 浮层 3：F2 内嵌重命名弹窗
             .when_some(self.rename_modal.clone(), |root, modal| {
                 root.child(self.render_rename_modal_overlay(&modal, pal, cx))
             })

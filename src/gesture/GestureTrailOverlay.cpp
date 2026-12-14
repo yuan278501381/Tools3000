@@ -164,6 +164,7 @@ void GestureTrailOverlay::setStyle(const TrailStyle& style) {
         std::lock_guard lock(m_renderMutex);
         m_style = sanitizeTrailStyle(style);
         m_textScale = 0.0f;
+        m_bannerTextScale = 0.0f;
         if (m_dwriteFactory) updateTextFormat(m_dpiScale);
     }
     reloadThemeColors();
@@ -176,11 +177,18 @@ void GestureTrailOverlay::setDpiScale(float dpiScale) {
         : 1.0f;
     m_dpiScale = clamped;
     m_textScale = 0.0f;
+    m_bannerTextScale = 0.0f;
     if (m_dwriteFactory) updateTextFormat(m_dpiScale);
 }
 
 void GestureTrailOverlay::reloadThemeColors() {
     m_themeDirty.store(true, std::memory_order_release);
+    if (m_screenRecordBannerActive.load(std::memory_order_acquire)) {
+        m_screenRecordBannerPresented.store(false, std::memory_order_release);
+        m_renderRequested.store(true, std::memory_order_release);
+        wakeRender();
+        return;
+    }
     if (m_visible.load(std::memory_order_relaxed) ||
         m_wantVisible.load(std::memory_order_relaxed) ||
         m_fading.load(std::memory_order_relaxed)) {
@@ -433,7 +441,15 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
         const bool pendingControl = m_hideRequested.load(std::memory_order_acquire) ||
                                     m_dismissPrevious.load(std::memory_order_acquire) ||
                                     m_idleSurfaceReleaseRequested.load(std::memory_order_acquire);
-        const bool activeDraw = m_wantVisible.load(std::memory_order_relaxed) ||
+        const bool bannerStaticIdle =
+            m_screenRecordBannerActive.load(std::memory_order_acquire) &&
+            m_screenRecordBannerPresented.load(std::memory_order_acquire) &&
+            !isFading &&
+            !pendingControl &&
+            m_pointQueue.empty() &&
+            !m_renderRequested.load(std::memory_order_acquire) &&
+            !m_strokeSurfaceLive.load(std::memory_order_acquire);
+        const bool activeDraw = (!bannerStaticIdle && m_wantVisible.load(std::memory_order_relaxed)) ||
                                 (!m_pointQueue.empty()) ||
                                 m_renderRequested.load(std::memory_order_relaxed) ||
                                 pendingControl;
@@ -458,8 +474,12 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
             m_renderLoopActive.store(false, std::memory_order_release);
 
             // 双重检验：如果在置 false 之前有新点推入、请求渲染或收到隐藏/释放控制指令，立即取消休眠
+            const bool bannerStillStatic =
+                m_screenRecordBannerActive.load(std::memory_order_acquire) &&
+                m_screenRecordBannerPresented.load(std::memory_order_acquire) &&
+                !m_strokeSurfaceLive.load(std::memory_order_acquire);
             if (!m_pointQueue.empty() ||
-                m_wantVisible.load(std::memory_order_acquire) ||
+                (!bannerStillStatic && m_wantVisible.load(std::memory_order_acquire)) ||
                 m_renderRequested.load(std::memory_order_acquire) ||
                 m_fading.load(std::memory_order_acquire) ||
                 m_hideRequested.load(std::memory_order_acquire) ||
@@ -483,7 +503,8 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
             setHighResTimerPeriod(false);
             DWORD waitMs = INFINITE;
             const auto now = std::chrono::steady_clock::now();
-            if (m_hasAllocatedSurfaces.load(std::memory_order_acquire)) {
+            const bool bannerHolding = m_screenRecordBannerActive.load(std::memory_order_acquire);
+            if (!bannerHolding && m_hasAllocatedSurfaces.load(std::memory_order_acquire)) {
                 if (idleSurfaceSince == std::chrono::steady_clock::time_point{}) {
                     idleSurfaceSince = now;
                 }
@@ -494,6 +515,7 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
                     {
                         std::lock_guard renderLock(m_renderMutex);
                         if (m_pointQueue.empty() &&
+                            !m_screenRecordBannerActive.load(std::memory_order_acquire) &&
                             !m_wantVisible.load(std::memory_order_acquire) &&
                             !m_fading.load(std::memory_order_acquire)) {
                             releaseIdleSurfacesLocked();
@@ -513,7 +535,7 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
                 idleSurfaceSince = {};
             }
 
-            if (m_compositorReadyAtomic.load(std::memory_order_acquire)) {
+            if (!bannerHolding && m_compositorReadyAtomic.load(std::memory_order_acquire)) {
                 if (idleCompositorSince == std::chrono::steady_clock::time_point{}) {
                     idleCompositorSince = now;
                 }
@@ -525,6 +547,7 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
                     {
                         std::lock_guard renderLock(m_renderMutex);
                         if (m_pointQueue.empty() &&
+                            !m_screenRecordBannerActive.load(std::memory_order_acquire) &&
                             !m_wantVisible.load(std::memory_order_acquire) &&
                             !m_fading.load(std::memory_order_acquire)) {
                             releaseIdleSurfacesLocked();
@@ -558,7 +581,10 @@ void GestureTrailOverlay::renderLoop(std::stop_token stopToken, HANDLE readyEven
                 MWMO_INPUTAVAILABLE
             );
             m_wakeRender.store(false, std::memory_order_relaxed);
-            if (!m_pointQueue.empty() || m_wantVisible.load(std::memory_order_relaxed) || m_fading.load(std::memory_order_relaxed)) {
+            if (!m_pointQueue.empty() ||
+                m_renderRequested.load(std::memory_order_acquire) ||
+                (!m_screenRecordBannerActive.load(std::memory_order_acquire) && m_wantVisible.load(std::memory_order_relaxed)) ||
+                m_fading.load(std::memory_order_relaxed)) {
                 idleSurfaceSince = {};
                 idleCompositorSince = {};
                 m_renderLoopActive.store(true, std::memory_order_release);
@@ -838,7 +864,13 @@ void GestureTrailOverlay::beginTrail() {
     m_cachedPathPointCount = 0;
     }
 
-    m_isRecognized.store(false, std::memory_order_relaxed);
+    const bool bannerActive = m_screenRecordBannerActive.load(std::memory_order_acquire);
+    m_isRecognized.store(bannerActive, std::memory_order_relaxed);
+    if (bannerActive) {
+        m_wantVisible.store(true, std::memory_order_release);
+        m_screenRecordBannerPresented.store(false, std::memory_order_release);
+        m_renderRequested.store(true, std::memory_order_release);
+    }
     m_themeDirty.store(true, std::memory_order_release);
     m_dismissPrevious.store(false, std::memory_order_release);
     // 标记渲染线程在新笔划首帧前重置 Visual Opacity 并清理上一笔残留脏区域，
@@ -869,7 +901,8 @@ void GestureTrailOverlay::addPoint(float x, float y) {
 }
 
 void GestureTrailOverlay::setLiveAction(const std::string& actionText) {
-    const bool showHint = m_showActionHint.load(std::memory_order_acquire);
+    const bool bannerActive = m_screenRecordBannerActive.load(std::memory_order_acquire);
+    const bool showHint = bannerActive || m_showActionHint.load(std::memory_order_acquire);
     const bool isExcessive = isGestureSpeechlessMarker(actionText);
     const std::string effectiveText = (showHint || isExcessive) ? actionText : std::string();
     bool changed = false;
@@ -885,12 +918,19 @@ void GestureTrailOverlay::setLiveAction(const std::string& actionText) {
         m_fading.store(false, std::memory_order_release);
         m_fadeAlpha.store(1.0f, std::memory_order_release);
         m_wantVisible.store(true, std::memory_order_release);
+        if (bannerActive) {
+            m_screenRecordBannerPresented.store(false, std::memory_order_release);
+        }
         if (changed || !m_visible.load(std::memory_order_relaxed)) {
             m_renderRequested.store(true, std::memory_order_release);
             wakeRender();
         }
-    } else if (changed && (m_visible.load(std::memory_order_relaxed) ||
+    } else if (changed && (bannerActive ||
+                           m_visible.load(std::memory_order_relaxed) ||
                            m_wantVisible.load(std::memory_order_relaxed))) {
+        if (bannerActive) {
+            m_screenRecordBannerPresented.store(false, std::memory_order_release);
+        }
         m_renderRequested.store(true, std::memory_order_release);
         wakeRender();
     }
@@ -996,14 +1036,17 @@ void GestureTrailOverlay::showStandaloneToast(const std::string& text, DWORD hol
     if (text.empty() || !m_hwnd) return;
     raiseZOrderForDraw();
     const uint64_t epoch = m_trailEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+    m_screenRecordBannerActive.store(false, std::memory_order_release);
+    m_screenRecordBannerPresented.store(false, std::memory_order_release);
     m_hideRequested.store(false, std::memory_order_release);
     m_pointQueue.clear();
     {
         std::lock_guard lock(m_trailMutex);
         m_points.clear();
         m_resultText = text;
+        m_screenRecordBannerText.clear();
         m_smoothPathGeometry.Reset();
-    m_cachedPathPointCount = 0;
+        m_cachedPathPointCount = 0;
     }
     m_isRecognized.store(true, std::memory_order_release);
     m_standaloneToastHoldMs.store(std::clamp<DWORD>(holdMs, 150, 3000), std::memory_order_release);
@@ -1019,9 +1062,102 @@ void GestureTrailOverlay::showStandaloneToast(const std::string& text, DWORD hol
     wakeRender();
 }
 
+void GestureTrailOverlay::setScreenRecordBanner(const std::string& bannerText) {
+    if (bannerText.empty()) {
+        m_screenRecordBannerActive.store(false, std::memory_order_release);
+        m_screenRecordBannerPresented.store(false, std::memory_order_release);
+        {
+            std::lock_guard lock(m_trailMutex);
+            m_screenRecordBannerText.clear();
+        }
+        hide();
+        return;
+    }
+    if (!m_hwnd) return;
+    raiseZOrderForDraw();
+    m_trailEpoch.fetch_add(1, std::memory_order_acq_rel);
+    m_standaloneToastMode.store(false, std::memory_order_release);
+    m_excessiveFade.store(false, std::memory_order_release);
+    m_hideRequested.store(false, std::memory_order_release);
+    m_fading.store(false, std::memory_order_release);
+    m_fadeClockStarted.store(false, std::memory_order_release);
+    m_fadeAlpha.store(1.0f, std::memory_order_release);
+    m_pulseIntensity.store(0.0f, std::memory_order_release);
+    m_strokeSurfaceLive.store(false, std::memory_order_release);
+    m_pointQueue.clear();
+    {
+        std::lock_guard lock(m_trailMutex);
+        m_points.clear();
+        m_resultText.clear();
+        m_screenRecordBannerText = bannerText;
+        m_smoothPathGeometry.Reset();
+        m_cachedPathPointCount = 0;
+    }
+    m_isRecognized.store(true, std::memory_order_release);
+    m_screenRecordBannerPresented.store(false, std::memory_order_release);
+    m_screenRecordBannerActive.store(true, std::memory_order_release);
+    m_themeDirty.store(true, std::memory_order_release);
+    m_dismissPrevious.store(false, std::memory_order_release);
+    m_strokeResetPending.store(true, std::memory_order_release);
+    m_wantVisible.store(true, std::memory_order_release);
+    m_renderRequested.store(true, std::memory_order_release);
+    wakeRender();
+}
+
+void GestureTrailOverlay::finishScreenRecordBanner(const std::string& capturedLabel) {
+    m_screenRecordBannerActive.store(false, std::memory_order_release);
+    m_screenRecordBannerPresented.store(false, std::memory_order_release);
+    bool hasPoints = false;
+    {
+        std::lock_guard lock(m_trailMutex);
+        m_screenRecordBannerText.clear();
+        hasPoints = !m_points.empty() || !m_pointQueue.empty();
+    }
+    if (capturedLabel.empty() || !m_hwnd) {
+        hide();
+        return;
+    }
+    if (hasPoints && m_fadeEnabled.load(std::memory_order_acquire) &&
+        m_drawTrailLine.load(std::memory_order_acquire) &&
+        m_showActionHint.load(std::memory_order_acquire)) {
+        endTrail(capturedLabel);
+        return;
+    }
+    showStandaloneToast(capturedLabel, 480);
+}
+
+void GestureTrailOverlay::clearTrailForScreenRecord() {
+    if (!m_screenRecordBannerActive.load(std::memory_order_acquire)) {
+        hide();
+        return;
+    }
+    m_trailEpoch.fetch_add(1, std::memory_order_acq_rel);
+    m_fading.store(false, std::memory_order_release);
+    m_fadeClockStarted.store(false, std::memory_order_release);
+    m_fadeAlpha.store(1.0f, std::memory_order_release);
+    m_pulseIntensity.store(0.0f, std::memory_order_release);
+    m_strokeSurfaceLive.store(false, std::memory_order_release);
+    m_pointQueue.clear();
+    {
+        std::lock_guard lock(m_trailMutex);
+        m_points.clear();
+        m_resultText.clear();
+        m_smoothPathGeometry.Reset();
+        m_cachedPathPointCount = 0;
+    }
+    m_isRecognized.store(true, std::memory_order_release);
+    m_screenRecordBannerPresented.store(false, std::memory_order_release);
+    m_strokeResetPending.store(true, std::memory_order_release);
+    m_wantVisible.store(true, std::memory_order_release);
+    m_renderRequested.store(true, std::memory_order_release);
+    wakeRender();
+}
+
 void GestureTrailOverlay::hide() {
     const uint64_t epoch = m_trailEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
     m_hideEpoch.store(epoch, std::memory_order_release);
+    m_screenRecordBannerActive.store(false, std::memory_order_release);
+    m_screenRecordBannerPresented.store(false, std::memory_order_release);
     m_standaloneToastMode.store(false, std::memory_order_release);
     m_excessiveFade.store(false, std::memory_order_release);
     m_fading.store(false, std::memory_order_release);
@@ -1038,6 +1174,8 @@ void GestureTrailOverlay::hide() {
 void GestureTrailOverlay::hideImmediateAndSync(DWORD timeoutMs) {
     const uint64_t epoch = m_trailEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
     m_hideEpoch.store(epoch, std::memory_order_release);
+    m_screenRecordBannerActive.store(false, std::memory_order_release);
+    m_screenRecordBannerPresented.store(false, std::memory_order_release);
     m_standaloneToastMode.store(false, std::memory_order_release);
     m_excessiveFade.store(false, std::memory_order_release);
     m_fading.store(false, std::memory_order_release);
@@ -1107,8 +1245,9 @@ void GestureTrailOverlay::applyHideOverlayState(uint64_t expectedEpoch) {
         m_pointQueue.clear();
         m_points.clear();
         m_resultText.clear();
+        m_screenRecordBannerText.clear();
         m_smoothPathGeometry.Reset();
-    m_cachedPathPointCount = 0;
+        m_cachedPathPointCount = 0;
     }
     if (isStale()) return;
     m_isRecognized.store(false);
@@ -2170,6 +2309,46 @@ bool GestureTrailOverlay::updateTextFormat(float dpiScale) {
     return true;
 }
 
+bool GestureTrailOverlay::updateBannerTextFormat(float dpiScale) {
+    dpiScale = std::clamp(dpiScale, 1.0f, 5.0f);
+    if (m_bannerTextFormat && std::abs(m_bannerTextScale - dpiScale) < 0.01f) return true;
+    if (!m_dwriteFactory) {
+        DWriteCreateFactory(
+            DWRITE_FACTORY_TYPE_SHARED,
+            __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(m_dwriteFactory.GetAddressOf()));
+    }
+    if (!m_dwriteFactory) return false;
+
+    const wchar_t* fontFamily = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
+    const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
+    ComPtr<IDWriteTextFormat> format;
+    const HRESULT hr = m_dwriteFactory->CreateTextFormat(
+        fontFamily,
+        nullptr,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL,
+        15.5f * dpiScale,
+        localeName,
+        format.GetAddressOf()
+    );
+    if (FAILED(hr) || !format) return false;
+    format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    tools3000::core::applyUiReadingDirection(format.Get());
+    ComPtr<IDWriteInlineObject> ellipsis;
+    if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(format.Get(), ellipsis.GetAddressOf())) && ellipsis) {
+        DWRITE_TRIMMING trimming{};
+        trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
+        format->SetTrimming(&trimming, ellipsis.Get());
+    }
+    m_bannerTextFormat = std::move(format);
+    m_bannerTextScale = dpiScale;
+    return true;
+}
+
 void GestureTrailOverlay::releaseD2DResources() {
     std::lock_guard lock(m_renderMutex);
     releaseD2DResourcesLocked();
@@ -2192,6 +2371,8 @@ void GestureTrailOverlay::releaseD2DResourcesLocked() {
     m_lineBrush.Reset();
     m_textFormat.Reset();
     m_textScale = 0.0f;
+    m_bannerTextFormat.Reset();
+    m_bannerTextScale = 0.0f;
     // Note: m_strokeStyle is a factory-created device-independent resource and is preserved
     m_renderTarget.Reset();
     // Factories are preserved across memory trims for zero-recreation failure
@@ -2345,7 +2526,8 @@ bool GestureTrailOverlay::renderToastToSurfaceLocked(
     int toastH,
     float toastScale,
     float fadeAlpha,
-    float pulseIntensity) {
+    float pulseIntensity,
+    bool isBannerMode) {
     if (!ctx.surface || !m_dcompDevice || !m_d2dContext) return false;
 
     POINT offset{};
@@ -2382,7 +2564,8 @@ bool GestureTrailOverlay::renderToastToSurfaceLocked(
         toastH,
         toastScale,
         fadeAlpha,
-        pulseIntensity);
+        pulseIntensity,
+        isBannerMode);
 
     hr = m_d2dContext->EndDraw();
     m_d2dContext->SetTarget(nullptr);
@@ -2407,14 +2590,17 @@ void GestureTrailOverlay::drawToastContentDirect(
     int toastH,
     float toastScale,
     float fadeAlpha,
-    float pulseIntensity) {
+    float pulseIntensity,
+    bool isBannerMode) {
     if (!rt) return;
 
     const tools3000::core::AccentColorRGB& trailRgb = m_cachedTrailRgb;
     const bool isLight = m_isLightTheme;
 
     const float resultScale = toastScale;
-    const bool hasTextFormat = updateTextFormat(resultScale);
+    const bool useBannerFmt = isBannerMode && !excessive;
+    const bool hasTextFormat = useBannerFmt ? updateBannerTextFormat(resultScale) : updateTextFormat(resultScale);
+    IDWriteTextFormat* activeTextFormat = useBannerFmt ? m_bannerTextFormat.Get() : m_textFormat.Get();
     const float centerX = static_cast<float>(toastW) * 0.5f;
     const float centerY = static_cast<float>(toastH) * 0.5f;
 
@@ -2454,35 +2640,39 @@ void GestureTrailOverlay::drawToastContentDirect(
     } else {
         const std::wstring wText = hasTextFormat
             ? tools3000::core::WinUtils::utf8ToWstring(resultText) : std::wstring{};
-        if (hasTextFormat && !wText.empty() && m_dwriteFactory) {
+        if (hasTextFormat && activeTextFormat && !wText.empty() && m_dwriteFactory) {
             ComPtr<IDWriteTextLayout> layout;
             m_dwriteFactory->CreateTextLayout(
                 wText.c_str(), static_cast<UINT32>(wText.length()),
-                m_textFormat.Get(),
+                activeTextFormat,
                 10000.0f, 1000.0f,
                 layout.GetAddressOf());
 
-            float boxW = 140.0f * resultScale;
-            float boxH = 58.0f * resultScale;
+            const float dotAreaW = useBannerFmt ? (22.0f * resultScale) : 0.0f;
+            float boxW = (useBannerFmt ? 240.0f : 140.0f) * resultScale;
+            float boxH = (useBannerFmt ? 44.0f : 58.0f) * resultScale;
             if (layout) {
                 layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 DWRITE_TEXT_METRICS metrics{};
                 if (SUCCEEDED(layout->GetMetrics(&metrics))) {
-                    float paddingX = 36.0f * resultScale;
-                    float paddingY = 16.0f * resultScale;
-                    boxW = (std::max)(std::ceil(metrics.width) + paddingX * 2.0f, 136.0f * resultScale);
-                    boxH = (std::max)(std::ceil(metrics.height) + paddingY * 2.0f, 58.0f * resultScale);
+                    const float paddingX = (useBannerFmt ? 24.0f : 36.0f) * resultScale;
+                    const float paddingY = (useBannerFmt ? 11.0f : 16.0f) * resultScale;
+                    boxW = (std::max)(std::ceil(metrics.width) + paddingX * 2.0f + dotAreaW,
+                                      (useBannerFmt ? 220.0f : 136.0f) * resultScale);
+                    boxH = (std::max)(std::ceil(metrics.height) + paddingY * 2.0f,
+                                      (useBannerFmt ? 44.0f : 58.0f) * resultScale);
                 }
             }
             const float maxSafeBoxW = (std::max)(136.0f * resultScale, static_cast<float>(toastW) - 12.0f * resultScale);
             boxW = (std::min)(boxW, maxSafeBoxW);
 
+            const float cornerRadius = useBannerFmt ? (boxH * 0.5f) : (16.0f * resultScale);
             D2D1_ROUNDED_RECT rrect = D2D1::RoundedRect(
                 D2D1::RectF(centerX - boxW / 2.0f, centerY - boxH / 2.0f,
                             centerX + boxW / 2.0f, centerY + boxH / 2.0f),
-                16.0f * resultScale, 16.0f * resultScale);
+                cornerRadius, cornerRadius);
 
             const bool isFading = m_fading.load(std::memory_order_relaxed);
             const bool isSuccess = (isRecognized || m_isRecognized.load(std::memory_order_relaxed));
@@ -2490,7 +2680,17 @@ void GestureTrailOverlay::drawToastContentDirect(
             D2D1_COLOR_F bgColor;
             D2D1_COLOR_F borderColor;
             D2D1_COLOR_F textColor;
-            if (isFading && isSuccess) {
+            if (useBannerFmt) {
+                if (m_isLightTheme) {
+                    bgColor = D2D1::ColorF(0.98f, 0.99f, 1.0f, 0.95f * fadeAlpha);
+                    borderColor = D2D1::ColorF(trailRgb.r, trailRgb.g, trailRgb.b, 0.72f * fadeAlpha);
+                    textColor = D2D1::ColorF(0.08f, 0.10f, 0.15f, 0.98f * fadeAlpha);
+                } else {
+                    bgColor = D2D1::ColorF(0.09f, 0.11f, 0.15f, 0.92f * fadeAlpha);
+                    borderColor = D2D1::ColorF(trailRgb.r, trailRgb.g, trailRgb.b, 0.78f * fadeAlpha);
+                    textColor = D2D1::ColorF(0.97f, 0.98f, 1.0f, 0.98f * fadeAlpha);
+                }
+            } else if (isFading && isSuccess) {
                 const auto pulseBg = computeSuccessPulseBgColor(trailRgb, pulseIntensity);
                 const float bgAlpha = (0.95f + 0.03f * pulseIntensity) * fadeAlpha;
                 bgColor = D2D1::ColorF(pulseBg.r, pulseBg.g, pulseBg.b, bgAlpha);
@@ -2519,7 +2719,7 @@ void GestureTrailOverlay::drawToastContentDirect(
             if (!ctx.textBrush) rt->CreateSolidColorBrush(textColor, ctx.textBrush.GetAddressOf());
             else ctx.textBrush->SetColor(textColor);
 
-            const float flashAlpha = (isFading && isSuccess)
+            const float flashAlpha = (!useBannerFmt && isFading && isSuccess)
                 ? computeSuccessPulseFlashAlpha(pulseIntensity, fadeAlpha) : 0.0f;
             if (flashAlpha > 0.005f) {
                 D2D1_COLOR_F flashColor = D2D1::ColorF(1.0f, 1.0f, 1.0f, flashAlpha);
@@ -2531,18 +2731,38 @@ void GestureTrailOverlay::drawToastContentDirect(
             if (flashAlpha > 0.005f && ctx.flashBrush) {
                 rt->FillRoundedRectangle(&rrect, ctx.flashBrush.Get());
             }
-            const float borderWidth = (isFading && isSuccess)
-                ? computeSuccessPulseBorderWidth(1.2f, pulseIntensity, resultScale)
-                : 1.2f * resultScale;
+            const float borderWidth = useBannerFmt
+                ? (1.5f * resultScale)
+                : ((isFading && isSuccess)
+                    ? computeSuccessPulseBorderWidth(1.2f, pulseIntensity, resultScale)
+                    : 1.2f * resultScale);
             if (ctx.borderBrush) rt->DrawRoundedRectangle(&rrect, ctx.borderBrush.Get(), borderWidth);
-            if (ctx.textBrush && m_textFormat) {
-                const float textPad = 14.0f * resultScale;
+
+            if (useBannerFmt) {
+                // 纯矢量 Direct2D 录制态指示圆点（零 Emoji）
+                const float dotCx = centerX - boxW / 2.0f + 22.0f * resultScale;
+                const float haloR = 7.5f * resultScale;
+                const float coreR = 4.2f * resultScale;
+                const D2D1_COLOR_F haloColor = D2D1::ColorF(0.94f, 0.27f, 0.27f, 0.26f * fadeAlpha);
+                const D2D1_COLOR_F coreColor = D2D1::ColorF(0.94f, 0.27f, 0.27f, 0.98f * fadeAlpha);
+                if (!ctx.excDotBrush) rt->CreateSolidColorBrush(haloColor, ctx.excDotBrush.GetAddressOf());
+                else ctx.excDotBrush->SetColor(haloColor);
+                if (ctx.excDotBrush) {
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, centerY), haloR, haloR), ctx.excDotBrush.Get());
+                    ctx.excDotBrush->SetColor(coreColor);
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, centerY), coreR, coreR), ctx.excDotBrush.Get());
+                }
+            }
+
+            if (ctx.textBrush && activeTextFormat) {
+                const float textPadLeft = (useBannerFmt ? 34.0f : 14.0f) * resultScale;
+                const float textPadRight = (useBannerFmt ? 18.0f : 14.0f) * resultScale;
                 rt->DrawText(
                     wText.c_str(),
                     static_cast<UINT32>(wText.size()),
-                    m_textFormat.Get(),
-                    D2D1::RectF(centerX - boxW / 2.0f + textPad, centerY - boxH / 2.0f,
-                                centerX + boxW / 2.0f - textPad, centerY + boxH / 2.0f),
+                    activeTextFormat,
+                    D2D1::RectF(centerX - boxW / 2.0f + textPadLeft, centerY - boxH / 2.0f,
+                                centerX + boxW / 2.0f - textPadRight, centerY + boxH / 2.0f),
                     ctx.textBrush.Get(),
                     D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
@@ -2865,10 +3085,12 @@ bool GestureTrailOverlay::render() {
 
     std::vector<TrailPoint> points;
     const bool standaloneToast = m_standaloneToastMode.load(std::memory_order_acquire);
-    const bool drawLine = !standaloneToast && m_drawTrailLine.load(std::memory_order_acquire);
-    const bool showHint = standaloneToast || m_showActionHint.load(std::memory_order_acquire);
+    const bool bannerMode = !standaloneToast && m_screenRecordBannerActive.load(std::memory_order_acquire);
+    const bool drawLine = !standaloneToast && (bannerMode || m_drawTrailLine.load(std::memory_order_acquire));
+    const bool showHint = standaloneToast || bannerMode || m_showActionHint.load(std::memory_order_acquire);
     std::string resultText;
-    const bool isRecognized = m_isRecognized.load(std::memory_order_relaxed);
+    std::string bannerText;
+    const bool isRecognized = bannerMode ? true : m_isRecognized.load(std::memory_order_relaxed);
     {
         std::lock_guard trailLock(m_trailMutex);
         // 消费无锁 SPSC 环形队列中由输入线程推入的新轨迹点 (必须在持有 m_trailMutex 保护下修改 m_points，彻底杜绝数据竞态)
@@ -2890,6 +3112,10 @@ bool GestureTrailOverlay::render() {
         if (drawLine && m_points.empty() && !showHint) return false;
         points = m_points;
         resultText = m_resultText;
+        bannerText = m_screenRecordBannerText;
+    }
+    if (bannerMode && resultText.empty()) {
+        resultText = bannerText;
     }
 
     POINT cursor{};
@@ -2916,13 +3142,15 @@ bool GestureTrailOverlay::render() {
     const RECT toastWork = pacing.rcWork;
     const float toastScale = pacing.dpiScale;
     const int toastCenterX = (toastWork.left + toastWork.right) / 2;
-    const int toastCenterY = toastWork.top +
-        static_cast<int>(static_cast<float>(toastWork.bottom - toastWork.top) * 0.82f);
+    const int toastCenterY = bannerMode
+        ? (toastWork.top + static_cast<int>(std::lround(44.0f * toastScale)))
+        : (toastWork.top + static_cast<int>(static_cast<float>(toastWork.bottom - toastWork.top) * 0.82f));
 
     const bool isExcessive = isGestureSpeechlessMarker(resultText);
     const bool shouldShowToast = isExcessive ||
         (showHint &&
-         (standaloneToast || shouldShowGestureResultToast(isRecognized, !resultText.empty(), false)));
+         (standaloneToast || (bannerMode && !resultText.empty()) ||
+          shouldShowGestureResultToast(isRecognized, !resultText.empty(), false)));
 
     // 惰性按需拉起 DirectComposition 硬件合成管线（仅在真正绘制轨迹或轻提示时构建，失败退避 5s 优雅回退 GDI）
     if (!m_compositorReady && (shouldShowToast || (drawLine && !points.empty()))) {
@@ -2932,7 +3160,7 @@ bool GestureTrailOverlay::render() {
         }
     }
 
-    // 纯文字轻提示模式（独立亮度 OSD 或用户关闭轨迹线但保留手势提示文字）
+    // 纯文字轻提示模式（独立亮度 OSD、全屏录制顶部横幅等待态，或用户关闭轨迹线但保留手势提示文字）
     if (!drawLine || points.empty()) {
         if (!shouldShowToast) {
             hideToastWindow();
@@ -2962,8 +3190,25 @@ bool GestureTrailOverlay::render() {
         }
         if (!m_compositorReady) {
             ensureGdiWindowReady();
-            const int estW = static_cast<int>(std::ceil(420.0f * toastScale));
-            const int estH = static_cast<int>(std::ceil(120.0f * toastScale));
+            int estW = static_cast<int>(std::ceil((bannerMode ? 760.0f : 420.0f) * toastScale));
+            int estH = static_cast<int>(std::ceil(120.0f * toastScale));
+            const bool fmtReady = bannerMode ? updateBannerTextFormat(toastScale) : updateTextFormat(toastScale);
+            IDWriteTextFormat* measureFmt = bannerMode ? m_bannerTextFormat.Get() : m_textFormat.Get();
+            if (!isExcessive && !resultText.empty() && fmtReady && measureFmt && m_dwriteFactory) {
+                const std::wstring wText = tools3000::core::WinUtils::utf8ToWstring(resultText);
+                ComPtr<IDWriteTextLayout> layout;
+                if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
+                        wText.c_str(), static_cast<UINT32>(wText.length()),
+                        measureFmt, 10000.0f, 1000.0f, layout.GetAddressOf())) && layout) {
+                    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                    DWRITE_TEXT_METRICS tm{};
+                    if (SUCCEEDED(layout->GetMetrics(&tm))) {
+                        const int maxWorkW = (std::max)(240, static_cast<int>(toastWork.right - toastWork.left) - 32);
+                        estW = (std::min)(maxWorkW, static_cast<int>(std::ceil(tm.width + 120.0f * toastScale)));
+                        estH = (std::max)(estH, static_cast<int>(std::ceil(tm.height + 56.0f * toastScale)));
+                    }
+                }
+            }
             bool dummyAlready = false;
             if (!fitSurface(toastCenterX - estW / 2, toastCenterY - estH / 2,
                             toastCenterX + estW / 2, toastCenterY + estH / 2,
@@ -2980,8 +3225,9 @@ bool GestureTrailOverlay::render() {
         const bool toastOk = presentToastLocked(
             resultText, true, isExcessive,
             toastCenterX, toastCenterY, toastScale,
-            standaloneToast ? 0.0f : m_pulseIntensity.load(std::memory_order_relaxed),
-            postPresentLayeredShow);
+            (standaloneToast || bannerMode) ? 0.0f : m_pulseIntensity.load(std::memory_order_relaxed),
+            postPresentLayeredShow,
+            bannerMode);
         if (m_compositorReady && m_dcompDevice && m_toastFrontCtx.surface) {
             m_dcompDevice->Commit();
             if (toastOk && m_hwnd) {
@@ -2993,6 +3239,9 @@ bool GestureTrailOverlay::render() {
         }
         if (toastOk) {
             m_visible.store(true, std::memory_order_release);
+            if (bannerMode) {
+                m_screenRecordBannerPresented.store(true, std::memory_order_release);
+            }
         }
         runDeferredWindowActions();
         return toastOk;
@@ -3007,19 +3256,21 @@ bool GestureTrailOverlay::render() {
         bottom = (std::max)(bottom, static_cast<int>(p.y) + 1 + safetyMargin);
     }
     if (!m_compositorReady && shouldShowToast) {
-        int estW = static_cast<int>(std::ceil(360.0f * toastScale));
+        int estW = static_cast<int>(std::ceil((bannerMode ? 760.0f : 360.0f) * toastScale));
         int estH = static_cast<int>(std::ceil(110.0f * toastScale));
-        if (!isExcessive && !resultText.empty() && updateTextFormat(toastScale) && m_dwriteFactory) {
+        const bool fmtReady = bannerMode ? updateBannerTextFormat(toastScale) : updateTextFormat(toastScale);
+        IDWriteTextFormat* measureFmt = bannerMode ? m_bannerTextFormat.Get() : m_textFormat.Get();
+        if (!isExcessive && !resultText.empty() && fmtReady && measureFmt && m_dwriteFactory) {
             const std::wstring wText = tools3000::core::WinUtils::utf8ToWstring(resultText);
             ComPtr<IDWriteTextLayout> layout;
             if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
                     wText.c_str(), static_cast<UINT32>(wText.length()),
-                    m_textFormat.Get(), 10000.0f, 1000.0f, layout.GetAddressOf())) && layout) {
+                    measureFmt, 10000.0f, 1000.0f, layout.GetAddressOf())) && layout) {
                 layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 DWRITE_TEXT_METRICS tm{};
                 if (SUCCEEDED(layout->GetMetrics(&tm))) {
                     const int maxWorkW = (std::max)(240, static_cast<int>(toastWork.right - toastWork.left) - 32);
-                    estW = (std::min)(maxWorkW, static_cast<int>(std::ceil(tm.width + 96.0f * toastScale)));
+                    estW = (std::min)(maxWorkW, static_cast<int>(std::ceil(tm.width + 120.0f * toastScale)));
                     estH = (std::max)(estH, static_cast<int>(std::ceil(tm.height + 56.0f * toastScale)));
                 }
             }
@@ -3100,8 +3351,9 @@ bool GestureTrailOverlay::render() {
     if (shouldShowToast) {
         toastOk = presentToastLocked(resultText, isRecognized, isExcessive,
                                      toastCenterX, toastCenterY, toastScale,
-                                     m_pulseIntensity.load(std::memory_order_relaxed),
-                                     postPresentLayeredShow);
+                                     bannerMode ? 0.0f : m_pulseIntensity.load(std::memory_order_relaxed),
+                                     postPresentLayeredShow,
+                                     bannerMode);
         if (m_compositorReady && m_toastFrontCtx.surface) {
             dcompTreeDirty = true;
         }
@@ -3138,20 +3390,28 @@ bool GestureTrailOverlay::render() {
 bool GestureTrailOverlay::presentToastLocked(const std::string& resultText, bool recognized,
                                              bool excessive, int toastCenterX, int toastCenterY,
                                              float toastScale, float pulseIntensity,
-                                             bool& outNeedLayeredShow) {
-    int toastW = static_cast<int>(std::ceil(220.0f * toastScale));
-    int toastH = static_cast<int>(std::ceil(104.0f * toastScale));
-    if (!excessive && !resultText.empty() && updateTextFormat(toastScale) && m_dwriteFactory) {
+                                             bool& outNeedLayeredShow,
+                                             bool isBannerMode) {
+    const bool useBannerFmt = isBannerMode && !excessive;
+    int toastW = static_cast<int>(std::ceil((useBannerFmt ? 280.0f : 220.0f) * toastScale));
+    int toastH = static_cast<int>(std::ceil((useBannerFmt ? 76.0f : 104.0f) * toastScale));
+    const bool fmtOk = useBannerFmt ? updateBannerTextFormat(toastScale) : updateTextFormat(toastScale);
+    IDWriteTextFormat* measureFmt = useBannerFmt ? m_bannerTextFormat.Get() : m_textFormat.Get();
+    if (!excessive && !resultText.empty() && fmtOk && measureFmt && m_dwriteFactory) {
         const std::wstring wText = tools3000::core::WinUtils::utf8ToWstring(resultText);
         ComPtr<IDWriteTextLayout> layout;
         if (SUCCEEDED(m_dwriteFactory->CreateTextLayout(
                 wText.c_str(), static_cast<UINT32>(wText.length()),
-                m_textFormat.Get(), 10000.0f, 1000.0f, layout.GetAddressOf())) && layout) {
+                measureFmt, 10000.0f, 1000.0f, layout.GetAddressOf())) && layout) {
             layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             DWRITE_TEXT_METRICS metrics{};
             if (SUCCEEDED(layout->GetMetrics(&metrics))) {
-                const float desiredBoxW = (std::max)(std::ceil(metrics.width) + 72.0f * toastScale, 136.0f * toastScale);
-                const float desiredBoxH = (std::max)(std::ceil(metrics.height) + 32.0f * toastScale, 58.0f * toastScale);
+                const float extraPadW = useBannerFmt ? (74.0f * toastScale) : (72.0f * toastScale);
+                const float extraPadH = useBannerFmt ? (22.0f * toastScale) : (32.0f * toastScale);
+                const float minBoxW = useBannerFmt ? (220.0f * toastScale) : (136.0f * toastScale);
+                const float minBoxH = useBannerFmt ? (44.0f * toastScale) : (58.0f * toastScale);
+                const float desiredBoxW = (std::max)(std::ceil(metrics.width) + extraPadW, minBoxW);
+                const float desiredBoxH = (std::max)(std::ceil(metrics.height) + extraPadH, minBoxH);
                 int reqW = static_cast<int>(std::ceil(desiredBoxW + 28.0f * toastScale));
                 int reqH = static_cast<int>(std::ceil(desiredBoxH + 28.0f * toastScale));
                 reqW = ((reqW + 63) / 64) * 64;
@@ -3200,7 +3460,7 @@ bool GestureTrailOverlay::presentToastLocked(const std::string& resultText, bool
         m_toastOriginX = toastCenterX - surfaceW / 2;
         m_toastOriginY = toastCenterY - surfaceH / 2;
 
-        if (renderToastToSurfaceLocked(m_toastBackCtx, resultText, recognized, excessive, surfaceW, surfaceH, toastScale, 1.0f, pulseIntensity)) {
+        if (renderToastToSurfaceLocked(m_toastBackCtx, resultText, recognized, excessive, surfaceW, surfaceH, toastScale, 1.0f, pulseIntensity, useBannerFmt)) {
             m_toastDcompVisual->SetContent(m_toastBackCtx.surface.Get());
             std::swap(m_toastFrontCtx, m_toastBackCtx);
             m_toastDcompSurface = m_toastFrontCtx.surface;
@@ -3247,7 +3507,8 @@ bool GestureTrailOverlay::presentToastLocked(const std::string& resultText, bool
                 toastH,
                 toastScale,
                 m_fadeAlpha,
-                pulseIntensity);
+                pulseIntensity,
+                useBannerFmt);
             m_renderTarget->SetTransform(D2D1::Matrix3x2F::Identity());
             if (SUCCEEDED(m_renderTarget->EndDraw())) {
                 ensurePremultipliedAlpha(m_memoryBits, m_width, m_height, m_memoryPitch);
@@ -3371,6 +3632,7 @@ void GestureTrailOverlay::handleDisplayChange() {
 
         if (dpiChanged) {
             m_textScale = 0.0f;
+            m_bannerTextScale = 0.0f;
         }
 
         if (plan.geometryChanged) {
@@ -3404,6 +3666,12 @@ void GestureTrailOverlay::handleDisplayChange() {
     if (m_displayDpiChangedPending.exchange(false, std::memory_order_acq_rel)) {
         std::lock_guard lock(m_renderMutex);
         m_textScale = 0.0f;
+        m_bannerTextScale = 0.0f;
+    }
+    if (m_screenRecordBannerActive.load(std::memory_order_acquire)) {
+        m_screenRecordBannerPresented.store(false, std::memory_order_release);
+        m_renderRequested.store(true, std::memory_order_release);
+        wakeRender();
     }
 
     m_displayChangeAppliedCount.fetch_add(1, std::memory_order_release);

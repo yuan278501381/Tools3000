@@ -46,6 +46,46 @@ using TrailRenderCallback = std::function<void(const std::vector<TrackPoint>& po
                                                 const std::vector<Direction>& directions)>;
 using PauseChangedCallback = std::function<bool(bool paused)>;
 
+/// 全屏屏幕直接绘制手势录制结果（与 GestureProfile 存储编码契约 100% 一致）
+struct ScreenRecordResult {
+    std::string code;          // 完整规则码，如 "TopEdge+WheelUp" / "D-R" / "Ctrl+Middle+L"
+    std::string bareCode;      // 纯动作码，如 "WheelUp" / "D-R" / "Click"
+    std::string edge;          // "none" | "top" | "bottom" | "left" | "right"
+    std::string triggerButton; // "right" | "middle" | "x1" | "x2" | "left"
+    bool hasCtrl = false;
+    bool hasAlt = false;
+    bool hasShift = false;
+    bool isWheel = false;
+    bool isClick = false;
+    std::string label;         // 人类可读本地化标签，如 "上边缘 · 滚轮上"
+};
+
+/// 全屏屏幕直接绘制手势录制选项
+struct ScreenRecordOptions {
+    static constexpr uint32_t kDefaultAllowedTriggerMask =
+        GestureTriggerMask::Right |
+        GestureTriggerMask::Middle |
+        GestureTriggerMask::X1 |
+        GestureTriggerMask::X2 |
+        GestureTriggerMask::Left |
+        GestureTriggerMask::AnyEdgeSlide |
+        GestureTriggerMask::AnyEdgeWheel |
+        GestureTriggerMask::AnyEdgeMiddleClick |
+        GestureTriggerMask::EdgeTopRight |
+        GestureTriggerMask::EdgeTopMiddle |
+        GestureTriggerMask::EdgeTopLeft;
+
+    uint32_t allowedTriggerMask = kDefaultAllowedTriggerMask;
+    bool allowButtonWheel = true;       // 允许按住鼠标键 + 滚轮
+    int timeoutMs = 30000;              // 无操作防挂死安全超时 (ms)，<=0 表示禁用（供单测）
+    bool watchEscapeKey = true;         // 看门狗监听 Esc 键取消
+    bool ownsTemporaryRuntime = false;  // 录制前引擎未运行，由本次录制临时拉起，结束后主线程自动回收
+    std::string hintText;               // 可选自定义顶部录制横幅文案（留空则采用默认本地化文案）
+};
+
+using ScreenRecordCallback = std::function<void(const ScreenRecordResult& result)>;
+using ScreenRecordCancelCallback = std::function<void(const std::string& reason)>;
+
 class GestureDispatchWorker;
 
 class GestureEngine {
@@ -74,6 +114,22 @@ public:
     /// 手势录制/绘图模式：打开手势录制界面时临时放行所有鼠标手势，绝不触发任何动作
     void setRecordingMode(bool recording);
     bool isRecordingMode() const { return m_recordingMode.load(); }
+
+    /// WGestures 2 风格全屏屏幕直接绘制手势录制态（复用真实识别管线，绝不执行动作、绝不弹出右键菜单）
+    bool startScreenRecord(ScreenRecordCallback onCaptured,
+                           ScreenRecordCancelCallback onCancelled = nullptr,
+                           const ScreenRecordOptions& options = {});
+    bool cancelScreenRecord(const std::string& reason = "cancelled");
+    bool isScreenRecording() const noexcept {
+        return m_screenRecordActive.load(std::memory_order_acquire);
+    }
+
+    /// 根据边缘、修饰键、触发键与裸动作码拼装标准化全屏录制结果与可读标签
+    static ScreenRecordResult buildScreenRecordResult(
+        ScreenEdgeZone edgeZone,
+        uint8_t modifiers,
+        MouseEventType triggerDown,
+        std::string_view bareCode);
 
     /// 触发按钮配置
     void setTriggerButton(const std::string& button);
@@ -232,6 +288,16 @@ private:
     /// 取消手势追踪
     void cancelTracking();
 
+    /// 全屏屏幕录制专用内部辅助方法（调用方须持 m_mutex）
+    void clearTrackingSessionFieldsLocked();
+    void updateScreenRecordTrackingLocked(const MouseEvent& event);
+    void endScreenRecordTrackingLocked(const MouseEvent& event, std::function<void()>& deferredCallback);
+    void cancelScreenRecordStrokeLocked();
+    void completeScreenRecordLocked(const ScreenRecordResult& result,
+                                    bool keepSuppressRelease,
+                                    std::function<void()>& deferredCallback);
+    void restoreStateAfterScreenRecordLocked();
+
     /// 在首次跨过最小识别距离或需要显示覆盖层时延迟激活轨迹覆盖层并回填起笔点（调用方须持 m_mutex）
     void activateOverlayIfNeededLocked(bool includeRecognizerPoints = false);
 
@@ -389,7 +455,20 @@ private:
 
     // 轨迹可视化
     TrailRenderCallback m_trailCallback;
+    ScreenRecordCallback m_screenRecordCallback;
+    ScreenRecordCancelCallback m_screenRecordCancelCallback;
     mutable std::mutex m_callbackMutex;
+
+    // 全屏屏幕直接绘制手势录制状态
+    std::atomic<bool> m_screenRecordActive{false};
+    std::atomic<bool> m_screenRecordSuppressReleaseActive{false};
+    bool m_screenRecordSuppressRelease = false;
+    bool m_screenRecordOwnsRuntime = false;
+    bool m_screenRecordEscWasDownOnStart = false;
+    ScreenRecordOptions m_screenRecordOptions{};
+    std::chrono::steady_clock::time_point m_screenRecordStartTime{};
+    std::chrono::steady_clock::time_point m_screenRecordLastActivityTime{};
+    std::chrono::steady_clock::time_point m_screenRecordSuppressSince{};
 
     // 触发按键 (默认右键)
     std::atomic<MouseEventType> m_triggerDown{MouseEventType::RightDown};
