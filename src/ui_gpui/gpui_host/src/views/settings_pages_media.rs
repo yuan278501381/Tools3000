@@ -47,8 +47,8 @@ use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
     elevated_card, flat_divider, friendly_backend_error, gradient_hero_card, kbd_cap, kbd_combo,
-    pulsing_status_pill, section_heading, segmented_item, segmented_track, status_pill,
-    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
+    pill_shadows, pulsing_status_pill, section_heading, segmented_item, segmented_track,
+    status_pill, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -4691,110 +4691,178 @@ impl SettingsAppView {
             "当前生效：Windows 系统内置 OCR"
         };
 
-        elevated_card(pal)
-            .p(px(16.0))
-            .gap(px(10.0))
+        let capability_tags: &[&str] = if using_ppocr {
+            &["50+ 语言混排", "代码与复杂表格", "100% 本地零上传"]
+        } else {
+            &["零额外体积", "系统原生离线", "可升级 PP-OCRv6 精修"]
+        };
+
+        gradient_hero_card(pal)
+            .p(px(18.0))
+            .gap(px(12.0))
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
                     .flex_wrap()
-                    .gap(px(10.0))
+                    .gap(px(14.0))
                     .child(
-                        v_flex()
+                        h_flex()
                             .flex_1()
-                            .min_w(px(240.0))
-                            .gap(px(4.0))
-                            .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .flex_wrap()
-                                    .child(lucide_svg("scan-text", 15.0).text_color(pal.accent_text))
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(effective_label),
-                                    )
-                                    .child(status_pill(
-                                        if available {
-                                            pal.success
-                                        } else {
-                                            pal.warning
-                                        },
-                                        if available { "引擎就绪" } else { "引擎不可用" },
-                                        pal,
-                                    )),
-                            )
+                            .min_w(px(260.0))
+                            .gap(px(13.0))
+                            .items_start()
                             .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .text_color(pal.text_muted)
-                                    .child(if deep_installed {
-                                        format!(
-                                            "本地离线 PP-OCRv6 已就绪（50 种常见语言 + 已装 {installed_packs}/4 个额外小语种扩展包），100% 本地推理零上传"
-                                        )
-                                    } else {
-                                        "未安装离线高精度 PP-OCRv6 模型（~30 MB）；下载后可显著提升照片、海报、复杂表格与代码小字的识别准确率".to_string()
-                                    }),
+                                    .size(px(42.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(11.0))
+                                    .bg(pal.accent_soft)
+                                    .border_1()
+                                    .border_color(pal.accent_border)
+                                    .shadow(pill_shadows(pal.dark))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(lucide_svg("scan-text", 20.0).text_color(pal.accent_text)),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(5.0))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .flex_wrap()
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child(effective_label),
+                                            )
+                                            .child(status_pill(
+                                                if available {
+                                                    pal.success
+                                                } else {
+                                                    pal.warning
+                                                },
+                                                if available { "引擎就绪" } else { "引擎不可用" },
+                                                pal,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.2))
+                                            .line_height(px(18.0))
+                                            .text_color(pal.text_secondary)
+                                            .child(if deep_installed {
+                                                format!(
+                                                    "本地离线 PP-OCRv6 已就绪（50 种常见语言 + 已装 {installed_packs}/4 个小语种扩展包），全程本地推理零隐私外传"
+                                                )
+                                            } else {
+                                                "下载 ~30 MB 离线 PP-OCRv6 模型，显著提升照片、海报、复杂表格与小字代码识别精度".to_string()
+                                            }),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .pt(px(2.0))
+                                            .gap(px(6.0))
+                                            .flex_wrap()
+                                            .children(capability_tags.iter().map(|tag| {
+                                                div()
+                                                    .px(px(8.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(99.0))
+                                                    .bg(pal.surface_bg)
+                                                    .border_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .text_size(px(11.8))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_muted)
+                                                    .child(*tag)
+                                            })),
+                                    ),
                             ),
                     )
-                    .child(if !deep_installed {
-                        std_button(
-                            "ocr-rec-dl-v6",
-                            if downloading {
-                                "正在下载 PP-OCRv6..."
-                            } else {
-                                "一键下载离线高精度 PP-OCRv6 (~30 MB)"
-                            },
-                            BTN_H_STANDARD,
-                        )
-                        .primary()
-                        .icon(t3k_btn_icon("download"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.active_sub_tab = "models".to_string();
-                            let already_dl = this
-                                .ocr_status
-                                .get("modelStatus")
-                                .unwrap_or(&this.ocr_status)
-                                .get("downloading")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                            if !already_dl {
-                                this.call_rpc_media_cb(
-                                    "ocr.downloadModel",
-                                    json!({ "tier": "mobile" }),
-                                    5000,
-                                    window,
-                                    cx,
-                                    |view, resp, _, cx| {
-                                        if let Some(ms) = resp.get("modelStatus").cloned() {
-                                            if let Some(obj) = view.ocr_status.as_object_mut() {
-                                                obj.insert("modelStatus".into(), ms);
-                                            }
-                                        }
-                                        view.toast_text =
-                                            Some(("已启动 PP-OCRv6 离线模型下载".into(), false));
-                                        view.ensure_ocr_model_poll_running(cx);
+                    .child(
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                std_button("ocr-rec-try-now", "立即截屏识字", BTN_H_STANDARD)
+                                    .outline()
+                                    .icon(t3k_btn_icon("scan-text"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.invoke_host_action(
+                                            "capture.startOcr",
+                                            json!({}),
+                                            "已启动截屏文字识别".to_string(),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(if !deep_installed {
+                                std_button(
+                                    "ocr-rec-dl-v6",
+                                    if downloading {
+                                        "正在下载 PP-OCRv6..."
+                                    } else {
+                                        "下载离线 PP-OCRv6 (~30 MB)"
                                     },
-                                );
+                                    BTN_H_STANDARD,
+                                )
+                                .primary()
+                                .icon(t3k_btn_icon("download"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.active_sub_tab = "models".to_string();
+                                    let already_dl = this
+                                        .ocr_status
+                                        .get("modelStatus")
+                                        .unwrap_or(&this.ocr_status)
+                                        .get("downloading")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    if !already_dl {
+                                        this.call_rpc_media_cb(
+                                            "ocr.downloadModel",
+                                            json!({ "tier": "mobile" }),
+                                            5000,
+                                            window,
+                                            cx,
+                                            |view, resp, _, cx| {
+                                                if let Some(ms) = resp.get("modelStatus").cloned() {
+                                                    if let Some(obj) = view.ocr_status.as_object_mut() {
+                                                        obj.insert("modelStatus".into(), ms);
+                                                    }
+                                                }
+                                                view.toast_text = Some((
+                                                    "已启动 PP-OCRv6 离线模型下载".into(),
+                                                    false,
+                                                ));
+                                                view.ensure_ocr_model_poll_running(cx);
+                                            },
+                                        );
+                                    } else {
+                                        this.ensure_ocr_model_poll_running(cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .into_any_element()
                             } else {
-                                this.ensure_ocr_model_poll_running(cx);
-                            }
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                    } else {
-                        std_button("ocr-rec-goto-models", "管理离线模型与小语种包", BTN_H_STANDARD)
-                            .outline()
-                            .icon(t3k_btn_icon("sliders-horizontal"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_sub_tab = "models".to_string();
-                                cx.notify();
-                            }))
-                            .into_any_element()
-                    }),
+                                std_button("ocr-rec-goto-models", "模型与语种包", BTN_H_STANDARD)
+                                    .outline()
+                                    .icon(t3k_btn_icon("sliders-horizontal"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_sub_tab = "models".to_string();
+                                        cx.notify();
+                                    }))
+                                    .into_any_element()
+                            }),
+                    ),
             )
     }
 
@@ -7211,6 +7279,8 @@ impl SettingsAppView {
             // 粘贴队列 3 步指引 + Windows 隐私安全避让微横幅
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .when(is_narrow, |d| d.flex_col())
                     .when(!is_narrow, |d| d.flex_row())
@@ -7218,6 +7288,7 @@ impl SettingsAppView {
                     .child(
                         h_flex()
                             .flex_1()
+                            .min_w_0()
                             .px(px(12.0))
                             .py(px(9.0))
                             .rounded(px(R_CARD))
@@ -7226,9 +7297,11 @@ impl SettingsAppView {
                             .border_color(pal.border_hairline)
                             .gap(px(8.0))
                             .items_start()
-                            .child(lucide_svg("info", 14.5).text_color(pal.accent_text))
+                            .child(lucide_svg("info", 14.5).flex_shrink_0().mt(px(1.5)).text_color(pal.accent_text))
                             .child(
                                 v_flex()
+                                    .flex_1()
+                                    .min_w_0()
                                     .gap(px(2.0))
                                     .child(
                                         div()
@@ -7239,6 +7312,7 @@ impl SettingsAppView {
                                     .child(
                                         div()
                                             .text_size(px(11.8))
+                                            .line_height(px(17.5))
                                             .text_color(pal.text_muted)
                                             .child("① Alt+Shift+Q 录制并依次 Ctrl+C 收集多项 → ② Alt+Q 顺序粘贴（不影响正常 Ctrl+V）→ ③ 或点悬浮胶囊一键 Tab 自动填表"),
                                     ),
@@ -7247,6 +7321,7 @@ impl SettingsAppView {
                     .child(
                         h_flex()
                             .flex_1()
+                            .min_w_0()
                             .px(px(12.0))
                             .py(px(9.0))
                             .rounded(px(R_CARD))
@@ -7255,9 +7330,11 @@ impl SettingsAppView {
                             .border_color(pal.border_hairline)
                             .gap(px(8.0))
                             .items_start()
-                            .child(lucide_svg("shield", 14.5).text_color(pal.success))
+                            .child(lucide_svg("shield", 14.5).flex_shrink_0().mt(px(1.5)).text_color(pal.success))
                             .child(
                                 v_flex()
+                                    .flex_1()
+                                    .min_w_0()
                                     .gap(px(2.0))
                                     .child(
                                         div()
@@ -7268,6 +7345,7 @@ impl SettingsAppView {
                                     .child(
                                         div()
                                             .text_size(px(11.8))
+                                            .line_height(px(17.5))
                                             .text_color(pal.text_muted)
                                             .child("原生遵循 Windows ExcludeClipboardContentFromMonitor 隐私标记，并默认避让 1Password / Bitwarden / KeePass 等密码软件"),
                                     ),

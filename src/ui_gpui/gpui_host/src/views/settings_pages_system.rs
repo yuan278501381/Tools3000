@@ -53,10 +53,10 @@ use crate::theme_bridge::{
 };
 use tools3000_win32_shell::probe_backdrop_capabilities;
 use crate::ui_primitives::{
-    elevated_card, flat_divider, gradient_hero_card, hotkey_recorder_slot, hotkey_recording_prompt,
-    kbd_cap, kbd_combo, mono_nav_icon, pipeline_flow_chips, section_heading, segmented_item,
-    segmented_track, status_pill, tools3000_brand_logo_framed, BTN_H_COMPACT, BTN_H_STANDARD,
-    R_CARD, R_CHIP, R_CONTROL,
+    elevated_card, flat_divider, gradient_hero_card, hotkey_empty_prompt, hotkey_recorder_slot,
+    hotkey_recording_prompt, kbd_cap, kbd_combo, mono_nav_icon, pipeline_flow_chips,
+    section_heading, segmented_item, segmented_track, status_pill, tools3000_brand_logo_framed,
+    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
 };
 use crate::window_shell::current_working_set_mb;
 
@@ -4299,7 +4299,6 @@ impl SettingsAppView {
                                             .child(
                                                 hotkey_recorder_slot(
                                                     SharedString::from(format!("hk-rec-{raw_name}")),
-                                                    172.0,
                                                     is_recording,
                                                     row.conflict,
                                                     pal,
@@ -4318,12 +4317,7 @@ impl SettingsAppView {
                                                     hotkey_recording_prompt("请按下组合键...", pal)
                                                         .into_any_element()
                                                 } else if row.shortcut.is_empty() {
-                                                    div()
-                                                        .text_size(px(12.0))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_muted)
-                                                        .whitespace_nowrap()
-                                                        .child("未绑定 · 点击录制")
+                                                    hotkey_empty_prompt("未绑定 · 点击录制", pal)
                                                         .into_any_element()
                                                 } else {
                                                     kbd_combo(&row.shortcut, pal).into_any_element()
@@ -4552,7 +4546,6 @@ impl SettingsAppView {
                             .child(
                                 hotkey_recorder_slot(
                                     SharedString::from(format!("ctx-hk-{sid}")),
-                                    172.0,
                                     is_rec,
                                     false,
                                     pal,
@@ -4571,13 +4564,7 @@ impl SettingsAppView {
                                     hotkey_recording_prompt("请按单键或组合键...", pal)
                                         .into_any_element()
                                 } else if cur.is_empty() {
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .whitespace_nowrap()
-                                        .child("未设置 · 点击录制")
-                                        .into_any_element()
+                                    hotkey_empty_prompt("未设置 · 点击录制", pal).into_any_element()
                                 } else {
                                     kbd_combo(&cur, pal).into_any_element()
                                 }),
@@ -4715,7 +4702,6 @@ impl SettingsAppView {
                             .child(
                                 hotkey_recorder_slot(
                                     "ctx-hk-srch-preview",
-                                    172.0,
                                     srch_recording,
                                     false,
                                     pal,
@@ -4734,13 +4720,7 @@ impl SettingsAppView {
                                     hotkey_recording_prompt("请按下快捷键...", pal)
                                         .into_any_element()
                                 } else if srch_prev_cur.is_empty() {
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .whitespace_nowrap()
-                                        .child("未设置 · 点击录制")
-                                        .into_any_element()
+                                    hotkey_empty_prompt("未设置 · 点击录制", pal).into_any_element()
                                 } else {
                                     kbd_combo(&srch_prev_cur, pal).into_any_element()
                                 }),

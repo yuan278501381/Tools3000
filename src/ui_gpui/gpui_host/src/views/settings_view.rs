@@ -57,10 +57,10 @@ use crate::theme_bridge::{
 };
 use crate::ui_primitives::{
     animated_page_enter, desktop_status_bar, elevated_card, flat_divider, floating_shadows,
-    friendly_backend_error, hotkey_recorder_slot, hotkey_recording_prompt, kbd_combo,
-    kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading, segmented_item,
-    segmented_track, BTN_H_COMFORT, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
-    TAB_H_STANDARD, TITLEBAR_H,
+    friendly_backend_error, hotkey_empty_prompt, hotkey_recorder_slot, hotkey_recording_prompt,
+    kbd_combo, kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading,
+    segmented_item, segmented_track, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
+    R_CONTROL, TAB_H_STANDARD, TITLEBAR_H,
 };
 use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
 
@@ -68,6 +68,8 @@ use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
 mod settings_modals;
 #[path = "settings_topbar.rs"]
 mod settings_topbar;
+#[path = "gesture_studio.rs"]
+pub(super) mod gesture_studio;
 #[path = "settings_pages_system.rs"]
 mod pages_system;
 #[path = "settings_pages_media.rs"]
@@ -682,6 +684,8 @@ pub struct SettingsAppView {
     pub(super) configured_engine: String,
     pub(super) elevated: bool,
     pub(super) toast_text: Option<(String, bool)>,
+    toast_last_key: Option<(String, bool)>,
+    toast_seq: u64,
     pub(super) reset_confirm_pending: bool,
 
     // ── 模块启停与后端域状态 ──
@@ -1090,6 +1094,8 @@ impl SettingsAppView {
             configured_engine: "gpui".into(),
             elevated: false,
             toast_text: None,
+            toast_last_key: None,
+            toast_seq: 0,
             reset_confirm_pending: false,
             active_plugins: default_active_plugins(),
             plugins_catalog: Vec::new(),
@@ -1407,12 +1413,33 @@ impl SettingsAppView {
                     self.fetch_rpc_into("picasa", "picasaViewer.getStatus", json!({}), cx);
                 }
             }
-            "gesture:stateChanged" | "gesture:scopeRulesChanged" => {
+            "gesture:stateChanged"
+            | "gesture:scopeRulesChanged"
+            | "gesture.stateChanged"
+            | "gesture.scopeRulesChanged" => {
                 if self.active_page == "gesture" {
                     self.fetch_rpc_into("gesture", "gesture.getState", json!({}), cx);
                     self.fetch_rpc_into("_gesture_profiles", "gesture.getProfiles", json!({}), cx);
                     self.fetch_rpc_into("_gesture_scopes", "gesture.getScopeRules", json!({}), cx);
                 }
+            }
+            "gesture:screenRecordCaptured" | "gesture.screenRecordCaptured" => {
+                self.ui_flags.insert("gst_screen_recording".into(), false);
+                self.ui_values.insert("gst_screen_record_captured".into(), payload);
+                self.gesture_editor_open = true;
+                self.toast_text = Some(("已捕获屏幕绘制的手势轨迹，已自动填入编辑器".into(), false));
+                cx.notify();
+            }
+            "gesture:screenRecordCancelled" | "gesture.screenRecordCancelled" => {
+                self.ui_flags.insert("gst_screen_recording".into(), false);
+                let reason = payload.get("reason").and_then(Value::as_str).unwrap_or("cancelled");
+                let msg = match reason {
+                    "escape" => "已按 Esc 退出全屏手势录制",
+                    "timeout" => "屏幕手势录制超时已自动退出",
+                    _ => "已取消屏幕手势录制",
+                };
+                self.toast_text = Some((msg.into(), false));
+                cx.notify();
             }
             "windowManager:stateChanged" | "windowManager:workspaceCaptured" => {
                 if self.active_page == "window_manager" || self.active_page == "performance" {
@@ -3419,7 +3446,7 @@ impl SettingsAppView {
                     )
                     .child(
                         div()
-                            .min_w(px(72.0))
+                            .min_w(px(52.0))
                             .h(px(28.0))
                             .px(px(10.0))
                             .rounded(px(R_CONTROL))
@@ -3488,7 +3515,7 @@ impl SettingsAppView {
                     )
                     .child(
                         div()
-                            .min_w(px(82.0))
+                            .min_w(px(60.0))
                             .h(px(28.0))
                             .px(px(10.0))
                             .rounded(px(R_CONTROL))
@@ -3545,6 +3572,94 @@ impl SettingsAppView {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.commit_setting(def, json!(next_val), cx);
                             }))
+                        }))
+                        .into_any_element()
+                } else if def.choices.len() >= 2 && def.choices.len() <= 4 {
+                    // 2~4 项长选项：等宽现代微晶单选卡片网格（左单选圆标 + 清晰标题 + 柔光选中态），彻底告别挤左边的扁平白框
+                    h_flex()
+                        .w_full()
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .items_stretch()
+                        .children(def.choices.iter().enumerate().map(|(idx, opt)| {
+                            let active = cur_s.eq_ignore_ascii_case(opt.value)
+                                || (cur_s.parse::<f64>().ok().zip(opt.value.parse::<f64>().ok()))
+                                    .map(|(a, b)| (a - b).abs() < 1e-6)
+                                    .unwrap_or(false);
+                            let next_val = opt.value;
+                            h_flex()
+                                .id(SharedString::from(format!("ch-{}-{idx}", def.id)))
+                                .flex_1()
+                                .min_w(px(176.0))
+                                .min_h(px(40.0))
+                                .px(px(12.0))
+                                .py(px(8.0))
+                                .gap(px(8.5))
+                                .items_center()
+                                .rounded(px(9.0))
+                                .cursor_pointer()
+                                .bg(if active {
+                                    pal.accent_soft
+                                } else {
+                                    pal.surface_elevated
+                                })
+                                .when(active, |el| {
+                                    el.border(px(1.5))
+                                        .border_color(pal.accent)
+                                        .shadow(pill_shadows(pal.dark))
+                                })
+                                .when(!active, |el| {
+                                    el.border_1()
+                                        .border_color(pal.border_subtle)
+                                        .hover(move |s| {
+                                            s.bg(pal.wash).border_color(pal.border_strong)
+                                        })
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.commit_setting(def, json!(next_val), cx);
+                                }))
+                                .child(
+                                    div()
+                                        .size(px(15.0))
+                                        .flex_shrink_0()
+                                        .rounded(px(99.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(if active {
+                                            pal.accent
+                                        } else {
+                                            gpui_kit::transparent_black()
+                                        })
+                                        .border_1()
+                                        .border_color(if active {
+                                            pal.accent
+                                        } else {
+                                            pal.border_strong
+                                        })
+                                        .when(active, |dot| {
+                                            dot.child(
+                                                lucide_svg("check", 9.5).text_color(pal.on_accent),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(12.4))
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(if active {
+                                            pal.accent_text
+                                        } else {
+                                            pal.text_primary
+                                        })
+                                        .child(opt.fallback_zh),
+                                )
                         }))
                         .into_any_element()
                 } else {
@@ -3607,7 +3722,6 @@ impl SettingsAppView {
                         row.child(
                             hotkey_recorder_slot(
                                 SharedString::from(format!("irec-{}", def.id)),
-                                126.0,
                                 is_rec_inline,
                                 false,
                                 pal,
@@ -3625,13 +3739,7 @@ impl SettingsAppView {
                             .child(if is_rec_inline {
                                 hotkey_recording_prompt("请按键... (Esc)", pal).into_any_element()
                             } else if cur_preview.trim().is_empty() {
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_muted)
-                                    .whitespace_nowrap()
-                                    .child("点击录制")
-                                    .into_any_element()
+                                hotkey_empty_prompt("点击录制", pal).into_any_element()
                             } else {
                                 kbd_combo(&cur_preview, pal).into_any_element()
                             }),
@@ -3862,7 +3970,6 @@ impl SettingsAppView {
                             .child(
                                 hotkey_recorder_slot(
                                     SharedString::from(format!("hk-slot-{}", def.id)),
-                                    148.0,
                                     is_rec,
                                     conflict.is_some(),
                                     pal,
@@ -3881,13 +3988,7 @@ impl SettingsAppView {
                                     hotkey_recording_prompt("请按下快捷键... (Esc 取消)", pal)
                                         .into_any_element()
                                 } else if raw.is_empty() {
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .whitespace_nowrap()
-                                        .child("未绑定 · 点击录制")
-                                        .into_any_element()
+                                    hotkey_empty_prompt("未绑定 · 点击录制", pal).into_any_element()
                                 } else {
                                     kbd_combo(raw, pal).into_any_element()
                                 }),
@@ -4496,6 +4597,28 @@ impl SettingsAppView {
             _ => None,
         }
     }
+    /// 自动监控 Toast 变更并派发一次性消隐定时器（普通 3.2s、错误 5.5s），根绝过时通知常驻右下角
+    fn sync_toast_auto_dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.toast_text != self.toast_last_key {
+            self.toast_last_key = self.toast_text.clone();
+            if let Some((_, is_err)) = &self.toast_text {
+                self.toast_seq = self.toast_seq.wrapping_add(1);
+                let seq = self.toast_seq;
+                let dur = Duration::from_millis(if *is_err { 5500 } else { 3200 });
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor().timer(dur).await;
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.toast_seq == seq {
+                            this.toast_text = None;
+                            this.toast_last_key = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+    }
 }
 
 impl Render for SettingsAppView {
@@ -4506,6 +4629,7 @@ impl Render for SettingsAppView {
             self.search_query = live_search;
         }
         self.drain_async_queues(window, cx);
+        self.sync_toast_auto_dismiss(cx);
 
         let viewport_w = window.viewport_size().width;
         let collapsed = self.sidebar_user_collapsed.unwrap_or(viewport_w < px(900.0));
@@ -4687,21 +4811,134 @@ impl Render for SettingsAppView {
                         ),
                 )
             })
-            // 展开/收起高级选项
+            // 高信息密度「更多可调选项」折叠揭示卡（附隐藏项真实中文名摘要，告别冰冷空长条）
             .when(query_res.hidden_advanced_count > 0 && !self.advanced_expanded, |c| {
+                let preview_filter = QueryFilter {
+                    page_id: &self.active_page,
+                    sub_tab: if page_tabs.is_empty() { "" } else { &self.active_sub_tab },
+                    search_query: &self.search_query,
+                    modified_only: self.modified_only,
+                    view_mode: self.view_mode,
+                    page_advanced_expanded: true,
+                };
+                let preview_out = query_settings(&self.domains, &i18n, &preview_filter);
+                let preview_names: Vec<&str> = preview_out
+                    .advanced_items
+                    .iter()
+                    .take(4)
+                    .map(|d| d.fallback_zh)
+                    .collect();
+                let more_suffix = if preview_out.advanced_items.len() > 4 {
+                    format!(" 等 {} 项", preview_out.advanced_items.len())
+                } else {
+                    String::new()
+                };
+                let preview_summary = if preview_names.is_empty() {
+                    "点击展开查看当前页面的全部进阶与细化配置".to_string()
+                } else {
+                    format!("包含：{join}{more_suffix}", join = preview_names.join(" · "))
+                };
                 c.child(
-                    std_button(
-                        "expand-advanced",
-                        format!("展开高级选项 ({} 项)", query_res.hidden_advanced_count),
-                        BTN_H_COMFORT,
-                    )
-                    .outline()
-                    .w_full()
-                    .icon(t3k_btn_icon("chevron-down"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.advanced_expanded = true;
-                        cx.notify();
-                    })),
+                    h_flex()
+                        .id("expand-advanced")
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .rounded(px(R_CARD))
+                        .bg(pal.surface_bg)
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .gap(px(12.0))
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(pal.wash).border_color(pal.border_strong))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.advanced_expanded = true;
+                            cx.notify();
+                        }))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(10.0))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .size(px(30.0))
+                                        .flex_shrink_0()
+                                        .rounded(px(8.0))
+                                        .bg(pal.surface_elevated)
+                                        .border_1()
+                                        .border_color(pal.border_hairline)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            lucide_svg("sliders-horizontal", 14.0)
+                                                .text_color(pal.text_secondary),
+                                        ),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(
+                                            h_flex()
+                                                .gap(px(7.0))
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.8))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(pal.text_primary)
+                                                        .child("展开更多可调选项"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px(px(6.5))
+                                                        .py(px(1.0))
+                                                        .rounded(px(99.0))
+                                                        .bg(pal.accent_soft)
+                                                        .text_size(px(10.8))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(pal.accent_text)
+                                                        .child(format!(
+                                                            "{} 项",
+                                                            query_res.hidden_advanced_count
+                                                        )),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.8))
+                                                .text_color(pal.text_muted)
+                                                .truncate()
+                                                .child(preview_summary),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .h(px(26.0))
+                                .px(px(10.0))
+                                .rounded(px(99.0))
+                                .bg(pal.surface_elevated)
+                                .border_1()
+                                .border_color(pal.border_subtle)
+                                .gap(px(4.0))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(px(11.8))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_secondary)
+                                        .child("展开"),
+                                )
+                                .child(lucide_svg("chevron-down", 12.5).text_color(pal.text_muted)),
+                        ),
                 )
             })
             .when(
@@ -4710,13 +4947,15 @@ impl Render for SettingsAppView {
                     && !matches!(self.view_mode, SettingsViewMode::Advanced),
                 |c| {
                     c.child(
-                        std_button("collapse-advanced", "收起高级选项", BTN_H_STANDARD)
-                            .ghost()
-                            .w_full()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.advanced_expanded = false;
-                                cx.notify();
-                            })),
+                        h_flex().w_full().justify_center().pt(px(2.0)).child(
+                            std_button("collapse-advanced", "收起更多选项", BTN_H_COMPACT)
+                                .ghost()
+                                .icon(t3k_btn_icon("chevron-up"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.advanced_expanded = false;
+                                    cx.notify();
+                                })),
+                        ),
                     )
                 },
             );
@@ -4855,39 +5094,43 @@ impl Render for SettingsAppView {
                                                     )
                                             }),
                                     )
-                                    // 子分页中性灰白分段条（彻底消灭大蓝块！）
+                                    // 紧凑高质感自适应子分页导航栏（左对齐聚焦节奏 + 精致底线分隔，彻底告别 1000px 空旷拉伸灰条）
                                     .when(!searching && !page_tabs.is_empty(), |col| {
                                         col.child(
-                                            div()
+                                            v_flex()
                                                 .w_full()
                                                 .max_w(px(canvas_max_w))
                                                 .mx_auto()
                                                 .px(px(if is_narrow { 20.0 } else { 28.0 }))
-                                                .pb(px(6.0))
+                                                .pb(px(4.0))
+                                                .gap(px(10.0))
                                                 .child(
-                                                    segmented_track(pal)
-                                                        .w_full()
-                                                        .children(page_tabs.iter().map(|tab| {
-                                                            let active = self.active_sub_tab == tab.id;
-                                                            let next_t = tab.id.to_string();
-                                                            segmented_icon_item(
-                                                                SharedString::from(format!("subtab-{}", tab.id)),
-                                                                tab_icon_name(tab.icon_id),
-                                                                tab.label_zh,
-                                                                active,
-                                                                TAB_H_STANDARD,
-                                                                pal,
-                                                            )
-                                                            .flex_1()
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.active_sub_tab = next_t.clone();
-                                                                this.main_scroll_handle
-                                                                    .set_offset(point(px(0.0), px(0.0)));
-                                                                this.page_anim_seq = this.page_anim_seq.wrapping_add(1);
-                                                                cx.notify();
-                                                            }))
-                                                        })),
-                                                ),
+                                                    h_flex().w_full().items_center().child(
+                                                        segmented_track(pal)
+                                                            .flex_wrap()
+                                                            .children(page_tabs.iter().map(|tab| {
+                                                                let active = self.active_sub_tab == tab.id;
+                                                                let next_t = tab.id.to_string();
+                                                                segmented_icon_item(
+                                                                    SharedString::from(format!("subtab-{}", tab.id)),
+                                                                    tab_icon_name(tab.icon_id),
+                                                                    tab.label_zh,
+                                                                    active,
+                                                                    TAB_H_STANDARD,
+                                                                    pal,
+                                                                )
+                                                                .px(px(14.0))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.active_sub_tab = next_t.clone();
+                                                                    this.main_scroll_handle
+                                                                        .set_offset(point(px(0.0), px(0.0)));
+                                                                    this.page_anim_seq = this.page_anim_seq.wrapping_add(1);
+                                                                    cx.notify();
+                                                                }))
+                                                            })),
+                                                    ),
+                                                )
+                                                .child(flat_divider(pal)),
                                         )
                                     })
                                     // 主滚动内容画布（切页/切子分页强制回顶，滚动条贴合纸张右侧，animated_page_enter 严禁加 size_full）

@@ -64,7 +64,7 @@ use crate::window_shell::{
 };
 
 const TITLE_SETTINGS: &str = "Tools3000 设置中心";
-const TITLE_SEARCH: &str = "Tools3000 全局秒搜";
+const TITLE_SEARCH: &str = "Tools3000 搜索";
 const TITLE_TODO: &str = TODO_WINDOW_TITLE;
 
 const TRAY_WIDTH_DIP: f32 = TRAY_DEFAULT_WIDTH_DIP;
@@ -895,6 +895,8 @@ fn main() {
                 .unwrap_or_else(|| if ipc_ok { "ipc".into() } else { "settings".into() });
 
             let initial_page = parse_flag_value("--page");
+            let initial_sub_tab = parse_flag_value("--sub-tab");
+            let initial_query = parse_flag_value("--query");
             let initial_todo_view = parse_flag_value("--todo-view");
             match open_mode.as_str() {
                 "todo" => {
@@ -924,7 +926,7 @@ fn main() {
                     );
                 }
                 "search" => {
-                    open_or_focus_search(wins.clone(), None, None, false, initial_dark, initial_accent.clone(), cx);
+                    open_or_focus_search(wins.clone(), initial_query.clone(), None, false, initial_dark, initial_accent.clone(), cx);
                 }
                 "tray" => {
                     toggle_tray_window(
@@ -960,13 +962,13 @@ fn main() {
                         wins.clone(),
                         diag.clone(),
                         initial_page.clone(),
-                        None,
+                        initial_sub_tab.clone(),
                         initial_dark,
                         initial_accent.clone(),
                         cx,
                     );
                     open_or_focus_todo(wins.clone(), None, None, initial_dark, initial_accent.clone(), cx);
-                    open_or_focus_search(wins.clone(), None, None, false, initial_dark, initial_accent.clone(), cx);
+                    open_or_focus_search(wins.clone(), initial_query.clone(), None, false, initial_dark, initial_accent.clone(), cx);
                 }
                 "ipc" => {
                     // 托管模式静默就绪等待主进程下发窗口指令
@@ -976,7 +978,7 @@ fn main() {
                         wins.clone(),
                         diag.clone(),
                         initial_page.clone(),
-                        None,
+                        initial_sub_tab.clone(),
                         initial_dark,
                         initial_accent.clone(),
                         cx,

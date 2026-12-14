@@ -26,6 +26,7 @@ use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette, Surfa
 /// 精密桌面控件高度令牌（对齐 Arke / Argus / Windows 11 原生桌面尺度）
 pub const BTN_H_COMPACT: f32 = 26.0;
 pub const BTN_H_STANDARD: f32 = 30.0;
+#[allow(dead_code)]
 pub const BTN_H_COMFORT: f32 = 32.0;
 pub const TAB_H_STANDARD: f32 = 28.0;
 #[allow(dead_code)]
@@ -530,11 +531,10 @@ pub fn kbd_combo_compact(combo: &str, pal: GpuiPalette) -> Div {
     row
 }
 
-/// 机械键盘内凹定位板录制槽（专用于快捷键一览、功能内热键、各设置页 HotkeyRow 与窗口管理热键）
-/// 36px 舒展凹槽配内阴影，让 24px 3D PBT 实体键帽自然浮起，彻底消除旧版白压白与上下挤边问题。
+/// 机械键盘内凹定位板录制槽（内容自适应宽度：紧贴内部 3D 实体键帽或提示文案自动伸缩，零多余空白）
+/// 34px 高 + 8.5px 同心外圆角 + 6.5px 紧致内边距，与 24px/6px 圆角 3D PBT 键帽构成完美同心贴合比例。
 pub fn hotkey_recorder_slot(
     id: impl Into<ElementId>,
-    min_w_px: f32,
     is_recording: bool,
     has_conflict: bool,
     pal: GpuiPalette,
@@ -585,10 +585,10 @@ pub fn hotkey_recorder_slot(
 
     div()
         .id(id)
-        .h(px(36.0))
-        .min_w(px(min_w_px))
-        .px(px(10.0))
-        .rounded(px(9.0))
+        .h(px(34.0))
+        .min_w(px(38.0))
+        .px(px(6.5))
+        .rounded(px(8.5))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -601,9 +601,10 @@ pub fn hotkey_recorder_slot(
         .hover(move |s| s.bg(hover_bg).border_color(pal.accent))
 }
 
-/// 录制槽内统一等待按键提示（键盘矢量图标 + 主色加粗提示文案）
+/// 录制槽内统一等待按键提示（键盘矢量图标 + 主色加粗提示文案 + 自适应水平内边距）
 pub fn hotkey_recording_prompt(text: &'static str, pal: GpuiPalette) -> Div {
     h_flex()
+        .px(px(4.5))
         .gap(px(6.0))
         .items_center()
         .child(lucide_svg("keyboard", 13.5).text_color(pal.accent_text))
@@ -615,6 +616,17 @@ pub fn hotkey_recording_prompt(text: &'static str, pal: GpuiPalette) -> Div {
                 .whitespace_nowrap()
                 .child(text),
         )
+}
+
+/// 录制槽内统一未绑定占位提示（自适应水平内边距，紧贴文案无多余留白）
+pub fn hotkey_empty_prompt(text: &'static str, pal: GpuiPalette) -> Div {
+    div()
+        .px(px(4.5))
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(pal.text_muted)
+        .whitespace_nowrap()
+        .child(text)
 }
 
 /// 将快捷键字符串统一规范为宽敞舒展的物理键帽文案（如 `"Ctrl+Shift+R"` -> `"Ctrl + Shift + R"`）

@@ -586,7 +586,7 @@ for ($i = 0; $i -lt 30; $i++) {
     # 2) GPUI 0.3.0 原生宿主模式：同目录托管的 Tools3000_GpuiHost.exe 持有可见搜索窗口
     foreach ($gpuiHost in @(Get-HarnessGpuiHosts)) {
         $gpuiCandidate = [LifecycleHarness]::FindVisibleByTitleContainsForProcess(
-            "Tools3000 全局秒搜", [uint32]$gpuiHost.Id)
+            "Tools3000 搜索", [uint32]$gpuiHost.Id)
         if ($gpuiCandidate -ne [IntPtr]::Zero) {
             $searchWindow = $gpuiCandidate
             $searchEngineKind = "GPUI"

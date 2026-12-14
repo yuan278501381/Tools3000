@@ -6,6 +6,19 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-14] GPUI 0.3.0 V14 自适应快捷键槽、Everything 级高密度搜索表格、WGestures 2 全屏手势直绘与动画工作台、设置页与 OCR 美学升级 (`exp/ui-gpui`)
+- **1. 内容自适应快捷键录制槽与 Flexbox 溢出治理 (`ui_primitives.rs`, `settings_view.rs`, `settings_pages_{system,control,media}.rs`)**：
+  - 将 `hotkey_recorder_slot` 由固定宽槽改为内容自适应（`h(34px) / min_w(38px) / px(6.5px)`）并同步收紧 `IntStepper`/`FloatStepper` 最小宽度，彻底消除短快捷键组合（如 `[Alt] + [V]`）两侧留白；
+  - 根治 GPUI/Taffy Flexbox 下双列提示卡缺少 `min_w_0()` 引发的内在宽度膨胀截断（历史剪贴板双信息卡修复为对称 50/50 换行），并将手势编辑器动作类型分段条收敛为左对齐贴合宽度。
+- **2. Everything 级高密度表格搜索与窗口更名 (`views/search_table.rs`, `views/search_view.rs`, `main.rs`, `window_shell.rs`, `scripts/verify_lifecycle.ps1`)**：
+  - 窗口标题正式统一为 **`Tools3000 搜索`**，右侧详情面板默认关闭（`inspector_open: false`）；
+  - 独立抽离 `search_table.rs` 表格引擎：8 列 SSOT（默认 4 列对齐 Everything：`名称 / 路径 / 大小 / 修改日期`；可选 `创建日期 / 扩展名 / 类型 / 匹配摘要`），支持表头全 7 列排序、弹性自适应列宽、8px `.cursor_col_resize()` 实时拖拽列宽、双击分隔线最佳列宽、表头右键/图标按钮 `.occlude()` 8 列选择器（含 `border_strong` 高对比未勾选框）及 `%LOCALAPPDATA%\Tools3000\search_columns.json` 持久化；新增 6 项单测。
+- **3. WGestures 2 原生全屏手势直绘（C++）与 GPU 动态手势动画工作台（Rust）(`GestureEngine.{h,cpp}`, `GestureTrailOverlay.{h,cpp}`, `PluginEntry.cpp`, `I18nLogCatalog.cpp`, `test_gesture_suite.cpp`, `views/gesture_studio.rs`, `settings_pages_control.rs`)**：
+  - C++ 层新增 `gesture.startScreenRecord` / `gesture.cancelScreenRecord` RPC 与 Direct2D 顶部居中磨砂录制浮条（遵守 FocusAssistAvoidance 避让顶部 4dp 边缘），支持在真实桌面任意位置及四条屏幕边缘直接划出轨迹/按住+滚轮/边缘滚轮/中侧键单击，自动抑制按住滚轮右键菜单、忽略普通左键点击、`Esc` 取消、30s 超时自愈，并通过 `MessageBridge::pushEvent` 推送 `gesture.screenRecordCaptured` / `gesture.screenRecordCancelled`；新增 5 项 C++ `GestureScreenRecordTest.*`（273/273 PASS）并全量登记 `I18nLogCatalog.cpp`（756/756 PASS）；
+  - Rust 层新增 `gesture_studio.rs`（GPU `PathBuilder` 渐进轨迹 + 描边指针滑行 + 滚轮双箭头 + 边缘辉光动画 + 2 项单测），为全部手势规则行（68×42）与 9 方向速查卡（56×38）提供实时动态演示；编辑器收敛为 2 步清爽布局（Step 1 188×96 动画舞台 + WGestures 2 屏幕直绘主按钮 + 默认折叠手动微调抽屉；Step 2 可展开 216px 单列可搜索内置命令选择器，彻底取代 51 键按钮墙并同步惠及键盘映射与屏幕触发角）。
+- **4. 设置页通用控件与「文本识别与翻译」美学升级 + Toast 自动淡出 (`settings_view.rs`, `settings_pages_media.rs`)**：
+  - 全站子页签收敛为紧凑左对齐胶囊，2~4 项长选项 `Choice` 升级为等宽现代 Radio Card，折叠区升级为带隐藏项名称预览的高信息量揭示卡，OCR Hero 卡升级为渐变微晶质感（含「立即截屏识字」入口并确保所有标签严格满足 `>= 11.8px` 字号底线）；新增 `sync_toast_auto_dismiss`（常规 3.2s / 错误 5.5s 自动关闭）彻底解决旧 Toast 滞留右下角问题；全量 44/44 Rust 单测、C++ 7 域单测、Defender 0 威胁、无缓存冒烟 6.93s、CAT-TIA 5/5 E2E 全绿并完成实机 150% DPI 填充态终审与安装。
+
 ### [2026-12-14] GPUI 0.3.0 V13 新手引导 5 步重铸、全应用 3D PBT 物理实体键帽 SSOT 体系与 To Do 详情步骤/双时间戳升级 (`exp/ui-gpui`)
 - **1. 新手引导 5 步画廊精修 (`settings_modals.rs`, `assets_icons.rs`)**：
   - Step 0 严格对齐旗舰参考图（`欢迎使用 Tools3000` 居中主标题 + 8 大白瓷微晶图标盒能力卡 + 补齐官方 Lucide `list-ordered.svg` + 顶部径向氛围光晕 + 右上 `跳过引导` + 右下 `下一步 >`），并通过外舞台内边距与卡片宽度微调在 150% DPI 下彻底消除单字孤行换行；
