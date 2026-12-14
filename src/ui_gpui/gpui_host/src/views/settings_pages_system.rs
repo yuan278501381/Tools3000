@@ -53,10 +53,10 @@ use crate::theme_bridge::{
 };
 use tools3000_win32_shell::probe_backdrop_capabilities;
 use crate::ui_primitives::{
-    elevated_card, flat_divider, gradient_hero_card, kbd_cap, kbd_combo,
-    mono_nav_icon, pipeline_flow_chips, section_heading, segmented_item, segmented_track,
-    status_pill, tools3000_brand_logo_framed, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
-    R_CONTROL,
+    elevated_card, flat_divider, gradient_hero_card, hotkey_recorder_slot, hotkey_recording_prompt,
+    kbd_cap, kbd_combo, mono_nav_icon, pipeline_flow_chips, section_heading, segmented_item,
+    segmented_track, status_pill, tools3000_brand_logo_framed, BTN_H_COMPACT, BTN_H_STANDARD,
+    R_CARD, R_CHIP, R_CONTROL,
 };
 use crate::window_shell::current_working_set_mb;
 
@@ -4223,9 +4223,9 @@ impl SettingsAppView {
 
                                 h_flex()
                                     .w_full()
-                                    .min_h(px(48.0))
+                                    .min_h(px(52.0))
                                     .px(px(16.0))
-                                    .py(px(10.0))
+                                    .py(px(8.0))
                                     .when(i > 0, |r| r.border_t_1().border_color(pal.divider))
                                     .items_center()
                                     .justify_between()
@@ -4297,71 +4297,56 @@ impl SettingsAppView {
                                                 )
                                             })
                                             .child(
-                                                div()
-                                                    .id(SharedString::from(format!("hk-rec-{raw_name}")))
-                                                    .h(px(28.0))
-                                                    .min_w(px(124.0))
-                                                    .px(px(10.0))
-                                                    .rounded(px(R_CONTROL))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .cursor_pointer()
-                                                    .bg(if is_recording {
-                                                        pal.accent_soft
-                                                    } else {
-                                                        pal.surface_elevated
-                                                    })
-                                                    .border_1()
-                                                    .border_color(if is_recording {
-                                                        pal.accent
-                                                    } else if row.conflict {
-                                                        pal.danger
-                                                    } else {
-                                                        pal.border_subtle
-                                                    })
-                                                    .hover(move |s| s.border_color(pal.accent))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if is_recording {
-                                                            this.cancel_hotkey_recording(cx);
-                                                        } else {
-                                                            this.begin_hotkey_recording(rec_name.clone(), cx);
-                                                        }
-                                                    }))
-                                                    .child(if is_recording {
-                                                        div()
-                                                            .text_size(px(12.0))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(pal.accent_text)
-                                                            .child("请按下组合键...")
-                                                            .into_any_element()
-                                                    } else if row.shortcut.is_empty() {
-                                                        div()
-                                                            .text_size(px(12.0))
-                                                            .text_color(pal.text_muted)
-                                                            .child("未绑定 · 点击录制")
-                                                            .into_any_element()
-                                                    } else {
-                                                        kbd_combo(&row.shortcut, pal).into_any_element()
-                                                    }),
-                                            )
-                                            .when(!row.shortcut.is_empty(), |r| {
-                                                r.child(
-                                                    flat_trash_button(
-                                                        SharedString::from(format!("hk-clr-{raw_name}")),
-                                                        "清空此快捷键",
-                                                        pal,
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.invoke_host_action_and_refresh(
-                                                            "hotkey.update",
-                                                            json!({ "name": clr_name, "shortcut": "" }),
-                                                            "已清空该快捷键绑定",
-                                                            "hotkeys",
-                                                            cx,
-                                                        );
-                                                    })),
+                                                hotkey_recorder_slot(
+                                                    SharedString::from(format!("hk-rec-{raw_name}")),
+                                                    172.0,
+                                                    is_recording,
+                                                    row.conflict,
+                                                    pal,
                                                 )
+                                                .tooltip(|w, cx| {
+                                                    Tooltip::new("点击录制或修改全局快捷键").build(w, cx)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if is_recording {
+                                                        this.cancel_hotkey_recording(cx);
+                                                    } else {
+                                                        this.begin_hotkey_recording(rec_name.clone(), cx);
+                                                    }
+                                                }))
+                                                .child(if is_recording {
+                                                    hotkey_recording_prompt("请按下组合键...", pal)
+                                                        .into_any_element()
+                                                } else if row.shortcut.is_empty() {
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_muted)
+                                                        .whitespace_nowrap()
+                                                        .child("未绑定 · 点击录制")
+                                                        .into_any_element()
+                                                } else {
+                                                    kbd_combo(&row.shortcut, pal).into_any_element()
+                                                }),
+                                            )
+                                            .child(if !row.shortcut.is_empty() {
+                                                flat_trash_button(
+                                                    SharedString::from(format!("hk-clr-{raw_name}")),
+                                                    "清空此快捷键",
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.invoke_host_action_and_refresh(
+                                                        "hotkey.update",
+                                                        json!({ "name": clr_name, "shortcut": "" }),
+                                                        "已清空该快捷键绑定",
+                                                        "hotkeys",
+                                                        cx,
+                                                    );
+                                                }))
+                                                .into_any_element()
+                                            } else {
+                                                div().w(px(26.0)).flex_shrink_0().into_any_element()
                                             }),
                                     )
                             })),
@@ -4565,43 +4550,37 @@ impl SettingsAppView {
                             .gap(px(6.0))
                             .items_center()
                             .child(
-                                div()
-                                    .id(SharedString::from(format!("ctx-hk-{sid}")))
-                                    .h(px(28.0))
-                                    .min_w(px(110.0))
-                                    .px(px(10.0))
-                                    .rounded(px(R_CONTROL))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .bg(if is_rec { pal.accent_soft } else { pal.surface_elevated })
-                                    .border_1()
-                                    .border_color(if is_rec { pal.accent } else { pal.border_subtle })
-                                    .hover(move |s| s.border_color(pal.accent))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if is_rec {
-                                            this.cancel_hotkey_recording(cx);
-                                        } else {
-                                            this.begin_inline_hotkey_recording(target_key.clone(), true, cx);
-                                        }
-                                    }))
-                                    .child(if is_rec {
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.accent_text)
-                                            .child("请按单键或组合键...")
-                                            .into_any_element()
-                                    } else if cur.is_empty() {
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(pal.text_muted)
-                                            .child("未设置")
-                                            .into_any_element()
+                                hotkey_recorder_slot(
+                                    SharedString::from(format!("ctx-hk-{sid}")),
+                                    172.0,
+                                    is_rec,
+                                    false,
+                                    pal,
+                                )
+                                .tooltip(|w, cx| {
+                                    Tooltip::new("点击录制单键或组合键").build(w, cx)
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if is_rec {
+                                        this.cancel_hotkey_recording(cx);
                                     } else {
-                                        kbd_combo(&cur, pal).into_any_element()
-                                    }),
+                                        this.begin_inline_hotkey_recording(target_key.clone(), true, cx);
+                                    }
+                                }))
+                                .child(if is_rec {
+                                    hotkey_recording_prompt("请按单键或组合键...", pal)
+                                        .into_any_element()
+                                } else if cur.is_empty() {
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .whitespace_nowrap()
+                                        .child("未设置 · 点击录制")
+                                        .into_any_element()
+                                } else {
+                                    kbd_combo(&cur, pal).into_any_element()
+                                }),
                             )
                             .when(modified, |r| {
                                 r.child(
@@ -4734,51 +4713,37 @@ impl SettingsAppView {
                             .gap(px(6.0))
                             .items_center()
                             .child(
-                                div()
-                                    .id("ctx-hk-srch-preview")
-                                    .h(px(28.0))
-                                    .min_w(px(110.0))
-                                    .px(px(10.0))
-                                    .rounded(px(R_CONTROL))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .bg(if srch_recording {
-                                        pal.accent_soft
+                                hotkey_recorder_slot(
+                                    "ctx-hk-srch-preview",
+                                    172.0,
+                                    srch_recording,
+                                    false,
+                                    pal,
+                                )
+                                .tooltip(|w, cx| {
+                                    Tooltip::new("点击录制快速预览快捷键").build(w, cx)
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if srch_recording {
+                                        this.cancel_hotkey_recording(cx);
                                     } else {
-                                        pal.surface_elevated
-                                    })
-                                    .border_1()
-                                    .border_color(if srch_recording {
-                                        pal.accent
-                                    } else {
-                                        pal.border_subtle
-                                    })
-                                    .hover(move |s| s.border_color(pal.accent))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if srch_recording {
-                                            this.cancel_hotkey_recording(cx);
-                                        } else {
-                                            this.begin_inline_hotkey_recording(srch_target.clone(), true, cx);
-                                        }
-                                    }))
-                                    .child(if srch_recording {
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.accent_text)
-                                            .child("请按下快捷键...")
-                                            .into_any_element()
-                                    } else if srch_prev_cur.is_empty() {
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(pal.text_muted)
-                                            .child("未设置")
-                                            .into_any_element()
-                                    } else {
-                                        kbd_combo(&srch_prev_cur, pal).into_any_element()
-                                    }),
+                                        this.begin_inline_hotkey_recording(srch_target.clone(), true, cx);
+                                    }
+                                }))
+                                .child(if srch_recording {
+                                    hotkey_recording_prompt("请按下快捷键...", pal)
+                                        .into_any_element()
+                                } else if srch_prev_cur.is_empty() {
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .whitespace_nowrap()
+                                        .child("未设置 · 点击录制")
+                                        .into_any_element()
+                                } else {
+                                    kbd_combo(&srch_prev_cur, pal).into_any_element()
+                                }),
                             )
                             .when(modified, |r| {
                                 r.child(

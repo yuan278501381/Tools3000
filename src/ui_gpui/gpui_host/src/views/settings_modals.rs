@@ -39,12 +39,13 @@ use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{
     detect_system_dark_mode, find_accent_spec, hex_alpha, normalize_accent_id,
-    set_current_surface_material, GpuiPalette, SurfaceMaterial, ACCENT_PRESETS, MATERIAL_PRESETS,
+    resolved_mono_font_family, set_current_surface_material, GpuiPalette, SurfaceMaterial,
+    ACCENT_PRESETS, MATERIAL_PRESETS,
 };
 use crate::ui_primitives::{
-    elevated_card, floating_shadows, friendly_backend_error, kbd_cap, kbd_combo, pill_shadows,
-    segmented_item, segmented_track, status_pill, tools3000_brand_logo, BTN_H_COMPACT,
-    BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
+    card_shadows, elevated_card, floating_shadows, friendly_backend_error, physical_keycap,
+    physical_syntax_keycap, pill_shadows, segmented_item, segmented_track, status_pill,
+    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
 };
 
 const GITHUB_RELEASES_URL: &str = "https://github.com/yuan278501381/Tools3000/releases";
@@ -324,6 +325,7 @@ impl SettingsAppView {
                 .id("global-modal-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .bg(hsla(0.0, 0.0, 0.0, if pal.dark { 0.62 } else { 0.36 }))
                 .flex()
                 .items_center()
@@ -2460,21 +2462,23 @@ impl SettingsAppView {
     ) -> impl IntoElement {
         const TOTAL_STEPS: u8 = 5;
         let step_idx = (step as usize).min((TOTAL_STEPS - 1) as usize);
+        let mono_font = resolved_mono_font_family(cx);
 
-        // 实时从 self.hotkeys_list 读取真实快捷键（纳入 Super Panel 与 Open To Do 新核心能力）
+        // 实时从 self.hotkeys_list 读取真实快捷键（按重要度与工作流关联性组织）
         let hk_search = self.resolve_live_onboarding_hotkey(&["Toggle Search", "Search"], "Alt+Space");
-        let hk_super = self.resolve_live_onboarding_hotkey(&["Super Panel", "Show Super Panel"], "Alt+Shift+Space");
-        let hk_todo = self.resolve_live_onboarding_hotkey(&["Open To Do", "Toggle To Do"], "Alt+Shift+D");
         let hk_clip = self.resolve_live_onboarding_hotkey(&["Toggle Clipboard", "Clipboard"], "Alt+V");
-        let hk_q_next = self.resolve_live_onboarding_hotkey(&["Paste Queue Next"], "Alt+Q");
-        let hk_q_rec = self.resolve_live_onboarding_hotkey(&["Toggle Paste Queue Recording"], "Alt+Shift+Q");
-        let hk_snap = self.resolve_live_onboarding_hotkey(&["WindowKit: Open Layout Editor"], "Win+Shift+~");
-        let hk_ws = self.resolve_live_onboarding_hotkey(&["WindowKit: Open Workspace Hub"], "Win+Ctrl+~");
         let hk_cap = self.resolve_live_onboarding_hotkey(&["Screenshot", "Capture"], "F1");
         let hk_pin = self.resolve_live_onboarding_hotkey(&["Pin Paste", "Paste as Pin"], "F3");
         let hk_ocr = self.resolve_live_onboarding_hotkey(&["OCR", "Text OCR"], "Ctrl+Shift+O");
         let hk_tr = self.resolve_live_onboarding_hotkey(&["Translate Selection", "Quick Translate"], "Alt+X");
+        let hk_rec = self.resolve_live_onboarding_hotkey(&["Record", "Screen Record"], "Ctrl+Shift+R");
         let hk_dlg = self.resolve_live_onboarding_hotkey(&["Dialog Quick Jump"], "Ctrl+G");
+        let hk_q_next = self.resolve_live_onboarding_hotkey(&["Paste Queue Next"], "Alt+Q");
+        let hk_q_rec = self.resolve_live_onboarding_hotkey(&["Toggle Paste Queue Recording"], "Alt+Shift+Q");
+        let hk_snap = self.resolve_live_onboarding_hotkey(&["WindowKit: Open Layout Editor"], "Win+Shift+~");
+        let hk_ws = self.resolve_live_onboarding_hotkey(&["WindowKit: Open Workspace Hub"], "Win+Ctrl+~");
+        let hk_super = self.resolve_live_onboarding_hotkey(&["Super Panel", "Show Super Panel"], "Alt+Shift+Space");
+        let hk_todo = self.resolve_live_onboarding_hotkey(&["Open To Do", "Toggle To Do"], "Alt+Shift+D");
         let hk_remote_flush = self
             .domains
             .get("remote")
@@ -2488,7 +2492,7 @@ impl SettingsAppView {
             .ui_strings
             .get("ob_showcase_tab")
             .cloned()
-            .unwrap_or_else(|| "workflows".to_string());
+            .unwrap_or_else(|| "windows".to_string());
 
         let ob_accent_canonical = normalize_accent_id(&self.onboarding_accent);
         let ob_accent_label = find_accent_spec(ob_accent_canonical).label_zh;
@@ -2516,6 +2520,16 @@ impl SettingsAppView {
                 _ => Hsla::from(rgb(0xF4F5F8)),
             }
         };
+        let icon_tile_bg = if pal.dark {
+            Hsla::from(rgb(0x252A38))
+        } else {
+            Hsla::from(rgb(0xFFFFFF))
+        };
+        let icon_tile_border = if pal.dark {
+            Hsla::from(rgb(0x363E52))
+        } else {
+            Hsla::from(rgb(0xE4E8F0))
+        };
 
         // 居中画廊式页头辅助（Step 0 独立大标题零副标题，其余步骤大标题 + 克制居中副标题）
         let gallery_header = |title: &'static str, subtitle: Option<&'static str>| {
@@ -2524,10 +2538,10 @@ impl SettingsAppView {
                 .items_center()
                 .text_center()
                 .gap(px(6.0))
-                .mb(px(if subtitle.is_some() { 20.0 } else { 24.0 }))
+                .mb(px(if subtitle.is_some() { 18.0 } else { 26.0 }))
                 .child(
                     div()
-                        .text_size(px(if subtitle.is_some() { 22.5 } else { 25.0 }))
+                        .text_size(px(if subtitle.is_some() { 22.5 } else { 25.5 }))
                         .font_weight(FontWeight::BOLD)
                         .text_color(pal.text_primary)
                         .child(title),
@@ -2545,41 +2559,58 @@ impl SettingsAppView {
         };
 
         let step_body: AnyElement = match step_idx {
-            // ── Step 0: 旗舰 4×2 竖版居中能力橱窗（纳入动作流与独立待办，严格控字零孤字换行）──
+            // ── Step 0: 严格对齐旗舰参考图 4×2 能力橱窗（纯白微晶图标盒 + 精准 8 大核心模块文案）──
             0 => {
                 let cards: &[(&str, &str, &str)] = &[
-                    ("search", "全局极速秒搜", "文件、正文、书签与命令一站毫秒检索"),
-                    ("camera", "截图贴图与录屏", "智能吸附、实况选字、离线 OCR 与运镜录屏"),
-                    ("zap", "动作流与超级面板", "选中文字或文件一键串联翻译与自动化"),
-                    ("square-check", "独立待办清单", "原生 WAL 零丢失存储，支持 MS To Do 导入"),
-                    ("mouse", "鼠标手势与改键", "分应用右键手势、边缘调音调亮与键盘重映射"),
-                    ("clipboard-list", "剪贴板与粘贴队列", "5000 条持久历史、顺序接力与 Tab 自动连填"),
-                    ("layout-grid", "磁吸分屏与工作区", "拖窗自动分屏、整套桌面快照与增强切窗"),
-                    ("folder-symlink", "对话助手与演示远控", "Ctrl+G 快跳目录、双击聚光灯与远控急救"),
+                    (
+                        "search",
+                        "全能秒搜",
+                        "文件、内容、书签、应用与命令一站聚合，毫秒级极速定位",
+                    ),
+                    (
+                        "camera",
+                        "截图、贴图与原位翻译",
+                        "智能标注贴图、长截图、多语离线 OCR、原位与全局划词翻译",
+                    ),
+                    (
+                        "mouse",
+                        "全局手势与边缘控制",
+                        "自定义鼠标手势、边缘触发与 Lua 脚本扩展，内置专业软件右键避让",
+                    ),
+                    (
+                        "list-ordered",
+                        "持久化剪贴板与粘贴队列",
+                        "跨重启不丢失，支持 Alt+Q 顺序接力粘贴、多行拆弹与 Tab 自动连填表单",
+                    ),
+                    (
+                        "layout-grid",
+                        "磁吸分屏与工作区快照",
+                        "拖窗按 Shift 磁吸分屏、一键捕获/恢复整套桌面工作区与增强 Alt+Tab",
+                    ),
+                    (
+                        "folder-symlink",
+                        "文件对话框快跳",
+                        "打开/保存框按 Ctrl+G 一键直达目录，支持内嵌即搜与路径记忆",
+                    ),
+                    (
+                        "video",
+                        "电影级自动运镜录屏",
+                        "点击自动平滑推拉、音轨波形剪辑与一键导出高清 MP4/GIF",
+                    ),
+                    (
+                        "cast",
+                        "演示放大与远控守护",
+                        "双击 Ctrl 电影级交互放大、聚光灯、按键回显与远控防卡键",
+                    ),
                 ];
                 v_flex()
                     .w_full()
                     .items_center()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .pb(px(14.0))
-                            .items_center()
-                            .justify_center()
-                            .gap(px(10.0))
-                            .child(tools3000_brand_logo(26.0))
-                            .child(
-                                div()
-                                    .text_size(px(23.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(pal.text_primary)
-                                    .child("欢迎使用 Tools3000"),
-                            ),
-                    )
+                    .child(gallery_header("欢迎使用 Tools3000", None))
                     .child(
                         v_flex()
                             .w_full()
-                            .max_w(px(796.0))
+                            .max_w(px(812.0))
                             .gap(px(11.0))
                             .children((0..2).map(|row_i| {
                                 h_flex()
@@ -2594,37 +2625,39 @@ impl SettingsAppView {
                                             .id(SharedString::from(format!("ob-feat-{idx}")))
                                             .flex_1()
                                             .min_w_0()
-                                            .h(px(154.0))
-                                            .px(px(13.0))
-                                            .py(px(16.0))
+                                            .min_h(px(158.0))
+                                            .px(px(9.0))
+                                            .py(px(15.0))
                                             .rounded(px(13.0))
                                             .bg(card_bg)
                                             .border_1()
                                             .border_color(pal.border_subtle)
-                                            .shadow(pill_shadows(pal.dark))
+                                            .shadow(card_shadows(pal.dark))
                                             .items_center()
                                             .justify_center()
                                             .text_center()
-                                            .gap(px(8.0))
+                                            .gap(px(8.5))
                                             .hover(move |s| {
                                                 s.border_color(pal.accent_border).bg(if pal.dark {
                                                     pal.wash_strong
                                                 } else {
-                                                    pal.surface_bg
+                                                    Hsla::from(rgb(0xFFFFFF))
                                                 })
                                             })
+                                            // 复刻参考图纯白微晶立体小方盒（细腻描边 + 轻影 + 主题色精致矢量图标）
                                             .child(
                                                 div()
-                                                    .size(px(38.0))
-                                                    .rounded(px(10.0))
-                                                    .bg(pal.accent_soft)
+                                                    .size(px(36.0))
+                                                    .rounded(px(9.5))
+                                                    .bg(icon_tile_bg)
                                                     .border_1()
-                                                    .border_color(pal.accent_border)
+                                                    .border_color(icon_tile_border)
+                                                    .shadow(pill_shadows(pal.dark))
                                                     .flex_shrink_0()
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .child(lucide_svg(ic, 18.0).text_color(pal.accent_text)),
+                                                    .child(lucide_svg(ic, 18.5).text_color(pal.accent_text)),
                                             )
                                             .child(
                                                 div()
@@ -2637,8 +2670,8 @@ impl SettingsAppView {
                                                 div()
                                                     .w_full()
                                                     .min_w_0()
-                                                    .text_size(px(11.8))
-                                                    .line_height(px(17.5))
+                                                    .text_size(px(12.0))
+                                                    .line_height(px(18.0))
                                                     .text_color(pal.text_muted)
                                                     .child(desc),
                                             )
@@ -2647,38 +2680,44 @@ impl SettingsAppView {
                     )
                     .into_any_element()
             }
-            // ── Step 1: 实时 12 项核心快捷键矩阵（克制多色语义图标 + 浅蓝微光前缀速查条）──
+            // ── Step 1: 按重要度与工作流关联性编排的 2×6 核心快捷键矩阵 + 逼真 3D 实体机械键帽 ──
+            //   Row 1: 最高频双入口（全局搜索 Alt+Space · 历史剪贴板 Alt+V）
+            //   Row 2: 视觉捕获双子星（区域截图 F1 · 直接贴图 F3）
+            //   Row 3: 识字翻译直连链（离线 OCR Ctrl+Shift+O · 划词/原位翻译 Alt+X）
+            //   Row 4: 录屏与文件快跳（电影级录屏 Ctrl+Shift+R · 对话框快跳 Ctrl+G）
+            //   Row 5: 粘贴队列成对键（顺序粘贴 Alt+Q · 连续录制 Alt+Shift+Q）
+            //   Row 6: 桌面分屏成对键（磁吸分屏 Win+Shift+~ · 工作区快照 Win+Ctrl+~）
             1 => {
                 let rows: Vec<(&str, u32, u32, &str, String)> = vec![
-                    ("search", 0x0067C0, 0x60A5FA, "全局快速搜索", hk_search.clone()),
-                    ("zap", 0x7C3AED, 0xA78BFA, "呼出超级动作面板", hk_super.clone()),
-                    ("square-check", 0x0D9488, 0x2DD4BF, "独立待办清单 (To Do)", hk_todo.clone()),
+                    ("search", 0x2563EB, 0x60A5FA, "全局快速搜索", hk_search.clone()),
                     ("clipboard-list", 0x0284C7, 0x38BDF8, "历史剪贴板", hk_clip.clone()),
-                    ("play", 0x059669, 0x34D399, "粘贴队列 · 顺序粘贴", hk_q_next.clone()),
-                    ("repeat", 0xE11D48, 0xFB7185, "粘贴队列 · 连续录制", hk_q_rec.clone()),
                     ("camera", 0x16A34A, 0x4ADE80, "区域截图与标注", hk_cap.clone()),
                     ("pin", 0xEA580C, 0xFB923C, "剪贴板直接贴图", hk_pin.clone()),
                     ("scan-text", 0xDB2777, 0xF472B6, "离线文字识别 (OCR)", hk_ocr.clone()),
-                    ("globe", 0x0891B2, 0x22D3EE, "划词 / 剪贴板翻译", hk_tr.clone()),
+                    ("globe", 0x0891B2, 0x22D3EE, "划词 / 原位翻译", hk_tr.clone()),
+                    ("video", 0xD97706, 0xFBBF24, "电影级区域录屏", hk_rec.clone()),
+                    ("folder-symlink", 0xCA8A04, 0xFCD34D, "文件对话框快跳", hk_dlg.clone()),
+                    ("list-ordered", 0x059669, 0x34D399, "粘贴队列 · 顺序粘贴", hk_q_next.clone()),
+                    ("play", 0xE11D48, 0xFB7185, "粘贴队列 · 连续录制", hk_q_rec.clone()),
                     ("layout-grid", 0x4F46E5, 0x818CF8, "磁吸分屏 · 布局编辑", hk_snap.clone()),
-                    ("folder-symlink", 0xCA8A04, 0xFBBF24, "文件对话框快跳", hk_dlg.clone()),
+                    ("app-window", 0x7C3AED, 0xA78BFA, "工作区快照面板", hk_ws.clone()),
                 ];
                 v_flex()
                     .w_full()
                     .items_center()
                     .child(gallery_header(
                         "核心快捷键一图掌握",
-                        Some("所有键位均实时同步自您当前的真实配置，随时可在「快捷键一览」自由调整"),
+                        Some("按日常高频与工作流顺序排列，所有键位实时同步自您的真实配置，随时可在「快捷键一览」调整"),
                     ))
                     .child(
                         v_flex()
                             .w_full()
-                            .max_w(px(760.0))
+                            .max_w(px(768.0))
                             .gap(px(12.0))
                             .child(
                                 v_flex()
                                     .w_full()
-                                    .gap(px(8.0))
+                                    .gap(px(8.5))
                                     .children((0..6).map(|r_i| {
                                         let render_cell = |idx: usize| {
                                             let (ic, l_hex, d_hex, lbl, ref combo) = rows[idx];
@@ -2687,34 +2726,35 @@ impl SettingsAppView {
                                                 .id(SharedString::from(format!("ob-hk-{idx}")))
                                                 .flex_1()
                                                 .min_w_0()
-                                                .h(px(40.0))
+                                                .h(px(42.0))
                                                 .px(px(13.0))
-                                                .rounded(px(10.0))
+                                                .rounded(px(10.5))
                                                 .bg(card_bg)
                                                 .border_1()
                                                 .border_color(pal.border_subtle)
-                                                .shadow(pill_shadows(pal.dark))
+                                                .shadow(card_shadows(pal.dark))
                                                 .hover(move |s| {
                                                     s.border_color(pal.accent_border).bg(pal.accent_soft)
                                                 })
                                                 .items_center()
                                                 .justify_between()
-                                                .gap(px(8.0))
+                                                .gap(px(10.0))
                                                 .child(
                                                     h_flex()
-                                                        .gap(px(8.0))
+                                                        .gap(px(8.5))
                                                         .items_center()
                                                         .min_w_0()
-                                                        .child(lucide_svg(ic, 14.5).text_color(fg))
+                                                        .child(lucide_svg(ic, 15.0).text_color(fg))
                                                         .child(
                                                             div()
-                                                                .text_size(px(12.5))
+                                                                .truncate()
+                                                                .text_size(px(12.6))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_primary)
                                                                 .child(lbl),
                                                         ),
                                                 )
-                                                .child(kbd_combo(combo, pal))
+                                                .child(physical_keycap(combo, mono_font.clone(), pal))
                                         };
                                         h_flex()
                                             .w_full()
@@ -2728,7 +2768,7 @@ impl SettingsAppView {
                                 h_flex()
                                     .w_full()
                                     .px(px(14.0))
-                                    .py(px(10.0))
+                                    .py(px(9.5))
                                     .rounded(px(11.0))
                                     .bg(pal.accent_soft)
                                     .border_1()
@@ -2752,18 +2792,18 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         h_flex()
-                                            .gap(px(5.5))
+                                            .gap(px(6.0))
                                             .items_center()
                                             .flex_wrap()
-                                            .child(kbd_cap("app:", pal))
-                                            .child(kbd_cap("bm:", pal))
-                                            .child(kbd_cap("cmd:", pal))
-                                            .child(kbd_cap("content:", pal))
-                                            .child(div().text_size(px(11.8)).text_color(pal.text_muted).child("+"))
-                                            .child(kbd_cap("Alt+P / Space", pal))
+                                            .child(physical_syntax_keycap("app:", false, mono_font.clone(), pal))
+                                            .child(physical_syntax_keycap("bm:", false, mono_font.clone(), pal))
+                                            .child(physical_syntax_keycap("cmd:", false, mono_font.clone(), pal))
+                                            .child(physical_syntax_keycap("content:", false, mono_font.clone(), pal))
+                                            .child(div().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(pal.text_muted).child("+"))
+                                            .child(physical_syntax_keycap("Space", true, mono_font.clone(), pal))
                                             .child(
                                                 div()
-                                                    .text_size(px(11.8))
+                                                    .text_size(px(12.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
                                                     .child("QuickLook 预览"),
@@ -2773,7 +2813,7 @@ impl SettingsAppView {
                     )
                     .into_any_element()
             }
-            // ── Step 2: 手势与高频场景双翼实战展厅（右翼升级为 4 联 Tab：动作流与待办 / 分屏 / 粘贴队列 / 演示远控）──
+            // ── Step 2: 手势与高频场景双翼实战展厅（分屏工作区 / 粘贴队列 / 演示与远控 / 动作流与待办）──
             2 => {
                 let gestures: &[(&str, &str)] = &[
                     ("↓", "最小化窗口"),
@@ -2784,15 +2824,9 @@ impl SettingsAppView {
                     ("→ ↓", "恢复关闭标签"),
                 ];
                 let tab_items: Vec<(&str, u32, u32, String, Option<String>)> = match showcase_tab.as_str() {
-                    "windows" => vec![
-                        ("layout-grid", 0x4F46E5, 0x818CF8, "拖窗时按住 Shift 或右键磁吸分区，随时定制多屏网格布局".into(), Some(hk_snap.clone())),
-                        ("app-window", 0x7C3AED, 0xA78BFA, "一键快照当前打开应用与窗口排布，随时整套恢复桌面工作区".into(), Some(hk_ws.clone())),
-                        ("layers", 0x0284C7, 0x38BDF8, "Quick Switch 增强 Alt+Tab 支持拼音搜窗、置顶、透明度与托盘收纳".into(), None),
-                        ("zap", 0x059669, 0x34D399, "独立纯 Rust 引擎仅占约 0.6 MB，停用即零后台开销".into(), None),
-                    ],
                     "queue" => vec![
                         ("play", 0xE11D48, 0xFB7185, "开启连续录制后，多次 Ctrl+C 将自动按顺序排队装弹".into(), Some(hk_q_rec.clone())),
-                        ("clipboard-list", 0x059669, 0x34D399, "在目标表单逐条顺序粘贴，普通 Ctrl+V 完全不受影响".into(), Some(hk_q_next.clone())),
+                        ("list-ordered", 0x059669, 0x34D399, "在目标表单逐条顺序粘贴，普通 Ctrl+V 完全不受影响".into(), Some(hk_q_next.clone())),
                         ("layers", 0x0284C7, 0x38BDF8, "剪贴板支持多行文本一键拆弹入队，悬浮胶囊点击「Tab 连填」自动跳格".into(), None),
                         ("sparkles", 0xD97706, 0xFBBF24, "零抢焦点悬浮胶囊实时预览下一条，点击红标 REC 随时停录或清空".into(), None),
                     ],
@@ -2802,12 +2836,18 @@ impl SettingsAppView {
                         ("cast", 0x4F46E5, 0x818CF8, "远控客户端（RDP / RustDesk / ToDesk / 向日葵）获焦时自动让出热键".into(), None),
                         ("rotate-ccw", 0xDC2626, 0xF87171, "修饰键卡死时一键 11 通道应急冲刷释放全部卡键状态".into(), Some(hk_remote_flush.clone())),
                     ],
-                    // 默认优先展示全新旗舰能力：动作流与独立待办
-                    _ => vec![
+                    "workflows" => vec![
                         ("zap", 0x7C3AED, 0xA78BFA, "超级动作面板：选中文字或文件一键呼出动作流，支持无弹窗原位翻译替换".into(), Some(hk_super.clone())),
                         ("sliders-horizontal", 0x0067C0, 0x60A5FA, "自由编排工作流：将截图、OCR、翻译、短语与系统命令按快捷键或手势任意串联".into(), None),
                         ("square-check", 0x059669, 0x34D399, "独立任务栏待办：原生纯 Rust + WAL 零丢失存储，支持我的一天、循环与子步骤".into(), Some(hk_todo.clone())),
                         ("download", 0xD97706, 0xFBBF24, "Microsoft To Do 一键无损迁移：自动探测本机数据库，100% 保留清单与任务原序".into(), None),
+                    ],
+                    // 默认首发「分屏与工作区」，紧承首页核心能力矩阵
+                    _ => vec![
+                        ("layout-grid", 0x4F46E5, 0x818CF8, "拖窗时按住 Shift 或右键磁吸分区，随时定制多屏网格布局".into(), Some(hk_snap.clone())),
+                        ("app-window", 0x7C3AED, 0xA78BFA, "一键快照当前打开应用与窗口排布，随时整套恢复桌面工作区".into(), Some(hk_ws.clone())),
+                        ("layers", 0x0284C7, 0x38BDF8, "Quick Switch 增强 Alt+Tab 支持拼音搜窗、置顶、透明度与托盘收纳".into(), None),
+                        ("zap", 0x059669, 0x34D399, "独立纯 Rust 引擎仅占约 1 MB，停用即零后台开销".into(), None),
                     ],
                 };
 
@@ -2816,7 +2856,7 @@ impl SettingsAppView {
                     .items_center()
                     .child(gallery_header(
                         "手势操控与高频场景实战",
-                        Some("按住鼠标右键划动手势，并在右侧探索动作流、独立待办、分屏与粘贴队列"),
+                        Some("按住鼠标右键划动手势，并在右侧探索分屏工作区、粘贴队列、演示远控与动作流待办"),
                     ))
                     .child(
                         h_flex()
@@ -2834,7 +2874,7 @@ impl SettingsAppView {
                                     .bg(card_bg)
                                     .border_1()
                                     .border_color(pal.border_subtle)
-                                    .shadow(pill_shadows(pal.dark))
+                                    .shadow(card_shadows(pal.dark))
                                     .gap(px(10.0))
                                     .child(
                                         h_flex()
@@ -2920,7 +2960,7 @@ impl SettingsAppView {
                                             ),
                                     ),
                             )
-                            // 右翼：4 联场景实战展厅（动作流与待办 / 分屏工作区 / 粘贴队列 / 演示远控）
+                            // 右翼：4 联场景实战展厅（分屏工作区 / 粘贴队列 / 演示与远控 / 动作流与待办）
                             .child(
                                 v_flex()
                                     .flex_1()
@@ -2930,15 +2970,15 @@ impl SettingsAppView {
                                     .bg(card_bg)
                                     .border_1()
                                     .border_color(pal.border_subtle)
-                                    .shadow(pill_shadows(pal.dark))
+                                    .shadow(card_shadows(pal.dark))
                                     .gap(px(10.0))
                                     .child(
                                         segmented_track(pal).w_full().children(
                                             [
-                                                ("workflows", "动作流与待办"),
                                                 ("windows", "分屏工作区"),
                                                 ("queue", "粘贴队列"),
                                                 ("present", "演示与远控"),
+                                                ("workflows", "动作流与待办"),
                                             ]
                                             .into_iter()
                                             .map(|(tid, lbl)| {
@@ -3005,7 +3045,9 @@ impl SettingsAppView {
                                                                     .child(txt),
                                                             ),
                                                     )
-                                                    .when_some(kbd_opt, |row, combo| row.child(kbd_combo(&combo, pal)))
+                                                    .when_some(kbd_opt, |row, combo| {
+                                                        row.child(physical_keycap(&combo, mono_font.clone(), pal))
+                                                    })
                                             })),
                                     ),
                             ),
@@ -3478,7 +3520,7 @@ impl SettingsAppView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .px(px(32.0))
+                    .px(px(26.0))
                     .pt(px(36.0))
                     .pb(px(10.0))
                     .items_center()
@@ -3530,22 +3572,56 @@ impl SettingsAppView {
                                 )
                             })
                             .child(if step_idx < (TOTAL_STEPS - 1) as usize {
-                                std_button("ob-next", "下一步", BTN_H_STANDARD)
-                                    .primary()
-                                    .icon(t3k_btn_icon("chevron-right"))
+                                h_flex()
+                                    .id("ob-next")
+                                    .h(px(34.0))
+                                    .px(px(16.0))
+                                    .rounded(px(9.0))
+                                    .bg(pal.accent)
+                                    .hover(move |s| s.opacity(0.90))
+                                    .shadow(pill_shadows(pal.dark))
+                                    .cursor_pointer()
+                                    .items_center()
+                                    .gap(px(5.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.active_modal = Some(ActiveModal::Onboarding {
                                             step: (step_idx + 1) as u8,
                                         });
                                         cx.notify();
                                     }))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.on_accent)
+                                            .child("下一步"),
+                                    )
+                                    .child(lucide_svg("chevron-right", 14.5).text_color(pal.on_accent))
+                                    .into_any_element()
                             } else {
-                                std_button("ob-finish", "开始使用 Tools3000", BTN_H_STANDARD)
-                                    .primary()
-                                    .icon(t3k_btn_icon("check"))
+                                h_flex()
+                                    .id("ob-finish")
+                                    .h(px(34.0))
+                                    .px(px(18.0))
+                                    .rounded(px(9.0))
+                                    .bg(pal.accent)
+                                    .hover(move |s| s.opacity(0.90))
+                                    .shadow(pill_shadows(pal.dark))
+                                    .cursor_pointer()
+                                    .items_center()
+                                    .gap(px(6.0))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.complete_onboarding_and_close(true, window, cx);
                                     }))
+                                    .child(lucide_svg("check", 14.5).text_color(pal.on_accent))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.on_accent)
+                                            .child("开始使用 Tools3000"),
+                                    )
+                                    .into_any_element()
                             }),
                     ),
             )

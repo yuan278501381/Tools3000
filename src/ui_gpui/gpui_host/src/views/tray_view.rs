@@ -36,8 +36,8 @@ use crate::theme_bridge::{
     set_current_surface_material, GpuiPalette, SurfaceMaterial,
 };
 use crate::ui_primitives::{
-    animated_popup_enter, flat_divider, floating_shadows, pill_shadows, tools3000_brand_logo,
-    BTN_H_COMPACT, R_CARD, R_CONTROL, R_OVERLAY,
+    animated_popup_enter, flat_divider, floating_shadows, kbd_combo_compact, pill_shadows,
+    tools3000_brand_logo, BTN_H_COMPACT, R_CARD, R_CONTROL, R_OVERLAY,
 };
 use crate::window_shell::{
     hide_own_window_by_title, is_own_window_visible, resize_popup_keeping_bottom_anchor_dip,
@@ -1949,33 +1949,9 @@ impl TrayMenuView {
             )
     }
 
-    /// 托盘专用纤细快捷键胶囊（无重阴影、无挤行感，1:1 对齐 WebView2 控制中心尺度）
+    /// 托盘专用紧凑 3D PBT 实体键帽组（与全站快捷键语言 100% 统一，不撑高行距、绝无视觉杂音）
     fn render_tray_shortcut_badge(text: String, pal: GpuiPalette) -> impl IntoElement {
-        let well_bg = if pal.dark {
-            hsla(0.0, 0.0, 1.0, 0.055)
-        } else {
-            hex_alpha(0x18181B, 0x0A)
-        };
-        let well_bd = if pal.dark {
-            hsla(0.0, 0.0, 1.0, 0.09)
-        } else {
-            hex_alpha(0x18181B, 0x14)
-        };
-        div()
-            .flex_shrink_0()
-            .h(px(20.0))
-            .px(px(6.0))
-            .rounded(px(5.0))
-            .bg(well_bg)
-            .border_1()
-            .border_color(well_bd)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(11.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(pal.text_muted)
-            .child(text)
+        kbd_combo_compact(&text, pal)
     }
 
     fn render_bento_controls(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {

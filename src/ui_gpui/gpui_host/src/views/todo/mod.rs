@@ -53,8 +53,8 @@ use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
     animated_page_enter, desktop_status_bar, elevated_card, flat_divider, floating_shadows,
-    friendly_backend_error, mono_nav_icon, pill_shadows, titlebar_clickable, tools3000_brand_logo,
-    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL,
+    friendly_backend_error, kbd_cap_compact, kbd_combo_compact, mono_nav_icon, pill_shadows,
+    titlebar_clickable, tools3000_brand_logo, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL,
 };
 use crate::window_shell::{
     enter_compact_topmost_window, exit_compact_topmost_window, SavedWindowRect,
@@ -271,7 +271,7 @@ impl TodoAppView {
         let new_list_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("新建列表"));
         let new_step_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("添加子步骤，回车确认..."));
+            cx.new(|cx| InputState::new(window, cx).placeholder("添加步骤，回车确认..."));
         let detail_title_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("任务标题（支持换行与多行代码片段）")
@@ -558,9 +558,26 @@ impl TodoAppView {
         }
 
         let now = Local::now();
-        let resolved_view = Self::normalize_view_id(initial_view.as_deref());
-        let selected_task_id = initial_task_id
+        let mut resolved_view = Self::normalize_view_id(initial_view.as_deref());
+        let mut selected_task_id = initial_task_id
             .filter(|id| !id.trim().is_empty() && store.get_task(id).is_some());
+        if selected_task_id.is_none() && std::env::args().any(|a| a == "--select-first") {
+            let pick = store
+                .database()
+                .tasks
+                .iter()
+                .find(|t| !t.completed && !t.note.trim().is_empty())
+                .or_else(|| store.database().tasks.iter().find(|t| !t.completed))
+                .or_else(|| store.database().tasks.first());
+            if let Some(t) = pick {
+                if !t.list_id.trim().is_empty() {
+                    resolved_view = t.list_id.clone();
+                } else {
+                    resolved_view = LIST_ALL.to_string();
+                }
+                selected_task_id = Some(t.id.clone());
+            }
+        }
         let detail_sync_dirty = selected_task_id.is_some();
 
         Self {
@@ -3902,11 +3919,36 @@ impl Render for TodoAppView {
                                         ),
                                 )
                                 .child(
-                                    div()
+                                    h_flex()
                                         .flex_shrink_0()
+                                        .gap(px(8.0))
+                                        .items_center()
                                         .text_size(px(11.0))
                                         .text_color(pal.text_muted)
-                                        .child("Enter 创建 / Shift+Enter 换行 · 右键更多操作 · Alt+向上 置顶"),
+                                        .child(
+                                            h_flex()
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .child(kbd_cap_compact("Enter", pal))
+                                                .child("创建"),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .child(kbd_combo_compact("Shift+Enter", pal))
+                                                .child("换行"),
+                                        )
+                                        .child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
+                                        .child("右键更多操作")
+                                        .child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
+                                        .child(
+                                            h_flex()
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .child(kbd_combo_compact("Alt+↑", pal))
+                                                .child("置顶"),
+                                        ),
                                 ),
                         )
                     }),

@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-14] GPUI 0.3.0 V13 新手引导 5 步重铸、全应用 3D PBT 物理实体键帽 SSOT 体系与 To Do 详情步骤/双时间戳升级 (`exp/ui-gpui`)
+- **1. 新手引导 5 步画廊精修 (`settings_modals.rs`, `assets_icons.rs`)**：
+  - Step 0 严格对齐旗舰参考图（`欢迎使用 Tools3000` 居中主标题 + 8 大白瓷微晶图标盒能力卡 + 补齐官方 Lucide `list-ordered.svg` + 顶部径向氛围光晕 + 右上 `跳过引导` + 右下 `下一步 >`），并通过外舞台内边距与卡片宽度微调在 150% DPI 下彻底消除单字孤行换行；
+  - Step 1 按高频与工作流关联度（搜索/剪贴板 -> 截图/贴图 -> OCR/翻译 -> 录屏/对话框 -> 粘贴队列 -> 分屏/工作区）编排 2×6 核心快捷键矩阵，采用 3D PBT 实体机械键帽 + 底部搜索前缀速查键帽；全局遮罩统一加装 `.occlude()` 阻断底层 Tooltip 穿透。
+- **2. 全应用 3D PBT 立体实体键帽与机械内凹录制槽单一事实源 (`theme_bridge.rs`, `ui_primitives.rs`, `settings_pages_{system,control}.rs`, `settings_view.rs`, `tray_view.rs`, `search_view.rs`, `todo/{mod,popovers}.rs`)**：
+  - 在 `theme_bridge.rs` 提升模块级 `CACHED_MONO_FONT` 并导出零参 `cached_mono_font_family()`，使无 `&App` 上下文的纯视觉原语可零开销复用 `Cascadia Mono / Cascadia Code / Consolas`；
+  - 在 `ui_primitives.rs` 抽取统一 `pbt_keycap_tokens()`（自适应深浅色与护眼暖纸材质）和 `split_hotkey_tokens()`（兼容 `Ctrl++` / `+` 等边界），提供标准 `kbd_cap`/`kbd_combo`（24px 高 + 2.5px 厚底键壁 + 顶缘内高光 + 贴地柔影 + 等宽 `+` 串联）、紧凑 `kbd_cap_compact`/`kbd_combo_compact`（20px，专供托盘/右键菜单/底部状态栏）及 `hotkey_recorder_slot`（36px 机械定位板内凹键槽 + 悬停主色/录制光晕/冲突红晕）；
+  - **全站统一落地**：覆盖「快捷键一览」（172px 等宽齐边凹槽 + 38+ 全局热键 + 7 项功能内热键）、全部 24 页 `HotkeyRow` 与 9 项内联热键设置项、窗口管理 WindowKit 热键、键盘映射/手势快速预设键帽（并将非快捷键窗口类名隔离为纯等宽胶囊避免语义串味）、托盘菜单、全局秒搜（含左下 `F5` 与右下动作分离键帽）以及待办底栏与右键菜单。
+- **3. To Do 详情抽屉步骤强关联融合与完整创建/更新双时间戳 (`views/todo/detail_pane.rs`, `views/todo/mod.rs`)**：
+  - 将子步骤列表与无缝 `+ 添加步骤，回车确认...` 输入行上移并与任务标题融合至顶部同一张主卡片内（1px 细线衔接，0 步骤时隐藏冗余小标题）；
+  - 抽取单一事实源纯函数 `format_task_timestamp_zh` / `format_task_timestamp_full_zh`（`YYYY年M月D日 周X HH:MM` + 精确到秒 Tooltip），在备注卡底部呈现 `已在 ... 更新` 脚注，同时在抽屉固定底栏常驻展示 `创建于 ...` 与 `更新于 ...`（无需向下滚动即可同时读取创建与更新的日期、星期几与精确时间）；新增单测至 36/36 PASS（0 Warning），全量 Release 签名、Defender 0 威胁、无缓存冒烟 6.86s、CAT-TIA 5/5 E2E 全绿并实装至 `C:\Program Files\Tools3000\`，完成 12 帧安装版 150% DPI 终审实拍与 0 ERROR 日志验证。
+
 ### [2026-12-14] GPUI 0.3.0 设置中心顶栏美学重铸（方案 B 品牌/侧栏对齐位 + 16 语种 2x8 浮卡 + 外观与材质三合一浮卡）(`exp/ui-gpui`)
 - **1. 顶栏结构与方案 B 空间秩序 (`src/ui_gpui/gpui_host/src/views/settings_topbar.rs`, `settings_view.rs`, `assets_icons.rs`)**：
   - 将顶栏品牌区与快捷弹出浮卡独立抽离至高内聚子模块 `settings_topbar.rs`（`settings_view.rs` 净减 159 行）；

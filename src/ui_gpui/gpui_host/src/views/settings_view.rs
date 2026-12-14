@@ -56,10 +56,10 @@ use crate::theme_bridge::{
     set_current_surface_material, GpuiPalette, SurfaceMaterial,
 };
 use crate::ui_primitives::{
-    animated_page_enter, desktop_status_bar, elevated_card, flat_divider,
-    floating_shadows, friendly_backend_error, kbd_combo, mono_nav_icon, paper_surface,
-    pill_shadows, section_heading, segmented_item, segmented_track,
-    BTN_H_COMFORT, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
+    animated_page_enter, desktop_status_bar, elevated_card, flat_divider, floating_shadows,
+    friendly_backend_error, hotkey_recorder_slot, hotkey_recording_prompt, kbd_combo,
+    kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading, segmented_item,
+    segmented_track, BTN_H_COMFORT, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
     TAB_H_STANDARD, TITLEBAR_H,
 };
 use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
@@ -1069,6 +1069,9 @@ impl SettingsAppView {
                 "theme" | "appearance" | "material" => Some(TopBarPopover::Theme),
                 _ => None,
             });
+        let initial_active_modal = std::env::args()
+            .find_map(|a| a.strip_prefix("--onboarding-step=").and_then(|s| s.parse::<u8>().ok()))
+            .map(|step| ActiveModal::Onboarding { step: step.min(4) });
 
         let mut view = Self {
             diag,
@@ -1124,7 +1127,7 @@ impl SettingsAppView {
             changelog_state: json!({}),
             custom_lang_packs: Vec::new(),
             startup_gate_checked: false,
-            active_modal: None,
+            active_modal: initial_active_modal,
             active_topbar_popover: initial_topbar_popover,
             surface_material: current_surface_material(),
             onboarding_view_mode: SettingsViewMode::Standard,
@@ -3600,21 +3603,39 @@ impl SettingsAppView {
                     .items_center()
                     .when(is_inline_hk, |row| {
                         let tk = target_key.clone();
-                        row.child(if is_rec_inline {
-                            std_button(SharedString::from(format!("irec-{}", def.id)), "请按下键位... (Esc 取消)", BTN_H_STANDARD)
-                                .primary()
-                                .icon(t3k_btn_icon("keyboard"))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                        let cur_preview = cur_str.clone();
+                        row.child(
+                            hotkey_recorder_slot(
+                                SharedString::from(format!("irec-{}", def.id)),
+                                126.0,
+                                is_rec_inline,
+                                false,
+                                pal,
+                            )
+                            .tooltip(|w, cx| {
+                                Tooltip::new("点击凹槽直接按下键位录制 (Esc 取消)").build(w, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if is_rec_inline {
                                     this.cancel_hotkey_recording(cx);
-                                }))
-                        } else {
-                            std_button(SharedString::from(format!("irec-{}", def.id)), "录制快捷键", BTN_H_STANDARD)
-                                .outline()
-                                .icon(t3k_btn_icon("keyboard"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                } else {
                                     this.begin_inline_hotkey_recording(tk.clone(), allow_single, cx);
-                                }))
-                        })
+                                }
+                            }))
+                            .child(if is_rec_inline {
+                                hotkey_recording_prompt("请按键... (Esc)", pal).into_any_element()
+                            } else if cur_preview.trim().is_empty() {
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_muted)
+                                    .whitespace_nowrap()
+                                    .child("点击录制")
+                                    .into_any_element()
+                            } else {
+                                kbd_combo(&cur_preview, pal).into_any_element()
+                            }),
+                        )
                     })
                     .child(
                         div().flex_1().child(
@@ -3838,55 +3859,39 @@ impl SettingsAppView {
                                     })),
                                 )
                             })
-                            .child(if is_rec {
-                                div()
-                                    .id(SharedString::from(format!("hk-rec-{}", def.id)))
-                                    .h(px(BTN_H_STANDARD))
-                                    .px(px(12.0))
-                                    .rounded(px(R_CONTROL))
-                                    .bg(pal.accent_soft)
-                                    .border_1()
-                                    .border_color(pal.accent)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                            .child(
+                                hotkey_recorder_slot(
+                                    SharedString::from(format!("hk-slot-{}", def.id)),
+                                    148.0,
+                                    is_rec,
+                                    conflict.is_some(),
+                                    pal,
+                                )
+                                .tooltip(|w, cx| {
+                                    Tooltip::new("点击录制新的全局快捷键 (Esc 取消)").build(w, cx)
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if is_rec {
                                         this.cancel_hotkey_recording(cx);
-                                    }))
-                                    .child(lucide_svg("keyboard", 13.5).text_color(pal.accent_text))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.2))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.accent_text)
-                                            .child("请按下快捷键... (Esc 取消)"),
-                                    )
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .id(SharedString::from(format!("hk-btn-{}", def.id)))
-                                    .h(px(BTN_H_STANDARD))
-                                    .px(px(9.0))
-                                    .rounded(px(R_CONTROL))
-                                    .bg(pal.surface_elevated)
-                                    .border_1()
-                                    .border_color(if conflict.is_some() {
-                                        pal.danger
                                     } else {
-                                        pal.border_subtle
-                                    })
-                                    .hover(move |s| s.bg(pal.wash).border_color(pal.border_strong))
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .tooltip(|w, cx| Tooltip::new("点击录制新的全局快捷键").build(w, cx))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         this.begin_hotkey_recording(hk_start.clone(), cx);
-                                    }))
-                                    .child(kbd_combo(raw, pal))
-                                    .into_any_element()
-                            })
+                                    }
+                                }))
+                                .child(if is_rec {
+                                    hotkey_recording_prompt("请按下快捷键... (Esc 取消)", pal)
+                                        .into_any_element()
+                                } else if raw.is_empty() {
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .whitespace_nowrap()
+                                        .child("未绑定 · 点击录制")
+                                        .into_any_element()
+                                } else {
+                                    kbd_combo(raw, pal).into_any_element()
+                                }),
+                            )
                             .when(!raw.is_empty() && !is_rec, |row| {
                                 row.child(
                                     icon_button(
@@ -5011,9 +5016,21 @@ impl Render for SettingsAppView {
                             .child(format!("物理内存 {gpui_ram_mb:.1} MB"))
                             .when(!is_narrow, |r| {
                                 r.child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
-                                    .child("Ctrl+K 搜索")
+                                    .child(
+                                        h_flex()
+                                            .gap(px(5.0))
+                                            .items_center()
+                                            .child(kbd_combo_compact("Ctrl+K", pal))
+                                            .child("搜索"),
+                                    )
                                     .child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
-                                    .child("Ctrl+B 侧栏")
+                                    .child(
+                                        h_flex()
+                                            .gap(px(5.0))
+                                            .items_center()
+                                            .child(kbd_combo_compact("Ctrl+B", pal))
+                                            .child("侧栏"),
+                                    )
                             }),
                     ),
             )

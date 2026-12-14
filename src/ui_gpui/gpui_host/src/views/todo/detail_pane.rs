@@ -2,16 +2,16 @@
 // detail_pane.rs — 任务右侧详情抽屉（1:1 复刻并超越 Microsoft To Do 卡片式工作流）
 //
 // 信息架构（对标用户截图 1，同时保持 Arke × Things 3 高级通透质感）：
-//   1. 标题 + 我的一天 + 重要星标 + 所属清单切换；
+//   1. 任务主卡（多行标题 + 紧贴下方的强关联子步骤列表与「+ 添加步骤」直录行）+ 我的一天 / 重要星标；
 //   2. 统一日程卡片组（1px 细线分隔 3 行）：提醒我 / 添加截止日期 / 重复；
 //   3. 跟进人 / 责任人卡片（离线本地协作方案 A，支持历史联想与委派筛选）；
 //   4. 附件卡片（方案 A：本地路径引用 + Ctrl+V 托管截图 + 拖拽文件挂载 + 缩略预览/打开/定位/移除）；
-//   5. 步骤拆解 + 多行备注 + 底部创建时间与安全删除。
+//   5. 多行备注卡（底部附精确到分的「更新日期 + 星期 + 时间」脚注）+ 固定底栏（「创建日期 + 星期 + 时间」与安全删除）。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::path::PathBuf;
 
-use chrono::{Datelike, Local, NaiveDate, TimeZone};
+use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike, Weekday};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
@@ -32,6 +32,54 @@ use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{flat_divider, BTN_H_STANDARD, R_CARD, R_CONTROL};
 
 use super::{format_file_size, ActivePopover, TodoAppView};
+
+/// 将 chrono `Weekday` 映射为简洁中文星期文案
+pub(super) fn weekday_zh_short(w: Weekday) -> &'static str {
+    match w {
+        Weekday::Mon => "周一",
+        Weekday::Tue => "周二",
+        Weekday::Wed => "周三",
+        Weekday::Thu => "周四",
+        Weekday::Fri => "周五",
+        Weekday::Sat => "周六",
+        Weekday::Sun => "周日",
+    }
+}
+
+/// 格式化 Unix 毫秒时间戳为本地「YYYY年M月D日 周X HH:MM」（日期 + 星期几 + 精确到分）
+pub(super) fn format_task_timestamp_zh(unix_ms: i64) -> Option<String> {
+    if unix_ms <= 0 {
+        return None;
+    }
+    let dt = Local.timestamp_millis_opt(unix_ms).single()?;
+    Some(format!(
+        "{}年{}月{}日 {} {:02}:{:02}",
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        weekday_zh_short(dt.weekday()),
+        dt.hour(),
+        dt.minute()
+    ))
+}
+
+/// 格式化 Unix 毫秒时间戳为本地精确到秒的悬停详情文案（YYYY年M月D日 周X HH:MM:SS）
+pub(super) fn format_task_timestamp_full_zh(unix_ms: i64) -> Option<String> {
+    if unix_ms <= 0 {
+        return None;
+    }
+    let dt = Local.timestamp_millis_opt(unix_ms).single()?;
+    Some(format!(
+        "{}年{}月{}日 {} {:02}:{:02}:{:02}",
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        weekday_zh_short(dt.weekday()),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    ))
+}
 
 impl TodoAppView {
     pub(super) fn render_detail_pane(
@@ -173,19 +221,200 @@ impl TodoAppView {
                     .min_h_0()
                     .p(px(12.0))
                     .gap(px(10.0))
-                    // 1. 多行标题编辑与快捷标记（完美支持 SQL / 分条换行编辑）
-                    .child(
+                    // 1. 任务主体与强关联子步骤融合主卡（标题 + 紧贴其下的步骤拆解与「+ 添加步骤」）+ 快捷标记
+                    .child({
+                        let total_steps = task.steps.len();
+                        let done_steps = task.steps.iter().filter(|s| s.completed).count();
                         v_flex()
                             .gap(px(8.0))
                             .child(
-                                div()
-                                    .px(px(9.0))
-                                    .py(px(6.0))
-                                    .rounded(px(R_CARD))
-                                    .bg(pal.surface_bg)
-                                    .border_1()
-                                    .border_color(pal.border_subtle)
-                                    .child(Textarea::new(&self.detail_title_input).appearance(false)),
+                                card_box(pal)
+                                    // 1a. 多行任务标题（支持 SQL / 分条换行编辑）
+                                    .child(
+                                        div()
+                                            .px(px(10.0))
+                                            .py(px(7.0))
+                                            .child(
+                                                Textarea::new(&self.detail_title_input)
+                                                    .appearance(false),
+                                            ),
+                                    )
+                                    .child(div().px(px(11.0)).child(flat_divider(pal)))
+                                    // 1b. 紧贴任务下方的子步骤列表（强关联呈现，0 步骤时不堆砌多余标题）
+                                    .when(total_steps > 0, |box_el| {
+                                        box_el.child(
+                                            v_flex()
+                                                .px(px(11.0))
+                                                .pt(px(8.0))
+                                                .pb(px(4.0))
+                                                .gap(px(4.0))
+                                                .child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .pb(px(2.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.0))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(pal.text_muted)
+                                                                .child("步骤"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .px(px(6.0))
+                                                                .py(px(1.0))
+                                                                .rounded(px(99.0))
+                                                                .bg(pal.surface_elevated)
+                                                                .text_size(px(10.5))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(if done_steps == total_steps {
+                                                                    pal.success
+                                                                } else {
+                                                                    pal.text_muted
+                                                                })
+                                                                .child(format!(
+                                                                    "{done_steps}/{total_steps}"
+                                                                )),
+                                                        ),
+                                                )
+                                                .children(task.steps.iter().map(|step| {
+                                                    let tid_st = task.id.clone();
+                                                    let sid_st = step.id.clone();
+                                                    let tid_sd = task.id.clone();
+                                                    let sid_sd = step.id.clone();
+                                                    h_flex()
+                                                        .gap(px(6.0))
+                                                        .py(px(3.0))
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .child(
+                                                            h_flex()
+                                                                .id(SharedString::from(format!(
+                                                                    "step-{}",
+                                                                    step.id
+                                                                )))
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .overflow_hidden()
+                                                                .gap(px(8.0))
+                                                                .items_center()
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        let _ = this
+                                                                            .store
+                                                                            .toggle_step(
+                                                                                &tid_st, &sid_st,
+                                                                            );
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(
+                                                                    div()
+                                                                        .size(px(16.0))
+                                                                        .flex_shrink_0()
+                                                                        .rounded(px(99.0))
+                                                                        .border_1()
+                                                                        .border_color(
+                                                                            if step.completed {
+                                                                                pal.success
+                                                                            } else {
+                                                                                pal.border_strong
+                                                                            },
+                                                                        )
+                                                                        .bg(if step.completed {
+                                                                            pal.success
+                                                                        } else {
+                                                                            gpui_kit::transparent_black()
+                                                                        })
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .when(
+                                                                            step.completed,
+                                                                            |d| {
+                                                                                d.child(
+                                                                                    lucide_svg(
+                                                                                        "check",
+                                                                                        10.0,
+                                                                                    )
+                                                                                    .text_color(
+                                                                                        pal.on_accent,
+                                                                                    ),
+                                                                                )
+                                                                            },
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(12.5))
+                                                                        .text_color(
+                                                                            if step.completed {
+                                                                                pal.text_muted
+                                                                            } else {
+                                                                                pal.text_primary
+                                                                            },
+                                                                        )
+                                                                        .when(step.completed, |d| {
+                                                                            d.line_through()
+                                                                        })
+                                                                        .truncate()
+                                                                        .child(step.title.clone()),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "del-step-{}",
+                                                                    step.id
+                                                                )))
+                                                                .size(px(22.0))
+                                                                .rounded(px(4.0))
+                                                                .flex_shrink_0()
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .cursor_pointer()
+                                                                .hover(|s| s.bg(pal.wash_strong))
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        let _ = this
+                                                                            .store
+                                                                            .delete_step(
+                                                                                &tid_sd, &sid_sd,
+                                                                            );
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(
+                                                                    lucide_svg("x", 12.0)
+                                                                        .text_color(pal.text_muted),
+                                                                ),
+                                                        )
+                                                })),
+                                        )
+                                    })
+                                    // 1c. 紧贴任务/已有步骤下方的「+ 添加步骤」无缝输入行
+                                    .child(
+                                        h_flex()
+                                            .min_h(px(36.0))
+                                            .px(px(11.0))
+                                            .py(px(3.0))
+                                            .gap(px(7.0))
+                                            .items_center()
+                                            .hover(|s| s.bg(pal.wash))
+                                            .child(
+                                                lucide_svg("plus", 14.5)
+                                                    .text_color(pal.accent_text),
+                                            )
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    Input::new(&self.new_step_input)
+                                                        .appearance(false),
+                                                ),
+                                            ),
+                                    ),
                             )
                             .child(
                                 h_flex()
@@ -286,8 +515,8 @@ impl TodoAppView {
                                                     .child(if task.important { "重要" } else { "标记重要" }),
                                             ),
                                     ),
-                            ),
-                    )
+                            )
+                    })
                     // 2. 统一日程三行卡片（1:1 复刻截图 1：提醒我 / 添加截止日期 / 重复）
                     .child(
                         card_box(pal)
@@ -737,106 +966,17 @@ impl TodoAppView {
                                 )
                             }),
                     )
-                    // 5. 步骤拆解卡片
-                    .child(
-                        v_flex()
-                            .p(px(11.0))
-                            .rounded(px(R_CARD))
-                            .bg(pal.surface_bg)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .gap(px(7.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_muted)
-                                    .child(format!("步骤拆解 ({})", task.steps.len())),
-                            )
-                            .children(task.steps.iter().map(|step| {
-                                let tid_st = task.id.clone();
-                                let sid_st = step.id.clone();
-                                let tid_sd = task.id.clone();
-                                let sid_sd = step.id.clone();
-                                h_flex()
-                                    .gap(px(6.0))
-                                    .py(px(2.0))
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        h_flex()
-                                            .id(SharedString::from(format!("step-{}", step.id)))
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .gap(px(8.0))
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let _ = this.store.toggle_step(&tid_st, &sid_st);
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                div()
-                                                    .size(px(16.0))
-                                                    .flex_shrink_0()
-                                                    .rounded(px(99.0))
-                                                    .border_1()
-                                                    .border_color(if step.completed {
-                                                        pal.success
-                                                    } else {
-                                                        pal.border_strong
-                                                    })
-                                                    .bg(if step.completed {
-                                                        pal.success
-                                                    } else {
-                                                        gpui_kit::transparent_black()
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .when(step.completed, |d| {
-                                                        d.child(
-                                                            lucide_svg("check", 10.0)
-                                                                .text_color(pal.on_accent),
-                                                        )
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.5))
-                                                    .text_color(if step.completed {
-                                                        pal.text_muted
-                                                    } else {
-                                                        pal.text_primary
-                                                    })
-                                                    .when(step.completed, |d| d.line_through())
-                                                    .truncate()
-                                                    .child(step.title.clone()),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("del-step-{}", step.id)))
-                                            .size(px(22.0))
-                                            .rounded(px(4.0))
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(pal.wash_strong))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let _ = this.store.delete_step(&tid_sd, &sid_sd);
-                                                cx.notify();
-                                            }))
-                                            .child(lucide_svg("x", 12.0).text_color(pal.text_muted)),
-                                    )
-                            }))
-                            .child(Input::new(&self.new_step_input)),
-                    )
-                    // 6. 多行备注编辑
-                    .child(
+                    // 5. 多行备注编辑 + 底部精确「更新日期 + 星期 + 时间」脚注
+                    .child({
+                        let effective_updated_ms = if task.updated_at > 0 {
+                            task.updated_at
+                        } else {
+                            task.created_at
+                        };
+                        let updated_label = format_task_timestamp_zh(effective_updated_ms)
+                            .map(|s| format!("已在 {s} 更新"));
+                        let updated_tip = format_task_timestamp_full_zh(effective_updated_ms)
+                            .map(|s| format!("最近更新时间：{s}"));
                         v_flex()
                             .p(px(11.0))
                             .rounded(px(R_CARD))
@@ -851,52 +991,107 @@ impl TodoAppView {
                                     .text_color(pal.text_muted)
                                     .child("备注"),
                             )
-                            .child(Textarea::new(&self.detail_note_input)),
-                    )
+                            .child(Textarea::new(&self.detail_note_input))
+                            .when_some(updated_label, |col, lbl| {
+                                col.child(div().pt(px(3.0)).child(flat_divider(pal))).child(
+                                    h_flex()
+                                        .id("detail-updated-timestamp")
+                                        .pt(px(2.0))
+                                        .gap(px(5.5))
+                                        .items_center()
+                                        .when_some(updated_tip, |el, tip| {
+                                            el.tooltip(move |w, cx| {
+                                                Tooltip::new(tip.clone()).build(w, cx)
+                                            })
+                                        })
+                                        .child(
+                                            lucide_svg("clock", 11.5).text_color(pal.text_muted),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.2))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_muted)
+                                                .child(lbl),
+                                        ),
+                                )
+                            })
+                    })
                     .overflow_y_scrollbar(),
             )
-            // 精致轻底栏（创建日期 + 克制垃圾桶图标按钮，告别突兀全宽红横幅）
+            // 精致固定底栏（始终完整呈现「创建日期 + 星期几 + 精确时间」与「更新日期 + 星期几 + 精确时间」+ 安全删除图标按钮）
             .child(flat_divider(pal))
             .child({
-                let created_str = if task.created_at > 0 {
-                    Local
-                        .timestamp_millis_opt(task.created_at)
-                        .single()
-                        .map(|dt| format!("创建于 {}", dt.format("%Y-%m-%d")))
+                let effective_updated_ms = if task.updated_at > 0 {
+                    task.updated_at
                 } else {
-                    None
+                    task.created_at
                 };
+                let created_str = format_task_timestamp_zh(task.created_at)
+                    .map(|s| format!("创建于 {s}"));
+                let updated_str = format_task_timestamp_zh(effective_updated_ms)
+                    .map(|s| format!("更新于 {s}"));
                 let completed_str = if task.completed {
                     task.completed_at
-                        .filter(|&ts| ts > 0)
-                        .and_then(|ts| Local.timestamp_millis_opt(ts).single())
-                        .map(|dt| format!("完成于 {}", dt.format("%Y-%m-%d")))
+                        .and_then(format_task_timestamp_zh)
+                        .map(|s| format!("完成于 {s}"))
                 } else {
                     None
                 };
-                let footer_label = completed_str
-                    .clone()
-                    .or_else(|| created_str.clone())
-                    .unwrap_or_else(|| "已同步至本地 WAL".into());
-                let footer_tip = match (created_str, completed_str) {
-                    (Some(c), Some(d)) => Some(format!("{c} · {d}")),
-                    _ => None,
+                let mut tip_parts: Vec<String> = Vec::new();
+                if let Some(c) = format_task_timestamp_full_zh(task.created_at) {
+                    tip_parts.push(format!("创建于 {c}"));
+                }
+                if let Some(u) = format_task_timestamp_full_zh(effective_updated_ms) {
+                    tip_parts.push(format!("更新于 {u}"));
+                }
+                if task.completed {
+                    if let Some(d) = task.completed_at.and_then(format_task_timestamp_full_zh) {
+                        tip_parts.push(format!("完成于 {d}"));
+                    }
+                }
+                let footer_tip = if tip_parts.is_empty() {
+                    None
+                } else {
+                    Some(tip_parts.join(" · "))
                 };
+                let primary_label = created_str.unwrap_or_else(|| "已同步至本地 WAL".into());
+                let secondary_label = completed_str.or(updated_str);
+
                 h_flex()
-                    .h(px(40.0))
+                    .min_h(px(48.0))
                     .px(px(14.0))
+                    .py(px(7.0))
                     .flex_shrink_0()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.0))
                     .child(
-                        div()
+                        v_flex()
                             .id("detail-footer-timestamp")
-                            .text_size(px(11.5))
-                            .text_color(pal.text_muted)
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.0))
                             .when_some(footer_tip, |el, tip| {
                                 el.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                             })
-                            .child(footer_label),
+                            .child(
+                                div()
+                                    .text_size(px(11.3))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .truncate()
+                                    .child(primary_label),
+                            )
+                            .when_some(secondary_label, |col, sub_lbl| {
+                                col.child(
+                                    div()
+                                        .text_size(px(10.8))
+                                        .text_color(pal.text_muted)
+                                        .truncate()
+                                        .child(sub_lbl),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1088,5 +1283,27 @@ impl TodoAppView {
             .find(|l| l.id == list_id)
             .map(|l| l.name.clone())
             .unwrap_or_else(|| "收集箱".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_timestamp_format_includes_date_weekday_and_time() {
+        assert_eq!(format_task_timestamp_zh(0), None);
+        assert_eq!(format_task_timestamp_zh(-1), None);
+        // 2025-06-20 14:35:12 (Local)
+        let dt = Local.with_ymd_and_hms(2025, 6, 20, 14, 35, 12).single().unwrap();
+        let ms = dt.timestamp_millis();
+        assert_eq!(
+            format_task_timestamp_zh(ms).as_deref(),
+            Some("2025年6月20日 周五 14:35")
+        );
+        assert_eq!(
+            format_task_timestamp_full_zh(ms).as_deref(),
+            Some("2025年6月20日 周五 14:35:12")
+        );
     }
 }
