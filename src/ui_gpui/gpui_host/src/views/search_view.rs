@@ -42,8 +42,8 @@ use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
     animated_page_enter, desktop_status_bar, elevated_card, flat_divider, floating_shadows,
     friendly_backend_error, kbd_cap, paper_surface, pill_shadows, pulsing_status_pill,
-    segmented_item, segmented_track, svg_squircle, titlebar_clickable, BTN_H_COMPACT,
-    BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
+    segmented_item, segmented_track, svg_squircle, titlebar_clickable, tools3000_brand_logo,
+    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
 };
 use crate::window_shell::{
     find_own_window_by_title, hide_own_window_by_title, is_own_window_visible,
@@ -8195,7 +8195,7 @@ impl Render for SearchAppView {
                             h_flex()
                                 .gap(px(8.0))
                                 .items_center()
-                                .child(lucide_svg("search", 14.5).text_color(pal.text_secondary))
+                                .child(tools3000_brand_logo(17.0))
                                 .child(
                                     div()
                                         .text_size(px(13.0))

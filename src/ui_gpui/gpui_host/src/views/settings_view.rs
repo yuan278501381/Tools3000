@@ -56,10 +56,10 @@ use crate::theme_bridge::{
     set_current_surface_material, GpuiPalette, SurfaceMaterial,
 };
 use crate::ui_primitives::{
-    animated_page_enter, brand_logo_badge, desktop_status_bar, elevated_card, flat_divider,
+    animated_page_enter, desktop_status_bar, elevated_card, flat_divider,
     floating_shadows, friendly_backend_error, kbd_combo, mono_nav_icon, paper_surface,
     pill_shadows, section_heading, segmented_item, segmented_track, titlebar_clickable,
-    BTN_H_COMFORT, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
+    tools3000_brand_logo, BTN_H_COMFORT, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
     TAB_H_STANDARD, TITLEBAR_H,
 };
 use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
@@ -4754,7 +4754,7 @@ impl Render for SettingsAppView {
                                             .text_color(pal.text_secondary),
                                         ),
                                     )
-                                    .child(brand_logo_badge(pal, "T", 20.0))
+                                    .child(tools3000_brand_logo(18.0))
                                     .child(
                                         div()
                                             .text_size(px(13.0))

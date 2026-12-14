@@ -39,8 +39,8 @@ use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
     animated_page_enter, desktop_status_bar, elevated_card, flat_divider, friendly_backend_error,
-    mono_nav_icon, paper_surface, pill_shadows, titlebar_clickable, BTN_H_COMPACT, BTN_H_STANDARD,
-    R_CARD, R_CONTROL,
+    mono_nav_icon, paper_surface, pill_shadows, titlebar_clickable, tools3000_brand_logo,
+    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL,
 };
 
 fn recurrence_label_zh(r: RecurrenceRule) -> &'static str {
@@ -2061,18 +2061,7 @@ impl Render for TodoAppView {
                             h_flex()
                                 .gap(px(8.0))
                                 .items_center()
-                                .child(
-                                    div()
-                                        .size(px(18.0))
-                                        .rounded(px(5.0))
-                                        .bg(pal.accent)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(
-                                            lucide_svg("check", 11.5).text_color(pal.on_accent),
-                                        ),
-                                )
+                                .child(tools3000_brand_logo(17.0))
                                 .child(
                                     div()
                                         .text_size(px(13.0))

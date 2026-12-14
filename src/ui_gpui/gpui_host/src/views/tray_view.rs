@@ -13,34 +13,40 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{h_flex, v_flex, Icon};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, hsla, point, px, rgb, AnyElement, Bounds, Context, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    canvas, div, hsla, point, px, rgb, AnyElement, AppContext as _, Bounds, Context, Entity,
+    Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    PathBuilder, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
 
-use crate::assets_icons::{lucide_svg, t3k_icon_path};
+use crate::assets_icons::lucide_svg;
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
 use crate::theme_bridge::{
     apply_gpui_theme, detect_system_dark_mode, hex_alpha, normalize_accent_id,
     set_current_surface_material, GpuiPalette, SurfaceMaterial,
 };
 use crate::ui_primitives::{
-    animated_popup_enter, brand_logo_badge, flat_divider, floating_shadows, pill_shadows,
+    animated_popup_enter, flat_divider, floating_shadows, pill_shadows, tools3000_brand_logo,
     BTN_H_COMPACT, R_CARD, R_CONTROL, R_OVERLAY,
 };
 use crate::window_shell::{
-    hide_own_window_by_title, is_own_window_visible, should_auto_dismiss_popup,
+    hide_own_window_by_title, is_own_window_visible, resize_popup_keeping_bottom_anchor_dip,
+    should_auto_dismiss_popup,
 };
 
 pub const TRAY_WINDOW_TITLE: &str = "Tools3000 托盘菜单";
+pub const TRAY_DEFAULT_WIDTH_DIP: f32 = 332.0;
+pub const TRAY_DEFAULT_HEIGHT_DIP: f32 = 564.0;
 const WATCHDOG_INTERVAL_MS: u64 = 80;
 const AUTO_DISMISS_GRACE_MS: u64 = 300;
 
@@ -191,11 +197,101 @@ struct TrayUpdateBanner {
 }
 
 #[derive(Debug, Clone)]
+struct TrayPinGroupPresetColor {
+    slot: i32,
+    hex: u32,
+    hex_str: String,
+    name: String,
+}
+
+const DEFAULT_PIN_GROUP_PRESETS: &[(i32, u32, &str, &str)] = &[
+    (0, 0x0EA5E9, "#0EA5E9", "宝石蓝"),
+    (1, 0x10B981, "#10B981", "翡翠绿"),
+    (2, 0xF59E0B, "#F59E0B", "琥珀金"),
+    (3, 0xEC4899, "#EC4899", "玫红"),
+    (4, 0x8B5CF6, "#8B5CF6", "紫罗兰"),
+    (5, 0x06B6D4, "#06B6D4", "冰川青"),
+    (6, 0xF97316, "#F97316", "珊瑚橙"),
+    (7, 0x84CC16, "#84CC16", "青柠绿"),
+    (8, 0x6366F1, "#6366F1", "靛蓝"),
+    (9, 0xEF4444, "#EF4444", "朱砂红"),
+    (10, 0x14B8A6, "#14B8A6", "松石青"),
+    (11, 0xD946EF, "#D946EF", "洋红"),
+];
+
+fn default_pin_palette_presets() -> Vec<TrayPinGroupPresetColor> {
+    DEFAULT_PIN_GROUP_PRESETS
+        .iter()
+        .map(|&(slot, hex, hex_str, name)| TrayPinGroupPresetColor {
+            slot,
+            hex,
+            hex_str: hex_str.to_string(),
+            name: name.to_string(),
+        })
+        .collect()
+}
+
+fn localize_pin_color_name(raw_name: &str, hex: u32) -> String {
+    match raw_name.trim().to_ascii_lowercase().as_str() {
+        "sapphire" => return "宝石蓝".to_string(),
+        "emerald" => return "翡翠绿".to_string(),
+        "amber" => return "琥珀金".to_string(),
+        "rose" => return "玫红".to_string(),
+        "violet" => return "紫罗兰".to_string(),
+        "cyan" => return "冰川青".to_string(),
+        "coral" => return "珊瑚橙".to_string(),
+        "lime" => return "青柠绿".to_string(),
+        "indigo" => return "靛蓝".to_string(),
+        "crimson" => return "朱砂红".to_string(),
+        "teal" => return "松石青".to_string(),
+        "magenta" => return "洋红".to_string(),
+        _ => {}
+    }
+    for &(_, phex, _, zh) in DEFAULT_PIN_GROUP_PRESETS {
+        if phex == hex {
+            return zh.to_string();
+        }
+    }
+    if raw_name.trim().is_empty() {
+        format!("#{hex:06X}")
+    } else {
+        raw_name.trim().to_string()
+    }
+}
+
+#[derive(Debug, Clone)]
 struct TrayPinGroupEntry {
     id: i32,
     count: usize,
     short_label: String,
+    full_label: String,
+    custom_name: String,
+    custom_color_hex: String,
     color_hex: u32,
+    has_customization: bool,
+}
+
+impl TrayPinGroupEntry {
+    fn fallback_for_id(id: i32) -> Self {
+        let idx = ((id.max(1) - 1) as usize) % DEFAULT_PIN_GROUP_PRESETS.len();
+        let (_, hex, _, name) = DEFAULT_PIN_GROUP_PRESETS[idx];
+        Self {
+            id,
+            count: 0,
+            short_label: format!("G{id}"),
+            full_label: format!("分组 {id} ({name})"),
+            custom_name: String::new(),
+            custom_color_hex: String::new(),
+            color_hex: hex,
+            has_customization: false,
+        }
+    }
+
+    fn has_custom_meta(&self) -> bool {
+        self.has_customization
+            || !self.custom_name.trim().is_empty()
+            || !self.custom_color_hex.trim().is_empty()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -206,6 +302,8 @@ struct TrayPinGroupState {
     all_hidden: bool,
     next_available_group_id: i32,
     groups: Vec<TrayPinGroupEntry>,
+    catalog: Vec<TrayPinGroupEntry>,
+    palette_presets: Vec<TrayPinGroupPresetColor>,
 }
 
 impl Default for TrayPinGroupState {
@@ -217,6 +315,49 @@ impl Default for TrayPinGroupState {
             all_hidden: false,
             next_available_group_id: 1,
             groups: Vec::new(),
+            catalog: Vec::new(),
+            palette_presets: default_pin_palette_presets(),
+        }
+    }
+}
+
+impl TrayPinGroupState {
+    fn editable_catalog(&self) -> Vec<TrayPinGroupEntry> {
+        if !self.catalog.is_empty() {
+            return self.catalog.clone();
+        }
+        let mut by_id: HashMap<i32, TrayPinGroupEntry> = HashMap::new();
+        for id in 1..=6 {
+            by_id.insert(id, TrayPinGroupEntry::fallback_for_id(id));
+        }
+        for grp in &self.groups {
+            by_id.insert(grp.id, grp.clone());
+        }
+        let mut out: Vec<TrayPinGroupEntry> = by_id.into_values().collect();
+        out.sort_by_key(|g| g.id);
+        out
+    }
+
+    fn active_target_entry(&self, editing_group_id: i32) -> TrayPinGroupEntry {
+        let target_id = if self.active_filter >= 1 {
+            self.active_filter
+        } else {
+            editing_group_id.max(1)
+        };
+        if let Some(g) = self.groups.iter().find(|g| g.id == target_id) {
+            return g.clone();
+        }
+        if let Some(g) = self.editable_catalog().into_iter().find(|g| g.id == target_id) {
+            return g;
+        }
+        TrayPinGroupEntry::fallback_for_id(target_id)
+    }
+
+    fn resolved_presets(&self) -> Vec<TrayPinGroupPresetColor> {
+        if self.palette_presets.is_empty() {
+            default_pin_palette_presets()
+        } else {
+            self.palette_presets.clone()
         }
     }
 }
@@ -361,52 +502,105 @@ fn parse_update_banner(val: &Value) -> Option<TrayUpdateBanner> {
     })
 }
 
+fn parse_pin_group_entry(g: &Value) -> Option<TrayPinGroupEntry> {
+    let id = g.get("id").and_then(Value::as_i64)? as i32;
+    let count = g.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let custom_name = g
+        .get("customName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let custom_color_hex = g
+        .get("customColorHex")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let short_label = if !custom_name.is_empty() {
+        custom_name.clone()
+    } else {
+        g.get("shortLabel")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("G{id}"))
+    };
+    let idx = ((id.max(1) - 1) as usize) % DEFAULT_PIN_GROUP_PRESETS.len();
+    let (_, fallback_hex, _, fallback_name) = DEFAULT_PIN_GROUP_PRESETS[idx];
+    let color_hex = g
+        .get("colorHex")
+        .and_then(Value::as_str)
+        .map(|s| parse_hex_color(s, fallback_hex))
+        .unwrap_or(fallback_hex);
+    let full_label = if !custom_name.is_empty() {
+        format!("{custom_name} (#{id})")
+    } else {
+        let color_zh = localize_pin_color_name(fallback_name, color_hex);
+        g.get("fullLabel")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("分组 {id} ({color_zh})"))
+    };
+    let has_customization = g
+        .get("hasCustomization")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || !custom_name.is_empty()
+        || !custom_color_hex.is_empty();
+    Some(TrayPinGroupEntry {
+        id,
+        count,
+        short_label,
+        full_label,
+        custom_name,
+        custom_color_hex,
+        color_hex,
+        has_customization,
+    })
+}
+
 fn parse_pin_group_state(val: &Value) -> TrayPinGroupState {
     let Some(obj) = val.as_object() else {
         return TrayPinGroupState::default();
     };
-    const PRESET_COLORS: &[u32] = &[
-        0x0EA5E9, 0x10B981, 0xF59E0B, 0xEC4899, 0x8B5CF6, 0x06B6D4,
-        0xF97316, 0x84CC16, 0x6366F1, 0xEF4444, 0x14B8A6, 0xD946EF,
-    ];
     let groups = obj
         .get("groups")
         .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(parse_pin_group_entry).collect())
+        .unwrap_or_default();
+    let catalog = obj
+        .get("catalog")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(parse_pin_group_entry).collect())
+        .unwrap_or_default();
+    let palette_presets = obj
+        .get("palettePresets")
+        .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .filter_map(|g| {
-                    let id = g.get("id").and_then(Value::as_i64)? as i32;
-                    let count = g.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    let custom = g
-                        .get("customName")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .unwrap_or("");
-                    let short = if !custom.is_empty() {
-                        custom.to_string()
-                    } else {
-                        g.get("shortLabel")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| format!("G{id}"))
-                    };
-                    let fallback = PRESET_COLORS[((id.max(1) - 1) as usize) % PRESET_COLORS.len()];
-                    let color_hex = g
-                        .get("colorHex")
-                        .and_then(Value::as_str)
-                        .map(|s| parse_hex_color(s, fallback))
-                        .unwrap_or(fallback);
-                    Some(TrayPinGroupEntry {
-                        id,
-                        count,
-                        short_label: short,
-                        color_hex,
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    let raw_hex = p.get("hex").and_then(Value::as_str)?;
+                    let fallback = DEFAULT_PIN_GROUP_PRESETS[i % DEFAULT_PIN_GROUP_PRESETS.len()].1;
+                    let hex = parse_hex_color(raw_hex, fallback);
+                    let slot = p
+                        .get("slot")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(i as i64) as i32;
+                    let raw_name = p.get("name").and_then(Value::as_str).unwrap_or("");
+                    Some(TrayPinGroupPresetColor {
+                        slot,
+                        hex,
+                        hex_str: format!("#{hex:06X}"),
+                        name: localize_pin_color_name(raw_name, hex),
                     })
                 })
-                .collect()
+                .collect::<Vec<_>>()
         })
-        .unwrap_or_default();
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(default_pin_palette_presets);
 
     TrayPinGroupState {
         total_count: obj.get("totalCount").and_then(Value::as_u64).unwrap_or(0) as usize,
@@ -418,6 +612,8 @@ fn parse_pin_group_state(val: &Value) -> TrayPinGroupState {
             .and_then(Value::as_i64)
             .unwrap_or(1) as i32,
         groups,
+        catalog,
+        palette_presets,
     }
 }
 
@@ -428,6 +624,10 @@ fn default_active_plugins() -> HashSet<String> {
         "clipboard",
         "text_expander",
         "textexpander",
+        "window_manager",
+        "windowmanager",
+        "keyboard_remapper",
+        "keyboardremapper",
         "gesture",
         "keycast",
         "spotlight",
@@ -444,10 +644,6 @@ fn default_active_plugins() -> HashSet<String> {
     .into_iter()
     .map(String::from)
     .collect()
-}
-
-fn t3k_btn_icon(name: &str) -> Icon {
-    Icon::empty().path(t3k_icon_path(name))
 }
 
 pub struct TrayMenuView {
@@ -469,7 +665,15 @@ pub struct TrayMenuView {
     update_banner: TrayUpdateBanner,
     pin_groups: TrayPinGroupState,
     pin_expanded: bool,
+    pin_customize_open: bool,
+    pin_editing_group_id: i32,
+    pin_name_input: Entity<InputState>,
+    pin_name_synced_group: i32,
+    pin_name_synced_server: String,
+    pin_name_draft: String,
+    pin_skip_blur_commit: bool,
     pending_pin_confirm: Option<PendingPinConfirm>,
+    last_synced_height_dip: f32,
 
     pending_patches: Arc<Mutex<Vec<TrayAsyncPatch>>>,
     _subscriptions: Vec<Subscription>,
@@ -483,8 +687,13 @@ impl TrayMenuView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let pin_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入分组名称..."));
+
         let mut subs = Vec::new();
         let win_handle = window.window_handle();
+        let pin_input_esc = pin_name_input.clone();
+        let view_weak_esc = cx.entity().downgrade();
         subs.push(cx.intercept_keystrokes(move |ev, window, cx| {
             if window.window_handle() == win_handle
                 && ev.keystroke.key.eq_ignore_ascii_case("escape")
@@ -492,10 +701,63 @@ impl TrayMenuView {
                 && !ev.keystroke.modifiers.alt
                 && !ev.keystroke.modifiers.platform
             {
+                let input_focused = pin_input_esc.read(cx).focus_handle(cx).is_focused(window);
+                if input_focused {
+                    let _ = view_weak_esc.update(cx, |this, cx| {
+                        this.cancel_pin_name_draft(window, cx);
+                    });
+                    cx.stop_propagation();
+                    return;
+                }
                 hide_own_window_by_title(TRAY_WINDOW_TITLE);
                 cx.stop_propagation();
             }
         }));
+
+        subs.push(cx.subscribe_in(
+            &pin_name_input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.pin_name_draft = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.commit_pin_name_draft(window, cx);
+                }
+                InputEvent::Blur => {
+                    if this.pin_skip_blur_commit {
+                        this.pin_skip_blur_commit = false;
+                        return;
+                    }
+                    this.commit_pin_name_draft(window, cx);
+                }
+                _ => {}
+            },
+        ));
+
+        let mut init_pin_groups = TrayPinGroupState::default();
+        let mut init_pin_expanded = false;
+        let mut init_pin_customize_open = false;
+        if !is_ipc_connected() {
+            let expand_preview = std::env::args().any(|a| a == "--tray-pin-expanded");
+            let style_preview = std::env::args().any(|a| a == "--tray-pin-style");
+            if expand_preview || style_preview {
+                init_pin_expanded = true;
+                init_pin_customize_open = style_preview;
+                init_pin_groups = parse_pin_group_state(&json!({
+                    "totalCount": if style_preview { 3 } else { 0 },
+                    "ungroupedCount": 0,
+                    "activeFilter": if style_preview { 1 } else { -1 },
+                    "allHidden": false,
+                    "nextAvailableGroupId": 2,
+                    "groups": [
+                        { "id": 1, "count": if style_preview { 2 } else { 0 }, "shortLabel": "G1", "colorHex": "#0EA5E9" },
+                        { "id": 6, "count": if style_preview { 1 } else { 0 }, "shortLabel": "G6", "colorHex": "#06B6D4" }
+                    ]
+                }));
+            }
+        }
 
         let mut view = Self {
             dark,
@@ -513,14 +775,188 @@ impl TrayMenuView {
             pending_restart: false,
             shortcuts: TrayShortcuts::default(),
             update_banner: TrayUpdateBanner::default(),
-            pin_groups: TrayPinGroupState::default(),
-            pin_expanded: false,
+            pin_groups: init_pin_groups,
+            pin_expanded: init_pin_expanded,
+            pin_customize_open: init_pin_customize_open,
+            pin_editing_group_id: 1,
+            pin_name_input,
+            pin_name_synced_group: -1,
+            pin_name_synced_server: String::new(),
+            pin_name_draft: String::new(),
+            pin_skip_blur_commit: false,
             pending_pin_confirm: None,
+            last_synced_height_dip: TRAY_DEFAULT_HEIGHT_DIP,
             pending_patches: Arc::new(Mutex::new(Vec::new())),
             _subscriptions: subs,
         };
         view.on_shown(invoker_dock_hwnd, cx);
         view
+    }
+
+    /// 精确计算当前托盘菜单所需逻辑高度 (DIP)，驱动贴底向上无缝动态伸展，零截断零跳动
+    pub fn desired_height_dip(&self) -> f32 {
+        let capture_active = self.active_plugins.contains("capture");
+        let search_active = self.active_plugins.contains("search");
+        let clipboard_active = self.active_plugins.contains("clipboard");
+        let todo_active = self.active_plugins.contains("todo");
+
+        let mut h = 20.0; // 外壳 padding (9*2) + border (2)
+        h += 30.0; // 顶栏
+        if self.update_banner.badge_visible
+            || (self.update_banner.has_update && self.update_banner.ready_to_install)
+        {
+            h += 54.0;
+        }
+        if self.pending_restart {
+            h += 42.0;
+        }
+
+        // Bento 控制舱：4 行 3 列 (4*29 + 3*4 = 128) + 1 行 2 列 (gap 4 + 30 = 34) + 槽内边距与边框 11 + 下间距 6
+        h += 179.0;
+
+        // 快捷动作列表
+        let mut action_rows = 1usize; // 偏好设置
+        if todo_active {
+            action_rows += 1;
+        }
+        if capture_active {
+            action_rows += 3;
+        }
+        if search_active {
+            action_rows += 1;
+        }
+        if clipboard_active {
+            action_rows += 1;
+        }
+        if self.remote_boost_enabled {
+            action_rows += 1;
+        }
+        h += 4.0 + (action_rows as f32) * 28.5 + (action_rows.saturating_sub(1) as f32) * 1.5;
+
+        // 贴图与分组 Bento 抽屉
+        if capture_active {
+            h += 5.0; // 顶部分隔线
+            h += 43.0; // 收起态 Bento 外框 + 触发头
+            if self.pin_expanded {
+                let st = &self.pin_groups;
+                let has_any = st.total_count > 0 || !st.groups.is_empty();
+                let is_group_selected = st.active_filter >= 1;
+                let show_meta_editor = is_group_selected || self.pin_customize_open;
+
+                h += 41.0; // 抽屉顶边分隔 + 内边距 + 顶部工具条（提示 + 样式 + 新建分组）
+                if has_any {
+                    let chip_count = 1
+                        + st.groups.len()
+                        + usize::from(st.ungrouped_count > 0 || st.active_filter == 0);
+                    let chip_rows = chip_count.div_ceil(4).clamp(1, 4);
+                    h += (chip_rows as f32) * 27.0 + 4.0;
+                }
+                if show_meta_editor {
+                    h += 10.0; // 分隔线与留白
+                    if !is_group_selected {
+                        let cat_len = st.editable_catalog().len().max(6);
+                        let target_rows = cat_len.div_ceil(6).clamp(1, 2);
+                        h += (target_rows as f32) * 25.0 + 4.0;
+                    }
+                    h += 32.0; // #id + 名称输入框 + 保存/重置按钮
+                    h += 24.0; // 12 色预设圆点色板
+                }
+                if is_group_selected {
+                    h += 33.0; // 整理本组 / 解散分组 / 关闭本组
+                }
+                if st.total_count > 0 {
+                    h += 33.0; // 整理全部 / 隐藏全部 / 关闭全部
+                }
+                if self.pending_pin_confirm.is_some() {
+                    h += 38.0; // 二次确认警示条
+                }
+            }
+        }
+
+        // 底栏（权限 + 退出）+ 安全余量
+        h += 43.0 + 4.0;
+        h.ceil()
+    }
+
+    fn maybe_sync_tray_height(&mut self, cx: &mut Context<Self>) {
+        let target_h = self.desired_height_dip();
+        if (target_h - self.last_synced_height_dip).abs() < 2.0 {
+            return;
+        }
+        self.last_synced_height_dip = target_h;
+        // 延后至下一事件循环执行贴底向上调高，严禁在 render/on_click 借用内同步触发 WM_SIZE 重入
+        cx.spawn(async move |_, _| {
+            resize_popup_keeping_bottom_anchor_dip(
+                TRAY_WINDOW_TITLE,
+                TRAY_DEFAULT_WIDTH_DIP,
+                target_h,
+            );
+        })
+        .detach();
+    }
+
+    fn sync_pin_name_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.pin_groups.active_target_entry(self.pin_editing_group_id);
+        let server_name = target.custom_name.clone();
+        if self.pin_name_synced_group != target.id || self.pin_name_synced_server != server_name {
+            self.pin_name_synced_group = target.id;
+            self.pin_name_synced_server = server_name.clone();
+            self.pin_name_draft = server_name.clone();
+            let placeholder = format!("分组 {} 名称...", target.id);
+            self.pin_name_input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+                state.set_value(server_name, window, cx);
+            });
+        }
+    }
+
+    fn commit_pin_name_draft(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.pin_groups.active_target_entry(self.pin_editing_group_id);
+        let trimmed: String = self.pin_name_draft.trim().chars().take(24).collect();
+        let prev = target.custom_name.trim().to_string();
+        if trimmed == prev {
+            return;
+        }
+        self.pin_name_synced_server = trimmed.clone();
+        self.pin_name_draft = trimmed.clone();
+        self.send_pin_group_control(
+            json!({
+                "updateGroupMeta": {
+                    "id": target.id,
+                    "name": trimmed,
+                }
+            }),
+            cx,
+        );
+    }
+
+    fn cancel_pin_name_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.pin_groups.active_target_entry(self.pin_editing_group_id);
+        let server_name = target.custom_name.clone();
+        self.pin_skip_blur_commit = true;
+        self.pin_name_draft = server_name.clone();
+        self.pin_name_input.update(cx, |state, cx| {
+            state.set_value(server_name, window, cx);
+        });
+        window.blur(cx);
+        cx.notify();
+    }
+
+    fn select_pin_group_color(&mut self, group_id: i32, hex_str: &str, cx: &mut Context<Self>) {
+        let normalized = hex_str.trim().to_ascii_uppercase();
+        let target = self.pin_groups.active_target_entry(group_id);
+        if format!("#{:06X}", target.color_hex) == normalized {
+            return;
+        }
+        self.send_pin_group_control(
+            json!({
+                "updateGroupMeta": {
+                    "id": group_id,
+                    "colorHex": normalized,
+                }
+            }),
+            cx,
+        );
     }
 
     pub fn set_appearance(
@@ -558,8 +994,8 @@ impl TrayMenuView {
             }
             "pin:groupsChanged" => {
                 self.pin_groups = parse_pin_group_state(payload);
-                if self.pin_groups.total_count > 0 {
-                    self.pin_expanded = true;
+                if self.pin_groups.total_count == 0 {
+                    self.pending_pin_confirm = None;
                 }
                 cx.notify();
             }
@@ -785,11 +1221,7 @@ impl TrayMenuView {
                     }
                 }
                 TrayAsyncPatch::PinGroups(state) => {
-                    let had_pins = self.pin_groups.total_count > 0;
                     self.pin_groups = state;
-                    if self.pin_groups.total_count > 0 && !had_pins {
-                        self.pin_expanded = true;
-                    }
                     if self.pin_groups.total_count == 0 {
                         self.pending_pin_confirm = None;
                     }
@@ -1297,8 +1729,8 @@ impl TrayMenuView {
         };
 
         v_flex()
-            .mx(px(10.0))
-            .mb(px(8.0))
+            .w_full()
+            .mb(px(6.0))
             .p(px(8.0))
             .rounded(px(R_CARD))
             .bg(pal.surface_elevated)
@@ -1396,8 +1828,8 @@ impl TrayMenuView {
 
     fn render_restart_banner(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
-            .mx(px(10.0))
-            .mb(px(8.0))
+            .w_full()
+            .mb(px(6.0))
             .px(px(9.0))
             .py(px(6.0))
             .rounded(px(R_CARD))
@@ -1701,90 +2133,90 @@ impl TrayMenuView {
             well = well.child(row);
         }
 
-        // 2. 同一 Bento 槽底部的 2 条精致宽幅白瓷卡片（待办清单 / 远控增强 + 28×16 微晶开关）
-        for spec in wide_items {
-            let spec_copy = spec;
-            let active = self.is_module_active(&spec);
-            let sub_copy = if spec.id == "todo" {
-                "独立任务栏待办"
-            } else {
-                "智能让位防卡键"
-            };
-            well = well.child(
-                h_flex()
-                    .id(SharedString::from(format!("tray-wide-{}", spec.id)))
-                    .w_full()
-                    .h(px(31.0))
-                    .px(px(8.5))
-                    .rounded(px(7.0))
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .when(active, |el| {
-                        el.bg(active_tile_bg)
-                            .border_1()
-                            .border_color(active_tile_border)
-                            .shadow(pill_shadows(pal.dark))
-                    })
-                    .when(!active, |el| {
-                        el.bg(gpui_kit::transparent_black())
-                            .border_1()
-                            .border_color(gpui_kit::transparent_black())
-                            .hover(move |s| {
-                                s.bg(if pal.dark {
-                                    hsla(0.0, 0.0, 1.0, 0.05)
-                                } else {
-                                    hex_alpha(0xFFFFFF, 0xA6)
+        // 2. 同一 Bento 槽底部的双列并行开关行（待办清单 | 远控增强 + 28×16 微晶拨杆开关）
+        if !wide_items.is_empty() {
+            let mut wide_row = h_flex().gap(px(4.0)).w_full();
+            for spec in wide_items {
+                let spec_copy = spec;
+                let active = self.is_module_active(&spec);
+                let tip_text = if spec.id == "todo" {
+                    "待办清单：独立任务栏待办（WAL 零丢失，支持 MS To Do 导入）"
+                } else {
+                    "远控增强：远控软件热键智能让位与一键释放卡键"
+                };
+                wide_row = wide_row.child(
+                    h_flex()
+                        .id(SharedString::from(format!("tray-wide-{}", spec.id)))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(30.0))
+                        .px(px(7.5))
+                        .rounded(px(7.0))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(5.0))
+                        .cursor_pointer()
+                        .tooltip(move |w, cx| Tooltip::new(tip_text).build(w, cx))
+                        .when(active, |el| {
+                            el.bg(active_tile_bg)
+                                .border_1()
+                                .border_color(active_tile_border)
+                                .shadow(pill_shadows(pal.dark))
+                        })
+                        .when(!active, |el| {
+                            el.bg(gpui_kit::transparent_black())
+                                .border_1()
+                                .border_color(gpui_kit::transparent_black())
+                                .hover(move |s| {
+                                    s.bg(if pal.dark {
+                                        hsla(0.0, 0.0, 1.0, 0.05)
+                                    } else {
+                                        hex_alpha(0xFFFFFF, 0xA6)
+                                    })
                                 })
-                            })
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if spec_copy.id == "remote_boost" {
-                            this.toggle_remote_boost(!this.remote_boost_enabled, cx);
-                        } else {
-                            this.toggle_module(spec_copy, cx);
-                        }
-                    }))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .gap(px(7.0))
-                            .items_center()
-                            .child(lucide_svg(spec.icon, 14.0).text_color(if active {
-                                pal.accent_text
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if spec_copy.id == "remote_boost" {
+                                this.toggle_remote_boost(!this.remote_boost_enabled, cx);
                             } else {
-                                pal.text_muted
-                            }))
-                            .child(
-                                div()
-                                    .text_size(px(12.3))
-                                    .font_weight(if active {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if active {
-                                        pal.text_primary
-                                    } else {
-                                        pal.text_secondary
-                                    })
-                                    .child(spec.label),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(11.3))
-                                    .text_color(pal.text_muted)
-                                    .truncate()
-                                    .child(sub_copy),
-                            ),
-                    )
-                    .child(Self::render_micro_switch(active, pal)),
-            );
+                                this.toggle_module(spec_copy, cx);
+                            }
+                        }))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .gap(px(5.5))
+                                .items_center()
+                                .child(lucide_svg(spec.icon, 13.5).text_color(if active {
+                                    pal.accent_text
+                                } else {
+                                    pal.text_muted
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(12.0))
+                                        .font_weight(if active {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(if active {
+                                            pal.text_primary
+                                        } else {
+                                            pal.text_secondary
+                                        })
+                                        .truncate()
+                                        .child(spec.label),
+                                ),
+                        )
+                        .child(Self::render_micro_switch(active, pal)),
+                );
+            }
+            well = well.child(wide_row);
         }
 
         div().w_full().pb(px(6.0)).child(well)
@@ -1844,450 +2276,1135 @@ impl TrayMenuView {
         let has_any = st.total_count > 0 || group_count > 0;
         let is_group_selected = st.active_filter >= 1;
         let can_create_more = st.next_available_group_id > 0;
+        let show_meta_editor = is_group_selected || self.pin_customize_open;
+        let editable_catalog = st.editable_catalog();
+        let palette_presets = st.resolved_presets();
+        let target_entry = st.active_target_entry(self.pin_editing_group_id);
+        let target_id = target_entry.id;
+        let target_color = Hsla::from(rgb(target_entry.color_hex));
+        let server_custom_name = target_entry.custom_name.trim().to_string();
+        let name_dirty = self.pin_name_draft.trim() != server_custom_name;
+        let has_custom_meta = target_entry.has_custom_meta();
 
-        let summary = if group_count > 0 {
-            format!("{} 张 · {} 组", st.total_count, group_count)
+        let summary_badge = if group_count > 0 {
+            Some(format!("{} 张 · {} 组", st.total_count, group_count))
         } else if st.total_count > 0 {
-            format!("{} 张贴图", st.total_count)
+            Some(format!("{} 张贴图", st.total_count))
         } else {
-            "暂无贴图".to_string()
+            None
         };
 
-        v_flex()
-            .w_full()
-            .py(px(3.0))
-            .gap(px(5.0))
-            // 极简扁平折叠头
-            .child(
-                h_flex()
-                    .id("tray-pin-toggle-expand")
-                    .w_full()
-                    .h(px(28.0))
-                    .px(px(8.0))
-                    .rounded(px(7.0))
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(pal.wash))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pin_expanded = !this.pin_expanded;
-                        cx.notify();
-                    }))
-                    .child(
-                        h_flex()
-                            .gap(px(9.0))
-                            .items_center()
-                            .child(lucide_svg("layers", 14.0).text_color(pal.text_secondary))
-                            .child(
-                                div()
-                                    .text_size(px(12.6))
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_color(pal.text_primary)
-                                    .child("贴图与分组"),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(5.0))
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_muted)
-                                    .child(summary),
-                            )
-                            .child(
-                                lucide_svg(
-                                    if self.pin_expanded {
-                                        "chevron-down"
-                                    } else {
-                                        "chevron-right"
-                                    },
-                                    13.0,
-                                )
-                                .text_color(pal.text_muted),
-                            ),
-                    ),
-            )
-            // 展开详情区（克制中性扁平纸面）
-            .when(self.pin_expanded, |col| {
-                col.child(
-                    v_flex()
-                        .mx(px(4.0))
-                        .mb(px(4.0))
-                        .p(px(8.0))
-                        .rounded(px(R_CARD))
-                        .bg(pal.surface_elevated)
+        let preview_dots: Vec<u32> = if !st.groups.is_empty() {
+            st.groups.iter().take(4).map(|g| g.color_hex).collect()
+        } else {
+            editable_catalog.iter().take(4).map(|g| g.color_hex).collect()
+        };
+
+        let well_bg = if pal.dark {
+            hsla(0.0, 0.0, 0.0, 0.34)
+        } else {
+            match pal.material {
+                SurfaceMaterial::Warm => hex_alpha(0x292524, 0x0C),
+                _ => hex_alpha(0x18181B, 0x0A),
+            }
+        };
+        let well_bd = if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.065)
+        } else {
+            hex_alpha(0x18181B, 0x10)
+        };
+        let tile_bg = if pal.dark {
+            match pal.material {
+                SurfaceMaterial::Warm => Hsla::from(rgb(0x282420)),
+                _ => Hsla::from(rgb(0x1E222D)),
+            }
+        } else {
+            match pal.material {
+                SurfaceMaterial::Warm => Hsla::from(rgb(0xFFFDF9)),
+                _ => Hsla::from(rgb(0xFFFFFF)),
+            }
+        };
+        let tile_bd = if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.095)
+        } else {
+            hex_alpha(0x18181B, 0x13)
+        };
+        let chip_idle_bg = if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.04)
+        } else {
+            hex_alpha(0xFFFFFF, 0x99)
+        };
+        let chip_bd = if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.09)
+        } else {
+            hex_alpha(0x18181B, 0x14)
+        };
+        let pill_bg = if pal.dark {
+            hsla(0.0, 0.0, 1.0, 0.055)
+        } else {
+            hex_alpha(0x18181B, 0x0A)
+        };
+        let danger_hover_bg = hex_alpha(0xE11D48, if pal.dark { 0x24 } else { 0x15 });
+        let danger_hover_bd = hex_alpha(0xE11D48, if pal.dark { 0x48 } else { 0x38 });
+
+        let hint_text = if !has_any {
+            "暂无活动贴图".to_string()
+        } else if !can_create_more {
+            "已达 32 组上限".to_string()
+        } else {
+            format!("{} 张贴图", st.total_count)
+        };
+
+        div().w_full().py(px(2.0)).child(
+            v_flex()
+                .w_full()
+                .p(px(3.5))
+                .rounded(px(10.0))
+                .bg(well_bg)
+                .border_1()
+                .border_color(if self.pin_expanded { tile_bd } else { well_bd })
+                // 1. Bento 浮起白瓷触发头（1:1 WebView2 tray-pin-card__trigger）
+                .child(
+                    h_flex()
+                        .id("tray-pin-toggle-expand")
+                        .w_full()
+                        .h(px(30.0))
+                        .px(px(7.5))
+                        .rounded(px(7.0))
+                        .bg(tile_bg)
                         .border_1()
-                        .border_color(pal.border_hairline)
-                        .gap(px(7.0))
-                        // 顶部新建 / 自动归组行
+                        .border_color(if self.pin_expanded {
+                            hex_alpha(pal.accent_hex, if pal.dark { 0x55 } else { 0x40 })
+                        } else {
+                            tile_bd
+                        })
+                        .shadow(pill_shadows(pal.dark))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |s| {
+                            s.border_color(hex_alpha(
+                                pal.accent_hex,
+                                if pal.dark { 0x66 } else { 0x4D },
+                            ))
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pin_expanded = !this.pin_expanded;
+                            if !this.pin_expanded {
+                                this.pending_pin_confirm = None;
+                            }
+                            cx.notify();
+                        }))
                         .child(
                             h_flex()
-                                .gap(px(6.0))
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(7.5))
                                 .items_center()
+                                .child(lucide_svg("layers", 13.5).text_color(pal.accent_text))
                                 .child(
-                                    Button::new("tray-pin-new-group")
-                                        .outline()
-                                        .flex_1()
-                                        .h(px(BTN_H_COMPACT))
-                                        .px(px(10.0))
-                                        .icon(t3k_btn_icon("plus"))
-                                        .label(if can_create_more {
-                                            "新建分组"
-                                        } else {
-                                            "已达上限"
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if can_create_more {
-                                                this.send_pin_group_control(
-                                                    json!({ "createNewGroup": true }),
-                                                    cx,
-                                                );
-                                            }
-                                        })),
-                                )
-                                .when(st.ungrouped_count >= 1, |row| {
-                                    row.child(
-                                        Button::new("tray-pin-auto-group")
-                                            .outline()
-                                            .flex_1()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(10.0))
-                                            .icon(t3k_btn_icon("layers"))
-                                            .label("自动归组")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.send_pin_group_control(
-                                                    json!({ "autoGroupUngrouped": true }),
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                }),
+                                    div()
+                                        .text_size(px(12.3))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_primary)
+                                        .truncate()
+                                        .child("贴图与分组"),
+                                ),
                         )
-                        // 分组筛选中性芯片
-                        .when(has_any, |inner| {
-                            let all_active = st.active_filter == -1;
-                            let ungrouped_active = st.active_filter == 0;
-                            inner.child(
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap(px(5.0))
+                                .items_center()
+                                .child(if let Some(summary) = summary_badge {
+                                    div()
+                                        .px(px(6.5))
+                                        .py(px(1.5))
+                                        .rounded(px(99.0))
+                                        .bg(pill_bg)
+                                        .border_1()
+                                        .border_color(chip_bd)
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_secondary)
+                                        .child(summary)
+                                        .into_any_element()
+                                } else {
+                                    h_flex()
+                                        .px(px(6.0))
+                                        .py(px(3.5))
+                                        .rounded(px(99.0))
+                                        .bg(pill_bg)
+                                        .border_1()
+                                        .border_color(chip_bd)
+                                        .gap(px(3.0))
+                                        .items_center()
+                                        .children(preview_dots.into_iter().map(|hex| {
+                                            div()
+                                                .size(px(5.5))
+                                                .rounded(px(99.0))
+                                                .bg(Hsla::from(rgb(hex)))
+                                        }))
+                                        .into_any_element()
+                                })
+                                .child(
+                                    lucide_svg(
+                                        if self.pin_expanded {
+                                            "chevron-down"
+                                        } else {
+                                            "chevron-right"
+                                        },
+                                        13.0,
+                                    )
+                                    .text_color(if self.pin_expanded {
+                                        pal.accent_text
+                                    } else {
+                                        pal.text_muted
+                                    }),
+                                ),
+                        ),
+                )
+                // 2. 展开内联 Bento 抽屉（1:1 复刻 WebView2 TrayPinGroupPanel 全量逻辑与微视觉）
+                .when(self.pin_expanded, |col| {
+                    let style_active = self.pin_customize_open && !is_group_selected;
+                    col.child(
+                        v_flex()
+                            .w_full()
+                            .mt(px(4.0))
+                            .pt(px(6.0))
+                            .px(px(5.0))
+                            .pb(px(4.0))
+                            .border_t_1()
+                            .border_color(pal.divider)
+                            .gap(px(6.0))
+                            // 2.1 顶部紧凑工具条：状态提示 + 「样式」 + 「+ 新建分组」 + 条件「自动归组」
+                            .child(
                                 h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
                                     .gap(px(5.0))
-                                    .flex_wrap()
                                     .child(
                                         div()
-                                            .id("tray-pin-filter-all")
-                                            .px(px(8.0))
-                                            .py(px(3.5))
-                                            .rounded(px(R_CONTROL))
-                                            .cursor_pointer()
-                                            .bg(if all_active {
-                                                pal.control_active
-                                            } else {
-                                                gpui_kit::transparent_black()
-                                            })
-                                            .border_1()
-                                            .border_color(if all_active {
-                                                pal.border_strong
-                                            } else {
-                                                pal.border_hairline
-                                            })
-                                            .when(all_active, |el| el.shadow(pill_shadows(pal.dark)))
-                                            .hover(|s| s.bg(pal.wash_strong))
-                                            .text_size(px(11.5))
-                                            .font_weight(if all_active {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::MEDIUM
-                                            })
-                                            .text_color(if all_active {
-                                                pal.text_primary
-                                            } else {
-                                                pal.text_secondary
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.pending_pin_confirm = None;
-                                                this.send_pin_group_control(
-                                                    json!({ "filterGroup": -1 }),
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(format!("全部 {}", st.total_count)),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(11.2))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_muted)
+                                            .truncate()
+                                            .child(hint_text),
                                     )
-                                    .children(st.groups.iter().map(|grp| {
-                                        let gid = grp.id;
-                                        let active = st.active_filter == gid;
-                                        let dot = Hsla::from(rgb(grp.color_hex));
+                                    .child(
                                         h_flex()
-                                            .id(SharedString::from(format!("tray-pin-grp-{gid}")))
-                                            .px(px(8.0))
-                                            .py(px(3.5))
-                                            .rounded(px(R_CONTROL))
-                                            .gap(px(5.0))
+                                            .flex_shrink_0()
                                             .items_center()
-                                            .cursor_pointer()
-                                            .bg(if active {
-                                                pal.control_active
-                                            } else {
-                                                gpui_kit::transparent_black()
-                                            })
-                                            .border_1()
-                                            .border_color(if active {
-                                                pal.border_strong
-                                            } else {
-                                                pal.border_hairline
-                                            })
-                                            .when(active, |el| el.shadow(pill_shadows(pal.dark)))
-                                            .hover(|s| s.bg(pal.wash_strong))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.pending_pin_confirm = None;
-                                                let next = if active { -1 } else { gid };
-                                                this.send_pin_group_control(
-                                                    json!({ "filterGroup": next }),
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(div().size(px(6.5)).rounded(px(99.0)).bg(dot))
+                                            .gap(px(4.0))
+                                            // 「样式」自定义分组名称与颜色开关
                                             .child(
-                                                div()
-                                                    .text_size(px(11.5))
-                                                    .font_weight(if active {
-                                                        FontWeight::SEMIBOLD
+                                                h_flex()
+                                                    .id("tray-pin-style-toggle")
+                                                    .h(px(23.0))
+                                                    .px(px(7.0))
+                                                    .rounded(px(6.0))
+                                                    .gap(px(3.5))
+                                                    .items_center()
+                                                    .cursor_pointer()
+                                                    .bg(tile_bg)
+                                                    .border_1()
+                                                    .border_color(if style_active {
+                                                        pal.accent
                                                     } else {
-                                                        FontWeight::MEDIUM
+                                                        chip_bd
                                                     })
-                                                    .text_color(if active {
-                                                        pal.text_primary
-                                                    } else {
-                                                        pal.text_secondary
+                                                    .hover(|s| s.bg(pal.wash_strong))
+                                                    .tooltip(|w, cx| {
+                                                        Tooltip::new("自定义分组名称与颜色")
+                                                            .build(w, cx)
                                                     })
-                                                    .child(format!("{} {}", grp.short_label, grp.count)),
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.pin_customize_open =
+                                                            !this.pin_customize_open;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        lucide_svg("palette", 11.5).text_color(
+                                                            if style_active {
+                                                                pal.accent_text
+                                                            } else {
+                                                                pal.text_secondary
+                                                            },
+                                                        ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.3))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(if style_active {
+                                                                pal.accent_text
+                                                            } else {
+                                                                pal.text_secondary
+                                                            })
+                                                            .child("样式"),
+                                                    ),
                                             )
-                                    }))
-                                    .when(st.ungrouped_count > 0 || ungrouped_active, |row| {
-                                        row.child(
+                                            // 「+ 新建分组」柔和主题强调胶囊
+                                            .child(
+                                                h_flex()
+                                                    .id("tray-pin-new-group")
+                                                    .h(px(23.0))
+                                                    .px(px(7.5))
+                                                    .rounded(px(6.0))
+                                                    .gap(px(3.0))
+                                                    .items_center()
+                                                    .when(can_create_more, |el| el.cursor_pointer())
+                                                    .when(!can_create_more, |el| el.opacity(0.48))
+                                                    .bg(pal.accent_soft)
+                                                    .border_1()
+                                                    .border_color(hex_alpha(
+                                                        pal.accent_hex,
+                                                        if pal.dark { 0x62 } else { 0x52 },
+                                                    ))
+                                                    .when(can_create_more, |el| {
+                                                        el.hover(move |s| {
+                                                            s.bg(hex_alpha(
+                                                                pal.accent_hex,
+                                                                if pal.dark { 0x38 } else { 0x26 },
+                                                            ))
+                                                        })
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if can_create_more {
+                                                            this.send_pin_group_control(
+                                                                json!({ "createNewGroup": true }),
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }))
+                                                    .child(
+                                                        lucide_svg("plus", 11.5)
+                                                            .text_color(pal.accent_text),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.3))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.accent_text)
+                                                            .child("新建分组"),
+                                                    ),
+                                            )
+                                            // 「自动归组」（存在未分组贴图时显现）
+                                            .when(st.ungrouped_count >= 1, |btns| {
+                                                btns.child(
+                                                    h_flex()
+                                                        .id("tray-pin-auto-group")
+                                                        .h(px(23.0))
+                                                        .px(px(7.0))
+                                                        .rounded(px(6.0))
+                                                        .gap(px(3.5))
+                                                        .items_center()
+                                                        .cursor_pointer()
+                                                        .bg(tile_bg)
+                                                        .border_1()
+                                                        .border_color(chip_bd)
+                                                        .hover(|s| s.bg(pal.wash_strong))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.send_pin_group_control(
+                                                                json!({ "autoGroupUngrouped": true }),
+                                                                cx,
+                                                            );
+                                                        }))
+                                                        .child(
+                                                            lucide_svg("folder-plus", 11.5)
+                                                                .text_color(pal.text_secondary),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.3))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_secondary)
+                                                                .child("自动归组"),
+                                                        ),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            // 2.2 分组筛选药丸芯片行（1:1 WebView2 tray-pin-chips）
+                            .when(has_any, |inner| {
+                                let all_active = st.active_filter == -1;
+                                let ungrouped_active = st.active_filter == 0;
+                                inner.child(
+                                    h_flex()
+                                        .w_full()
+                                        .gap(px(4.5))
+                                        .flex_wrap()
+                                        .child(
                                             div()
-                                                .id("tray-pin-filter-ungrouped")
+                                                .id("tray-pin-filter-all")
+                                                .h(px(23.0))
                                                 .px(px(8.0))
-                                                .py(px(3.5))
-                                                .rounded(px(R_CONTROL))
+                                                .rounded(px(99.0))
+                                                .flex()
+                                                .items_center()
                                                 .cursor_pointer()
-                                                .bg(if ungrouped_active {
-                                                    pal.control_active
-                                                } else {
-                                                    gpui_kit::transparent_black()
-                                                })
+                                                .bg(if all_active { tile_bg } else { chip_idle_bg })
                                                 .border_1()
-                                                .border_color(if ungrouped_active {
-                                                    pal.border_strong
+                                                .border_color(if all_active {
+                                                    pal.accent
                                                 } else {
-                                                    pal.border_hairline
+                                                    chip_bd
                                                 })
-                                                .when(ungrouped_active, |el| {
+                                                .when(all_active, |el| {
                                                     el.shadow(pill_shadows(pal.dark))
                                                 })
                                                 .hover(|s| s.bg(pal.wash_strong))
-                                                .text_size(px(11.5))
-                                                .font_weight(if ungrouped_active {
+                                                .text_size(px(11.4))
+                                                .font_weight(if all_active {
                                                     FontWeight::SEMIBOLD
                                                 } else {
                                                     FontWeight::MEDIUM
                                                 })
-                                                .text_color(if ungrouped_active {
+                                                .text_color(if all_active {
                                                     pal.text_primary
                                                 } else {
                                                     pal.text_secondary
                                                 })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.pending_pin_confirm = None;
+                                                    this.send_pin_group_control(
+                                                        json!({ "filterGroup": -1 }),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(format!("全部 {}", st.total_count)),
+                                        )
+                                        .children(st.groups.iter().map(|grp| {
+                                            let gid = grp.id;
+                                            let active = st.active_filter == gid;
+                                            let dot = Hsla::from(rgb(grp.color_hex));
+                                            let tip = grp.full_label.clone();
+                                            h_flex()
+                                                .id(SharedString::from(format!(
+                                                    "tray-pin-grp-{gid}"
+                                                )))
+                                                .h(px(23.0))
+                                                .px(px(8.0))
+                                                .rounded(px(99.0))
+                                                .gap(px(4.5))
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .bg(if active { tile_bg } else { chip_idle_bg })
+                                                .border_1()
+                                                .border_color(if active {
+                                                    pal.accent
+                                                } else {
+                                                    chip_bd
+                                                })
+                                                .when(active, |el| {
+                                                    el.shadow(pill_shadows(pal.dark))
+                                                })
+                                                .hover(|s| s.bg(pal.wash_strong))
+                                                .tooltip(move |w, cx| {
+                                                    Tooltip::new(tip.clone()).build(w, cx)
+                                                })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.pending_pin_confirm = None;
-                                                    let next = if ungrouped_active { -1 } else { 0 };
+                                                    this.pin_editing_group_id = gid;
+                                                    let next = if active { -1 } else { gid };
                                                     this.send_pin_group_control(
                                                         json!({ "filterGroup": next }),
                                                         cx,
                                                     );
                                                 }))
-                                                .child(format!("未分组 {}", st.ungrouped_count)),
-                                        )
-                                    }),
-                            )
-                        })
-                        // 选中组专属操作栏
-                        .when(is_group_selected, |inner| {
-                            let target_gid = st.active_filter;
-                            inner.child(
-                                h_flex()
-                                    .gap(px(5.0))
-                                    .child(
-                                        Button::new("tray-pin-arrange-grp")
-                                            .outline()
-                                            .flex_1()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(8.0))
-                                            .label("整理本组")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.send_pin_group_control(
-                                                    json!({ "arrangeGroup": target_gid }),
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("tray-pin-dissolve-grp")
-                                            .outline()
-                                            .flex_1()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(8.0))
-                                            .label("解散分组")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.pending_pin_confirm = None;
-                                                this.send_pin_group_control(
-                                                    json!({ "dissolveGroup": target_gid }),
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("tray-pin-close-grp")
-                                            .danger()
-                                            .outline()
-                                            .flex_1()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(8.0))
-                                            .label("关闭本组")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.pending_pin_confirm =
-                                                    Some(PendingPinConfirm::CloseGroup(target_gid));
-                                                cx.notify();
-                                            })),
-                                    ),
-                            )
-                        })
-                        // 全部贴图全局操作栏
-                        .when(st.total_count > 0, |inner| {
-                            let hide_label = if st.all_hidden {
-                                "显示全部"
-                            } else {
-                                "隐藏全部"
-                            };
-                            inner.child(
-                                h_flex()
-                                    .gap(px(5.0))
-                                    .child(
-                                        Button::new("tray-pin-arrange-all")
-                                            .outline()
-                                            .flex_1()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(8.0))
-                                            .label("整理全部")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.send_pin_group_control(
-                                                    json!({ "arrangeAll": true }),
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("tray-pin-toggle-hide")
-                                            .outline()
-                                            .flex_1()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(8.0))
-                                            .label(hide_label)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.send_pin_group_control(
-                                                    json!({ "toggleHideAll": true }),
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("tray-pin-close-all")
-                                            .danger()
-                                            .outline()
-                                            .flex_1()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(8.0))
-                                            .label("关闭全部")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.pending_pin_confirm =
-                                                    Some(PendingPinConfirm::CloseAll);
-                                                cx.notify();
-                                            })),
-                                    ),
-                            )
-                        })
-                        // 二次点击确认防误触条
-                        .when_some(self.pending_pin_confirm.clone(), |inner, confirm| {
-                            let (prompt, payload) = match confirm {
-                                PendingPinConfirm::CloseGroup(gid) => (
-                                    format!("确认关闭第 {gid} 组全部贴图？"),
-                                    json!({ "closeGroup": gid }),
-                                ),
-                                PendingPinConfirm::CloseAll => (
-                                    "确认关闭桌面全部贴图？".to_string(),
-                                    json!({ "closeAll": true }),
-                                ),
-                            };
-                            inner.child(
-                                h_flex()
-                                    .p(px(7.0))
-                                    .rounded(px(R_CONTROL))
-                                    .bg(hex_alpha(0xE11D48, if pal.dark { 0x20 } else { 0x0F }))
-                                    .border_1()
-                                    .border_color(hex_alpha(
-                                        0xE11D48,
-                                        if pal.dark { 0x4E } else { 0x3A },
-                                    ))
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.danger)
-                                            .child(prompt),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .gap(px(4.0))
-                                            .child(
-                                                Button::new("tray-pin-confirm-ok")
-                                                    .danger()
-                                                    .h(px(BTN_H_COMPACT))
-                                                    .px(px(9.0))
-                                                    .label("确认")
+                                                .child(
+                                                    div()
+                                                        .size(px(6.5))
+                                                        .rounded(px(99.0))
+                                                        .bg(dot),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.4))
+                                                        .font_weight(if active {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::MEDIUM
+                                                        })
+                                                        .text_color(if active {
+                                                            pal.text_primary
+                                                        } else {
+                                                            pal.text_secondary
+                                                        })
+                                                        .child(grp.short_label.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .font_weight(if active {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::NORMAL
+                                                        })
+                                                        .text_color(if active {
+                                                            pal.accent_text
+                                                        } else {
+                                                            pal.text_muted
+                                                        })
+                                                        .child(grp.count.to_string()),
+                                                )
+                                        }))
+                                        .when(st.ungrouped_count > 0 || ungrouped_active, |row| {
+                                            row.child(
+                                                div()
+                                                    .id("tray-pin-filter-ungrouped")
+                                                    .h(px(23.0))
+                                                    .px(px(8.0))
+                                                    .rounded(px(99.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .cursor_pointer()
+                                                    .bg(if ungrouped_active {
+                                                        tile_bg
+                                                    } else {
+                                                        chip_idle_bg
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if ungrouped_active {
+                                                        pal.accent
+                                                    } else {
+                                                        chip_bd
+                                                    })
+                                                    .when(ungrouped_active, |el| {
+                                                        el.shadow(pill_shadows(pal.dark))
+                                                    })
+                                                    .hover(|s| s.bg(pal.wash_strong))
+                                                    .text_size(px(11.4))
+                                                    .font_weight(if ungrouped_active {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(if ungrouped_active {
+                                                        pal.text_primary
+                                                    } else {
+                                                        pal.text_secondary
+                                                    })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.pending_pin_confirm = None;
+                                                        let next =
+                                                            if ungrouped_active { -1 } else { 0 };
                                                         this.send_pin_group_control(
-                                                            payload.clone(),
+                                                            json!({ "filterGroup": next }),
                                                             cx,
                                                         );
+                                                    }))
+                                                    .child(format!("未分组 {}", st.ungrouped_count)),
+                                            )
+                                        }),
+                                )
+                            })
+                            // 2.3 内联分组名称与 12 色盘样式编辑器（1:1 WebView2 tray-pin-meta-editor）
+                            .when(show_meta_editor, |inner| {
+                                inner.child(
+                                    v_flex()
+                                        .w_full()
+                                        .pt(px(6.0))
+                                        .border_t_1()
+                                        .border_color(pal.divider)
+                                        .gap(px(6.0))
+                                        // 未选定单一分组时，展示可切换的目标组目录药丸 (#1..#6 + 已建组)
+                                        .when(!is_group_selected, |ed| {
+                                            ed.child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .gap(px(4.0))
+                                                    .flex_wrap()
+                                                    .children(editable_catalog.iter().map(|grp| {
+                                                        let gid = grp.id;
+                                                        let selected = gid == target_id;
+                                                        let dot = Hsla::from(rgb(grp.color_hex));
+                                                        h_flex()
+                                                            .id(SharedString::from(format!(
+                                                                "tray-pin-target-{gid}"
+                                                            )))
+                                                            .h(px(21.0))
+                                                            .px(px(6.5))
+                                                            .rounded(px(99.0))
+                                                            .gap(px(4.0))
+                                                            .items_center()
+                                                            .cursor_pointer()
+                                                            .bg(if selected {
+                                                                tile_bg
+                                                            } else {
+                                                                chip_idle_bg
+                                                            })
+                                                            .border_1()
+                                                            .border_color(if selected {
+                                                                pal.accent
+                                                            } else {
+                                                                chip_bd
+                                                            })
+                                                            .hover(|s| s.bg(pal.wash_strong))
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.pin_editing_group_id = gid;
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .size(px(6.0))
+                                                                    .rounded(px(99.0))
+                                                                    .bg(dot),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(11.0))
+                                                                    .font_weight(if selected {
+                                                                        FontWeight::SEMIBOLD
+                                                                    } else {
+                                                                        FontWeight::NORMAL
+                                                                    })
+                                                                    .text_color(if selected {
+                                                                        pal.text_primary
+                                                                    } else {
+                                                                        pal.text_secondary
+                                                                    })
+                                                                    .child(grp.short_label.clone()),
+                                                            )
                                                     })),
                                             )
-                                            .child(
-                                                Button::new("tray-pin-confirm-cancel")
-                                                    .ghost()
-                                                    .h(px(BTN_H_COMPACT))
-                                                    .px(px(7.0))
-                                                    .label("取消")
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.pending_pin_confirm = None;
-                                                        cx.notify();
-                                                    })),
-                                            ),
+                                        })
+                                        // 组号徽章 + 分组名称输入框 + 保存/重置图标钮
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .items_center()
+                                                .gap(px(4.5))
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .h(px(24.0))
+                                                        .px(px(5.5))
+                                                        .rounded(px(5.0))
+                                                        .bg(pill_bg)
+                                                        .border_1()
+                                                        .border_color(target_color)
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .text_size(px(11.2))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(target_color)
+                                                        .child(format!("#{target_id}")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .h(px(24.0))
+                                                        .px(px(6.0))
+                                                        .rounded(px(6.0))
+                                                        .bg(tile_bg)
+                                                        .border_1()
+                                                        .border_color(chip_bd)
+                                                        .flex()
+                                                        .items_center()
+                                                        .child(
+                                                            Input::new(&self.pin_name_input)
+                                                                .appearance(false),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("tray-pin-save-name")
+                                                        .size(px(24.0))
+                                                        .flex_shrink_0()
+                                                        .rounded(px(6.0))
+                                                        .bg(if name_dirty {
+                                                            pal.accent_soft
+                                                        } else {
+                                                            chip_idle_bg
+                                                        })
+                                                        .border_1()
+                                                        .border_color(if name_dirty {
+                                                            pal.accent
+                                                        } else {
+                                                            chip_bd
+                                                        })
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .when(name_dirty, |el| el.cursor_pointer())
+                                                        .when(!name_dirty, |el| el.opacity(0.45))
+                                                        .tooltip(|w, cx| {
+                                                            Tooltip::new("保存分组名称").build(w, cx)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                if name_dirty {
+                                                                    this.commit_pin_name_draft(
+                                                                        window, cx,
+                                                                    );
+                                                                }
+                                                            },
+                                                        ))
+                                                        .child(lucide_svg("check", 12.0).text_color(
+                                                            if name_dirty {
+                                                                pal.accent_text
+                                                            } else {
+                                                                pal.text_secondary
+                                                            },
+                                                        )),
+                                                )
+                                                .when(has_custom_meta, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .id("tray-pin-reset-meta")
+                                                            .size(px(24.0))
+                                                            .flex_shrink_0()
+                                                            .rounded(px(6.0))
+                                                            .bg(chip_idle_bg)
+                                                            .border_1()
+                                                            .border_color(chip_bd)
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(pal.wash_strong))
+                                                            .tooltip(|w, cx| {
+                                                                Tooltip::new("重置分组名称与颜色")
+                                                                    .build(w, cx)
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.pin_name_synced_group = -1;
+                                                                    this.send_pin_group_control(
+                                                                        json!({ "resetGroupMeta": target_id }),
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                lucide_svg("rotate-ccw", 11.5)
+                                                                    .text_color(pal.text_secondary),
+                                                            ),
+                                                    )
+                                                }),
+                                        )
+                                        // 12 色官方预设圆点色板
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .py(px(1.0))
+                                                .items_center()
+                                                .justify_between()
+                                                .children(palette_presets.into_iter().map(
+                                                    |preset| {
+                                                        let selected =
+                                                            preset.hex == target_entry.color_hex;
+                                                        let hex_str = preset.hex_str.clone();
+                                                        let tip = format!(
+                                                            "{} ({})",
+                                                            preset.name, preset.hex_str
+                                                        );
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "tray-pin-swatch-{}",
+                                                                preset.slot
+                                                            )))
+                                                            .size(px(18.0))
+                                                            .rounded(px(99.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .cursor_pointer()
+                                                            .when(selected, |el| {
+                                                                el.border_2()
+                                                                    .border_color(pal.accent)
+                                                            })
+                                                            .when(!selected, |el| {
+                                                                el.border_1()
+                                                                    .border_color(gpui_kit::transparent_black())
+                                                                    .hover(|s| {
+                                                                        s.border_color(
+                                                                            pal.border_strong,
+                                                                        )
+                                                                    })
+                                                            })
+                                                            .tooltip(move |w, cx| {
+                                                                Tooltip::new(tip.clone())
+                                                                    .build(w, cx)
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.select_pin_group_color(
+                                                                        target_id, &hex_str, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .size(px(13.0))
+                                                                    .rounded(px(99.0))
+                                                                    .bg(Hsla::from(rgb(preset.hex)))
+                                                                    .border_1()
+                                                                    .border_color(if selected {
+                                                                        Hsla::from(rgb(0xFFFFFF))
+                                                                    } else {
+                                                                        hsla(0.0, 0.0, 1.0, 0.25)
+                                                                    }),
+                                                            )
+                                                    },
+                                                )),
+                                        ),
+                                )
+                            })
+                            // 2.4 选中组专属 3 列操作条（整理本组 | 解散分组 | 关闭本组）
+                            .when(is_group_selected, |inner| {
+                                let target_gid = st.active_filter;
+                                inner.child(
+                                    h_flex()
+                                        .w_full()
+                                        .pt(px(5.0))
+                                        .border_t_1()
+                                        .border_color(pal.divider)
+                                        .gap(px(4.0))
+                                        .child(
+                                            h_flex()
+                                                .id("tray-pin-arrange-grp")
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h(px(25.0))
+                                                .px(px(4.0))
+                                                .rounded(px(6.0))
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .border_1()
+                                                .border_color(gpui_kit::transparent_black())
+                                                .hover(move |s| {
+                                                    s.bg(pal.wash_strong).border_color(chip_bd)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.send_pin_group_control(
+                                                        json!({ "arrangeGroup": target_gid }),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    lucide_svg("layout-grid", 11.5)
+                                                        .text_color(pal.text_secondary),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.4))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_secondary)
+                                                        .truncate()
+                                                        .child("整理本组"),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .id("tray-pin-dissolve-grp")
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h(px(25.0))
+                                                .px(px(4.0))
+                                                .rounded(px(6.0))
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .border_1()
+                                                .border_color(gpui_kit::transparent_black())
+                                                .hover(move |s| {
+                                                    s.bg(pal.wash_strong).border_color(chip_bd)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.pending_pin_confirm = None;
+                                                    this.send_pin_group_control(
+                                                        json!({ "dissolveGroup": target_gid }),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    lucide_svg("unlink", 11.5)
+                                                        .text_color(pal.text_secondary),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.4))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_secondary)
+                                                        .truncate()
+                                                        .child("解散分组"),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .id("tray-pin-close-grp")
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h(px(25.0))
+                                                .px(px(4.0))
+                                                .rounded(px(6.0))
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .border_1()
+                                                .border_color(gpui_kit::transparent_black())
+                                                .hover(move |s| {
+                                                    s.bg(danger_hover_bg)
+                                                        .border_color(danger_hover_bd)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.pending_pin_confirm =
+                                                        Some(PendingPinConfirm::CloseGroup(
+                                                            target_gid,
+                                                        ));
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    lucide_svg("trash-2", 11.5)
+                                                        .text_color(pal.danger),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.4))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.danger)
+                                                        .truncate()
+                                                        .child("关闭本组"),
+                                                ),
+                                        ),
+                                )
+                            })
+                            // 2.5 全部贴图 3 列全局操作条（整理全部 | 隐藏/显示全部 | 关闭全部）
+                            .when(st.total_count > 0, |inner| {
+                                let hide_label = if st.all_hidden {
+                                    "显示全部"
+                                } else {
+                                    "隐藏全部"
+                                };
+                                let hide_icon = if st.all_hidden { "eye" } else { "eye-off" };
+                                inner.child(
+                                    h_flex()
+                                        .w_full()
+                                        .pt(px(5.0))
+                                        .border_t_1()
+                                        .border_color(pal.divider)
+                                        .gap(px(4.0))
+                                        .child(
+                                            h_flex()
+                                                .id("tray-pin-arrange-all")
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h(px(25.0))
+                                                .px(px(4.0))
+                                                .rounded(px(6.0))
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .border_1()
+                                                .border_color(gpui_kit::transparent_black())
+                                                .hover(move |s| {
+                                                    s.bg(pal.wash_strong).border_color(chip_bd)
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.send_pin_group_control(
+                                                        json!({ "arrangeAll": true }),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    lucide_svg("layout-grid", 11.5)
+                                                        .text_color(pal.text_secondary),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.4))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_secondary)
+                                                        .truncate()
+                                                        .child("整理全部"),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .id("tray-pin-toggle-hide")
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h(px(25.0))
+                                                .px(px(4.0))
+                                                .rounded(px(6.0))
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .border_1()
+                                                .border_color(gpui_kit::transparent_black())
+                                                .hover(move |s| {
+                                                    s.bg(pal.wash_strong).border_color(chip_bd)
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.send_pin_group_control(
+                                                        json!({ "toggleHideAll": true }),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    lucide_svg(hide_icon, 11.5)
+                                                        .text_color(pal.text_secondary),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.4))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_secondary)
+                                                        .truncate()
+                                                        .child(hide_label),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .id("tray-pin-close-all")
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h(px(25.0))
+                                                .px(px(4.0))
+                                                .rounded(px(6.0))
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .border_1()
+                                                .border_color(gpui_kit::transparent_black())
+                                                .hover(move |s| {
+                                                    s.bg(danger_hover_bg)
+                                                        .border_color(danger_hover_bd)
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.pending_pin_confirm =
+                                                        Some(PendingPinConfirm::CloseAll);
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    lucide_svg("trash-2", 11.5)
+                                                        .text_color(pal.danger),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.4))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.danger)
+                                                        .truncate()
+                                                        .child("关闭全部"),
+                                                ),
+                                        ),
+                                )
+                            })
+                            // 2.6 二次点击确认防误触警示条
+                            .when_some(self.pending_pin_confirm.clone(), |inner, confirm| {
+                                let (prompt, payload) = match confirm {
+                                    PendingPinConfirm::CloseGroup(gid) => (
+                                        format!("确认关闭第 {gid} 组全部贴图？"),
+                                        json!({ "closeGroup": gid }),
                                     ),
-                            )
-                        }),
-                )
-            })
+                                    PendingPinConfirm::CloseAll => (
+                                        "确认关闭桌面全部贴图？".to_string(),
+                                        json!({ "closeAll": true }),
+                                    ),
+                                };
+                                inner.child(
+                                    h_flex()
+                                        .w_full()
+                                        .px(px(8.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(hex_alpha(0xE11D48, if pal.dark { 0x20 } else { 0x11 }))
+                                        .border_1()
+                                        .border_color(hex_alpha(
+                                            0xE11D48,
+                                            if pal.dark { 0x4E } else { 0x3A },
+                                        ))
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(11.4))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
+                                                .truncate()
+                                                .child(prompt),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .flex_shrink_0()
+                                                .gap(px(4.0))
+                                                .child(
+                                                    div()
+                                                        .id("tray-pin-confirm-ok")
+                                                        .px(px(8.0))
+                                                        .py(px(2.5))
+                                                        .rounded(px(5.0))
+                                                        .bg(pal.danger)
+                                                        .text_size(px(11.3))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(Hsla::from(rgb(0xFFFFFF)))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.pending_pin_confirm = None;
+                                                                this.send_pin_group_control(
+                                                                    payload.clone(),
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child("确认"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("tray-pin-confirm-cancel")
+                                                        .px(px(7.0))
+                                                        .py(px(2.5))
+                                                        .rounded(px(5.0))
+                                                        .bg(chip_idle_bg)
+                                                        .border_1()
+                                                        .border_color(chip_bd)
+                                                        .text_size(px(11.3))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_secondary)
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(pal.wash_strong))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.pending_pin_confirm = None;
+                                                            cx.notify();
+                                                        }))
+                                                        .child("取消"),
+                                                ),
+                                        ),
+                                )
+                            }),
+                    )
+                }),
+        )
     }
 }
 
 impl Render for TrayMenuView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = self.drain_patches();
+        self.sync_pin_name_input(window, cx);
+        self.maybe_sync_tray_height(cx);
         let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
         let active_cnt = self.active_module_count();
         let total_cnt = TRAY_MODULES.len();
@@ -2352,7 +3469,7 @@ impl Render for TrayMenuView {
                                 h_flex()
                                     .gap(px(6.5))
                                     .items_center()
-                                    .child(brand_logo_badge(pal, "T", 18.0))
+                                    .child(tools3000_brand_logo(17.0))
                                     .child(
                                         div()
                                             .text_size(px(13.0))
@@ -2545,11 +3662,21 @@ impl Render for TrayMenuView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_elevated(cx);
                                     }))
-                                    .child(lucide_svg("shield", 13.5).text_color(if self.elevated {
-                                        pal.accent_text
-                                    } else {
-                                        pal.text_secondary
-                                    }))
+                                    .child(
+                                        lucide_svg(
+                                            if self.elevated {
+                                                "shield-check"
+                                            } else {
+                                                "shield"
+                                            },
+                                            13.5,
+                                        )
+                                        .text_color(if self.elevated {
+                                            pal.success
+                                        } else {
+                                            pal.text_secondary
+                                        }),
+                                    )
                                     .child(
                                         div()
                                             .text_size(px(12.2))
@@ -2647,10 +3774,22 @@ mod tests {
             "activeFilter": 1,
             "allHidden": false,
             "nextAvailableGroupId": 2,
-            "groups": [{ "id": 1, "count": 2, "shortLabel": "G1", "colorHex": "#10B981" }]
+            "groups": [{
+                "id": 1,
+                "count": 2,
+                "shortLabel": "设计稿",
+                "customName": "设计稿",
+                "customColorHex": "#10B981",
+                "colorHex": "#10B981",
+                "hasCustomization": true
+            }]
         }));
         assert_eq!(pins.total_count, 3);
         assert_eq!(pins.groups.len(), 1);
         assert_eq!(pins.groups[0].color_hex, 0x10B981);
+        assert_eq!(pins.groups[0].short_label, "设计稿");
+        assert!(pins.groups[0].has_custom_meta());
+        assert_eq!(pins.editable_catalog().len(), 6);
+        assert_eq!(pins.resolved_presets().len(), 12);
     }
 }

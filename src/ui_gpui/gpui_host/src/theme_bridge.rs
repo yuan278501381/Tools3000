@@ -339,6 +339,7 @@ pub struct GpuiPalette {
     pub accent_hover: Hsla,
     /// 文字态强调色（深色下更高明度通透可读）
     pub accent_text: Hsla,
+    #[allow(dead_code)]
     pub accent_grad_end: Hsla,
     pub accent_soft: Hsla,
     #[allow(dead_code)]
