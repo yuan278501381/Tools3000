@@ -52,8 +52,8 @@ const TITLE_SETTINGS: &str = "Tools3000 设置中心";
 const TITLE_SEARCH: &str = "Tools3000 全局秒搜";
 const TITLE_TODO: &str = "Tools3000 To Do";
 
-const TRAY_WIDTH_DIP: f32 = 338.0;
-const TRAY_HEIGHT_DIP: f32 = 560.0;
+const TRAY_WIDTH_DIP: f32 = 332.0;
+const TRAY_HEIGHT_DIP: f32 = 594.0;
 const SUPERPANEL_WIDTH_DIP: f32 = 392.0;
 const SUPERPANEL_HEIGHT_DIP: f32 = 430.0;
 
