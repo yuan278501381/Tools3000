@@ -11,8 +11,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{Datelike, Local, NaiveDate};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
@@ -24,7 +23,7 @@ use gpui_kit::{
     Styled as _, StyledImage as _,
 };
 use tools3000_todo_engine::{
-    describe_due_date, format_recurrence_summary_zh, format_reminder_display, DueUrgency,
+    describe_due_date_for_task, format_recurrence_summary_zh, format_reminder_display, DueUrgency,
     RecurrenceRule, TodoAttachment, TodoTask, LIST_TASKS,
 };
 
@@ -32,7 +31,7 @@ use crate::assets_icons::lucide_svg;
 use crate::theme_bridge::{hex_alpha, GpuiPalette};
 use crate::ui_primitives::{flat_divider, BTN_H_STANDARD, R_CARD, R_CONTROL};
 
-use super::{format_file_size, t3k_btn_icon, ActivePopover, TodoAppView};
+use super::{format_file_size, ActivePopover, TodoAppView};
 
 impl TodoAppView {
     pub(super) fn render_detail_pane(
@@ -55,7 +54,8 @@ impl TodoAppView {
         let now = Local::now();
         let today = now.date_naive();
         let reminder_info = format_reminder_display(&task.reminder_at, now);
-        let (due_label, due_urgency) = describe_due_date(&task.due_date, today);
+        let (due_label, due_urgency) =
+            describe_due_date_for_task(&task.due_date, today, task.completed);
         let has_recurrence = task.recurrence != RecurrenceRule::None;
         let rec_summary = format_recurrence_summary_zh(
             task.recurrence,
@@ -86,14 +86,13 @@ impl TodoAppView {
 
         v_flex()
             .id("todo-detail-drawer")
-            .w(px(332.0))
+            .w(px(336.0))
             .h_full()
             .flex_shrink_0()
             .min_h_0()
-            .rounded(px(R_CARD))
             .bg(pal.paper_bg)
-            .border_1()
-            .border_color(pal.border_subtle)
+            .border_l_1()
+            .border_color(pal.border_hairline)
             .overflow_hidden()
             // 支持直接将桌面/资源管理器文件拖放进右侧详情抽屉，零复制挂载为路径引用附件
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
@@ -174,19 +173,19 @@ impl TodoAppView {
                     .min_h_0()
                     .p(px(12.0))
                     .gap(px(10.0))
-                    // 1. 标题编辑与快捷标记（我的一天 / 重要星标）
+                    // 1. 多行标题编辑与快捷标记（完美支持 SQL / 分条换行编辑）
                     .child(
                         v_flex()
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(R_CONTROL))
+                                    .px(px(9.0))
+                                    .py(px(6.0))
+                                    .rounded(px(R_CARD))
                                     .bg(pal.surface_bg)
                                     .border_1()
                                     .border_color(pal.border_subtle)
-                                    .child(Input::new(&self.detail_title_input).appearance(false)),
+                                    .child(Textarea::new(&self.detail_title_input).appearance(false)),
                             )
                             .child(
                                 h_flex()
@@ -295,11 +294,27 @@ impl TodoAppView {
                             // 2a. 提醒我
                             .child({
                                 let is_set = reminder_info.is_some();
-                                let is_overdue = reminder_info.as_ref().is_some_and(|(_, ov)| *ov);
+                                let is_overdue = !task.completed
+                                    && reminder_info.as_ref().is_some_and(|(_, ov)| *ov);
                                 let text = reminder_info
                                     .as_ref()
-                                    .map(|(lbl, _)| format!("提醒：{lbl}"))
+                                    .map(|(lbl, _)| {
+                                        if task.completed {
+                                            format!("原定提醒：{lbl}")
+                                        } else {
+                                            format!("提醒：{lbl}")
+                                        }
+                                    })
                                     .unwrap_or_else(|| "提醒我".to_string());
+                                let rem_color = if is_overdue {
+                                    pal.danger
+                                } else if is_set && task.completed {
+                                    pal.text_muted
+                                } else if is_set {
+                                    pal.accent_text
+                                } else {
+                                    pal.text_secondary
+                                };
                                 let active = matches!(self.active_popover, ActivePopover::Reminder);
                                 h_flex()
                                     .id("detail-row-reminder")
@@ -325,30 +340,16 @@ impl TodoAppView {
                                             .items_center()
                                             .min_w_0()
                                             .overflow_hidden()
-                                            .child(lucide_svg("alarm-clock", 15.0).text_color(
-                                                if is_overdue {
-                                                    pal.danger
-                                                } else if is_set {
-                                                    pal.accent_text
-                                                } else {
-                                                    pal.text_secondary
-                                                },
-                                            ))
+                                            .child(lucide_svg("alarm-clock", 15.0).text_color(rem_color))
                                             .child(
                                                 div()
                                                     .text_size(px(12.5))
-                                                    .font_weight(if is_set {
+                                                    .font_weight(if is_set && !task.completed {
                                                         FontWeight::SEMIBOLD
                                                     } else {
                                                         FontWeight::MEDIUM
                                                     })
-                                                    .text_color(if is_overdue {
-                                                        pal.danger
-                                                    } else if is_set {
-                                                        pal.accent_text
-                                                    } else {
-                                                        pal.text_secondary
-                                                    })
+                                                    .text_color(rem_color)
                                                     .truncate()
                                                     .child(text),
                                             ),
@@ -387,9 +388,12 @@ impl TodoAppView {
                                     DueUrgency::Today => pal.accent_text,
                                     DueUrgency::Tomorrow => pal.warning,
                                     DueUrgency::Upcoming => pal.accent_text,
+                                    DueUrgency::Archived => pal.text_muted,
                                     DueUrgency::None => pal.text_secondary,
                                 };
-                                let label = if is_set {
+                                let label = if due_urgency == DueUrgency::Archived {
+                                    format!("原定截止：{due_label}")
+                                } else if is_set {
                                     format!("截止：{due_label}")
                                 } else {
                                     "添加截止日期".to_string()
@@ -428,11 +432,15 @@ impl TodoAppView {
                                             .child(
                                                 div()
                                                     .text_size(px(12.5))
-                                                    .font_weight(if is_set {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::MEDIUM
-                                                    })
+                                                    .font_weight(
+                                                        if is_set
+                                                            && due_urgency != DueUrgency::Archived
+                                                        {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::MEDIUM
+                                                        },
+                                                    )
                                                     .text_color(color)
                                                     .truncate()
                                                     .child(label),
@@ -847,27 +855,72 @@ impl TodoAppView {
                     )
                     .overflow_y_scrollbar(),
             )
-            // 底部删除按钮
+            // 精致轻底栏（创建日期 + 克制垃圾桶图标按钮，告别突兀全宽红横幅）
             .child(flat_divider(pal))
-            .child(
-                div().p(px(10.0)).flex_shrink_0().child(
-                    Button::new("delete-task")
-                        .danger()
-                        .outline()
-                        .w_full()
-                        .h(px(BTN_H_STANDARD))
-                        .px(px(12.0))
-                        .icon(t3k_btn_icon("trash-2"))
-                        .label("删除此任务")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let _ = this.store.delete_task(&tid_del);
-                            this.selected_task_id = None;
-                            this.active_popover = ActivePopover::None;
-                            this.status_notice = Some("已删除任务".into());
-                            cx.notify();
-                        })),
-                ),
-            )
+            .child({
+                let created_str = if task.created_at > 0 {
+                    Local
+                        .timestamp_millis_opt(task.created_at)
+                        .single()
+                        .map(|dt| format!("创建于 {}", dt.format("%Y-%m-%d")))
+                } else {
+                    None
+                };
+                let completed_str = if task.completed {
+                    task.completed_at
+                        .filter(|&ts| ts > 0)
+                        .and_then(|ts| Local.timestamp_millis_opt(ts).single())
+                        .map(|dt| format!("完成于 {}", dt.format("%Y-%m-%d")))
+                } else {
+                    None
+                };
+                let footer_label = completed_str
+                    .clone()
+                    .or_else(|| created_str.clone())
+                    .unwrap_or_else(|| "已同步至本地 WAL".into());
+                let footer_tip = match (created_str, completed_str) {
+                    (Some(c), Some(d)) => Some(format!("{c} · {d}")),
+                    _ => None,
+                };
+                h_flex()
+                    .h(px(40.0))
+                    .px(px(14.0))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .id("detail-footer-timestamp")
+                            .text_size(px(11.5))
+                            .text_color(pal.text_muted)
+                            .when_some(footer_tip, |el, tip| {
+                                el.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                            })
+                            .child(footer_label),
+                    )
+                    .child(
+                        div()
+                            .id("delete-task")
+                            .size(px(28.0))
+                            .rounded(px(R_CONTROL))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| {
+                                s.bg(hex_alpha(0xE11D48, if pal.dark { 0x26 } else { 0x12 }))
+                            })
+                            .tooltip(|w, cx| Tooltip::new("删除此任务 (Delete)").build(w, cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.store.delete_task(&tid_del);
+                                this.selected_task_id = None;
+                                this.active_popover = ActivePopover::None;
+                                this.status_notice = Some("已删除任务".into());
+                                cx.notify();
+                            }))
+                            .child(lucide_svg("trash-2", 14.5).text_color(pal.text_secondary)),
+                    )
+            })
     }
 
     fn render_attachment_row(

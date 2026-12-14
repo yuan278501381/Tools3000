@@ -335,6 +335,18 @@ where
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoListGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub position: String,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TodoList {
     pub id: String,
     pub name: String,
@@ -352,6 +364,9 @@ pub struct TodoList {
     pub sort_by: TodoSortBy,
     #[serde(default)]
     pub sort_asc: bool,
+    /// 所属清单分组 ID（空字符串表示顶层独立清单）
+    #[serde(default)]
+    pub group_id: String,
 }
 
 fn default_list_color() -> String {
@@ -425,6 +440,8 @@ pub struct TodoDatabase {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     #[serde(default)]
+    pub groups: Vec<TodoListGroup>,
+    #[serde(default)]
     pub lists: Vec<TodoList>,
     #[serde(default)]
     pub tasks: Vec<TodoTask>,
@@ -440,6 +457,7 @@ impl Default for TodoDatabase {
     fn default() -> Self {
         Self {
             schema_version: 2,
+            groups: Vec::new(),
             lists: Vec::new(),
             tasks: Vec::new(),
             view_prefs: HashMap::new(),
@@ -465,6 +483,8 @@ pub enum DueUrgency {
     Today,
     Tomorrow,
     Upcoming,
+    /// 已完成任务的历史原定截止日期：仅作平静归档参考，绝不报红或提示「逾期」
+    Archived,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -584,15 +604,42 @@ pub fn shift_reminder_for_next_due(old_reminder_at: &str, next_due: NaiveDate) -
     format!("{} {:02}:{:02}", next_due.format("%Y-%m-%d"), dt.hour(), dt.minute())
 }
 
-/// 人性化截止日期描述与紧急程度分级
+/// 人性化截止日期描述与紧急程度分级（面向未完成任务的默认便捷入口）
 pub fn describe_due_date(due_date: &str, today: NaiveDate) -> (String, DueUrgency) {
+    describe_due_date_for_task(due_date, today, false)
+}
+
+/// 按任务完成状态分级描述截止日期（单一事实源）：
+/// - 未完成 (`completed == false`)：计算真实逾期/今天/明天/本周紧迫度；
+/// - 已完成 (`completed == true`)：语义降级为平静历史归档日期 (`DueUrgency::Archived`)，
+///   当年显示 `M月D日`、跨年显示 `YYYY-MM-DD`，绝不标红或显示「逾期 N 天」。
+pub fn describe_due_date_for_task(
+    due_date: &str,
+    today: NaiveDate,
+    completed: bool,
+) -> (String, DueUrgency) {
     let trimmed = due_date.trim();
     if trimmed.is_empty() {
         return (String::new(), DueUrgency::None);
     }
     let Some(due) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").ok() else {
-        return (trimmed.to_string(), DueUrgency::Upcoming);
+        return (
+            trimmed.to_string(),
+            if completed {
+                DueUrgency::Archived
+            } else {
+                DueUrgency::Upcoming
+            },
+        );
     };
+    if completed {
+        let label = if due.year() == today.year() {
+            format!("{}月{}日", due.month(), due.day())
+        } else {
+            due.format("%Y-%m-%d").to_string()
+        };
+        return (label, DueUrgency::Archived);
+    }
     let delta = (due - today).num_days();
     if delta < 0 {
         let label = if delta == -1 {
@@ -728,4 +775,15 @@ pub fn format_recurrence_summary_zh(
             }
         }
     }
+}
+
+/// 统一规范化多行文本换行符：
+/// Microsoft To Do UWP RichEditBox 底层存储孤立 CR (`\r`, U+000D)，
+/// 直接喂给现代跨平台 Textarea 会触发行首回退叠字；统一规范为标准 LF (`\n`)。
+pub fn normalize_line_breaks(raw: &str) -> String {
+    if !raw.contains(['\r', '\u{000B}', '\u{0085}', '\u{2028}', '\u{2029}']) {
+        return raw.to_string();
+    }
+    raw.replace("\r\n", "\n")
+        .replace(['\r', '\u{000B}', '\u{0085}', '\u{2028}', '\u{2029}'], "\n")
 }

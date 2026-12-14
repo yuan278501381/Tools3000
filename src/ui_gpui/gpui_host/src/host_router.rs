@@ -67,6 +67,14 @@ pub enum HostUiCommand {
         event: String,
         payload: Value,
     },
+    /// 同步用户选择的 GPUI 内存治理策略与硬件存储介质（SSD/HDD + 搜索常驻开关）
+    SetMemoryPolicy {
+        policy: String,
+        keep_search_resident: bool,
+        is_hdd: bool,
+    },
+    /// 显式执行立即内存修剪（销毁已隐藏浮窗 + 释放图片纹理缓存 + 修剪物理工作集）
+    TrimMemory,
     Shutdown,
 }
 
@@ -216,6 +224,32 @@ fn handle_envelope(env: HostEnvelope) {
                 surface_material,
                 lang,
             });
+        }
+        (_, "setMemoryPolicy") => {
+            let policy = env
+                .payload
+                .get("policy")
+                .and_then(Value::as_str)
+                .unwrap_or("warm_standby")
+                .to_string();
+            let keep_search_resident = env
+                .payload
+                .get("keepSearchResident")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let is_hdd = env
+                .payload
+                .get("isHdd")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            push_host_command(HostUiCommand::SetMemoryPolicy {
+                policy,
+                keep_search_resident,
+                is_hdd,
+            });
+        }
+        (_, "trimMemory") => {
+            push_host_command(HostUiCommand::TrimMemory);
         }
         (_, ev_name) if env.kind == "event" => {
             push_host_command(HostUiCommand::HostEvent {

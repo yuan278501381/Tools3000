@@ -13,14 +13,14 @@ pub use import_export::{
     DetectedMicrosoftTodoDb, ImportSummary,
 };
 pub use model::{
-    build_month_calendar, days_in_month, describe_due_date, extract_hashtags,
-    format_recurrence_summary_zh, format_reminder_display, format_reminder_local_input,
-    now_unix_ms, offset_iso_date, parse_reminder_local_dt, parse_reminder_unix_ms,
-    shift_reminder_for_next_due, snooze_reminder_from, suggested_later_today_reminder,
-    suggested_next_monday_reminder, today_iso_date, CalendarDayCell, DueUrgency, ListViewPref,
-    RecurrenceRule, SmartCounts, TodoAttachment, TodoDatabase, TodoList, TodoSortBy, TodoStep,
-    TodoTask, LIST_ALL, LIST_ASSIGNED, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED,
-    LIST_TASKS,
+    build_month_calendar, days_in_month, describe_due_date, describe_due_date_for_task,
+    extract_hashtags, format_recurrence_summary_zh, format_reminder_display,
+    format_reminder_local_input, normalize_line_breaks, now_unix_ms, offset_iso_date,
+    parse_reminder_local_dt, parse_reminder_unix_ms, shift_reminder_for_next_due,
+    snooze_reminder_from, suggested_later_today_reminder, suggested_next_monday_reminder,
+    today_iso_date, CalendarDayCell, DueUrgency, ListViewPref, RecurrenceRule, SmartCounts,
+    TodoAttachment, TodoDatabase, TodoList, TodoListGroup, TodoSortBy, TodoStep, TodoTask,
+    LIST_ALL, LIST_ASSIGNED, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
 };
 pub use store::{QuickAddParams, TodoStore};
 
@@ -336,6 +336,68 @@ mod tests {
     }
 
     #[test]
+    fn list_groups_drag_membership_ungroup_and_duplicate_list_persist_cleanly() {
+        let dir = temp_test_dir("groups_dup");
+        let list_id;
+        let grp_id;
+        {
+            let mut store = TodoStore::open(&dir).expect("open store");
+            let g = store.create_group("").expect("default unnamed group");
+            assert_eq!(g.name, "未命名的组");
+            store.rename_group(&g.id, "客户项目").expect("rename group");
+            let l = store.create_list("华东大客户", "blue", "list").expect("create list");
+            store.set_view_theme(&l.id, "art:aurora").expect("set theme");
+            store
+                .add_task(QuickAddParams {
+                    title: "方案评审".into(),
+                    list_id: l.id.clone(),
+                    important: true,
+                    ..Default::default()
+                })
+                .expect("add task");
+            assert!(store.assign_list_to_group(&l.id, &g.id).expect("assign"));
+            assert_eq!(store.database().lists[0].group_id, g.id);
+
+            let dup = store
+                .duplicate_list(&l.id)
+                .expect("duplicate")
+                .expect("dup list");
+            assert_eq!(dup.name, "华东大客户 (副本)");
+            assert_eq!(dup.group_id, g.id);
+            assert_eq!(dup.theme_id, "art:aurora");
+            assert_eq!(store.query_tasks(&dup.id, "").len(), 1);
+
+            assert_eq!(store.toggle_group_collapsed(&g.id).expect("collapse"), Some(true));
+            list_id = l.id;
+            grp_id = g.id;
+        }
+
+        // 重开验证 WAL 恢复 + 解散组绝不删清单与任务
+        {
+            let mut store = TodoStore::open(&dir).expect("reopen");
+            assert_eq!(store.database().groups.len(), 1);
+            assert_eq!(store.database().groups[0].name, "客户项目");
+            assert!(store.database().groups[0].collapsed);
+            assert_eq!(store.database().lists.len(), 2);
+
+            assert!(store.delete_group(&grp_id).expect("ungroup"));
+            assert!(store.database().groups.is_empty());
+            assert_eq!(store.database().lists.len(), 2);
+            assert!(store
+                .database()
+                .lists
+                .iter()
+                .find(|l| l.id == list_id)
+                .unwrap()
+                .group_id
+                .is_empty());
+            assert_eq!(store.database().tasks.len(), 2);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn microsoft_todo_outlook_csv_import_handles_bom_quotes_and_zh_headers() {
         let dir = temp_test_dir("csv_import");
         let mut store = TodoStore::open(&dir).expect("open store");
@@ -401,5 +463,66 @@ mod tests {
         assert_eq!(second.skipped_duplicates, 2);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lone_cr_and_unicode_line_separators_normalize_to_lf_on_open_and_edit() {
+        let dir = temp_test_dir("lone_cr_norm");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let legacy_cr_snapshot = r#"{
+            "schema_version": 2,
+            "lists": [],
+            "groups": [],
+            "tasks": [{
+                "id": "task_cr_1",
+                "list_id": "tasks",
+                "title": "执行以下SQL:\rUPDATE ODMC\rSET IsUDF = 'Y'\u2028WHERE DmcId = 12",
+                "note": "line1\r\nline2\rline3"
+            }]
+        }"#;
+        fs::write(dir.join("todo.db.json"), legacy_cr_snapshot).expect("write legacy cr");
+
+        let mut store = TodoStore::open(&dir).expect("open normalizes cr");
+        let task = store.get_task("task_cr_1").expect("task present");
+        assert_eq!(
+            task.title,
+            "执行以下SQL:\nUPDATE ODMC\nSET IsUDF = 'Y'\nWHERE DmcId = 12"
+        );
+        assert_eq!(task.note, "line1\nline2\nline3");
+
+        // 新建与更新时孤立 \r 同样必须归一化为 \n
+        let created = store
+            .add_task(QuickAddParams {
+                title: "A\rB\r\nC".into(),
+                ..Default::default()
+            })
+            .expect("add task");
+        assert_eq!(created.title, "A\nB\nC");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn completed_task_past_due_date_is_archived_never_overdue() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+
+        // 未完成任务保留逾期红色语义
+        let (lbl_active, urg_active) = describe_due_date_for_task("2025-10-02", today, false);
+        assert_eq!(urg_active, DueUrgency::Overdue);
+        assert!(lbl_active.contains("逾期"));
+
+        // 已完成跨年任务：静默归档为 YYYY-MM-DD，绝不提示逾期
+        let (lbl_done_prev_year, urg_done_prev_year) =
+            describe_due_date_for_task("2025-10-02", today, true);
+        assert_eq!(urg_done_prev_year, DueUrgency::Archived);
+        assert_eq!(lbl_done_prev_year, "2025-10-02");
+        assert!(!lbl_done_prev_year.contains("逾期"));
+
+        // 已完成当年任务：静默归档为 M月D日，绝不提示逾期
+        let (lbl_done_this_year, urg_done_this_year) =
+            describe_due_date_for_task("2026-05-31", today, true);
+        assert_eq!(urg_done_this_year, DueUrgency::Archived);
+        assert_eq!(lbl_done_this_year, "5月31日");
+        assert!(!lbl_done_this_year.contains("逾期"));
     }
 }

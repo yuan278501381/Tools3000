@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-14] GPUI 0.3.0 V11 待办 Crafted Focus 视觉重铸、多行孤立 CR 根治、已完成防逾期归档与零闪跳极速热待命全链路提速 (`exp/ui-gpui`)
+- **1. 待办领域模型升级与两项真实业务暗坑根治 (`src/ui_shared/todo_engine/src/{model,store,import_export,lib}.rs`)**：
+  - **分组拖拽与清单复制**：新增 `TodoListGroup`、`TodoList.group_id` 与 `duplicate_list`，支持侧栏分组 WAL 持久化、原生 GPUI `on_drag`/`on_drop` 拖入拖出与 Microsoft To Do SQLite `task_folder_groups` 真实保序导入；
+  - **暗坑 A（Microsoft To Do 孤立 `\r` (`U+000D`) 引发 GPUI `Textarea` 叠字重影）**：UWP RichEditBox 在 SQLite `subject` 中存储孤立 `\r` 作为换行符，传入 GPUI 多行输入框后会触发行首覆写叠字；**铁律**：领域引擎（`open`/`add_task`/`update_task_details`/导入管线）与 UI 层统一执行 `normalize_line_breaks` 将 `\r\n`、孤立 `\r` 及 Unicode `U+2028`/`U+2029` 归一化为 `\n`；
+  - **暗坑 B（已完成任务继续报红「逾期 N 天」）**：新增 `DueUrgency::Archived` 与 `describe_due_date_for_task(..., completed)`，已完成任务的截止与提醒日期静默归档为淡灰客观历史日期（列表显示 `M月D日`/`YYYY-MM-DD`，详情显示 `原定截止`/`原定提醒`，底栏优先展示 `完成于 YYYY-MM-DD`），彻底消除历史归档焦虑；离线单测扩至 13/13 PASS。
+- **2. Crafted Focus 视觉重铸、侧栏清爽胶囊与精准右键菜单 (`src/ui_gpui/gpui_host/src/views/todo/{mod,theme,detail_pane,popovers}.rs`, `assets_icons.rs`, `gpui_host.rc`, `build.rs`)**：
+  - 推出柔和氛围画布（浅色克制柔蓝 / 深色自动降明度，随时可切回纯净纸面 `neutral` 或 22 款主题）+ 独立圆角浮起任务卡 + 同源强调色轻圆勾选 + 磨砂「已完成 N」折叠胶囊（默认收起 + 60 条增量分页防千条撑肥）+ 右侧 40px 轻底栏；
+  - 彻底移除清单行右侧杂乱三点按钮，所有未完成数以圆胶囊包裹（0 隐藏）、图标统一 `list` 三道杠，底栏并排 `[ + 新建列表 ][ 新建组 ]`；清单右键与任务右键精准光标落位，任务右键提供级联可搜索「将任务移动到...」浮卡实时过滤数十个清单；主卡片顶对齐直显 8 行换行与蓝色 URL 高亮，新建栏/详情标题升级为 `TextareaState`（新建 `Enter` 创建、`Shift+Enter` 换行）；
+  - `Tools3000_GpuiHost.exe` 通过 `gpui_host.rc` + `build.rs` 静态嵌入与 `Tools3000.exe` 字节级一致的官方 `app.ico`（实测提取图标 SHA-256 100% 匹配）。
+- **3. 方案 A（2026-12-14 拍板）零闪跳浮窗、全链路事件驱动提速与默认「极速热待命」双模内存治理 (`NativeUiHostClient.cpp`, `MessageBridge.cpp`, `main.cpp`, `memory_governor.rs`, `theme_bridge.rs`, `window_shell.rs`, `host_router.rs`, `main.rs`, `settings_pages_system.rs`)**：
+  - **根治托盘/提醒卡先在屏幕中心闪现再跳走**：`build_floating_popup_options_at` 采用 `show: false` + 单一事实源 `predict_popup_origin_dip` 预计算目标锚点坐标静默建窗；复弹已存在托盘/超级面板时先隐藏态挪位再 `activate_window()`；提醒卡补 `ShowWindow(SW_SHOWNOACTIVATE)` 零抢焦显现；实机硬断言第 1 帧直接落位右下角锚点，0 帧居中闪现；
+  - **全链路事件驱动与极速冷启**：C++ `NativeUiHostClient::guardThread` 改用 `CreateEventW` + `WaitForMultipleObjects` 0ms 唤醒（消灭 40ms 轮询）；Rust 指令泵改用后台阻塞 `mpsc::recv()` 事件驱动唤醒（消灭 25ms 轮询）；`configure_gpu_fallback_fast_before_app_start` 首次冷启真实 DXGI 探测并落盘 `%LOCALAPPDATA%\Tools3000\gpui_gpu_policy.cache`（保护无 3D 加速虚拟机/RDP 安全回退 WARP），后续冷启 0.1ms 跳过 DXGI 枚举；1.1 MB 思源黑体改为后台线程异步预读微任务注入；实测冷启双管建连由 **453 ms 降至 49 ms（提速 9.2 倍）**、冷启首弹托盘由 **1,185 ms 降至 385 ms（提速 3.1 倍）**；
+  - **默认 `warm_standby` 极速热待命 + `auto_exit` 双模共存**：默认关窗后自动销毁空闲窗口释放 D3D11 SwapChain 并软修剪工作集至 **11.77 MB**（对比活跃态 171.28 MB 下降 93.1%），换取右键托盘与 `Alt+Space` 全天候 **15 ms** 瞬弹；设置页保留「智能退场归零（闲置 0 MB）」卡片供极客一键切换；全量 13+33 Rust 单测、C++ 7 域单测、Defender、无缓存冒烟与 5/5 E2E 全部绿灯并完成本机实装。
+
 ### [2026-12-14] GPUI 0.3.0 待办工作台（V10）13 项对标 Microsoft To Do 全能升级与 C++ 零轮询后台提醒守护 (`exp/ui-gpui`)
 - **1. 纯 Rust 待办领域引擎升级 (`src/ui_shared/todo_engine/src/{model,store,import_export,lib}.rs`)**：
   - **数据模型与无损向后兼容**：新增 `LIST_ASSIGNED`（委派跟进）、`RecurrenceRule::Yearly`、自定义间隔/星期循环推导 (`next_due_date_with_options`) 与提醒时刻顺延 (`shift_reminder_for_next_due`)、`TodoSortBy` 6 维排序与每视图持久化 `ListViewPref`（独立主题 + 排序方向）、离线跟进人 `assignee`、提醒确认 `reminder_dismissed_at`、6×7 交互月历生成 (`build_month_calendar`) 与结构化附件 `TodoAttachment`（自定义反序列化 100% 兼容历史 `Vec<String>`）；

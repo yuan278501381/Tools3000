@@ -1280,12 +1280,27 @@ impl SettingsAppView {
         }
     }
 
+    pub fn release_transient_caches(&mut self, cx: &mut Context<Self>) {
+        if self.active_page != "history" {
+            self.domains.remove("_history");
+        }
+        if self.active_page != "stats" {
+            self.domains.remove("_stats_history");
+        }
+        cx.notify();
+    }
+
     pub fn navigate(&mut self, page: &str, sub_tab: Option<String>, cx: &mut Context<Self>) {
         if self.recording_hotkey.is_some() {
             self.cancel_hotkey_recording(cx);
         }
+        let prev_page = self.active_page.clone();
         let target = if find_page_by_id(page).is_some() { page } else { "general" };
-        if self.active_page != target {
+        if prev_page != target {
+            // 离开截图历史页时立即卸下 base64 缩略图载荷，杜绝常驻堆内存膨胀
+            if prev_page == "history" {
+                self.domains.remove("_history");
+            }
             self.page_anim_seq = self.page_anim_seq.wrapping_add(1);
         }
         self.active_page = target.to_string();

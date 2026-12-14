@@ -694,8 +694,8 @@ pub fn detect_system_dark_mode() -> bool {
     if ok { data == 0 } else { false }
 }
 
-/// 向 GPUI DirectWrite 文本系统注册内置单文件字体（仅支持原生 TTF/OTF，不传无效 WOFF2）
-pub fn register_bundled_fonts(cx: &App) -> Option<String> {
+/// 后台线程无阻塞预读内置单文件字体字节（仅支持原生 TTF/OTF，绝不在主线程阻塞首帧渲染）
+pub fn read_bundled_font_bytes() -> Option<(String, Vec<u8>)> {
     let path = find_bundled_noto_sans_sc_font()?;
     let ext = path
         .extension()
@@ -704,11 +704,23 @@ pub fn register_bundled_fonts(cx: &App) -> Option<String> {
         .to_ascii_lowercase();
     if ext == "ttf" || ext == "otf" {
         if let Ok(bytes) = std::fs::read(&path) {
-            let _ = cx.text_system().add_fonts(vec![bytes.into()]);
-            return Some(path.display().to_string());
+            return Some((path.display().to_string(), bytes));
         }
     }
     None
+}
+
+/// 将已预读的内置字体字节注入 GPUI DirectWrite 文本系统
+pub fn register_bundled_font_bytes(cx: &App, bytes: Vec<u8>) {
+    let _ = cx.text_system().add_fonts(vec![bytes.into()]);
+}
+
+/// 向 GPUI DirectWrite 文本系统同步注册内置单文件字体（兼容独立工具与测试场景）
+#[allow(dead_code)]
+pub fn register_bundled_fonts(cx: &App) -> Option<String> {
+    let (display_path, bytes) = read_bundled_font_bytes()?;
+    register_bundled_font_bytes(cx, bytes);
+    Some(display_path)
 }
 
 /// O(1) DirectWrite 字体存在性探测：与不可能存在的哨兵名对比解析 ID，避免全盘枚举耗时

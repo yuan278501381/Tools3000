@@ -288,6 +288,8 @@ pub struct ResolvedListTheme {
     pub accent_hex_css: String,
     /// 画布是否为浓郁/风景/图片模式（true 时页头用高对比白色字，任务行渲染为通透浮起玻璃卡片）
     pub immersive_canvas: bool,
+    /// 任务行是否渲染为独立圆角浮起白卡/曜石卡（V11 方向 A：全主题默认开启卡片呼吸感）
+    pub card_rows: bool,
     pub canvas_bg: Hsla,
     pub header_text: Hsla,
     pub header_subtext: Hsla,
@@ -298,12 +300,36 @@ pub struct ResolvedListTheme {
     pub task_card_hover: Hsla,
     pub task_card_selected: Hsla,
     pub task_card_border: Hsla,
+    pub check_accent: Hsla,
     pub dot_color: Hsla,
 }
 
 impl ResolvedListTheme {
+    /// 方向 A：当视图未显式指定主题时，根据智能视图/自定义清单自动分配克制高级默认氛围画布；
+    /// 显式 `"neutral"` 则回落到极简纯净中性白纸/曜石纸张。
+    pub fn resolve_for_view(view_id: &str, theme_id: &str, pal: GpuiPalette) -> Self {
+        let trimmed = theme_id.trim();
+        if trimmed == "neutral" {
+            return Self::default_neutral(pal);
+        }
+        if !trimmed.is_empty() {
+            return Self::resolve(trimmed, pal);
+        }
+        let default_preset = match view_id {
+            "important" => "solid:berry",
+            "planned" => "solid:teal",
+            "assigned" => "solid:emerald",
+            "completed" => "tint:mist",
+            _ => "solid:cobalt",
+        };
+        Self::resolve(default_preset, pal)
+    }
+
     pub fn resolve(theme_id: &str, pal: GpuiPalette) -> Self {
         let trimmed = theme_id.trim();
+        if trimmed == "neutral" {
+            return Self::default_neutral(pal);
+        }
         if let Some(raw_path) = trimmed.strip_prefix("image:") {
             let p = PathBuf::from(raw_path.trim());
             if p.is_file() {
@@ -346,16 +372,34 @@ impl ResolvedListTheme {
                         secondary_hex: preset.secondary_hex,
                         accent_hex_css: accent_css,
                         immersive_canvas: false,
+                        card_rows: true,
                         canvas_bg: rgb(bg_hex).into(),
                         header_text: pal.text_primary,
                         header_subtext: pal.text_secondary,
                         header_btn_bg: hex_alpha(preset.accent_hex, if pal.dark { 0x22 } else { 0x12 }),
                         header_btn_hover: hex_alpha(preset.accent_hex, if pal.dark { 0x34 } else { 0x20 }),
                         header_btn_border: hex_alpha(preset.accent_hex, if pal.dark { 0x45 } else { 0x30 }),
-                        task_card_bg: gpui_kit::transparent_black(),
-                        task_card_hover: hex_alpha(preset.accent_hex, if pal.dark { 0x18 } else { 0x0C }),
-                        task_card_selected: hex_alpha(preset.accent_hex, if pal.dark { 0x28 } else { 0x18 }),
-                        task_card_border: pal.divider,
+                        task_card_bg: if pal.dark {
+                            rgba(0x1E222EF2).into()
+                        } else {
+                            rgba(0xFFFFFFFA).into()
+                        },
+                        task_card_hover: if pal.dark {
+                            rgba(0x252B3AFB).into()
+                        } else {
+                            rgb(0xFFFFFF).into()
+                        },
+                        task_card_selected: if pal.dark {
+                            rgba(0x2B3347FF).into()
+                        } else {
+                            hex_alpha(preset.accent_hex, 0x16)
+                        },
+                        task_card_border: if pal.dark {
+                            rgba(0xFFFFFF16).into()
+                        } else {
+                            rgba(0x0F172A12).into()
+                        },
+                        check_accent: rgb(preset.accent_hex).into(),
                         dot_color: rgb(preset.secondary_hex).into(),
                     }
                 }
@@ -369,23 +413,49 @@ impl ResolvedListTheme {
     fn default_neutral(pal: GpuiPalette) -> Self {
         Self {
             kind: ListThemeKind::Default,
-            theme_id: String::new(),
+            theme_id: "neutral".to_string(),
             image_path: None,
             accent_hex: 0x2563EB,
             primary_hex: 0x2563EB,
             secondary_hex: 0x2563EB,
             accent_hex_css: "#2563EB".to_string(),
             immersive_canvas: false,
-            canvas_bg: pal.paper_bg,
+            card_rows: true,
+            canvas_bg: if pal.dark {
+                rgb(0x151821).into()
+            } else {
+                rgb(0xF5F7FA).into()
+            },
             header_text: pal.text_primary,
             header_subtext: pal.text_muted,
-            header_btn_bg: gpui_kit::transparent_black(),
+            header_btn_bg: if pal.dark {
+                rgba(0xFFFFFF0D).into()
+            } else {
+                rgba(0x0F172A08).into()
+            },
             header_btn_hover: pal.wash_strong,
             header_btn_border: pal.border_subtle,
-            task_card_bg: gpui_kit::transparent_black(),
-            task_card_hover: pal.wash,
-            task_card_selected: pal.wash_strong,
-            task_card_border: pal.divider,
+            task_card_bg: if pal.dark {
+                rgb(0x1D212D).into()
+            } else {
+                rgb(0xFFFFFF).into()
+            },
+            task_card_hover: if pal.dark {
+                rgb(0x242938).into()
+            } else {
+                rgb(0xFCFDFF).into()
+            },
+            task_card_selected: if pal.dark {
+                rgb(0x27314A).into()
+            } else {
+                rgb(0xEFF5FF).into()
+            },
+            task_card_border: if pal.dark {
+                rgba(0xFFFFFF14).into()
+            } else {
+                rgba(0x0F172A12).into()
+            },
+            check_accent: pal.accent,
             dot_color: pal.accent,
         }
     }
@@ -400,39 +470,53 @@ impl ResolvedListTheme {
         pal: GpuiPalette,
     ) -> Self {
         let accent_css = format!("#{:06X}", accent_hex);
-        let dark_card = rgba(0x16181EE8).into();
-        let light_card = rgba(0xFFFFFFEB).into();
+        // 深色模式下主动降低纯色画布亮度，呈现曜石微光而非刺眼高饱和色块
+        let (eff_primary, eff_secondary) = if pal.dark && kind == ListThemeKind::Solid {
+            let darken = |hex: u32| -> u32 {
+                let r = (((hex >> 16) & 0xFF) as f32 * 0.36) as u32;
+                let g = (((hex >> 8) & 0xFF) as f32 * 0.36) as u32;
+                let b = ((hex & 0xFF) as f32 * 0.42) as u32;
+                (r << 16) | (g << 8) | b
+            };
+            (darken(primary_hex), darken(secondary_hex))
+        } else {
+            (primary_hex, secondary_hex)
+        };
+        let dark_card = rgba(0x1B1F2BF2).into();
+        let light_card = rgba(0xFFFFFFF7).into();
         Self {
             kind,
             theme_id,
             image_path,
             accent_hex,
-            primary_hex,
-            secondary_hex,
+            primary_hex: eff_primary,
+            secondary_hex: eff_secondary,
             accent_hex_css: accent_css,
             immersive_canvas: true,
-            canvas_bg: rgb(primary_hex).into(),
+            card_rows: true,
+            canvas_bg: rgb(eff_primary).into(),
             header_text: rgb(0xFFFFFF).into(),
-            header_subtext: rgba(0xFFFFFFCC).into(),
-            header_btn_bg: rgba(0x0000002E).into(),
-            header_btn_hover: rgba(0x0000004A).into(),
-            header_btn_border: rgba(0xFFFFFF36).into(),
+            header_subtext: rgba(0xFFFFFFD6).into(),
+            header_btn_bg: rgba(0x00000026).into(),
+            header_btn_hover: rgba(0x00000044).into(),
+            header_btn_border: rgba(0xFFFFFF33).into(),
             task_card_bg: if pal.dark { dark_card } else { light_card },
             task_card_hover: if pal.dark {
-                rgba(0x1E222CF4).into()
+                rgba(0x232938FA).into()
             } else {
-                rgba(0xFFFFFFFA).into()
+                rgb(0xFFFFFF).into()
             },
             task_card_selected: if pal.dark {
-                rgba(0x252B3AFC).into()
+                rgba(0x293246FF).into()
             } else {
-                rgba(0xFFFFFFFF).into()
+                rgb(0xFFFFFF).into()
             },
             task_card_border: if pal.dark {
                 rgba(0xFFFFFF1C).into()
             } else {
-                rgba(0xFFFFFFB8).into()
+                rgba(0x0F172A14).into()
             },
+            check_accent: rgb(accent_hex).into(),
             dot_color: rgb(primary_hex).into(),
         }
     }

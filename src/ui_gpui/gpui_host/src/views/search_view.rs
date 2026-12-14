@@ -3188,12 +3188,31 @@ impl SearchAppView {
         cx.notify();
     }
 
+    pub fn release_transient_caches(&mut self, cx: &mut Context<Self>) {
+        self.icon_cache.clear();
+        self.icon_cache.shrink_to_fit();
+        if !self.window_visible {
+            self.results.clear();
+            self.results.shrink_to_fit();
+            self.selected_idx = 0;
+        }
+        cx.notify();
+    }
+
     pub fn on_hidden_by_toggle(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.window_visible = false;
         self.context_menu = None;
         self.history_dropdown_open = false;
         self.rename_modal = None;
         self.stop_active_search(cx);
+        // 隐藏后立即释放图标纹理与大结果集，大幅压降常驻态内存
+        self.icon_cache.clear();
+        self.icon_cache.shrink_to_fit();
+        if self.results.len() > 24 {
+            self.results.clear();
+            self.results.shrink_to_fit();
+            self.selected_idx = 0;
+        }
         if is_ipc_connected() {
             call_rpc_fire_and_forget("search", "search.windowHidden", json!({}));
         }

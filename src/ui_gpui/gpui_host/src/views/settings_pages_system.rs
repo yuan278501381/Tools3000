@@ -6071,8 +6071,8 @@ impl SettingsAppView {
         let hist_budget_mb = budgets.and_then(|b| b.get("captureHistoryMaxMemoryMB")).and_then(Value::as_u64).unwrap_or(64);
         let ocr_idle_sec = budgets.and_then(|b| b.get("ocrWorkerIdleExitSec")).and_then(Value::as_u64).unwrap_or(180);
         let clip_idle_min = budgets.and_then(|b| b.get("clipboardIdleDestroyMin")).and_then(Value::as_u64).unwrap_or(15);
-        let set_idle_min = budgets.and_then(|b| b.get("settingsIdleDestroyMin")).and_then(Value::as_u64).unwrap_or(5);
-        let srch_idle_min = budgets.and_then(|b| b.get("searchIdleDestroyMin")).and_then(Value::as_u64).unwrap_or(10);
+        let _set_idle_min = budgets.and_then(|b| b.get("settingsIdleDestroyMin")).and_then(Value::as_u64).unwrap_or(5);
+        let _srch_idle_min = budgets.and_then(|b| b.get("searchIdleDestroyMin")).and_then(Value::as_u64).unwrap_or(10);
         let idle_ws_mb = budgets.and_then(|b| b.get("idlePrivateWsWatermarkMB")).and_then(Value::as_u64).unwrap_or(64);
         let hdd_guard = budgets.and_then(|b| b.get("hddPagefileGuardActive")).and_then(Value::as_bool).unwrap_or(false);
         let inpaint_dml = budgets.and_then(|b| b.get("inpaintUseDirectMlGpu")).and_then(Value::as_bool).unwrap_or(true);
@@ -6103,7 +6103,7 @@ impl SettingsAppView {
             .and_then(|w| w.get("enabled").or_else(|| w.pointer("/settings/enabled")))
             .and_then(Value::as_bool)
             .unwrap_or(self.wm_enabled);
-        let auto_release_settings = self
+        let _auto_release_settings = self
             .domains
             .get("general")
             .and_then(|g| g.get("autoReleaseSettingsMemory"))
@@ -6146,6 +6146,35 @@ impl SettingsAppView {
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
         let gpui_ws = current_working_set_mb();
+        let gpui_mem_policy = self
+            .domains
+            .get("general")
+            .and_then(|v| v.get("gpuiMemoryPolicy"))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                self.perf_profile
+                    .get("budgets")
+                    .and_then(|b| b.get("gpuiMemoryPolicy"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("warm_standby")
+            .to_string();
+        let is_warm_standby = gpui_mem_policy != "auto_exit";
+        let gpui_exit_hint = if hdd_guard || app_data_hdd {
+            "10 分钟自动归零"
+        } else {
+            "45 秒自动归零"
+        };
+        let popup_destroy_hint = if hdd_guard || app_data_hdd {
+            "120 秒"
+        } else {
+            "45 秒"
+        };
+        let search_gpui_destroy_hint = if hdd_guard || app_data_hdd {
+            "10 分钟"
+        } else {
+            "3 分钟"
+        };
 
         // 22 项 6 大架构层级透明治理策略模型
         struct PerfPolicyItem {
@@ -6162,28 +6191,29 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "core",
                 mech: "idle_reclaim",
-                title: "设置中心窗口闲置自动回收",
-                desc: if auto_release_settings {
-                    format!("关闭设置窗口并静置 {set_idle_min} 分钟后自动销毁宿主渲染进程，后台零图形内存占用")
+                title: "GPUI 0.3 全窗归零自动退场 / 极速热待命",
+                desc: if is_warm_standby {
+                    "当前为「极速热待命」模式：所有窗口关闭后销毁显存帧缓冲并修剪工作集，仅留空壳宿主换取 <35ms 瞬开".into()
                 } else {
-                    "已关闭自动回收：设置中心保持快速常驻响应，可在常规设置重新开启".into()
+                    format!(
+                        "当前为「智能退场归零」模式：全部窗口关闭并静置后自动优雅退场（{gpui_exit_hint}），后台界面内存归 0.0 MB"
+                    )
                 },
-                param_badge: if auto_release_settings {
-                    format!("{set_idle_min} 分钟回收")
+                param_badge: if is_warm_standby {
+                    "热待命 · <35ms".into()
                 } else {
-                    "常驻模式".into()
+                    format!("{gpui_exit_hint} · 0 MB")
                 },
-                nav_target: Some(("general", "", "常规设置")),
+                nav_target: None,
             },
             PerfPolicyItem {
                 layer: "core",
-                mech: "kernel_guard",
-                title: "GPUI 0.3 原生界面宿主引擎",
+                mech: "release_on_close",
+                title: "浮窗 SwapChain 精准销毁与重图瞬释",
                 desc: format!(
-                    "基于 GPU 原生合成渲染，告别浏览器多进程开销（当前渲染器：{}）",
-                    if self.diag.warp_env_hint_applied { "WARP 兼容回退" } else { "D3D11 硬件直通" }
+                    "托盘与超级面板隐藏 {popup_destroy_hint} 后自动销毁 D3D11 SwapChain；离开截图历史或隐藏秒搜立即释放图标与缩略图纹理（当前宿主：{gpui_ws:.1} MB）"
                 ),
-                param_badge: format!("当前 {gpui_ws:.1} MB"),
+                param_badge: format!("浮窗 {popup_destroy_hint} 销毁"),
                 nav_target: Some(("general", "", "渲染引擎")),
             },
             PerfPolicyItem {
@@ -6226,11 +6256,11 @@ impl SettingsAppView {
                 mech: "idle_reclaim",
                 title: "搜索窗口驻留与闲置释放策略",
                 desc: if search_resident {
-                    "已开启窗口热驻留：毫秒级瞬时弹出，牺牲少量常驻显存换取零延迟呼出".into()
+                    "已开启窗口热驻留：毫秒级瞬时弹出，隐藏时仅释放图标与结果缓存，保留窗口壳体".into()
                 } else {
-                    format!("搜索窗口隐藏并闲置 {srch_idle_min} 分钟后自动释放前端图形资源")
+                    format!("搜索窗口隐藏时立即卸下图标纹理，静置 {search_gpui_destroy_hint} 后销毁 GPU 帧缓冲（GPUI 重建仅 ~30ms）")
                 },
-                param_badge: if search_resident { "热驻留开启".into() } else { format!("{srch_idle_min} 分钟释放") },
+                param_badge: if search_resident { "热驻留开启".into() } else { format!("{search_gpui_destroy_hint} 销毁") },
                 nav_target: Some(("search", "", "窗口策略")),
             },
             PerfPolicyItem {
@@ -6338,9 +6368,9 @@ impl SettingsAppView {
             PerfPolicyItem {
                 layer: "productivity",
                 mech: "budget_cap",
-                title: "待办清单 WAL 引擎微内存映射",
-                desc: "独立 Slint/Rust 极轻原生窗口直连 SQLite WAL，关闭窗口即退出进程不占常驻内存".into(),
-                param_badge: "WAL 微映射".into(),
+                title: "待办清单 WAL 引擎与已完成虚拟折叠",
+                desc: "GPUI 0.3 原生窗口直连零依赖 WAL 存储，千条已完成任务默认折叠并按需分段渲染，关窗即释显存".into(),
+                param_badge: "WAL + 折叠渲染".into(),
                 nav_target: Some(("todo", "", "待办设置")),
             },
             PerfPolicyItem {
@@ -6510,14 +6540,175 @@ impl SettingsAppView {
                             .child(metric_tile(
                                 "GPUI 原生界面宿主",
                                 format!("{gpui_ws:.1} MB"),
-                                Some(if self.diag.warp_env_hint_applied {
-                                    "WARP 软件兼容渲染（关闭窗口自动退出）".into()
+                                Some(if is_warm_standby {
+                                    "极速热待命（关窗销毁帧缓冲，保留空壳 <35ms 瞬开）".into()
                                 } else {
-                                    "D3D11 硬件加速合成（关闭窗口自动回收）".into()
+                                    format!("智能退场归零（全窗关闭后 {gpui_exit_hint} 至 0 MB）")
                                 }),
                                 false,
                                 pal,
                             )),
+                    )
+                    .child(flat_divider(pal))
+                    // GPUI 0.3 双模内存策略切换器（策略 1 与策略 2 共存，由用户自由选择）
+                    .child(
+                        v_flex()
+                            .gap(px(8.0))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
+                                    .child(
+                                        v_flex()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child("GPUI 界面空闲回收策略（双模自由切换）"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.8))
+                                                    .text_color(pal.text_muted)
+                                                    .child("关闭全部界面窗口后，按需在「后台 0 MB 彻底退场」与「<35ms 极速热待命」间随时切换"),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .when(is_narrow, |d| d.flex_col())
+                                    .when(!is_narrow, |d| d.flex_row())
+                                    .gap(px(10.0))
+                                    .child(
+                                        v_flex()
+                                            .id("perf-gpui-policy-standby")
+                                            .flex_1()
+                                            .min_w_0()
+                                            .p(px(11.0))
+                                            .rounded(px(R_CONTROL))
+                                            .gap(px(4.0))
+                                            .cursor_pointer()
+                                            .bg(if is_warm_standby {
+                                                hex_alpha(0x2563EB, if pal.dark { 0x22 } else { 0x0E })
+                                            } else {
+                                                pal.surface_elevated
+                                            })
+                                            .border_1()
+                                            .border_color(if is_warm_standby {
+                                                pal.accent
+                                            } else {
+                                                pal.border_hairline
+                                            })
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(obj) = this.domains.entry("general".into()).or_insert_with(|| json!({})).as_object_mut() {
+                                                    obj.insert("gpuiMemoryPolicy".into(), json!("warm_standby"));
+                                                }
+                                                this.invoke_host_action_and_refresh(
+                                                    "general.updateSettings",
+                                                    json!({ "gpuiMemoryPolicy": "warm_standby" }),
+                                                    "已切换为「极速热待命」：关窗释放显存并保留空壳 15ms 级瞬弹",
+                                                    "performance",
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap(px(6.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.8))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(if is_warm_standby {
+                                                                pal.accent_text
+                                                            } else {
+                                                                pal.text_primary
+                                                            })
+                                                            .child("极速热待命（推荐）"),
+                                                    )
+                                                    .child(status_pill(
+                                                        if is_warm_standby { pal.success } else { pal.text_muted },
+                                                        "15ms 瞬弹",
+                                                        pal,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(pal.text_secondary)
+                                                    .child("关闭窗口后自动销毁空闲 SwapChain 帧缓冲并执行工作集软修剪，仅保留轻量化空壳（约 12~18 MB），换取右键托盘与 Alt+Space 永久毫秒级瞬弹"),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .id("perf-gpui-policy-auto")
+                                            .flex_1()
+                                            .min_w_0()
+                                            .p(px(11.0))
+                                            .rounded(px(R_CONTROL))
+                                            .gap(px(4.0))
+                                            .cursor_pointer()
+                                            .bg(if !is_warm_standby {
+                                                hex_alpha(0x2563EB, if pal.dark { 0x22 } else { 0x0E })
+                                            } else {
+                                                pal.surface_elevated
+                                            })
+                                            .border_1()
+                                            .border_color(if !is_warm_standby {
+                                                pal.accent
+                                            } else {
+                                                pal.border_hairline
+                                            })
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(obj) = this.domains.entry("general".into()).or_insert_with(|| json!({})).as_object_mut() {
+                                                    obj.insert("gpuiMemoryPolicy".into(), json!("auto_exit"));
+                                                }
+                                                this.invoke_host_action_and_refresh(
+                                                    "general.updateSettings",
+                                                    json!({ "gpuiMemoryPolicy": "auto_exit" }),
+                                                    "已切换为「智能退场归零」：全部界面关闭后自动退场归 0 MB",
+                                                    "performance",
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap(px(6.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.8))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(if !is_warm_standby {
+                                                                pal.accent_text
+                                                            } else {
+                                                                pal.text_primary
+                                                            })
+                                                            .child("智能退场归零（极客省内存）"),
+                                                    )
+                                                    .child(status_pill(
+                                                        if !is_warm_standby { pal.accent } else { pal.text_muted },
+                                                        "闲置 0 MB",
+                                                        pal,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(pal.text_secondary)
+                                                    .child("自动适配硬件画像（SSD 45 秒 / HDD 10 分钟），全窗关闭后优雅退出至 0 MB；下次呼出需冷启约 0.4 秒，适合 4GB 极低内存设备"),
+                                            ),
+                                    ),
+                            ),
                     ),
             )
             // 2. 4 维全中文跨硬件自适应画像卡（彻底消灭裸英文枚举）
