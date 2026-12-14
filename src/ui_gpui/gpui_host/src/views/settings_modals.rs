@@ -43,8 +43,8 @@ use crate::theme_bridge::{
 };
 use crate::ui_primitives::{
     elevated_card, floating_shadows, friendly_backend_error, kbd_cap, kbd_combo, pill_shadows,
-    segmented_item, segmented_track, status_pill, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
-    R_CONTROL, R_OVERLAY,
+    segmented_item, segmented_track, status_pill, tools3000_brand_logo, BTN_H_COMPACT,
+    BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
 };
 
 const GITHUB_RELEASES_URL: &str = "https://github.com/yuan278501381/Tools3000/releases";
@@ -2560,7 +2560,22 @@ impl SettingsAppView {
                 v_flex()
                     .w_full()
                     .items_center()
-                    .child(gallery_header("欢迎使用 Tools3000", None))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .pb(px(14.0))
+                            .items_center()
+                            .justify_center()
+                            .gap(px(10.0))
+                            .child(tools3000_brand_logo(26.0))
+                            .child(
+                                div()
+                                    .text_size(px(23.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(pal.text_primary)
+                                    .child("欢迎使用 Tools3000"),
+                            ),
+                    )
                     .child(
                         v_flex()
                             .w_full()

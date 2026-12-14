@@ -15,9 +15,9 @@ use std::time::Duration;
 use gpui_kit::component::animation::ease_out_cubic;
 use gpui_kit::component::{h_flex, v_flex, Icon, IconName};
 use gpui_kit::{
-    div, hsla, linear_color_stop, linear_gradient, point, pulsating_between, px, rgb, Animation,
-    AnimationExt as _, BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement as _, Stateful, Styled as _,
+    canvas, div, hsla, point, pulsating_between, px, rgb, Animation, AnimationExt as _, Bounds,
+    BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement as _, PathBuilder, Pixels, Stateful, Styled as _,
 };
 
 use crate::assets_icons::lucide_svg;
@@ -115,23 +115,93 @@ pub fn floating_shadows(dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
-/// 克制精致的品牌 App 标识（小尺度高辨识，零夸大光晕）
-pub fn brand_logo_badge(pal: GpuiPalette, glyph: &'static str, size_px: f32) -> Div {
+/// Tools3000 官方 3D 折带 T 标志 (T-Ribbon Color Vector · 1:1 复刻 resources/logo.svg)
+///
+/// 采用 GPUI 原生 GPU 矢量 `PathBuilder::fill` 在 64×64 坐标系按画家顺序精确绘制 3 枚折面：
+///   1. 基础轮廓体 `#F15B42`
+///   2. 顶部受光高亮切面 `#FF8B62`
+///   3. 竖干折影切面 `#D64132`
+/// 任意字号与 100%~300% 高分屏下均具备数学级无损锐度，绝不使用字母方块占位。
+pub fn tools3000_brand_logo(size_px: f32) -> Div {
+    const BASE_BODY: &[(f32, f32)] = &[
+        (3.0, 11.0),
+        (48.0, 3.0),
+        (61.0, 15.0),
+        (43.0, 23.0),
+        (39.0, 56.0),
+        (23.0, 62.0),
+        (27.0, 27.0),
+        (5.0, 30.0),
+    ];
+    const TOP_FACET: &[(f32, f32)] = &[
+        (3.0, 11.0),
+        (48.0, 3.0),
+        (61.0, 15.0),
+        (16.0, 23.0),
+    ];
+    const STEM_FACET: &[(f32, f32)] = &[
+        (27.0, 27.0),
+        (43.0, 23.0),
+        (39.0, 56.0),
+        (23.0, 62.0),
+    ];
+
     div()
         .size(px(size_px))
-        .rounded(px((size_px * 0.25).max(5.0)))
-        .bg(linear_gradient(
-            135.0,
-            linear_color_stop(pal.accent, 0.0),
-            linear_color_stop(pal.accent_grad_end, 1.0),
-        ))
+        .flex_shrink_0()
+        .child(
+            canvas(
+                |_bounds, _w, _cx| (),
+                move |bounds: Bounds<Pixels>, _, window, _cx| {
+                    let x0 = f32::from(bounds.origin.x);
+                    let y0 = f32::from(bounds.origin.y);
+                    let w = f32::from(bounds.size.width).max(1.0);
+                    let h = f32::from(bounds.size.height).max(1.0);
+
+                    let mut paint_poly = |pts: &[(f32, f32)], hex: u32| {
+                        let mut pb = PathBuilder::fill();
+                        for (i, &(vx, vy)) in pts.iter().enumerate() {
+                            let pt = point(px(x0 + (vx / 64.0) * w), px(y0 + (vy / 64.0) * h));
+                            if i == 0 {
+                                pb.move_to(pt);
+                            } else {
+                                pb.line_to(pt);
+                            }
+                        }
+                        pb.close();
+                        if let Ok(path) = pb.build() {
+                            window.paint_path(path, Hsla::from(rgb(hex)));
+                        }
+                    };
+
+                    paint_poly(BASE_BODY, 0xF15B42);
+                    paint_poly(TOP_FACET, 0xFF8B62);
+                    paint_poly(STEM_FACET, 0xD64132);
+                },
+            )
+            .size_full(),
+        )
+}
+
+/// 关于页 / 品牌名片卡专用精雕玻璃底座 + 官方 T-Ribbon 矢量徽标（1:1 对标 WebView2 AboutPage）
+pub fn tools3000_brand_logo_framed(pal: GpuiPalette, frame_px: f32, logo_px: f32) -> Div {
+    let frame_bg = if pal.dark {
+        Hsla::from(rgb(0x1E222D))
+    } else {
+        Hsla::from(rgb(0xFFFFFF))
+    };
+    div()
+        .size(px(frame_px))
+        .flex_shrink_0()
+        .rounded(px((frame_px * 0.24).clamp(8.0, 14.0)))
+        .bg(frame_bg)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .shadow(pill_shadows(pal.dark))
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(size_px * 0.56))
-        .font_weight(FontWeight::BOLD)
-        .text_color(pal.on_accent)
-        .child(glyph)
+        .child(tools3000_brand_logo(logo_px))
 }
 
 /// 克制单色官方 Lucide 导航图标（未选中静谧中性灰，选中精致宝石强调色）

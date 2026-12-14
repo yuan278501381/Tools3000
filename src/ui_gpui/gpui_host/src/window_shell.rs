@@ -257,6 +257,68 @@ pub fn place_and_focus_popup_window(
     force_foreground_window(hwnd, false, true)
 }
 
+/// 保持托盘弹窗底部与左侧锚点原地不动，仅随内部面板（如贴图分组抽屉/样式编辑器）
+/// 展开或收起平滑向上撑高或向下收缩，彻底根治「展开后被底边裁切看不见」或「整窗乱跳」问题。
+pub fn resize_popup_keeping_bottom_anchor_dip(
+    expected_title: &str,
+    width_dip: f32,
+    height_dip: f32,
+) -> bool {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    let Some(hwnd) = find_own_window_by_title(expected_title) else {
+        return false;
+    };
+    unsafe {
+        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        let mut rc = RECT::default();
+        if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc).is_err() {
+            return false;
+        }
+        let scale = (window_dpi_scale(hwnd) as f64).max(1.0);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let (wl, wt, wr, wb) = {
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                (
+                    mi.rcWork.left,
+                    mi.rcWork.top,
+                    mi.rcWork.right,
+                    mi.rcWork.bottom,
+                )
+            } else {
+                (0, 0, 1920, 1040)
+            }
+        };
+
+        let margin = (8.0 * scale).round() as i32;
+        let max_h = (wb - wt - margin * 2).max(260);
+        let target_w = (width_dip as f64 * scale).round() as i32;
+        let target_h = ((height_dip as f64 * scale).round() as i32).clamp(240, max_h);
+
+        let cur_w = rc.right - rc.left;
+        let cur_h = rc.bottom - rc.top;
+        if (cur_w - target_w).abs() <= 1 && (cur_h - target_h).abs() <= 1 {
+            return true;
+        }
+
+        // 锚定现有底边向上生长，越顶时自然贴紧工作区顶边，绝不越界出屏
+        let anchored_bottom = rc.bottom.min(wb - margin).max(wt + margin + target_h);
+        let new_y = (anchored_bottom - target_h).max(wt + margin);
+        let max_x = (wr - target_w - margin).max(wl + margin);
+        let new_x = rc.left.clamp(wl + margin, max_x);
+
+        apply_window_rect_two_stage(hwnd, new_x, new_y, target_w, target_h, true, false);
+        true
+    }
+}
+
 /// 实时检测用户是否在弹窗外部点击鼠标，同时对任务栏/溢出区/呼出 Dock 白名单豁免（防托盘图标闪烁）
 pub fn should_auto_dismiss_popup(expected_title: &str, invoker_dock_hwnd: i64) -> bool {
     let Some(hwnd) = find_own_window_by_title(expected_title) else {

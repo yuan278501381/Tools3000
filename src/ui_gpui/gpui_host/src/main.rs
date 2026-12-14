@@ -40,7 +40,9 @@ use crate::views::search_view::SearchAppView;
 use crate::views::settings_view::SettingsAppView;
 use crate::views::superpanel_view::{SuperPanelView, SUPERPANEL_WINDOW_TITLE};
 use crate::views::todo_view::TodoAppView;
-use crate::views::tray_view::{TrayMenuView, TRAY_WINDOW_TITLE};
+use crate::views::tray_view::{
+    TrayMenuView, TRAY_DEFAULT_HEIGHT_DIP, TRAY_DEFAULT_WIDTH_DIP, TRAY_WINDOW_TITLE,
+};
 use crate::window_shell::{
     build_app_window_options, build_floating_popup_options, build_search_window_options,
     configure_gpu_fallback_before_app_start, current_working_set_mb, hide_own_window_by_title,
@@ -52,8 +54,8 @@ const TITLE_SETTINGS: &str = "Tools3000 设置中心";
 const TITLE_SEARCH: &str = "Tools3000 全局秒搜";
 const TITLE_TODO: &str = "Tools3000 To Do";
 
-const TRAY_WIDTH_DIP: f32 = 332.0;
-const TRAY_HEIGHT_DIP: f32 = 594.0;
+const TRAY_WIDTH_DIP: f32 = TRAY_DEFAULT_WIDTH_DIP;
+const TRAY_HEIGHT_DIP: f32 = TRAY_DEFAULT_HEIGHT_DIP;
 const SUPERPANEL_WIDTH_DIP: f32 = 392.0;
 const SUPERPANEL_HEIGHT_DIP: f32 = 430.0;
 
@@ -289,9 +291,13 @@ fn toggle_tray_window(
             return;
         }
         let invoker = anchor.invoker_dock_hwnd;
+        let mut target_h = TRAY_HEIGHT_DIP;
         let ok = handle
             .update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.on_shown(invoker, cx));
+                view.update(cx, |v, cx| {
+                    v.on_shown(invoker, cx);
+                    target_h = v.desired_height_dip();
+                });
                 window.activate_window();
             })
             .is_ok();
@@ -305,7 +311,7 @@ fn toggle_tray_window(
                 anchor.work_right,
                 anchor.work_bottom,
                 TRAY_WIDTH_DIP,
-                TRAY_HEIGHT_DIP,
+                target_h,
                 anchor.scale,
                 true,
             );
@@ -329,6 +335,15 @@ fn toggle_tray_window(
         wins.borrow_mut().opening_tray = false;
         if let Ok((handle, view)) = res {
             wins.borrow_mut().tray = Some((handle, view.clone()));
+            let mut target_h = TRAY_HEIGHT_DIP;
+            let _ = cx.update(|cx| {
+                let _ = handle.update(cx, |_, _, cx| {
+                    view.update(cx, |v, cx| {
+                        v.on_shown(invoker, cx);
+                        target_h = v.desired_height_dip();
+                    });
+                });
+            });
             let _ = place_and_focus_popup_window(
                 TRAY_WINDOW_TITLE,
                 anchor.anchor_x,
@@ -338,15 +353,10 @@ fn toggle_tray_window(
                 anchor.work_right,
                 anchor.work_bottom,
                 TRAY_WIDTH_DIP,
-                TRAY_HEIGHT_DIP,
+                target_h,
                 anchor.scale,
                 true,
             );
-            let _ = cx.update(|cx| {
-                let _ = handle.update(cx, |_, _, cx| {
-                    view.update(cx, |v, cx| v.on_shown(invoker, cx));
-                });
-            });
         }
     })
     .detach();

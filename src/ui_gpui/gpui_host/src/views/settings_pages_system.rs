@@ -53,9 +53,10 @@ use crate::theme_bridge::{
 };
 use tools3000_win32_shell::probe_backdrop_capabilities;
 use crate::ui_primitives::{
-    brand_logo_badge, elevated_card, flat_divider, gradient_hero_card, kbd_cap, kbd_combo,
+    elevated_card, flat_divider, gradient_hero_card, kbd_cap, kbd_combo,
     mono_nav_icon, pipeline_flow_chips, section_heading, segmented_item, segmented_track,
-    status_pill, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
+    status_pill, tools3000_brand_logo_framed, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
+    R_CONTROL,
 };
 use crate::window_shell::current_working_set_mb;
 
@@ -6935,7 +6936,7 @@ impl SettingsAppView {
                                 h_flex()
                                     .gap(px(14.0))
                                     .items_center()
-                                    .child(brand_logo_badge(pal, "T3", 44.0))
+                                    .child(tools3000_brand_logo_framed(pal, 54.0, 36.0))
                                     .child(
                                         v_flex()
                                             .gap(px(3.0))
