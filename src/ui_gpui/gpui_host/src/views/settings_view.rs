@@ -72,6 +72,8 @@ mod settings_topbar;
 pub(super) mod gesture_studio;
 #[path = "settings_pages_system.rs"]
 mod pages_system;
+#[path = "stats_studio.rs"]
+mod stats_studio;
 #[path = "settings_pages_media.rs"]
 mod pages_media;
 #[path = "settings_pages_control.rs"]
@@ -840,6 +842,9 @@ pub struct SettingsAppView {
     pub(super) keycast_position: String,
     pub(super) stats_range: &'static str,
     pub(super) stats_layout: &'static str,
+    pub(super) stats_heatmap_palette: &'static str,
+    pub(super) stats_selected_vk: Option<u32>,
+    pub(super) stats_trend_hover_idx: Option<usize>,
     pub(super) stats_today: Value,
     pub(super) stats_history: Vec<Value>,
     pub(super) stats_total: Value,
@@ -1238,6 +1243,9 @@ impl SettingsAppView {
             keycast_position: "bottom_center".into(),
             stats_range: "today",
             stats_layout: "104",
+            stats_heatmap_palette: "theme",
+            stats_selected_vk: None,
+            stats_trend_hover_idx: None,
             stats_today: json!({}),
             stats_history: Vec::new(),
             stats_total: json!({}),
@@ -1397,6 +1405,7 @@ impl SettingsAppView {
         self.advanced_expanded = matches!(self.view_mode, SettingsViewMode::Advanced);
         self.reset_confirm_pending = false;
         self.stats_clear_confirm = false;
+        self.stats_trend_hover_idx = None;
         self.active_topbar_popover = None;
         if target == "todo" {
             self.refresh_todo_local_state();
@@ -1704,6 +1713,7 @@ impl SettingsAppView {
         self.fetch_rpc_into("_changelog_state", "app.getChangelogState", json!({}), cx);
         self.fetch_rpc_into("_onboarding_done", "config.get", json!({ "key": "/app/onboardingCompleted" }), cx);
         self.fetch_rpc_into("_stats_layout_pref", "config.get", json!({ "key": "/stats/keyboardLayout" }), cx);
+        self.fetch_rpc_into("_stats_palette_pref", "config.get", json!({ "key": "/stats/heatmapPalette" }), cx);
     }
 
     pub(super) fn fetch_domain_for_page(&self, page: &str, cx: &mut Context<Self>) {
@@ -2029,6 +2039,19 @@ impl SettingsAppView {
                         "104" => self.stats_layout = "104",
                         "87" => self.stats_layout = "87",
                         "60" => self.stats_layout = "60",
+                        _ => {}
+                    }
+                }
+                "_stats_palette_pref" => {
+                    let pv = v
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .or_else(|| v.as_str())
+                        .unwrap_or("");
+                    match pv {
+                        "theme" => self.stats_heatmap_palette = "theme",
+                        "nebula" => self.stats_heatmap_palette = "nebula",
+                        "thermal" => self.stats_heatmap_palette = "thermal",
                         _ => {}
                     }
                 }

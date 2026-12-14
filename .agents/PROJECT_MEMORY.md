@@ -6,6 +6,21 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] GPUI 0.3.0 V18 按键统计工作台与 CNC 3D 机械键盘热力图全面重铸 (`exp/ui-gpui`)
+- **1. 架构抽离与高内聚模块化 (`src/ui_gpui/gpui_host/src/views/stats_studio.rs`, `settings_view.rs`, `settings_pages_system.rs`, `assets_icons.rs`)**：
+  - 将「按键统计」全页从臃肿的 `settings_pages_system.rs`（净减 1,780 行）独立抽离至专属模块 `stats_studio.rs`，并补齐 3 枚官方 Lucide 24x24 矢量图标（`mouse-pointer-click.svg`、`navigation.svg`、`trophy.svg`）且纳入嵌入图标单测守卫。
+- **2. CNC 双层阳极氧化铝机械键盘 + 3D 双色注塑 PBT 物理键帽 + 0.00px 绝对齐边几何引擎 (`compute_keyboard_geometry`, `compute_keycap_visual`)**：
+  - **动态满宽几何引擎**：实时依据窗口视口宽度、侧栏展开/收起态与 `canvas_max_w (1160)` 精准反解 `unit_px` / `key_h` / `f_row_h`，使 `104 / 87 TKL / 60 紧凑` 均舒展饱满居中且永不溢出；通过 `2:1:1` 剩余间距分配算法数学锁死 F 排总宽等于主区 `15u` 宽（`0.00px` 右对齐误差，单测守卫），编辑区与凹槽金属 `NUM/CAPS/SCR` LED 灯牌精准齐平；
+  - **3D PBT 物理键帽工艺**：采用外层斜切深色裙边（`pb(3.5px) / px(1px)`）+ 内嵌微弧釉面顶盖 + `1px` 顶部高光棱线构造，彻底告别平面贴纸感；闲置态区分象牙白/曜石黑字母区与冷钛灰/暗岩灰修饰区，热键直显等宽内联敲击计数（如 `235`、`1.5k`），保留 `F`/`J`/`Num 5` 盲打凸条，峰值改以右上角 `0` 遮挡熔金光点取代旧版压字火焰图标；
+  - **3 套 100% 不透明广色域 ICC 校准热力光谱（`/stats/heatmapPalette` 持久化）**：全部经 `calibrate_srgb_hsla` 校准杜绝半透明叠灰发脏与彩虹拼盘冲突——默认「雅韵主题」（动态顺应当前全局主题色相的 5 阶精密单色光谱，对暖黄亮色相 `h ∈ [0.08, 0.22]` 自动压稳明度保障文字高对比）、「紫焰霓虹」（深紫 -> 绛红玫瑰）与「光学热感」（青瓷 -> 湖蓝 -> 琥珀 -> 朱红）；
+  - **键帽 <-> Top 10 双向联动**：点击任意键帽或右侧 Top 10 排行项同步锁定焦点光环并展开底部单键透视仪表条（迷你 3D 键帽 + 全名 + 次数 + 占比 + 排名 + 一键取消选中）。
+- **3. 趋势图 0.00px 槽位同轴重铸与悬停准星加固 + KPI/Top 10 视觉统一**：
+  - **根治趋势图旧版大块浅蓝矩形染块与节点错位**：节点 X 坐标统一由 `compute_chart_slot_center_x(x0, w, n, i) = x0 + ((i + 0.5) / n) * w` 计算，与底部 `n` 个 `flex_1` 日期列达成 `0.00px` 同轴对齐；彻底废除 `.hover(|s| s.bg(...))` 块状染底，改为 Canvas 绘制 1px 精致垂直准星线 + 节点双环柔光 + 标题栏实时详读胶囊，并在外层 `stats-curve-stage` 容器挂双保险 `on_hover` 离焦清零守卫，确保鼠标任意速度甩出图表均立即回归静息态摘要；
+  - 4 张 KPI 瓷卡升级微晶图标盒 + 鼠标左右键比例微条；Top 10 排行采用统一迷你 3D PBT 键帽徽章与热谱同源阶梯进度条（深色模式 `#4~#10` 使用高可读色阶避免沉入黑底）。
+- **4. 质量与实机验收基线**：
+  - GPUI 工作区 64/64 单元测试（含新增 3 项 `stats_studio::tests::*`）以 0 告警通过；Release 编译 0 告警、Authenticode DigiCert SHA-256 时间戳签名 `Valid`、Microsoft Defender 0 威胁、无缓存打包实机冒烟通过、CAT-TIA `rust:ui_gpui` & `rust:tools3000_gpui_host` 2/2 实时冷跑通过；
+  - 同步部署至 `C:\Program Files\Tools3000\`（SHA-256 `FC72ED5C...` 100% 一致）并完成 150% DPI 多态实机截图审计（浅/深色、蓝/青/紫/金强调色、雅韵/紫焰/热感三谱、104/87 规格、双向联动与趋势准星移出清零），`tools3000.log` 增量 0 ERROR / 0 CRITICAL / 0 PANIC。
+
 ### [2026-12-15] GPUI 0.3.0 V17 零闪烁材质切换、手势居中模态与全站 SSOT/对话框置顶修复、搜索 V17 根治文档不全与下拉空白、4-Tab 浮动设置、书签精细排除及 Everything 语法对齐 (`exp/ui-gpui`)
 - **1. 材质/主题零闪烁切换与拖拽丝滑化 (`win32_shell/src/chrome.rs`, `theme_bridge.rs`, `color_management.rs`, `main.rs`, `views/*.rs`)**：
   - 实现 `DwmBackdropState` 状态差异缓存与透明/实色转换顺序仲裁（切入材质先设 DWM Backdrop 再切换透明画布，切回实色先涂实不透明画布再释放 DWM Backdrop），彻底消灭切换材质瞬间整窗闪白/闪黑；同步减少窗口缩放/拖动期间冗余 DWM 属性重刷与全量色彩重建。
