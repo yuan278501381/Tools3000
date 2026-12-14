@@ -27,7 +27,7 @@ use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    flat_divider, floating_shadows, segmented_item, segmented_track, R_CARD, R_CHIP, R_CONTROL,
+    flat_divider, floating_shadows, segmented_item, segmented_track, R_CARD, R_CONTROL,
     R_OVERLAY,
 };
 
@@ -79,6 +79,239 @@ pub struct ContentScanPausedState {
     pub reason: String,
     pub next_cursor: usize,
     pub plan_id: u64,
+}
+
+/// 4-Tab 浮动搜索设置面板页签定义（SSOT）
+pub const PREFS_POPOVER_TABS: &[(&str, &str, &str)] = &[
+    ("view", "视图", "sliders-horizontal"),
+    ("index", "索引与排除", "hard-drive"),
+    ("bookmarks", "书签来源", "bookmark"),
+    ("formats", "全文格式", "file-text"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxCompletionItem {
+    pub insert_text: String,
+    pub display_token: String,
+    pub desc: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxCompletionState {
+    pub header: &'static str,
+    pub token_start_byte: usize,
+    pub items: Vec<SyntaxCompletionItem>,
+}
+
+/// 纯函数：根据当前搜索框尾部令牌动态推演智能语法补全候选（零硬编码死板下拉，对齐 Everything + Raycast 交互）
+pub fn compute_syntax_completions(raw_query: &str) -> Option<SyntaxCompletionState> {
+    if raw_query.is_empty() || raw_query.ends_with(char::is_whitespace) {
+        return None;
+    }
+    let token_start_byte = raw_query
+        .rfind(char::is_whitespace)
+        .map(|i| i + raw_query[i..].chars().next().map_or(1, char::len_utf8))
+        .unwrap_or(0);
+    let token = &raw_query[token_start_byte..];
+    if token.is_empty() {
+        return None;
+    }
+
+    // 规范化全角冒号 `：` -> `:`（仅检查逻辑，保留前缀原样便于平滑替换）
+    let norm = token.replace('\u{FF1A}', ":");
+    let colon_pos = norm.find(':')?;
+    let raw_op = &norm[..colon_pos];
+    let op_lower = raw_op.trim_start_matches('!').to_ascii_lowercase();
+    let val_partial = &norm[colon_pos + 1..];
+    let val_lower = val_partial.to_ascii_lowercase();
+    let neg_prefix = if raw_op.starts_with('!') { "!" } else { "" };
+
+    // 1. 裸 `:` 弹出高频算子速选菜单
+    if op_lower.is_empty() && val_lower.is_empty() {
+        let ops: &[(&str, &str)] = &[
+            ("dm:", "修改日期 (today/lastweek/past7days)"),
+            ("dc:", "创建日期 (today/thismonth/2026)"),
+            ("size:", "文件体积 (>10mb/large/gigantic)"),
+            ("ext:", "扩展名过滤 (pdf;docx;xlsx)"),
+            ("content:", "穿透正文内容检索"),
+            ("path:", "完整路径匹配"),
+            ("depth:", "目录层级 (<=3 / >=5)"),
+            ("empty:", "空文件或空文件夹"),
+            ("wfn:", "精确完整文件名"),
+            ("ww:", "完整单词匹配"),
+        ];
+        return Some(SyntaxCompletionState {
+            header: "快捷筛选算子 · Tab 填入",
+            token_start_byte,
+            items: ops
+                .iter()
+                .map(|&(op, desc)| SyntaxCompletionItem {
+                    insert_text: format!("{neg_prefix}{op}"),
+                    display_token: format!("{neg_prefix}{op}"),
+                    desc,
+                })
+                .collect(),
+        });
+    }
+
+    let make_state = |header: &'static str,
+                      canonical_op: &str,
+                      candidates: &[(&str, &'static str)],
+                      append_space: bool|
+     -> Option<SyntaxCompletionState> {
+        let filtered: Vec<SyntaxCompletionItem> = candidates
+            .iter()
+            .filter(|&&(cand, _)| {
+                let c_low = cand.to_ascii_lowercase();
+                val_lower.is_empty()
+                    || (c_low.starts_with(&val_lower) && c_low != val_lower)
+                    || (val_lower.len() >= 2 && c_low.contains(&val_lower) && c_low != val_lower)
+            })
+            .take(8)
+            .map(|&(cand, desc)| {
+                let trailing = if append_space && !cand.ends_with('-') && !cand.ends_with('>') && !cand.ends_with('<') {
+                    " "
+                } else {
+                    ""
+                };
+                SyntaxCompletionItem {
+                    insert_text: format!("{neg_prefix}{canonical_op}:{cand}{trailing}"),
+                    display_token: format!("{canonical_op}:{cand}"),
+                    desc,
+                }
+            })
+            .collect();
+        if filtered.is_empty() {
+            None
+        } else {
+            Some(SyntaxCompletionState {
+                header,
+                token_start_byte,
+                items: filtered,
+            })
+        }
+    };
+
+    match op_lower.as_str() {
+        "dm" | "date" | "modified" | "datemodified" | "日期" | "修改日期" => {
+            let canonical = if matches!(op_lower.as_str(), "日期" | "修改日期") {
+                raw_op.trim_start_matches('!')
+            } else {
+                "dm"
+            };
+            make_state(
+                "修改日期快速预设 · Tab 填入",
+                canonical,
+                &[
+                    ("today", "今天"),
+                    ("yesterday", "昨天"),
+                    ("thisweek", "本周"),
+                    ("lastweek", "上周"),
+                    ("past7days", "近 7 天"),
+                    ("thismonth", "本月"),
+                    ("lastmonth", "上月"),
+                    ("past30days", "近 30 天"),
+                    ("thisyear", "今年"),
+                    ("lastyear", "去年"),
+                ],
+                true,
+            )
+        }
+        "dc" | "created" | "datecreated" | "创建日期" => {
+            let canonical = if op_lower == "创建日期" { "创建日期" } else { "dc" };
+            make_state(
+                "创建日期快速预设 · Tab 填入",
+                canonical,
+                &[
+                    ("today", "今天创建"),
+                    ("yesterday", "昨天创建"),
+                    ("thisweek", "本周创建"),
+                    ("lastweek", "上周创建"),
+                    ("past7days", "近 7 天"),
+                    ("thismonth", "本月创建"),
+                    ("lastmonth", "上月创建"),
+                    ("thisyear", "今年创建"),
+                ],
+                true,
+            )
+        }
+        "size" | "大小" => {
+            let canonical = if op_lower == "大小" { "大小" } else { "size" };
+            make_state(
+                "体积筛选预设 · Tab 填入",
+                canonical,
+                &[
+                    (">100mb", "超大 >100MB"),
+                    (">10mb", "大文件 >10MB"),
+                    (">1mb", ">1MB"),
+                    ("<100kb", "小文件 <100KB"),
+                    ("1mb..50mb", "1~50MB 区间"),
+                    ("gigantic", "特大 >128MB"),
+                    ("huge", "极大 16~128MB"),
+                    ("large", "大 1~16MB"),
+                    ("medium", "中 100KB~1MB"),
+                    ("empty", "0 字节空文件"),
+                ],
+                true,
+            )
+        }
+        "ext" | "extension" | "后缀" => {
+            let canonical = if op_lower == "后缀" { "后缀" } else { "ext" };
+            make_state(
+                "常用扩展名组合 · Tab 填入",
+                canonical,
+                &[
+                    ("pdf", "PDF 文档"),
+                    ("docx;doc;wps", "Word / WPS"),
+                    ("xlsx;xls;csv", "Excel / 表格"),
+                    ("pptx;ppt", "PPT 演示"),
+                    ("png;jpg;webp", "常用图片"),
+                    ("rs;cpp;ts;py", "源代码"),
+                    ("zip;7z;rar", "压缩包"),
+                    ("mp4;mkv;mov", "视频文件"),
+                ],
+                true,
+            )
+        }
+        "depth" | "parents" => make_state(
+            "目录层级深度 · Tab 填入",
+            raw_op.trim_start_matches('!'),
+            &[
+                ("<=2", "根目录 2 层内"),
+                ("<=3", "浅层 <=3 层"),
+                ("=1", "磁盘根目录直属"),
+                (">=5", "深层目录 >=5 层"),
+                ("2..4", "第 2~4 层"),
+            ],
+            true,
+        ),
+        "len" => make_state(
+            "文件名字符长度 · Tab 填入",
+            "len",
+            &[
+                (">30", "超长文件名 >30"),
+                (">16", "较长文件名 >16"),
+                ("<=8", "短文件名 <=8"),
+                ("4..12", "4~12 字符区间"),
+            ],
+            true,
+        ),
+        _ => None,
+    }
+}
+
+/// 纯函数：将选中的补全项无缝替换当前查询尾部令牌
+pub fn apply_syntax_completion_to_query(
+    raw_query: &str,
+    state: &SyntaxCompletionState,
+    item: &SyntaxCompletionItem,
+) -> String {
+    let prefix = if state.token_start_byte <= raw_query.len() {
+        &raw_query[..state.token_start_byte]
+    } else {
+        raw_query
+    };
+    format!("{prefix}{}", item.insert_text)
 }
 
 pub const CONTENT_FORMAT_GROUPS: &[(&str, &str, &[&str])] = &[
@@ -1762,15 +1995,130 @@ impl SearchAppView {
         self.save_settings_patch(json!({ "pinnedSearches": arr }));
     }
 
-    // ── 4. 全量视图与索引偏好抽屉（对标 SearchViewSettingsModal.tsx）─────────
+    // ── 4. 智能语法补全悬浮条（输入框下方轻盈单行胶囊，Tab 一键填入，Esc 退场）──
 
-    pub(super) fn render_prefs_drawer_v2(
+    pub(super) fn render_syntax_autocomplete_bar(
         &self,
+        comp: &SyntaxCompletionState,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active_idx = self
+            .syntax_completion_idx
+            .min(comp.items.len().saturating_sub(1));
+        let mono_font = cached_mono_font_family();
+        let comp_for_click = comp.clone();
+        h_flex()
+            .id("search-syntax-autocomplete-bar")
+            .w_full()
+            .px(px(14.0))
+            .py(px(6.0))
+            .gap(px(6.0))
+            .items_center()
+            .justify_between()
+            .bg(pal.surface_elevated)
+            .border_b_1()
+            .border_color(pal.border_hairline)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(5.0))
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        h_flex()
+                            .gap(px(4.0))
+                            .items_center()
+                            .flex_shrink_0()
+                            .pr(px(4.0))
+                            .child(lucide_svg("sparkles", 12.0).text_color(pal.accent_text))
+                            .child(
+                                div()
+                                    .text_size(px(11.8))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_muted)
+                                    .child(comp.header),
+                            ),
+                    )
+                    .children(comp.items.iter().enumerate().map(|(i, item)| {
+                        let is_active = i == active_idx;
+                        let item_c = item.clone();
+                        let state_c = comp_for_click.clone();
+                        h_flex()
+                            .id(SharedString::from(format!("syn-ac-item-{i}")))
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .gap(px(5.0))
+                            .rounded(px(6.0))
+                            .items_center()
+                            .cursor_pointer()
+                            .bg(if is_active {
+                                pal.accent_soft
+                            } else {
+                                pal.surface_bg
+                            })
+                            .border_1()
+                            .border_color(if is_active {
+                                pal.accent_border
+                            } else {
+                                pal.border_hairline
+                            })
+                            .hover(|s| s.bg(pal.wash_strong))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.apply_syntax_completion_item(&state_c, &item_c, window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(11.8))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if is_active {
+                                        pal.accent_text
+                                    } else {
+                                        pal.text_primary
+                                    })
+                                    .child(item.display_token.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.8))
+                                    .text_color(pal.text_muted)
+                                    .child(item.desc),
+                            )
+                    })),
+            )
+            .child(
+                div()
+                    .id("syn-ac-dismiss")
+                    .flex_shrink_0()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(pal.wash_strong))
+                    .text_size(px(11.8))
+                    .text_color(pal.text_muted)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.syntax_completion_dismissed_query = this.query.clone();
+                        cx.notify();
+                    }))
+                    .child("Esc 隐藏"),
+            )
+    }
+
+    // ── 5. 旗舰级 4-Tab 右上角浮动搜索设置弹窗（零挤压主列表 + 书签来源精细排除）──
+
+    pub(super) fn render_prefs_popover_overlay(
+        &self,
+        vp_h: f32,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let cur_win_size = crate::window_shell::get_own_window_dip_size("Tools3000 搜索");
         let is_max = crate::window_shell::is_own_window_maximized("Tools3000 搜索");
+        let max_card_h = (vp_h - 82.0).clamp(320.0, 560.0);
         let presets: &[(&str, f32, f32)] = &[
             ("标准 800×600", 800.0, 600.0),
             ("宽屏 1000×650", 1000.0, 650.0),
@@ -1780,507 +2128,510 @@ impl SearchAppView {
         let toggle_chip = |id: &'static str, label: &'static str, active: bool| {
             h_flex()
                 .id(id)
-                .h(px(26.0))
+                .h(px(27.0))
                 .px(px(9.0))
-                .gap(px(5.0))
+                .gap(px(6.0))
                 .rounded(px(6.0))
                 .items_center()
                 .cursor_pointer()
                 .bg(if active { pal.accent_soft } else { pal.surface_elevated })
                 .border_1()
                 .border_color(if active { pal.accent_border } else { pal.border_subtle })
+                .hover(|s| s.bg(pal.wash_strong))
                 .child(
                     div()
-                        .size(px(12.0))
-                        .rounded(px(3.0))
+                        .size(px(13.0))
+                        .rounded(px(3.5))
                         .flex()
                         .items_center()
                         .justify_center()
                         .bg(if active { pal.accent } else { pal.control_track })
-                        .when(active, |b| b.child(lucide_svg("check", 9.0).text_color(gpui_kit::white()))),
+                        .when(active, |b| b.child(lucide_svg("check", 9.5).text_color(gpui_kit::white()))),
                 )
                 .child(
                     div()
-                        .text_size(px(11.8))
+                        .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if active { pal.accent_text } else { pal.text_primary })
                         .child(label),
                 )
         };
 
-        v_flex()
-            .id("search-prefs-drawer-v2")
-            .w_full()
-            .max_h(px(360.0))
-            .flex_shrink_0()
-            .px(px(16.0))
-            .py(px(12.0))
-            .gap(px(10.0))
-            .bg(pal.control_track)
-            .border_b_1()
-            .border_color(pal.border_hairline)
-            .overflow_y_scroll()
-            // 1. 头部 + 快照库状态卡片
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .gap(px(8.0))
-                            .items_center()
-                            .child(lucide_svg("sliders-horizontal", 14.0).text_color(pal.accent_text))
-                            .child(
-                                div()
-                                    .text_size(px(12.8))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_primary)
-                                    .child("视图、索引与全文格式偏好"),
-                            )
-                            .when(self.db_stats.total_records > 0, |r| {
-                                let db_sz = if self.db_stats.db_size_bytes > 0 {
-                                    format!(" · {}", format_bytes_compact(self.db_stats.db_size_bytes))
-                                } else {
-                                    String::new()
-                                };
-                                r.child(
-                                    div()
-                                        .px(px(7.0))
-                                        .py(px(1.5))
-                                        .rounded(px(R_CHIP))
-                                        .bg(pal.surface_elevated)
-                                        .border_1()
-                                        .border_color(pal.border_hairline)
-                                        .font_family(cached_mono_font_family())
-                                        .text_size(px(11.8))
-                                        .text_color(pal.text_secondary)
-                                        .child(format!(
-                                            "索引库 {} 条{db_sz}",
-                                            format_thousands_u64(self.db_stats.total_records)
-                                        )),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(6.0))
-                            .child(
-                                h_flex()
-                                    .id("prefs-v2-columns-mgr")
-                                    .h(px(25.0))
-                                    .px(px(8.0))
-                                    .gap(px(5.0))
-                                    .rounded(px(6.0))
-                                    .bg(pal.surface_elevated)
-                                    .border_1()
-                                    .border_color(pal.border_subtle)
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(pal.wash_strong))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_column_manager_modal(cx);
-                                    }))
-                                    .child(lucide_svg("columns-3", 12.0).text_color(pal.text_secondary))
-                                    .child(div().text_size(px(11.8)).text_color(pal.text_primary).child("管理列与扩展属性…")),
-                            )
-                            .child(
-                                h_flex()
-                                    .id("prefs-v2-reset-all")
-                                    .h(px(25.0))
-                                    .px(px(8.0))
-                                    .gap(px(4.0))
-                                    .rounded(px(6.0))
-                                    .bg(pal.surface_elevated)
-                                    .border_1()
-                                    .border_color(pal.border_subtle)
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(pal.wash_strong))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.reset_all_view_preferences(window, cx);
-                                    }))
-                                    .child(lucide_svg("rotate-ccw", 11.5).text_color(pal.text_secondary))
-                                    .child(div().text_size(px(11.8)).text_color(pal.text_secondary).child("恢复默认")),
-                            )
-                            .child(
-                                div()
-                                    .id("prefs-v2-close")
-                                    .size(px(24.0))
-                                    .rounded(px(6.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(pal.wash_strong))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.prefs_drawer_open = false;
-                                        cx.notify();
-                                    }))
-                                    .child(lucide_svg("x", 13.0).text_color(pal.text_muted)),
-                            ),
-                    ),
-            )
-            // 2. 搜索模式 + 列表密度 + 图标风格
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap(px(14.0))
-                    .items_center()
-                    .child(
-                        h_flex()
-                            .gap(px(6.0))
-                            .items_center()
-                            .child(div().text_size(px(11.8)).text_color(pal.text_muted).child("检索模式"))
-                            .child(
-                                segmented_track(pal).children(
-                                    [("name", "文件名"), ("both", "智能混合"), ("content", "全文内容")]
-                                        .into_iter()
-                                        .map(|(id, lbl)| {
-                                            segmented_item(
-                                                SharedString::from(format!("prefs-mode-{id}")),
-                                                lbl,
-                                                self.search_mode == id,
-                                                22.0,
-                                                pal,
-                                            )
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.set_search_mode(id, window, cx);
-                                            }))
-                                        }),
-                                ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(6.0))
-                            .items_center()
-                            .child(div().text_size(px(11.8)).text_color(pal.text_muted).child("行高密度"))
-                            .child(
-                                segmented_track(pal).children(
-                                    [("compact", "紧凑"), ("standard", "标准"), ("comfortable", "舒适")]
-                                        .into_iter()
-                                        .map(|(id, lbl)| {
-                                            segmented_item(
-                                                SharedString::from(format!("prefs-dens-{id}")),
-                                                lbl,
-                                                self.settings.density == id,
-                                                22.0,
-                                                pal,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_density(id, cx);
-                                            }))
-                                        }),
-                                ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(6.0))
-                            .items_center()
-                            .child(div().text_size(px(11.8)).text_color(pal.text_muted).child("图标"))
-                            .child(
-                                segmented_track(pal).children(
-                                    [("native", "原生 Shell"), ("vector", "矢量")]
-                                        .into_iter()
-                                        .map(|(id, lbl)| {
-                                            segmented_item(
-                                                SharedString::from(format!("prefs-ico-{id}")),
-                                                lbl,
-                                                self.settings.icon_style == id,
-                                                22.0,
-                                                pal,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.settings.icon_style = id.to_string();
-                                                this.save_settings_patch(json!({ "iconStyle": id }));
-                                                cx.notify();
-                                            }))
-                                        }),
-                                ),
-                            ),
-                    ),
-            )
-            // 3. 行为与排除开关芯片组
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap(px(6.0))
-                    .child(
-                        toggle_chip(
-                            "prefs-toggle-empty-all",
-                            "空输入显示全盘文件",
-                            self.settings.empty_query_show_all,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.empty_query_show_all = !this.settings.empty_query_show_all;
-                            let v = this.settings.empty_query_show_all;
-                            this.save_settings_patch(json!({ "uiPreferences": { "emptyQueryShowAll": v } }));
-                            this.trigger_search(cx);
-                        })),
-                    )
-                    .child(
-                        toggle_chip(
-                            "prefs-toggle-inline-snip",
-                            "行内展开多行全文代码块",
-                            self.settings.show_inline_snippets,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.show_inline_snippets = !this.settings.show_inline_snippets;
-                            let v = this.settings.show_inline_snippets;
-                            this.save_settings_patch(json!({ "uiPreferences": { "showInlineSnippets": v } }));
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        toggle_chip(
-                            "prefs-toggle-git-nm",
-                            "排除 node_modules / .git / 回收站",
-                            self.settings.exclude_git_and_modules,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.exclude_git_and_modules = !this.settings.exclude_git_and_modules;
-                            let v = this.settings.exclude_git_and_modules;
-                            this.save_settings_patch(json!({ "excludeGitAndModules": v }));
-                            this.trigger_search(cx);
-                        })),
-                    )
-                    .child(
-                        toggle_chip("prefs-toggle-hidden", "排除隐藏文件", self.settings.exclude_hidden)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings.exclude_hidden = !this.settings.exclude_hidden;
-                                let v = this.settings.exclude_hidden;
-                                this.save_settings_patch(json!({ "excludeHidden": v }));
-                                this.trigger_search(cx);
-                            })),
-                    )
-                    .child(
-                        toggle_chip("prefs-toggle-system", "排除系统文件", self.settings.exclude_system)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings.exclude_system = !this.settings.exclude_system;
-                                let v = this.settings.exclude_system;
-                                this.save_settings_patch(json!({ "excludeSystem": v }));
-                                this.trigger_search(cx);
-                            })),
-                    )
-                    .child(
-                        toggle_chip("prefs-toggle-pinyin", "拼音首字母", self.settings.pinyin_enabled)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings.pinyin_enabled = !this.settings.pinyin_enabled;
-                                let v = this.settings.pinyin_enabled;
-                                this.save_settings_patch(json!({ "pinyinEnabled": v }));
-                                this.trigger_search(cx);
-                            })),
-                    )
-                    .child(
-                        toggle_chip("prefs-toggle-case", "区分大小写", self.settings.case_sensitive)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings.case_sensitive = !this.settings.case_sensitive;
-                                let v = this.settings.case_sensitive;
-                                this.save_settings_patch(json!({ "caseSensitive": v }));
-                                this.trigger_search(cx);
-                            })),
-                    ),
-            )
-            // 4. 窗口尺寸预设 + 最大化 + 重置位置（自动记住跨屏/跨桌面位置）
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap(px(6.0))
-                    .items_center()
-                    .child(
-                        div()
-                            .text_size(px(11.8))
-                            .text_color(pal.text_muted)
-                            .child(if let Some((w, h)) = cur_win_size {
-                                format!("窗口尺寸 ({:.0}×{:.0})", w, h)
-                            } else {
-                                "窗口尺寸".into()
-                            }),
-                    )
-                    .children(presets.iter().map(|&(lbl, w, h)| {
-                        div()
-                            .id(SharedString::from(format!("prefs-win-{w:.0}x{h:.0}")))
-                            .h(px(24.0))
-                            .px(px(8.0))
-                            .rounded(px(6.0))
-                            .bg(pal.surface_elevated)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(pal.wash_strong))
-                            .text_size(px(11.8))
-                            .text_color(pal.text_primary)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                crate::window_shell::resize_and_center_own_window_dip(
-                                    "Tools3000 搜索",
-                                    w,
-                                    h,
-                                );
-                                crate::window_shell::save_search_window_placement("Tools3000 搜索");
-                                this.action_notice = Some(format!("已应用窗口预设：{lbl}"));
-                                cx.notify();
-                            }))
-                            .child(lbl)
-                    }))
-                    .child(
-                        h_flex()
-                            .id("prefs-win-maximize")
-                            .h(px(24.0))
-                            .px(px(8.0))
-                            .gap(px(4.0))
-                            .rounded(px(6.0))
-                            .bg(if is_max { pal.accent_soft } else { pal.surface_elevated })
-                            .border_1()
-                            .border_color(if is_max { pal.accent_border } else { pal.border_subtle })
-                            .items_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(pal.wash_strong))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_window_maximize(cx);
-                            }))
-                            .child(lucide_svg(if is_max { "minimize-2" } else { "maximize-2" }, 11.5).text_color(pal.text_secondary))
-                            .child(div().text_size(px(11.8)).text_color(pal.text_primary).child(if is_max { "还原窗口" } else { "全工作区 (F11)" })),
-                    )
-                    .child(
-                        div()
-                            .id("prefs-win-reset-pos")
-                            .h(px(24.0))
-                            .px(px(8.0))
-                            .rounded(px(6.0))
-                            .bg(pal.surface_elevated)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(pal.wash_strong))
-                            .text_size(px(11.8))
-                            .text_color(pal.text_secondary)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                crate::window_shell::reset_search_window_placement("Tools3000 搜索");
-                                this.action_notice = Some("已重置搜索窗口至当前显示器默认位置".into());
-                                cx.notify();
-                            }))
-                            .child("重置位置"),
-                    ),
-            )
-            // 5. 驱动器筛选 + 重建索引
-            .when(!self.drives.is_empty(), |col| {
+        let active_tab = self.prefs_active_tab;
+        let tab_body = match active_tab {
+            "index" => {
                 let all_enabled = self.settings.enabled_drives.is_empty();
-                col.child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap(px(6.0))
-                        .items_center()
-                        .child(div().text_size(px(11.8)).text_color(pal.text_muted).child("索引盘符"))
-                        .child(
-                            div()
-                                .id("prefs-drv-all")
-                                .h(px(24.0))
-                                .px(px(8.0))
-                                .rounded(px(6.0))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .bg(if all_enabled { pal.accent_soft } else { pal.surface_elevated })
-                                .border_1()
-                                .border_color(if all_enabled { pal.accent_border } else { pal.border_subtle })
-                                .text_size(px(11.8))
-                                .text_color(if all_enabled { pal.accent_text } else { pal.text_primary })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.settings.enabled_drives.clear();
-                                    this.save_settings_patch(json!({ "enabledDrives": [] }));
-                                    this.trigger_search(cx);
-                                }))
-                                .child("全部磁盘"),
-                        )
-                        .children(self.drives.iter().map(|d| {
-                            let letter = d.letter.clone();
-                            let active = all_enabled
-                                || self
-                                    .settings
-                                    .enabled_drives
-                                    .iter()
-                                    .any(|x| x.eq_ignore_ascii_case(&letter));
-                            let lbl = if d.volume_label.is_empty() {
-                                format!("{letter}:")
-                            } else {
-                                format!("{} ({letter}:)", d.volume_label)
-                            };
-                            let lt = letter.clone();
-                            h_flex()
-                                .id(SharedString::from(format!("prefs-drv-{letter}")))
-                                .h(px(24.0))
-                                .px(px(8.0))
-                                .gap(px(4.0))
-                                .rounded(px(6.0))
-                                .items_center()
-                                .cursor_pointer()
-                                .bg(if active { pal.accent_soft } else { pal.surface_elevated })
-                                .border_1()
-                                .border_color(if active { pal.accent_border } else { pal.border_subtle })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_drive_filter(&lt, cx);
-                                }))
-                                .child(lucide_svg("hard-drive", 11.5).text_color(if active { pal.accent_text } else { pal.text_muted }))
-                                .child(div().text_size(px(11.8)).text_color(if active { pal.accent_text } else { pal.text_primary }).child(lbl))
-                        })),
-                )
-            })
-            // 6. 自定义排除目录管理（彻底解决右键排除后无法查看/删除的问题！）
-            .child(
+                let db_sz = if self.db_stats.db_size_bytes > 0 {
+                    format!(" · {}", format_bytes_compact(self.db_stats.db_size_bytes))
+                } else {
+                    String::new()
+                };
                 v_flex()
-                    .gap(px(6.0))
-                    .p(px(8.0))
-                    .rounded(px(R_CARD))
-                    .bg(pal.surface_elevated)
-                    .border_1()
-                    .border_color(pal.border_hairline)
+                    .w_full()
+                    .gap(px(10.0))
+                    // 索引状态卡片 + 一键重建
                     .child(
                         h_flex()
+                            .p(px(10.0))
+                            .rounded(px(R_CARD))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
                             .items_center()
                             .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                v_flex()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.2))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child("全盘 NTFS / USN 实时索引"),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(cached_mono_font_family())
+                                            .text_size(px(11.8))
+                                            .text_color(pal.text_muted)
+                                            .child(if self.db_stats.total_records > 0 {
+                                                format!(
+                                                    "{} 条记录{db_sz}",
+                                                    format_thousands_u64(self.db_stats.total_records)
+                                                )
+                                            } else {
+                                                "就绪（按需常驻）".into()
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .id("prefs-pop-rebuild-idx")
+                                    .h(px(26.0))
+                                    .px(px(9.0))
+                                    .gap(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(pal.surface_bg)
+                                    .border_1()
+                                    .border_color(pal.border_subtle)
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.wash_strong))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.rebuild_search_index(cx);
+                                    }))
+                                    .child(lucide_svg("refresh-cw", 11.5).text_color(pal.text_secondary))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.8))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .child(if self.rebuilding_index {
+                                                "重建中…"
+                                            } else {
+                                                "重建索引"
+                                            }),
+                                    ),
+                            ),
+                    )
+                    // 索引盘符
+                    .when(!self.drives.is_empty(), |col| {
+                        col.child(
+                            v_flex()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_secondary)
+                                        .child("检索盘符范围"),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .id("prefs-drv-all")
+                                                .h(px(26.0))
+                                                .px(px(9.0))
+                                                .rounded(px(6.0))
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .bg(if all_enabled { pal.accent_soft } else { pal.surface_elevated })
+                                                .border_1()
+                                                .border_color(if all_enabled { pal.accent_border } else { pal.border_subtle })
+                                                .text_size(px(11.8))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if all_enabled { pal.accent_text } else { pal.text_primary })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.settings.enabled_drives.clear();
+                                                    this.save_settings_patch(json!({ "enabledDrives": [] }));
+                                                    this.trigger_search(cx);
+                                                }))
+                                                .child("全部磁盘"),
+                                        )
+                                        .children(self.drives.iter().map(|d| {
+                                            let letter = d.letter.clone();
+                                            let active = all_enabled
+                                                || self
+                                                    .settings
+                                                    .enabled_drives
+                                                    .iter()
+                                                    .any(|x| x.eq_ignore_ascii_case(&letter));
+                                            let lbl = if d.volume_label.is_empty() {
+                                                format!("{letter}:")
+                                            } else {
+                                                format!("{} ({letter}:)", d.volume_label)
+                                            };
+                                            let lt = letter.clone();
+                                            h_flex()
+                                                .id(SharedString::from(format!("prefs-drv-{letter}")))
+                                                .h(px(26.0))
+                                                .px(px(9.0))
+                                                .gap(px(4.0))
+                                                .rounded(px(6.0))
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .bg(if active { pal.accent_soft } else { pal.surface_elevated })
+                                                .border_1()
+                                                .border_color(if active { pal.accent_border } else { pal.border_subtle })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_drive_filter(&lt, cx);
+                                                }))
+                                                .child(lucide_svg("hard-drive", 11.5).text_color(if active { pal.accent_text } else { pal.text_muted }))
+                                                .child(div().text_size(px(11.8)).font_weight(FontWeight::MEDIUM).text_color(if active { pal.accent_text } else { pal.text_primary }).child(lbl))
+                                        })),
+                                ),
+                        )
+                    })
+                    // 系统噪声排除开关
+                    .child(
+                        v_flex()
+                            .gap(px(6.0))
                             .child(
                                 div()
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_primary)
-                                    .child(format!(
-                                        "自定义排除目录 ({}/{})",
-                                        self.settings.custom_excluded_paths.len(),
-                                        EXCLUDED_PATHS_MAX_ITEMS
-                                    )),
+                                    .text_color(pal.text_secondary)
+                                    .child("默认噪声过滤"),
                             )
                             .child(
                                 h_flex()
+                                    .flex_wrap()
                                     .gap(px(6.0))
                                     .child(
-                                        h_flex()
-                                            .id("prefs-excl-browse")
-                                            .h(px(23.0))
-                                            .px(px(8.0))
-                                            .gap(px(4.0))
-                                            .rounded(px(5.0))
-                                            .bg(pal.accent_soft)
-                                            .border_1()
-                                            .border_color(pal.accent_border)
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.browse_exclude_folder_for_settings(cx);
-                                            }))
-                                            .child(lucide_svg("folder-plus", 11.5).text_color(pal.accent_text))
-                                            .child(div().text_size(px(11.8)).text_color(pal.accent_text).child("选择目录…")),
+                                        toggle_chip(
+                                            "prefs-toggle-git-nm",
+                                            "排除 node_modules / .git / 回收站",
+                                            self.settings.exclude_git_and_modules,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings.exclude_git_and_modules = !this.settings.exclude_git_and_modules;
+                                            let v = this.settings.exclude_git_and_modules;
+                                            this.save_settings_patch(json!({ "excludeGitAndModules": v }));
+                                            this.trigger_search(cx);
+                                        })),
                                     )
-                                    .when(!self.settings.custom_excluded_paths.is_empty(), |r| {
+                                    .child(
+                                        toggle_chip("prefs-toggle-hidden", "排除隐藏文件", self.settings.exclude_hidden)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.settings.exclude_hidden = !this.settings.exclude_hidden;
+                                                let v = this.settings.exclude_hidden;
+                                                this.save_settings_patch(json!({ "excludeHidden": v }));
+                                                this.trigger_search(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        toggle_chip("prefs-toggle-system", "排除系统文件", self.settings.exclude_system)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.settings.exclude_system = !this.settings.exclude_system;
+                                                let v = this.settings.exclude_system;
+                                                this.save_settings_patch(json!({ "excludeSystem": v }));
+                                                this.trigger_search(cx);
+                                            })),
+                                    ),
+                            ),
+                    )
+                    // 自定义排除目录
+                    .child(
+                        v_flex()
+                            .gap(px(6.0))
+                            .p(px(9.0))
+                            .rounded(px(R_CARD))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(format!(
+                                                "自定义排除目录 ({}/{})",
+                                                self.settings.custom_excluded_paths.len(),
+                                                EXCLUDED_PATHS_MAX_ITEMS
+                                            )),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap(px(6.0))
+                                            .child(
+                                                h_flex()
+                                                    .id("prefs-excl-browse")
+                                                    .h(px(24.0))
+                                                    .px(px(8.0))
+                                                    .gap(px(4.0))
+                                                    .rounded(px(5.0))
+                                                    .bg(pal.accent_soft)
+                                                    .border_1()
+                                                    .border_color(pal.accent_border)
+                                                    .items_center()
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.browse_exclude_folder_for_settings(cx);
+                                                    }))
+                                                    .child(lucide_svg("folder-plus", 11.5).text_color(pal.accent_text))
+                                                    .child(div().text_size(px(11.8)).font_weight(FontWeight::MEDIUM).text_color(pal.accent_text).child("选择目录…")),
+                                            )
+                                            .when(!self.settings.custom_excluded_paths.is_empty(), |r| {
+                                                r.child(
+                                                    div()
+                                                        .id("prefs-excl-clear")
+                                                        .h(px(24.0))
+                                                        .px(px(7.0))
+                                                        .rounded(px(5.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(pal.wash_strong))
+                                                        .text_size(px(11.8))
+                                                        .text_color(pal.text_muted)
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.settings.custom_excluded_paths.clear();
+                                                            this.save_settings_patch(json!({ "customExcludedPaths": [] }));
+                                                            this.trigger_search(cx);
+                                                        }))
+                                                        .child("清空"),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .child(if self.settings.custom_excluded_paths.is_empty() {
+                                div()
+                                    .text_size(px(11.8))
+                                    .text_color(pal.text_muted)
+                                    .child("未添加排除目录；也可在搜索结果右键「排除所在文件夹」随时加入")
+                                    .into_any_element()
+                            } else {
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap(px(5.0))
+                                    .children(self.settings.custom_excluded_paths.iter().enumerate().map(|(i, p)| {
+                                        let p_rem = p.clone();
+                                        h_flex()
+                                            .id(SharedString::from(format!("prefs-excl-item-{i}")))
+                                            .h(px(24.0))
+                                            .px(px(7.0))
+                                            .gap(px(5.0))
+                                            .rounded(px(5.0))
+                                            .bg(pal.control_track)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .max_w(px(320.0))
+                                                    .truncate()
+                                                    .font_family(cached_mono_font_family())
+                                                    .text_size(px(11.8))
+                                                    .text_color(pal.text_secondary)
+                                                    .child(p.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("prefs-excl-rm-{i}")))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.remove_excluded_folder(&p_rem, cx);
+                                                    }))
+                                                    .child(lucide_svg("x", 11.0).text_color(pal.text_muted)),
+                                            )
+                                    }))
+                                    .into_any_element()
+                            }),
+                    )
+                    .into_any_element()
+            }
+            "bookmarks" => {
+                // 合并本机发现的浏览器与用户手动排除表，确保已排除浏览器始终可见且可一键恢复
+                let mut browser_rows: Vec<(String, usize)> = self.settings.discovered_bookmark_browsers.clone();
+                for ex_b in &self.settings.excluded_bookmark_browsers {
+                    if !browser_rows
+                        .iter()
+                        .any(|(b, _)| b.eq_ignore_ascii_case(ex_b))
+                    {
+                        browser_rows.push((ex_b.clone(), 0));
+                    }
+                }
+                v_flex()
+                    .w_full()
+                    .gap(px(10.0))
+                    // 1. 常规搜索混排开关
+                    .child(
+                        toggle_chip(
+                            "prefs-bm-mix-general",
+                            "常规搜索混排高置信浏览器书签",
+                            self.settings.include_bookmarks,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings.include_bookmarks = !this.settings.include_bookmarks;
+                            let v = this.settings.include_bookmarks;
+                            this.save_settings_patch(json!({ "includeBookmarks": v }));
+                            this.trigger_search(cx);
+                        })),
+                    )
+                    // 2. 按浏览器来源开关（点击启用/隐藏整套浏览器书签）
+                    .child(
+                        v_flex()
+                            .gap(px(6.0))
+                            .p(px(9.0))
+                            .rounded(px(R_CARD))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child("按浏览器来源过滤（点击切换启用/隐藏）"),
+                                    )
+                                    .when(!self.settings.excluded_bookmark_browsers.is_empty(), |r| {
                                         r.child(
                                             div()
-                                                .id("prefs-excl-clear")
-                                                .h(px(23.0))
-                                                .px(px(8.0))
+                                                .id("prefs-bm-browsers-restore")
+                                                .h(px(22.0))
+                                                .px(px(7.0))
+                                                .rounded(px(5.0))
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(pal.wash_strong))
+                                                .text_size(px(11.8))
+                                                .text_color(pal.accent_text)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.settings.excluded_bookmark_browsers.clear();
+                                                    this.save_settings_patch(json!({ "excludedBookmarkBrowsers": [] }));
+                                                    this.action_notice = Some("已恢复全部浏览器书签来源".into());
+                                                    this.trigger_search(cx);
+                                                }))
+                                                .child("全部恢复"),
+                                        )
+                                    }),
+                            )
+                            .child(if browser_rows.is_empty() {
+                                div()
+                                    .text_size(px(11.8))
+                                    .text_color(pal.text_muted)
+                                    .child("暂未扫描到本地浏览器书签；切换至「书签」分类后自动发现本机 Edge / Chrome / Brave / Firefox")
+                                    .into_any_element()
+                            } else {
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap(px(6.0))
+                                    .children(browser_rows.into_iter().enumerate().map(|(i, (browser, count))| {
+                                        let is_excluded = self
+                                            .settings
+                                            .excluded_bookmark_browsers
+                                            .iter()
+                                            .any(|x| x.eq_ignore_ascii_case(&browser));
+                                        let b_toggle = browser.clone();
+                                        let count_label = if count > 0 {
+                                            format!("{browser} · {count}")
+                                        } else {
+                                            browser.clone()
+                                        };
+                                        h_flex()
+                                            .id(SharedString::from(format!("prefs-bm-browser-{i}")))
+                                            .h(px(28.0))
+                                            .px(px(9.0))
+                                            .gap(px(6.0))
+                                            .rounded(px(6.0))
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .bg(if is_excluded { pal.control_track } else { pal.accent_soft })
+                                            .border_1()
+                                            .border_color(if is_excluded { pal.border_hairline } else { pal.accent_border })
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_excluded_bookmark_browser(&b_toggle, cx);
+                                            }))
+                                            .child(
+                                                lucide_svg(
+                                                    if is_excluded { "eye-off" } else { "globe" },
+                                                    12.0,
+                                                )
+                                                .text_color(if is_excluded { pal.text_muted } else { pal.accent_text }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.8))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(if is_excluded { pal.text_muted } else { pal.accent_text })
+                                                    .child(count_label),
+                                            )
+                                            .when(is_excluded, |r| {
+                                                r.child(
+                                                    div()
+                                                        .text_size(px(11.8))
+                                                        .text_color(pal.text_muted)
+                                                        .child("(已隐藏)"),
+                                                )
+                                            })
+                                    }))
+                                    .into_any_element()
+                            }),
+                    )
+                    // 3. 按书签文件夹排除（支持 `文件夹路径` 或 `Browser:文件夹路径`）
+                    .child(
+                        v_flex()
+                            .gap(px(6.0))
+                            .p(px(9.0))
+                            .rounded(px(R_CARD))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(format!(
+                                                "排除的书签文件夹 ({})",
+                                                self.settings.excluded_bookmark_folders.len()
+                                            )),
+                                    )
+                                    .when(!self.settings.excluded_bookmark_folders.is_empty(), |r| {
+                                        r.child(
+                                            div()
+                                                .id("prefs-bm-folders-clear")
+                                                .h(px(22.0))
+                                                .px(px(7.0))
                                                 .rounded(px(5.0))
                                                 .flex()
                                                 .items_center()
@@ -2289,68 +2640,91 @@ impl SearchAppView {
                                                 .text_size(px(11.8))
                                                 .text_color(pal.text_muted)
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.settings.custom_excluded_paths.clear();
-                                                    this.save_settings_patch(json!({ "customExcludedPaths": [] }));
+                                                    this.settings.excluded_bookmark_folders.clear();
+                                                    this.save_settings_patch(json!({ "excludedBookmarkFolders": [] }));
+                                                    this.action_notice = Some("已清空排除的书签文件夹".into());
                                                     this.trigger_search(cx);
                                                 }))
-                                                .child("清空全部"),
+                                                .child("清空"),
                                         )
                                     }),
-                            ),
-                    )
-                    .child(if self.settings.custom_excluded_paths.is_empty() {
-                        div()
-                            .text_size(px(11.8))
-                            .text_color(pal.text_muted)
-                            .child("未添加排除目录；也可在搜索结果右键「排除所在文件夹」随时加入")
-                            .into_any_element()
-                    } else {
-                        h_flex()
-                            .flex_wrap()
-                            .gap(px(5.0))
-                            .children(self.settings.custom_excluded_paths.iter().enumerate().map(|(i, p)| {
-                                let p_rem = p.clone();
+                            )
+                            .child(
                                 h_flex()
-                                    .id(SharedString::from(format!("prefs-excl-item-{i}")))
-                                    .h(px(23.0))
-                                    .px(px(7.0))
-                                    .gap(px(5.0))
-                                    .rounded(px(5.0))
-                                    .bg(pal.control_track)
-                                    .border_1()
-                                    .border_color(pal.border_hairline)
+                                    .gap(px(6.0))
                                     .items_center()
+                                    .child(div().flex_1().min_w_0().child(Input::new(&self.bm_folder_exclude_input).cleanable(true)))
                                     .child(
                                         div()
-                                            .max_w(px(260.0))
-                                            .truncate()
-                                            .font_family(cached_mono_font_family())
-                                            .text_size(px(11.8))
-                                            .text_color(pal.text_secondary)
-                                            .child(p.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("prefs-excl-rm-{i}")))
+                                            .id("prefs-bm-folder-add")
+                                            .h(px(28.0))
+                                            .px(px(10.0))
+                                            .rounded(px(6.0))
+                                            .bg(pal.accent_soft)
+                                            .border_1()
+                                            .border_color(pal.accent_border)
+                                            .flex()
+                                            .items_center()
                                             .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.remove_excluded_folder(&p_rem, cx);
+                                            .text_size(px(11.8))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.accent_text)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.add_excluded_bookmark_folder_from_input(window, cx);
                                             }))
-                                            .child(lucide_svg("x", 11.0).text_color(pal.text_muted)),
-                                    )
-                            }))
-                            .into_any_element()
-                    }),
-            )
-            // 7. 全文内容检索扩展名管理（4 大类开关 + 自定义扩展名）
-            .child(
+                                            .child("添加排除"),
+                                    ),
+                            )
+                            .child(if self.settings.excluded_bookmark_folders.is_empty() {
+                                div()
+                                    .text_size(px(11.8))
+                                    .text_color(pal.text_muted)
+                                    .child("提示：支持填写「书签栏/工作」或「Edge:临时收藏」，也可在书签结果右键一键排除")
+                                    .into_any_element()
+                            } else {
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap(px(5.0))
+                                    .children(self.settings.excluded_bookmark_folders.iter().enumerate().map(|(i, rule)| {
+                                        let rule_rm = rule.clone();
+                                        h_flex()
+                                            .id(SharedString::from(format!("prefs-bm-fld-{i}")))
+                                            .h(px(24.0))
+                                            .px(px(7.0))
+                                            .gap(px(5.0))
+                                            .rounded(px(5.0))
+                                            .bg(pal.control_track)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .max_w(px(300.0))
+                                                    .truncate()
+                                                    .font_family(cached_mono_font_family())
+                                                    .text_size(px(11.8))
+                                                    .text_color(pal.text_secondary)
+                                                    .child(rule.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("prefs-bm-fld-rm-{i}")))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.remove_excluded_bookmark_folder(&rule_rm, cx);
+                                                    }))
+                                                    .child(lucide_svg("x", 11.0).text_color(pal.text_muted)),
+                                            )
+                                    }))
+                                    .into_any_element()
+                            }),
+                    )
+                    .into_any_element()
+            }
+            "formats" => {
                 v_flex()
-                    .gap(px(6.0))
-                    .p(px(8.0))
-                    .rounded(px(R_CARD))
-                    .bg(pal.surface_elevated)
-                    .border_1()
-                    .border_color(pal.border_hairline)
+                    .w_full()
+                    .gap(px(8.0))
                     .child(
                         h_flex()
                             .items_center()
@@ -2359,8 +2733,8 @@ impl SearchAppView {
                                 div()
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_primary)
-                                    .child("全文检索支持的文件格式（点击开关 / 支持添加自定义后缀）"),
+                                    .text_color(pal.text_secondary)
+                                    .child("全文检索支持的文件后缀（点击启停）"),
                             )
                             .child(
                                 div()
@@ -2389,97 +2763,565 @@ impl SearchAppView {
                             ),
                     )
                     .children(CONTENT_FORMAT_GROUPS.iter().map(|&(gid, glabel, exts)| {
-                        h_flex()
-                            .flex_wrap()
+                        v_flex()
                             .gap(px(4.0))
-                            .items_center()
+                            .p(px(8.0))
+                            .rounded(px(R_CARD))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
                             .child(
                                 div()
-                                    .w(px(68.0))
-                                    .flex_shrink_0()
                                     .text_size(px(11.8))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_muted)
                                     .child(glabel),
                             )
-                            .children(exts.iter().map(|&ext| {
-                                let disabled = self
-                                    .settings
-                                    .disabled_content_formats
-                                    .iter()
-                                    .any(|e| e.eq_ignore_ascii_case(ext));
-                                let ext_s = ext.to_string();
-                                div()
-                                    .id(SharedString::from(format!("prefs-fmt-{gid}-{ext}")))
-                                    .h(px(21.0))
-                                    .px(px(6.0))
-                                    .rounded(px(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .bg(if disabled { pal.control_track } else { pal.accent_soft })
-                                    .border_1()
-                                    .border_color(if disabled { pal.border_hairline } else { pal.accent_border })
-                                    .font_family(cached_mono_font_family())
-                                    .text_size(px(11.8))
-                                    .text_color(if disabled { pal.text_muted } else { pal.accent_text })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_content_format(&ext_s, cx);
-                                    }))
-                                    .child(format!(".{ext}"))
-                            }))
-                    }))
-                    .child(
-                        h_flex()
-                            .gap(px(6.0))
-                            .items_center()
-                            .child(div().w(px(180.0)).child(Input::new(&self.custom_fmt_input).cleanable(true)))
                             .child(
-                                div()
-                                    .id("prefs-fmt-add-custom")
-                                    .h(px(26.0))
-                                    .px(px(10.0))
-                                    .rounded(px(6.0))
-                                    .bg(pal.accent_soft)
-                                    .border_1()
-                                    .border_color(pal.accent_border)
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(11.8))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.accent_text)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.add_custom_content_format_from_input(window, cx);
-                                    }))
-                                    .child("添加后缀"),
-                            )
-                            .children(self.settings.custom_content_formats.iter().enumerate().map(|(i, ext)| {
-                                let ext_rm = ext.clone();
                                 h_flex()
-                                    .id(SharedString::from(format!("prefs-cfmt-{i}")))
-                                    .h(px(22.0))
-                                    .px(px(6.0))
+                                    .flex_wrap()
                                     .gap(px(4.0))
-                                    .rounded(px(4.0))
-                                    .bg(pal.accent_soft)
-                                    .items_center()
-                                    .child(
+                                    .children(exts.iter().map(|&ext| {
+                                        let disabled = self
+                                            .settings
+                                            .disabled_content_formats
+                                            .iter()
+                                            .any(|e| e.eq_ignore_ascii_case(ext));
+                                        let ext_s = ext.to_string();
                                         div()
+                                            .id(SharedString::from(format!("prefs-fmt-{gid}-{ext}")))
+                                            .h(px(22.0))
+                                            .px(px(6.5))
+                                            .rounded(px(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .bg(if disabled { pal.control_track } else { pal.accent_soft })
+                                            .border_1()
+                                            .border_color(if disabled { pal.border_hairline } else { pal.accent_border })
                                             .font_family(cached_mono_font_family())
                                             .text_size(px(11.8))
+                                            .text_color(if disabled { pal.text_muted } else { pal.accent_text })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_content_format(&ext_s, cx);
+                                            }))
+                                            .child(format!(".{ext}"))
+                                    })),
+                            )
+                    }))
+                    .child(
+                        v_flex()
+                            .gap(px(6.0))
+                            .p(px(8.0))
+                            .rounded(px(R_CARD))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_hairline)
+                            .child(
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(div().flex_1().min_w_0().child(Input::new(&self.custom_fmt_input).cleanable(true)))
+                                    .child(
+                                        div()
+                                            .id("prefs-fmt-add-custom")
+                                            .h(px(28.0))
+                                            .px(px(10.0))
+                                            .rounded(px(6.0))
+                                            .bg(pal.accent_soft)
+                                            .border_1()
+                                            .border_color(pal.accent_border)
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_size(px(11.8))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.accent_text)
-                                            .child(format!(".{ext}")),
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.add_custom_content_format_from_input(window, cx);
+                                            }))
+                                            .child("添加后缀"),
+                                    ),
+                            )
+                            .when(!self.settings.custom_content_formats.is_empty(), |col| {
+                                col.child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .gap(px(5.0))
+                                        .children(self.settings.custom_content_formats.iter().enumerate().map(|(i, ext)| {
+                                            let ext_rm = ext.clone();
+                                            h_flex()
+                                                .id(SharedString::from(format!("prefs-cfmt-{i}")))
+                                                .h(px(23.0))
+                                                .px(px(6.5))
+                                                .gap(px(4.0))
+                                                .rounded(px(4.0))
+                                                .bg(pal.accent_soft)
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .font_family(cached_mono_font_family())
+                                                        .text_size(px(11.8))
+                                                        .text_color(pal.accent_text)
+                                                        .child(format!(".{ext}")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!("prefs-cfmt-rm-{i}")))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.remove_custom_content_format(&ext_rm, cx);
+                                                        }))
+                                                        .child(lucide_svg("x", 10.5).text_color(pal.accent_text)),
+                                                )
+                                        })),
+                                )
+                            }),
+                    )
+                    .into_any_element()
+            }
+            _ => {
+                // 默认 Tab: "view" (视图)
+                v_flex()
+                    .w_full()
+                    .gap(px(10.0))
+                    // 1. 检索模式
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("检索模式"))
+                            .child(
+                                segmented_track(pal).children(
+                                    [("name", "文件名"), ("both", "智能混合"), ("content", "全文内容")]
+                                        .into_iter()
+                                        .map(|(id, lbl)| {
+                                            segmented_item(
+                                                SharedString::from(format!("prefs-mode-{id}")),
+                                                lbl,
+                                                self.search_mode == id,
+                                                23.0,
+                                                pal,
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.set_search_mode(id, window, cx);
+                                            }))
+                                        }),
+                                ),
+                            ),
+                    )
+                    // 2. 行高密度 + 图标风格
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("行高密度"))
+                            .child(
+                                segmented_track(pal).children(
+                                    [("compact", "紧凑"), ("standard", "标准"), ("comfortable", "舒适")]
+                                        .into_iter()
+                                        .map(|(id, lbl)| {
+                                            segmented_item(
+                                                SharedString::from(format!("prefs-dens-{id}")),
+                                                lbl,
+                                                self.settings.density == id,
+                                                23.0,
+                                                pal,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_density(id, cx);
+                                            }))
+                                        }),
+                                ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("文件图标"))
+                            .child(
+                                segmented_track(pal).children(
+                                    [("native", "原生 Shell"), ("vector", "极简矢量")]
+                                        .into_iter()
+                                        .map(|(id, lbl)| {
+                                            segmented_item(
+                                                SharedString::from(format!("prefs-ico-{id}")),
+                                                lbl,
+                                                self.settings.icon_style == id,
+                                                23.0,
+                                                pal,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.settings.icon_style = id.to_string();
+                                                this.save_settings_patch(json!({ "iconStyle": id }));
+                                                cx.notify();
+                                            }))
+                                        }),
+                                ),
+                            ),
+                    )
+                    .child(flat_divider(pal))
+                    // 3. 核心行为开关
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .child(
+                                toggle_chip(
+                                    "prefs-toggle-empty-all",
+                                    "空输入显示全盘文件",
+                                    self.settings.empty_query_show_all,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings.empty_query_show_all = !this.settings.empty_query_show_all;
+                                    let v = this.settings.empty_query_show_all;
+                                    this.save_settings_patch(json!({ "uiPreferences": { "emptyQueryShowAll": v } }));
+                                    this.trigger_search(cx);
+                                })),
+                            )
+                            .child(
+                                toggle_chip(
+                                    "prefs-toggle-inline-snip",
+                                    "行内展开多行全文代码块",
+                                    self.settings.show_inline_snippets,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings.show_inline_snippets = !this.settings.show_inline_snippets;
+                                    let v = this.settings.show_inline_snippets;
+                                    this.save_settings_patch(json!({ "uiPreferences": { "showInlineSnippets": v } }));
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                toggle_chip("prefs-toggle-pinyin", "拼音首字母与全拼", self.settings.pinyin_enabled)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.pinyin_enabled = !this.settings.pinyin_enabled;
+                                        let v = this.settings.pinyin_enabled;
+                                        this.save_settings_patch(json!({ "pinyinEnabled": v }));
+                                        this.trigger_search(cx);
+                                    })),
+                            )
+                            .child(
+                                toggle_chip("prefs-toggle-case", "区分大小写", self.settings.case_sensitive)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.case_sensitive = !this.settings.case_sensitive;
+                                        let v = this.settings.case_sensitive;
+                                        this.save_settings_patch(json!({ "caseSensitive": v }));
+                                        this.trigger_search(cx);
+                                    })),
+                            ),
+                    )
+                    .child(flat_divider(pal))
+                    // 4. 窗口尺寸预设 + 重置位置
+                    .child(
+                        v_flex()
+                            .gap(px(6.0))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(if let Some((w, h)) = cur_win_size {
+                                                format!("窗口尺寸 ({:.0}×{:.0})", w, h)
+                                            } else {
+                                                "窗口尺寸预设".into()
+                                            }),
                                     )
                                     .child(
                                         div()
-                                            .id(SharedString::from(format!("prefs-cfmt-rm-{i}")))
+                                            .id("prefs-win-reset-pos")
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
                                             .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.remove_custom_content_format(&ext_rm, cx);
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .text_size(px(11.8))
+                                            .text_color(pal.accent_text)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                crate::window_shell::reset_search_window_placement("Tools3000 搜索");
+                                                this.action_notice = Some("已重置搜索窗口至当前显示器默认位置".into());
+                                                cx.notify();
                                             }))
-                                            .child(lucide_svg("x", 10.5).text_color(pal.accent_text)),
+                                            .child("重置位置"),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap(px(6.0))
+                                    .children(presets.iter().map(|&(lbl, w, h)| {
+                                        div()
+                                            .id(SharedString::from(format!("prefs-win-{w:.0}x{h:.0}")))
+                                            .h(px(25.0))
+                                            .px(px(8.0))
+                                            .rounded(px(6.0))
+                                            .bg(pal.surface_elevated)
+                                            .border_1()
+                                            .border_color(pal.border_subtle)
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .text_size(px(11.8))
+                                            .text_color(pal.text_primary)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                crate::window_shell::resize_and_center_own_window_dip(
+                                                    "Tools3000 搜索",
+                                                    w,
+                                                    h,
+                                                );
+                                                crate::window_shell::save_search_window_placement("Tools3000 搜索");
+                                                this.action_notice = Some(format!("已应用窗口预设：{lbl}"));
+                                                cx.notify();
+                                            }))
+                                            .child(lbl)
+                                    }))
+                                    .child(
+                                        h_flex()
+                                            .id("prefs-win-maximize")
+                                            .h(px(25.0))
+                                            .px(px(8.0))
+                                            .gap(px(4.0))
+                                            .rounded(px(6.0))
+                                            .bg(if is_max { pal.accent_soft } else { pal.surface_elevated })
+                                            .border_1()
+                                            .border_color(if is_max { pal.accent_border } else { pal.border_subtle })
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_window_maximize(cx);
+                                            }))
+                                            .child(lucide_svg(if is_max { "minimize-2" } else { "maximize-2" }, 11.5).text_color(pal.text_secondary))
+                                            .child(div().text_size(px(11.8)).text_color(pal.text_primary).child(if is_max { "还原" } else { "全工作区 (F11)" })),
+                                    ),
+                            ),
+                    )
+                    // 5. 列与扩展属性管理入口
+                    .child(
+                        h_flex()
+                            .id("prefs-v2-columns-mgr")
+                            .w_full()
+                            .h(px(30.0))
+                            .px(px(10.0))
+                            .rounded(px(6.0))
+                            .bg(pal.surface_elevated)
+                            .border_1()
+                            .border_color(pal.border_subtle)
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(pal.wash_strong))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.prefs_drawer_open = false;
+                                this.open_column_manager_modal(cx);
+                            }))
+                            .child(
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(lucide_svg("columns-3", 13.0).text_color(pal.accent_text))
+                                    .child(div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(pal.text_primary).child("管理显示列与 48+ 扩展属性…")),
+                            )
+                            .child(lucide_svg("chevron-right", 13.0).text_color(pal.text_muted)),
+                    )
+                    .into_any_element()
+            }
+        };
+
+        div()
+            .id("search-prefs-popover-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.prefs_drawer_open = false;
+                this.query_input.update(cx, |st, cx| st.focus(window, cx));
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| {
+                this.prefs_drawer_open = false;
+                this.query_input.update(cx, |st, cx| st.focus(window, cx));
+                cx.notify();
+            }))
+            .child(
+                v_flex()
+                    .id("search-prefs-popover-card")
+                    .absolute()
+                    .top(px(44.0))
+                    .right(px(12.0))
+                    .w(px(452.0))
+                    .max_h(px(max_card_h))
+                    .rounded(px(R_OVERLAY))
+                    .bg(pal.overlay_bg)
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .shadow(floating_shadows(pal.dark))
+                    .overflow_hidden()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    // 顶部标题栏
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .px(px(12.0))
+                            .py(px(9.0))
+                            .items_center()
+                            .justify_between()
+                            .border_b_1()
+                            .border_color(pal.border_hairline)
+                            .child(
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(lucide_svg("sliders-horizontal", 13.5).text_color(pal.accent_text))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.8))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child("搜索设置"),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap(px(4.0))
+                                    .items_center()
+                                    .child(
+                                        h_flex()
+                                            .id("prefs-v2-reset-all")
+                                            .h(px(24.0))
+                                            .px(px(7.0))
+                                            .gap(px(4.0))
+                                            .rounded(px(5.0))
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.reset_all_view_preferences(window, cx);
+                                            }))
+                                            .child(lucide_svg("rotate-ccw", 11.0).text_color(pal.text_muted))
+                                            .child(div().text_size(px(11.8)).text_color(pal.text_secondary).child("恢复默认")),
                                     )
+                                    .child(
+                                        div()
+                                            .id("prefs-v2-close")
+                                            .size(px(24.0))
+                                            .rounded(px(5.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(pal.wash_strong))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.prefs_drawer_open = false;
+                                                this.query_input.update(cx, |st, cx| st.focus(window, cx));
+                                                cx.notify();
+                                            }))
+                                            .child(lucide_svg("x", 13.0).text_color(pal.text_muted)),
+                                    ),
+                            ),
+                    )
+                    // 4-Tab 导航栏
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .gap(px(4.0))
+                            .bg(pal.control_track)
+                            .border_b_1()
+                            .border_color(pal.border_hairline)
+                            .children(PREFS_POPOVER_TABS.iter().map(|&(tid, tlabel, ticon)| {
+                                let selected = active_tab == tid;
+                                let extra_badge = if tid == "bookmarks" {
+                                    let ex_cnt = self.settings.excluded_bookmark_browsers.len()
+                                        + self.settings.excluded_bookmark_folders.len();
+                                    if ex_cnt > 0 { Some(ex_cnt) } else { None }
+                                } else if tid == "index" && !self.settings.custom_excluded_paths.is_empty() {
+                                    Some(self.settings.custom_excluded_paths.len())
+                                } else {
+                                    None
+                                };
+                                h_flex()
+                                    .id(SharedString::from(format!("prefs-pop-tab-{tid}")))
+                                    .flex_1()
+                                    .h(px(27.0))
+                                    .px(px(6.0))
+                                    .gap(px(4.0))
+                                    .rounded(px(6.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .bg(if selected {
+                                        pal.surface_bg
+                                    } else {
+                                        gpui_kit::transparent_black()
+                                    })
+                                    .border_1()
+                                    .border_color(if selected {
+                                        pal.border_subtle
+                                    } else {
+                                        gpui_kit::transparent_black()
+                                    })
+                                    .when(!selected, |el| el.hover(|s| s.bg(pal.wash)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.prefs_active_tab = tid;
+                                        if tid == "bookmarks" {
+                                            this.fetch_remote_settings(false, cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(lucide_svg(ticon, 12.0).text_color(if selected {
+                                        pal.accent_text
+                                    } else {
+                                        pal.text_muted
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.8))
+                                            .font_weight(if selected {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if selected {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_secondary
+                                            })
+                                            .truncate()
+                                            .child(tlabel),
+                                    )
+                                    .when_some(extra_badge, |r, cnt| {
+                                        r.child(
+                                            div()
+                                                .px(px(4.5))
+                                                .rounded(px(99.0))
+                                                .bg(pal.accent_soft)
+                                                .text_size(px(10.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.accent_text)
+                                                .child(cnt.to_string()),
+                                        )
+                                    })
                             })),
+                    )
+                    // 独立滚动内容体
+                    .child(
+                        v_flex()
+                            .id("search-prefs-popover-body")
+                            .flex_1()
+                            .min_h_0()
+                            .p(px(12.0))
+                            .overflow_y_scroll()
+                            .child(tab_body),
                     ),
             )
     }
@@ -2503,5 +3345,33 @@ mod tests {
         let idx = moved.iter().position(|x| x == "system").unwrap() - 1;
         assert!(reorder_category_order_list(&moved, "system", idx).is_none());
         assert!(reorder_category_order_list(&moved, "system", idx + 1).is_none());
+    }
+
+    #[test]
+    fn syntax_autocomplete_suggests_and_applies_dates_sizes_and_bare_operators() {
+        let dm = compute_syntax_completions("report dm:").expect("dm presets");
+        assert_eq!(dm.token_start_byte, 7);
+        assert!(dm.items.iter().any(|i| i.display_token == "dm:today"));
+        assert!(dm.items.iter().any(|i| i.display_token == "dm:lastweek"));
+        let applied = apply_syntax_completion_to_query("report dm:", &dm, &dm.items[0]);
+        assert_eq!(applied, "report dm:today ");
+
+        let dm_partial = compute_syntax_completions("dm:la").expect("dm partial");
+        assert!(dm_partial.items.iter().any(|i| i.display_token == "dm:lastweek"));
+        assert!(dm_partial.items.iter().any(|i| i.display_token == "dm:lastmonth"));
+
+        // 完整输入完成后自动收起补全条，避免挡视线
+        assert!(compute_syntax_completions("dm:today").is_none());
+        assert!(compute_syntax_completions("dm:today ").is_none());
+
+        let sz = compute_syntax_completions("size:>").expect("size presets");
+        assert!(sz.items.iter().any(|i| i.display_token == "size:>100mb"));
+
+        let zh = compute_syntax_completions("创建日期：").expect("zh fullwidth colon");
+        assert!(zh.items.iter().any(|i| i.display_token == "创建日期:today"));
+
+        let bare = compute_syntax_completions(":").expect("bare operator menu");
+        assert!(bare.items.iter().any(|i| i.display_token == "dm:"));
+        assert!(bare.items.iter().any(|i| i.display_token == "depth:"));
     }
 }

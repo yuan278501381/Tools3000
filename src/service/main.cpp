@@ -1176,7 +1176,13 @@ void PerformServiceMemoryTrim(uint64_t* outBeforeWs = nullptr,
     if (outBeforeWs) *outBeforeWs = beforeWs;
 
     clearAllContentCachesForTrim();
-    tools3000::service::viewport::ViewportSessionStore::instance().clearAll();
+    if (isManualTrim) {
+        tools3000::service::viewport::ViewportSessionStore::instance().clearAll();
+    } else {
+        // 自动后台修剪仅释放闲置 >= 30s 的视口会话，绝不在用户正在翻阅文档/图片/全盘列表时抽走活跃会话
+        constexpr uint64_t kViewportIdleTrimGuardMs = 30000ULL;
+        (void)tools3000::service::viewport::ViewportSessionStore::instance().clearIfIdle(kViewportIdleTrimGuardMs);
+    }
     tools3000::service::content::ContentTextCache::instance().clear();
     tools3000::service::launcher::AppsFolderCatalog::instance().invalidate();
 

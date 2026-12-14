@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering as AtomicOrdering;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -47,8 +48,12 @@ use super::{
 
 /// 服务端虚拟视口每页行数（单页 <= 128 行，< 1~3 ms 管道传输）
 pub const VIEWPORT_PAGE_SIZE: usize = 128;
-/// 前端 LRU 页缓存上限（16 页 × 128 行 = 2,048 行，恒定 < 1.5 MB RAM，适配任意文件规模无上限）
-pub const VIEWPORT_MAX_CACHED_PAGES: usize = 16;
+/// 前端 LRU 页缓存上限（24 页 × 128 行 = 3,072 行，恒定 < 2 MB RAM，适配任意文件规模无上限）
+pub const VIEWPORT_MAX_CACHED_PAGES: usize = 24;
+/// 单页在途请求超时保护（超时自动回收允许重拉，杜绝单次丢包导致永久空白骨架）
+pub const VIEWPORT_PAGE_INFLIGHT_TIMEOUT: Duration = Duration::from_secs(4);
+/// 会话失效自动重开冷却时间（防止死循环风暴，同时在取消/失败后可自愈重试）
+pub const VIEWPORT_STALE_REOPEN_COOLDOWN: Duration = Duration::from_millis(1200);
 
 /// 表头固定高度（轻盈通透，对标 Everything / Windows 11 资源管理器）
 pub const TABLE_HEADER_HEIGHT: f32 = 32.0;
@@ -76,8 +81,17 @@ pub struct VirtualViewportStore {
     pub pinned_prefix: Vec<SearchHit>,
     pub pages: HashMap<usize, Vec<SearchHit>>,
     page_lru: VecDeque<usize>,
-    pub pages_in_flight: HashSet<usize>,
-    pub stale_reopen_dispatched: bool,
+    pub pages_in_flight: HashMap<usize, Instant>,
+    pub stale_reopen_at: Option<Instant>,
+}
+
+/// 插入分页结果后的健康状态反馈
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewportPageInsertOutcome {
+    /// 正常写入分页缓存
+    Cached,
+    /// 非尾页却收到空切片（通常说明服务端会话异常或索引被清空），需触发会话自愈重开
+    UnexpectedEmptyNonTail,
 }
 
 impl VirtualViewportStore {
@@ -93,7 +107,7 @@ impl VirtualViewportStore {
         self.page_lru.clear();
         self.page_lru.shrink_to_fit();
         self.pages_in_flight.clear();
-        self.stale_reopen_dispatched = false;
+        self.stale_reopen_at = None;
     }
 
     pub fn install_open(
@@ -107,14 +121,34 @@ impl VirtualViewportStore {
         self.active = true;
         self.session_id = session_id;
         self.session_mode = session_mode;
-        self.service_total = total_matched;
+        // 离线分类（app:/b:/cmd:，session_id == 0）全量一次性返回在 first_page（最多 200 条），
+        // 必须按 VIEWPORT_PAGE_SIZE 拆成多个物理页写入，彻底根治第 129 条之后全部空白骨架的缺陷！
+        self.service_total = if session_id == 0 {
+            first_page.len()
+        } else {
+            total_matched.max(first_page.len())
+        };
         self.pinned_prefix = pinned;
         self.pages.clear();
         self.page_lru.clear();
         self.pages_in_flight.clear();
-        self.stale_reopen_dispatched = false;
+        self.stale_reopen_at = None;
         if !first_page.is_empty() {
-            self.insert_page(0, first_page);
+            if first_page.len() <= VIEWPORT_PAGE_SIZE {
+                let _ = self.insert_page(0, first_page);
+            } else {
+                let mut iter = first_page.into_iter();
+                let mut page_idx = 0usize;
+                loop {
+                    let chunk: Vec<SearchHit> = iter.by_ref().take(VIEWPORT_PAGE_SIZE).collect();
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    self.pages.insert(page_idx, chunk);
+                    self.page_lru.push_back(page_idx);
+                    page_idx += 1;
+                }
+            }
         }
     }
 
@@ -137,7 +171,28 @@ impl VirtualViewportStore {
         self.pages.get(&page_idx)?.get(in_page)
     }
 
-    pub fn insert_page(&mut self, page_idx: usize, items: Vec<SearchHit>) {
+    /// 清理超时滞留的在途页，防止任何单次丢包/RPC 中断导致该页永久卡在空白骨架状态
+    pub fn prune_expired_in_flight(&mut self, now: Instant) {
+        self.pages_in_flight
+            .retain(|_, started| now.saturating_duration_since(*started) < VIEWPORT_PAGE_INFLIGHT_TIMEOUT);
+    }
+
+    /// 检查是否允许触发一次会话失效自愈重开（带 1.2s 冷却期，永不永久锁死）
+    pub fn try_claim_stale_reopen(&mut self, now: Instant) -> bool {
+        if let Some(prev) = self.stale_reopen_at {
+            if now.saturating_duration_since(prev) < VIEWPORT_STALE_REOPEN_COOLDOWN {
+                return false;
+            }
+        }
+        self.stale_reopen_at = Some(now);
+        true
+    }
+
+    pub fn insert_page(
+        &mut self,
+        page_idx: usize,
+        items: Vec<SearchHit>,
+    ) -> ViewportPageInsertOutcome {
         self.pages_in_flight.remove(&page_idx);
         let page_start = page_idx.saturating_mul(VIEWPORT_PAGE_SIZE);
         let is_tail_page = page_start.saturating_add(VIEWPORT_PAGE_SIZE) >= self.service_total;
@@ -145,24 +200,36 @@ impl VirtualViewportStore {
             .service_total
             .saturating_sub(page_start)
             .min(VIEWPORT_PAGE_SIZE);
+
+        // 严禁将空切片写入非尾页缓存，否则 missing_pages_for_range 会误认为该页已就绪而永久展示空白骨架！
+        if items.is_empty() && !is_tail_page && page_start < self.service_total {
+            self.pages.remove(&page_idx);
+            self.page_lru.retain(|&p| p != page_idx);
+            return ViewportPageInsertOutcome::UnexpectedEmptyNonTail;
+        }
+
         if is_tail_page && items.len() < expected_len {
             let tightened = page_start.saturating_add(items.len());
             self.tighten_service_total(tightened);
         }
-        if page_start < self.service_total || !items.is_empty() {
+        if page_start < self.service_total && !items.is_empty() {
             self.pages.insert(page_idx, items);
             if let Some(pos) = self.page_lru.iter().position(|&p| p == page_idx) {
                 self.page_lru.remove(pos);
             }
             self.page_lru.push_back(page_idx);
-            while self.page_lru.len() > VIEWPORT_MAX_CACHED_PAGES {
-                if let Some(evict) = self.page_lru.pop_front() {
-                    if evict != page_idx {
-                        self.pages.remove(&evict);
+            // 离线模式（session_id == 0）数据不可重拉，绝不淘汰；在线模式保留 24 页热缓存
+            if self.session_id != 0 {
+                while self.page_lru.len() > VIEWPORT_MAX_CACHED_PAGES {
+                    if let Some(evict) = self.page_lru.pop_front() {
+                        if evict != page_idx {
+                            self.pages.remove(&evict);
+                        }
                     }
                 }
             }
         }
+        ViewportPageInsertOutcome::Cached
     }
 
     /// 服务端真实 EOF 回缩或末页不足时立即收紧 `service_total` 并剔除越界页，彻底杜绝尾部永久骨架行
@@ -171,13 +238,16 @@ impl VirtualViewportStore {
         if next_total == 0 {
             self.pages.clear();
             self.page_lru.clear();
+            self.pages_in_flight.clear();
             return;
         }
         let max_valid_page = (next_total - 1) / VIEWPORT_PAGE_SIZE;
         self.pages.retain(|&p, _| p <= max_valid_page);
         self.page_lru.retain(|&p| p <= max_valid_page);
+        self.pages_in_flight.retain(|&p, _| p <= max_valid_page);
     }
 
+    /// 返回缺失页列表：严格按「当前可视页优先，再预取后 1 页与前 1 页」排序，确保滚动所见即刻渲染
     pub fn missing_pages_for_range(&self, row_range: Range<usize>) -> Vec<usize> {
         if !self.active || self.session_id == 0 || self.service_total == 0 {
             return Vec::new();
@@ -195,14 +265,23 @@ impl VirtualViewportStore {
             return Vec::new();
         }
         let max_page = (self.service_total - 1) / VIEWPORT_PAGE_SIZE;
-        let first_p = (svc_start / VIEWPORT_PAGE_SIZE).saturating_sub(1);
-        let last_p = ((svc_end - 1) / VIEWPORT_PAGE_SIZE)
-            .saturating_add(1)
-            .min(max_page);
+        let vis_first_p = (svc_start / VIEWPORT_PAGE_SIZE).min(max_page);
+        let vis_last_p = ((svc_end - 1) / VIEWPORT_PAGE_SIZE).min(max_page);
 
-        let mut missing = Vec::new();
-        for p in first_p..=last_p {
-            if !self.pages.contains_key(&p) && !self.pages_in_flight.contains(&p) {
+        let mut candidates = Vec::with_capacity((vis_last_p - vis_first_p) + 3);
+        for p in vis_first_p..=vis_last_p {
+            candidates.push(p);
+        }
+        if vis_last_p < max_page {
+            candidates.push(vis_last_p + 1);
+        }
+        if vis_first_p > 0 {
+            candidates.push(vis_first_p - 1);
+        }
+
+        let mut missing = Vec::with_capacity(candidates.len());
+        for p in candidates {
+            if !self.pages.contains_key(&p) && !self.pages_in_flight.contains_key(&p) {
                 missing.push(p);
             }
         }
@@ -4145,6 +4224,7 @@ mod tests {
             result_type: result_type.into(),
             ext_label: ext_label.into(),
             browser_source: None,
+            bookmark_folder: None,
             command_hint: None,
             icon_hint: None,
             is_system_setting: false,
@@ -4313,5 +4393,52 @@ mod tests {
         let mut long_hit = mock_hit("a.txt", "D:\\X", false, "file", 10, 1, 1, "TXT", 0, false);
         long_hit.snippets.push(ContentSnippet { line_number: 6, line_content: "EXPIRATION=99991231".into() });
         assert!(snippet_card_extra_height(long_hit.snippets.len()) > 30.0);
+    }
+
+    #[test]
+    fn offline_install_open_slices_over_one_page_and_never_leaves_blank_tail() {
+        let mut vp = VirtualViewportStore::default();
+        let all_200: Vec<SearchHit> = (0..200)
+            .map(|i| mock_hit(&format!("bm_{i}.html"), "书签栏", false, "bookmark", 0, 100, 100, "EDGE", 0, false))
+            .collect();
+        vp.install_open(0, "local_only".into(), 200, Vec::new(), all_200);
+        assert_eq!(vp.total_len(), 200);
+        assert_eq!(vp.get(0).map(|h| h.name.as_str()), Some("bm_0.html"));
+        assert_eq!(vp.get(127).map(|h| h.name.as_str()), Some("bm_127.html"));
+        assert_eq!(vp.get(128).map(|h| h.name.as_str()), Some("bm_128.html"));
+        assert_eq!(vp.get(199).map(|h| h.name.as_str()), Some("bm_199.html"));
+        assert!(vp.missing_pages_for_range(128..200).is_empty());
+    }
+
+    #[test]
+    fn insert_page_rejects_empty_non_tail_and_prioritizes_visible_pages_with_inflight_expiry() {
+        let mut vp = VirtualViewportStore::default();
+        let page0: Vec<SearchHit> = (0..VIEWPORT_PAGE_SIZE)
+            .map(|i| mock_hit(&format!("d{i}.docx"), "D:\\Docs", false, "file", 1024, 100, 100, "DOCX", 0, false))
+            .collect();
+        vp.install_open(77, "compact_sorted_4b".into(), 5000, Vec::new(), page0);
+
+        // 1. 非尾页异常返回空 Vec：绝不缓存空 Vec，且提示调用方自愈重开
+        let outcome = vp.insert_page(10, Vec::new());
+        assert_eq!(outcome, ViewportPageInsertOutcome::UnexpectedEmptyNonTail);
+        assert!(!vp.pages.contains_key(&10));
+        assert_eq!(vp.service_total, 5000);
+
+        // 2. 缺失页规划严格优先可视页，再预取邻页
+        let missing = vp.missing_pages_for_range(1280..1320); // page 10 visible, prefetch 9 & 11
+        assert!(!missing.is_empty());
+        assert_eq!(missing[0], 10);
+
+        // 3. 在途页超时自动回收
+        let now = Instant::now();
+        let old = now - Duration::from_secs(10);
+        vp.pages_in_flight.insert(10, old);
+        vp.prune_expired_in_flight(now);
+        assert!(!vp.pages_in_flight.contains_key(&10));
+
+        // 4. 自愈重开冷却期内防风暴，过期后可重新触发
+        assert!(vp.try_claim_stale_reopen(now));
+        assert!(!vp.try_claim_stale_reopen(now + Duration::from_millis(300)));
+        assert!(vp.try_claim_stale_reopen(now + Duration::from_secs(2)));
     }
 }

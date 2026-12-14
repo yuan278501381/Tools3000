@@ -46,8 +46,9 @@ mod search_properties;
 mod search_overlays;
 
 use search_overlays::{
-    CategoryContextMenu, CategoryReorderDrag, ContentScanPausedState, PinnedEditorModalState,
-    EXCLUDED_PATHS_MAX_ITEMS,
+    apply_syntax_completion_to_query, compute_syntax_completions, CategoryContextMenu,
+    CategoryReorderDrag, ContentScanPausedState, PinnedEditorModalState, SyntaxCompletionItem,
+    SyntaxCompletionState, EXCLUDED_PATHS_MAX_ITEMS,
 };
 use search_properties::{
     resolve_any_column_text, ColumnManagerModalState, PropertyCellValue, PropertyPickerModalState,
@@ -57,7 +58,8 @@ use search_table::{
     canonical_sort_field, compute_resolved_column_widths, default_sort_direction_for_field,
     is_server_sortable_field, row_height_for_density, sort_hits_by_field, ColumnMenuState,
     ColumnReorderDrag, ColumnResizeDrag, HScrollDrag, SearchColumnsConfig, TableColId,
-    VScrollDrag, VirtualViewportStore, SCROLLBAR_GUTTER_W, VIEWPORT_PAGE_SIZE,
+    VScrollDrag, ViewportPageInsertOutcome, VirtualViewportStore, SCROLLBAR_GUTTER_W,
+    VIEWPORT_PAGE_SIZE,
 };
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
@@ -363,6 +365,8 @@ pub fn extract_highlight_keywords(query: &str) -> Vec<String> {
                     | "date"
                     | "modified"
                     | "created"
+                    | "datemodified"
+                    | "datecreated"
                     | "sort"
                     | "orderby"
                     | "regex"
@@ -372,6 +376,16 @@ pub fn extract_highlight_keywords(query: &str) -> Vec<String> {
                     | "parent"
                     | "p"
                     | "path"
+                    | "empty"
+                    | "len"
+                    | "depth"
+                    | "parents"
+                    | "后缀"
+                    | "大小"
+                    | "日期"
+                    | "修改日期"
+                    | "创建日期"
+                    | "路径"
             ) {
                 continue;
             }
@@ -635,42 +649,45 @@ fn normalize_fullwidth_colon(token: &str) -> String {
     token.to_string()
 }
 
-fn has_search_scope_prefix(expr: &str) -> bool {
+/// 判断用户输入是否已经包含**显式文件分类 / 扩展名 / 文件类型前缀**（仅此类前缀才会覆盖顶栏所选分类，
+/// 而 `dm:today`、`size:>1mb`、`path:`、`depth:` 等正交筛选算子应与当前「文档/图片/代码」分类叠加生效！）
+fn has_category_or_type_prefix(expr: &str) -> bool {
     let norm = normalize_fullwidth_colon(expr);
     let Some((prefix, _)) = norm.split_once(':') else {
         return false;
     };
-    let p = prefix.trim().to_ascii_lowercase();
+    let p = prefix.trim().trim_start_matches('!').to_ascii_lowercase();
     matches!(
         p.as_str(),
         "ext"
             | "extension"
-            | "path"
-            | "parent"
-            | "p"
-            | "in"
+            | "后缀"
             | "folder"
             | "dir"
+            | "文件夹"
+            | "目录"
             | "file"
+            | "文件"
             | "doc"
             | "docs"
             | "document"
+            | "文档"
             | "pic"
             | "img"
             | "image"
+            | "图片"
             | "video"
             | "vid"
+            | "视频"
             | "audio"
+            | "音频"
             | "archive"
             | "zip"
+            | "压缩包"
             | "code"
-            | "size"
-            | "dm"
-            | "dc"
-            | "date"
-            | "modified"
-            | "created"
+            | "代码"
             | "content"
+            | "内容"
             | "b"
             | "bm"
             | "app"
@@ -678,8 +695,48 @@ fn has_search_scope_prefix(expr: &str) -> bool {
             | "set"
             | "setting"
             | "settings"
+    )
+}
+
+fn has_search_scope_prefix(expr: &str) -> bool {
+    if has_category_or_type_prefix(expr) {
+        return true;
+    }
+    let norm = normalize_fullwidth_colon(expr);
+    let Some((prefix, _)) = norm.split_once(':') else {
+        return false;
+    };
+    let p = prefix.trim().trim_start_matches('!').to_ascii_lowercase();
+    matches!(
+        p.as_str(),
+        "path"
+            | "路径"
+            | "parent"
+            | "p"
+            | "in"
+            | "size"
+            | "大小"
+            | "dm"
+            | "dc"
+            | "date"
+            | "datemodified"
+            | "datecreated"
+            | "modified"
+            | "created"
+            | "日期"
+            | "修改日期"
+            | "创建日期"
             | "exact"
             | "wfn"
+            | "wholefilename"
+            | "ww"
+            | "wholeword"
+            | "startwith"
+            | "endwith"
+            | "empty"
+            | "len"
+            | "depth"
+            | "parents"
             | "regex"
             | "r"
             | "case"
@@ -1550,6 +1607,7 @@ pub struct SearchHit {
     pub result_type: String,
     pub ext_label: String,
     pub browser_source: Option<String>,
+    pub bookmark_folder: Option<String>,
     pub command_hint: Option<String>,
     pub icon_hint: Option<String>,
     pub is_system_setting: bool,
@@ -1629,6 +1687,10 @@ pub struct SearchUserSettings {
     pub exclude_system: bool,
     pub exclude_git_and_modules: bool,
     pub custom_excluded_paths: Vec<String>,
+    pub include_bookmarks: bool,
+    pub excluded_bookmark_browsers: Vec<String>,
+    pub excluded_bookmark_folders: Vec<String>,
+    pub discovered_bookmark_browsers: Vec<(String, usize)>,
     pub custom_content_formats: Vec<String>,
     pub disabled_content_formats: Vec<String>,
     pub pinned_searches: Vec<PinnedSearchItem>,
@@ -1661,6 +1723,10 @@ impl Default for SearchUserSettings {
             exclude_system: false,
             exclude_git_and_modules: true,
             custom_excluded_paths: Vec::new(),
+            include_bookmarks: true,
+            excluded_bookmark_browsers: Vec::new(),
+            excluded_bookmark_folders: Vec::new(),
+            discovered_bookmark_browsers: Vec::new(),
             custom_content_formats: Vec::new(),
             disabled_content_formats: Vec::new(),
             pinned_searches: Vec::new(),
@@ -1780,9 +1846,9 @@ const HOME_QUICK_EXAMPLES: &[(&str, &str)] = &[
     ("255 to hex", "进制换算"),
 ];
 
-/// 5 个语法分类 Tab（全部 / 文件与路径 / 正文内容 / 逻辑与正则 / 大小时间与计算器）
+/// 5 个语法分类 Tab（全部 / 文件与路径 / 正文内容 / 逻辑与正则 / 大小时间与计算器；全部条目数由 SYNTAX_GUIDE_ITEMS.len() 动态计算）
 const SYNTAX_TABS: &[(&str, &str)] = &[
-    ("all", "全部 (30)"),
+    ("all", "全部"),
     ("path", "文件与路径"),
     ("content", "正文内容"),
     ("logic", "逻辑与正则"),
@@ -1817,6 +1883,14 @@ const SYNTAX_GUIDE_ITEMS: &[SyntaxGuideItem] = &[
     SyntaxGuideItem { tab: "path", group: "仅文件", example: "file: *.pdf", desc: "仅匹配普通文件，自动排除同名文件夹", highlight: false },
     SyntaxGuideItem { tab: "path", group: "短语", example: "\"Program Files\"", desc: "双引号精确短语匹配（完美支持带空格路径）", highlight: false },
     SyntaxGuideItem { tab: "path", group: "全名精确", example: "exact:README.md", desc: "精确匹配完整文件名，排除部分子串干扰", highlight: false },
+    SyntaxGuideItem { tab: "path", group: "完整文件名", example: "wfn:Cargo.toml", desc: "Everything 原生 wfn: 精确完整文件名匹配", highlight: false },
+    SyntaxGuideItem { tab: "path", group: "整词匹配", example: "ww:main", desc: "按单词边界精确匹配（不误中 remain/domain）", highlight: false },
+    SyntaxGuideItem { tab: "path", group: "名称前缀", example: "startwith:2026", desc: "仅匹配文件名以指定字符开头的条目", highlight: false },
+    SyntaxGuideItem { tab: "path", group: "名称后缀", example: "endwith:_v2", desc: "仅匹配文件名（不含扩展名）以指定字符结尾的条目", highlight: false },
+    SyntaxGuideItem { tab: "path", group: "目录层级", example: "depth:<=3", desc: "按目录深度筛选（支持 = / <= / >= / 区间 2..4）", highlight: false },
+    SyntaxGuideItem { tab: "path", group: "空文件/目录", example: "empty:", desc: "快速定位 0 字节空文件或空目录", highlight: false },
+    SyntaxGuideItem { tab: "path", group: "名称长度", example: "len:>20", desc: "按文件名字符长度筛选（如 len:4..12）", highlight: false },
+    SyntaxGuideItem { tab: "path", group: "中文算子", example: "后缀:pdf;docx", desc: "支持中文别名（后缀/大小/日期/创建日期/路径）", highlight: true },
     // 逻辑与正则 (6)
     SyntaxGuideItem { tab: "logic", group: "排除 NOT", example: "report !draft", desc: "包含 report 且排除含 draft 的条目", highlight: false },
     SyntaxGuideItem { tab: "logic", group: "或 OR", example: "ext:jpg | ext:png", desc: "逻辑或组合条件，满足任一分支即可命中", highlight: false },
@@ -1824,9 +1898,12 @@ const SYNTAX_GUIDE_ITEMS: &[SyntaxGuideItem] = &[
     SyntaxGuideItem { tab: "logic", group: "大小写", example: "case:Tools3000", desc: "强制区分大小写精确匹配", highlight: false },
     SyntaxGuideItem { tab: "logic", group: "拼音", example: "pinyin:wd", desc: "显式按拼音首字母或全拼检索中文文件名", highlight: false },
     SyntaxGuideItem { tab: "logic", group: "禁拼音", example: "nopy:wd", desc: "关闭本词拼音展开，仅按英文字面匹配", highlight: false },
-    // 大小时间、直达通道与计算器 (9)
-    SyntaxGuideItem { tab: "meta_calc", group: "文件体积", example: "size:>10mb", desc: "按体积筛选（支持 kb/mb/gb 及 > < >= <=）", highlight: true },
+    // 大小时间、直达通道与计算器 (12)
+    SyntaxGuideItem { tab: "meta_calc", group: "文件体积", example: "size:>10mb", desc: "按体积筛选（支持 kb/mb/gb、区间 1mb..50mb 与 > < >= <=）", highlight: true },
+    SyntaxGuideItem { tab: "meta_calc", group: "体积档位", example: "size:gigantic", desc: "Everything 档位词（empty/tiny/small/medium/large/huge/gigantic）", highlight: false },
     SyntaxGuideItem { tab: "meta_calc", group: "修改时间", example: "dm:today", desc: "按修改日期筛选（today/yesterday/thisweek/2026-12）", highlight: true },
+    SyntaxGuideItem { tab: "meta_calc", group: "相对日期", example: "dm:lastweek", desc: "支持 lastweek/lastmonth/lastyear/past7days/past30days/上周", highlight: false },
+    SyntaxGuideItem { tab: "meta_calc", group: "创建时间", example: "dc:thisweek", desc: "按文件创建日期筛选（支持 dc:/datecreated:/创建日期:）", highlight: true },
     SyntaxGuideItem { tab: "meta_calc", group: "书签直搜", example: "b:github", desc: "离线秒搜 Edge/Chrome/Brave 书签（不唤醒索引）", highlight: true },
     SyntaxGuideItem { tab: "meta_calc", group: "应用直搜", example: "app:code", desc: "离线秒搜开始菜单、App Paths 与便携应用", highlight: true },
     SyntaxGuideItem { tab: "meta_calc", group: "系统命令", example: "cmd:env", desc: "直达 35+ Windows 系统命令（env/services/hosts）", highlight: false },
@@ -1879,15 +1956,16 @@ fn visual_category_for_ext(name: &str, is_dir: bool) -> &'static str {
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico" | "psd" | "avif"
         | "heic" | "tiff" | "tif" => "image",
         "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "markdown"
-        | "csv" | "wps" | "wpt" | "et" | "dps" | "ofd" | "rtf" | "odt" | "epub" => "doc",
-        "mp4" | "mkv" | "mov" | "avi" | "webm" | "flv" | "ts" | "wmv" | "rmvb" => "video",
+        | "csv" | "wps" | "wpt" | "et" | "dps" | "ofd" | "rtf" | "odt" | "ods" | "odp"
+        | "epub" | "mobi" | "azw3" | "vsd" | "vsdx" | "pps" | "ppsx" | "xmind" => "doc",
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "flv" | "m2ts" | "wmv" | "rmvb" => "video",
         "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "ape" => "audio",
         "zip" | "7z" | "rar" | "tar" | "gz" | "zst" | "iso" | "bz2" | "xz" | "apk" => "archive",
         "exe" | "msi" | "lnk" | "bat" | "cmd" | "appref-ms" => "app",
-        "rs" | "cpp" | "cc" | "cxx" | "c" | "h" | "hpp" | "cs" | "tsx" | "js" | "jsx" | "py"
-        | "go" | "java" | "kt" | "vue" | "svelte" | "lua" | "rb" | "php" | "swift" | "dart"
-        | "json" | "toml" | "yaml" | "yml" | "xml" | "sql" | "ps1" | "sh" | "html" | "css"
-        | "scss" => "code",
+        "rs" | "cpp" | "cc" | "cxx" | "c" | "h" | "hpp" | "cs" | "ts" | "tsx" | "mts" | "cts"
+        | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java" | "kt" | "vue" | "svelte" | "lua"
+        | "rb" | "php" | "swift" | "dart" | "json" | "toml" | "yaml" | "yml" | "xml" | "sql"
+        | "ps1" | "sh" | "html" | "css" | "scss" | "diff" | "patch" => "code",
         _ => "file",
     }
 }
@@ -2309,7 +2387,7 @@ fn compose_backend_query(
         return raw_trimmed.to_string();
     }
 
-    let has_prefix = has_search_scope_prefix(raw_trimmed);
+    let has_cat_prefix = has_category_or_type_prefix(raw_trimmed);
     let base = if category == "content" {
         if let Some(sub) = content_sub_scope {
             let sub_pfx = match sub {
@@ -2317,7 +2395,7 @@ fn compose_backend_query(
                 "code" => "code:",
                 _ => "",
             };
-            if !sub_pfx.is_empty() && !has_prefix {
+            if !sub_pfx.is_empty() && !has_cat_prefix {
                 format!("{sub_pfx} {raw_trimmed}")
             } else {
                 raw_trimmed.to_string()
@@ -2325,7 +2403,7 @@ fn compose_backend_query(
         } else {
             raw_trimmed.to_string()
         }
-    } else if has_prefix || category == "all" {
+    } else if has_cat_prefix || category == "all" {
         raw_trimmed.to_string()
     } else if let Some(spec) = SEARCH_CATEGORIES.iter().find(|c| c.id == category) {
         if spec.prefix.is_empty() {
@@ -2474,6 +2552,12 @@ fn parse_hit_from_json(v: &Value) -> Option<SearchHit> {
         .unwrap_or(false);
     let browser_source = v
         .get("browserSource")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let bookmark_folder = v
+        .get("bookmarkFolder")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -2633,6 +2717,7 @@ fn parse_hit_from_json(v: &Value) -> Option<SearchHit> {
         result_type,
         ext_label,
         browser_source,
+        bookmark_folder,
         command_hint,
         icon_hint,
         is_system_setting,
@@ -2826,6 +2911,7 @@ fn standalone_local_scan(
                     result_type: "file".into(),
                     ext_label,
                     browser_source: None,
+                    bookmark_folder: None,
                     command_hint: None,
                     icon_hint: None,
                     is_system_setting: false,
@@ -3117,6 +3203,9 @@ pub struct SearchAppView {
     syntax_help_open: bool,
     syntax_tab: &'static str,
     prefs_drawer_open: bool,
+    prefs_active_tab: &'static str,
+    syntax_completion_idx: usize,
+    syntax_completion_dismissed_query: String,
     history_dropdown_open: bool,
     history_active_idx: usize,
     pinned_popover_open: bool,
@@ -3148,6 +3237,7 @@ pub struct SearchAppView {
     measured_table_y: Arc<AtomicU32>,
     estimated_table_h: f32,
     viewport_page_throttle_pending: bool,
+    last_drag_page_fetch: Option<Instant>,
 
     // 分类栏单行受控横滚与拖拽重排状态
     cat_scroll_x: f32,
@@ -3210,6 +3300,7 @@ pub struct SearchAppView {
     pin_query_input: Entity<InputState>,
     pin_folder_input: Entity<InputState>,
     custom_fmt_input: Entity<InputState>,
+    bm_folder_exclude_input: Entity<InputState>,
     list_scroll_handle: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -3251,6 +3342,10 @@ impl SearchAppView {
             cx.new(|cx| InputState::new(window, cx).placeholder("例如：D:\\Work（可留空全盘）"));
         let custom_fmt_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("输入自定义后缀，如 toml / ofd"));
+        let bm_folder_exclude_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("输入书签文件夹名，如 书签栏/工作 或 Edge:临时")
+        });
 
         let async_queue = Arc::new(Mutex::new(VecDeque::new()));
         let mut subs = Vec::new();
@@ -3310,6 +3405,7 @@ impl SearchAppView {
                 && this.property_picker_modal.is_none()
                 && this.pinned_editor_modal.is_none()
                 && !this.pinned_popover_open
+                && !this.prefs_drawer_open
             {
                 let _ = weak_blur.upgrade();
                 this.dismiss_search_window(window, cx);
@@ -3326,6 +3422,8 @@ impl SearchAppView {
                     if next != this.query {
                         this.query = next;
                         this.selected_idx = None;
+                        this.syntax_completion_idx = 0;
+                        this.syntax_completion_dismissed_query.clear();
                         this.history_dropdown_open = false;
                         this.pinned_popover_open = false;
                         this.context_menu = None;
@@ -3391,6 +3489,17 @@ impl SearchAppView {
             },
         ));
 
+        // 7. 书签排除目录输入框回车添加
+        subs.push(cx.subscribe_in(
+            &bm_folder_exclude_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.add_excluded_bookmark_folder_from_input(window, cx);
+                }
+            },
+        ));
+
         query_input.update(cx, |st, cx| {
             st.focus(window, cx);
         });
@@ -3412,6 +3521,9 @@ impl SearchAppView {
             syntax_help_open: false,
             syntax_tab: "all",
             prefs_drawer_open: false,
+            prefs_active_tab: "view",
+            syntax_completion_idx: 0,
+            syntax_completion_dismissed_query: String::new(),
             history_dropdown_open: false,
             history_active_idx: 0,
             pinned_popover_open: false,
@@ -3441,6 +3553,7 @@ impl SearchAppView {
             measured_table_y: Arc::new(AtomicU32::new(0)),
             estimated_table_h: 420.0,
             viewport_page_throttle_pending: false,
+            last_drag_page_fetch: None,
             cat_scroll_x: 0.0,
             cat_reorder_drag: None,
             cat_context_menu: None,
@@ -3487,6 +3600,7 @@ impl SearchAppView {
             pin_query_input,
             pin_folder_input,
             custom_fmt_input,
+            bm_folder_exclude_input,
             list_scroll_handle: ScrollHandle::new(),
             _subscriptions: subs,
         };
@@ -3721,35 +3835,46 @@ impl SearchAppView {
         if !self.viewport.active || self.viewport.session_id == 0 || !is_ipc_connected() {
             return;
         }
+        let now = Instant::now();
+        // 自动回收超期滞留的在途页，确保任何瞬态 RPC 抖动都不会留下永久空白骨架行
+        self.viewport.prune_expired_in_flight(now);
         let missing = self.viewport.missing_pages_for_range(row_range);
         if missing.is_empty() {
             return;
         }
 
-        // 高速拖拽滚动条掠过千万行时以 24ms 微合并，避免向管道洪泛中间过路废页；松手立即 0ms 抓取
+        // 高速拖拽滚动条时采用 45ms 前缘+后缘节流（而非完全阻断拉页！），
+        // 拖拽过程中实时 20Hz 铺出真实数据，松手立刻 0ms 补全当前视口，彻底告别整屏空白。
         if self.vscroll_drag.is_some() {
-            if !self.viewport_page_throttle_pending {
-                self.viewport_page_throttle_pending = true;
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(24))
-                        .await;
-                    let _ = this.update(cx, |view, cx| {
-                        view.viewport_page_throttle_pending = false;
-                        cx.notify();
-                    });
-                })
-                .detach();
+            let within_cooldown = self
+                .last_drag_page_fetch
+                .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(45));
+            if within_cooldown {
+                if !self.viewport_page_throttle_pending {
+                    self.viewport_page_throttle_pending = true;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(45))
+                            .await;
+                        let _ = this.update(cx, |view, cx| {
+                            view.viewport_page_throttle_pending = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+                return;
             }
-            return;
+            self.last_drag_page_fetch = Some(now);
         }
 
         let seq = self.query_seq;
         let sid = self.viewport.session_id;
         let q = self.async_queue.clone();
         self.ensure_async_pump(cx);
-        for page_idx in missing.into_iter().take(4) {
-            self.viewport.pages_in_flight.insert(page_idx);
+        let batch_cap = if self.vscroll_drag.is_some() { 2 } else { 4 };
+        for page_idx in missing.into_iter().take(batch_cap) {
+            self.viewport.pages_in_flight.insert(page_idx, now);
             let offset = page_idx.saturating_mul(VIEWPORT_PAGE_SIZE);
             let q_slot = q.clone();
             call_rpc(
@@ -3861,9 +3986,21 @@ impl SearchAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.dark == dark && self.accent == accent {
+            return;
+        }
         self.dark = dark;
         self.accent = accent.clone();
         apply_gpui_theme(dark, &accent, Some(window), cx);
+        cx.notify();
+    }
+
+    pub fn sync_appearance_from_host(&mut self, dark: bool, accent: String, cx: &mut Context<Self>) {
+        if self.dark == dark && self.accent == accent {
+            return;
+        }
+        self.dark = dark;
+        self.accent = accent;
         cx.notify();
     }
 
@@ -4061,9 +4198,25 @@ impl SearchAppView {
                         self.selected_idx = None;
                         self.vscroll_row_pos = 0.0;
                         self.var_vscroll_px = 0.0;
-                    } else if let Some(sel) = self.selected_idx {
-                        if sel >= total_now {
-                            self.selected_idx = Some(total_now - 1);
+                    } else {
+                        if let Some(sel) = self.selected_idx {
+                            if sel >= total_now {
+                                self.selected_idx = Some(total_now - 1);
+                            }
+                        }
+                        // 静默重开会话后若用户当前滚动位置不在第 0 页，立即预拉当前视口所在页，避免闪现空白骨架
+                        let row_stride = (row_height_for_density(self.settings.density) + 2.0) as f64;
+                        let vp_rows = ((self.effective_table_body_height() as f64) / row_stride).max(1.0);
+                        let max_top = ((total_now as f64) - vp_rows).max(0.0);
+                        if self.vscroll_row_pos > max_top {
+                            self.vscroll_row_pos = max_top;
+                        }
+                        let first_vis = self.vscroll_row_pos.floor() as usize;
+                        let end_vis = first_vis
+                            .saturating_add((vp_rows.ceil() as usize) + 2)
+                            .min(total_now);
+                        if first_vis >= VIEWPORT_PAGE_SIZE && first_vis < end_vis {
+                            self.ensure_viewport_pages_loaded(first_vis..end_vis, cx);
                         }
                     }
                     need_icon_prefetch = true;
@@ -4076,16 +4229,17 @@ impl SearchAppView {
                     items,
                     stale,
                 } => {
-                    if seq != self.query_seq
-                        || !self.viewport.active
-                        || self.viewport.session_id != session_id
-                    {
+                    // 即使 query_seq 已被后台静默刷新推进，若仍是当前活跃 session 的滞留页回包，也务必释放 in-flight 占位
+                    if !self.viewport.active || self.viewport.session_id != session_id {
+                        continue;
+                    }
+                    if seq != self.query_seq {
+                        self.viewport.pages_in_flight.remove(&page_idx);
                         continue;
                     }
                     if stale {
                         self.viewport.pages_in_flight.remove(&page_idx);
-                        if !self.viewport.stale_reopen_dispatched {
-                            self.viewport.stale_reopen_dispatched = true;
+                        if self.viewport.try_claim_stale_reopen(Instant::now()) {
                             self.trigger_search_internal(None, true, cx);
                         }
                         continue;
@@ -4093,7 +4247,13 @@ impl SearchAppView {
                     if total_matched > 0 {
                         self.viewport.tighten_service_total(total_matched);
                     }
-                    self.viewport.insert_page(page_idx, items);
+                    let outcome = self.viewport.insert_page(page_idx, items);
+                    if outcome == ViewportPageInsertOutcome::UnexpectedEmptyNonTail {
+                        if self.viewport.try_claim_stale_reopen(Instant::now()) {
+                            self.trigger_search_internal(None, true, cx);
+                        }
+                        continue;
+                    }
                     // Bug #1 尾页精确收紧后同步钳位滚动位置与选中行，杜绝末尾灰色骨架占位
                     let total_now = self.total_row_count();
                     if let Some(sel) = self.selected_idx {
@@ -4310,19 +4470,26 @@ impl SearchAppView {
                         let prev = self.last_index_generation;
                         self.last_index_generation = Some(generation);
                         if let Some(p) = prev {
-                            let is_large_empty_browse = self.query.trim().is_empty()
-                                && self.viewport.active
-                                && self.viewport.service_total > 50_000;
-                            let throttle_ok = !is_large_empty_browse
-                                || (self.selected_idx.is_none()
-                                    && self.last_live_refresh_at.elapsed()
-                                        >= Duration::from_secs(20));
+                            // 当用户正在向下翻阅列表、拖拽滚动条或已选中条目时，绝不静默重开服务端会话抽走脚下分页！
+                            let user_browsing_deep = self.vscroll_row_pos > 1.0
+                                || self.vscroll_drag.is_some()
+                                || self.selected_idx.is_some();
+                            let is_large_viewport = self.viewport.active
+                                && self.viewport.service_total > 10_000;
+                            let min_interval = if is_large_viewport {
+                                Duration::from_secs(30)
+                            } else {
+                                Duration::from_secs(6)
+                            };
+                            let throttle_ok = !user_browsing_deep
+                                && self.last_live_refresh_at.elapsed() >= min_interval;
                             if p != generation
                                 && throttle_ok
                                 && self.window_visible
                                 && self.settings.live_refresh_enabled
                                 && (!self.query.trim().is_empty()
-                                    || self.settings.empty_query_show_all)
+                                    || self.settings.empty_query_show_all
+                                    || self.category != "all")
                                 && !self.searching
                                 && !self.service_initializing
                                 && !is_effective_content_search(
@@ -4549,6 +4716,38 @@ impl SearchAppView {
                 .filter_map(Value::as_str)
                 .map(|x| x.trim().to_string())
                 .filter(|x| !x.is_empty())
+                .collect();
+        }
+        if let Some(v) = val.get("includeBookmarks").and_then(Value::as_bool) {
+            s.include_bookmarks = v;
+        }
+        if let Some(arr) = val.get("excludedBookmarkBrowsers").and_then(Value::as_array) {
+            s.excluded_bookmark_browsers = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect();
+        }
+        if let Some(arr) = val.get("excludedBookmarkFolders").and_then(Value::as_array) {
+            s.excluded_bookmark_folders = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect();
+        }
+        if let Some(arr) = val.get("discoveredBookmarkBrowsers").and_then(Value::as_array) {
+            s.discovered_bookmark_browsers = arr
+                .iter()
+                .filter_map(|item| {
+                    let browser = item.get("browser").and_then(Value::as_str)?.trim();
+                    if browser.is_empty() {
+                        return None;
+                    }
+                    let count = parse_u64_field(item, "count") as usize;
+                    Some((browser.to_string(), count))
+                })
                 .collect();
         }
         if let Some(arr) = val.get("customContentFormats").and_then(Value::as_array) {
@@ -5316,9 +5515,9 @@ impl SearchAppView {
             self.folder_scope.as_deref(),
             self.content_sub_scope,
         );
-        // Everything 空输入全量体验：空输入且点选任意文件分类标签时自动带该分类前缀全盘列出
+        // 显式点选任意文件分类标签（文档/图片/代码/视频/音频/压缩包/文件夹）时始终列出该分类全量文件，
+        // 即使关闭「空输入显示全盘文件」也能点击分类即见完整列表
         if backend_q.is_empty()
-            && self.settings.empty_query_show_all
             && self.folder_scope.is_none()
             && self.category != "all"
             && self.category != "content"
@@ -6094,6 +6293,116 @@ impl SearchAppView {
         });
         self.fetch_db_stats(cx);
         cx.notify();
+    }
+
+    pub(super) fn rebuild_search_index(&mut self, cx: &mut Context<Self>) {
+        self.rebuild_index(cx);
+    }
+
+    pub(super) fn active_syntax_completion(&self) -> Option<SyntaxCompletionState> {
+        if self.syntax_help_open
+            || self.history_dropdown_open
+            || self.prefs_drawer_open
+            || self.pinned_popover_open
+            || self.query == self.syntax_completion_dismissed_query
+        {
+            return None;
+        }
+        compute_syntax_completions(&self.query)
+    }
+
+    pub(super) fn apply_syntax_completion_item(
+        &mut self,
+        state: &SyntaxCompletionState,
+        item: &SyntaxCompletionItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = apply_syntax_completion_to_query(&self.query, state, item);
+        self.query = next.clone();
+        self.syntax_completion_idx = 0;
+        self.syntax_completion_dismissed_query.clear();
+        self.selected_idx = None;
+        self.query_input.update(cx, |st, cx| {
+            st.set_value(next, window, cx);
+            st.focus(window, cx);
+        });
+        self.trigger_search(cx);
+    }
+
+    pub(super) fn toggle_excluded_bookmark_browser(&mut self, browser: &str, cx: &mut Context<Self>) {
+        let trimmed = browser.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(pos) = self
+            .settings
+            .excluded_bookmark_browsers
+            .iter()
+            .position(|b| b.eq_ignore_ascii_case(trimmed))
+        {
+            self.settings.excluded_bookmark_browsers.remove(pos);
+            self.action_notice = Some(format!("已恢复显示「{trimmed}」书签"));
+        } else {
+            self.settings.excluded_bookmark_browsers.push(trimmed.to_string());
+            self.action_notice = Some(format!("已隐藏来自「{trimmed}」的书签（可在设置→书签来源恢复）"));
+        }
+        self.save_settings_patch(json!({
+            "excludedBookmarkBrowsers": self.settings.excluded_bookmark_browsers
+        }));
+        self.trigger_search(cx);
+    }
+
+    pub(super) fn exclude_bookmark_folder_rule(&mut self, rule: String, cx: &mut Context<Self>) {
+        let trimmed = rule.trim().trim_matches('/').trim_matches('\\').to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !self
+            .settings
+            .excluded_bookmark_folders
+            .iter()
+            .any(|x| x.eq_ignore_ascii_case(&trimmed))
+        {
+            self.settings.excluded_bookmark_folders.push(trimmed.clone());
+            self.save_settings_patch(json!({
+                "excludedBookmarkFolders": self.settings.excluded_bookmark_folders
+            }));
+            self.action_notice = Some(format!("已排除书签文件夹「{trimmed}」（可在设置→书签来源恢复）"));
+            self.trigger_search(cx);
+        } else {
+            self.action_notice = Some(format!("书签文件夹「{trimmed}」已在排除列表中"));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn add_excluded_bookmark_folder_from_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self.bm_folder_exclude_input.read(cx).value().to_string();
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.bm_folder_exclude_input
+            .update(cx, |st, cx| st.set_value(String::new(), window, cx));
+        self.exclude_bookmark_folder_rule(trimmed, cx);
+    }
+
+    pub(super) fn remove_excluded_bookmark_folder(&mut self, rule: &str, cx: &mut Context<Self>) {
+        let before = self.settings.excluded_bookmark_folders.len();
+        self.settings
+            .excluded_bookmark_folders
+            .retain(|x| !x.eq_ignore_ascii_case(rule));
+        if self.settings.excluded_bookmark_folders.len() != before {
+            self.save_settings_patch(json!({
+                "excludedBookmarkFolders": self.settings.excluded_bookmark_folders
+            }));
+            self.action_notice = Some(format!("已恢复书签文件夹「{rule}」"));
+            self.trigger_search(cx);
+        }
     }
 
     fn apply_syntax_example(
@@ -7130,6 +7439,11 @@ impl SearchAppView {
                 cx.notify();
                 return true;
             }
+            if self.active_syntax_completion().is_some() {
+                self.syntax_completion_dismissed_query = self.query.clone();
+                cx.notify();
+                return true;
+            }
             if !self.query.is_empty() {
                 self.query.clear();
                 self.selected_idx = None;
@@ -7315,8 +7629,26 @@ impl SearchAppView {
             return true;
         }
 
-        // 9. Tab / Shift+Tab 切换分类
+        // 9. Tab / Shift+Tab：优先接受/轮选智能语法补全，否则切换分类
         if !ctrl && !alt && !platform && key.eq_ignore_ascii_case("tab") {
+            if query_focused {
+                if let Some(comp) = self.active_syntax_completion() {
+                    if !comp.items.is_empty() {
+                        if shift {
+                            self.syntax_completion_idx =
+                                (self.syntax_completion_idx + 1) % comp.items.len();
+                            cx.notify();
+                        } else {
+                            let idx = self
+                                .syntax_completion_idx
+                                .min(comp.items.len().saturating_sub(1));
+                            let item = comp.items[idx].clone();
+                            self.apply_syntax_completion_item(&comp, &item, window, cx);
+                        }
+                        return true;
+                    }
+                }
+            }
             let cats = self.ordered_categories();
             if !cats.is_empty() {
                 let curr = cats
@@ -7867,7 +8199,11 @@ impl SearchAppView {
                                 this.syntax_tab = target;
                                 cx.notify();
                             }))
-                            .child(*tlabel)
+                            .child(if *tid == "all" {
+                                format!("{} ({})", tlabel, SYNTAX_GUIDE_ITEMS.len())
+                            } else {
+                                (*tlabel).to_string()
+                            })
                     })),
             )
             .child(div().max_h(px(240.0)).child(grid.overflow_y_scrollbar()));
@@ -8625,6 +8961,84 @@ impl SearchAppView {
                             )),
                         )
                     })
+                    // 7b. 书签精细排除（按书签文件夹 / 按浏览器来源）
+                    .when(is_bm, |col| {
+                        let bm_folder = hit.bookmark_folder.clone();
+                        let bm_browser = hit.browser_source.clone();
+                        let bm_browser_for_folder = bm_browser.clone();
+                        col.when_some(bm_folder, |c, folder| {
+                            let rule = if let Some(ref br) = bm_browser_for_folder {
+                                format!("{br}:{folder}")
+                            } else {
+                                folder.clone()
+                            };
+                            let lbl = format!("排除书签文件夹「{folder}」");
+                            c.child(
+                                h_flex()
+                                    .id("ctx-bm-exclude-folder")
+                                    .w_full()
+                                    .h(px(28.0))
+                                    .px(px(9.0))
+                                    .rounded(px(R_CONTROL))
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.wash_strong))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.context_menu = None;
+                                        this.exclude_bookmark_folder_rule(rule.clone(), cx);
+                                    }))
+                                    .child(lucide_svg("folder-minus", 13.5).text_color(pal.text_secondary))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .truncate()
+                                            .child(lbl),
+                                    ),
+                            )
+                        })
+                        .when_some(bm_browser, |c, browser| {
+                            let lbl = format!("隐藏来自「{browser}」的全部书签");
+                            c.child(
+                                h_flex()
+                                    .id("ctx-bm-exclude-browser")
+                                    .w_full()
+                                    .h(px(28.0))
+                                    .px(px(9.0))
+                                    .rounded(px(R_CONTROL))
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(pal.wash_strong))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.context_menu = None;
+                                        if !this
+                                            .settings
+                                            .excluded_bookmark_browsers
+                                            .iter()
+                                            .any(|b| b.eq_ignore_ascii_case(&browser))
+                                        {
+                                            this.toggle_excluded_bookmark_browser(&browser, cx);
+                                        }
+                                    }))
+                                    .child(lucide_svg("eye-off", 13.5).text_color(pal.text_secondary))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .truncate()
+                                            .child(lbl),
+                                    ),
+                            )
+                        })
+                    })
                     // 8. 图片贴图到屏幕
                     .when(is_img, |col| {
                         col.child(
@@ -9340,11 +9754,11 @@ impl Render for SearchAppView {
         let current_pinned = self.is_current_search_pinned();
         let vp_w: f32 = window.viewport_size().width.into();
         let vp_h: f32 = window.viewport_size().height.into();
-        let drawer_deduction = if self.prefs_drawer_open
-            || self.syntax_help_open
-            || self.history_dropdown_open
-        {
+        let active_syntax_comp = self.active_syntax_completion();
+        let drawer_deduction = if self.syntax_help_open || self.history_dropdown_open {
             240.0
+        } else if active_syntax_comp.is_some() {
+            36.0
         } else {
             0.0
         };
@@ -9621,7 +10035,7 @@ impl Render for SearchAppView {
                                         },
                                     )),
                                 )
-                                // 视图与索引偏好抽屉（模式 / 密度 / 窗口预设 / 排除目录 / 全文格式 / 管理列）
+                                // 4-Tab 浮动搜索设置弹窗（零挤压主表：视图 / 索引与排除 / 书签来源 / 全文格式）
                                 .child(
                                     title_icon_btn("search-prefs-toggle", self.prefs_drawer_open)
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -9631,6 +10045,7 @@ impl Render for SearchAppView {
                                                 this.history_dropdown_open = false;
                                                 this.pinned_popover_open = false;
                                                 this.column_menu = None;
+                                                this.fetch_remote_settings(false, cx);
                                                 this.fetch_system_drives(cx);
                                                 this.fetch_db_stats(cx);
                                             }
@@ -9901,6 +10316,10 @@ impl Render for SearchAppView {
                         )
                     }),
             )
+            // 2b. 智能语法补全悬浮提示条（输入 `:` / `dm:` / `dc:` / `size:` / `ext:` / `depth:` / `len:` 实时出现，Tab 填入）
+            .when_some(active_syntax_comp, |col, comp| {
+                col.child(self.render_syntax_autocomplete_bar(&comp, pal, cx))
+            })
             // 3. 12 分类单行拖拽栏 + 右侧排序复位胶囊 / 绿点命中数 / 导出 CSV (N)
             .child(self.render_category_bar_v2(
                 &ordered_cats,
@@ -9916,9 +10335,6 @@ impl Render for SearchAppView {
             })
             .when(self.history_dropdown_open, |col| {
                 col.child(div().px(px(14.0)).py(px(6.0)).child(self.render_history_dropdown(pal, cx)))
-            })
-            .when(self.prefs_drawer_open, |col| {
-                col.child(self.render_prefs_drawer_v2(pal, cx))
             })
             .when(self.syntax_help_open, |col| {
                 col.child(div().px(px(14.0)).py(px(6.0)).child(self.render_syntax_help_card(pal, cx)))
@@ -10303,6 +10719,9 @@ impl Render for SearchAppView {
             .when(self.pinned_popover_open, |root| {
                 root.child(self.render_pinned_searches_popover(pal, cx))
             })
+            .when(self.prefs_drawer_open, |root| {
+                root.child(self.render_prefs_popover_overlay(vp_h, pal, cx))
+            })
             .when_some(self.pinned_editor_modal.clone(), |root, modal| {
                 root.child(self.render_pinned_editor_modal(&modal, pal, cx))
             })
@@ -10496,7 +10915,20 @@ mod tests {
             ".\\Sub"
         );
         assert_eq!(localize_index_phase("syncing"), "正在同步变更");
-        assert_eq!(SYNTAX_GUIDE_ITEMS.len(), 30);
+        assert!(SYNTAX_GUIDE_ITEMS.len() >= 40);
+        assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "dc:thisweek"));
+        assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "wfn:Cargo.toml"));
+        assert!(SYNTAX_GUIDE_ITEMS.iter().any(|i| i.example == "后缀:pdf;docx"));
+        assert_eq!(
+            compose_backend_query("dm:today", "doc", None, None),
+            "doc: dm:today"
+        );
+        assert_eq!(
+            compose_backend_query("size:>10mb", "doc", None, None),
+            "doc: size:>10mb"
+        );
+        assert_eq!(visual_category_for_ext("server.ts", false), "code");
+        assert_eq!(visual_category_for_ext("clip.m2ts", false), "video");
         assert_eq!(SYNTAX_TABS.len(), 5);
         assert_eq!(HOME_QUICK_EXAMPLES.len(), 6);
         assert!(is_initializing_error_text("Search service initializing"));

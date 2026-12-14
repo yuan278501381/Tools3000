@@ -4477,13 +4477,10 @@ impl SettingsAppView {
             },
         ];
 
-        let reg_history_opts: &[(&str, &str)] = &[
-            ("Tab", "Tab"),
-            ("R", "R"),
-            ("`", "` (反引号)"),
-            ("PageUp", "PageUp"),
-            ("disabled", "禁用"),
-        ];
+        // 单一事实源 (SSOT)：严格从 settings_model::schema `cap-reg-key` 读取与 C++ CaptureRegionHistory
+        // 100% 对齐的 5 项合法选项（R / ` / F2 / F4 / ""禁用），彻底杜绝手写伪选项导致点击无效或禁用不高亮
+        let reg_history_def = find_setting_by_id("cap-reg-key");
+        let reg_history_choices = reg_history_def.map(|d| d.choices).unwrap_or(&[]);
 
         let cur_setting_str = |setting_id: &str| -> (String, String) {
             if let Some(def) = find_setting_by_id(setting_id) {
@@ -4650,12 +4647,18 @@ impl SettingsAppView {
                         h_flex()
                             .gap(px(5.0))
                             .flex_wrap()
-                            .children(reg_history_opts.iter().map(|(val, lbl)| {
-                                let active = reg_cur.eq_ignore_ascii_case(val);
-                                let next_v = (*val).to_string();
+                            .children(reg_history_choices.iter().enumerate().map(|(ci, opt)| {
+                                let val = opt.value;
+                                let lbl = opt.fallback_zh;
+                                let active = if val.is_empty() {
+                                    reg_cur.is_empty() || reg_cur.eq_ignore_ascii_case("disabled")
+                                } else {
+                                    reg_cur.eq_ignore_ascii_case(val)
+                                };
+                                let next_v = val.to_string();
                                 selectable_chip(
-                                    SharedString::from(format!("ctx-reg-{val}")),
-                                    *lbl,
+                                    SharedString::from(format!("ctx-reg-{ci}")),
+                                    lbl,
                                     active,
                                     pal,
                                 )
@@ -4889,6 +4892,9 @@ impl SettingsAppView {
                                     .icon(t3k_btn_icon("plus"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.wf_create_open = !this.wf_create_open;
+                                        if this.wf_create_open {
+                                            this.scroll_main_to_top();
+                                        }
                                         cx.notify();
                                     })),
                                 ),
@@ -6656,7 +6662,7 @@ impl SettingsAppView {
                                                             } else {
                                                                 pal.text_primary
                                                             })
-                                                            .child("智能退场归零（极客省内存）"),
+                                                            .child("智能退场归零（极致省内存）"),
                                                     )
                                                     .child(status_pill(
                                                         if !is_warm_standby { pal.accent } else { pal.text_muted },

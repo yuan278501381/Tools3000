@@ -6,6 +6,26 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] GPUI 0.3.0 V17 零闪烁材质切换、手势居中模态与全站 SSOT/对话框置顶修复、搜索 V17 根治文档不全与下拉空白、4-Tab 浮动设置、书签精细排除及 Everything 语法对齐 (`exp/ui-gpui`)
+- **1. 材质/主题零闪烁切换与拖拽丝滑化 (`win32_shell/src/chrome.rs`, `theme_bridge.rs`, `color_management.rs`, `main.rs`, `views/*.rs`)**：
+  - 实现 `DwmBackdropState` 状态差异缓存与透明/实色转换顺序仲裁（切入材质先设 DWM Backdrop 再切换透明画布，切回实色先涂实不透明画布再释放 DWM Backdrop），彻底消灭切换材质瞬间整窗闪白/闪黑；同步减少窗口缩放/拖动期间冗余 DWM 属性重刷与全量色彩重建。
+- **2. 鼠标手势居中模态窗、竞品/内部文案清洗、全站 SSOT 纠偏与跨进程原生文件对话框置顶 (`settings_pages_{control,system,media}.rs`, `settings_view.rs`, `settings_model/src/schema.rs`, `ipc_client/src/envelope.rs`, `OutOfProcessFileDialog.cpp`, `FileLocksmithWindow.cpp`)**：
+  - 将鼠标手势新增/编辑表单升级为居中半透明遮罩模态窗（零滚顶寻找成本、预设快捷键独立实体键帽渲染），并彻底清除 `WGestures 2` / `小画框` / `极客` 等内部沟通与竞品文案；
+  - 根治「历史选区轮换键」假按钮：在 `settings_model/schema.rs` 中将白名单 5 选项（`Tab`/`R`/`反引号`/`PageUp`/`禁用`）纳入 SSOT 并在前端改为动态遍历，消灭页面中一切与权威 Schema 脱节的硬编码枚举；
+  - **跨进程 `IFileDialog` 被 GPUI 窗口遮挡暗坑**：`Tools3000_GpuiHost.exe` 持有前台焦点并经管道 RPC 通知 `Tools3000.exe` 拉起 `OutOfProcessFileDialog` 时，Windows 前台锁阻断后者抢焦，导致 18 处文件/文件夹选择框（含「文件占用解锁」的「选择文件检测 / 选择文件夹检测」）弹在 GPUI 窗后被用户误判为按钮失灵；在 `ipc_client/src/envelope.rs` 为全部对话框与原生窗 RPC 自动调用 `AllowSetForegroundWindow(ASFW_ANY)` 移交前台权，并在 `OutOfProcessFileDialog.cpp` / `FileLocksmithWindow.cpp` 强制无主置顶前置拉起，全站 18 处一次性根治。
+- **3. 根治「点击文档内容不全 + 下拉后全是空白行」及全分类同类问题（7 大实锤连锁根因全闭环） (`SearchPlugin.cpp`, `SearchExpression.{h,cpp}`, `ViewportSession.h`, `service/main.cpp`, `search_table.rs`, `search_view.rs`)**：
+  - **根因 1（日志实锤主线程阻塞 26~32s）**：`search.openViewport` 与 `search.fetchViewportPage` 此前漏加在 `SearchPlugin.cpp` 的 `mb.markMethodAsync(...)` 之外，同步阻塞 `Tools3000.exe` Win32 主线程并级联饿死后续翻页请求；已纳入异步线程池派发；
+  - **根因 2（离线分类 >128 行永久空白）**：`VirtualViewportStore::install_open` 此前把 `app:`/`b:`/`cmd:`（`session_id == 0`，最多 200 条）全塞进 `pages[0]`，导致 `get()` 查 `pages[1]` 永久 `None`；已按 `VIEWPORT_PAGE_SIZE (128)` 切片写入全部分页且离线模式永不 LRU 淘汰；
+  - **根因 3（拖拽滚动条完全禁拉页）**：`ensure_viewport_pages_loaded` 此前遇 `vscroll_drag.is_some()` 直接早退；已升级为 45ms 前缘+后缘节流，拖动滑块实时加载可视页；
+  - **根因 4（会话失效锁死 + 后台自动修剪/IndexGeneration 抽地毯）**：`pages_in_flight` 升级为 `HashMap<usize, Instant>`（4s 超时回收）、`stale_reopen_at`（1.2s 冷却期自愈替代永久锁死的 bool）、非尾页空回绝不写入空 `Vec` 并返回 `UnexpectedEmptyNonTail` 触发自愈；C++ `ViewportSessionStore` 新增原子 `lastAccessedTickMs` 与 `clearIfIdle(30s)`，防止后台自动修剪误杀活跃滚动会话；前端 `IndexGeneration` 静默重开在用户向下滚动/拖滑块/选中行时主动避让；
+  - **根因 5（分类扩展名严重污染）**：净化 `kDocMacroExtensions`（移除 5 万+ 系统 `.log` 与 `.diff/.patch`，补齐 `vsdx`/`ppsx`/`wri`/`azw`/`djvu`/`fodt` 等办公/电子书后缀）；净化 `kVideoMacroExtensions`（移除误伤 9,235 个 TypeScript 代码文件的 `.ts` 与 `.mts`/`.d.mts`，归还 `kCodeMacroExtensions`）；350 万真实文件管道实测：`doc:` 176,881 条 0 `.log` 污染且首页 128 / 中段 offset=88448 128 / 尾页 30 满载（末条 `README.md`），`video:` 1,772 条 0 `.ts/.d.mts` 污染；
+  - **根因 6（正交算子吞掉分类前缀）**：`search_view.rs` 拆分 `has_category_or_type_prefix` vs `has_search_scope_prefix`，点击「文档」后再输入 `dm:today` / `size:>10mb` 自动合成为 `doc: dm:today` / `doc: size:>10mb` 而不丢失文档过滤。
+- **4. 搜索 452px 4-Tab 浮动设置弹窗、浏览器书签精细排除与 Everything 语法对齐 + 智能补全 (`BrowserBookmarkIndex.{h,cpp}`, `SearchPlugin.cpp`, `SystemCommandCatalog.cpp`, `SearchExpression.{h,cpp}`, `search_overlays.rs`, `search_view.rs`)**：
+  - **浮动 4-Tab 设置窗**：废除挤压表格的内联设置抽屉，重构为右上角 `452px` 独立 4-Tab 浮动弹窗（`视图` / `索引与排除` / `书签来源` / `全文格式`），点击外部透明遮罩即关，零挤压结果表；
+  - **浏览器书签精细排除**：C++ 新增 `BookmarkFilterConfig`（`excludedBookmarkBrowsers` + `excludedBookmarkFolders`，支持 `目录` 与 `Browser:目录` 边界前缀匹配，并将 Chromium `" / "` 路径空格段归一防误失配；加载期按 `(browser, url)` 去重、输出期在过滤后再按 `url` 去重，确保隐藏 Edge 后 Chrome 同 URL 书签自动接棒呈现）及 `discoveredBookmarkBrowsers` 自动发现汇总；GPUI 在「书签来源」页签提供浏览器计数开关卡片 + 目录排除规则管理，并在书签结果行右键新增「排除书签文件夹」与「隐藏来自某浏览器的全部书签」一键直达菜单；
+  - **Everything 语法全量对齐 + 智能补全悬浮条**：C++ 补齐 `dc:`/`datecreated:`/`创建日期:`、`wfn:`/`wholefilename:`、`ww:`/`wholeword:`、`startwith:`、`endwith:`、`empty:`、`len:`、`depth:`/`parents:`、相对日期（`lastweek`/`lastmonth`/`lastyear`/`past7days`/`past30days` + 中文）及中文算子别名（`后缀:`/`大小:`/`日期:`/`修改日期:`/`创建日期:`/`路径:`）；GPUI 在输入 `:` / `dm:` / `dc:` / `size:` / `ext:` / `depth:` / `len:` 时紧贴搜索框弹出智能补全条（`Tab` 一键填入、`Shift+Tab` 轮选、`Esc` 隐藏）；同步补全 14 语种原生词典缺失的 3 条 ToDo 词条；
+  - **质量验证**：CAT-TIA 18/18 门禁（1,213 项 C++ 单测含新增 `ViewportSessionTest`/`BrowserBookmarkIndexTest`/`SearchExpressionTest`、全仓 Rust 104+ 单测、5 大静态门禁）、Authenticode 签名、Defender 0 威胁、无缓存打包冒烟、`e2e:lifecycle`、`e2e:search-content` 及 350 万真盘 Named Pipe 探针全绿，已静默安装至 `C:\Program Files\Tools3000\`（3 项依赖未锁屏桌面合成键鼠的 E2E 与 `v17_live_audit.ps1` 交互截图受限于当前 Windows 会话锁屏 `WTS_SESSIONSTATE_LOCK`，已准备就绪待解锁后一键补跑）。
+
 ### [2026-12-15] GPUI 0.3.0 V15 & V16 全显示器 Per-Monitor ICC/ACM/HDR 色彩管理引擎、设置中心黄金排版与 1120x820 比例、搜索 V16 全量视觉与能力对齐 (`exp/ui-gpui`)
 - **1. Windows 广色域屏色差硬件根因与全显示器 Per-Monitor 色彩管理引擎 (`src/ui_gpui/gpui_host/src/color_management.rs`, `theme_bridge.rs`, `ui_primitives.rs`, `todo/theme.rs`, `main.rs`)**：
   - **硬件级暗坑实证**：GPUI D3D11 创建无色彩管理的 `DXGI_FORMAT_B8G8R8A8_UNORM` 交换链，而 Chromium/WebView2 会读取 Windows 显示器 `.icm`（如 Dell XPS 15 9510 UHD `SDC414D` 100% P3/AdobeRGB）。当 Windows ACM 关闭时，WebView2 将 `#059669` 经 ICC 矩阵映射为 `#56966F` 还原出真实 sRGB 翡翠绿，而未管理的 GPUI 直出 `#10B981/#059669` 导致面板暴力拉伸成刺眼荧光绿；

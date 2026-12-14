@@ -10,6 +10,70 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[cfg(windows)]
+use windows::Win32::System::Threading::GetCurrentProcessId;
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, GetForegroundWindow, GetWindowThreadProcessId, ASFW_ANY,
+};
+
+/// 判断该 RPC 是否可能由 C++ 宿主或其短命子进程弹出系统文件对话框或独立原生窗口，
+/// 需要在发送前将当前活跃 UI 进程的 Windows 前台激活权合法移交给宿主进程链。
+pub fn should_handoff_foreground_for_rpc(method: &str) -> bool {
+    if matches!(
+        method,
+        "tray.action"
+            | "windowManager.execAction"
+            | "windowManager.previewBorderStyle"
+            | "feedback.submit"
+    ) {
+        return true;
+    }
+    let Some((_, action)) = method.split_once('.') else {
+        return false;
+    };
+    const PREFIXES: &[&str] = &[
+        "browse",
+        "pick",
+        "export",
+        "import",
+        "open",
+        "show",
+        "start",
+        "launch",
+        "capture",
+        "execute",
+        "run",
+        "saveHistoryItemAs",
+        "print",
+        "restart",
+    ];
+    PREFIXES.iter().any(|p| action.starts_with(p))
+}
+
+/// 当且仅当前台焦点位于当前 UI 进程内时，调用 Windows 官方 `AllowSetForegroundWindow(ASFW_ANY)`，
+/// 合法将本次用户点击产生的 Foreground Quota 移交给主进程 `Tools3000.exe` 及它派生的文件对话框 / 工具子进程。
+#[cfg(windows)]
+fn handoff_foreground_if_own_process_active(method: &str) {
+    if !should_handoff_foreground_for_rpc(method) {
+        return;
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return;
+        }
+        let mut fg_pid: u32 = 0;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid == GetCurrentProcessId() {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn handoff_foreground_if_own_process_active(_method: &str) {}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostEnvelope {
@@ -87,6 +151,7 @@ pub fn call_rpc<F>(target: &str, method: &str, payload: Value, on_response: F) -
 where
     F: FnOnce(Value) + Send + 'static,
 {
+    handoff_foreground_if_own_process_active(method);
     let id = NEXT_RPC_ID.fetch_add(1, Ordering::AcqRel);
     if let Ok(mut map) = pending_rpcs().lock() {
         map.insert(id, Box::new(on_response));
@@ -113,6 +178,7 @@ where
 
 /// 发起无需回包的 fire-and-forget RPC
 pub fn call_rpc_fire_and_forget(target: &str, method: &str, payload: Value) -> u64 {
+    handoff_foreground_if_own_process_active(method);
     let id = NEXT_RPC_ID.fetch_add(1, Ordering::AcqRel);
     if send_envelope(&HostEnvelope {
         kind: "rpc".to_string(),
@@ -254,5 +320,21 @@ mod tests {
         assert!(cmd_hit.load(Ordering::Acquire));
 
         set_outbound_sender(None);
+    }
+
+    #[test]
+    fn foreground_handoff_covers_all_dialog_and_window_rpcs() {
+        assert!(should_handoff_foreground_for_rpc("system.browseFileLocksmithTarget"));
+        assert!(should_handoff_foreground_for_rpc("system.openFileLocksmith"));
+        assert!(should_handoff_foreground_for_rpc("backup.browseDirectory"));
+        assert!(should_handoff_foreground_for_rpc("capture.browseDirectory"));
+        assert!(should_handoff_foreground_for_rpc("capture.saveHistoryItemAs"));
+        assert!(should_handoff_foreground_for_rpc("config.export"));
+        assert!(should_handoff_foreground_for_rpc("config.import"));
+        assert!(should_handoff_foreground_for_rpc("system.pickForegroundWindow"));
+        assert!(should_handoff_foreground_for_rpc("tray.action"));
+        assert!(!should_handoff_foreground_for_rpc("search.getIndexGeneration"));
+        assert!(!should_handoff_foreground_for_rpc("general.getSettings"));
+        assert!(!should_handoff_foreground_for_rpc("capture.updateSettings"));
     }
 }

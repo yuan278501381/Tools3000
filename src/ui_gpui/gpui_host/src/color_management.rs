@@ -23,7 +23,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use gpui_kit::{rgb, rgba, Hsla, Rgba};
@@ -935,6 +935,13 @@ impl Default for ColorManagerState {
 
 /// 原子快路径开关：普通 sRGB / ACM / HDR / VM 显示器恒为 `false`，所有颜色调用 1 条分支指令零开销直通！
 static CALIBRATION_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// 色彩配置单调递增版本号（跨屏触发 ICC 矩阵变化时递增，供主题桥接精准判重）
+static COLOR_PROFILE_REVISION: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+pub fn color_profile_revision() -> u64 {
+    COLOR_PROFILE_REVISION.load(Ordering::Acquire)
+}
 
 fn state_lock() -> &'static RwLock<ColorManagerState> {
     static STATE: OnceLock<RwLock<ColorManagerState>> = OnceLock::new();
@@ -957,6 +964,9 @@ fn apply_monitor_device(device_name: &str) -> bool {
         .clone();
     CALIBRATION_ACTIVE.store(!next.is_identity, Ordering::Release);
     let changed = prev_identity != next.is_identity || prev_reason != next.reason;
+    if changed {
+        COLOR_PROFILE_REVISION.fetch_add(1, Ordering::AcqRel);
+    }
     st.active_device = device_name.to_string();
     st.active_transform = next;
     changed

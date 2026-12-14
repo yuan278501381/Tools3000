@@ -18,13 +18,15 @@ use std::sync::{Mutex, OnceLock};
 
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, hsla, px, rgb, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, hsla, px, rgb, AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
@@ -47,8 +49,35 @@ use crate::ui_primitives::{
     elevated_card, flat_divider, floating_shadows, friendly_backend_error, hotkey_empty_prompt,
     hotkey_recorder_slot, hotkey_recording_prompt, kbd_cap, kbd_combo, pulsing_status_pill,
     segmented_item, segmented_track, status_pill, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
-    R_CONTROL,
+    R_CONTROL, R_OVERLAY,
 };
+
+/// 独立微晶可点击快捷预设胶囊：为每个预设单键 / 组合键提供明确视觉边界与悬停高亮，
+/// 彻底消除多组快捷键平铺粘连成一条长串的问题
+fn clickable_kbd_preset_pill(
+    id: SharedString,
+    combo_or_key: &str,
+    single_cap: bool,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let hover_bg = pal.accent_soft;
+    let hover_border = pal.accent;
+    div()
+        .id(id)
+        .px(px(6.5))
+        .py(px(3.5))
+        .rounded(px(8.0))
+        .bg(pal.surface_bg)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+        .child(if single_cap {
+            kbd_cap(combo_or_key, pal).into_any_element()
+        } else {
+            kbd_combo(combo_or_key, pal).into_any_element()
+        })
+}
 
 // ═════════════════════════════════════════════════════════════════════════════
 // 0. 常量单一事实源 & 局部异步回包队列（零改动 settings_view.rs）
@@ -1839,8 +1868,9 @@ impl SettingsAppView {
         };
         let filtered = filter_builtin_commands(&query, group_opt);
 
-        let group_tabs: &[(&'static str, &'static str)] = &[
-            ("all", "全部 (49)"),
+        let all_bcmd_label = format!("全部 ({})", BUILTIN_COMMANDS.len());
+        let group_tabs: &[(&'static str, &str)] = &[
+            ("all", all_bcmd_label.as_str()),
             ("window", "窗口与标签"),
             ("window_kit", "窗口管理"),
             ("tools", "效率工具"),
@@ -4095,6 +4125,1464 @@ impl SettingsAppView {
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
+    // 2.0 鼠标手势新建 / 编辑居中悬浮模态窗（独立于列表滚轴，随点随现、底栏常驻）
+    // ═══════════════════════════════════════════════════════════════════════════
+    pub(super) fn render_gesture_editor_modal(
+        &mut self,
+        pal: GpuiPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.gesture_editor_open {
+            return None;
+        }
+
+        let gst_code_inp = self.get_or_create_input(
+            "gst-edit-code",
+            "手势编码（如 D-R / Middle+L / LeftEdge+WheelUp）",
+            window,
+            cx,
+        );
+        if let Some(captured) = self.ui_values.remove("gst_screen_record_captured") {
+            if let Some(code_str) = captured
+                .get("code")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let owned = code_str.to_string();
+                gst_code_inp.update(cx, |s, cx| s.set_value(owned, window, cx));
+            }
+        }
+        let gst_name_inp = self.get_or_create_input(
+            "gst-edit-name",
+            "动作显示名称（如 关闭标签页 / 区域截图）",
+            window,
+            cx,
+        );
+        let gst_desc_inp = self.get_or_create_input(
+            "gst-edit-desc",
+            "动作说明备注（可选）",
+            window,
+            cx,
+        );
+        let gst_ks_inp = self.get_or_create_input(
+            "gst-edit-keystroke",
+            "组合键（如 Alt+Left / Ctrl+W / Win+Tab）",
+            window,
+            cx,
+        );
+        let gst_bcmd_inp = self.get_or_create_input(
+            "gst-edit-builtin-cmd",
+            "内置命令编号（0-56，或点击下方 51 项检索选择）",
+            window,
+            cx,
+        );
+        let gst_bparam_inp = self.get_or_create_input(
+            "gst-edit-builtin-param",
+            "可选命令参数（#39 分屏布局 ID / #40 工作区 ID）",
+            window,
+            cx,
+        );
+        let gst_ppath_inp = self.get_or_create_input(
+            "gst-edit-prog-path",
+            "程序路径或命令（如 notepad.exe / C:\\...）",
+            window,
+            cx,
+        );
+        let gst_pargs_inp = self.get_or_create_input(
+            "gst-edit-prog-args",
+            "启动参数（可选）",
+            window,
+            cx,
+        );
+        let gst_match_cmd_inp = self.get_or_create_input(
+            "gst-edit-match-cmdline",
+            "可选命令行 / Profile 匹配关键字（激活/切换模式按命令行精确区分多实例）",
+            window,
+            cx,
+        );
+        let gst_match_title_inp = self.get_or_create_input(
+            "gst-edit-match-title",
+            "可选窗口标题匹配关键字（激活/切换模式优先匹配含该标题的窗口）",
+            window,
+            cx,
+        );
+        let gst_sdir_inp = self.get_or_create_input(
+            "gst-edit-shell-workdir",
+            "自定义工作目录（如 D:\\Projects，支持 {{dir}}）",
+            window,
+            cx,
+        );
+        let gst_scmd_area = self.get_or_create_textarea(
+            "gst-edit-shell-cmd-area",
+            "多行 Shell 命令（支持 {{dir}} / {{file}} / {{title}} / {{exe}} / {{clipboard}}；keep_open 模式下可留空直接打开终端）",
+            3,
+            8,
+            window,
+            cx,
+        );
+        let gst_lua_area = self.get_or_create_textarea(
+            "gst-edit-lua-area",
+            "-- Lua 本地自动化脚本示例\nt3k.toast('Hello from Tools3000!')",
+            4,
+            12,
+            window,
+            cx,
+        );
+
+        let is_screen_recording = self
+            .ui_flags
+            .get("gst_screen_recording")
+            .copied()
+            .unwrap_or(false);
+        let manual_tweak_open = self
+            .ui_flags
+            .get("gst_manual_tweak_open")
+            .copied()
+            .unwrap_or(false);
+
+        let active_profile_idx = self
+            .gesture_profiles
+            .iter()
+            .position(|p| {
+                p.get("name").and_then(Value::as_str) == Some(self.gesture_active_profile_name.as_str())
+            })
+            .or_else(|| {
+                self.gesture_profiles
+                    .iter()
+                    .position(|p| p.get("name").and_then(Value::as_str) == Some("default"))
+            })
+            .or_else(|| if self.gesture_profiles.is_empty() { None } else { Some(0) });
+        let active_profile = active_profile_idx.and_then(|i| self.gesture_profiles.get(i)).cloned();
+        let active_profile_name = active_profile
+            .as_ref()
+            .and_then(|p| p.get("name").and_then(Value::as_str))
+            .unwrap_or(if self.gesture_active_profile_name.is_empty() {
+                "default"
+            } else {
+                self.gesture_active_profile_name.as_str()
+            })
+            .to_string();
+        let active_trigger_states = active_profile
+            .as_ref()
+            .and_then(|p| p.get("triggerStates"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let mappings: Vec<Value> = active_profile
+            .as_ref()
+            .and_then(|p| p.get("mappings"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let cur_bcmd_id = gst_bcmd_inp
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(-1);
+        let gst_builtin_picker_el = if self.gesture_edit_action_type == 2 {
+            Some(self.render_builtin_command_picker(
+                "gst",
+                cur_bcmd_id,
+                Some(&gst_bparam_inp),
+                Some(&gst_bcmd_inp),
+                Some(&gst_name_inp),
+                None,
+                pal,
+                window,
+                cx,
+            ))
+        } else {
+            None
+        };
+
+        let run_mode_now = self
+            .ui_strings
+            .get("gst_edit_run_mode")
+            .cloned()
+            .unwrap_or_else(|| "always_new".to_string());
+        let shell_type_now = self
+            .ui_strings
+            .get("gst_edit_shell_type")
+            .cloned()
+            .unwrap_or_else(|| "powershell".to_string());
+        let shell_style_now = self
+            .ui_strings
+            .get("gst_edit_shell_style")
+            .cloned()
+            .unwrap_or_else(|| "keep_open".to_string());
+        let shell_wdmode_now = self
+            .ui_strings
+            .get("gst_edit_shell_wdmode")
+            .cloned()
+            .unwrap_or_else(|| "context_window".to_string());
+        let shell_use_wt_now = *self.ui_flags.get("gst_edit_shell_wt").unwrap_or(&false);
+        let shell_admin_now = *self.ui_flags.get("gst_edit_shell_admin").unwrap_or(&false);
+        let hk_recording_gst = self.inline_hotkey_target.as_deref() == Some("gst-hotkey");
+
+        let cur_code_preview = gst_code_inp.read(cx).value().to_string();
+        let (prev_pfx, prev_track) = format_gesture_code_pretty(&cur_code_preview);
+        let (cur_edge, cur_btn, cur_mods, cur_bare) = parse_gesture_code_parts(&cur_code_preview);
+        let (exact_conflict, prefix_conflicts) =
+            detect_gesture_conflicts(&cur_code_preview, &mappings, self.gesture_editing_idx);
+        let track_segs: Vec<String> = if matches!(cur_bare.as_str(), "" | "WHEELUP" | "WHEELDOWN" | "CLICK") {
+            Vec::new()
+        } else {
+            cur_bare
+                .split('-')
+                .filter(|s| !s.is_empty())
+                .map(|seg| match seg {
+                    "U" => "↑",
+                    "D" => "↓",
+                    "L" => "←",
+                    "R" => "→",
+                    "UL" | "LU" => "↖",
+                    "UR" | "RU" => "↗",
+                    "DL" | "LD" => "↙",
+                    "DR" | "RD" => "↘",
+                    other => other,
+                })
+                .map(String::from)
+                .collect()
+        };
+
+        let vp = window.viewport_size();
+        let modal_w = (f32::from(vp.width) - 56.0).clamp(520.0, 736.0);
+        let modal_max_h = (f32::from(vp.height) - 68.0).clamp(440.0, 680.0);
+        let is_narrow = modal_w < 600.0;
+
+        let prof_name_for_save = active_profile_name.clone();
+        let mappings_for_save = mappings.clone();
+        let triggers_for_save = active_trigger_states.clone();
+        let code_in_1 = gst_code_inp.clone();
+        let code_in_2 = gst_code_inp.clone();
+        let code_in_3 = gst_code_inp.clone();
+        let code_in_pop = gst_code_inp.clone();
+        let code_in_preset = gst_code_inp.clone();
+        let code_in_save = gst_code_inp.clone();
+        let name_in_save = gst_name_inp.clone();
+        let desc_in_save = gst_desc_inp.clone();
+        let ks_in_quick = gst_ks_inp.clone();
+        let ks_in_save = gst_ks_inp.clone();
+        let bcmd_in_save = gst_bcmd_inp.clone();
+        let bparam_in_save = gst_bparam_inp.clone();
+        let ppath_in_save = gst_ppath_inp.clone();
+        let pargs_in_save = gst_pargs_inp.clone();
+        let mcmd_in_save = gst_match_cmd_inp.clone();
+        let mtitle_in_save = gst_match_title_inp.clone();
+        let sdir_in_save = gst_sdir_inp.clone();
+        let scmd_in_var = gst_scmd_area.clone();
+        let scmd_in_tpl = gst_scmd_area.clone();
+        let scmd_in_save = gst_scmd_area.clone();
+        let name_in_tpl = gst_name_inp.clone();
+        let lua_in_save = gst_lua_area.clone();
+        let cur_atype = self.gesture_edit_action_type;
+        let is_edit = self.gesture_editing_idx.is_some();
+
+        let edge_chips: &[(Option<&'static str>, &'static str)] = &[
+            (None, "无边缘"),
+            (Some("top"), "上边缘"),
+            (Some("bottom"), "下边缘"),
+            (Some("left"), "左边缘"),
+            (Some("right"), "右边缘"),
+        ];
+        let btn_chips: &[(&'static str, &'static str)] = &[
+            ("right", "右键"),
+            ("middle", "中键"),
+            ("x1", "侧键X1"),
+            ("x2", "侧键X2"),
+            ("left", "左键"),
+        ];
+        let dir_chips: &[(&'static str, &'static str)] = &[
+            ("U", "↑ 上"),
+            ("D", "↓ 下"),
+            ("L", "← 左"),
+            ("R", "→ 右"),
+            ("UL", "↖ 左上"),
+            ("UR", "↗ 右上"),
+            ("DL", "↙ 左下"),
+            ("DR", "↘ 右下"),
+            ("WheelUp", "滚轮上"),
+            ("WheelDown", "滚轮下"),
+            ("Click", "单击"),
+        ];
+        let trigger_presets: &[(&'static str, &'static str)] = &[
+            ("TopEdge+WheelUp", "上边缘滚轮上"),
+            ("TopEdge+WheelDown", "上边缘滚轮下"),
+            ("LeftEdge+WheelUp", "左边缘滚轮上"),
+            ("LeftEdge+WheelDown", "左边缘滚轮下"),
+            ("TopEdge+Middle+Click", "上边缘中键单击"),
+            ("Middle+Click", "中键单击"),
+        ];
+        let builtin_tab_label = format!("内置命令 ({})", BUILTIN_COMMANDS.len());
+        let action_types: &[(i64, &str)] = &[
+            (0, "模拟快捷键"),
+            (2, builtin_tab_label.as_str()),
+            (3, "启动程序"),
+            (4, "Shell 命令"),
+            (1, "Lua 脚本"),
+        ];
+
+        let overlay_backdrop = hex_alpha(0x000000, if pal.dark { 0x64 } else { 0x38 });
+
+        Some(
+            div()
+                .id("gst-editor-modal-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(overlay_backdrop)
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(20.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        let rec = this
+                            .ui_flags
+                            .get("gst_screen_recording")
+                            .copied()
+                            .unwrap_or(false);
+                        if !rec {
+                            this.close_gesture_editor(cx);
+                        }
+                    }),
+                )
+                .child(
+                    v_flex()
+                        .id("gst-editor-modal-card")
+                        .w(px(modal_w))
+                        .max_w(px(740.0))
+                        .max_h(px(modal_max_h))
+                        .rounded(px(R_OVERLAY))
+                        .bg(pal.overlay_bg)
+                        .border_1()
+                        .border_color(if is_screen_recording {
+                            pal.accent
+                        } else {
+                            pal.border_strong
+                        })
+                        .shadow(floating_shadows(pal.dark))
+                        .overflow_hidden()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        // ── 固定顶栏：身份标题 + 作用域与当前轨迹标签 + 关闭按钮 ──
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .px(px(18.0))
+                                .py(px(13.0))
+                                .border_b_1()
+                                .border_color(pal.divider)
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(10.0))
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(
+                                            div()
+                                                .size(px(30.0))
+                                                .flex_shrink_0()
+                                                .rounded(px(8.0))
+                                                .bg(pal.accent_soft)
+                                                .border_1()
+                                                .border_color(pal.accent_border)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(
+                                                    lucide_svg("mouse", 15.0)
+                                                        .text_color(pal.accent_text),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(14.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
+                                                .child(if is_edit {
+                                                    "编辑手势规则"
+                                                } else {
+                                                    "新建手势规则"
+                                                }),
+                                        )
+                                        .child(micro_tag(
+                                            gesture_profile_display_name(&active_profile_name),
+                                            false,
+                                            pal,
+                                        ))
+                                        .when(!prev_pfx.is_empty(), |r| {
+                                            r.child(micro_tag(prev_pfx.clone(), false, pal))
+                                        })
+                                        .when(!cur_code_preview.trim().is_empty(), |r| {
+                                            r.child(micro_tag(prev_track.clone(), true, pal))
+                                        }),
+                                )
+                                .child(
+                                    icon_button("gst-ed-cancel", "x", "关闭 (Esc)", 28.0)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.close_gesture_editor(cx);
+                                        })),
+                                ),
+                        )
+                        // ── 独立垂直平滑滚轴正文区（永不裁切、列表位置丝毫不受影响） ──
+                        .child(
+                            v_flex()
+                                .id("gst-editor-modal-body")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scrollbar()
+                                .p(px(18.0))
+                                .gap(px(14.0))
+                                // ── 第 1 步：手势轨迹绘制与实时动态预览舞台 ──
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .p(px(13.0))
+                                        .rounded(px(10.0))
+                                        .bg(pal.surface_bg)
+                                        .border_1()
+                                        .border_color(if is_screen_recording {
+                                            pal.accent
+                                        } else {
+                                            pal.border_hairline
+                                        })
+                                        .flex()
+                                        .when(is_narrow, |d| d.flex_col())
+                                        .when(!is_narrow, |d| d.flex_row().items_center())
+                                        .gap(px(14.0))
+                                        // 左侧：192×100 GPU 演播室动态手势预览舞台
+                                        .child(render_gesture_stroke_preview(
+                                            SharedString::from(format!(
+                                                "gst-ed-stage-{}",
+                                                cur_code_preview
+                                            )),
+                                            &cur_code_preview,
+                                            GesturePreviewOptions {
+                                                width: 192.0,
+                                                height: 100.0,
+                                                animate: true,
+                                                dimmed: false,
+                                                highlighted: is_screen_recording,
+                                                show_studio_grid: true,
+                                            },
+                                            pal,
+                                        ))
+                                        // 右侧：屏幕直接绘制主控区
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    v_flex()
+                                                        .gap(px(3.0))
+                                                        .child(
+                                                            h_flex()
+                                                                .gap(px(8.0))
+                                                                .items_center()
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(13.2))
+                                                                        .font_weight(
+                                                                            FontWeight::SEMIBOLD,
+                                                                        )
+                                                                        .text_color(pal.text_primary)
+                                                                        .child("1. 录制手势轨迹"),
+                                                                )
+                                                                .when(is_screen_recording, |r| {
+                                                                    r.child(pulsing_status_pill(
+                                                                        "gst-scr-rec-pill",
+                                                                        pal.accent,
+                                                                        "等待屏幕绘制",
+                                                                        pal,
+                                                                    ))
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.0))
+                                                                .line_height(px(18.0))
+                                                                .text_color(pal.text_muted)
+                                                                .child(if is_screen_recording {
+                                                                    "请在屏幕任意位置按住右键/中键/侧键划出轨迹，或贴近四条屏幕边缘滚动滚轮/单击（按 Esc 取消）"
+                                                                } else {
+                                                                    "点击下方按钮后，可在屏幕任意位置或四条边缘直接划出轨迹录入"
+                                                                }),
+                                                        ),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .gap(px(8.0))
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .child(if is_screen_recording {
+                                                            std_button(
+                                                                "gst-cancel-screen-rec",
+                                                                "取消屏幕录制 (Esc)",
+                                                                BTN_H_STANDARD,
+                                                            )
+                                                            .outline()
+                                                            .icon(t3k_btn_icon("x"))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.ui_flags.insert(
+                                                                    "gst_screen_recording".into(),
+                                                                    false,
+                                                                );
+                                                                if is_ipc_connected() {
+                                                                    call_rpc_fire_and_forget(
+                                                                        "settings",
+                                                                        "gesture.cancelScreenRecord",
+                                                                        json!({}),
+                                                                    );
+                                                                }
+                                                                cx.notify();
+                                                            }))
+                                                        } else {
+                                                            std_button(
+                                                                "gst-start-screen-rec",
+                                                                "在屏幕上直接绘制手势",
+                                                                BTN_H_STANDARD,
+                                                            )
+                                                            .primary()
+                                                            .icon(t3k_btn_icon("mouse"))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                if !is_ipc_connected() {
+                                                                    this.toast_text = Some((
+                                                                        "请从主程序启动以使用屏幕原生手势录制；当前可展开下方手动微调".into(),
+                                                                        true,
+                                                                    ));
+                                                                    this.ui_flags.insert(
+                                                                        "gst_manual_tweak_open".into(),
+                                                                        true,
+                                                                    );
+                                                                    cx.notify();
+                                                                    return;
+                                                                }
+                                                                this.ui_flags.insert(
+                                                                    "gst_screen_recording".into(),
+                                                                    true,
+                                                                );
+                                                                call_rpc_fire_and_forget(
+                                                                    "settings",
+                                                                    "gesture.startScreenRecord",
+                                                                    json!({}),
+                                                                );
+                                                                this.toast_text = Some((
+                                                                    "已开启屏幕录制：请直接在屏幕任意位置或边缘划出手势 / 滚轮（Esc 取消）".into(),
+                                                                    false,
+                                                                ));
+                                                                cx.notify();
+                                                            }))
+                                                        })
+                                                        .child(
+                                                            std_button(
+                                                                "gst-toggle-manual-tweak",
+                                                                if manual_tweak_open {
+                                                                    "收起手动微调"
+                                                                } else {
+                                                                    "手动微调按键 / 边缘 / 方向"
+                                                                },
+                                                                BTN_H_STANDARD,
+                                                            )
+                                                            .ghost()
+                                                            .icon(t3k_btn_icon(if manual_tweak_open {
+                                                                "chevron-up"
+                                                            } else {
+                                                                "sliders-horizontal"
+                                                            }))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                let cur = this
+                                                                    .ui_flags
+                                                                    .get("gst_manual_tweak_open")
+                                                                    .copied()
+                                                                    .unwrap_or(false);
+                                                                this.ui_flags.insert(
+                                                                    "gst_manual_tweak_open".into(),
+                                                                    !cur,
+                                                                );
+                                                                cx.notify();
+                                                            })),
+                                                        ),
+                                                ),
+                                        ),
+                                )
+                                // 冲突 / 前缀冲突实时告警横幅
+                                .when_some(exact_conflict, |box_c, conflict_name| {
+                                    box_c.child(notice_banner(
+                                        "circle-alert",
+                                        pal.danger,
+                                        format!("手势轨迹冲突：与现有规则「{conflict_name}」完全重合"),
+                                        "继续保存将覆盖该条同名轨迹的映射；如不希望覆盖，请重新在屏幕绘制或微调触发按键/边缘。",
+                                        pal,
+                                    ))
+                                })
+                                .when(!prefix_conflicts.is_empty(), |box_c| {
+                                    let joined = prefix_conflicts.join("、");
+                                    box_c.child(notice_banner(
+                                        "info",
+                                        pal.warning,
+                                        "检测到手势前缀重叠",
+                                        format!("与以下规则互为前缀：{joined}。若任意一条开启「即时触发」，短轨迹可能会在划完长轨迹前提前触发。"),
+                                        pal,
+                                    ))
+                                })
+                                // 可折叠手动微调抽屉（默认收起，按需展开）
+                                .when(manual_tweak_open, |box_c| {
+                                    box_c.child(
+                                        v_flex()
+                                            .p(px(12.0))
+                                            .rounded(px(9.0))
+                                            .bg(pal.surface_bg)
+                                            .border_1()
+                                            .border_color(pal.border_hairline)
+                                            .gap(px(9.0))
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(5.0))
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.8))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.text_muted)
+                                                            .child("触发前缀："),
+                                                    )
+                                                    .children(btn_chips.iter().map(|(bid, blbl)| {
+                                                        let cin = code_in_1.clone();
+                                                        let b = *bid;
+                                                        selectable_chip(
+                                                            SharedString::from(format!("gst-pfx-b-{bid}")),
+                                                            *blbl,
+                                                            cur_btn == *bid,
+                                                            pal,
+                                                        )
+                                                        .on_click(cx.listener(move |_, _, window, cx| {
+                                                            let cur = cin.read(cx).value().to_string();
+                                                            let next = set_gesture_code_prefix(&cur, None, Some(b), None);
+                                                            cin.update(cx, |s, cx| s.set_value(next, window, cx));
+                                                            cx.notify();
+                                                        }))
+                                                    }))
+                                                    .children(edge_chips.iter().enumerate().map(|(ei, (eopt, elbl))| {
+                                                        let cin = code_in_1.clone();
+                                                        let eo = *eopt;
+                                                        selectable_chip(
+                                                            SharedString::from(format!("gst-pfx-e-{ei}")),
+                                                            *elbl,
+                                                            cur_edge == *eopt,
+                                                            pal,
+                                                        )
+                                                        .on_click(cx.listener(move |_, _, window, cx| {
+                                                            let cur = cin.read(cx).value().to_string();
+                                                            let next = set_gesture_code_prefix(&cur, Some(eo), None, None);
+                                                            cin.update(cx, |s, cx| s.set_value(next, window, cx));
+                                                            cx.notify();
+                                                        }))
+                                                    }))
+                                                    .children(["Ctrl", "Alt", "Shift"].into_iter().map(|m| {
+                                                        let cin = code_in_1.clone();
+                                                        selectable_chip(
+                                                            SharedString::from(format!("gst-pfx-m-{m}")),
+                                                            m,
+                                                            cur_mods.contains(&m),
+                                                            pal,
+                                                        )
+                                                        .on_click(cx.listener(move |_, _, window, cx| {
+                                                            let cur = cin.read(cx).value().to_string();
+                                                            let next = set_gesture_code_prefix(&cur, None, None, Some(m));
+                                                            cin.update(cx, |s, cx| s.set_value(next, window, cx));
+                                                            cx.notify();
+                                                        }))
+                                                    })),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(5.0))
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .children(dir_chips.iter().map(|(tok, lbl)| {
+                                                        let cin = code_in_2.clone();
+                                                        let t = *tok;
+                                                        std_button(
+                                                            SharedString::from(format!("gst-dir-{tok}")),
+                                                            *lbl,
+                                                            BTN_H_COMPACT,
+                                                        )
+                                                        .outline()
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                            let cur = cin.read(cx).value().to_string();
+                                                            match append_gesture_direction(&cur, t) {
+                                                                Ok(next) => {
+                                                                    cin.update(cx, |s, cx| s.set_value(next, window, cx));
+                                                                }
+                                                                Err(reason) => {
+                                                                    this.toast_text = Some((reason.into(), true));
+                                                                }
+                                                            }
+                                                            cx.notify();
+                                                        }))
+                                                    }))
+                                                    .child(
+                                                        std_button("gst-dir-pop", "退格", BTN_H_COMPACT)
+                                                            .outline()
+                                                            .icon(t3k_btn_icon("rotate-ccw"))
+                                                            .on_click(cx.listener(move |_, _, window, cx| {
+                                                                let cur = code_in_pop.read(cx).value().to_string();
+                                                                let next = pop_gesture_direction(&cur);
+                                                                code_in_pop.update(cx, |s, cx| s.set_value(next, window, cx));
+                                                                cx.notify();
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        std_button("gst-dir-clear", "清空", BTN_H_COMPACT)
+                                                            .ghost()
+                                                            .on_click(cx.listener(move |_, _, window, cx| {
+                                                                code_in_3.update(cx, |s, cx| s.set_value("", window, cx));
+                                                                cx.notify();
+                                                            })),
+                                                    ),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(5.0))
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.8))
+                                                            .text_color(pal.text_muted)
+                                                            .child("常用边缘预设："),
+                                                    )
+                                                    .children(trigger_presets.iter().enumerate().map(|(pi, (pcode, plbl))| {
+                                                        let cin = code_in_preset.clone();
+                                                        let pc = (*pcode).to_string();
+                                                        std_button(
+                                                            SharedString::from(format!("gst-tpre-{pi}")),
+                                                            *plbl,
+                                                            BTN_H_COMPACT,
+                                                        )
+                                                        .ghost()
+                                                        .on_click(cx.listener(move |_, _, window, cx| {
+                                                            cin.update(cx, |s, cx| s.set_value(pc.clone(), window, cx));
+                                                            cx.notify();
+                                                        }))
+                                                    })),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(8.0))
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.8))
+                                                            .text_color(pal.text_muted)
+                                                            .child("原始编码："),
+                                                    )
+                                                    .child(div().flex_1().child(Input::new(&gst_code_inp).cleanable(true)))
+                                                    .when(!track_segs.is_empty(), |r| {
+                                                        r.child(micro_tag(format!("{}/8 段", track_segs.len()), false, pal))
+                                                    }),
+                                            ),
+                                    )
+                                })
+                                // ── 第 2 步：设置触发动作与名称 ──
+                                .child(
+                                    v_flex()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.2))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
+                                                .child("2. 设置触发动作与名称"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .when(is_narrow, |d| d.flex_col())
+                                                .when(!is_narrow, |d| d.flex_row())
+                                                .gap(px(8.0))
+                                                .child(div().flex_1().child(Input::new(&gst_name_inp).cleanable(true)))
+                                                .child(div().flex_1().child(Input::new(&gst_desc_inp).cleanable(true))),
+                                        )
+                                        .child(
+                                            h_flex().child(
+                                                segmented_track(pal)
+                                                    .flex_wrap()
+                                                    .children(action_types.iter().map(|(tid, lbl)| {
+                                                        let active = cur_atype == *tid;
+                                                        let next_t = *tid;
+                                                        segmented_item(
+                                                            SharedString::from(format!("gst-at-{tid}")),
+                                                            *lbl,
+                                                            active,
+                                                            26.0,
+                                                            pal,
+                                                        )
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.gesture_edit_action_type = next_t;
+                                                            cx.notify();
+                                                        }))
+                                                    })),
+                                            ),
+                                        )
+                                        // 5 类动作完整参数区
+                                        .child(match cur_atype {
+                                            0 => {
+                                                let quick_ks: &[&'static str] = &[
+                                                    "Alt+Left", "Alt+Right", "Ctrl+W", "Ctrl+Shift+T",
+                                                    "Ctrl+T", "Ctrl+C", "Ctrl+V", "Win+D", "Win+Tab", "Alt+F4",
+                                                ];
+                                                v_flex()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(8.0))
+                                                            .items_center()
+                                                            .child(div().flex_1().child(Input::new(&gst_ks_inp).cleanable(true)))
+                                                            .child(
+                                                                std_button(
+                                                                    "gst-rec-hk",
+                                                                    if hk_recording_gst { "请按键... (Esc取消)" } else { "录制按键" },
+                                                                    BTN_H_STANDARD,
+                                                                )
+                                                                .when(hk_recording_gst, |b| b.primary())
+                                                                .when(!hk_recording_gst, |b| b.outline())
+                                                                .icon(t3k_btn_icon("keyboard"))
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    if this.inline_hotkey_target.as_deref() == Some("gst-hotkey") {
+                                                                        this.cancel_hotkey_recording(cx);
+                                                                    } else {
+                                                                        this.begin_inline_hotkey_recording("gst-hotkey", true, cx);
+                                                                    }
+                                                                })),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        v_flex()
+                                                            .gap(px(5.0))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(11.8))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_muted)
+                                                                    .child("常用快捷预设（点击一键填入）："),
+                                                            )
+                                                            .child(
+                                                                h_flex()
+                                                                    .gap(px(6.0))
+                                                                    .flex_wrap()
+                                                                    .children(quick_ks.iter().enumerate().map(|(ki, k)| {
+                                                                        let ksin = ks_in_quick.clone();
+                                                                        let ks_val = (*k).to_string();
+                                                                        clickable_kbd_preset_pill(
+                                                                            SharedString::from(format!("gst-qks-{ki}")),
+                                                                            k,
+                                                                            false,
+                                                                            pal,
+                                                                        )
+                                                                        .on_click(cx.listener(move |_, _, window, cx| {
+                                                                            ksin.update(cx, |s, cx| s.set_value(ks_val.clone(), window, cx));
+                                                                            cx.notify();
+                                                                        }))
+                                                                    })),
+                                                            ),
+                                                    )
+                                                    .into_any_element()
+                                            }
+                                            2 => v_flex()
+                                                .gap(px(8.0))
+                                                .when_some(gst_builtin_picker_el, |c, el| c.child(el))
+                                                .when(cur_bcmd_id == 39 || cur_bcmd_id == 40, |c| {
+                                                    c.child(div().w_full().child(Input::new(&gst_bparam_inp).cleanable(true)))
+                                                })
+                                                .into_any_element(),
+                                            3 => {
+                                                let run_modes: &[(&'static str, &'static str)] = &[
+                                                    ("activate_or_run", "激活已有窗口或启动"),
+                                                    ("toggle_or_run", "显隐切换（已前台则最小化）"),
+                                                    ("always_new", "每次新建实例"),
+                                                ];
+                                                v_flex()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .when(is_narrow, |d| d.flex_col())
+                                                            .when(!is_narrow, |d| d.flex_row())
+                                                            .gap(px(8.0))
+                                                            .child(div().flex_1().child(Input::new(&gst_ppath_inp).cleanable(true)))
+                                                            .child(div().flex_1().child(Input::new(&gst_pargs_inp).cleanable(true))),
+                                                    )
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(8.0))
+                                                            .items_center()
+                                                            .flex_wrap()
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(12.0))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_muted)
+                                                                    .child("运行模式 (runMode)："),
+                                                            )
+                                                            .child(
+                                                                segmented_track(pal).flex_wrap().children(run_modes.iter().map(|(mid, mlbl)| {
+                                                                    let next_m = (*mid).to_string();
+                                                                    segmented_item(
+                                                                        SharedString::from(format!("gst-rmode-{mid}")),
+                                                                        *mlbl,
+                                                                        run_mode_now == *mid,
+                                                                        24.0,
+                                                                        pal,
+                                                                    )
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        this.ui_strings.insert("gst_edit_run_mode".into(), next_m.clone());
+                                                                        cx.notify();
+                                                                    }))
+                                                                })),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .when(is_narrow, |d| d.flex_col())
+                                                            .when(!is_narrow, |d| d.flex_row())
+                                                            .gap(px(8.0))
+                                                            .child(div().flex_1().child(Input::new(&gst_match_cmd_inp).cleanable(true)))
+                                                            .child(div().flex_1().child(Input::new(&gst_match_title_inp).cleanable(true))),
+                                                    )
+                                                    .into_any_element()
+                                            }
+                                            4 => {
+                                                let win_styles: &[(&'static str, &'static str)] = &[
+                                                    ("keep_open", "执行后保持窗口 (可留空命令)"),
+                                                    ("normal", "正常窗口执行完关闭"),
+                                                    ("hidden", "后台静默隐藏"),
+                                                ];
+                                                let wd_modes: &[(&'static str, &'static str)] = &[
+                                                    ("context_window", "当前窗口目录"),
+                                                    ("custom", "自定义工作目录"),
+                                                    ("user_home", "用户主目录"),
+                                                ];
+                                                let vars: &[(&'static str, &'static str)] = &[
+                                                    ("{{dir}}", "当前目录"),
+                                                    ("{{file}}", "选中文件"),
+                                                    ("{{title}}", "窗口标题"),
+                                                    ("{{exe}}", "进程路径"),
+                                                    ("{{clipboard}}", "剪贴板"),
+                                                ];
+                                                v_flex()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(6.0))
+                                                            .flex_wrap()
+                                                            .items_center()
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(12.0))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_muted)
+                                                                    .child("一键模板："),
+                                                            )
+                                                            .children([
+                                                                ("open_wt", "在此打开终端", "powershell", "keep_open", "context_window", true, ""),
+                                                                ("open_cmd", "在此打开 CMD", "cmd", "keep_open", "context_window", false, ""),
+                                                                ("copy_dir", "复制当前目录路径", "powershell", "hidden", "context_window", false, "Set-Clipboard -Value '{{dir}}'"),
+                                                            ].into_iter().map(|(tid, tlbl, t_sh, t_st, t_wd, t_wt, t_cmd)| {
+                                                                let sc = scmd_in_tpl.clone();
+                                                                let ni = name_in_tpl.clone();
+                                                                std_button(
+                                                                    SharedString::from(format!("gst-sh-tpl-{tid}")),
+                                                                    tlbl,
+                                                                    BTN_H_COMPACT,
+                                                                )
+                                                                .outline()
+                                                                .icon(t3k_btn_icon("terminal"))
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.ui_strings.insert("gst_edit_shell_type".into(), t_sh.into());
+                                                                    this.ui_strings.insert("gst_edit_shell_style".into(), t_st.into());
+                                                                    this.ui_strings.insert("gst_edit_shell_wdmode".into(), t_wd.into());
+                                                                    this.ui_flags.insert("gst_edit_shell_wt".into(), t_wt);
+                                                                    this.ui_flags.insert("gst_edit_shell_admin".into(), false);
+                                                                    sc.update(cx, |s, cx| s.set_value(t_cmd, window, cx));
+                                                                    if ni.read(cx).value().trim().is_empty() {
+                                                                        ni.update(cx, |s, cx| s.set_value(tlbl, window, cx));
+                                                                    }
+                                                                    this.toast_text = Some((format!("已套用 Shell 模板：{tlbl}"), false));
+                                                                    cx.notify();
+                                                                }))
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(8.0))
+                                                            .flex_wrap()
+                                                            .items_center()
+                                                            .child(
+                                                                segmented_track(pal).children(["powershell", "cmd", "pwsh"].into_iter().map(|sh| {
+                                                                    let next_sh = sh.to_string();
+                                                                    segmented_item(
+                                                                        SharedString::from(format!("gst-sh-eng-{sh}")),
+                                                                        sh,
+                                                                        shell_type_now == sh,
+                                                                        24.0,
+                                                                        pal,
+                                                                    )
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        this.ui_strings.insert("gst_edit_shell_type".into(), next_sh.clone());
+                                                                        cx.notify();
+                                                                    }))
+                                                                })),
+                                                            )
+                                                            .child(
+                                                                segmented_track(pal).flex_wrap().children(win_styles.iter().map(|(st_id, st_lbl)| {
+                                                                    let next_st = (*st_id).to_string();
+                                                                    segmented_item(
+                                                                        SharedString::from(format!("gst-sh-sty-{st_id}")),
+                                                                        *st_lbl,
+                                                                        shell_style_now == *st_id,
+                                                                        24.0,
+                                                                        pal,
+                                                                    )
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        this.ui_strings.insert("gst_edit_shell_style".into(), next_st.clone());
+                                                                        cx.notify();
+                                                                    }))
+                                                                })),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(8.0))
+                                                            .flex_wrap()
+                                                            .items_center()
+                                                            .child(
+                                                                segmented_track(pal).children(wd_modes.iter().map(|(wm_id, wm_lbl)| {
+                                                                    let next_wm = (*wm_id).to_string();
+                                                                    segmented_item(
+                                                                        SharedString::from(format!("gst-sh-wdm-{wm_id}")),
+                                                                        *wm_lbl,
+                                                                        shell_wdmode_now == *wm_id,
+                                                                        24.0,
+                                                                        pal,
+                                                                    )
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        this.ui_strings.insert("gst_edit_shell_wdmode".into(), next_wm.clone());
+                                                                        cx.notify();
+                                                                    }))
+                                                                })),
+                                                            )
+                                                            .when(shell_wdmode_now == "custom", |r| {
+                                                                r.child(div().flex_1().min_w(px(200.0)).child(Input::new(&gst_sdir_inp).cleanable(true)))
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(14.0))
+                                                            .flex_wrap()
+                                                            .items_center()
+                                                            .child(
+                                                                h_flex()
+                                                                    .gap(px(6.0))
+                                                                    .items_center()
+                                                                    .child(
+                                                                        Switch::new("gst-sh-wt-sw")
+                                                                            .checked(shell_use_wt_now)
+                                                                            .on_change(cx.listener(|this, v, _, cx| {
+                                                                                this.ui_flags.insert("gst_edit_shell_wt".into(), *v);
+                                                                                cx.notify();
+                                                                            })),
+                                                                    )
+                                                                    .child(div().text_size(px(12.2)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("优先在 Windows Terminal 中打开")),
+                                                            )
+                                                            .child(
+                                                                h_flex()
+                                                                    .gap(px(6.0))
+                                                                    .items_center()
+                                                                    .child(
+                                                                        Switch::new("gst-sh-admin-sw")
+                                                                            .checked(shell_admin_now)
+                                                                            .on_change(cx.listener(|this, v, _, cx| {
+                                                                                this.ui_flags.insert("gst_edit_shell_admin".into(), *v);
+                                                                                cx.notify();
+                                                                            })),
+                                                                    )
+                                                                    .child(div().text_size(px(12.2)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("以管理员权限运行 (UAC)")),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(5.0))
+                                                            .flex_wrap()
+                                                            .items_center()
+                                                            .child(div().text_size(px(11.8)).text_color(pal.text_muted).child("插入上下文变量："))
+                                                            .children(vars.iter().enumerate().map(|(vi, (tok, vdesc))| {
+                                                                let sc = scmd_in_var.clone();
+                                                                let tok_s = *tok;
+                                                                std_button(
+                                                                    SharedString::from(format!("gst-sh-var-{vi}")),
+                                                                    format!("{tok} {vdesc}"),
+                                                                    BTN_H_COMPACT,
+                                                                )
+                                                                .outline()
+                                                                .on_click(cx.listener(move |_, _, window, cx| {
+                                                                    let cur = sc.read(cx).value().to_string();
+                                                                    let next = if cur.is_empty() || cur.ends_with([' ', '\n', '\'']) {
+                                                                        format!("{cur}{tok_s}")
+                                                                    } else {
+                                                                        format!("{cur} {tok_s}")
+                                                                    };
+                                                                    sc.update(cx, |s, cx| s.set_value(next, window, cx));
+                                                                    cx.notify();
+                                                                }))
+                                                            })),
+                                                    )
+                                                    .child(Textarea::new(&gst_scmd_area))
+                                                    .into_any_element()
+                                            }
+                                            _ => v_flex()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .flex_wrap()
+                                                        .gap(px(6.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.0))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_muted)
+                                                                .child("Lua 本地自动化脚本（可调用 t3k.* 全量宿主接口）"),
+                                                        )
+                                                        .child(micro_tag("保留完整 11 项宿主权限声明", true, pal)),
+                                                )
+                                                .child(Textarea::new(&gst_lua_area))
+                                                .into_any_element(),
+                                        }),
+                                ),
+                        )
+                        // ── 固定底栏：即时触发 / 静默执行开关 + 取消 & 保存按钮（始终清晰可见） ──
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .px(px(18.0))
+                                .py(px(12.0))
+                                .bg(pal.surface_bg)
+                                .border_t_1()
+                                .border_color(pal.divider)
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(10.0))
+                                .child(
+                                    h_flex()
+                                        .gap(px(14.0))
+                                        .flex_wrap()
+                                        .items_center()
+                                        .child(
+                                            h_flex()
+                                                .gap(px(6.0))
+                                                .items_center()
+                                                .child(
+                                                    Switch::new("gst-ed-instant")
+                                                        .checked(self.gesture_edit_instant)
+                                                        .on_change(cx.listener(|this, v, _, cx| {
+                                                            this.gesture_edit_instant = *v;
+                                                            cx.notify();
+                                                        })),
+                                                )
+                                                .child(div().text_size(px(12.2)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("即时触发")),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .gap(px(6.0))
+                                                .items_center()
+                                                .child(
+                                                    Switch::new("gst-ed-silent")
+                                                        .checked(self.gesture_edit_silent)
+                                                        .on_change(cx.listener(|this, v, _, cx| {
+                                                            this.gesture_edit_silent = *v;
+                                                            cx.notify();
+                                                        })),
+                                                )
+                                                .child(div().text_size(px(12.2)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("静默执行不弹提示")),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .child(
+                                            std_button("gst-ed-footer-cancel", "取消", BTN_H_STANDARD)
+                                                .outline()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.close_gesture_editor(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            std_button(
+                                                "gst-ed-save",
+                                                if is_edit { "保存修改" } else { "添加到当前配置" },
+                                                BTN_H_STANDARD,
+                                            )
+                                            .primary()
+                                            .icon(t3k_btn_icon("check"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let code = code_in_save.read(cx).value().trim().to_string();
+                                                if code.is_empty() {
+                                                    this.toast_text = Some((
+                                                        "请先在屏幕绘制或输入手势轨迹编码（如 D-R / Middle+L）".into(),
+                                                        true,
+                                                    ));
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                let raw_name = name_in_save.read(cx).value().trim().to_string();
+                                                let desc = desc_in_save.read(cx).value().trim().to_string();
+                                                let atype = this.gesture_edit_action_type;
+                                                let action_obj = match atype {
+                                                    0 => {
+                                                        let ks = ks_in_save.read(cx).value().trim().to_string();
+                                                        if ks.is_empty() {
+                                                            this.toast_text = Some((
+                                                                "请填写或录制要模拟发送的快捷键组合".into(),
+                                                                true,
+                                                            ));
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        let nm = if raw_name.is_empty() { ks.clone() } else { raw_name };
+                                                        json!({
+                                                            "type": 0,
+                                                            "name": nm,
+                                                            "description": desc,
+                                                            "keyStroke": ks,
+                                                        })
+                                                    }
+                                                    1 => {
+                                                        let lua = lua_in_save.read(cx).value().trim().to_string();
+                                                        if lua.is_empty() {
+                                                            this.toast_text = Some(("请填写要执行的 Lua 脚本代码".into(), true));
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        let nm = if raw_name.is_empty() {
+                                                            "Lua 自动化脚本".to_string()
+                                                        } else {
+                                                            raw_name
+                                                        };
+                                                        let perms = this
+                                                            .ui_values
+                                                            .get("gst_edit_lua_perms")
+                                                            .and_then(Value::as_array)
+                                                            .filter(|a| !a.is_empty())
+                                                            .cloned()
+                                                            .map(Value::Array)
+                                                            .unwrap_or_else(|| json!(DEFAULT_LUA_PERMISSIONS));
+                                                        json!({
+                                                            "type": 1,
+                                                            "name": nm,
+                                                            "description": desc,
+                                                            "luaScript": lua,
+                                                            "permissions": perms,
+                                                        })
+                                                    }
+                                                    2 => {
+                                                        let b_str = bcmd_in_save.read(cx).value().trim().to_string();
+                                                        let Ok(b_idx) = b_str.parse::<i64>() else {
+                                                            this.toast_text = Some(("请选择或输入有效的内置命令编号（0-56）".into(), true));
+                                                            cx.notify();
+                                                            return;
+                                                        };
+                                                        if !(0..=56).contains(&b_idx) {
+                                                            this.toast_text = Some(("内置命令编号超出合法范围（0-56）".into(), true));
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        let bparam = bparam_in_save.read(cx).value().trim().to_string();
+                                                        let nm = if raw_name.is_empty() {
+                                                            builtin_command_label(b_idx).to_string()
+                                                        } else {
+                                                            raw_name
+                                                        };
+                                                        let mut obj = json!({
+                                                            "type": 2,
+                                                            "name": nm,
+                                                            "description": desc,
+                                                            "builtinCmd": b_idx,
+                                                        });
+                                                        if !bparam.is_empty() {
+                                                            if let Some(m) = obj.as_object_mut() {
+                                                                m.insert("builtinParam".into(), json!(bparam));
+                                                            }
+                                                        }
+                                                        obj
+                                                    }
+                                                    3 => {
+                                                        let ppath = ppath_in_save.read(cx).value().trim().to_string();
+                                                        if ppath.is_empty() {
+                                                            this.toast_text = Some(("请填写要运行的程序路径或命令名".into(), true));
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        let pargs = pargs_in_save.read(cx).value().trim().to_string();
+                                                        let mcmd = mcmd_in_save.read(cx).value().trim().to_string();
+                                                        let mtitle = mtitle_in_save.read(cx).value().trim().to_string();
+                                                        let rmode = this
+                                                            .ui_strings
+                                                            .get("gst_edit_run_mode")
+                                                            .cloned()
+                                                            .unwrap_or_else(|| "always_new".to_string());
+                                                        let nm = if raw_name.is_empty() { ppath.clone() } else { raw_name };
+                                                        let mut obj = json!({
+                                                            "type": 3,
+                                                            "name": nm,
+                                                            "description": desc,
+                                                            "programPath": ppath,
+                                                            "programArgs": pargs,
+                                                            "runMode": rmode,
+                                                        });
+                                                        if let Some(m) = obj.as_object_mut() {
+                                                            if !mcmd.is_empty() {
+                                                                m.insert("matchCmdLine".into(), json!(mcmd));
+                                                            }
+                                                            if !mtitle.is_empty() {
+                                                                m.insert("matchTitle".into(), json!(mtitle));
+                                                            }
+                                                        }
+                                                        obj
+                                                    }
+                                                    _ => {
+                                                        let scmd = scmd_in_save.read(cx).value().trim().to_string();
+                                                        let stype = this
+                                                            .ui_strings
+                                                            .get("gst_edit_shell_type")
+                                                            .cloned()
+                                                            .unwrap_or_else(|| "powershell".to_string());
+                                                        let sstyle = this
+                                                            .ui_strings
+                                                            .get("gst_edit_shell_style")
+                                                            .cloned()
+                                                            .unwrap_or_else(|| "keep_open".to_string());
+                                                        let swdmode = this
+                                                            .ui_strings
+                                                            .get("gst_edit_shell_wdmode")
+                                                            .cloned()
+                                                            .unwrap_or_else(|| "context_window".to_string());
+                                                        let sdir = sdir_in_save.read(cx).value().trim().to_string();
+                                                        let swt = *this.ui_flags.get("gst_edit_shell_wt").unwrap_or(&false);
+                                                        let sadmin = *this.ui_flags.get("gst_edit_shell_admin").unwrap_or(&false);
+                                                        if scmd.is_empty() && sstyle != "keep_open" {
+                                                            this.toast_text = Some((
+                                                                "非保持窗口模式下请填写要执行的 Shell 命令（或切换为 keep_open 直接打开终端）".into(),
+                                                                true,
+                                                            ));
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        let nm = if raw_name.is_empty() {
+                                                            if scmd.is_empty() {
+                                                                format!("打开 {stype} 终端")
+                                                            } else {
+                                                                "Shell 命令".to_string()
+                                                            }
+                                                        } else {
+                                                            raw_name
+                                                        };
+                                                        let mut obj = json!({
+                                                            "type": 4,
+                                                            "name": nm,
+                                                            "description": desc,
+                                                            "shellType": stype,
+                                                            "shellCommand": scmd,
+                                                            "shellWorkingDirMode": swdmode,
+                                                            "shellWindowStyle": sstyle,
+                                                            "shellRunAsAdmin": sadmin,
+                                                            "shellUseWindowsTerminal": swt,
+                                                        });
+                                                        if !sdir.is_empty() {
+                                                            if let Some(m) = obj.as_object_mut() {
+                                                                m.insert("shellWorkingDir".into(), json!(sdir));
+                                                            }
+                                                        }
+                                                        obj
+                                                    }
+                                                };
+
+                                                let mut next_mappings = mappings_for_save.clone();
+                                                let keep_enabled = this
+                                                    .gesture_editing_idx
+                                                    .and_then(|ei| next_mappings.get(ei))
+                                                    .and_then(|m| m.get("enabled"))
+                                                    .and_then(Value::as_bool)
+                                                    .unwrap_or(true);
+                                                let new_entry = json!({
+                                                    "enabled": keep_enabled,
+                                                    "instantExecute": this.gesture_edit_instant,
+                                                    "silentToast": this.gesture_edit_silent,
+                                                    "gestureCode": code,
+                                                    "action": action_obj,
+                                                });
+
+                                                if let Some(ei) = this.gesture_editing_idx.take() {
+                                                    if ei < next_mappings.len() {
+                                                        next_mappings[ei] = new_entry;
+                                                    } else {
+                                                        next_mappings.push(new_entry);
+                                                    }
+                                                } else if let Some(pos) = next_mappings.iter().position(|m| {
+                                                    m.get("gestureCode")
+                                                        .and_then(Value::as_str)
+                                                        .map(|c| c.eq_ignore_ascii_case(&code))
+                                                        .unwrap_or(false)
+                                                }) {
+                                                    next_mappings[pos] = new_entry;
+                                                } else {
+                                                    next_mappings.push(new_entry);
+                                                }
+
+                                                let next_triggers = if keep_enabled {
+                                                    ensure_trigger_enabled_for_code(&triggers_for_save, &code)
+                                                } else {
+                                                    triggers_for_save.clone()
+                                                };
+
+                                                this.close_gesture_editor(cx);
+                                                this.invoke_host_action_and_refresh(
+                                                    "gesture.updateProfile",
+                                                    json!({
+                                                        "name": prof_name_for_save,
+                                                        "mappings": next_mappings,
+                                                        "triggerStates": next_triggers,
+                                                    }),
+                                                    "已保存手势映射规则并自动启用对应触发源",
+                                                    "gesture",
+                                                    cx,
+                                                );
+                                            })),
+                                        ),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════
     // 2. 鼠标手势工作台 (gesture)
     //    - 彻底修复 Type 1 (Lua permissions + Textarea) / Type 3 (runMode+match*) / Type 4 (7项参数+变量+模板)
     //    - 8段防重轨迹 + 退格 + 实时冲突/前缀冲突警告 + 保存自动启用触发器 + 确认弹窗删除
@@ -4489,7 +5977,7 @@ impl SettingsAppView {
             window,
             cx,
         );
-        // 消费 C++ WGestures 2 全屏屏幕录制捕获结果：自动无损写入编码并即时触发预览动画
+        // 消费 C++ 屏幕手势录制捕获结果：自动无损写入编码并即时弹出居中编辑窗预览
         if let Some(captured) = self.ui_values.remove("gst_screen_record_captured") {
             if let Some(code_str) = captured
                 .get("code")
@@ -4502,16 +5990,6 @@ impl SettingsAppView {
                 self.gesture_editor_open = true;
             }
         }
-        let is_screen_recording = self
-            .ui_flags
-            .get("gst_screen_recording")
-            .copied()
-            .unwrap_or(false);
-        let manual_tweak_open = self
-            .ui_flags
-            .get("gst_manual_tweak_open")
-            .copied()
-            .unwrap_or(false);
         let gst_name_inp = self.get_or_create_input(
             "gst-edit-name",
             "动作显示名称（如 关闭标签页 / 区域截图）",
@@ -4693,53 +6171,6 @@ impl SettingsAppView {
             .unwrap_or_default();
         let running_procs = unique_running_processes(&self.open_windows);
 
-        // 预先构建 Type 2 的 51 项内置命令选择器（避免在子 closure 内重复借用 &mut self）
-        let cur_bcmd_id = gst_bcmd_inp
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<i64>()
-            .unwrap_or(-1);
-        let gst_builtin_picker_el = if self.gesture_editor_open && self.gesture_edit_action_type == 2 {
-            Some(self.render_builtin_command_picker(
-                "gst",
-                cur_bcmd_id,
-                Some(&gst_bparam_inp),
-                Some(&gst_bcmd_inp),
-                Some(&gst_name_inp),
-                None,
-                pal,
-                window,
-                cx,
-            ))
-        } else {
-            None
-        };
-
-        let run_mode_now = self
-            .ui_strings
-            .get("gst_edit_run_mode")
-            .cloned()
-            .unwrap_or_else(|| "always_new".to_string());
-        let shell_type_now = self
-            .ui_strings
-            .get("gst_edit_shell_type")
-            .cloned()
-            .unwrap_or_else(|| "powershell".to_string());
-        let shell_style_now = self
-            .ui_strings
-            .get("gst_edit_shell_style")
-            .cloned()
-            .unwrap_or_else(|| "keep_open".to_string());
-        let shell_wdmode_now = self
-            .ui_strings
-            .get("gst_edit_shell_wdmode")
-            .cloned()
-            .unwrap_or_else(|| "context_window".to_string());
-        let shell_use_wt_now = *self.ui_flags.get("gst_edit_shell_wt").unwrap_or(&false);
-        let shell_admin_now = *self.ui_flags.get("gst_edit_shell_admin").unwrap_or(&false);
-        let hk_recording_gst = self.inline_hotkey_target.as_deref() == Some("gst-hotkey");
-
         let cat_specs: &[(&'static str, &'static str)] = &[
             ("all", "全部"),
             ("right", "右键"),
@@ -4842,41 +6273,12 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 2. 分应用 Profile 切换（含桌面/任务栏快捷直达）+ 全量手势编辑器与列表
+            // 2. 分应用 Profile 切换（含桌面/任务栏快捷直达）+ 全量手势列表（新增/编辑统一走居中悬浮弹窗）
             .child({
-                let prof_name_for_save = active_profile_name.clone();
-                let mappings_for_save = mappings.clone();
-                let triggers_for_save = active_trigger_states.clone();
-                let cur_code_preview = gst_code_inp.read(cx).value().to_string();
-                let (prev_pfx, prev_track) = format_gesture_code_pretty(&cur_code_preview);
-                let (cur_edge, cur_btn, cur_mods, cur_bare) = parse_gesture_code_parts(&cur_code_preview);
-                let (exact_conflict, prefix_conflicts) =
-                    detect_gesture_conflicts(&cur_code_preview, &mappings, self.gesture_editing_idx);
-                let track_segs: Vec<String> = if matches!(cur_bare.as_str(), "" | "WHEELUP" | "WHEELDOWN" | "CLICK") {
-                    Vec::new()
-                } else {
-                    cur_bare
-                        .split('-')
-                        .filter(|s| !s.is_empty())
-                        .map(|seg| match seg {
-                            "U" => "↑",
-                            "D" => "↓",
-                            "L" => "←",
-                            "R" => "→",
-                            "UL" | "LU" => "↖",
-                            "UR" | "RU" => "↗",
-                            "DL" | "LD" => "↙",
-                            "DR" | "RD" => "↘",
-                            other => other,
-                        })
-                        .map(String::from)
-                        .collect()
-                };
-
                 elevated_card(pal)
                     .p(px(16.0))
                     .gap(px(12.0))
-                    // 顶栏：标题 + 新建手势按钮
+                    // 顶栏：标题 + 新建手势弹窗入口
                     .child(
                         h_flex()
                             .items_center()
@@ -4897,51 +6299,44 @@ impl SettingsAppView {
                             .child(
                                 std_button(
                                     "gst-toggle-editor",
-                                    if self.gesture_editor_open { "收起编辑器" } else { "录制新手势" },
+                                    "录制新手势",
                                     BTN_H_COMPACT,
                                 )
-                                .when(!self.gesture_editor_open, |b| b.primary())
-                                .when(self.gesture_editor_open, |b| b.outline())
-                                .icon(t3k_btn_icon(if self.gesture_editor_open { "x" } else { "plus" }))
+                                .primary()
+                                .icon(t3k_btn_icon("plus"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.gesture_editor_open = !this.gesture_editor_open;
                                     this.gesture_editing_idx = None;
-                                    if this.gesture_editor_open {
-                                        this.gesture_edit_action_type = 0;
-                                        this.gesture_edit_instant = false;
-                                        this.gesture_edit_silent = false;
-                                        this.ui_strings.insert("gst_edit_run_mode".into(), "always_new".into());
-                                        this.ui_strings.insert("gst_edit_shell_type".into(), "powershell".into());
-                                        this.ui_strings.insert("gst_edit_shell_style".into(), "keep_open".into());
-                                        this.ui_strings.insert("gst_edit_shell_wdmode".into(), "context_window".into());
-                                        this.ui_flags.insert("gst_edit_shell_wt".into(), false);
-                                        this.ui_flags.insert("gst_edit_shell_admin".into(), false);
-                                        this.ui_values.insert("gst_edit_lua_perms".into(), json!(DEFAULT_LUA_PERMISSIONS));
-                                        ed_code_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ed_name_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ed_desc_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ed_ks_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ed_bcmd_toggle.update(cx, |s, cx| s.set_value("10", window, cx));
-                                        ed_bparam_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ed_ppath_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ed_pargs_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ed_mcmd_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ed_mtitle_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ed_sdir_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ed_scmd_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        ed_lua_toggle.update(cx, |s, cx| s.set_value("", window, cx));
-                                        if is_ipc_connected() {
-                                            call_rpc_fire_and_forget(
-                                                "settings",
-                                                "gesture.setRecordingMode",
-                                                json!({ "recording": true }),
-                                            );
-                                        }
-                                    } else if is_ipc_connected() {
+                                    this.gesture_edit_action_type = 0;
+                                    this.gesture_edit_instant = false;
+                                    this.gesture_edit_silent = false;
+                                    this.ui_flags.insert("gst_screen_recording".into(), false);
+                                    this.ui_flags.insert("gst_manual_tweak_open".into(), false);
+                                    this.ui_strings.insert("gst_edit_run_mode".into(), "always_new".into());
+                                    this.ui_strings.insert("gst_edit_shell_type".into(), "powershell".into());
+                                    this.ui_strings.insert("gst_edit_shell_style".into(), "keep_open".into());
+                                    this.ui_strings.insert("gst_edit_shell_wdmode".into(), "context_window".into());
+                                    this.ui_flags.insert("gst_edit_shell_wt".into(), false);
+                                    this.ui_flags.insert("gst_edit_shell_admin".into(), false);
+                                    this.ui_values.insert("gst_edit_lua_perms".into(), json!(DEFAULT_LUA_PERMISSIONS));
+                                    ed_code_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                    ed_name_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                    ed_desc_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                    ed_ks_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                    ed_bcmd_toggle.update(cx, |s, cx| s.set_value("10", window, cx));
+                                    ed_bparam_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                    ed_ppath_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                    ed_pargs_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                    ed_mcmd_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                    ed_mtitle_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                    ed_sdir_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                    ed_scmd_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                    ed_lua_toggle.update(cx, |s, cx| s.set_value("", window, cx));
+                                    this.gesture_editor_open = true;
+                                    if is_ipc_connected() {
                                         call_rpc_fire_and_forget(
                                             "settings",
                                             "gesture.setRecordingMode",
-                                            json!({ "recording": false }),
+                                            json!({ "recording": true }),
                                         );
                                     }
                                     cx.notify();
@@ -4978,17 +6373,10 @@ impl SettingsAppView {
                                     this.gesture_active_profile_name = pname_clk.clone();
                                     this.selected_gesture_profile_idx = i;
                                     if this.gesture_editor_open {
-                                        this.gesture_editor_open = false;
-                                        this.gesture_editing_idx = None;
-                                        if is_ipc_connected() {
-                                            call_rpc_fire_and_forget(
-                                                "settings",
-                                                "gesture.setRecordingMode",
-                                                json!({ "recording": false }),
-                                            );
-                                        }
+                                        this.close_gesture_editor(cx);
+                                    } else {
+                                        cx.notify();
                                     }
-                                    cx.notify();
                                 }))
                             }))
                             // 特殊系统目标快捷入口：桌面 (special_desktop) 与任务栏 (special_taskbar)
@@ -5047,1167 +6435,6 @@ impl SettingsAppView {
                                     .child(Input::new(&gst_search_inp).cleanable(true)),
                             ),
                     )
-                    // 完整新增 / 编辑手势面板
-                    .when(self.gesture_editor_open, |col| {
-                        let code_in_1 = gst_code_inp.clone();
-                        let code_in_2 = gst_code_inp.clone();
-                        let code_in_3 = gst_code_inp.clone();
-                        let code_in_pop = gst_code_inp.clone();
-                        let code_in_preset = gst_code_inp.clone();
-                        let code_in_save = gst_code_inp.clone();
-                        let name_in_save = gst_name_inp.clone();
-                        let desc_in_save = gst_desc_inp.clone();
-                        let ks_in_quick = gst_ks_inp.clone();
-                        let ks_in_save = gst_ks_inp.clone();
-                        let bcmd_in_save = gst_bcmd_inp.clone();
-                        let bparam_in_save = gst_bparam_inp.clone();
-                        let ppath_in_save = gst_ppath_inp.clone();
-                        let pargs_in_save = gst_pargs_inp.clone();
-                        let mcmd_in_save = gst_match_cmd_inp.clone();
-                        let mtitle_in_save = gst_match_title_inp.clone();
-                        let sdir_in_save = gst_sdir_inp.clone();
-                        let scmd_in_var = gst_scmd_area.clone();
-                        let scmd_in_tpl = gst_scmd_area.clone();
-                        let scmd_in_save = gst_scmd_area.clone();
-                        let name_in_tpl = gst_name_inp.clone();
-                        let lua_in_save = gst_lua_area.clone();
-                        let cur_atype = self.gesture_edit_action_type;
-                        let is_edit = self.gesture_editing_idx.is_some();
-
-                        let edge_chips: &[(Option<&'static str>, &'static str)] = &[
-                            (None, "无边缘"),
-                            (Some("top"), "上边缘"),
-                            (Some("bottom"), "下边缘"),
-                            (Some("left"), "左边缘"),
-                            (Some("right"), "右边缘"),
-                        ];
-                        let btn_chips: &[(&'static str, &'static str)] = &[
-                            ("right", "右键"),
-                            ("middle", "中键"),
-                            ("x1", "侧键X1"),
-                            ("x2", "侧键X2"),
-                            ("left", "左键"),
-                        ];
-                        let dir_chips: &[(&'static str, &'static str)] = &[
-                            ("U", "↑ 上"),
-                            ("D", "↓ 下"),
-                            ("L", "← 左"),
-                            ("R", "→ 右"),
-                            ("UL", "↖ 左上"),
-                            ("UR", "↗ 右上"),
-                            ("DL", "↙ 左下"),
-                            ("DR", "↘ 右下"),
-                            ("WheelUp", "滚轮上"),
-                            ("WheelDown", "滚轮下"),
-                            ("Click", "单击"),
-                        ];
-                        let trigger_presets: &[(&'static str, &'static str)] = &[
-                            ("TopEdge+WheelUp", "上边缘滚轮上"),
-                            ("TopEdge+WheelDown", "上边缘滚轮下"),
-                            ("LeftEdge+WheelUp", "左边缘滚轮上"),
-                            ("LeftEdge+WheelDown", "左边缘滚轮下"),
-                            ("TopEdge+Middle+Click", "上边缘中键单击"),
-                            ("Middle+Click", "中键单击"),
-                        ];
-                        let action_types: &[(i64, &'static str)] = &[
-                            (0, "模拟快捷键"),
-                            (2, "内置命令 (51)"),
-                            (3, "启动程序"),
-                            (4, "Shell 命令"),
-                            (1, "Lua 脚本"),
-                        ];
-
-                        col.child(flat_divider(pal)).child(
-                            v_flex()
-                                .p(px(14.0))
-                                .rounded(px(11.0))
-                                .bg(pal.surface_elevated)
-                                .border_1()
-                                .border_color(if is_screen_recording {
-                                    pal.accent
-                                } else {
-                                    pal.border_subtle
-                                })
-                                .gap(px(12.0))
-                                // 编辑器顶部标题栏
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .flex_wrap()
-                                        .gap(px(8.0))
-                                        .child(
-                                            h_flex()
-                                                .gap(px(8.0))
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .text_size(px(13.6))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .child(if is_edit {
-                                                            "编辑手势规则"
-                                                        } else {
-                                                            "新建手势规则"
-                                                        }),
-                                                )
-                                                .when(!prev_pfx.is_empty(), |r| {
-                                                    r.child(micro_tag(prev_pfx.clone(), false, pal))
-                                                })
-                                                .when(!cur_code_preview.trim().is_empty(), |r| {
-                                                    r.child(micro_tag(prev_track.clone(), true, pal))
-                                                }),
-                                        )
-                                        .child(
-                                            std_button("gst-ed-cancel", "关闭", BTN_H_COMPACT)
-                                                .ghost()
-                                                .icon(t3k_btn_icon("x"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.gesture_editor_open = false;
-                                                    this.gesture_editing_idx = None;
-                                                    this.ui_flags
-                                                        .insert("gst_screen_recording".into(), false);
-                                                    this.ui_flags
-                                                        .insert("gst_manual_tweak_open".into(), false);
-                                                    if is_ipc_connected() {
-                                                        call_rpc_fire_and_forget(
-                                                            "settings",
-                                                            "gesture.cancelScreenRecord",
-                                                            json!({}),
-                                                        );
-                                                        call_rpc_fire_and_forget(
-                                                            "settings",
-                                                            "gesture.setRecordingMode",
-                                                            json!({ "recording": false }),
-                                                        );
-                                                    }
-                                                    cx.notify();
-                                                })),
-                                        ),
-                                )
-                                // ── 第 1 步：WGestures 2 风格「真·全屏直接绘制舞台」 + 动态预览画布 ──
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .p(px(12.0))
-                                        .rounded(px(10.0))
-                                        .bg(pal.surface_bg)
-                                        .border_1()
-                                        .border_color(if is_screen_recording {
-                                            pal.accent
-                                        } else {
-                                            pal.border_hairline
-                                        })
-                                        .flex()
-                                        .when(is_narrow, |d| d.flex_col())
-                                        .when(!is_narrow, |d| d.flex_row().items_center())
-                                        .gap(px(14.0))
-                                        // 左侧：192×100 GPU 演播室动态手势预览舞台（含微点阵背景 + 4 段丝滑流光）
-                                        .child(render_gesture_stroke_preview(
-                                            SharedString::from(format!(
-                                                "gst-ed-stage-{}",
-                                                cur_code_preview
-                                            )),
-                                            &cur_code_preview,
-                                            GesturePreviewOptions {
-                                                width: 192.0,
-                                                height: 100.0,
-                                                animate: true,
-                                                dimmed: false,
-                                                highlighted: is_screen_recording,
-                                                show_studio_grid: true,
-                                            },
-                                            pal,
-                                        ))
-                                        // 右侧：WGestures 2 屏幕直接绘制主控区
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap(px(8.0))
-                                                .child(
-                                                    v_flex()
-                                                        .gap(px(2.5))
-                                                        .child(
-                                                            h_flex()
-                                                                .gap(px(6.0))
-                                                                .items_center()
-                                                                .child(
-                                                                    div()
-                                                                        .text_size(px(13.0))
-                                                                        .font_weight(
-                                                                            FontWeight::SEMIBOLD,
-                                                                        )
-                                                                        .text_color(pal.text_primary)
-                                                                        .child("1. 录制手势轨迹（WGestures 2 屏幕直绘）"),
-                                                                )
-                                                                .when(is_screen_recording, |r| {
-                                                                    r.child(pulsing_status_pill(
-                                                                        "gst-scr-rec-pill",
-                                                                        pal.accent,
-                                                                        "全屏等待绘制中",
-                                                                        pal,
-                                                                    ))
-                                                                }),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(11.8))
-                                                                .line_height(px(17.5))
-                                                                .text_color(pal.text_muted)
-                                                                .child(if is_screen_recording {
-                                                                    "请在屏幕任意位置按住右键/中键/侧键划出轨迹，或贴近四条屏幕边缘滚动滚轮/单击（按 Esc 取消）"
-                                                                } else {
-                                                                    "无需局限在小画框内：点击下方按钮后，直接在真实桌面任意位置或四条屏幕边缘一划即可录入"
-                                                                }),
-                                                        ),
-                                                )
-                                                .child(
-                                                    h_flex()
-                                                        .gap(px(8.0))
-                                                        .flex_wrap()
-                                                        .items_center()
-                                                        .child(if is_screen_recording {
-                                                            std_button(
-                                                                "gst-cancel-screen-rec",
-                                                                "取消全屏录制 (Esc)",
-                                                                BTN_H_STANDARD,
-                                                            )
-                                                            .outline()
-                                                            .icon(t3k_btn_icon("x"))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.ui_flags.insert(
-                                                                    "gst_screen_recording".into(),
-                                                                    false,
-                                                                );
-                                                                if is_ipc_connected() {
-                                                                    call_rpc_fire_and_forget(
-                                                                        "settings",
-                                                                        "gesture.cancelScreenRecord",
-                                                                        json!({}),
-                                                                    );
-                                                                }
-                                                                cx.notify();
-                                                            }))
-                                                        } else {
-                                                            std_button(
-                                                                "gst-start-screen-rec",
-                                                                "在屏幕上直接绘制手势",
-                                                                BTN_H_STANDARD,
-                                                            )
-                                                            .primary()
-                                                            .icon(t3k_btn_icon("mouse"))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                if !is_ipc_connected() {
-                                                                    this.toast_text = Some((
-                                                                        "请从主程序启动以使用全屏原生手势录制；当前可展开下方手动微调".into(),
-                                                                        true,
-                                                                    ));
-                                                                    this.ui_flags.insert(
-                                                                        "gst_manual_tweak_open".into(),
-                                                                        true,
-                                                                    );
-                                                                    cx.notify();
-                                                                    return;
-                                                                }
-                                                                this.ui_flags.insert(
-                                                                    "gst_screen_recording".into(),
-                                                                    true,
-                                                                );
-                                                                call_rpc_fire_and_forget(
-                                                                    "settings",
-                                                                    "gesture.startScreenRecord",
-                                                                    json!({}),
-                                                                );
-                                                                this.toast_text = Some((
-                                                                    "已开启全屏录制：请直接在屏幕任意位置或边缘划出手势 / 滚轮（Esc 取消）".into(),
-                                                                    false,
-                                                                ));
-                                                                cx.notify();
-                                                            }))
-                                                        })
-                                                        .child(
-                                                            std_button(
-                                                                "gst-toggle-manual-tweak",
-                                                                if manual_tweak_open {
-                                                                    "收起手动微调"
-                                                                } else {
-                                                                    "手动微调按键 / 边缘 / 方向"
-                                                                },
-                                                                BTN_H_STANDARD,
-                                                            )
-                                                            .ghost()
-                                                            .icon(t3k_btn_icon(if manual_tweak_open {
-                                                                "chevron-up"
-                                                            } else {
-                                                                "sliders-horizontal"
-                                                            }))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                let cur = this
-                                                                    .ui_flags
-                                                                    .get("gst_manual_tweak_open")
-                                                                    .copied()
-                                                                    .unwrap_or(false);
-                                                                this.ui_flags.insert(
-                                                                    "gst_manual_tweak_open".into(),
-                                                                    !cur,
-                                                                );
-                                                                cx.notify();
-                                                            })),
-                                                        ),
-                                                ),
-                                        ),
-                                )
-                                // 冲突 / 前缀冲突实时告警横幅
-                                .when_some(exact_conflict, |box_c, conflict_name| {
-                                    box_c.child(notice_banner(
-                                        "circle-alert",
-                                        pal.danger,
-                                        format!("手势轨迹冲突：与现有规则「{conflict_name}」完全重合"),
-                                        "继续保存将覆盖该条同名轨迹的映射；如不希望覆盖，请重新在屏幕绘制或微调触发按键/边缘。",
-                                        pal,
-                                    ))
-                                })
-                                .when(!prefix_conflicts.is_empty(), |box_c| {
-                                    let joined = prefix_conflicts.join("、");
-                                    box_c.child(notice_banner(
-                                        "info",
-                                        pal.warning,
-                                        "检测到手势前缀重叠",
-                                        format!("与以下规则互为前缀：{joined}。若任意一条开启「即时触发」，短轨迹可能会在划完长轨迹前提前触发。"),
-                                        pal,
-                                    ))
-                                })
-                                // 可折叠手动微调抽屉（默认收起，彻底告别杂乱 30 按钮墙，极客按需展开）
-                                .when(manual_tweak_open, |box_c| {
-                                    box_c.child(
-                                        v_flex()
-                                            .p(px(11.0))
-                                            .rounded(px(9.0))
-                                            .bg(pal.surface_bg)
-                                            .border_1()
-                                            .border_color(pal.border_hairline)
-                                            .gap(px(9.0))
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(5.0))
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.8))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(pal.text_muted)
-                                                            .child("触发前缀："),
-                                                    )
-                                                    .children(btn_chips.iter().map(|(bid, blbl)| {
-                                                        let cin = code_in_1.clone();
-                                                        let b = *bid;
-                                                        selectable_chip(
-                                                            SharedString::from(format!("gst-pfx-b-{bid}")),
-                                                            *blbl,
-                                                            cur_btn == *bid,
-                                                            pal,
-                                                        )
-                                                        .on_click(cx.listener(move |_, _, window, cx| {
-                                                            let cur = cin.read(cx).value().to_string();
-                                                            let next = set_gesture_code_prefix(&cur, None, Some(b), None);
-                                                            cin.update(cx, |s, cx| s.set_value(next, window, cx));
-                                                            cx.notify();
-                                                        }))
-                                                    }))
-                                                    .children(edge_chips.iter().enumerate().map(|(ei, (eopt, elbl))| {
-                                                        let cin = code_in_1.clone();
-                                                        let eo = *eopt;
-                                                        selectable_chip(
-                                                            SharedString::from(format!("gst-pfx-e-{ei}")),
-                                                            *elbl,
-                                                            cur_edge == *eopt,
-                                                            pal,
-                                                        )
-                                                        .on_click(cx.listener(move |_, _, window, cx| {
-                                                            let cur = cin.read(cx).value().to_string();
-                                                            let next = set_gesture_code_prefix(&cur, Some(eo), None, None);
-                                                            cin.update(cx, |s, cx| s.set_value(next, window, cx));
-                                                            cx.notify();
-                                                        }))
-                                                    }))
-                                                    .children(["Ctrl", "Alt", "Shift"].into_iter().map(|m| {
-                                                        let cin = code_in_1.clone();
-                                                        selectable_chip(
-                                                            SharedString::from(format!("gst-pfx-m-{m}")),
-                                                            m,
-                                                            cur_mods.contains(&m),
-                                                            pal,
-                                                        )
-                                                        .on_click(cx.listener(move |_, _, window, cx| {
-                                                            let cur = cin.read(cx).value().to_string();
-                                                            let next = set_gesture_code_prefix(&cur, None, None, Some(m));
-                                                            cin.update(cx, |s, cx| s.set_value(next, window, cx));
-                                                            cx.notify();
-                                                        }))
-                                                    })),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(5.0))
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .children(dir_chips.iter().map(|(tok, lbl)| {
-                                                        let cin = code_in_2.clone();
-                                                        let t = *tok;
-                                                        std_button(
-                                                            SharedString::from(format!("gst-dir-{tok}")),
-                                                            *lbl,
-                                                            BTN_H_COMPACT,
-                                                        )
-                                                        .outline()
-                                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                                            let cur = cin.read(cx).value().to_string();
-                                                            match append_gesture_direction(&cur, t) {
-                                                                Ok(next) => {
-                                                                    cin.update(cx, |s, cx| s.set_value(next, window, cx));
-                                                                }
-                                                                Err(reason) => {
-                                                                    this.toast_text = Some((reason.into(), true));
-                                                                }
-                                                            }
-                                                            cx.notify();
-                                                        }))
-                                                    }))
-                                                    .child(
-                                                        std_button("gst-dir-pop", "退格", BTN_H_COMPACT)
-                                                            .outline()
-                                                            .icon(t3k_btn_icon("rotate-ccw"))
-                                                            .on_click(cx.listener(move |_, _, window, cx| {
-                                                                let cur = code_in_pop.read(cx).value().to_string();
-                                                                let next = pop_gesture_direction(&cur);
-                                                                code_in_pop.update(cx, |s, cx| s.set_value(next, window, cx));
-                                                                cx.notify();
-                                                            })),
-                                                    )
-                                                    .child(
-                                                        std_button("gst-dir-clear", "清空", BTN_H_COMPACT)
-                                                            .ghost()
-                                                            .on_click(cx.listener(move |_, _, window, cx| {
-                                                                code_in_3.update(cx, |s, cx| s.set_value("", window, cx));
-                                                                cx.notify();
-                                                            })),
-                                                    ),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(5.0))
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.6))
-                                                            .text_color(pal.text_muted)
-                                                            .child("常用边缘预设："),
-                                                    )
-                                                    .children(trigger_presets.iter().enumerate().map(|(pi, (pcode, plbl))| {
-                                                        let cin = code_in_preset.clone();
-                                                        let pc = (*pcode).to_string();
-                                                        std_button(
-                                                            SharedString::from(format!("gst-tpre-{pi}")),
-                                                            *plbl,
-                                                            BTN_H_COMPACT,
-                                                        )
-                                                        .ghost()
-                                                        .on_click(cx.listener(move |_, _, window, cx| {
-                                                            cin.update(cx, |s, cx| s.set_value(pc.clone(), window, cx));
-                                                            cx.notify();
-                                                        }))
-                                                    })),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(8.0))
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.6))
-                                                            .text_color(pal.text_muted)
-                                                            .child("原始编码："),
-                                                    )
-                                                    .child(div().flex_1().child(Input::new(&gst_code_inp).cleanable(true)))
-                                                    .when(!track_segs.is_empty(), |r| {
-                                                        r.child(micro_tag(format!("{}/8 段", track_segs.len()), false, pal))
-                                                    }),
-                                            ),
-                                    )
-                                })
-                                // ── 第 2 步：选择要执行的动作 + 名称备注 ──
-                                .child(
-                                    div()
-                                        .text_size(px(12.6))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text_primary)
-                                        .child("2. 设置触发动作与名称"),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .when(is_narrow, |d| d.flex_col())
-                                        .when(!is_narrow, |d| d.flex_row())
-                                        .gap(px(8.0))
-                                        .child(div().flex_1().child(Input::new(&gst_name_inp).cleanable(true)))
-                                        .child(div().flex_1().child(Input::new(&gst_desc_inp).cleanable(true))),
-                                )
-                                // 5 种动作类型分段选择（紧凑左对齐贴合内容，拒绝拉通留空）
-                                .child(
-                                    h_flex().child(
-                                        segmented_track(pal)
-                                            .flex_wrap()
-                                            .children(action_types.iter().map(|(tid, lbl)| {
-                                                let active = cur_atype == *tid;
-                                                let next_t = *tid;
-                                                segmented_item(
-                                                    SharedString::from(format!("gst-at-{tid}")),
-                                                    *lbl,
-                                                    active,
-                                                    25.0,
-                                                    pal,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.gesture_edit_action_type = next_t;
-                                                    cx.notify();
-                                                }))
-                                            })),
-                                    ),
-                                )
-                                // 5 类动作完整参数区（彻底修复 Type 1/3/4 数据保真）
-                                .child(match cur_atype {
-                                    0 => {
-                                        let quick_ks: &[&'static str] = &[
-                                            "Alt+Left", "Alt+Right", "Ctrl+W", "Ctrl+Shift+T",
-                                            "Ctrl+T", "Ctrl+C", "Ctrl+V", "Win+D", "Win+Tab", "Alt+F4",
-                                        ];
-                                        v_flex()
-                                            .gap(px(6.0))
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(8.0))
-                                                    .items_center()
-                                                    .child(div().flex_1().child(Input::new(&gst_ks_inp).cleanable(true)))
-                                                    .child(
-                                                        std_button(
-                                                            "gst-rec-hk",
-                                                            if hk_recording_gst { "请按键... (Esc取消)" } else { "录制按键" },
-                                                            BTN_H_STANDARD,
-                                                        )
-                                                        .when(hk_recording_gst, |b| b.primary())
-                                                        .when(!hk_recording_gst, |b| b.outline())
-                                                        .icon(t3k_btn_icon("keyboard"))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            if this.inline_hotkey_target.as_deref() == Some("gst-hotkey") {
-                                                                this.cancel_hotkey_recording(cx);
-                                                            } else {
-                                                                this.begin_inline_hotkey_recording("gst-hotkey", true, cx);
-                                                            }
-                                                        })),
-                                                    ),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(5.0))
-                                                    .flex_wrap()
-                                                    .children(quick_ks.iter().enumerate().map(|(ki, k)| {
-                                                        let ksin = ks_in_quick.clone();
-                                                        let ks_val = (*k).to_string();
-                                                        div()
-                                                            .id(SharedString::from(format!("gst-qks-{ki}")))
-                                                            .cursor_pointer()
-                                                            .on_click(cx.listener(move |_, _, window, cx| {
-                                                                ksin.update(cx, |s, cx| s.set_value(ks_val.clone(), window, cx));
-                                                                cx.notify();
-                                                            }))
-                                                            .child(kbd_combo(k, pal))
-                                                    })),
-                                            )
-                                            .into_any_element()
-                                    }
-                                    2 => v_flex()
-                                        .gap(px(8.0))
-                                        .when_some(gst_builtin_picker_el, |c, el| c.child(el))
-                                        .when(cur_bcmd_id == 39 || cur_bcmd_id == 40, |c| {
-                                            c.child(div().w_full().child(Input::new(&gst_bparam_inp).cleanable(true)))
-                                        })
-                                        .into_any_element(),
-                                    3 => {
-                                        let run_modes: &[(&'static str, &'static str)] = &[
-                                            ("activate_or_run", "激活已有窗口或启动"),
-                                            ("toggle_or_run", "显隐切换（已前台则最小化）"),
-                                            ("always_new", "每次新建实例"),
-                                        ];
-                                        v_flex()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .when(is_narrow, |d| d.flex_col())
-                                                    .when(!is_narrow, |d| d.flex_row())
-                                                    .gap(px(8.0))
-                                                    .child(div().flex_1().child(Input::new(&gst_ppath_inp).cleanable(true)))
-                                                    .child(div().flex_1().child(Input::new(&gst_pargs_inp).cleanable(true))),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(8.0))
-                                                    .items_center()
-                                                    .flex_wrap()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.0))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(pal.text_muted)
-                                                            .child("运行模式 (runMode)："),
-                                                    )
-                                                    .child(
-                                                        segmented_track(pal).flex_wrap().children(run_modes.iter().map(|(mid, mlbl)| {
-                                                            let next_m = (*mid).to_string();
-                                                            segmented_item(
-                                                                SharedString::from(format!("gst-rmode-{mid}")),
-                                                                *mlbl,
-                                                                run_mode_now == *mid,
-                                                                24.0,
-                                                                pal,
-                                                            )
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.ui_strings.insert("gst_edit_run_mode".into(), next_m.clone());
-                                                                cx.notify();
-                                                            }))
-                                                        })),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .when(is_narrow, |d| d.flex_col())
-                                                    .when(!is_narrow, |d| d.flex_row())
-                                                    .gap(px(8.0))
-                                                    .child(div().flex_1().child(Input::new(&gst_match_cmd_inp).cleanable(true)))
-                                                    .child(div().flex_1().child(Input::new(&gst_match_title_inp).cleanable(true))),
-                                            )
-                                            .into_any_element()
-                                    }
-                                    4 => {
-                                        let win_styles: &[(&'static str, &'static str)] = &[
-                                            ("keep_open", "执行后保持窗口 (可留空命令)"),
-                                            ("normal", "正常窗口执行完关闭"),
-                                            ("hidden", "后台静默隐藏"),
-                                        ];
-                                        let wd_modes: &[(&'static str, &'static str)] = &[
-                                            ("context_window", "当前窗口目录"),
-                                            ("custom", "自定义工作目录"),
-                                            ("user_home", "用户主目录"),
-                                        ];
-                                        let vars: &[(&'static str, &'static str)] = &[
-                                            ("{{dir}}", "当前目录"),
-                                            ("{{file}}", "选中文件"),
-                                            ("{{title}}", "窗口标题"),
-                                            ("{{exe}}", "进程路径"),
-                                            ("{{clipboard}}", "剪贴板"),
-                                        ];
-                                        v_flex()
-                                            .gap(px(8.0))
-                                            // 3 个一键模板
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(6.0))
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.0))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(pal.text_muted)
-                                                            .child("一键模板："),
-                                                    )
-                                                    .children([
-                                                        ("open_wt", "在此打开终端", "powershell", "keep_open", "context_window", true, ""),
-                                                        ("open_cmd", "在此打开 CMD", "cmd", "keep_open", "context_window", false, ""),
-                                                        ("copy_dir", "复制当前目录路径", "powershell", "hidden", "context_window", false, "Set-Clipboard -Value '{{dir}}'"),
-                                                    ].into_iter().map(|(tid, tlbl, t_sh, t_st, t_wd, t_wt, t_cmd)| {
-                                                        let sc = scmd_in_tpl.clone();
-                                                        let ni = name_in_tpl.clone();
-                                                        std_button(
-                                                            SharedString::from(format!("gst-sh-tpl-{tid}")),
-                                                            tlbl,
-                                                            BTN_H_COMPACT,
-                                                        )
-                                                        .outline()
-                                                        .icon(t3k_btn_icon("terminal"))
-                                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                                            this.ui_strings.insert("gst_edit_shell_type".into(), t_sh.into());
-                                                            this.ui_strings.insert("gst_edit_shell_style".into(), t_st.into());
-                                                            this.ui_strings.insert("gst_edit_shell_wdmode".into(), t_wd.into());
-                                                            this.ui_flags.insert("gst_edit_shell_wt".into(), t_wt);
-                                                            this.ui_flags.insert("gst_edit_shell_admin".into(), false);
-                                                            sc.update(cx, |s, cx| s.set_value(t_cmd, window, cx));
-                                                            if ni.read(cx).value().trim().is_empty() {
-                                                                ni.update(cx, |s, cx| s.set_value(tlbl, window, cx));
-                                                            }
-                                                            this.toast_text = Some((format!("已套用 Shell 模板：{tlbl}"), false));
-                                                            cx.notify();
-                                                        }))
-                                                    })),
-                                            )
-                                            // Shell 引擎 + 窗口风格
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(8.0))
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .child(
-                                                        segmented_track(pal).children(["powershell", "cmd", "pwsh"].into_iter().map(|sh| {
-                                                            let next_sh = sh.to_string();
-                                                            segmented_item(
-                                                                SharedString::from(format!("gst-sh-eng-{sh}")),
-                                                                sh,
-                                                                shell_type_now == sh,
-                                                                24.0,
-                                                                pal,
-                                                            )
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.ui_strings.insert("gst_edit_shell_type".into(), next_sh.clone());
-                                                                cx.notify();
-                                                            }))
-                                                        })),
-                                                    )
-                                                    .child(
-                                                        segmented_track(pal).flex_wrap().children(win_styles.iter().map(|(st_id, st_lbl)| {
-                                                            let next_st = (*st_id).to_string();
-                                                            segmented_item(
-                                                                SharedString::from(format!("gst-sh-sty-{st_id}")),
-                                                                *st_lbl,
-                                                                shell_style_now == *st_id,
-                                                                24.0,
-                                                                pal,
-                                                            )
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.ui_strings.insert("gst_edit_shell_style".into(), next_st.clone());
-                                                                cx.notify();
-                                                            }))
-                                                        })),
-                                                    ),
-                                            )
-                                            // 工作目录模式 + 自定义工作目录
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(8.0))
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .child(
-                                                        segmented_track(pal).children(wd_modes.iter().map(|(wm_id, wm_lbl)| {
-                                                            let next_wm = (*wm_id).to_string();
-                                                            segmented_item(
-                                                                SharedString::from(format!("gst-sh-wdm-{wm_id}")),
-                                                                *wm_lbl,
-                                                                shell_wdmode_now == *wm_id,
-                                                                24.0,
-                                                                pal,
-                                                            )
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.ui_strings.insert("gst_edit_shell_wdmode".into(), next_wm.clone());
-                                                                cx.notify();
-                                                            }))
-                                                        })),
-                                                    )
-                                                    .when(shell_wdmode_now == "custom", |r| {
-                                                        r.child(div().flex_1().min_w(px(200.0)).child(Input::new(&gst_sdir_inp).cleanable(true)))
-                                                    }),
-                                            )
-                                            // Windows Terminal & 管理员运行开关
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(14.0))
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .child(
-                                                        h_flex()
-                                                            .gap(px(6.0))
-                                                            .items_center()
-                                                            .child(
-                                                                Switch::new("gst-sh-wt-sw")
-                                                                    .checked(shell_use_wt_now)
-                                                                    .on_change(cx.listener(|this, v, _, cx| {
-                                                                        this.ui_flags.insert("gst_edit_shell_wt".into(), *v);
-                                                                        cx.notify();
-                                                                    })),
-                                                            )
-                                                            .child(div().text_size(px(12.2)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("优先在 Windows Terminal 中打开")),
-                                                    )
-                                                    .child(
-                                                        h_flex()
-                                                            .gap(px(6.0))
-                                                            .items_center()
-                                                            .child(
-                                                                Switch::new("gst-sh-admin-sw")
-                                                                    .checked(shell_admin_now)
-                                                                    .on_change(cx.listener(|this, v, _, cx| {
-                                                                        this.ui_flags.insert("gst_edit_shell_admin".into(), *v);
-                                                                        cx.notify();
-                                                                    })),
-                                                            )
-                                                            .child(div().text_size(px(12.2)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("以管理员权限运行 (UAC)")),
-                                                    ),
-                                            )
-                                            // 5 枚变量插入芯片
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(5.0))
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .child(div().text_size(px(11.8)).text_color(pal.text_muted).child("插入上下文变量："))
-                                                    .children(vars.iter().enumerate().map(|(vi, (tok, vdesc))| {
-                                                        let sc = scmd_in_var.clone();
-                                                        let tok_s = *tok;
-                                                        std_button(
-                                                            SharedString::from(format!("gst-sh-var-{vi}")),
-                                                            format!("{tok} {vdesc}"),
-                                                            BTN_H_COMPACT,
-                                                        )
-                                                        .outline()
-                                                        .on_click(cx.listener(move |_, _, window, cx| {
-                                                            let cur = sc.read(cx).value().to_string();
-                                                            let next = if cur.is_empty() || cur.ends_with([' ', '\n', '\'']) {
-                                                                format!("{cur}{tok_s}")
-                                                            } else {
-                                                                format!("{cur} {tok_s}")
-                                                            };
-                                                            sc.update(cx, |s, cx| s.set_value(next, window, cx));
-                                                            cx.notify();
-                                                        }))
-                                                    })),
-                                            )
-                                            // 多行 Shell 命令编辑器
-                                            .child(Textarea::new(&gst_scmd_area))
-                                            .into_any_element()
-                                    }
-                                    // Type 1: Lua 多行代码编辑器（强制保真 permissions 数组）
-                                    _ => v_flex()
-                                        .gap(px(6.0))
-                                        .child(
-                                            h_flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .flex_wrap()
-                                                .gap(px(6.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.0))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_muted)
-                                                        .child("Lua 本地自动化脚本（可调用 t3k.* 全量宿主接口）"),
-                                                )
-                                                .child(micro_tag("保留完整 11 项宿主权限声明", true, pal)),
-                                        )
-                                        .child(Textarea::new(&gst_lua_area))
-                                        .into_any_element(),
-                                })
-                                // 即时触发 & 静默执行开关 + 保存按钮（保存自动确保 triggerStates 开启）
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .flex_wrap()
-                                        .gap(px(10.0))
-                                        .child(
-                                            h_flex()
-                                                .gap(px(14.0))
-                                                .flex_wrap()
-                                                .items_center()
-                                                .child(
-                                                    h_flex()
-                                                        .gap(px(6.0))
-                                                        .items_center()
-                                                        .child(
-                                                            Switch::new("gst-ed-instant")
-                                                                .checked(self.gesture_edit_instant)
-                                                                .on_change(cx.listener(|this, v, _, cx| {
-                                                                    this.gesture_edit_instant = *v;
-                                                                    cx.notify();
-                                                                })),
-                                                        )
-                                                        .child(div().text_size(px(12.2)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("即时触发")),
-                                                )
-                                                .child(
-                                                    h_flex()
-                                                        .gap(px(6.0))
-                                                        .items_center()
-                                                        .child(
-                                                            Switch::new("gst-ed-silent")
-                                                                .checked(self.gesture_edit_silent)
-                                                                .on_change(cx.listener(|this, v, _, cx| {
-                                                                    this.gesture_edit_silent = *v;
-                                                                    cx.notify();
-                                                                })),
-                                                        )
-                                                        .child(div().text_size(px(12.2)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("静默执行不弹提示")),
-                                                ),
-                                        )
-                                        .child(
-                                            std_button(
-                                                "gst-ed-save",
-                                                if is_edit { "保存修改" } else { "添加到当前配置" },
-                                                BTN_H_STANDARD,
-                                            )
-                                            .primary()
-                                            .icon(t3k_btn_icon("check"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let code = code_in_save.read(cx).value().trim().to_string();
-                                                if code.is_empty() {
-                                                    this.toast_text = Some((
-                                                        "请先拼接或输入手势轨迹编码（如 D-R / Middle+L）".into(),
-                                                        true,
-                                                    ));
-                                                    cx.notify();
-                                                    return;
-                                                }
-                                                let raw_name = name_in_save.read(cx).value().trim().to_string();
-                                                let desc = desc_in_save.read(cx).value().trim().to_string();
-                                                let atype = this.gesture_edit_action_type;
-                                                let action_obj = match atype {
-                                                    0 => {
-                                                        let ks = ks_in_save.read(cx).value().trim().to_string();
-                                                        if ks.is_empty() {
-                                                            this.toast_text = Some((
-                                                                "请填写或录制要模拟发送的快捷键组合".into(),
-                                                                true,
-                                                            ));
-                                                            cx.notify();
-                                                            return;
-                                                        }
-                                                        let nm = if raw_name.is_empty() { ks.clone() } else { raw_name };
-                                                        json!({
-                                                            "type": 0,
-                                                            "name": nm,
-                                                            "description": desc,
-                                                            "keyStroke": ks,
-                                                        })
-                                                    }
-                                                    1 => {
-                                                        let lua = lua_in_save.read(cx).value().trim().to_string();
-                                                        if lua.is_empty() {
-                                                            this.toast_text = Some(("请填写要执行的 Lua 脚本代码".into(), true));
-                                                            cx.notify();
-                                                            return;
-                                                        }
-                                                        let nm = if raw_name.is_empty() {
-                                                            "Lua 自动化脚本".to_string()
-                                                        } else {
-                                                            raw_name
-                                                        };
-                                                        let perms = this
-                                                            .ui_values
-                                                            .get("gst_edit_lua_perms")
-                                                            .and_then(Value::as_array)
-                                                            .filter(|a| !a.is_empty())
-                                                            .cloned()
-                                                            .map(Value::Array)
-                                                            .unwrap_or_else(|| json!(DEFAULT_LUA_PERMISSIONS));
-                                                        json!({
-                                                            "type": 1,
-                                                            "name": nm,
-                                                            "description": desc,
-                                                            "luaScript": lua,
-                                                            "permissions": perms,
-                                                        })
-                                                    }
-                                                    2 => {
-                                                        let b_str = bcmd_in_save.read(cx).value().trim().to_string();
-                                                        let Ok(b_idx) = b_str.parse::<i64>() else {
-                                                            this.toast_text = Some(("请选择或输入有效的内置命令编号（0-56）".into(), true));
-                                                            cx.notify();
-                                                            return;
-                                                        };
-                                                        if !(0..=56).contains(&b_idx) {
-                                                            this.toast_text = Some(("内置命令编号超出合法范围（0-56）".into(), true));
-                                                            cx.notify();
-                                                            return;
-                                                        }
-                                                        let bparam = bparam_in_save.read(cx).value().trim().to_string();
-                                                        let nm = if raw_name.is_empty() {
-                                                            builtin_command_label(b_idx).to_string()
-                                                        } else {
-                                                            raw_name
-                                                        };
-                                                        let mut obj = json!({
-                                                            "type": 2,
-                                                            "name": nm,
-                                                            "description": desc,
-                                                            "builtinCmd": b_idx,
-                                                        });
-                                                        if !bparam.is_empty() {
-                                                            if let Some(m) = obj.as_object_mut() {
-                                                                m.insert("builtinParam".into(), json!(bparam));
-                                                            }
-                                                        }
-                                                        obj
-                                                    }
-                                                    3 => {
-                                                        let ppath = ppath_in_save.read(cx).value().trim().to_string();
-                                                        if ppath.is_empty() {
-                                                            this.toast_text = Some(("请填写要运行的程序路径或命令名".into(), true));
-                                                            cx.notify();
-                                                            return;
-                                                        }
-                                                        let pargs = pargs_in_save.read(cx).value().trim().to_string();
-                                                        let mcmd = mcmd_in_save.read(cx).value().trim().to_string();
-                                                        let mtitle = mtitle_in_save.read(cx).value().trim().to_string();
-                                                        let rmode = this
-                                                            .ui_strings
-                                                            .get("gst_edit_run_mode")
-                                                            .cloned()
-                                                            .unwrap_or_else(|| "always_new".to_string());
-                                                        let nm = if raw_name.is_empty() { ppath.clone() } else { raw_name };
-                                                        let mut obj = json!({
-                                                            "type": 3,
-                                                            "name": nm,
-                                                            "description": desc,
-                                                            "programPath": ppath,
-                                                            "programArgs": pargs,
-                                                            "runMode": rmode,
-                                                        });
-                                                        if let Some(m) = obj.as_object_mut() {
-                                                            if !mcmd.is_empty() {
-                                                                m.insert("matchCmdLine".into(), json!(mcmd));
-                                                            }
-                                                            if !mtitle.is_empty() {
-                                                                m.insert("matchTitle".into(), json!(mtitle));
-                                                            }
-                                                        }
-                                                        obj
-                                                    }
-                                                    _ => {
-                                                        let scmd = scmd_in_save.read(cx).value().trim().to_string();
-                                                        let stype = this
-                                                            .ui_strings
-                                                            .get("gst_edit_shell_type")
-                                                            .cloned()
-                                                            .unwrap_or_else(|| "powershell".to_string());
-                                                        let sstyle = this
-                                                            .ui_strings
-                                                            .get("gst_edit_shell_style")
-                                                            .cloned()
-                                                            .unwrap_or_else(|| "keep_open".to_string());
-                                                        let swdmode = this
-                                                            .ui_strings
-                                                            .get("gst_edit_shell_wdmode")
-                                                            .cloned()
-                                                            .unwrap_or_else(|| "context_window".to_string());
-                                                        let sdir = sdir_in_save.read(cx).value().trim().to_string();
-                                                        let swt = *this.ui_flags.get("gst_edit_shell_wt").unwrap_or(&false);
-                                                        let sadmin = *this.ui_flags.get("gst_edit_shell_admin").unwrap_or(&false);
-                                                        // keep_open 模式下允许留空命令直接打开交互终端
-                                                        if scmd.is_empty() && sstyle != "keep_open" {
-                                                            this.toast_text = Some((
-                                                                "非保持窗口模式下请填写要执行的 Shell 命令（或切换为 keep_open 直接打开终端）".into(),
-                                                                true,
-                                                            ));
-                                                            cx.notify();
-                                                            return;
-                                                        }
-                                                        let nm = if raw_name.is_empty() {
-                                                            if scmd.is_empty() {
-                                                                format!("打开 {stype} 终端")
-                                                            } else {
-                                                                "Shell 命令".to_string()
-                                                            }
-                                                        } else {
-                                                            raw_name
-                                                        };
-                                                        let mut obj = json!({
-                                                            "type": 4,
-                                                            "name": nm,
-                                                            "description": desc,
-                                                            "shellType": stype,
-                                                            "shellCommand": scmd,
-                                                            "shellWorkingDirMode": swdmode,
-                                                            "shellWindowStyle": sstyle,
-                                                            "shellRunAsAdmin": sadmin,
-                                                            "shellUseWindowsTerminal": swt,
-                                                        });
-                                                        if !sdir.is_empty() {
-                                                            if let Some(m) = obj.as_object_mut() {
-                                                                m.insert("shellWorkingDir".into(), json!(sdir));
-                                                            }
-                                                        }
-                                                        obj
-                                                    }
-                                                };
-
-                                                let mut next_mappings = mappings_for_save.clone();
-                                                let keep_enabled = this
-                                                    .gesture_editing_idx
-                                                    .and_then(|ei| next_mappings.get(ei))
-                                                    .and_then(|m| m.get("enabled"))
-                                                    .and_then(Value::as_bool)
-                                                    .unwrap_or(true);
-                                                let new_entry = json!({
-                                                    "enabled": keep_enabled,
-                                                    "instantExecute": this.gesture_edit_instant,
-                                                    "silentToast": this.gesture_edit_silent,
-                                                    "gestureCode": code,
-                                                    "action": action_obj,
-                                                });
-
-                                                if let Some(ei) = this.gesture_editing_idx.take() {
-                                                    if ei < next_mappings.len() {
-                                                        next_mappings[ei] = new_entry;
-                                                    } else {
-                                                        next_mappings.push(new_entry);
-                                                    }
-                                                } else if let Some(pos) = next_mappings.iter().position(|m| {
-                                                    m.get("gestureCode")
-                                                        .and_then(Value::as_str)
-                                                        .map(|c| c.eq_ignore_ascii_case(&code))
-                                                        .unwrap_or(false)
-                                                }) {
-                                                    next_mappings[pos] = new_entry;
-                                                } else {
-                                                    next_mappings.push(new_entry);
-                                                }
-
-                                                // 自动确保该手势所需的触发源已开启
-                                                let next_triggers = if keep_enabled {
-                                                    ensure_trigger_enabled_for_code(&triggers_for_save, &code)
-                                                } else {
-                                                    triggers_for_save.clone()
-                                                };
-
-                                                this.gesture_editor_open = false;
-                                                this.ui_flags.insert("gst_screen_recording".into(), false);
-                                                this.ui_flags.insert("gst_manual_tweak_open".into(), false);
-                                                if is_ipc_connected() {
-                                                    call_rpc_fire_and_forget(
-                                                        "settings",
-                                                        "gesture.cancelScreenRecord",
-                                                        json!({}),
-                                                    );
-                                                    call_rpc_fire_and_forget(
-                                                        "settings",
-                                                        "gesture.setRecordingMode",
-                                                        json!({ "recording": false }),
-                                                    );
-                                                }
-                                                this.invoke_host_action_and_refresh(
-                                                    "gesture.updateProfile",
-                                                    json!({
-                                                        "name": prof_name_for_save,
-                                                        "mappings": next_mappings,
-                                                        "triggerStates": next_triggers,
-                                                    }),
-                                                    "已保存手势映射规则并自动启用对应触发源",
-                                                    "gesture",
-                                                    cx,
-                                                );
-                                            })),
-                                        ),
-                                ),
-                        )
-                    })
                     // 全量手势映射列表（反查 #39/#40 真实名称 + 启用自动开触发器 + 确认弹窗删除）
                     .child(if filtered_mappings.is_empty() {
                         div()
@@ -6462,6 +6689,8 @@ impl SettingsAppView {
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.gesture_editing_idx = Some(orig_idx);
                                                     this.gesture_editor_open = true;
+                                                    this.ui_flags.insert("gst_screen_recording".into(), false);
+                                                    this.ui_flags.insert("gst_manual_tweak_open".into(), false);
                                                     let at = action_edit.get("type").and_then(Value::as_i64).unwrap_or(0);
                                                     this.gesture_edit_action_type = at;
                                                     this.gesture_edit_instant = instant;
@@ -6837,11 +7066,11 @@ impl SettingsAppView {
                         let rules_add = rules_now.clone();
                         col.child(flat_divider(pal)).child(
                             v_flex()
-                                .p(px(12.0))
+                                .p(px(14.0))
                                 .rounded(px(R_CARD))
                                 .bg(pal.surface_elevated)
                                 .border_1()
-                                .border_color(pal.border_hairline)
+                                .border_color(pal.accent_border)
                                 .gap(px(10.0))
                                 .when(!running_procs.is_empty(), |box_col| {
                                     box_col.child(
@@ -11394,10 +11623,11 @@ impl SettingsAppView {
                     .when(self.rm_new_rule_open, |col| {
                         let is_edit = self.rm_editing_rule_id.is_some();
                         let cur_ttype = self.rm_new_action_type;
-                        let target_types: &[(&'static str, &'static str)] = &[
+                        let rm_builtin_label = format!("内置命令 ({})", BUILTIN_COMMANDS.len());
+                        let target_types: &[(&'static str, &str)] = &[
                             ("key", "单键"),
                             ("combo", "组合键"),
-                            ("builtin", "内置命令 (51)"),
+                            ("builtin", rm_builtin_label.as_str()),
                             ("program", "启动程序"),
                             ("text", "输入文本"),
                             ("disabled", "禁用屏蔽"),
@@ -11418,11 +11648,11 @@ impl SettingsAppView {
 
                         col.child(flat_divider(pal)).child(
                             v_flex()
-                                .p(px(12.0))
+                                .p(px(14.0))
                                 .rounded(px(R_CARD))
                                 .bg(pal.surface_elevated)
                                 .border_1()
-                                .border_color(pal.border_hairline)
+                                .border_color(pal.accent_border)
                                 .gap(px(10.0))
                                 .child(
                                     h_flex()
@@ -11485,18 +11715,20 @@ impl SettingsAppView {
                                         )
                                         .child(
                                             h_flex()
-                                                .gap(px(5.0))
+                                                .gap(px(6.0))
                                                 .flex_wrap()
                                                 .children(quick_triggers.iter().enumerate().map(|(qi, k)| {
                                                     let k_str = *k;
-                                                    div()
-                                                        .id(SharedString::from(format!("rm-qtrig-{qi}")))
-                                                        .cursor_pointer()
-                                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                                            this.rm_from_key_input.update(cx, |s, cx| s.set_value(k_str, window, cx));
-                                                            cx.notify();
-                                                        }))
-                                                        .child(kbd_combo(k_str, pal))
+                                                    clickable_kbd_preset_pill(
+                                                        SharedString::from(format!("rm-qtrig-{qi}")),
+                                                        k_str,
+                                                        false,
+                                                        pal,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        this.rm_from_key_input.update(cx, |s, cx| s.set_value(k_str, window, cx));
+                                                        cx.notify();
+                                                    }))
                                                 })),
                                         ),
                                 )
@@ -11581,18 +11813,20 @@ impl SettingsAppView {
                                         )
                                         .child(
                                             h_flex()
-                                                .gap(px(5.0))
+                                                .gap(px(6.0))
                                                 .flex_wrap()
                                                 .children(quick_target_keys.iter().enumerate().map(|(ki, k)| {
                                                     let k_str = *k;
-                                                    div()
-                                                        .id(SharedString::from(format!("rm-qtk-{ki}")))
-                                                        .cursor_pointer()
-                                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                                            this.rm_to_val_input.update(cx, |s, cx| s.set_value(k_str, window, cx));
-                                                            cx.notify();
-                                                        }))
-                                                        .child(kbd_cap(k_str, pal))
+                                                    clickable_kbd_preset_pill(
+                                                        SharedString::from(format!("rm-qtk-{ki}")),
+                                                        k_str,
+                                                        true,
+                                                        pal,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        this.rm_to_val_input.update(cx, |s, cx| s.set_value(k_str, window, cx));
+                                                        cx.notify();
+                                                    }))
                                                 })),
                                         )
                                         .into_any_element(),
@@ -11623,18 +11857,20 @@ impl SettingsAppView {
                                         )
                                         .child(
                                             h_flex()
-                                                .gap(px(5.0))
+                                                .gap(px(6.0))
                                                 .flex_wrap()
                                                 .children(quick_target_combos.iter().enumerate().map(|(ki, k)| {
                                                     let k_str = *k;
-                                                    div()
-                                                        .id(SharedString::from(format!("rm-qtc-{ki}")))
-                                                        .cursor_pointer()
-                                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                                            this.rm_to_val_input.update(cx, |s, cx| s.set_value(k_str, window, cx));
-                                                            cx.notify();
-                                                        }))
-                                                        .child(kbd_combo(k_str, pal))
+                                                    clickable_kbd_preset_pill(
+                                                        SharedString::from(format!("rm-qtc-{ki}")),
+                                                        k_str,
+                                                        false,
+                                                        pal,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        this.rm_to_val_input.update(cx, |s, cx| s.set_value(k_str, window, cx));
+                                                        cx.notify();
+                                                    }))
                                                 })),
                                         )
                                         .into_any_element(),
@@ -12194,6 +12430,7 @@ impl SettingsAppView {
                                                     ppath_ed.update(cx, |s, cx| s.set_value(prog_path.clone(), window, cx));
                                                     pargs_ed.update(cx, |s, cx| s.set_value(prog_args.clone(), window, cx));
                                                     pdir_ed.update(cx, |s, cx| s.set_value(prog_dir.clone(), window, cx));
+                                                    this.scroll_main_to_top();
                                                     cx.notify();
                                                 })),
                                             )

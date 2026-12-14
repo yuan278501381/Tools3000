@@ -664,9 +664,21 @@ impl TodoAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.dark == dark && self.accent == accent {
+            return;
+        }
         self.dark = dark;
         self.accent = accent.clone();
         apply_gpui_theme(dark, &accent, Some(window), cx);
+        cx.notify();
+    }
+
+    pub fn sync_appearance_from_host(&mut self, dark: bool, accent: String, cx: &mut Context<Self>) {
+        if self.dark == dark && self.accent == accent {
+            return;
+        }
+        self.dark = dark;
+        self.accent = accent;
         cx.notify();
     }
 

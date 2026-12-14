@@ -139,6 +139,12 @@ public:
             m_hwnd, w, h, tools3000::core::dpi::scaleMetric(12, m_scale));
 
         ShowWindow(m_hwnd, SW_SHOW);
+        // 跨进程安全 Z-Order 托举：确保从独立 GPUI 设置窗或右键菜单唤起时始终浮于最前方
+        SetWindowPos(m_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetWindowPos(m_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        BringWindowToTop(m_hwnd);
         SetForegroundWindow(m_hwnd);
         startScanAsync();
 

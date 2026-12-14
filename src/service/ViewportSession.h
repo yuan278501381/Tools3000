@@ -229,7 +229,16 @@ struct ViewportSession {
     // Mode::CompactSorted8B 兜底数据（8 字节/行）
     std::vector<CompactViewportSlotRef64> entries64;
 
-    std::chrono::steady_clock::time_point lastAccessedAt{};
+    std::atomic<uint64_t> lastAccessedTickMs{0};
+
+    void touchAccessTick() noexcept {
+        lastAccessedTickMs.store(::GetTickCount64(), std::memory_order_release);
+    }
+
+    uint64_t idleElapsedMs(uint64_t nowTick) const noexcept {
+        const uint64_t last = lastAccessedTickMs.load(std::memory_order_acquire);
+        return (last > 0 && nowTick >= last) ? (nowTick - last) : 0ULL;
+    }
 
     void releaseBuffers() {
         const bool hadLargeBuffer =
@@ -295,7 +304,7 @@ public:
             sess->directVolumePrefixSums.push_back(total);
         }
         sess->totalMatched = static_cast<size_t>(total);
-        sess->lastAccessedAt = std::chrono::steady_clock::now();
+        sess->touchAccessTick();
         return installSession(std::move(sess));
     }
 
@@ -350,7 +359,7 @@ public:
         keys.clear();
         keys.shrink_to_fit();
 
-        sess->lastAccessedAt = std::chrono::steady_clock::now();
+        sess->touchAccessTick();
         return installSession(std::move(sess));
     }
 
@@ -387,6 +396,7 @@ public:
         slice.found = true;
         slice.stale = false;
         slice.totalMatched = sess->totalMatched;
+        sess->touchAccessTick();
         if (offset >= sess->totalMatched) {
             return slice;
         }
@@ -508,6 +518,26 @@ public:
             released->releaseBuffers();
             released.reset();
         }
+    }
+
+    /// 仅在当前视口会话闲置超过 minIdleMs 时释放，防止后台内存修剪误杀用户正在翻阅的活跃会话
+    bool clearIfIdle(uint64_t minIdleMs) {
+        std::shared_ptr<ViewportSession> released;
+        {
+            std::unique_lock<std::shared_mutex> lock(m_mutex);
+            if (!m_activeSession) return false;
+            const uint64_t nowTick = ::GetTickCount64();
+            if (m_activeSession->idleElapsedMs(nowTick) < minIdleMs) {
+                return false;
+            }
+            released = std::move(m_activeSession);
+        }
+        if (released) {
+            released->releaseBuffers();
+            released.reset();
+            return true;
+        }
+        return false;
     }
 
     size_t activeEntryCount() const {

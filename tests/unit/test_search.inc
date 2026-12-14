@@ -7696,3 +7696,197 @@ TEST(ViewportSessionTest, DirectChunkedAndCompactSorted4BSupportEmptyBrowseGloba
     vpStore.clearAll();
 }
 
+TEST(ViewportSessionTest, ClearIfIdlePreservesActiveScrollingSessionAndReapsStaleOnes) {
+    auto parser = std::make_shared<MftParser>();
+    std::vector<FileRecordInit> records;
+    FileRecordInit rec{};
+    rec.fileReferenceNumber = 5001;
+    rec.parentFileReferenceNumber = 0;
+    rec.fileName = L"report.docx";
+    rec.isDirectory = false;
+    rec.fileAttributes = FILE_ATTRIBUTE_ARCHIVE;
+    rec.fileSize = 4096;
+    rec.lastWriteTime = 133600000000000000ULL;
+    records.push_back(std::move(rec));
+    ASSERT_TRUE(parser->importSnapshot(std::move(records), 100, 0x87654321));
+
+    auto& vpStore = tools3000::service::viewport::ViewportSessionStore::instance();
+    vpStore.clearAll();
+
+    SearchExcludeOptions exOpts;
+    MftParser::DirectVolumeChunkTable tbl;
+    ASSERT_TRUE(parser->BuildDirectChunkTable(exOpts, {}, tbl));
+    std::vector<std::shared_ptr<MftParser>> vols = {parser};
+    std::vector<MftParser::DirectVolumeChunkTable> tables = {tbl};
+    const uint64_t sid = vpStore.storeDirectChunkedSession(
+        L"S-1-5-21-idle-test", true, false, 1, vols, exOpts, std::move(tables));
+    ASSERT_GT(sid, 0u);
+
+    // 刚刚打开并正在翻页的会话绝不能被 30s 闲置阈值误杀
+    EXPECT_FALSE(vpStore.clearIfIdle(30000));
+    auto p0 = vpStore.fetchPage(sid, 0, 16, L"S-1-5-21-idle-test", nullptr, false);
+    EXPECT_TRUE(p0.found && !p0.stale);
+    EXPECT_EQ(p0.items.size(), 1u);
+
+    // minIdleMs == 0 时立即释放
+    EXPECT_TRUE(vpStore.clearIfIdle(0));
+    EXPECT_EQ(vpStore.activeEntryCount(), 0u);
+}
+
+TEST(BrowserBookmarkIndexTest, ExcludesByBrowserAndFolderWithBoundaryPrefixSafety) {
+    using tools3000::search::BookmarkEntry;
+    using tools3000::search::BookmarkFilterConfig;
+    using tools3000::search::BrowserBookmarkIndex;
+
+    const nlohmann::json sampleBookmarks = {
+        {"roots", {
+            {"bookmark_bar", {
+                {"type", "folder"},
+                {"name", "书签栏"},
+                {"children", nlohmann::json::array({
+                    {
+                        {"type", "folder"},
+                        {"name", "Work"},
+                        {"children", nlohmann::json::array({
+                            {
+                                {"type", "url"},
+                                {"name", "Internal Wiki"},
+                                {"url", "https://wiki.example.com/home"}
+                            },
+                            {
+                                {"type", "folder"},
+                                {"name", "Archive"},
+                                {"children", nlohmann::json::array({
+                                    {
+                                        {"type", "url"},
+                                        {"name", "Old Plan"},
+                                        {"url", "https://wiki.example.com/old"}
+                                    }
+                                })}
+                            }
+                        })}
+                    },
+                    {
+                        {"type", "folder"},
+                        {"name", "Workshop"},
+                        {"children", nlohmann::json::array({
+                            {
+                                {"type", "url"},
+                                {"name", "Workshop Notes"},
+                                {"url", "https://notes.example.com/ws"}
+                            }
+                        })}
+                    }
+                })}
+            }}
+        }}
+    };
+
+    std::vector<BookmarkEntry> entries;
+    BrowserBookmarkIndex::parseChromiumBookmarkJson(sampleBookmarks, "Edge", entries, 100);
+    BrowserBookmarkIndex::parseChromiumBookmarkJson(sampleBookmarks, "Chrome", entries, 100);
+    ASSERT_EQ(entries.size(), 6u);
+
+    // 1. 排除整个 Edge 浏览器：即便 Chrome 与 Edge 存在相同 URL 书签，排除 Edge 后 Chrome 书签必须完整接棒呈现
+    BookmarkFilterConfig fBrowser;
+    fBrowser.excludedBrowsers = {"edge"};
+    auto hitsNoEdge = BrowserBookmarkIndex::searchEntriesToJson(entries, "", 50, 1, &fBrowser);
+    ASSERT_EQ(hitsNoEdge.size(), 3u);
+    for (const auto& h : hitsNoEdge) {
+        EXPECT_EQ(h["browserSource"].get<std::string>(), "Chrome");
+    }
+
+    // 2. 排除文件夹 `书签栏/Work`：必须排除 Work 与 Work/Archive，绝不误杀同前缀的 `书签栏/Workshop`，且跨浏览器同 URL 输出自动去重
+    BookmarkFilterConfig fFolder;
+    fFolder.excludedFolders = {"书签栏/Work"};
+    auto hitsNoWork = BrowserBookmarkIndex::searchEntriesToJson(entries, "", 50, 1, &fFolder);
+    ASSERT_EQ(hitsNoWork.size(), 1u);
+    EXPECT_EQ(hitsNoWork[0]["name"].get<std::string>(), "Workshop Notes");
+
+    // 3. 按单浏览器限定目录排除 `Edge:书签栏/Work`：Chrome 下的 Work 保持可见（去重后 3 条，且 Internal Wiki 来自 Chrome）
+    BookmarkFilterConfig fScoped;
+    fScoped.excludedFolders = {"Edge:书签栏/Work"};
+    auto hitsScoped = BrowserBookmarkIndex::searchEntriesToJson(entries, "", 50, 1, &fScoped);
+    ASSERT_EQ(hitsScoped.size(), 3u);
+    bool foundChromeWiki = false;
+    for (const auto& h : hitsScoped) {
+        if (h["name"].get<std::string>() == "Internal Wiki") {
+            EXPECT_EQ(h["browserSource"].get<std::string>(), "Chrome");
+            foundChromeWiki = true;
+        }
+    }
+    EXPECT_TRUE(foundChromeWiki);
+}
+
+TEST(SearchExpressionTest, EverythingOperatorsAndPureDocumentVideoMacros) {
+    // 1. 验证净化后的 doc: 宏：不含 .log / .diff，包含 .docx / .pdf / .vsdx / .ppsx / .md
+    FileRecord logFile{1, 0, L"wmiprov.log", L"wmiprov.log", L"wmiprov.log", L"wmiprov.log", false, 0, 1024};
+    FileRecord diffFile{2, 0, L"fix.patch", L"fix.patch", L"fix.patch", L"fix.patch", false, 0, 512};
+    FileRecord vsdxFile{3, 0, L"架构图.vsdx", L"架构图.vsdx", L"jgt.vsdx", L"jiagoutu.vsdx", false, 0, 2048};
+    FileRecord ppsxFile{4, 0, L"汇报.ppsx", L"汇报.ppsx", L"hb.ppsx", L"huibao.ppsx", false, 0, 4096};
+    auto docExpr = SearchExpression::parse(L"doc:");
+    EXPECT_FALSE(docExpr.matches(logFile, L'C', L"C:\\Windows\\Logs\\wmiprov.log"));
+    EXPECT_FALSE(docExpr.matches(diffFile, L'D', L"D:\\repo\\fix.patch"));
+    EXPECT_TRUE(docExpr.matches(vsdxFile, L'D', L"D:\\Docs\\架构图.vsdx"));
+    EXPECT_TRUE(docExpr.matches(ppsxFile, L'D', L"D:\\Docs\\汇报.ppsx"));
+
+    // 2. 验证净化后的 video: 宏：不误杀 TypeScript .ts/.d.ts/.d.mts，继续匹配 .mp4/.m2ts；.ts/.mts 归入 code:
+    FileRecord tsCode{5, 0, L"vitest.config.ts", L"vitest.config.ts", L"vitest.config.ts", L"vitest.config.ts", false, 0, 1200};
+    FileRecord mtsCode{9, 0, L"index.d.mts", L"index.d.mts", L"index.d.mts", L"index.d.mts", false, 0, 600};
+    FileRecord m2tsClip{6, 0, L"camera_01.m2ts", L"camera_01.m2ts", L"camera_01.m2ts", L"camera_01.m2ts", false, 0, 9000000};
+    auto videoExpr = SearchExpression::parse(L"video:");
+    auto codeExpr = SearchExpression::parse(L"code:");
+    EXPECT_FALSE(videoExpr.matches(tsCode, L'D', L"D:\\repo\\vitest.config.ts"));
+    EXPECT_FALSE(videoExpr.matches(mtsCode, L'D', L"D:\\repo\\index.d.mts"));
+    EXPECT_TRUE(videoExpr.matches(m2tsClip, L'D', L"D:\\Videos\\camera_01.m2ts"));
+    EXPECT_TRUE(codeExpr.matches(tsCode, L'D', L"D:\\repo\\vitest.config.ts"));
+    EXPECT_TRUE(codeExpr.matches(mtsCode, L'D', L"D:\\repo\\index.d.mts"));
+    EXPECT_TRUE(codeExpr.matches(diffFile, L'D', L"D:\\repo\\fix.patch"));
+
+    // 3. 验证新增 Everything 算子：wfn: / ww: / startwith: / endwith: / len: / depth: / empty: / dc: / 中文算子
+    FileRecord mainRs{7, 0, L"main.rs", L"main.rs", L"main.rs", L"main.rs", false, 0, 0};
+    FileRecord domainRs{8, 0, L"domain_v2.rs", L"domain_v2.rs", L"domain_v2.rs", L"domain_v2.rs", false, 0, 2048};
+    SYSTEMTIME st2026{};
+    st2026.wYear = 2026;
+    st2026.wMonth = 10;
+    st2026.wDay = 15;
+    st2026.wHour = 10;
+    SYSTEMTIME utcSt{};
+    FILETIME ft2026{};
+    TzSpecificLocalTimeToSystemTime(nullptr, &st2026, &utcSt);
+    SystemTimeToFileTime(&utcSt, &ft2026);
+    ULARGE_INTEGER uli{};
+    uli.LowPart = ft2026.dwLowDateTime;
+    uli.HighPart = ft2026.dwHighDateTime;
+    mainRs.creationTime = uli.QuadPart;
+    domainRs.creationTime = uli.QuadPart;
+
+    EXPECT_TRUE(SearchExpression::parse(L"wfn:main.rs").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"wfn:main.rs").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"ww:main").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"ww:main").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"startwith:dom").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"startwith:dom").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"endwith:_v2").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"endwith:_v2").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"len:7").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+    EXPECT_TRUE(SearchExpression::parse(L"len:>10").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"depth:<=3").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"depth:<=2").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"empty:").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"empty:").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"dc:2026-10").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"dc:2026-09").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+
+    EXPECT_TRUE(SearchExpression::parse(L"后缀:rs 大小:>1kb 创建日期:2026-10").matches(domainRs, L'D', L"D:\\repo\\src\\domain_v2.rs"));
+    EXPECT_FALSE(SearchExpression::parse(L"后缀:rs 大小:>1kb 创建日期:2026-10").matches(mainRs, L'D', L"D:\\repo\\src\\main.rs"));
+}
+
+

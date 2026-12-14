@@ -8001,6 +8001,7 @@ impl SettingsAppView {
                     elevated_card(pal)
                         .p(px(16.0))
                         .gap(px(12.0))
+                        .border_color(pal.accent_border)
                         .child(
                             h_flex()
                                 .items_center()
@@ -8643,6 +8644,7 @@ impl SettingsAppView {
                                                 body_ed.update(cx, |s, cx| {
                                                     s.set_value(rep_e.clone(), window, cx)
                                                 });
+                                                this.scroll_main_to_top();
                                                 cx.notify();
                                             })),
                                         )

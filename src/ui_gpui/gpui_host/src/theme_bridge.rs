@@ -15,8 +15,9 @@
 //   3. 字体引擎零失真：O(1) DirectWrite 探针锁定单一合法字族，严禁传递 CSS 逗号栈。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::theme::{Theme, ThemeMode};
@@ -171,19 +172,75 @@ pub fn set_current_surface_material(material: SurfaceMaterial) {
     ACTIVE_SURFACE_MATERIAL.store(material as u8, Ordering::Release);
 }
 
-/// 返回 GPUI D3D11 窗口应使用的背景清除模式：
-/// - 当主机支持 Win11 DWM 且选用半透材质时，必须使用非 Opaque 清除 `[0.0; 4]` 透明帧缓冲；
-///   Acrylic 使用 `MicaBackdrop` 仅为了令 GPUI 走纯 DWM 路径而不触碰老式拖窗掉帧的 SetWindowCompositionAttribute，
-///   随后立即由 `win32_shell::apply_dwm_surface_backdrop` 原子覆盖为官方满帧 `DWMSBT_TRANSIENTWINDOW (3)`；
-/// - 纯色 / 暖纸 / Win10 / 虚拟机安全降级态统一返回 `Opaque`。
-pub fn desired_gpui_background_appearance(material: SurfaceMaterial) -> WindowBackgroundAppearance {
+/// 返回 GPUI D3D11 主应用窗（设置中心 / 搜索 / To Do）创建时应使用的背景清除模式：
+/// - Win11 硬件材质主机恒定采用 `MicaBackdrop`（预乘透明清屏 `[0.0; 4]`），运行期**永不再调用**
+///   `win.set_background_appearance(...)`，彻底杜绝：
+///     1. 切回纯净瓷纸/暖纸时触发 Win10 旧接口 `SetWindowCompositionAttribute` 导致的整窗瞬闪；
+///     2. 切入磨砂亚克力时先被 GPUI 设为 Mica 再被覆写为 Acrylic 的双重玻璃重绘；
+///     3. 切到实体材质时，根容器 `window_bg` alpha=1.0 会 100% 实底覆盖所有像素，零透底！
+/// - Win10 / 虚拟机 / RDP 安全降级主机恒定采用 `Opaque`。
+pub fn desired_gpui_background_appearance(_material: SurfaceMaterial) -> WindowBackgroundAppearance {
     let cap = probe_backdrop_capabilities();
-    match resolve_effective_dwm_backdrop(material.dwm_mode(), cap.supports_win11_backdrop) {
-        DwmBackdropMode::None => WindowBackgroundAppearance::Opaque,
-        DwmBackdropMode::Mica | DwmBackdropMode::Acrylic => WindowBackgroundAppearance::MicaBackdrop,
-        DwmBackdropMode::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
+    if cap.supports_win11_backdrop {
+        WindowBackgroundAppearance::MicaBackdrop
+    } else {
+        WindowBackgroundAppearance::Opaque
     }
 }
+
+/// 零闪烁 2 阶段 DWM 切换时序裁决结果（防止半透明 <-> 实底切换出现 1 帧透底黑洞或重复玻璃刷新）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackdropTransitionOrder {
+    /// 目标 DWM 态未变（如 瓷纸 <-> 暖纸、仅切换强调色或 IPC 回声）：跳过全量 DWM 变更
+    SkipDwm,
+    /// 先原子更新 Win11 DWM 底层材质，再刷 GPUI 新帧（适用于首次初始化、不透明 -> 半透明、半透明 -> 半透明、深浅色变化）
+    SyncDwmBeforeTheme,
+    /// 先呈递 100% 不透明新帧覆盖前缓冲，延迟 ~2 帧 vsync 后在实底画面背后静默关闭 `DWMSBT_NONE`
+    /// （适用于 半透明 -> 纯净瓷纸/护眼暖纸，彻底消灭撤掉云母时暴露旧 alpha=0x2A 残帧的黑/白瞬闪）
+    DeferDwmAfterOpaqueFrame,
+}
+
+/// 纯函数：根据前后有效 DWM 材质与深浅色，裁决零闪烁 DWM/D3D11 切换顺序
+#[inline]
+pub const fn resolve_backdrop_transition_order(
+    prev: Option<(bool, DwmBackdropMode)>,
+    next_dark: bool,
+    next_effective: DwmBackdropMode,
+) -> BackdropTransitionOrder {
+    match prev {
+        None => BackdropTransitionOrder::SyncDwmBeforeTheme,
+        Some((prev_dark, prev_mode)) => {
+            let mode_same = matches!(
+                (prev_mode, next_effective),
+                (DwmBackdropMode::None, DwmBackdropMode::None)
+                    | (DwmBackdropMode::Mica, DwmBackdropMode::Mica)
+                    | (DwmBackdropMode::Acrylic, DwmBackdropMode::Acrylic)
+                    | (DwmBackdropMode::MicaAlt, DwmBackdropMode::MicaAlt)
+            );
+            if prev_dark == next_dark && mode_same {
+                BackdropTransitionOrder::SkipDwm
+            } else if !matches!(prev_mode, DwmBackdropMode::None)
+                && matches!(next_effective, DwmBackdropMode::None)
+            {
+                BackdropTransitionOrder::DeferDwmAfterOpaqueFrame
+            } else {
+                BackdropTransitionOrder::SyncDwmBeforeTheme
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppliedThemeSignature {
+    dark: bool,
+    accent: String,
+    material: SurfaceMaterial,
+    icc_rev: u64,
+}
+
+static LAST_APPLIED_THEME: OnceLock<Mutex<Option<AppliedThemeSignature>>> = OnceLock::new();
+static LAST_DWM_BROADCAST: OnceLock<Mutex<Option<(bool, DwmBackdropMode)>>> = OnceLock::new();
+static BACKDROP_TRANSITION_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy)]
 pub struct AccentSpec {
@@ -802,22 +859,79 @@ pub fn cached_mono_font_family() -> SharedString {
         .unwrap_or_else(|| SharedString::from("Consolas"))
 }
 
-/// 将 Tools3000 宝石色盘、5 档表面材质与 Win11 DWM 硬件背景原子同步至 GPUI 全局主题与当前窗口
-pub fn apply_gpui_theme(dark: bool, accent_id: &str, mut window: Option<&mut Window>, cx: &mut App) {
+/// 将 Tools3000 宝石色盘、5 档表面材质与 Win11 DWM 硬件背景零闪烁同步至 GPUI 全局主题与全部主窗
+///
+/// 零闪烁 4 重架构保障：
+///   1. 签名幂等早退：`(dark, accent, material, icc_rev)` 与当前已生效态一致时跳过全局 `refresh_windows()`，
+///      仅对可能刚打开的新主窗执行 O(1) 每 HWND 幂等 DWM 补齐（已同步窗口 0 次 Win32 调用）；
+///   2. 永不在运行期调用 `win.set_background_appearance(...)`，杜绝 `SetWindowCompositionAttribute` 与透明弹窗被误覆盖；
+///   3. 同明暗下仅调用单次 `Theme::update(...)`，避免 `Theme::change` 重置默认配色引发双刷新瞬闪；
+///   4. 半透明 <-> 实体实底采用 2 阶段零闪烁时序（`DeferDwmAfterOpaqueFrame` / `SyncDwmBeforeTheme`），
+///      彻底消除 D3D11 前缓冲与 DWM 材质切换竞态导致的黑/透明一闪！
+pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window>, cx: &mut App) {
     let material = current_surface_material();
-    let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
-    Theme::change(mode, window.as_deref_mut(), cx);
+    let canonical_accent = normalize_accent_id(accent_id);
+    let icc_rev = crate::color_management::color_profile_revision();
+    let next_sig = AppliedThemeSignature {
+        dark,
+        accent: canonical_accent.to_string(),
+        material,
+        icc_rev,
+    };
 
-    // 同步当前窗口的 GPUI D3D11 透明/实底清除模式（全量主窗的 Win32 DWM 材质在下方统一广播）
-    if let Some(win) = window {
-        win.set_background_appearance(desired_gpui_background_appearance(material));
+    let theme_lock = LAST_APPLIED_THEME.get_or_init(|| Mutex::new(None));
+    let same_theme = theme_lock
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .as_ref()
+        == Some(&next_sig);
+    if same_theme && cx.has_global::<Theme>() {
+        // 主题与材质均未变化：对可能新打开的主窗做幂等 DWM 补齐（已同步窗口内部 0 次 Win32 DWM 调用）
+        crate::window_shell::sync_all_app_windows_backdrop(dark, material);
+        return;
     }
 
-    let pal = GpuiPalette::from_tokens_with_material(dark, accent_id, material);
+    let cap = probe_backdrop_capabilities();
+    let next_effective = resolve_effective_dwm_backdrop(material.dwm_mode(), cap.supports_win11_backdrop);
+    let dwm_lock = LAST_DWM_BROADCAST.get_or_init(|| Mutex::new(None));
+    let prev_dwm = dwm_lock.lock().ok().and_then(|g| *g);
+    let order = resolve_backdrop_transition_order(prev_dwm, dark, next_effective);
+    let gen = BACKDROP_TRANSITION_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+
+    // 阶段 1（前置 DWM）：非「半透明 -> 不透明」转换且需变更 DWM 时，先设好底层材质再绘制 GPUI 新帧
+    if matches!(order, BackdropTransitionOrder::SyncDwmBeforeTheme) {
+        crate::window_shell::sync_all_app_windows_backdrop(dark, material);
+        if let Ok(mut g) = dwm_lock.lock() {
+            *g = Some((dark, next_effective));
+        }
+    } else if matches!(order, BackdropTransitionOrder::DeferDwmAfterOpaqueFrame) {
+        // 若同时切了深浅色，先保持旧半透材质仅同步沉浸暗色属性，绝不提前撤销云母
+        if let Some((prev_dark, prev_mode)) = prev_dwm {
+            if prev_dark != dark {
+                let keep_mat = match prev_mode {
+                    DwmBackdropMode::Mica => SurfaceMaterial::Mica,
+                    DwmBackdropMode::MicaAlt => SurfaceMaterial::MicaAlt,
+                    DwmBackdropMode::Acrylic => SurfaceMaterial::Acrylic,
+                    DwmBackdropMode::None => material,
+                };
+                crate::window_shell::sync_all_app_windows_backdrop(dark, keep_mat);
+            }
+        }
+    }
+
+    let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+    let need_mode_reset = !cx.has_global::<Theme>() || cx.global::<Theme>().mode != mode;
+    if need_mode_reset {
+        Theme::change(mode, None, cx);
+    }
+
+    let pal = GpuiPalette::from_tokens_with_material(dark, canonical_accent, material);
     let ui_font = resolved_ui_font_family(cx);
     let mono_font = resolved_mono_font_family(cx);
 
     Theme::update(cx, |theme| {
+        theme.mode = mode;
         theme.colors.background = pal.window_bg;
         theme.colors.foreground = pal.text_primary;
         theme.colors.popover = pal.overlay_bg;
@@ -901,8 +1015,48 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, mut window: Option<&mut Win
         theme.scrollbar_mode = ScrollbarMode::Scrolling;
     });
 
-    // 同步全部已开启 GPUI 主应用窗（设置中心 / 全局秒搜 / To Do）的 Win11 官方 DWM 材质与沉浸深浅色
-    crate::window_shell::sync_all_app_windows_backdrop(dark, material);
+    if let Ok(mut g) = theme_lock.lock() {
+        *g = Some(next_sig);
+    }
+
+    // 阶段 2（后置 DWM）：
+    //   - `DeferDwmAfterOpaqueFrame`（半透明 -> 纯净瓷纸/护眼暖纸）：
+    //     等待 ~36ms（约 2 帧 vsync，确保 D3D11 100% 不透明新帧已呈现上屏）后再在实底背后静默撤掉 DWM 材质；
+    //   - `SkipDwm`：对可能刚打开的窗口做 O(1) 幂等补齐（已同步窗口 0 次 Win32 调用）。
+    match order {
+        BackdropTransitionOrder::DeferDwmAfterOpaqueFrame => {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(36))
+                    .await;
+                if BACKDROP_TRANSITION_GEN.load(Ordering::Acquire) != gen {
+                    return;
+                }
+                let latest_mat = current_surface_material();
+                let latest_cap = probe_backdrop_capabilities();
+                let latest_eff = resolve_effective_dwm_backdrop(
+                    latest_mat.dwm_mode(),
+                    latest_cap.supports_win11_backdrop,
+                );
+                if latest_eff == DwmBackdropMode::None {
+                    crate::window_shell::sync_all_app_windows_backdrop(dark, latest_mat);
+                    if let Some(lock) = LAST_DWM_BROADCAST.get() {
+                        if let Ok(mut g) = lock.lock() {
+                            *g = Some((dark, DwmBackdropMode::None));
+                        }
+                    }
+                }
+            })
+            .detach();
+        }
+        BackdropTransitionOrder::SkipDwm => {
+            crate::window_shell::sync_all_app_windows_backdrop(dark, material);
+            if let Ok(mut g) = dwm_lock.lock() {
+                *g = Some((dark, next_effective));
+            }
+        }
+        BackdropTransitionOrder::SyncDwmBeforeTheme => {}
+    }
 }
 
 #[cfg(test)]
@@ -945,5 +1099,57 @@ mod tests {
         assert!(!warm_light.translucent_active);
         assert!((warm_light.window_bg.a - 1.0).abs() < 0.01);
         assert_ne!(warm_light.window_bg, mica_win10.window_bg);
+    }
+
+    #[test]
+    fn backdrop_transition_order_eliminates_flash_on_all_material_switches() {
+        // 首次初始化：先 DWM 后 Theme
+        assert_eq!(
+            resolve_backdrop_transition_order(None, false, DwmBackdropMode::Mica),
+            BackdropTransitionOrder::SyncDwmBeforeTheme
+        );
+        // 半透明 -> 实底（云母/亚克力 -> 瓷纸/暖纸）：必须先呈递不透明帧，再延迟撤 DWM 防止黑闪
+        assert_eq!(
+            resolve_backdrop_transition_order(
+                Some((false, DwmBackdropMode::Mica)),
+                false,
+                DwmBackdropMode::None
+            ),
+            BackdropTransitionOrder::DeferDwmAfterOpaqueFrame
+        );
+        assert_eq!(
+            resolve_backdrop_transition_order(
+                Some((true, DwmBackdropMode::Acrylic)),
+                true,
+                DwmBackdropMode::None
+            ),
+            BackdropTransitionOrder::DeferDwmAfterOpaqueFrame
+        );
+        // 实底 -> 半透明（瓷纸/暖纸 -> 云母/亚克力）：先开启 DWM（被实底遮挡不可见）再绘半透帧
+        assert_eq!(
+            resolve_backdrop_transition_order(
+                Some((false, DwmBackdropMode::None)),
+                false,
+                DwmBackdropMode::Acrylic
+            ),
+            BackdropTransitionOrder::SyncDwmBeforeTheme
+        );
+        // 实底 <-> 实底（纯净瓷纸 <-> 护眼暖纸）或同材质换强调色：零 DWM 变更
+        assert_eq!(
+            resolve_backdrop_transition_order(
+                Some((false, DwmBackdropMode::None)),
+                false,
+                DwmBackdropMode::None
+            ),
+            BackdropTransitionOrder::SkipDwm
+        );
+        assert_eq!(
+            resolve_backdrop_transition_order(
+                Some((false, DwmBackdropMode::Mica)),
+                false,
+                DwmBackdropMode::Mica
+            ),
+            BackdropTransitionOrder::SkipDwm
+        );
     }
 }

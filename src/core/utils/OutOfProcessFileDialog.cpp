@@ -20,6 +20,8 @@ namespace tools3000::core {
 namespace {
 
 std::atomic<uint64_t> g_dialogJobSeq{1};
+// 当前活跃交互式文件选择对话框子进程 PID（用于防重入堆叠：重复点击时立即置前激活已有框而非再弹第 2 个）
+std::atomic<DWORD> g_activeDialogWorkerPid{0};
 
 struct AnchorCenterPoint {
     bool valid = false;
@@ -55,8 +57,17 @@ AnchorCenterPoint resolveMonitorCenterForWindow(HWND ownerHwnd) noexcept {
     return pt;
 }
 
-void bringWorkerDialogToForeground(DWORD workerPid) noexcept {
-    if (workerPid == 0) return;
+bool isProcessStillRunning(DWORD pid) noexcept {
+    if (pid == 0) return false;
+    HANDLE hProc = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!hProc) return false;
+    const DWORD waitRes = WaitForSingleObject(hProc, 0);
+    CloseHandle(hProc);
+    return waitRes == WAIT_TIMEOUT;
+}
+
+bool bringWorkerDialogToForeground(DWORD workerPid) noexcept {
+    if (workerPid == 0) return false;
     struct EnumCtx {
         DWORD pid = 0;
         HWND found = nullptr;
@@ -67,6 +78,15 @@ void bringWorkerDialogToForeground(DWORD workerPid) noexcept {
         GetWindowThreadProcessId(hwnd, &pid);
         if (pid != c->pid) return TRUE;
         if (!IsWindowVisible(hwnd)) return TRUE;
+        // 跳过 1x1 隐形锚点工具窗（WS_EX_TOOLWINDOW），精准锁定真正的系统 IFileDialog 对话框
+        const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_TOOLWINDOW) != 0) return TRUE;
+        RECT rc{};
+        if (GetWindowRect(hwnd, &rc)) {
+            if ((rc.right - rc.left) < 120 || (rc.bottom - rc.top) < 80) {
+                return TRUE;
+            }
+        }
         if (GetWindow(hwnd, GW_OWNER) != nullptr || (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) != 0) {
             c->found = hwnd;
             return FALSE;
@@ -78,11 +98,21 @@ void bringWorkerDialogToForeground(DWORD workerPid) noexcept {
     }, reinterpret_cast<LPARAM>(&ctx));
 
     if (ctx.found && IsWindow(ctx.found)) {
+        AllowSetForegroundWindow(workerPid);
         if (IsIconic(ctx.found)) {
             ShowWindow(ctx.found, SW_RESTORE);
         }
+        // 三跳跨进程（GPUI -> Tools3000 -> FileDialogWorker）Z-Order 物理托举：
+        // 短暂置顶随即还原 NOTOPMOST，确保系统文件选择框 100% 浮于 GPUI 设置窗正上方绝不藏背！
+        SetWindowPos(ctx.found, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetWindowPos(ctx.found, HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        BringWindowToTop(ctx.found);
         SetForegroundWindow(ctx.found);
+        return true;
     }
+    return false;
 }
 
 nlohmann::json serializeRequest(const FileDialogRequest& req, const AnchorCenterPoint& anchor) {
@@ -220,17 +250,26 @@ bool waitForWorkerPumpingModalMessages(
 
     bool repostQuit = false;
     bool timedOut = false;
+    bool initialForegroundDone = false;
     WPARAM quitCode = 0;
     const ULONGLONG startTick = GetTickCount64();
 
     for (;;) {
-        if (maxWaitMs != INFINITE &&
-            (GetTickCount64() - startTick) >= static_cast<ULONGLONG>(maxWaitMs)) {
+        const ULONGLONG elapsedMs = GetTickCount64() - startTick;
+        if (maxWaitMs != INFINITE && elapsedMs >= static_cast<ULONGLONG>(maxWaitMs)) {
             timedOut = true;
             break;
         }
+        // 首次探测到子进程真实文件选择框可见后（前 4 秒内），主动执行一次跨进程前台托举，
+        // 彻底杜绝独立 GPUI 进程触发时对话框被系统藏在 GPUI 设置窗背后的问题。
+        if (!initialForegroundDone && elapsedMs <= 4000) {
+            if (bringWorkerDialogToForeground(workerPid)) {
+                initialForegroundDone = true;
+            }
+        }
+        const DWORD sliceMs = initialForegroundDone ? 100 : 40;
         const DWORD waitRes = MsgWaitForMultipleObjectsEx(
-            1, &hProcess, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            1, &hProcess, sliceMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (waitRes == WAIT_OBJECT_0 || waitRes == WAIT_FAILED) {
             break;
         }
@@ -452,6 +491,23 @@ FileDialogResult OutOfProcessFileDialog::executeInProcess(const FileDialogReques
 }
 
 FileDialogResult OutOfProcessFileDialog::show(const FileDialogRequest& request) {
+    // 交互式文件框单实例防重入：若已有系统文件对话框正在等待用户选择，
+    // 直接把已有对话框置前激活，绝不在后台重复堆叠孤儿文件对话框！
+    const bool isInteractive = request.autoSelectPathForTest.empty();
+    if (isInteractive) {
+        DWORD existingPid = g_activeDialogWorkerPid.load(std::memory_order_acquire);
+        if (existingPid != 0) {
+            if (isProcessStillRunning(existingPid)) {
+                (void)bringWorkerDialogToForeground(existingPid);
+                FileDialogResult busyRes{};
+                busyRes.cancelled = true;
+                return busyRes;
+            }
+            (void)g_activeDialogWorkerPid.compare_exchange_strong(
+                existingPid, 0, std::memory_order_acq_rel);
+        }
+    }
+
     const std::wstring exePath = resolveWorkerExecutablePath();
     if (exePath.empty()) {
         return executeInProcess(request);
@@ -508,6 +564,19 @@ FileDialogResult OutOfProcessFileDialog::show(const FileDialogRequest& request) 
 
     HANDLE hJob = createKillOnCloseJobForChild(pi.hProcess);
     AllowSetForegroundWindow(pi.dwProcessId);
+    struct ScopedActiveWorkerPid {
+        DWORD pid = 0;
+        ~ScopedActiveWorkerPid() noexcept {
+            if (pid != 0) {
+                DWORD expected = pid;
+                (void)g_activeDialogWorkerPid.compare_exchange_strong(
+                    expected, 0, std::memory_order_acq_rel);
+            }
+        }
+    } activeWorkerGuard{isInteractive ? pi.dwProcessId : 0};
+    if (isInteractive) {
+        g_activeDialogWorkerPid.store(pi.dwProcessId, std::memory_order_release);
+    }
     CloseHandle(pi.hThread);
     const DWORD maxWaitMs = request.autoSelectPathForTest.empty() ? INFINITE : kTestModeWorkerTimeoutMs;
     const bool completed = waitForWorkerPumpingModalMessages(
