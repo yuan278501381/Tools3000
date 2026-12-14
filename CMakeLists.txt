@@ -420,6 +420,7 @@ set(UI_OBJECT_SOURCES
     src/ui/SpotlightOverlayInputController.cpp
     src/ui/SpotlightOverlayRenderer.cpp
     src/ui/QuickLookPreviewHost.cpp
+    src/ui/TodoReminderService.cpp
     src/tray/TrayIcon.cpp
 )
 add_library(ui_objects OBJECT ${UI_OBJECT_SOURCES})

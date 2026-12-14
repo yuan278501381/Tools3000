@@ -11,8 +11,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::model::{
-    extract_hashtags, now_unix_ms, now_utc_rfc3339, today_iso_date, RecurrenceRule, TodoDatabase,
-    TodoList, TodoStep, TodoTask, LIST_TASKS,
+    extract_hashtags, format_recurrence_summary_zh, now_unix_ms, now_utc_rfc3339, today_iso_date,
+    RecurrenceRule, TodoAttachment, TodoDatabase, TodoList, TodoSortBy, TodoStep, TodoTask,
+    LIST_TASKS,
 };
 use crate::store::{next_unique_id, TodoStore};
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
@@ -51,6 +52,7 @@ pub struct ImportSummary {
 struct ExplicitListSpec {
     name: String,
     position: String,
+    theme_id: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -72,6 +74,9 @@ struct ParsedTask {
     due_date: String,
     reminder_at: String,
     recurrence: RecurrenceRule,
+    recurrence_interval: u32,
+    recurrence_weekdays: Vec<u8>,
+    assignee: String,
     steps: Vec<ParsedStep>,
     attached_path: String,
     attachments: Vec<String>,
@@ -126,6 +131,299 @@ pub fn export_to_markdown(db: &TodoDatabase) -> String {
 
 pub fn export_to_json(db: &TodoDatabase) -> Result<String, String> {
     serde_json::to_string_pretty(db).map_err(|e| format!("export json failed: {e}"))
+}
+
+/// 导出单个清单为清爽工整的纯文本/日报清单（适用于邮件 mailto: 与微信/飞书/钉钉一键复制）
+pub fn export_list_to_plain_text(list_title: &str, tasks: &[TodoTask]) -> String {
+    let mut out = String::with_capacity(2048);
+    let active_count = tasks.iter().filter(|t| !t.completed).count();
+    let done_count = tasks.len().saturating_sub(active_count);
+    out.push_str(&format!(
+        "{list_title} ({})\n进行中 {} 项 · 已完成 {} 项\n",
+        today_iso_date(),
+        active_count,
+        done_count
+    ));
+    out.push_str("----------------------------------------\n");
+
+    let mut append_items = |heading: &str, items: &[&TodoTask]| {
+        if items.is_empty() {
+            return;
+        }
+        if !heading.is_empty() {
+            out.push_str(&format!("\n[{heading}]\n"));
+        }
+        for t in items {
+            let mark = if t.completed { "[x]" } else { "[ ]" };
+            let mut tags = Vec::new();
+            if t.important {
+                tags.push("重要".to_string());
+            }
+            if !t.due_date.is_empty() {
+                tags.push(format!("截止 {}", t.due_date));
+            }
+            if !t.assignee.trim().is_empty() {
+                tags.push(format!("跟进人: {}", t.assignee.trim()));
+            }
+            if t.recurrence != RecurrenceRule::None {
+                tags.push(format_recurrence_summary_zh(
+                    t.recurrence,
+                    t.recurrence_interval,
+                    &t.recurrence_weekdays,
+                ));
+            }
+            let suffix = if tags.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", tags.join(" | "))
+            };
+            out.push_str(&format!("{mark} {}{suffix}\n", t.title));
+            for step in &t.steps {
+                let sm = if step.completed { "[x]" } else { "[ ]" };
+                out.push_str(&format!("    {sm} {}\n", step.title));
+            }
+            if !t.note.trim().is_empty() {
+                for line in t.note.trim().lines() {
+                    out.push_str(&format!("    > {line}\n"));
+                }
+            }
+        }
+    };
+
+    let active: Vec<&TodoTask> = tasks.iter().filter(|t| !t.completed).collect();
+    let done: Vec<&TodoTask> = tasks.iter().filter(|t| t.completed).collect();
+    append_items("进行中", &active);
+    append_items("已完成", &done);
+    out
+}
+
+fn html_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 16);
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// 导出单个清单为高雅可打印/另存 PDF 的自包含 HTML 文档（自带 @media print 样式，零外链依赖）
+pub fn export_list_to_printable_html(
+    list_title: &str,
+    tasks: &[TodoTask],
+    accent_hex: &str,
+) -> String {
+    let safe_accent = if accent_hex.starts_with('#') && accent_hex.len() == 7 {
+        accent_hex
+    } else {
+        "#2563EB"
+    };
+    let active: Vec<&TodoTask> = tasks.iter().filter(|t| !t.completed).collect();
+    let done: Vec<&TodoTask> = tasks.iter().filter(|t| t.completed).collect();
+    let title_esc = html_escape(list_title);
+    let today = today_iso_date();
+
+    let mut html = String::with_capacity(8192);
+    html.push_str(&format!(
+        r#"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>{title_esc} - Tools3000 To Do</title>
+<style>
+  :root {{ --accent: {safe_accent}; }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    font-family: "Noto Sans SC", "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
+    color: #18181B; background: #F8FAFC; margin: 0; padding: 32px;
+    line-height: 1.55;
+  }}
+  .sheet {{
+    max-width: 820px; margin: 0 auto; background: #FFFFFF;
+    border: 1px solid #E4E4E7; border-radius: 12px; padding: 32px 36px;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.04);
+  }}
+  .header {{
+    display: flex; align-items: flex-end; justify-content: space-between;
+    border-bottom: 2px solid var(--accent); padding-bottom: 14px; margin-bottom: 22px;
+  }}
+  .header h1 {{ margin: 0; font-size: 24px; font-weight: 700; color: #09090B; }}
+  .meta {{ color: #71717A; font-size: 13px; margin-top: 4px; }}
+  .print-btn {{
+    background: var(--accent); color: #FFF; border: none; border-radius: 6px;
+    padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }}
+  .section-title {{
+    font-size: 13px; font-weight: 700; color: #52525B; letter-spacing: 0.02em;
+    margin: 20px 0 10px; text-transform: uppercase;
+  }}
+  .task {{
+    display: flex; gap: 12px; padding: 10px 4px;
+    border-bottom: 1px solid #F1F5F9; align-items: flex-start;
+  }}
+  .box {{
+    width: 16px; height: 16px; margin-top: 3px; flex-shrink: 0;
+    border: 1.8px solid #94A3B8; border-radius: 99px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 700; color: #FFF;
+  }}
+  .box.done {{ background: #10B981; border-color: #10B981; }}
+  .body {{ flex: 1; min-width: 0; }}
+  .title {{ font-size: 14.5px; font-weight: 600; color: #18181B; }}
+  .title.done {{ color: #94A3B8; text-decoration: line-through; font-weight: 500; }}
+  .badges {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }}
+  .badge {{
+    font-size: 11.5px; padding: 1px 7px; border-radius: 4px;
+    background: #F4F4F5; color: #3F3F46; border: 1px solid #E4E4E7;
+  }}
+  .badge.imp {{ background: #FEF3C7; color: #92400E; border-color: #FDE68A; }}
+  .steps {{ margin: 6px 0 0 2px; padding-left: 14px; color: #52525B; font-size: 13px; }}
+  .steps li.done {{ text-decoration: line-through; color: #A1A1AA; }}
+  .note {{
+    margin-top: 6px; padding: 6px 10px; background: #F8FAFC;
+    border-left: 3px solid #CBD5E1; color: #475569; font-size: 12.5px;
+    white-space: pre-wrap;
+  }}
+  .footer {{
+    margin-top: 28px; padding-top: 12px; border-top: 1px solid #E4E4E7;
+    font-size: 11.5px; color: #A1A1AA; display: flex; justify-content: space-between;
+  }}
+  @media print {{
+    body {{ background: #FFF; padding: 0; }}
+    .sheet {{ border: none; box-shadow: none; padding: 0; max-width: none; }}
+    .print-btn {{ display: none; }}
+  }}
+</style>
+</head>
+<body>
+<div class="sheet">
+  <div class="header">
+    <div>
+      <h1>{title_esc}</h1>
+      <div class="meta">打印日期：{today} · 进行中 {} 项 · 已完成 {} 项</div>
+    </div>
+    <button class="print-btn" onclick="window.print()">打印 / 另存为 PDF</button>
+  </div>
+"#,
+        active.len(),
+        done.len()
+    ));
+
+    let append_group = |html: &mut String, heading: &str, items: &[&TodoTask]| {
+        if items.is_empty() {
+            return;
+        }
+        html.push_str(&format!(
+            "  <div class=\"section-title\">{} ({})</div>\n",
+            html_escape(heading),
+            items.len()
+        ));
+        for t in items {
+            let done_cls = if t.completed { " done" } else { "" };
+            let box_mark = if t.completed { "&#10003;" } else { "" };
+            html.push_str(&format!(
+                "  <div class=\"task\"><div class=\"box{done_cls}\">{box_mark}</div><div class=\"body\">\n"
+            ));
+            html.push_str(&format!(
+                "    <div class=\"title{done_cls}\">{}</div>\n",
+                html_escape(&t.title)
+            ));
+            let mut badges = Vec::new();
+            if t.important {
+                badges.push("<span class=\"badge imp\">重要</span>".to_string());
+            }
+            if !t.due_date.is_empty() {
+                badges.push(format!(
+                    "<span class=\"badge\">截止 {}</span>",
+                    html_escape(&t.due_date)
+                ));
+            }
+            if !t.assignee.trim().is_empty() {
+                badges.push(format!(
+                    "<span class=\"badge\">跟进人: {}</span>",
+                    html_escape(t.assignee.trim())
+                ));
+            }
+            if t.recurrence != RecurrenceRule::None {
+                badges.push(format!(
+                    "<span class=\"badge\">{}</span>",
+                    html_escape(&format_recurrence_summary_zh(
+                        t.recurrence,
+                        t.recurrence_interval,
+                        &t.recurrence_weekdays
+                    ))
+                ));
+            }
+            if !badges.is_empty() {
+                html.push_str("    <div class=\"badges\">");
+                html.push_str(&badges.join(""));
+                html.push_str("</div>\n");
+            }
+            if !t.steps.is_empty() {
+                html.push_str("    <ul class=\"steps\">\n");
+                for st in &t.steps {
+                    let scls = if st.completed { " class=\"done\"" } else { "" };
+                    html.push_str(&format!("      <li{scls}>{}</li>\n", html_escape(&st.title)));
+                }
+                html.push_str("    </ul>\n");
+            }
+            if !t.note.trim().is_empty() {
+                html.push_str(&format!(
+                    "    <div class=\"note\">{}</div>\n",
+                    html_escape(t.note.trim())
+                ));
+            }
+            html.push_str("  </div></div>\n");
+        }
+    };
+
+    append_group(&mut html, "进行中", &active);
+    append_group(&mut html, "已完成", &done);
+
+    html.push_str(
+        r#"  <div class="footer">
+    <span>Tools3000 To Do</span>
+    <span>本地原生待办引擎导出</span>
+  </div>
+</div>
+<script>window.addEventListener('load', function(){ setTimeout(function(){ window.print(); }, 180); });</script>
+</body>
+</html>
+"#,
+    );
+    html
+}
+
+fn map_ms_theme_to_theme_id(raw_theme: &str) -> String {
+    let s = raw_theme.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return String::new();
+    }
+    if s.starts_with("solid:") || s.starts_with("tint:") || s.starts_with("art:") || s.starts_with("image:") {
+        return raw_theme.trim().to_string();
+    }
+    if s.contains("purple") || s.contains("violet") || s.contains("plum") || s.contains("lavender") {
+        "solid:plum".to_string()
+    } else if s.contains("pink") || s.contains("magenta") || s.contains("rose") || s.contains("berry") {
+        "solid:berry".to_string()
+    } else if s.contains("red") || s.contains("coral") || s.contains("orange") {
+        "solid:coral".to_string()
+    } else if s.contains("green") || s.contains("emerald") || s.contains("forest") {
+        "solid:emerald".to_string()
+    } else if s.contains("teal") || s.contains("cyan") || s.contains("aqua") || s.contains("ocean") {
+        "solid:teal".to_string()
+    } else if s.contains("gray") || s.contains("grey") || s.contains("slate") || s.contains("dark") {
+        "solid:slate".to_string()
+    } else if s.contains("blue") || s.contains("cobalt") || s.contains("sky") {
+        "solid:cobalt".to_string()
+    } else {
+        String::new()
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -214,6 +512,9 @@ fn commit_parsed_batch(
             if !spec.position.is_empty() {
                 db.lists[idx].position = spec.position.clone();
             }
+            if db.lists[idx].theme_id.is_empty() && !spec.theme_id.is_empty() {
+                db.lists[idx].theme_id = spec.theme_id.clone();
+            }
             db.lists[idx].id.clone()
         } else {
             let color = pick_list_palette_color(db.lists.len());
@@ -228,6 +529,9 @@ fn commit_parsed_batch(
                 } else {
                     spec.position.clone()
                 },
+                theme_id: spec.theme_id.clone(),
+                sort_by: TodoSortBy::Default,
+                sort_asc: false,
             };
             let id = new_list.id.clone();
             let idx = db.lists.len();
@@ -299,6 +603,9 @@ fn commit_parsed_batch(
                         icon: "list".to_string(),
                         created_at: now,
                         position: now_utc_rfc3339(),
+                        theme_id: String::new(),
+                        sort_by: TodoSortBy::Default,
+                        sort_asc: false,
                     };
                     let id = new_list.id.clone();
                     let idx = db.lists.len();
@@ -375,16 +682,22 @@ fn commit_parsed_batch(
             }
 
             let incoming_attachments = dedup_nonempty_strings(parsed.attachments);
-            for att in incoming_attachments {
+            for att_raw in incoming_attachments {
+                let candidate = TodoAttachment::from_legacy_name(next_unique_id("att"), att_raw);
+                let cand_key = candidate.dedup_key();
                 let exists = existing
                     .attachments
                     .iter()
-                    .any(|cur| cur.eq_ignore_ascii_case(&att));
+                    .any(|cur| cur.dedup_key() == cand_key || cur.name.eq_ignore_ascii_case(&candidate.name));
                 if !exists {
-                    existing.attachments.push(att);
+                    existing.attachments.push(candidate);
                     summary.attachments_imported += 1;
                     changed = true;
                 }
+            }
+            if existing.assignee.trim().is_empty() && !parsed.assignee.trim().is_empty() {
+                existing.assignee = parsed.assignee;
+                changed = true;
             }
 
             if existing.due_date.is_empty() && !parsed.due_date.is_empty() {
@@ -475,7 +788,10 @@ fn commit_parsed_batch(
             summary.steps_imported += 1;
         }
 
-        let attachments = dedup_nonempty_strings(parsed.attachments);
+        let attachments: Vec<TodoAttachment> = dedup_nonempty_strings(parsed.attachments)
+            .into_iter()
+            .map(|raw| TodoAttachment::from_legacy_name(next_unique_id("att"), raw))
+            .collect();
         summary.attachments_imported += attachments.len();
 
         let task = TodoTask {
@@ -489,7 +805,11 @@ fn commit_parsed_batch(
             my_day_date,
             due_date: parsed.due_date,
             reminder_at: parsed.reminder_at,
+            reminder_dismissed_at: String::new(),
             recurrence: parsed.recurrence,
+            recurrence_interval: parsed.recurrence_interval.max(1),
+            recurrence_weekdays: parsed.recurrence_weekdays,
+            assignee: parsed.assignee,
             steps,
             tags: extract_hashtags(title),
             attached_path: parsed.attached_path,
@@ -779,6 +1099,8 @@ fn parse_recurrence_str(raw: &str) -> RecurrenceRule {
         RecurrenceRule::Weekly
     } else if s.contains("monthly") || s.contains("month") || s.contains("每月") {
         RecurrenceRule::Monthly
+    } else if s.contains("yearly") || s.contains("annual") || s.contains("year") || s.contains("每年") {
+        RecurrenceRule::Yearly
     } else {
         RecurrenceRule::None
     }
@@ -979,6 +1301,18 @@ fn parse_ms_graph_task_item(item: &Value, default_list_name: &str) -> Option<Par
         due_date,
         reminder_at,
         recurrence,
+        recurrence_interval: item
+            .get("recurrence_interval")
+            .and_then(Value::as_u64)
+            .map(|n| (n as u32).max(1))
+            .unwrap_or(1),
+        recurrence_weekdays: Vec::new(),
+        assignee: item
+            .get("assignee")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string(),
         steps,
         attached_path: item
             .get("attached_path")
@@ -1013,6 +1347,7 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                 .map(|l| ExplicitListSpec {
                     name: l.name.clone(),
                     position: l.position.clone(),
+                    theme_id: l.theme_id.clone(),
                 })
                 .collect();
             let tasks: Vec<ParsedTask> = parsed
@@ -1029,6 +1364,9 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                     due_date: t.due_date,
                     reminder_at: t.reminder_at,
                     recurrence: t.recurrence,
+                    recurrence_interval: t.recurrence_interval.max(1),
+                    recurrence_weekdays: t.recurrence_weekdays,
+                    assignee: t.assignee,
                     steps: t
                         .steps
                         .into_iter()
@@ -1039,7 +1377,11 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                         })
                         .collect(),
                     attached_path: t.attached_path,
-                    attachments: t.attachments,
+                    attachments: t
+                        .attachments
+                        .into_iter()
+                        .map(|a| if !a.path.is_empty() { a.path } else { a.name })
+                        .collect(),
                     position: t.position,
                     created_at: if t.created_at > 0 { Some(t.created_at) } else { None },
                     updated_at: if t.updated_at > 0 { Some(t.updated_at) } else { None },
@@ -1096,10 +1438,18 @@ pub fn import_from_json_str(store: &mut TodoStore, raw_json: &str) -> Result<Imp
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            let ltheme = list_obj
+                .get("theme_id")
+                .or_else(|| list_obj.get("theme"))
+                .or_else(|| list_obj.get("themeColor"))
+                .and_then(Value::as_str)
+                .map(map_ms_theme_to_theme_id)
+                .unwrap_or_default();
             if !lname.is_empty() && !is_default_inbox_list_name(lname) {
                 explicit_lists.push(ExplicitListSpec {
                     name: lname.to_string(),
                     position: lpos,
+                    theme_id: ltheme,
                 });
             }
             if let Some(t_arr) = list_obj
@@ -1360,6 +1710,7 @@ pub fn import_from_markdown_str(store: &mut TodoStore, raw_md: &str) -> Result<I
                 explicit_lists.push(ExplicitListSpec {
                     name: name.clone(),
                     position: String::new(),
+                    theme_id: String::new(),
                 });
             }
             current_list = name;
@@ -1996,7 +2347,7 @@ pub fn import_from_microsoft_todo_sqlite(
         // 4. 解析清单表（按 Microsoft To Do position DESC 还原 100% 原始目录顺序，未设 position 排最后）
         let mut folder_id_to_name: HashMap<String, String> = HashMap::new();
         let mut folder_id_to_sort_asc: HashMap<String, bool> = HashMap::new();
-        let mut raw_folders: Vec<(usize, String, String)> = Vec::new();
+        let mut raw_folders: Vec<(usize, String, String, String)> = Vec::new();
         if let Some((ref lt_name, _)) = list_table {
             let sql = format!("SELECT * FROM {}", quote_sqlite_ident(lt_name));
             if let Ok((cols, rows)) = conn.query_rows(&sql) {
@@ -2007,6 +2358,7 @@ pub fn import_from_microsoft_todo_sqlite(
                 let col_wellknown = find_col_idx(&cols, &["wellknown_list_name", "wellknown_name", "is_default"]);
                 let col_pos = find_col_idx(&cols, &["position", "order_date_time", "order_index"]);
                 let col_sort_dir = find_col_idx(&cols, &["sorting_direction", "sort_direction"]);
+                let col_theme = find_col_idx(&cols, &["theme_color", "theme_background", "theme", "color"]);
 
                 for (orig_idx, row) in rows.into_iter().enumerate() {
                     if let Some(di) = col_del {
@@ -2034,6 +2386,10 @@ pub fn import_from_microsoft_todo_sqlite(
                         .unwrap_or("")
                         .trim()
                         .to_string();
+                    let theme_id = col_theme
+                        .and_then(|i| row.get(i))
+                        .map(|s| map_ms_theme_to_theme_id(s))
+                        .unwrap_or_default();
                     let sort_asc = col_sort_dir
                         .and_then(|i| row.get(i))
                         .map(String::as_str)
@@ -2045,7 +2401,7 @@ pub fn import_from_microsoft_todo_sqlite(
                     let mapped_name = if wk == "defaultlist" || wk == "1" || wk == "true" {
                         String::new()
                     } else {
-                        raw_folders.push((orig_idx, raw_name.to_string(), pos));
+                        raw_folders.push((orig_idx, raw_name.to_string(), pos, theme_id));
                         raw_name.to_string()
                     };
                     if let Some(id_val) = col_id.and_then(|i| row.get(i)).filter(|s| !s.is_empty()) {
@@ -2067,7 +2423,11 @@ pub fn import_from_microsoft_todo_sqlite(
         });
         let explicit_lists: Vec<ExplicitListSpec> = raw_folders
             .into_iter()
-            .map(|(_, name, position)| ExplicitListSpec { name, position })
+            .map(|(_, name, position, theme_id)| ExplicitListSpec {
+                name,
+                position,
+                theme_id,
+            })
             .collect();
 
         // 5. 解析子步骤表（按外键分组并按 steps.position ASC 排序，空 position 排后）
@@ -2349,6 +2709,9 @@ pub fn import_from_microsoft_todo_sqlite(
                     due_date,
                     reminder_at,
                     recurrence,
+                    recurrence_interval: 1,
+                    recurrence_weekdays: Vec::new(),
+                    assignee: String::new(),
                     steps,
                     attached_path: String::new(),
                     attachments,
@@ -2647,7 +3010,10 @@ mod tests {
             t_high.steps.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
             vec!["第一步", "第二步", "第三步", "无排序尾步"]
         );
-        assert_eq!(t_high.attachments, vec!["禁用SAP_ID.png", "关联分录.docx"]);
+        assert_eq!(
+            t_high.attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+            vec!["禁用SAP_ID.png", "关联分录.docx"]
+        );
 
         let t_low = tasks.iter().find(|t| t.title == "排在底部的常规任务").unwrap();
         assert_eq!(t_low.note, "底部备注\n数量 < 10 且 > 5");
@@ -2701,7 +3067,11 @@ mod tests {
             my_day_date: String::new(),
             due_date: String::new(),
             reminder_at: String::new(),
+            reminder_dismissed_at: String::new(),
             recurrence: RecurrenceRule::None,
+            recurrence_interval: 1,
+            recurrence_weekdays: Vec::new(),
+            assignee: String::new(),
             steps: vec![
                 TodoStep { id: "s_a".into(), title: "无排序尾步".into(), completed: false },
                 TodoStep { id: "s_b".into(), title: "第三步".into(), completed: false },
@@ -2728,7 +3098,11 @@ mod tests {
             my_day_date: String::new(),
             due_date: String::new(),
             reminder_at: String::new(),
+            reminder_dismissed_at: String::new(),
             recurrence: RecurrenceRule::None,
+            recurrence_interval: 1,
+            recurrence_weekdays: Vec::new(),
+            assignee: String::new(),
             steps: Vec::new(),
             tags: Vec::new(),
             attached_path: String::new(),
@@ -2760,7 +3134,10 @@ mod tests {
         assert_eq!(chen_tasks.len(), 5);
         assert_eq!(chen_tasks[1].title, "排在顶部的常规任务");
         assert_eq!(chen_tasks[1].note, "核心说明\n第二行");
-        assert_eq!(chen_tasks[1].attachments, vec!["禁用SAP_ID.png", "关联分录.docx"]);
+        assert_eq!(
+            chen_tasks[1].attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+            vec!["禁用SAP_ID.png", "关联分录.docx"]
+        );
         assert_eq!(
             chen_tasks[1].steps.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
             vec!["第一步", "第二步", "第三步", "无排序尾步"]

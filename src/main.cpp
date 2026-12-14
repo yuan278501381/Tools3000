@@ -103,6 +103,7 @@
 #include "core/ipc/WindowKitController.h"
 #include "ui/QuickLookNavigation.h"
 #include "ui/TrayWindow.h"
+#include "ui/TodoReminderService.h"
 #include "ui/ToastOverlay.h"
 #include "ui/PasteQueueOverlay.h"
 #include "ui/CinemaZoomEngine.h"
@@ -139,6 +140,7 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings);
 void shutdownSubsystems();
 void showSettingsWindow(const std::string& initialPage = "", const std::string& subTab = "");
 void showSearchWindowForActiveEngine(const std::string& initialQuery = "", bool allowToggleMinimize = false);
+bool openTodoWindowForView(const std::string& view = "", const std::string& taskId = "", std::string* outError = nullptr);
 void preloadSettingsWindow(HINSTANCE hInstance);
 
 // ── 全局状态 ─────────────────────────────────────────────────────────────────
@@ -153,9 +155,11 @@ static UINT g_wmWindowKitAlwaysOnTopResult = 0;
 static UINT g_wmLaunchWorkspaceRequest = 0;
 static UINT g_wmPinImageRequest = 0;
 static UINT g_wmOpenSettingsPageRequest = 0;
+static UINT g_wmOpenTodoListRequest = 0;
 static constexpr wchar_t kLaunchWorkspaceBroadcastName[] = L"Tools3000_LaunchWorkspace_Request";
 static constexpr wchar_t kPinImageBroadcastName[] = L"Tools3000_PinImage_Request";
 static constexpr wchar_t kOpenSettingsPageBroadcastName[] = L"Tools3000_OpenSettingsPage_Request";
+static constexpr wchar_t kOpenTodoListBroadcastName[] = L"Tools3000_OpenTodoList_Request";
 static std::optional<std::wstring> extractCliNamedArg(std::wstring_view flagName);
 static std::optional<std::wstring> extractLaunchWorkspaceArg();
 static std::optional<std::filesystem::path> g_performanceScenarioOutput;
@@ -1225,6 +1229,30 @@ bool checkSingleInstance() {
         return false;
     }
 
+    // 若携带 --todo-list <list_id> 参数，通知已有实例直接打开 To Do 并切换到目标清单
+    if (const auto todoArg = extractCliNamedArg(L"--todo-list"); todoArg.has_value() && !todoArg->empty()) {
+        const auto cfgDir = tools3000::core::WinUtils::getConfigDirectory();
+        std::error_code ec;
+        std::filesystem::create_directories(cfgDir, ec);
+        const auto reqPath = cfgDir / L"cli_open_todo_list.json";
+        const nlohmann::json payload = {
+            {"view", tools3000::core::WinUtils::wstringToUtf8(*todoArg)}
+        };
+        tools3000::core::WinUtils::atomicWriteFileWithFlush(reqPath.wstring(), payload.dump());
+        AllowSetForegroundWindow(ASFW_ANY);
+        const UINT msgTodo = RegisterWindowMessageW(kOpenTodoListBroadcastName);
+        HWND existing = FindWindowExW(HWND_MESSAGE, nullptr, WINDOW_CLASS_NAME, nullptr);
+        if (!existing) {
+            existing = FindWindowW(WINDOW_CLASS_NAME, nullptr);
+        }
+        if (existing && msgTodo != 0) {
+            PostMessageW(existing, msgTodo, 0, 0);
+        } else if (msgTodo != 0) {
+            PostMessageW(HWND_BROADCAST, msgTodo, 0, 0);
+        }
+        return false;
+    }
+
     // 允许现有后台实例将窗口置顶于前台
     AllowSetForegroundWindow(ASFW_ANY);
 
@@ -1382,6 +1410,10 @@ HWND createMessageWindow(HINSTANCE hInstance) {
         g_wmOpenSettingsPageRequest = RegisterWindowMessageW(kOpenSettingsPageBroadcastName);
         if (g_wmOpenSettingsPageRequest != 0) {
             ChangeWindowMessageFilterEx(hwnd, g_wmOpenSettingsPageRequest, MSGFLT_ALLOW, nullptr);
+        }
+        g_wmOpenTodoListRequest = RegisterWindowMessageW(kOpenTodoListBroadcastName);
+        if (g_wmOpenTodoListRequest != 0) {
+            ChangeWindowMessageFilterEx(hwnd, g_wmOpenTodoListRequest, MSGFLT_ALLOW, nullptr);
         }
     }
 
@@ -2240,29 +2272,77 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         return true;
     };
     tools3000::core::MessageBridge::instance().registerHostHandler("todo.open", [](const nlohmann::json& params) -> nlohmann::json {
-        if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
-            return {{"success", false}, {"error", "todo_module_disabled"}};
+        std::string err;
+        const bool ok = openTodoWindowForView(jsonStringOr(params, "view"), jsonStringOr(params, "taskId"), &err);
+        if (!ok) {
+            return {{"success", false}, {"error", err.empty() ? "todo_open_failed" : err}};
         }
-        const std::string view = jsonStringOr(params, "view");
-        const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
-        const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
-        if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
-            gpuiAvail) {
-            auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
-            if (gpui.ensureConnected(4000)) {
-                gpui.grantForegroundToHost();
-                (void)gpui.sendCommand("todo", "show", {{"view", view}});
-                return {{"success", true}};
-            }
+        return {{"success", true}};
+    });
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler("todo.browseAttachmentFiles", [](const nlohmann::json&) -> nlohmann::json {
+        return tools3000::ui::todo_host::browseAttachmentFiles();
+    });
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler("todo.browseThemeImage", [](const nlohmann::json&) -> nlohmann::json {
+        return tools3000::ui::todo_host::browseThemeImageFile();
+    });
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler("todo.saveClipboardAttachment", [](const nlohmann::json&) -> nlohmann::json {
+        const auto attDir = tools3000::ui::TodoReminderService::defaultTodoDataDir() / L"attachments";
+        return tools3000::ui::todo_host::saveClipboardToTodoAttachment(attDir);
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("todo.openAttachment", [](const nlohmann::json& params) -> nlohmann::json {
+        const std::string pathUtf8 = jsonStringOr(params, "path");
+        if (pathUtf8.empty()) {
+            return {{"success", false}, {"error", "path_empty"}};
         }
-        const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
-        if (!todoExe.empty()) {
-            const std::wstring args = view.empty() ? L"" : (L"--view " + tools3000::core::WinUtils::utf8ToWstring(view));
-            ShellExecuteW(nullptr, L"open", todoExe.c_str(), args.empty() ? nullptr : args.c_str(),
-                          todoExe.parent_path().c_str(), SW_SHOWNORMAL);
-            return {{"success", true}};
+        const std::wstring wpath = tools3000::core::WinUtils::utf8ToWstring(pathUtf8);
+        std::error_code ec;
+        if (!std::filesystem::exists(wpath, ec)) {
+            return {{"success", false}, {"error", "file_not_found"}};
         }
-        return {{"success", false}, {"error", "todo_binary_missing"}};
+        tools3000::core::WinUtils::openFile(wpath);
+        return {{"success", true}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("todo.revealAttachment", [](const nlohmann::json& params) -> nlohmann::json {
+        const std::string pathUtf8 = jsonStringOr(params, "path");
+        if (pathUtf8.empty()) {
+            return {{"success", false}, {"error", "path_empty"}};
+        }
+        const std::wstring wpath = tools3000::core::WinUtils::utf8ToWstring(pathUtf8);
+        std::error_code ec;
+        if (!std::filesystem::exists(wpath, ec)) {
+            return {{"success", false}, {"error", "file_not_found"}};
+        }
+        tools3000::core::WinUtils::openFolderAndSelectItem(wpath);
+        return {{"success", true}};
+    });
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler("todo.printHtml", [](const nlohmann::json& params) -> nlohmann::json {
+        return tools3000::ui::todo_host::printHtmlDocument(jsonStringOr(params, "html"));
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("todo.openMailto", [](const nlohmann::json& params) -> nlohmann::json {
+        return tools3000::ui::todo_host::openMailtoList(
+            jsonStringOr(params, "subject"),
+            jsonStringOr(params, "body"));
+    });
+    tools3000::core::MessageBridge::instance().registerAsyncHostHandler("todo.pinListShortcut", [](const nlohmann::json& params) -> nlohmann::json {
+        const bool desktop = params.is_object() && params.value("desktop", false);
+        const bool reveal = !params.is_object() || params.value("reveal", true);
+        return tools3000::ui::todo_host::createListShortcut(
+            jsonStringOr(params, "listId"),
+            jsonStringOr(params, "listName"),
+            desktop,
+            reveal);
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("todo.copyText", [](const nlohmann::json& params) -> nlohmann::json {
+        const std::string text = jsonStringOr(params, "text");
+        tools3000::core::WinUtils::copyToClipboard(text);
+        return {{"success", true}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("todo.notifyReminder", [](const nlohmann::json& params) -> nlohmann::json {
+        const std::wstring titleW = tools3000::core::WinUtils::utf8ToWstring(
+            jsonStringOr(params, "title").empty() ? "Tools3000 待办提醒" : jsonStringOr(params, "title"));
+        const std::wstring bodyW = tools3000::core::WinUtils::utf8ToWstring(jsonStringOr(params, "body"));
+        tools3000::tray::TrayIcon::instance().showNotification(titleW, bodyW, NIIF_INFO, 8000);
+        return {{"success", true}};
     });
     tools3000::core::MessageBridge::instance().registerAsyncHostHandler("todo.browseImportFile", [](const nlohmann::json&) -> nlohmann::json {
         // 在异步工作线程中以 STA 初始化 COM 并弹出原生打开文件对话框，绝不阻塞主消息泵且不改动进程当前目录
@@ -4715,6 +4795,50 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     if (hasCommandLineFlag(L"--show-search")) {
         tools3000::ui::SearchWindow::instance().show(GetModuleHandleW(nullptr));
     }
+    if (const auto initTodoList = extractCliNamedArg(L"--todo-list"); initTodoList.has_value() && !initTodoList->empty()) {
+        const std::string viewUtf8 = tools3000::core::WinUtils::wstringToUtf8(*initTodoList);
+        tools3000::core::MainThreadDispatcher::instance().post([viewUtf8]() {
+            (void)openTodoWindowForView(viewUtf8);
+        });
+    }
+
+    // 启动零轮询待办后台提醒守护（关闭待办窗口也能准点弹出 Windows 通知 + GPUI 交互提醒卡）
+    tools3000::ui::TodoReminderService::instance().start([](const tools3000::ui::TodoDueReminder& rem) {
+        if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
+            return;
+        }
+        tools3000::core::MainThreadDispatcher::instance().post([rem]() {
+            std::string body = rem.title;
+            if (!rem.dueDate.empty()) {
+                body += " · 截止 " + rem.dueDate;
+            }
+            if (!rem.assignee.empty()) {
+                body += " · 跟进人: " + rem.assignee;
+            }
+            tools3000::tray::TrayIcon::instance().showNotification(
+                tools3000::core::UiI18n::trW(L"Tools3000 待办提醒", L"Tools3000 To Do Reminder"),
+                tools3000::core::WinUtils::utf8ToWstring(body),
+                NIIF_INFO,
+                10000);
+
+            const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
+            const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
+            if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
+                gpuiAvail) {
+                auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+                if (gpui.ensureConnected(3000)) {
+                    (void)gpui.sendCommand("todo", "reminderDue", {
+                        {"taskId", rem.taskId},
+                        {"listId", rem.listId},
+                        {"title", rem.title},
+                        {"dueDate", rem.dueDate},
+                        {"reminderAt", rem.reminderAt},
+                        {"assignee", rem.assignee},
+                    });
+                }
+            }
+        });
+    });
 
     // 9. 更新检查与升级后离线更新日志（What's New）状态初始化：
     //    全新安装静默锚定当前版本绝不弹窗，仅真实跨版升级后按偏好准备展示。
@@ -4774,6 +4898,7 @@ void shutdownSubsystems() {
     // plugin teardown. Even if a third-party worker is slow, Explorer cannot
     // retain a clickable-looking icon for an instance already shutting down.
     tools3000::tray::TrayIcon::instance().destroy();
+    tools3000::ui::TodoReminderService::instance().shutdown();
     tools3000::core::UpdateChecker::instance().shutdown();
     // 先关闭所有 WebView 入口并卸下全局输入钩子，阻止新的 IPC 请求或高频输入回调进入即将卸载的插件 DLL。
     tools3000::ui::SettingsWindow::instance().destroy();
@@ -4816,6 +4941,37 @@ void shutdownSubsystems() {
     tools3000::core::MainThreadDispatcher::instance().shutdown();
     tools3000::core::ConfigManager::instance().shutdown();
     tools3000::core::Logger::shutdown();
+}
+
+bool openTodoWindowForView(const std::string& view, const std::string& taskId, std::string* outError) {
+    if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/todo/enabled", true)) {
+        if (outError) *outError = "todo_module_disabled";
+        return false;
+    }
+    const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
+    const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
+    if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
+        gpuiAvail) {
+        auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+        if (gpui.ensureConnected(4000)) {
+            gpui.grantForegroundToHost();
+            nlohmann::json payload = {{"view", view}};
+            if (!taskId.empty()) {
+                payload["taskId"] = taskId;
+            }
+            (void)gpui.sendCommand("todo", "show", payload);
+            return true;
+        }
+    }
+    const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
+    if (!todoExe.empty()) {
+        const std::wstring args = view.empty() ? L"" : (L"--view " + tools3000::core::WinUtils::utf8ToWstring(view));
+        ShellExecuteW(nullptr, L"open", todoExe.c_str(), args.empty() ? nullptr : args.c_str(),
+                      todoExe.parent_path().c_str(), SW_SHOWNORMAL);
+        return true;
+    }
+    if (outError) *outError = "todo_binary_missing";
+    return false;
 }
 
 void showSettingsWindow(const std::string& initialPage, const std::string& subTab) {
@@ -5251,6 +5407,24 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                 }
             }
         }
+        return 0;
+    }
+
+    if (g_wmOpenTodoListRequest != 0 && msg == g_wmOpenTodoListRequest) {
+        const auto reqPath = tools3000::core::WinUtils::getConfigDirectory() / L"cli_open_todo_list.json";
+        std::ifstream ifs(reqPath, std::ios::binary);
+        std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        ifs.close();
+        std::error_code ec;
+        std::filesystem::remove(reqPath, ec);
+        std::string viewUtf8;
+        if (!raw.empty()) {
+            const auto parsed = nlohmann::json::parse(raw, nullptr, false);
+            if (parsed.is_object()) {
+                viewUtf8 = parsed.value("view", std::string{});
+            }
+        }
+        (void)openTodoWindowForView(viewUtf8);
         return 0;
     }
 

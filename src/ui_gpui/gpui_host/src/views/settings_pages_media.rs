@@ -991,7 +991,10 @@ impl SettingsAppView {
                                     .primary()
                                     .icon(t3k_btn_icon("external-link"))
                                     .on_click(|_, _, _| {
-                                        push_host_command(HostUiCommand::ShowTodo { view: None });
+                                        push_host_command(HostUiCommand::ShowTodo {
+                                            view: None,
+                                            task_id: None,
+                                        });
                                     }),
                                 ),
                         ),
@@ -1027,6 +1030,7 @@ impl SettingsAppView {
                                 .on_click(move |_, _, _| {
                                     push_host_command(HostUiCommand::ShowTodo {
                                         view: Some(target_view.clone()),
+                                        task_id: None,
                                     });
                                 })
                                 .child(
