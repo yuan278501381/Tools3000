@@ -1399,6 +1399,7 @@ std::chrono::steady_clock::duration asyncJobTimeoutForMethod(std::string_view me
         method == "i18n.importLanguagePack" ||
         method == "capture.browseDirectory" ||
         method == "backup.browseDirectory" ||
+        method == "search.browseLaunchTarget" ||
         method == "search.browseExcludeDirectory" ||
         method == "system.browseFileLocksmithTarget" ||
         method == "app.exportLogs" ||
@@ -4436,6 +4437,21 @@ void MessageBridge::registerBuiltinHandlers() {
     registerAsyncHostHandler("capture.browseDirectory", [](const json&) -> json {
         const auto selected = choosePath(false, true);
         return selected ? json(WinUtils::wstringToUtf8(selected->wstring())) : json(nullptr);
+    });
+    registerAsyncHostHandler("search.browseLaunchTarget", [](const json&) -> json {
+        FileDialogRequest request;
+        request.mode = FileDialogMode::OpenFile;
+        request.filters = {{L"*.exe, *.lnk", L"*.exe;*.lnk"}};
+        request.preserveShortcut = true;
+        const auto result = OutOfProcessFileDialog::show(request);
+        if (!result.accepted) {
+            return nullptr;
+        }
+        const auto extension = result.selectedPath.extension().wstring();
+        if (_wcsicmp(extension.c_str(), L".exe") != 0 && _wcsicmp(extension.c_str(), L".lnk") != 0) {
+            return nullptr;
+        }
+        return WinUtils::pathToUtf8(result.selectedPath);
     });
     registerAsyncHostHandler("search.browseExcludeDirectory", [](const json&) -> json {
         const auto selected = choosePath(false, true);

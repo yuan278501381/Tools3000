@@ -38,6 +38,7 @@ const LONG_RUNNING_METHODS = new Set([
   'i18n.exportLanguagePack',
   'i18n.importLanguagePack',
   'capture.browseDirectory',
+  'search.browseLaunchTarget',
   'capture.saveHistoryItemAs',
   'app.exportLogs',
   'app.checkForUpdates',
