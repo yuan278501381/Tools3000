@@ -39,7 +39,13 @@ struct ActiveDragSession {
 
 const SNAP_DISTANCE: i32 = 10;
 
-fn snap_delta(frame: RectI, edges: &[RectI]) -> (i32, i32) {
+fn snap_delta(frame: RectI, edges: &[RectI], mode: AltDragMode) -> (i32, i32) {
+    let (left, right, top, bottom) = match mode {
+        AltDragMode::Move => (true, true, true, true),
+        AltDragMode::Resize { left_edge, top_edge } => {
+            (left_edge, !left_edge, top_edge, !top_edge)
+        }
+    };
     let mut horizontal = None;
     let mut vertical = None;
     let consider = |best: &mut Option<i32>, distance: i32| {
@@ -50,18 +56,68 @@ fn snap_delta(frame: RectI, edges: &[RectI]) -> (i32, i32) {
     for edge in edges {
         if frame.top <= edge.bottom && frame.bottom >= edge.top {
             for side in [edge.left, edge.right] {
-                consider(&mut horizontal, side - frame.left);
-                consider(&mut horizontal, side - frame.right);
+                if left {
+                    consider(&mut horizontal, side - frame.left);
+                }
+                if right {
+                    consider(&mut horizontal, side - frame.right);
+                }
             }
         }
         if frame.left <= edge.right && frame.right >= edge.left {
             for side in [edge.top, edge.bottom] {
-                consider(&mut vertical, side - frame.top);
-                consider(&mut vertical, side - frame.bottom);
+                if top {
+                    consider(&mut vertical, side - frame.top);
+                }
+                if bottom {
+                    consider(&mut vertical, side - frame.bottom);
+                }
             }
         }
     }
     (horizontal.unwrap_or(0), vertical.unwrap_or(0))
+}
+
+fn resized_rect(
+    start: RectI,
+    visual: RectI,
+    edges: &[RectI],
+    left_edge: bool,
+    top_edge: bool,
+    dx: i32,
+    dy: i32,
+) -> RectI {
+    let resize = |mut rect: RectI, offset_x: i32, offset_y: i32| {
+        if left_edge {
+            rect.left += offset_x;
+        } else {
+            rect.right += offset_x;
+        }
+        if top_edge {
+            rect.top += offset_y;
+        } else {
+            rect.bottom += offset_y;
+        }
+        rect
+    };
+    let limit = |delta: i32, available: i32, leading: bool| {
+        if leading {
+            delta.min(available)
+        } else {
+            delta.max(-available)
+        }
+    };
+    let width = start.width() - ALT_DRAG_MIN_WINDOW_WIDTH;
+    let height = start.height() - ALT_DRAG_MIN_WINDOW_HEIGHT;
+    let raw_x = limit(dx, width, left_edge);
+    let raw_y = limit(dy, height, top_edge);
+    let mode = AltDragMode::Resize { left_edge, top_edge };
+    let (snap_x, snap_y) = snap_delta(resize(visual, raw_x, raw_y), edges, mode);
+    resize(
+        start,
+        limit(dx + snap_x, width, left_edge),
+        limit(dy + snap_y, height, top_edge),
+    )
 }
 
 pub struct AltDragManager {
@@ -187,18 +243,17 @@ impl AltDragManager {
             cursor_x,
             cursor_y
         );
-        let mut edges = Vec::new();
-        let mut visual_rect = start_rect;
-        if mode == AltDragMode::Move {
-            visual_rect = get_window_visual_rect(target).unwrap_or(start_rect);
-            edges.extend(enumerate_monitors().into_iter().map(|monitor| monitor.work_rect));
-            edges.extend(
-                enumerate_user_windows(false, &excluded)
-                    .into_iter()
-                    .filter(|window| window.hwnd != target)
-                    .filter_map(|window| get_window_visual_rect(window.hwnd)),
-            );
-        }
+        let visual_rect = get_window_visual_rect(target).unwrap_or(start_rect);
+        let mut edges: Vec<_> = enumerate_monitors()
+            .into_iter()
+            .map(|monitor| monitor.work_rect)
+            .collect();
+        edges.extend(
+            enumerate_user_windows(false, &excluded)
+                .into_iter()
+                .filter(|window| window.hwnd != target)
+                .filter_map(|window| get_window_visual_rect(window.hwnd)),
+        );
         self.session = Some(ActiveDragSession {
             visual_rect,
             edges,
@@ -232,7 +287,7 @@ impl AltDragManager {
                     visual.width(),
                     visual.height(),
                 );
-                let (snap_x, snap_y) = snap_delta(proposed, &sess.edges);
+                let (snap_x, snap_y) = snap_delta(proposed, &sess.edges, sess.mode);
                 let nx = sess.start_rect.left + dx + snap_x;
                 let ny = sess.start_rect.top + dy + snap_y;
                 unsafe {
@@ -251,34 +306,23 @@ impl AltDragManager {
                 left_edge,
                 top_edge,
             } => {
-                let mut left = sess.start_rect.left;
-                let mut right = sess.start_rect.right;
-                let mut top = sess.start_rect.top;
-                let mut bottom = sess.start_rect.bottom;
-
-                if left_edge {
-                    left = (sess.start_rect.left + dx)
-                        .min(sess.start_rect.right - ALT_DRAG_MIN_WINDOW_WIDTH);
-                } else {
-                    right = (sess.start_rect.right + dx)
-                        .max(sess.start_rect.left + ALT_DRAG_MIN_WINDOW_WIDTH);
-                }
-                if top_edge {
-                    top = (sess.start_rect.top + dy)
-                        .min(sess.start_rect.bottom - ALT_DRAG_MIN_WINDOW_HEIGHT);
-                } else {
-                    bottom = (sess.start_rect.bottom + dy)
-                        .max(sess.start_rect.top + ALT_DRAG_MIN_WINDOW_HEIGHT);
-                }
-
+                let rect = resized_rect(
+                    sess.start_rect,
+                    sess.visual_rect,
+                    &sess.edges,
+                    left_edge,
+                    top_edge,
+                    dx,
+                    dy,
+                );
                 unsafe {
                     let _ = SetWindowPos(
                         sess.target,
                         HWND_TOP,
-                        left,
-                        top,
-                        right - left,
-                        bottom - top,
+                        rect.left,
+                        rect.top,
+                        rect.width(),
+                        rect.height(),
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
@@ -306,19 +350,58 @@ mod tests {
     fn aligns_work_area_corner_on_negative_monitor() {
         let work = RectI::new(-1920, 0, 0, 1040);
         let frame = RectI::new(-1914, 550, -1200, 1049);
-        assert_eq!(snap_delta(frame, &[work]), (-6, -9));
+        assert_eq!(snap_delta(frame, &[work], AltDragMode::Move), (-6, -9));
     }
 
     #[test]
     fn nearest_adjacent_edge_wins_and_releases() {
         let edges = [RectI::new(208, 0, 400, 400), RectI::new(197, 0, 350, 400)];
-        assert_eq!(snap_delta(RectI::new(20, 40, 200, 220), &edges), (-3, 0));
-        assert_eq!(snap_delta(RectI::new(6, 40, 186, 220), &edges), (0, 0));
+        assert_eq!(snap_delta(RectI::new(20, 40, 200, 220), &edges, AltDragMode::Move), (-3, 0));
+        assert_eq!(snap_delta(RectI::new(6, 40, 186, 220), &edges, AltDragMode::Move), (0, 0));
     }
 
     #[test]
     fn ignores_windows_outside_perpendicular_span() {
         let frame = RectI::new(0, 0, 100, 100);
-        assert_eq!(snap_delta(frame, &[RectI::new(105, 250, 305, 450)]), (0, 0));
+        assert_eq!(snap_delta(frame, &[RectI::new(105, 250, 305, 450)], AltDragMode::Move), (0, 0));
+    }
+
+    #[test]
+    fn resize_snaps_visual_corner_and_keeps_opposite_corner_fixed() {
+        let start = RectI::new(-1800, 120, -1000, 600);
+        let visual = RectI::new(-1792, 120, -1008, 592);
+        let work = [RectI::new(-1920, 0, 0, 1040)];
+        assert_eq!(
+            resized_rect(start, visual, &work, true, true, -120, -110),
+            RectI::new(-1928, 0, -1000, 600)
+        );
+        assert_eq!(
+            resized_rect(start, visual, &work, false, false, 1000, 450),
+            RectI::new(-1800, 120, 8, 1048)
+        );
+    }
+
+    #[test]
+    fn resize_ignores_aligned_fixed_edges_and_releases_beyond_threshold() {
+        let start = RectI::new(0, 0, 400, 300);
+        let edges = [RectI::new(0, 0, 1920, 1040), RectI::new(500, 0, 800, 600)];
+        assert_eq!(
+            resized_rect(start, start, &edges, false, true, 90, 50),
+            RectI::new(0, 50, 500, 300)
+        );
+        assert_eq!(
+            resized_rect(start, start, &edges, false, true, 111, 50),
+            RectI::new(0, 50, 511, 300)
+        );
+    }
+
+    #[test]
+    fn resize_respects_minimum_even_when_snap_would_shrink_further() {
+        let start = RectI::new(0, 0, 400, 300);
+        let edges = [RectI::new(245, 95, 600, 500)];
+        assert_eq!(
+            resized_rect(start, start, &edges, true, false, 238, -198),
+            RectI::new(240, 0, 400, 100)
+        );
     }
 }
