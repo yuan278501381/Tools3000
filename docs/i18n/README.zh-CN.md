@@ -24,9 +24,9 @@
 
 <br />
 
-Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜索（含实时刷新、3 档内存省电模式及命令行/MCP）、文档内容搜索、重启不丢的剪贴板历史、全局文本扩展器、文件对话框内嵌即搜、文件占用解锁、滚动长截图、精准截图标注、桌面贴图与贴图组、8 国语言本地离线识字与可选 1:1 原位截图翻译（在线 / 自带 API / 本地 Ollama）、录屏（自动运镜演播室、支持导出微信 GIF 与动态 WebP）、全局鼠标手势、配置端到端加密云备份与 Rust 轻量看图器**整合为单一原生软件。核心功能 100% 本地离线运行、完整支持中文及多语言安装目录与用户名，主程序常驻约 **2–6 MB**（出厂默认整棵进程树待机仅 **~7.6 MB**，搜索后台支持闲置 0 MB 休眠），同时适配个人电脑（`x64` / `ARM64`）与 Windows Server 多用户并发办公。
+Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜索（含实时刷新、3 档内存省电模式及命令行/MCP）、文档内容搜索、重启不丢的剪贴板历史、全局文本扩展器、文件对话框内嵌即搜、文件占用解锁、滚动长截图、精准截图标注、桌面贴图与贴图组、原生窗口管理（磁吸分屏、工作区与 Alt+Tab）、键盘改键、16 种界面语言、50 种语言本地离线识字与可选 1:1 原位截图翻译（在线 / 自带 API / 本地 Ollama）、录屏（自动运镜演播室、支持导出微信 GIF 与动态 WebP）、全局鼠标手势、配置端到端加密云备份与 Rust 轻量看图器**整合为单一原生软件。核心功能 100% 本地离线运行、完整支持中文及多语言安装目录与用户名，主程序常驻约 **2–6 MB**（出厂默认整棵进程树待机仅 **~7.6 MB**，搜索后台支持闲置 0 MB 休眠），同时适配个人电脑（`x64` / `ARM64`）与 Windows Server 多用户并发办公。
 
-> **快速下载与一键安装** — 直接下载 **[标准安装包 `.exe` / 绿色便携包 `.zip`（最新版）](https://github.com/yuan278501381/Tools3000/releases/latest)**，或使用 **Scoop** 一键安装：
+> **快速下载与一键安装** — 直接下载 **[标准安装包 `.exe` / 绿色便携包 `.zip`（最新版）](https://github.com/yuan278501381/Tools3000/releases/latest)**，或使用 **Scoop** 安装（`winget install Yy1.Tools3000` 的官方源 PR [#487469](https://github.com/microsoft/winget-pkgs/pull/487469) 仍在等待合并）：
 > ```powershell
 > scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000 && scoop install tools3000/tools3000
 > ```
@@ -62,8 +62,8 @@ Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜
       <sub><b>极速融合搜索与空格预览</b> · 原图标直达应用/知乎等书签/系统命令，Live 实时刷新与空格直看文档/压缩包/字体</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="../images/zh-CN/ocr_live_text_demo.webp" alt="全 8 语种高精度离线文本识别、贴图划选与原位文本编辑" width="100%" /><br />
-      <sub><b>全 8 语种离线文本识别与批注</b> · 跨语种零切换离线识字、准确率高于微信截图 OCR，拖选复制/波浪线/文本编辑</sub>
+      <img src="../images/zh-CN/ocr_live_text_demo.webp" alt="50 种语言离线文本识别、贴图划选与原位文本编辑" width="100%" /><br />
+      <sub><b>50 种语言离线识字与批注</b> · 拉丁字母与中日文默认识别，韩文、西里尔、阿拉伯文、泰文按需下载；准确率高于微信截图 OCR，划选复制、波浪线、原位改字</sub>
     </td>
   </tr>
   <tr>
@@ -149,19 +149,19 @@ Tools3000 将日常高频的**文件/应用/系统命令与原站图标书签搜
 | **极速文件搜索** | `Alt + Space` 全盘百万文件毫秒秒搜，融合中文全拼/首字母、已安装软件（`app:`）、37 个常用 Windows 系统工具（`cmd:env` 等）与 Edge/Chrome/Brave/Vivaldi 浏览器书签（`bm:`/`b:`，纯离线直接显示网站原本图标）；支持 **实时刷新**（新下载/新建文件直接出现）、**3 档内存模式**（含闲置 0 MB 休眠）、打开次数统计与自定义拖拽分类栏；选中按 `Space` 免打开快速预览（文档、PDF、代码、CAD、PSD、3D、压缩包 ZIP/7Z/RAR、字体 TTF/OTF 与音视频画面）；并附带 350 KB 轻量命令行与 MCP 工具 `tools3000-cli.exe`。 |
 | **文档内容搜索** | `content:` 直接穿透检索 Word、Excel、PDF、PPT、CAD 与源代码正文，实时高亮上下文片段并支持点击行号一键复制。 |
 | **剪贴板历史** | `Alt + V` 秒呼（支持托盘右键快捷打开与托盘面板一键开关），关机重启不丢历史记录；卡片直观显示复制来源软件的真实彩色图标与名称，支持向现代浏览器网页输入框、命令行终端、无边框应用及 AI 编程工具全场景智能拖拽直贴，以及 `Shift / Ctrl` 按序批量合并粘贴与删除、HTML/RTF 富文本、收藏分组、内联编辑、`Alt + 1..9` 极速瞬贴、非置顶分类一键隐藏置顶项与敏感应用自动跳过。 |
-| **文本扩展器** | 在任意 Windows 应用输入短触发词（如 `;date`、`;now`、`;sig`）瞬间展开完整短语与 15 类动态宏（支持 `{{date+Nd}}` 天数偏移、8 语种星期 `{{weekday}}`、`{{uuid}}`、`{{timestamp}}`、`{{user}}`、剪贴板引用与 `{{cursor}}` 光标定位）；默认兼容中日韩全角符号触发（如 `；sig`）、支持保留触发边界键与实时展开预览，内置密码管理器自动避让与隐私排除标记（绝不污染剪贴板历史或 `Win + V`），关闭时零钩子零内存占用。 |
+| **文本扩展器** | 在任意 Windows 应用输入短触发词（如 `;date`、`;now`、`;sig`）瞬间展开完整短语与 15 类动态宏（支持 `{{date+Nd}}` 天数偏移、随界面语言的星期 `{{weekday}}`、`{{uuid}}`、`{{timestamp}}`、`{{user}}`、剪贴板引用与 `{{cursor}}` 光标定位）；默认兼容中日韩全角符号触发（如 `；sig`）、支持保留触发边界键与实时展开预览，内置密码管理器自动避让与隐私排除标记（绝不污染剪贴板历史或 `Win + V`），关闭时零钩子零内存占用。 |
 | **窗口管理套件（按需 · 默认关闭）** | 纯 Rust + Slint Fluent 独立引擎（零 WebView2、零 GPU 显存，未开启时零进程零占用）：双层共视 **磁吸分屏**与 1:1 等比磁吸画布、**工作区（Workspaces）** 4px 正红细边摆拍与桌面快捷方式、自由拖缩 **窗口速切器（`Alt+Tab` 1–9 直达秒搜 & 独立同应用 `Alt+``）**，以及零滞后焦点/置顶边框。 |
-| **CapsLayer 引导改键（按需 · 默认关闭）** | 将 `CapsLock` 升级为主键盘区方向键（`I/J/K/L`）、编辑层（行首/行尾/删除）与快捷键引导层，支持按前台软件自动切换键位方案；默认关闭零钩子，开启时附带输入法习惯提示。 |
+| **键盘改键（CapsLayer · 按需 · 默认关闭）** | 可重映射单键和快捷键，也能静默启动程序或命令行（可带参数）；按住 `CapsLock` 时，主键盘区 `I/J/K/L` 当方向键，并带行首/行尾/删除。按前台软件切换方案，默认关闭、零钩子，开启时附带输入法习惯提示。 |
 | **文件对话框助手** | 在 Windows 原生「打开 / 另存为 / 选择文件夹」及 Tools3000 自身弹窗上方自动出现快捷导览条，像 Listary 一样直接输入搜目录一键跳转；另存为模式下严格保护底部文件名不被覆盖。 |
 | **文件占用解锁** | 删不掉文件时一键找出谁在占用：在资源管理器右键文件或文件夹（可选仅按住 `Shift + 右键` 显示）、搜索结果右键，或在设置页内直接选择文件/文件夹，都能秒查占用进程并一键安全解锁；平时零内存常驻、不改系统底层，关闭即自动清理右键项。 |
 | **滚动长截图** | 网页、文档与聊天记录自动滚动无缝拼接，右侧实时预览，支持首尾无损裁切（随时往回拖恢复）与长图原位标注。 |
 | **精准截图标注** | `F1` 自动吸附窗口与界面控件，支持像素级取色、默认虚线光学放大镜、6 种箭头、自愈步骤序号、隐私马赛克、美化分享壳、自动复制与自动保存独立开关，以及 `Shift + F1` / `R` 快速复用固定与历史选区。 |
 | **桌面贴图与贴图组** | `F3` 一键将截图或剪贴板图像置顶悬浮，支持 120Hz GPU 平滑阻尼缩放、透明调节、鼠标穿透、多贴图彩色分组与一键磁吸平铺；内置多张 4K 大图及超长截图无损冷压缩与显存卸载保护，海量贴图常驻依然极度省内存，并可按需开关贴图时自动识别文字。 |
-| **8 国语言离线识字与原位翻译** | 纯本地离线跨语种零切换识字（自动识别中/英/日/韩/俄/西/葡截图，4 套轻量语言包按需下载，贴图右键可单图强制切语种），支持划选复制、波浪线/荧光笔批注、演示脱敏原位文本编辑与表格/二维码提取；内置**1:1 截图原位翻译**（可选在线通道 / 自定义 OpenAI 兼容或本地 Ollama），代码原样保留与 0ms 原译瞬切。 |
+| **50 种语言离线识字与原位翻译** | 本地离线识别 50 种语言（拉丁字母、中文、日文默认识别；韩文、西里尔字母、阿拉伯文、泰文语言包按需下载，贴图右键可单图切语种）。可划选复制、波浪线/荧光笔批注、原位改字做演示脱敏，也能提取表格和二维码。**1:1 截图原位翻译**可选免 Key 双通道，或自带 OpenAI 兼容接口 / 本地 Ollama；代码原样保留，原文和译文 0ms 切换。 |
 | **录屏与自动运镜演播室** | 录屏联动键鼠回显，停止即进演播室——光标点击处智能自动运镜聚焦，搭配多款质感壁纸与声波时间轴剪辑；支持一键导出 **MP4**、**微信直发 GIF**（免点直播表情 / 可双击放大高清大图分档）与**高清动态 WebP**。 |
 | **全局鼠标手势** | 按住右键一划即可切标签、后退、关窗口；默认开启「划动中途停顿自动取消」防误触，支持「运行程序」精准切回已有窗口（含 Chrome 多开不同配置）、不松键瞬发、屏幕边缘滚轮调音量/硬件亮度、8 秒彩蛋、全屏游戏自动避让与 Lua 扩展。 |
 | **演示特效与远控助手** | 投屏清透键帽与双击 `Ctrl` 聚光灯；mstsc、RustDesk、ToDesk、向日葵等远控系统热键直通与卡键一键释放；侧边栏左下角内置支持本机隐私自动打码的「问题反馈」与诊断包导出通道。 |
-| **Picasa 图片查看器（Rust 复刻 · 可选）** | 基于 Rust + Direct2D 复刻的经典 Picasa 轻量图片查看器（**非原版 Google Picasa 全功能套件**）。**单文件不足 2 MB、零外部运行库依赖，既可随 Tools3000 使用也可直接拎出来完全独立使用**；安装默认不勾选，勾选或设置页启用即自动关联全部 41 种支持的图片格式（附经典拍立得图标与原生深浅自适应关联面板）。在高度还原原版丝滑阻尼光标缩放、胶片缩略图涟漪、关闭收拢与整屏交叉叠化幻灯片动效的同时，**补足了原版缺失的现代功能**：4K High-DPI 100%~250%+ 物理像素锐度与 60~240Hz VSync 硬件渲染、WebP / AVIF / HEIC / SVG / QOI / DDS / 主流相机 RAW 解码、动图逐帧/倍速播控、水平与垂直无损镜像翻转及全 8 语种界面。 |
+| **Picasa 图片查看器（Rust 复刻 · 可选）** | 基于 Rust + Direct2D 复刻的经典 Picasa 轻量图片查看器（**非原版 Google Picasa 全功能套件**）。**单文件不足 2 MB、零外部运行库依赖，既可随 Tools3000 使用也可直接拎出来完全独立使用**；安装默认不勾选，勾选或设置页启用即自动关联全部 41 种支持的图片格式（附经典拍立得图标与原生深浅自适应关联面板）。在高度还原原版丝滑阻尼光标缩放、胶片缩略图涟漪、关闭收拢与整屏交叉叠化幻灯片动效的同时，**补足了原版缺失的现代功能**：4K High-DPI 100%~250%+ 物理像素锐度与 60~240Hz VSync 硬件渲染、WebP / AVIF / HEIC / SVG / QOI / DDS / 主流相机 RAW 解码、动图逐帧/倍速播控、水平与垂直无损镜像翻转及 16 种界面语言。 |
 
 ---
 
@@ -176,7 +176,7 @@ scoop bucket add tools3000 https://github.com/yuan278501381/Tools3000
 scoop install tools3000/tools3000
 ```
 
-- **Winget（官方规范清单已就绪）**：仓库 [`packaging/winget/`](../../packaging/winget/) 已随版本自动生成并通过微软官方 `winget validate` 校验（包 ID：`Yy1.Tools3000`），收录至微软官方 `microsoft/winget-pkgs` 源后可直接运行 `winget install Yy1.Tools3000`（源码环境亦可通过 `winget install -m packaging/winget` 本地安装）。
+- **Winget（官方规范清单已就绪）**：仓库 [`packaging/winget/`](../../packaging/winget/) 已随版本自动生成并通过微软官方 `winget validate` 校验（包 ID：`Yy1.Tools3000`），收录至微软官方 [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs) 源后可直接运行 `winget install Yy1.Tools3000`（当前 PR [#487469](https://github.com/microsoft/winget-pkgs/pull/487469) 尚未合并；源码环境亦可通过 `winget install -m packaging/winget` 本地安装）。
 
 ### 方式二：GitHub Releases 直接下载
 
@@ -186,7 +186,7 @@ scoop install tools3000/tools3000
 - **绿色便携版（`Tools3000-vX.Y.Z-win-x64-portable.zip`）** — 解压即用，配置与数据均保存在当前目录，并支持在 `设置 -> 关于` 中一键原地热更新。
 - **校验清单（`SHA256SUMS.txt`）** — 提供每次发布的 SHA-256 完整性校验值。
 
-> **系统要求**：Windows 10（1809 及以上）/ Windows 11 / Windows Server 2019–2025，源码与构建管线原生支持 `x64` 与 `ARM64` 架构（GitHub Releases 当前预编译提供 `x64` 安装包与便携包，ARM64 设备可按[开发者指南](../DEVELOPER.md)原生编译或直接运行 `x64` 版本），依赖系统内置 Microsoft Edge WebView2 Runtime。界面原生支持简体中文、繁體中文、English、日本語、한국어、Русский、Português (Brasil)、Español 共 8 种语言，默认自动跟随系统语言。
+> **系统要求**：Windows 10（1809 及以上）/ Windows 11 / Windows Server 2019–2025，源码与构建管线原生支持 `x64` 与 `ARM64` 架构（GitHub Releases 当前预编译提供 `x64` 安装包与便携包，ARM64 设备可按[开发者指南](../DEVELOPER.md)原生编译或直接运行 `x64` 版本），依赖系统内置 Microsoft Edge WebView2 Runtime。界面原生支持 16 种语言：简体中文、繁體中文、English、日本語、한국어、Русский、Português (Brasil)、Español、Deutsch、Français、Polski、Türkçe、Tiếng Việt、Italiano、Bahasa Indonesia、العربية（阿拉伯语从右到左），默认跟随系统显示语言；也可在 `设置 -> 通用设置 -> 界面语言` 导入单个 `.t3klang.json` 自定义语言包。
 
 ### 安全校验与信任说明
 
@@ -235,21 +235,21 @@ scoop install tools3000/tools3000
 > <details>
 > <summary><b>展开查看：8 大赛道平替覆盖与诚实边界全景图</b></summary>
 > <br />
-> <img src="../images/compare/feature-landscape-zh.svg" alt="Tools3000 v1.5.8 一软平替 8 大赛道与诚实边界图谱" width="100%" />
+> <img src="../images/compare/feature-landscape-zh.svg" alt="Tools3000 一软平替 8 大赛道与诚实边界图谱" width="100%" />
 > </details>
 
 | 常见独立工具 | Tools3000 覆盖的日常高频场景 | 仍建议保留或搭配原工具的专精场景 |
 | :--- | :--- | :--- |
 | **Everything** | `Alt + Space` 毫秒级全盘文件名、拼音/首字母、`bm:` 浏览器书签与 `content:` 文档正文穿透检索，内置 350 KB 纯 Rust CLI / MCP Server，按需启动不拖慢开机 | 需要 HTTP/ETP 局域网共享搜索、EXIF/音视频全属性列索引，或强绑定既有 `es.exe` 第三方脚本语法 |
 | **Ditto / Windows `Win + V` 剪贴板** | `Alt + V` 纯 Rust 原子持久化剪贴板历史（关机重启不丢），支持 `Shift / Ctrl` 批量按序合并粘贴与删除、HTML/RTF 富文本、自定义分组、内联编辑与 `Alt + 1..9` 秒贴 | 需要多台电脑之间的跨设备局域网剪贴板实时同步，或海量历史条目的云端账号漫游 |
-| **Snipaste / PixPin** | `F1` 截图标注、默认虚线放大镜、滚动长截图、`F3` 120Hz 阻尼贴图分组、1:1 截图原位翻译，以及纯离线高精度 OCR（拖选复制、波浪线批注与演示脱敏文本编辑） | 需要 Snipaste 对老旧特殊 GUI 控件的极致单点元素探测，或特定命令行截图工作流 |
+| **Snipaste / PixPin** | `F1` 截图标注、默认虚线放大镜、滚动长截图、`F3` 120Hz 阻尼贴图分组、1:1 截图原位翻译，以及 50 种语言本地离线 OCR（拖选复制、波浪线批注与演示脱敏文本编辑） | 需要 Snipaste 对老旧特殊 GUI 控件的极致单点元素探测，或特定命令行截图工作流 |
 | **WGestures / StrokesPlus** | 按住右键一划切标签/后退/关窗、不松键瞬发、屏幕边缘滚轮调音量、四角触发、全屏游戏自动避让与内置 Lua 扩展 | 需要极复杂的多键组合触发（如左键按住加右键手势）、复杂窗体区域条件或多年沉淀的宏录制脚本 |
 | **各类录屏工具（如 ShareX）** | 录屏、键鼠回显、停止即进自动运镜演播室（声波剪辑与鼠标运镜），一键导出 MP4、微信直发 GIF 与动态 WebP | 需要 80+ 图床/S3/FTP/Webhook 截完自动上传工作流，或高度定制的自定义 FFmpeg 批处理流水线 |
 | **Picasa 看图器 / FastStone / Windows 照片** | 可选内置不足 2 MB 的 Rust 复刻 Picasa 轻量看图器（亦可零依赖独立运行），极速开图、经典跟手动效，并补齐 4K High-DPI、WebP/AVIF/HEIC/SVG/RAW 与无损翻转等现代能力 | 需要原版 Google Picasa 的相册库扫描管理、人脸识别，或专业批量转码/RAW 后期调色修图软件 |
 | **Listary 对话框跳转 / PowerToys File Locksmith** | 在 Windows「打开 / 另存为」与自身弹窗内直接输入搜目录一键跳转（严守另存文件名不覆盖）；「文件占用解锁」平时零常驻，右键文件或页内直选即可秒查占用进程并一键解锁 | 需要 Listary 全套自定义动作流/外部启动器插件，或极深度的内核句柄级强制拆锁分析 |
 | **Espanso / Beeftext / AutoHotkey 短语** | 内置原生文本扩展器（开箱即用，关闭零驻留），支持即时/边界双模式触发、日期/剪贴板/光标动态宏、密码管理器自动避让、实时体验沙盒与 JSON 导入导出 | 需要复杂 YAML 表单弹窗、Shell 脚本命令动态输出或跨平台 Linux/macOS 同步配置 |
 | **PowerToys FancyZones & Workspaces / AltTab** | 按需开启的纯 Rust + Slint Fluent 窗口管理套件（零显存、关闭零占用）：双层共视分屏与磁吸画布、正红细边工作区一键快照与桌面快捷方式、可拖缩增强 `Alt+Tab`（拼音搜 + `1–9` 直达）与独立 `Alt+`` | 需要 GlazeWM / Komorebi 等全自动平铺窗口管理器（i3 风格动态平铺）的极客工作流 |
-| **CapsLock+ / AutoHotkey 改键** | 按需开启的可视化 CapsLayer 引导层（`Caps+IJKL` 盲打方向/编辑）与应用级键位预设，无需手写脚本（关闭零钩子） | 需要编写复杂条件脚本、多键连发宏或键盘硬件级 QMK/VIA 刷写 |
+| **CapsLock+ / AutoHotkey 改键** | 按需开启的可视化改键：单键和快捷键重映射、静默启动程序，以及 `Caps+IJKL` 引导层；应用级键位预设，不用手写脚本（关闭零钩子） | 需要编写复杂条件脚本、多键连发宏或键盘硬件级 QMK/VIA 刷写 |
 
 
 <details>
@@ -271,7 +271,7 @@ scoop install tools3000/tools3000
 | 截图与翻译 | **9. 智能滚动长截图** | PixPin / FastStone Capture | 自动/手动无缝拼接、自动剥离固定导航栏、磁盘防 OOM、首尾无损裁切（直接平替） |
 | 截图与翻译 | **10. 桌面置顶贴图与 8 向缩放** | Snipaste / PixPin | `F3` 120Hz 缩放 + 四边/四角等比拖拽缩放 + 半透明穿透 + 4K 无损冷压缩 + 实景选字（直接平替） |
 | 截图与翻译 | **11. 32 色贴图分组与磁吸平铺** | Snipaste / PixPin | 32 色贴图分组、顶部导览条按组一键切换显隐与磁吸平铺整理（直接平替） |
-| 截图与翻译 | **12. 8 语种本地离线 OCR 识字** | 微信 OCR / PixPin Pro / PowerToys OCR | 内置 PP-OCRv6（GPU/CPU 三级容灾）、红章穿透、表格重建全免费；需转 Word/LaTeX 留 PixPin Pro |
+| 截图与翻译 | **12. 50 种语言本地离线 OCR** | 微信 OCR / PixPin Pro / PowerToys OCR | 内置 PP-OCRv6（约 30 MB，覆盖 50 种语言，GPU/CPU 三级容灾）、红章穿透、表格重建全免费；需转 Word/LaTeX 留 PixPin Pro |
 | 截图与翻译 | **13. 1:1 截图原位翻译 & `Alt+X` 划词译** | 微信截图翻译 / PixPin Pro / Bob / Pot | 免 Key 双源 + BYOK(DeepSeek/OpenAI/Ollama/DeepL)，无痕覆写、代码保护、0ms 切换（免付费墙平替） |
 | 录屏与演示 | **14. 高清录屏与动图导出** | PixPin / ScreenToGif / ShareX | 免费无水印导 H.264/H.265 MP4、微信直发紧凑 GIF、动态 WebP，退场 5.1~10.5M（直接平替） |
 | 录屏与演示 | **15. 自动运镜录屏演播室** | FocuSee ($199) / Screen Studio | 弹簧跟焦、3D 运镜、49 背景、声波剪辑、离线字幕 SRT、0 显存残留；需摄像头 AI 抠像/提词器留 FocuSee |
@@ -281,7 +281,7 @@ scoop install tools3000/tools3000
 | 手势与输入 | **19. 手势 Lua 自动化脚本引擎** | StrokesPlus.net / WGestures 2 Pro | 内置完整 Lua 脚本动作编排按键、窗口与外部命令，100% 免费开源（免付费墙平替） |
 | 手势与输入 | **20. 重启不丢的历史剪贴板 (`Alt+V`)** | Ditto / EcoPaste / CopyQ / Win+V | 纯 Rust 持久化、接管 `Win+V` 不弹开始菜单、重命名零失焦粘贴、拖贴与图片 OCR；需局域网多机同步留 Ditto |
 | 手势与输入 | **21. 全局文本扩展器（快捷短语）** | Espanso / Beeftext / AutoHotkey | 可视化 GUI + 15 动态宏 + 中日韩全半角标点等价 + 避让密码管理器；需 Form 表单/Shell 注入留 Espanso |
-| 手势与输入 | **22. CapsLayer 引导改键（按需）** | CapsLock+ / AutoHotkey | `Caps+IJKL` 主键区方向/编辑导航 + 应用级预设，关闭零钩子（直接平替） |
+| 手势与输入 | **22. 键盘改键与 CapsLayer（按需）** | CapsLock+ / AutoHotkey / PowerToys Keyboard | 可视化重映射单键和快捷键、静默启动程序，以及 `Caps+IJKL` 主键区方向/编辑；应用级预设，关闭零钩子（直接平替） |
 | 窗口与多屏 | **23. 磁吸分屏 (`SnapZones`)** | PowerToys FancyZones | Rust+Slint（0 显存、关闭 0 进程）：双层共视分屏 + 1:1 磁吸画布，退场 30.2M（低 8.2x）（直接平替） |
 | 窗口与多屏 | **24. 工作区快照 (`Workspaces`)** | PowerToys Workspaces | 识别目录/IDE 项目 + 正红细边一键恢复 + 置顶快捷面板，退场 17.0M（低 14.5x）（直接平替） |
 | 窗口与多屏 | **25. 增强 `Alt+Tab` & 同应用 `Alt+``** | AltTab / PowerToys Window Hopper | 双栏 DWM 实时缩略图、拼音搜窗、`1–9` 瞬跳、UWP 全兼容（直接平替） |
@@ -316,7 +316,7 @@ scoop install tools3000/tools3000
 | **贴图自动识字 & 选区管理** | `效率工具 -> 截图与录屏 -> 贴图与固定选区`（「贴图时自动识别文字」开关与置顶固定选区工作台） | 同左 |
 | **文件占用解锁** | 设置：`系统总控 -> 功能模块`、`效率工具 -> 文件占用解锁`；快捷：`托盘右键面板`、`文件右键`、`搜索结果右键` | 同左（仅写入当前用户右键项，平时零常驻、关闭即自动清理） |
 | **搜索原图标 / 实时刷新 / 内存模式** | `效率工具 -> 文件搜索`（图标风格 / 实时监控 / 服务内存管理）；搜索窗底部状态栏支持一键开关实时监控 | 同左（浏览器书签原站图标纯离线读取本地缓存，零联网） |
-| **多语种离线识字包** | `效率工具 -> 文本识别与翻译` / 贴图右键 `识字语种`；模型存于 `%LOCALAPPDATA%\Tools3000\models\ocr\` | `<程序目录>\data\models\ocr\` |
+| **50 种语言离线识字包** | `效率工具 -> 文本识别与翻译` / 贴图右键 `识字语种`；模型存于 `%LOCALAPPDATA%\Tools3000\models\ocr\` | `<程序目录>\data\models\ocr\` |
 | **剪贴板历史数据** | 托盘右键面板一键开关；数据存于 `%LOCALAPPDATA%\Tools3000\clipboard\` | `<程序目录>\data\clipboard\` |
 | **全局配置与诊断日志** | 配置 `%LOCALAPPDATA%\Tools3000\config\config.json`；日志 `%LOCALAPPDATA%\Tools3000\logs\tools3000.log`（左下角「问题反馈」导出前会自动抹除路径用户名、IP、邮箱等隐私） | `<程序目录>\data\config\` 与 `<程序目录>\data\logs\` |
 | **独立命令行与看图工具** | `C:\Program Files\Tools3000\tools3000-cli.exe`（命令行 / MCP）与 `Tools3000_Picasa_Viewer.exe`（独立看图器） | `<程序目录>\tools3000-cli.exe` 与 `Tools3000_Picasa_Viewer.exe` |
@@ -364,7 +364,7 @@ Tools3000 的诞生离不开以下优秀开源项目、模型社区与公益基�
 
 - **开源代码签名**：Free code signing provided by **[SignPath.io](https://signpath.io/)**, certificate by **[SignPath Foundation](https://signpath.org/)**。
 - **核心开源基座**：**[FFmpeg](https://ffmpeg.org/)**（含 `x264`、`libvpx`、`Opus`、`OpenH264`）、**[OpenCV](https://opencv.org/)**、**[Slint](https://slint.dev/)**、**[Lua](https://www.lua.org/)** 与 **[sol2](https://github.com/ThePhD/sol2)**、**[spdlog](https://github.com/gabime/spdlog)**、**[fmt](https://github.com/fmtlib/fmt)**、**[nlohmann/json](https://github.com/nlohmann/json)**、**[React](https://react.dev/)**、**[Lucide Icons](https://lucide.dev/)** 与 **[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)**（全部上游依赖完整许可正文与软件物料清单随每个发布包附带于 `THIRD_PARTY_NOTICES.txt` 与 `SBOM.spdx.json`）。
-- **开源 AI 模型（按需下载）**：**[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)**（`PP-OCRv6` / `PP-OCRv4`，Apache-2.0）与 **[RapidOCR](https://github.com/RapidAI/RapidOCR)**（Apache-2.0）提供 8 语种本地离线 OCR 模型，**[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**（`andraniksargsyan/migan`，MIT）提供可选智能消除与无痕底纹修复模型。
+- **开源 AI 模型（按需下载）**：**[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)**（`PP-OCRv6` / `PP-OCRv4`，Apache-2.0）与 **[RapidOCR](https://github.com/RapidAI/RapidOCR)**（Apache-2.0）提供 50 种语言的本地离线 OCR 模型，**[MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)**（`andraniksargsyan/migan`，MIT）提供可选智能消除与无痕底纹修复模型。
 - **开源交互致敬**：**[vibeslop/AltTabio](https://github.com/vibeslop/AltTabio)**（MIT）为自由缩放双栏窗口速切器（`Alt+Tab`）提供了宝贵的交互灵感。
 
 ---
