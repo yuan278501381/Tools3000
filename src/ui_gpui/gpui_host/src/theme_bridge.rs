@@ -423,6 +423,7 @@ pub struct GpuiPalette {
     pub accent_border: Hsla,
     pub on_accent: Hsla,
     pub kbd_bg: Hsla,
+    #[allow(dead_code)]
     pub kbd_border: Hsla,
     pub success: Hsla,
     pub warning: Hsla,

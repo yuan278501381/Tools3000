@@ -1025,6 +1025,7 @@ impl SearchColumnsConfig {
         }
     }
 
+    #[cfg(test)]
     pub fn toggle_column(&mut self, col: SearchColumn) -> bool {
         self.toggle_col(&TableColId::Builtin(col))
     }
