@@ -6,6 +6,16 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-14] GPUI 0.3.0 设置中心顶栏美学重铸（方案 B 品牌/侧栏对齐位 + 16 语种 2x8 浮卡 + 外观与材质三合一浮卡）(`exp/ui-gpui`)
+- **1. 顶栏结构与方案 B 空间秩序 (`src/ui_gpui/gpui_host/src/views/settings_topbar.rs`, `settings_view.rs`, `assets_icons.rs`)**：
+  - 将顶栏品牌区与快捷弹出浮卡独立抽离至高内聚子模块 `settings_topbar.rs`（`settings_view.rs` 净减 159 行）；
+  - **方案 B 品牌与侧栏对齐位（2026-12-14 拍板）**：彻底把官方红 `T` Logo（配 `24×24` 微晶瓷砖底托 `tools3000_brand_logo_framed`）+ `Tools3000` 归还最左上角零遮挡主位；展开态侧栏收起按钮位于右侧并精确对齐下方 `218px` 左侧栏右边界线（`w(196px)` 对齐 `12px + 196px = 208px` 搜索框右缘），收起态（`52px` 图标轨）自然紧跟 `Tools3000` 右侧适度留白处；
+  - 顶栏右侧采用 `简洁 | 标准 | 高级` 分段器 + `1px` 竖分隔线 + 两枚高保真微晶触发胶囊（语言：`[ globe + 完整母语名 + 定制小点 + chevron-down/up ]`；外观：`[ 模式图标 + 8px 强调色宝石预览圆点 + 浅色/深色/跟随系统 + chevron-down/up ]`），并补齐官方 Lucide `chevron-up.svg`。
+- **2. 双实体不透明浮卡与 GPUI `.occlude()` 防穿透铁律**：
+  - **语言浮卡**：1:1 复刻 WebView2 顶部「跟随系统语言」+ 2×8 全部 16 官方语种（严格对齐 `ui/src/i18n/languages.ts` SSOT，含等宽代码小徽章与原生母语名）+ 自定义 `.t3klang.json` 覆盖标记与扩展分组；
+  - **「外观与材质」三合一浮卡**：集成深浅模式三段凹槽 + **5 档表面材质微缩光学预览卡片**（云母轻透 / 深层云母 / 磨砂亚克力 / 纯净瓷纸 / 护眼暖纸，附 Win11 硬件材质状态胶囊与跨系统回退提示）+ 2×3 现代宝石强调色实心圆点网格，全部实时同步 `general.updateSettings`；
+  - **GPUI 浮层防穿透暗坑**：绝对定位全屏外点关闭遮罩若仅绑 `on_mouse_down` 而未声明 `.occlude()`，物理光标仍会穿透遮罩命中底层卡片并弹出冗余 Tooltip 或悬停高亮；**铁律**：GPUI 顶层浮卡及其外点关闭遮罩必须同时采用 100% 实体不透明色板（防 Win11 Mica 透字）与 **`.occlude()`**（阻断底层 pointer hover / Tooltip 穿透）；新增 2 组纯函数单测（35/35 PASS，0 Warning），全量 Release 签名实装并通过 150% DPI 终审。
+
 ### [2026-12-14] GPUI 0.3.0 V11 待办 Crafted Focus 视觉重铸、多行孤立 CR 根治、已完成防逾期归档与零闪跳极速热待命全链路提速 (`exp/ui-gpui`)
 - **1. 待办领域模型升级与两项真实业务暗坑根治 (`src/ui_shared/todo_engine/src/{model,store,import_export,lib}.rs`)**：
   - **分组拖拽与清单复制**：新增 `TodoListGroup`、`TodoList.group_id` 与 `duplicate_list`，支持侧栏分组 WAL 持久化、原生 GPUI `on_drag`/`on_drop` 拖入拖出与 Microsoft To Do SQLite `task_folder_groups` 真实保序导入；

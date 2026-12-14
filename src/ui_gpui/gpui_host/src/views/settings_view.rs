@@ -58,20 +58,24 @@ use crate::theme_bridge::{
 use crate::ui_primitives::{
     animated_page_enter, desktop_status_bar, elevated_card, flat_divider,
     floating_shadows, friendly_backend_error, kbd_combo, mono_nav_icon, paper_surface,
-    pill_shadows, section_heading, segmented_item, segmented_track, titlebar_clickable,
-    tools3000_brand_logo, BTN_H_COMFORT, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
+    pill_shadows, section_heading, segmented_item, segmented_track,
+    BTN_H_COMFORT, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
     TAB_H_STANDARD, TITLEBAR_H,
 };
 use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
 
 #[path = "settings_modals.rs"]
 mod settings_modals;
+#[path = "settings_topbar.rs"]
+mod settings_topbar;
 #[path = "settings_pages_system.rs"]
 mod pages_system;
 #[path = "settings_pages_media.rs"]
 mod pages_media;
 #[path = "settings_pages_control.rs"]
 mod pages_control;
+
+use self::settings_topbar::TopBarPopover;
 
 /// 对标 WebView2 `--surface-sheen`：在设置主内容纸张左上角渲染极轻柔主题色径向微光（零位图开销）
 fn paper_ambient_sheen(pal: GpuiPalette) -> AnyElement {
@@ -130,14 +134,6 @@ pub(super) const COLOR_PICKER_SWATCHES: &[(&str, &str, u32)] = &[
     ("#F43F5E", "绯红玫", 0xF43F5E),
     ("#FFFFFF", "纯雪白", 0xFFFFFF),
     ("#111827", "曜石黑", 0x111827),
-];
-
-/// 快速语言循环切换表（顶栏一键切换最常用语种，完整 17 语种可在常规设置中任选）
-const QUICK_LANG_CYCLE: &[(&str, &str, &str)] = &[
-    ("zh-CN", "ZH", "简体中文"),
-    ("zh-TW", "TW", "繁體中文"),
-    ("en-US", "EN", "English"),
-    ("ja-JP", "JA", "日本語"),
 ];
 
 #[derive(Debug, Clone)]
@@ -726,8 +722,9 @@ pub struct SettingsAppView {
     pub(super) custom_lang_packs: Vec<Value>,
     pub(super) startup_gate_checked: bool,
 
-    // ── 3 个全局模态窗状态 ──
+    // ── 3 个全局模态窗状态 + 顶栏互斥弹出浮卡 ──
     pub(super) active_modal: Option<ActiveModal>,
+    active_topbar_popover: Option<TopBarPopover>,
     pub surface_material: SurfaceMaterial,
     pub(super) onboarding_view_mode: SettingsViewMode,
     pub(super) onboarding_theme: String,
@@ -1060,6 +1057,19 @@ impl SettingsAppView {
             .detach();
         }
 
+        let initial_sidebar_collapsed = if std::env::args().any(|a| a == "--sidebar-collapsed") {
+            Some(true)
+        } else {
+            None
+        };
+        let initial_topbar_popover = std::env::args()
+            .find_map(|a| a.strip_prefix("--settings-popover=").map(|s| s.to_ascii_lowercase()))
+            .and_then(|v| match v.as_str() {
+                "lang" | "language" => Some(TopBarPopover::Lang),
+                "theme" | "appearance" | "material" => Some(TopBarPopover::Theme),
+                _ => None,
+            });
+
         let mut view = Self {
             diag,
             dark,
@@ -1070,7 +1080,7 @@ impl SettingsAppView {
             active_page: page.clone(),
             active_sub_tab: sub_tab,
             page_anim_seq: 1,
-            sidebar_user_collapsed: None,
+            sidebar_user_collapsed: initial_sidebar_collapsed,
             search_query: String::new(),
             modified_only: false,
             advanced_expanded: false,
@@ -1115,6 +1125,7 @@ impl SettingsAppView {
             custom_lang_packs: Vec::new(),
             startup_gate_checked: false,
             active_modal: None,
+            active_topbar_popover: initial_topbar_popover,
             surface_material: current_surface_material(),
             onboarding_view_mode: SettingsViewMode::Standard,
             onboarding_theme: initial_theme,
@@ -1310,6 +1321,7 @@ impl SettingsAppView {
         self.advanced_expanded = matches!(self.view_mode, SettingsViewMode::Advanced);
         self.reset_confirm_pending = false;
         self.stats_clear_confirm = false;
+        self.active_topbar_popover = None;
         if target == "todo" {
             self.refresh_todo_local_state();
         }
@@ -3036,6 +3048,12 @@ impl SettingsAppView {
                 self.fetch_rpc_into("_stats_locks", "stats.getKeyboardLockStates", json!({}), cx);
             }
         }
+        // 1.5 顶栏弹出浮卡打开时按 Esc 优先优雅关闭
+        if self.active_topbar_popover.is_some() && key == "escape" {
+            self.active_topbar_popover = None;
+            cx.notify();
+            return;
+        }
         // 2. 模态窗打开时按 Esc 立即关闭，Onboarding 支持左右方向键切步
         if let Some(modal) = self.active_modal.clone() {
             if key == "escape" {
@@ -4565,25 +4583,6 @@ impl Render for SettingsAppView {
             None
         };
 
-        let view_modes: &[(SettingsViewMode, &str)] = &[
-            (SettingsViewMode::Simple, "简洁"),
-            (SettingsViewMode::Standard, "标准"),
-            (SettingsViewMode::Advanced, "高级"),
-        ];
-
-        let cur_lang_idx = QUICK_LANG_CYCLE
-            .iter()
-            .position(|(code, _, _)| self.lang.eq_ignore_ascii_case(code))
-            .unwrap_or(0);
-        let (_, cur_lang_short, cur_lang_name) = QUICK_LANG_CYCLE[cur_lang_idx];
-        let next_lang_code = QUICK_LANG_CYCLE[(cur_lang_idx + 1) % QUICK_LANG_CYCLE.len()].0;
-
-        let (theme_icon, theme_label) = match self.theme_mode.as_str() {
-            "dark" => ("moon", "深色"),
-            "light" => ("sun", "浅色"),
-            _ => ("monitor", "系统"),
-        };
-
         let is_workspace_page = matches!(
             self.active_page.as_str(),
             "stats"
@@ -4726,7 +4725,7 @@ impl Render for SettingsAppView {
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
             .on_key_down(cx.listener(Self::handle_key_down))
-            // 1. 极净 36px 外框一体顶栏（状态与权限信息优雅下沉至底部 24px 状态栏）
+            // 1. 极净 36px 外框一体顶栏（方案 B 品牌区 + 侧栏交界收起钮 + WebView2 同源微晶语言/外观材质双胶囊）
             .child(
                 TitleBar::new()
                     .h(px(TITLEBAR_H))
@@ -4738,175 +4737,8 @@ impl Render for SettingsAppView {
                             .items_center()
                             .justify_between()
                             .pr(px(8.0))
-                            .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(
-                                        titlebar_clickable(
-                                            div()
-                                                .id("top-toggle-sidebar")
-                                                .size(px(BTN_H_COMPACT))
-                                                .rounded(px(R_CONTROL))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .text_color(pal.text_secondary)
-                                                .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
-                                                .tooltip(move |w, cx| {
-                                                    Tooltip::new(if collapsed {
-                                                        "展开侧边栏 (Ctrl+B)"
-                                                    } else {
-                                                        "收起侧边栏 (Ctrl+B)"
-                                                    })
-                                                    .build(w, cx)
-                                                }),
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.sidebar_user_collapsed = Some(!collapsed);
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            lucide_svg(
-                                                if collapsed { "panel-left-open" } else { "panel-left-close" },
-                                                14.5,
-                                            )
-                                            .text_color(pal.text_secondary),
-                                        ),
-                                    )
-                                    .child(tools3000_brand_logo(18.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child("Tools3000"),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(6.0))
-                                    .items_center()
-                                    // 视图模式中性灰白分段器（简洁 | 标准 | 高级，内置 titlebar_clickable 防 HTCAPTION 吞噬）
-                                    .child(
-                                        titlebar_clickable(segmented_track(pal)).children(view_modes.iter().map(|(vm, lbl)| {
-                                            let active = self.view_mode == *vm;
-                                            let next_vm = *vm;
-                                            segmented_item(
-                                                SharedString::from(format!("vm-{}", vm.as_str())),
-                                                *lbl,
-                                                active,
-                                                22.0,
-                                                pal,
-                                            )
-                                            .px(px(9.0))
-                                            .tooltip(|w, cx| {
-                                                Tooltip::new("切换设置展示层级，不影响任何功能模块的启用或停用")
-                                                    .build(w, cx)
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.view_mode = next_vm;
-                                                this.advanced_expanded = matches!(next_vm, SettingsViewMode::Advanced);
-                                                if is_ipc_connected() {
-                                                    call_rpc_fire_and_forget(
-                                                        "settings",
-                                                        "config.set",
-                                                        json!({ "key": "/settings/viewMode", "value": next_vm.as_str() }),
-                                                    );
-                                                }
-                                                cx.notify();
-                                            }))
-                                        })),
-                                    )
-                                    // 快速语言切换（26px 轻幽灵，titlebar_clickable 防 HTCAPTION 吞噬）
-                                    .child(
-                                        titlebar_clickable(
-                                            h_flex()
-                                                .id("top-cycle-lang")
-                                                .h(px(BTN_H_COMPACT))
-                                                .px(px(7.0))
-                                                .rounded(px(R_CONTROL))
-                                                .gap(px(4.5))
-                                                .items_center()
-                                                .cursor_pointer()
-                                                .text_color(pal.text_secondary)
-                                                .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
-                                                .tooltip(move |w, cx| {
-                                                    Tooltip::new(format!("当前语言：{cur_lang_name}（点击快速切换）"))
-                                                        .build(w, cx)
-                                                }),
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.lang = next_lang_code.to_string();
-                                            let dom = this.domains.entry("general".to_string()).or_insert_with(|| json!({}));
-                                            write_dotted_value(dom, "language", json!(next_lang_code));
-                                            if is_ipc_connected() {
-                                                call_rpc_fire_and_forget(
-                                                    "settings",
-                                                    "general.updateSettings",
-                                                    json!({ "language": next_lang_code }),
-                                                );
-                                            }
-                                            this.toast_text = Some((format!("界面语言已切换：{next_lang_code}"), false));
-                                            cx.notify();
-                                        }))
-                                        .child(lucide_svg("globe", 13.5).text_color(pal.text_secondary))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .child(cur_lang_short),
-                                        ),
-                                    )
-                                    // 主题快速三态循环切换（26px 轻幽灵图标+标签按钮，titlebar_clickable 防 HTCAPTION 吞噬）
-                                    .child(
-                                        titlebar_clickable(
-                                            h_flex()
-                                                .id("top-cycle-theme")
-                                                .h(px(BTN_H_COMPACT))
-                                                .px(px(7.0))
-                                                .rounded(px(R_CONTROL))
-                                                .gap(px(4.5))
-                                                .items_center()
-                                                .cursor_pointer()
-                                                .text_color(pal.text_secondary)
-                                                .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
-                                                .tooltip(move |w, cx| {
-                                                    Tooltip::new(format!("当前主题：{theme_label}（点击循环切换跟随系统/浅色/深色）"))
-                                                        .build(w, cx)
-                                                }),
-                                        )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            let next_mode = match this.theme_mode.as_str() {
-                                                "system" => "light",
-                                                "light" => "dark",
-                                                _ => "system",
-                                            };
-                                            this.theme_mode = next_mode.to_string();
-                                            let dark = match next_mode {
-                                                "dark" => true,
-                                                "light" => false,
-                                                _ => detect_system_dark_mode(),
-                                            };
-                                            this.set_appearance(dark, this.accent.clone(), window, cx);
-                                            if is_ipc_connected() {
-                                                call_rpc_fire_and_forget(
-                                                    "settings",
-                                                    "general.updateSettings",
-                                                    json!({ "theme": next_mode }),
-                                                );
-                                            }
-                                        }))
-                                        .child(lucide_svg(theme_icon, 13.5).text_color(pal.text_secondary))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .child(theme_label),
-                                        ),
-                                    ),
-                            ),
+                            .child(self.render_titlebar_brand_and_sidebar_toggle(pal, collapsed, cx))
+                            .child(self.render_titlebar_quick_actions(pal, cx)),
                     ),
             )
             // 2. 主工作区：左侧无竖线纯净导航 + 右侧 Arke 嵌入式 r_8 纸张 (paper_gap = 4px)
@@ -5185,7 +5017,16 @@ impl Render for SettingsAppView {
                             }),
                     ),
             )
-            // 4. 全局内嵌模态窗层 (Onboarding / Feedback / WhatsNew / Confirm / WindowPicker / HotkeyExclusion)
+            // 4. 顶栏语言 / 外观与材质实体浮卡层（严防 Mica 透字重影，与模态窗互斥）
+            .when_some(
+                if self.active_modal.is_none() {
+                    self.render_topbar_popover_overlay(pal, f32::from(viewport_w), cx)
+                } else {
+                    None
+                },
+                |root, pop_el| root.child(pop_el),
+            )
+            // 5. 全局内嵌模态窗层 (Onboarding / Feedback / WhatsNew / Confirm / WindowPicker / HotkeyExclusion)
             .when_some(self.render_active_modal(pal, window, cx), |root, modal_el| {
                 root.child(modal_el)
             })
