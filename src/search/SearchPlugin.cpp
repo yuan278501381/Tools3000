@@ -1829,7 +1829,11 @@ public:
                     result["available"] = !isInit;
                     result["status"] = isInit ? "starting" : "ready";
 
-                    if (!isContentSearch &&
+                    // 非纯全文模式（含 name 与 both）首片查询均严格遵循 rankingProfile 融合本地系统设置/应用/书签；
+                    // 仅显式纯全文（mode=="content" 或含 content: 语法）才保持纯粹文档正文结果。
+                    const bool allowLocalLauncherFusion =
+                        modeValue != "content" && !hasExplicitContentQuerySyntax(query);
+                    if (allowLocalLauncherFusion &&
                         reqCursor == 0 &&
                         !result.value("cancelled", false)) {
                         if (!isInit && result.contains("results") && result["results"].is_array()) {
@@ -2073,19 +2077,21 @@ public:
                     result["available"] = !isInit;
                     result["status"] = isInit ? "starting" : "ready";
 
-                    // 仅对非空查询且默认相关性排序融合高置信置顶本地应用/命令/书签；
-                    // 空查询全量浏览或显式列排序保持纯粹全盘文件表格顺序。
+                    // 只要存在非空常规查询（不含 ext:/folder:/doc:/video: 等纯文件限定前缀，由 shouldMix* 自动守护），
+                    // 无论表格文件主体是按相关度还是按名称/修改日期/大小列排序，均严格遵循 rankingProfile
+                    // 将高置信系统设置、应用与精选书签置顶至 pinnedResults（与 InstalledAppIndex.cpp L1878 契约 100% 对齐）。
                     nlohmann::json pinnedArr = nlohmann::json::array();
                     if (!query.empty() && !result.value("cancelled", false)) {
                         if (isInit) {
                             pinnedArr = buildLocalFusedResultsShared(
                                 query, nlohmann::json::array(), true, 24u, /*pinnedOnly=*/false);
-                        } else if (sortField == "relevance") {
+                        } else {
                             pinnedArr = buildLocalFusedResultsShared(
                                 query, nlohmann::json::array(), false, 16u, /*pinnedOnly=*/true);
                         }
                     }
                     result["pinnedResults"] = std::move(pinnedArr);
+                    (void)sortField;
                     return result;
                 } catch (...) {
                     LOG_WARN("SearchPlugin openViewport failed to parse service JSON");
@@ -2520,6 +2526,19 @@ public:
                 const std::string uiMode = uiPreferences.value("searchMode", "name");
                 defaultSearchMode = (uiMode == "name" || uiMode == "both" || uiMode == "content") ? uiMode : "name";
             }
+            // 一次性幂等迁移（按需全文黄金法则）：历史配置中遗留的 "both"（每次输入强制扫磁盘正文导致卡顿与 500 条截断）
+            // 自动升级回默认极速 "name"（仅显式点「全文」标签/输入 content:/点击「搜正文」时扫正文）；
+            // 迁移完成后或用户在设置中显式保存检索模式后，将 100% 尊重并持久保留。
+            if (!cfg.get<bool>("/search/explicitContentOnlyV1Migrated", false)) {
+                nlohmann::json migPatch = {{"explicitContentOnlyV1Migrated", true}};
+                if (defaultSearchMode == "both" || uiPreferences.value("searchMode", "") == "both") {
+                    defaultSearchMode = "name";
+                    uiPreferences["searchMode"] = "name";
+                    migPatch["defaultSearchMode"] = "name";
+                    migPatch["uiPreferences"] = {{"searchMode", "name"}};
+                }
+                (void)cfg.mergePatch({{"search", migPatch}}, "/search");
+            }
 
             const auto customExcludedPaths = getCustomExcludedPathsFromConfig();
             const auto customFormats = getCustomContentExtsFromConfig();
@@ -2685,6 +2704,7 @@ public:
                 const std::string mode = params["defaultSearchMode"].get<std::string>();
                 if (mode == "name" || mode == "both" || mode == "content") {
                     searchPatch["defaultSearchMode"] = mode;
+                    searchPatch["explicitContentOnlyV1Migrated"] = true;
                     uiPrefPatch["searchMode"] = mode;
                 }
             }
@@ -2865,6 +2885,7 @@ public:
                     const std::string m = incomingUi["searchMode"].get<std::string>();
                     if (m == "name" || m == "both" || m == "content") {
                         searchPatch["defaultSearchMode"] = m;
+                        searchPatch["explicitContentOnlyV1Migrated"] = true;
                     }
                 }
                 if (incomingUi.contains("defaultCategory") && incomingUi["defaultCategory"].is_string()) {

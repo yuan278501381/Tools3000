@@ -1989,12 +1989,13 @@ bool SystemCommandCatalog::shouldMixLauncherInGeneralQuery(std::string_view rawQ
         return false;
     }
 
-    static constexpr std::array<std::string_view, 36> kDisqualifyingOps = {
+    static constexpr std::array<std::string_view, 45> kDisqualifyingOps = {
         "content:", "c:", "ext:", "path:", "parent:", "p:", "file:", "folder:", "dir:",
         "size:", "dm:", "date:", "modified:", "dc:", "datecreated:", "regex:", "r:",
         "case:", "cs:", "exact:", "wfn:", "wholefilename:", "ww:", "wholeword:",
         "startwith:", "endwith:", "empty:", "len:", "depth:", "parents:",
-        "bm:", "app:", "cmd:", "set:", "setting:", "settings:"
+        "bm:", "app:", "cmd:", "set:", "setting:", "settings:",
+        "doc:", "pic:", "img:", "image:", "code:", "video:", "audio:", "archive:", "zip:"
     };
     const std::string low = toLowerAscii(trimmed);
     static constexpr std::array<std::string_view, 8> kZhDisqualifyingOps = {

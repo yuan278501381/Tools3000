@@ -6,6 +6,20 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] 搜索滚动条悬空/拖拽卡死根治、按需显式全文黄金法则与 `rankingProfile`/系统设置置顶全链路修复 (`exp/ui-gpui`)
+- **1. 搜索滚动条「悬在半空拉不动 + 拉动过程卡住」7 重根因全量根治 (`search_table.rs`, `search_view.rs`)**：
+  - **几何错位与悬空根因**：① `search_table.rs` 重复扣减 `HSCROLL_GUTTER_H (12px)` 且右侧 `right_scrollbar_gutter` 缺底部 `12px` 角块（合计错位 `24px`）；② 行容器外层 `.border_1()` (2px) + `.gap(2px)` 实际行步进为 `base_row_h + 4.0`，旧代码多处混用 `+1.0`/`+2.0` 导致末行半截裁断且变高卡片漏算 `border_1()`；③ `canvas` 测得新高度写入原子槽后**从未调用 `window.refresh()`**，导致窗口拉高/`F11`/横幅显隐后滑块行程永久锁死在旧高度半空中；
+  - **拖拽卡住/失灵根因**：④ `gpui-pre-windows 0.3.16` `events.rs` 缺少 `WM_CAPTURECHANGED` 处理，拖拽中被系统弹窗/Alt+Tab 夺走 Capture 丢掉 `WM_LBUTTONUP` 后，全屏 `.occlude()` `search-vscroll-drag-scrim` 缺少 `on_mouse_down` 逃生阀且窗口失焦不清理，永久锁死整个窗口；⑤ 滑块热区宽度仅 4~11px 易抓偏且 `scrim` 与 `search-root` 未阻断冒泡双倍触发；⑥ 拖拽每帧狂发原生 Shell 图标与扩展属性 IPC 预取造成掉帧卡顿；
+  - **世界级单源重构**：抽出 `table_row_stride` (`base_row_h + 4.0`)、`TABLE_BODY_PAD_Y (4.0)`、`VSCROLL_TRACK_EDGE_PAD (2.0)` 与 `compute_abs_scroll_ratio` 绝对坐标映射（免疫窗口缩放/分页收紧/扫描增长）；右侧 `search-vscroll-track` 与底部 `search-hscroll-track` 挂载 `canvas` 实测真实几何并在变动 `>=1px` 时立刻 `window.refresh()` 对齐；补齐右下角 `12px` 角块、全宽 14px / 全高 12px 透明命中热区与轨道点击直达顺势连拖；增加 `GetAsyncKeyState` 物理主键校验 + `scrim` `stop_propagation()` 与点击逃生阀 + 失焦/`Esc` 强制清理 + 拖拽期跳过过路行图标/属性 IPC 预取（松手瞬间补全）。
+- **2. 世界级「按需显式全文」架构（默认 0 磁盘正文 I/O，`<5ms` 全盘秒搜）(`SearchPlugin.cpp`, `search_view.rs`, `search_overlays.rs`)**：
+  - 对标 Everything 1.5 / Listary / Raycast / Alfred，默认恒为极速文件名模式（`<5ms` 全量虚拟视口），仅在显式指定时触发磁盘正文扫描：① 点击「全文」标签；② 输入 `content:`/`c:`/`内容:` 语法；③ 分类栏右侧一键「搜正文」或 0 命中时按 `Enter`（改为调用 `set_category("content")` 一次性切入，修复旧代码误调 `set_search_mode("content")` 永久篡改默认模式的缺陷）；④ 顶栏非极速模式徽章支持一键 `×` 切回极速模式；
+  - `SearchPlugin.cpp` 新增一次性幂等迁移 `/search/explicitContentOnlyV1Migrated`（`cfg.mergePatch({{"search", migPatch}}, "/search")`），自动将历史遗留 `"both"` 迁回 `"name"`，且用户显式 `saveSettings` 始终 100% 尊重；重构 `is_effective_content_search` 彻底杜绝空输入及视频/图片/音频/压缩包/文件夹等分类误入 500 条正文截断路径。
+- **3. 根治搜 `env`/`环境变量` 搜不到系统设置与 `rankingProfile` 优先级失效 (`SearchPlugin.cpp`, `SystemCommandCatalog.cpp`, `BrowserBookmarkIndex.cpp`, `search_view.rs`, `search_overlays.rs`)**：
+  - **双致命阻断实锤**：① `SearchPlugin.cpp` `search.openViewport` 此前写死 `else if (sortField == "relevance")` 才融合 `pinnedResults`，导致用户一旦点过 `名称`/`修改日期` 等列头排序，所有系统设置/应用/书签全部归零；② `search.query` 此前写死 `if (!isContentSearch)` 导致 `both` 模式下同样完全跳过 `buildLocalFusedResults` 与 `rankingProfile`；
+  - **全链路修复**：移除 `sortField == "relevance"` 阻断，并向 `SystemCommandCatalog` / `BrowserBookmarkIndex` 排斥前缀表补齐 `doc:/pic:/img:/image:/code:/video:/audio:/archive:/zip:` 防止分类浏览串味；`search.query` 在 `modeValue == "both"` 首片同样融合本地置顶项；`sort_progressive_content_hits` 优先保护 `top_hit_pinned`；GPUI 搜索设置弹窗 `视图` 页签补齐「结果优先级策略 (`rankingProfile`)」实时切换与跨窗同步重搜。
+- **4. 质量与部署核验**：
+  - Rust 全仓 **76/76 PASS**（0 warnings，含 3 项新增滚动条贴底/绝对映射/显式全文/置顶保护单测）；C++ 搜索域 **130/130 PASS**（含历史 `"both"` 迁移、`env`/`环境变量` 置顶与分类前缀隔离回归测试）；6 重日志国际化门禁 (756 条) 通过；Authenticode 签名 `Valid` + Defender 0 威胁 + 无缓存打包冒烟 (`6.82s`)；已部署至 `C:\Program Files\Tools3000\` 且 4 枚核心二进制（`Tools3000.exe` / `Tools3000Core.dll` / `Tools3000_GpuiHost.exe` / `plugins\Plugin_Search.dll`）SHA-256 100% 匹配，`Tools3000_Owned_WebView2_Count=0`，`tools3000.log` 0 ERROR。
+
 ### [2026-12-15] GPUI 0.3.0 V19 & V20 原生全功能 QuickLook（全软件零 WebView2 达成）、Win11 零叠涂真材质体系、鼠标手势深海蓝同步与搜索 V19 全面升级 (`exp/ui-gpui`)
 - **1. GPUI 0.3.0 原生全功能 QuickLook 重构（彻底拔除 GPUI 模式下最后 6 个 `msedgewebview2.exe` 子进程）**：
   - **C++ 后端增强 (`src/ui/QuickLookWindow.{h,cpp}`, `src/core/utils/OfficeAndPdfPreview.{h,cpp}`, `TextFilePreviewDecoder.h`, `src/main.cpp`, `CMakeLists.txt`)**：

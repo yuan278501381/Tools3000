@@ -56,10 +56,10 @@ use search_properties::{
 };
 use search_table::{
     canonical_sort_field, compute_resolved_column_widths, default_sort_direction_for_field,
-    is_server_sortable_field, row_height_for_density, sort_hits_by_field, ColumnMenuState,
+    is_server_sortable_field, sort_hits_by_field, table_row_stride, ColumnMenuState,
     ColumnReorderDrag, ColumnResizeDrag, HScrollDrag, SearchColumnsConfig, TableColId,
     VScrollDrag, ViewportPageInsertOutcome, VirtualViewportStore, SCROLLBAR_GUTTER_W,
-    VIEWPORT_PAGE_SIZE,
+    TABLE_BODY_PAD_Y, VIEWPORT_PAGE_SIZE,
 };
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
@@ -1667,6 +1667,7 @@ pub struct DbStatsInfo {
 #[derive(Debug, Clone)]
 pub struct SearchUserSettings {
     pub default_search_mode: String,
+    pub ranking_profile: String, // "balanced_frecency" | "launcher_first" | "files_first"
     pub default_category: String,
     pub pinyin_enabled: bool,
     pub match_path: bool,
@@ -1707,6 +1708,7 @@ impl Default for SearchUserSettings {
     fn default() -> Self {
         Self {
             default_search_mode: "name".into(),
+            ranking_profile: "balanced_frecency".into(),
             default_category: "all".into(),
             pinyin_enabled: true,
             match_path: false,
@@ -2057,7 +2059,7 @@ pub fn resolve_search_debounce_ms(
     if backend_query.trim().is_empty() {
         return 0;
     }
-    if is_effective_content_search(backend_query, category, search_mode) || search_mode == "both" {
+    if is_effective_content_search(backend_query, category, search_mode) {
         180
     } else {
         65
@@ -2217,11 +2219,30 @@ fn query_has_content_syntax(query: &str) -> bool {
     false
 }
 
-fn is_effective_content_search(query: &str, category: &str, search_mode: &str) -> bool {
-    category == "content"
-        || search_mode == "content"
-        || search_mode == "both"
-        || query_has_content_syntax(query)
+fn is_text_content_compatible_category(category: &str) -> bool {
+    matches!(category, "all" | "doc" | "code" | "content")
+}
+
+/// 判断一次查询是否应触发磁盘全文正文穿透扫描：
+/// - 仅在用户显式指定（点击「全文」分类 / 输入 `content:`/`c:`/`内容:` 语法），
+///   或用户主动开启全文/混合模式且存在非空关键词且分类属于文档/代码/全部时触发；
+/// - 空输入及视频/图片/音频/压缩包/文件夹/应用/书签/系统分类 100% 走全量毫秒级 MFT 虚拟视口，绝不被 500 条截断！
+pub(super) fn is_effective_content_search(
+    query: &str,
+    category: &str,
+    search_mode: &str,
+) -> bool {
+    if category == "content" || query_has_content_syntax(query) {
+        return true;
+    }
+    let trimmed = query.trim();
+    if trimmed.is_empty() || !is_text_content_compatible_category(category) {
+        return false;
+    }
+    if strip_leading_category_prefix(trimmed).trim().is_empty() {
+        return false;
+    }
+    search_mode == "content" || search_mode == "both"
 }
 
 fn is_local_only_prefix_query(query: &str, category: &str) -> bool {
@@ -2751,17 +2772,19 @@ fn sort_progressive_content_hits(hits: &mut [SearchHit]) {
     if hits.len() <= 1 {
         return;
     }
-    hits.sort_by(|a, b| match (a.content_relevance_tier, b.content_relevance_tier) {
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (Some(ta), Some(tb)) => ta
-            .cmp(&tb)
-            .then_with(|| {
-                b.content_relevance_score
-                    .partial_cmp(&a.content_relevance_score)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            }),
-        (None, None) => std::cmp::Ordering::Equal,
+    hits.sort_by(|a, b| {
+        b.top_hit_pinned
+            .cmp(&a.top_hit_pinned)
+            .then_with(|| match (a.content_relevance_tier, b.content_relevance_tier) {
+                (None, Some(_)) => std::cmp::Ordering::Less,
+                (Some(_), None) => std::cmp::Ordering::Greater,
+                (Some(ta), Some(tb)) => ta.cmp(&tb).then_with(|| {
+                    b.content_relevance_score
+                        .partial_cmp(&a.content_relevance_score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                }),
+                (None, None) => std::cmp::Ordering::Equal,
+            })
     });
 }
 
@@ -3241,6 +3264,12 @@ pub struct SearchAppView {
     measured_table_h: Arc<AtomicU32>,
     measured_table_x: Arc<AtomicU32>,
     measured_table_y: Arc<AtomicU32>,
+    measured_vtrack_y: Arc<AtomicU32>,
+    measured_vtrack_h: Arc<AtomicU32>,
+    measured_htrack_x: Arc<AtomicU32>,
+    measured_htrack_w: Arc<AtomicU32>,
+    last_available_table_w: f32,
+    last_max_hscroll_px: f32,
     estimated_table_h: f32,
     viewport_page_throttle_pending: bool,
     last_drag_page_fetch: Option<Instant>,
@@ -3402,19 +3431,31 @@ impl SearchAppView {
             }
             // 失焦时持久化最新窗口尺寸与跨屏相对位置
             save_search_window_placement(SEARCH_WINDOW_TITLE);
+            // 防卡死安全闸：窗口失焦（Alt+Tab / UAC / 系统弹窗打断 WM_CAPTURECHANGED）时
+            // 必须无条件释放一切进行中的鼠标拖拽遮罩，防止切回搜索窗后界面被透明 scrim 永久锁死！
+            let had_active_drag = this.vscroll_drag.is_some()
+                || this.hscroll_drag.is_some()
+                || this.column_resize_drag.is_some()
+                || this.column_reorder_drag.is_some()
+                || this.cat_reorder_drag.is_some();
+            if had_active_drag {
+                this.vscroll_drag = None;
+                this.hscroll_drag = None;
+                this.column_resize_drag = None;
+                this.column_reorder_drag = None;
+                this.cat_reorder_drag = None;
+                this.viewport_page_throttle_pending = false;
+                cx.notify();
+            }
             if this.window_visible
                 && this.shown_at.elapsed() >= Duration::from_millis(450)
                 && this.settings.hide_on_blur
                 && !this.pinned
+                && !had_active_drag
                 && this.rename_modal.is_none()
                 && this.context_menu.is_none()
                 && this.column_menu.is_none()
-                && this.column_resize_drag.is_none()
-                && this.column_reorder_drag.is_none()
-                && this.cat_reorder_drag.is_none()
                 && this.cat_context_menu.is_none()
-                && this.hscroll_drag.is_none()
-                && this.vscroll_drag.is_none()
                 && this.column_manager_modal.is_none()
                 && this.property_picker_modal.is_none()
                 && this.pinned_editor_modal.is_none()
@@ -3577,6 +3618,12 @@ impl SearchAppView {
             measured_table_h: Arc::new(AtomicU32::new(0)),
             measured_table_x: Arc::new(AtomicU32::new(0)),
             measured_table_y: Arc::new(AtomicU32::new(0)),
+            measured_vtrack_y: Arc::new(AtomicU32::new(0)),
+            measured_vtrack_h: Arc::new(AtomicU32::new(0)),
+            measured_htrack_x: Arc::new(AtomicU32::new(0)),
+            measured_htrack_w: Arc::new(AtomicU32::new(0)),
+            last_available_table_w: 800.0,
+            last_max_hscroll_px: 0.0,
             estimated_table_h: 420.0,
             viewport_page_throttle_pending: false,
             last_drag_page_fetch: None,
@@ -3829,13 +3876,22 @@ impl SearchAppView {
         self.hit_at(idx).cloned()
     }
 
-    pub(super) fn effective_table_body_height(&self) -> f32 {
-        let measured = f32::from_bits(self.measured_table_h.load(AtomicOrdering::Relaxed));
-        if measured.is_finite() && measured >= 64.0 {
-            measured
+    /// 物理轨道实测高度唯一事实源（优先读右侧 `search-vscroll-track` 真实高度，次选 `body_viewport` 实测高，兜底估算高）
+    pub(super) fn effective_vscroll_track_height(&self) -> f32 {
+        let track_h = f32::from_bits(self.measured_vtrack_h.load(AtomicOrdering::Relaxed));
+        if track_h.is_finite() && track_h >= 64.0 {
+            return track_h;
+        }
+        let body_h = f32::from_bits(self.measured_table_h.load(AtomicOrdering::Relaxed));
+        if body_h.is_finite() && body_h >= 64.0 {
+            body_h
         } else {
             self.estimated_table_h.max(120.0)
         }
+    }
+
+    pub(super) fn effective_table_content_height(&self) -> f32 {
+        (self.effective_vscroll_track_height() - TABLE_BODY_PAD_Y * 2.0).max(60.0)
     }
 
     pub(super) fn collect_sample_hits_for_autofit(&self, max_items: usize) -> Vec<SearchHit> {
@@ -3944,8 +4000,8 @@ impl SearchAppView {
             self.vscroll_row_pos = 0.0;
             return;
         }
-        let row_stride = (row_height_for_density(self.settings.density) + 1.0) as f64;
-        let vp_rows = ((self.effective_table_body_height() as f64) / row_stride).max(1.0);
+        let row_stride = table_row_stride(self.settings.density) as f64;
+        let vp_rows = ((self.effective_table_content_height() as f64) / row_stride).max(1.0);
         let max_top = ((total as f64) - vp_rows).max(0.0);
         let row_f = target_row as f64;
         if row_f < self.vscroll_row_pos {
@@ -4120,7 +4176,21 @@ impl SearchAppView {
                     payload,
                     is_initial,
                 } => {
+                    let prev_ranking = self.settings.ranking_profile.clone();
+                    let prev_apps = self.settings.enable_apps_and_commands;
+                    let prev_bm = self.settings.include_bookmarks;
+                    let prev_mode = self.search_mode;
                     self.apply_remote_settings_payload(&payload, is_initial);
+                    // 主设置页调整了排序优先级/应用命令/书签开关/默认检索模式时，若当前已有查询立即重搜生效！
+                    if !is_initial
+                        && (!self.query.trim().is_empty() || self.has_any_rows())
+                        && (self.settings.ranking_profile != prev_ranking
+                            || self.settings.enable_apps_and_commands != prev_apps
+                            || self.settings.include_bookmarks != prev_bm
+                            || self.search_mode != prev_mode)
+                    {
+                        self.trigger_search_internal(None, false, cx);
+                    }
                 }
                 AsyncUiUpdate::PinnedLoaded(p) => {
                     self.pinned = p;
@@ -4233,8 +4303,9 @@ impl SearchAppView {
                             }
                         }
                         // 静默重开会话后若用户当前滚动位置不在第 0 页，立即预拉当前视口所在页，避免闪现空白骨架
-                        let row_stride = (row_height_for_density(self.settings.density) + 2.0) as f64;
-                        let vp_rows = ((self.effective_table_body_height() as f64) / row_stride).max(1.0);
+                        let row_stride = table_row_stride(self.settings.density) as f64;
+                        let vp_rows =
+                            ((self.effective_table_content_height() as f64) / row_stride).max(1.0);
                         let max_top = ((total_now as f64) - vp_rows).max(0.0);
                         if self.vscroll_row_pos > max_top {
                             self.vscroll_row_pos = max_top;
@@ -4291,8 +4362,9 @@ impl SearchAppView {
                             self.selected_idx = Some(total_now - 1);
                         }
                     }
-                    let row_stride = (row_height_for_density(self.settings.density) + 2.0) as f64;
-                    let vp_rows = ((self.effective_table_body_height() as f64) / row_stride).max(1.0);
+                    let row_stride = table_row_stride(self.settings.density) as f64;
+                    let vp_rows =
+                        ((self.effective_table_content_height() as f64) / row_stride).max(1.0);
                     let max_top = ((total_now as f64) - vp_rows).max(0.0);
                     if self.vscroll_row_pos > max_top {
                         self.vscroll_row_pos = max_top;
@@ -4674,6 +4746,11 @@ impl SearchAppView {
                 s.default_search_mode = m.to_string();
             }
         }
+        if let Some(rp) = val.get("rankingProfile").and_then(Value::as_str) {
+            if matches!(rp, "balanced_frecency" | "launcher_first" | "files_first") {
+                s.ranking_profile = rp.to_string();
+            }
+        }
         if let Some(cat) = val.get("defaultCategory").and_then(Value::as_str) {
             if !cat.is_empty() {
                 s.default_category = if cat == "content" {
@@ -4879,6 +4956,9 @@ impl SearchAppView {
             {
                 self.category = spec.id;
             }
+        } else if self.search_mode == "both" && self.settings.default_search_mode == "name" {
+            // 同步一次性迁移后的极速默认模式
+            self.search_mode = "name";
         }
     }
 
@@ -6201,6 +6281,31 @@ impl SearchAppView {
         self.trigger_search(cx);
     }
 
+    pub(super) fn set_ranking_profile(&mut self, profile: &str, cx: &mut Context<Self>) {
+        let canonical = match profile {
+            "launcher_first" => "launcher_first",
+            "files_first" => "files_first",
+            _ => "balanced_frecency",
+        };
+        if self.settings.ranking_profile == canonical {
+            return;
+        }
+        self.settings.ranking_profile = canonical.to_string();
+        self.save_settings_patch(json!({
+            "rankingProfile": canonical
+        }));
+        self.action_notice = Some(match canonical {
+            "launcher_first" => "结果优先级已切换：应用与系统设置优先".into(),
+            "files_first" => "结果优先级已切换：本地文件优先".into(),
+            _ => "结果优先级已切换：智能频次均衡（推荐）".into(),
+        });
+        if !self.query.trim().is_empty() || self.has_any_rows() {
+            self.trigger_search(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     pub(super) fn set_category(
         &mut self,
         cat: &'static str,
@@ -6816,6 +6921,7 @@ impl SearchAppView {
     ) {
         self.search_mode = "name";
         self.settings.default_search_mode = "name".into();
+        self.settings.ranking_profile = "balanced_frecency".into();
         self.settings.density = "standard";
         self.settings.icon_style = "native".into();
         self.settings.empty_query_show_all = true;
@@ -6839,6 +6945,7 @@ impl SearchAppView {
         self.reset_category_order(cx);
         self.save_settings_patch(json!({
             "defaultSearchMode": "name",
+            "rankingProfile": "balanced_frecency",
             "iconStyle": "native",
             "excludeGitAndModules": true,
             "excludeHidden": false,
@@ -6951,15 +7058,15 @@ impl SearchAppView {
             self.copy_calc_result(false, cx);
             return;
         }
-        // 0 命中时，自动一键切换至「全文内容」搜索！
+        // 0 命中时，按需一次性切至「全文」分类穿透正文（绝不篡改持久化的默认检索模式！）
         let q = self.query.trim().to_string();
         if !q.is_empty()
             && !self.searching
             && !is_effective_content_search(&q, self.category, self.search_mode)
             && !is_local_only_prefix_query(&q, self.category)
         {
-            self.action_notice = Some("文件名未命中，已自动切换「全文内容」穿透检索…".into());
-            self.set_search_mode("content", window, cx);
+            self.action_notice = Some("文件名未命中，已按需切入「全文」穿透检索…".into());
+            self.set_category("content", window, cx);
         }
     }
 
@@ -7547,6 +7654,11 @@ impl SearchAppView {
 
         // 1. Escape 最高优先级逐层退栈（覆盖所有模态窗、拖拽、右键菜单、抽屉与芯片）
         if should_dismiss_on_escape(key, ctrl, alt, platform) {
+            if self.vscroll_drag.is_some() || self.hscroll_drag.is_some() {
+                self.finish_vscroll_drag(cx);
+                self.finish_hscroll_drag(cx);
+                return true;
+            }
             if self.property_picker_modal.is_some() {
                 self.property_picker_modal = None;
                 cx.notify();
@@ -10185,8 +10297,8 @@ impl Render for SearchAppView {
             self.settings.preview_shortcut.clone()
         };
         let mode_badge_label = match self.search_mode {
-            "content" => Some("全文模式"),
-            "both" => Some("智能混合"),
+            "content" => Some("仅全文"),
+            "both" => Some("同步扫正文"),
             _ => None,
         };
 
@@ -10254,18 +10366,46 @@ impl Render for SearchAppView {
                                 .child(div().size(px(6.0)).flex_shrink_0().rounded(px(99.0)).bg(status_dot_color))
                                 .when_some(mode_badge_label, |row, ml| {
                                     row.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .px(px(6.5))
-                                            .py(px(1.0))
-                                            .rounded(px(R_CHIP))
-                                            .bg(pal.accent_soft)
-                                            .border_1()
-                                            .border_color(pal.accent_border)
-                                            .text_size(px(11.8))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.accent_text)
-                                            .child(ml),
+                                        titlebar_clickable(
+                                            h_flex()
+                                                .id("titlebar-reset-fast-mode")
+                                                .flex_shrink_0()
+                                                .px(px(6.5))
+                                                .py(px(1.0))
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .rounded(px(R_CHIP))
+                                                .bg(pal.accent_soft)
+                                                .border_1()
+                                                .border_color(pal.accent_border)
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(pal.wash_strong))
+                                                .tooltip(|w, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        "点击切回极速文件名模式（<5ms，按需搜正文）",
+                                                    )
+                                                    .build(w, cx)
+                                                })
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.set_search_mode("name", window, cx);
+                                                    this.action_notice = Some(
+                                                        "已切回极速文件名模式（仅显式指定时扫描正文）"
+                                                            .into(),
+                                                    );
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.8))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.accent_text)
+                                                        .child(ml),
+                                                )
+                                                .child(
+                                                    lucide_svg("x", 10.5)
+                                                        .text_color(pal.accent_text),
+                                                ),
+                                        ),
                                     )
                                 }),
                         )
@@ -10782,9 +10922,9 @@ impl Render for SearchAppView {
                                             .h(px(BTN_H_STANDARD))
                                             .px(px(14.0))
                                             .icon(t3k_btn_icon("file-text"))
-                                            .label("立即切换全文内容搜索 (Enter)")
+                                            .label("按需穿透全文内容 (Enter)")
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.set_search_mode("content", window, cx);
+                                                this.set_category("content", window, cx);
                                             })),
                                     )
                                 })
@@ -11292,5 +11432,53 @@ mod tests {
         let def = SearchUserSettings::default();
         assert!(!def.show_pinned_on_empty);
         assert!(!def.show_history_on_empty);
+        assert_eq!(def.default_search_mode, "name");
+        assert_eq!(def.ranking_profile, "balanced_frecency");
+    }
+
+    #[test]
+    fn explicit_content_search_never_triggers_on_empty_or_media_categories() {
+        // 默认文件名模式下，普通词绝不触发慢速全文扫描
+        assert!(!is_effective_content_search("env", "all", "name"));
+        assert!(!is_effective_content_search("环境变量", "all", "name"));
+        // 显式指定全文分类或 content: 语法必触发
+        assert!(is_effective_content_search("环境变量", "content", "name"));
+        assert!(is_effective_content_search("content:环境变量", "all", "name"));
+        assert!(is_effective_content_search("内容:预算", "all", "name"));
+        // 即使在 both 模式下，空输入与视频/图片/音频/压缩包/文件夹/系统/应用/书签也绝不走 500 条正文扫描
+        assert!(!is_effective_content_search("", "all", "both"));
+        assert!(!is_effective_content_search("video:", "video", "both"));
+        assert!(!is_effective_content_search("mp4", "video", "both"));
+        assert!(!is_effective_content_search("pic:", "image", "both"));
+        assert!(!is_effective_content_search("doc:", "doc", "both"));
+        assert!(!is_effective_content_search("env", "system", "both"));
+        // 非空文本查询在 both 下保留兼容
+        assert!(is_effective_content_search("report", "all", "both"));
+        assert!(is_effective_content_search("report", "doc", "both"));
+    }
+
+    #[test]
+    fn progressive_content_sort_preserves_pinned_system_settings_at_top() {
+        let mut pinned = parse_hit_from_json(&json!({
+            "name": "编辑系统环境变量",
+            "path": "cmd://env",
+            "resultType": "command",
+            "isSystemSetting": true,
+            "topHitPinned": true
+        }))
+        .unwrap();
+        pinned.content_relevance_tier = Some(5);
+        let mut file_hit = parse_hit_from_json(&json!({
+            "name": ".env",
+            "path": "C:\\repo\\.env",
+            "resultType": "file",
+            "topHitPinned": false
+        }))
+        .unwrap();
+        file_hit.content_relevance_tier = Some(0);
+        let mut hits = vec![file_hit, pinned];
+        sort_progressive_content_hits(&mut hits);
+        assert_eq!(hits[0].name, "编辑系统环境变量");
+        assert!(hits[0].top_hit_pinned);
     }
 }
