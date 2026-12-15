@@ -7,7 +7,7 @@
 #define TOOLS3000_CORE_UTILS_WINUTILS_H
 
 #include "core/utils/Export.h"
-#include "../../common/AtomicFile.h"
+#include "common/AtomicFile.h"
 
 #include <windows.h>
 #include <string>

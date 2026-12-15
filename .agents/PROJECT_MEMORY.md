@@ -6,6 +6,26 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] C++/Rust 反依赖清零、22 设置页与弹窗对标重铸、截断全文 Tooltip、三档关联联动引擎与四级双模内存治理 (`exp/ui-gpui`)
+- **1. C++ & Rust 全链路反向依赖/循环依赖彻底清零 (`src/common/search_protocol/`, `src/core/`, `ipc_errors.rs`, `color_management.rs`, `theme_bridge.rs`, `window_shell.rs`, `search_column_modals.rs`, `search_properties.rs`, `ui_primitives.rs`)**：
+  - **C++ 公共协议下沉**：将 `PipeEndpoint.h`/`PipeProtocol.h`/`SearchRequestLimits.h` 抽离至独立公共层 `src/common/search_protocol/`，`src/service/` 仅留相对路径（`../common/search_protocol/...`）兼容转发头，`src/core` 到 `src/service` 反向依赖归零（静态门禁 0 命中）；同步修复 `WinUtils.h` 引用路径、`HotkeyDef::operator==` 下沉 `.cpp` 防 DLL 边界 `LNK2019`、`DeepOcrEngine.cpp` 裸 `SetProcessWorkingSetSizeEx` 改走 `WinUtils::trimWorkingSet(false, false)` 恢复 HDD 防抖，及 `main.cpp::findExistingHostWindow` 兼容 `HWND_MESSAGE` 单实例与 CLI 唤醒；
+  - **Rust 严格单向 DAG**：业务错误翻译 `friendly_backend_error` 迁至 `ipc_errors.rs`，彻底净化 `ui_primitives.rs` 为零业务纯视觉原语层；通过 `theme_bridge::register_backdrop_sync_hook` 依赖倒置钩子打破 `color_management <-> theme_bridge <-> window_shell` 三角环；拆出 `search_column_modals.rs` 彻底打破 `search_properties <-> search_table` 循环依赖；`assets_icons.rs::nav_icon_name` 与 `default_active_plugins` 统一收敛至 `tools3000_settings_model` 单一事实源，消除 `ConfirmModal` 中的 `Box::leak` 内存泄漏。
+- **2. 可复用「截断悬停全文 Tooltip」原语与三档关联设置智能联动引擎 (`ui_primitives.rs`, `search_table.rs`, `superpanel_view.rs`, `settings_model/src/schema.rs`, `settings_view.rs`)**：
+  - **零冗余截断全文提示**：在 `ui_primitives.rs` 实现 `estimate_text_display_width_px` / `is_text_likely_truncated` / `truncated_text_with_tooltip` / `auto_tooltip_cell_text` / `wrap_truncated_cell_tooltip`（完整区分 CJK/ASCII 字宽估算），全量覆盖搜索表全部 12 类列（含双色高亮与 38 项扩展属性）、超级面板及 22 个设置页所有路径/规则/策略截断文本；
+  - **声明式三档 + 渐进式披露 + 关联联动**：`SettingDef` 新增 `depends_on: Option<SettingDependency>`（支持 `parent_id` 递归祖先链或跨工作台 `domain + field_path` 联锁、`Hide`/`Disable`）与 `locked_by_flag` 企业策略锁；`query_settings` 实现依赖隐藏优先、父启子随同簇提升、非默认高级项自动浮现；`settings_view.rs` 根治同名分组卡片分裂、补齐左侧 2px 父子引导线、全部 9 项内联热键升级为点击即录实体键槽、支持 `schema_first` 首屏开关置顶，并清除 10+ 处重复或冲突 schema 项（含移除 `text_expander` 重复文本框 `te-excl-procs`）。
+- **3. 22 个一级设置页与二级弹窗逐一对比重铸 + 脱离 WebView2 原生超越能力 (`settings_modals.rs`, `settings_pages_{system,media,control}.rs`)**：
+  - **原生超越能力落地**：`FeedbackModal`（拖放图片 <=6MB 实时 GPUI 缩略图预览 + 消除嵌套滚动 + 3 行复现步骤零裁切）、自定义语言包卡片（拖放 `.json`/`.t3klang.json` 即时安装）、`dialog_enhancer`（拖放文件夹瞬间收藏）、`file_locksmith`（告别英文技术宣传卡升级为拖放即查「文件占用即时诊断台」）、`history`（单击缩略图直呼原生 GPUI QuickLook 大图预览）、`remote_boost` / `text_expander` / `dialog_enhancer` 全线接入 C++ 原生 `ScreenWindowPicker` 屏幕准星抓窗（远控支持一键双采进程名 + Win32 窗口类名）；
+  - **全站深度纠偏与体验升级**：全面修复隐私 3 槽预览解析、16 语种语言包导出、`custom:` 激活前缀、加密备份防锁死恢复、功能模块停用态保护、动作流 8 步顺序编辑器 + 真实热键槽、性能页 3 处协议/子页签 Bug 与三档矩阵折叠、关于页 `dismissed` 恢复提醒、截图录屏 GIF 无音轨联动禁用、OCR 离线模型/小语种未安装预警、剪贴板递进 3 步指引与非固定态藏坐标卡、热角参数透传与关闭提示、窗管动态分区上限与 `sameAppHotkey` 归位、按键回显 6 方位防撑破、聚光灯双特效默认折叠、全站统一「搜索」口径及清除 SQLite/WAL 等技术黑话。
+- **4. 世界级四级双模内存与显存防泄漏治理 (`SystemResourceProfile.h`, `MessageBridge.cpp`, `memory_governor.rs`, `quicklook/mod.rs`, `search_view.rs`, `settings_pages_media.rs`, `window_shell.rs`, `main.rs`)**：
+  - **硬件总内存档位跨端 SSOT**：`memory_governor.rs` 启动单次探测 `GlobalMemoryStatusEx` 划分 `Constrained (<=10GB -> 45s)` / `Balanced (16GB -> 90s)` / `HighCapacity (>=28GB -> 180s)`，与 C++ `ResourceGovernanceConstants` 1:1 同步；
+  - **根治「过快瞬毁」与「过慢泄漏」两端失衡**：
+    - `SearchAppView`：废除隐藏即 `0ms` `remove_window()` 瞬毁与 `0ms` 暴清图标反模式，改为先温和隐藏（保留前 24 条 + 热点图标支持连续 `Alt+Space` 零闪烁）-> 30s L0 温瘦身（保留 Top-24 结果 + Top-64 真正 LRU 图标 + `prop_cache.trim_to(64)`）-> 180s SSD / 600s HDD 由 `memory_governor` 销毁 SwapChain（开启常驻永不销毁），并豁免 QuickLook 与原生 Shell 菜单/属性框 (`#32768`/`#32770`) 防失焦误藏；
+    - `QuickLookAppView`：消灭 16ms 永久 60Hz 空转（改 16ms 活跃 / 120ms 静态可见 / 500ms 隐藏自适应步进）、PDF 渲染缓存实施围绕当前页 `±2` 共 5 页滑窗淘汰、隐藏 10s 温卸载重图/PDF/视频帧载荷、45s SSD / 120s HDD 回收窗口壳；
+    - `SettingsAppView`：`HISTORY_THUMBNAIL_CACHE` 升级为 48 张有界真 LRU 并修复离开 `history` 页漏清 `_capture_history` 键的隐患；冷开透传 `sub_tab`；新增 `has_active_external_lease()` 在抓窗/录手势/录热键/二级弹窗开启期间绝对保护窗口不被退场误杀；`run_explicit_memory_trim` 尊重常驻搜索与真实 `is_hdd`。
+- **5. 质量验证、签名部署与全 DPI 真机像素终审**：
+  - C++ `Tools3000Tests_Core` **228 PASS**、`Tools3000Tests_Search` **130 PASS**；Rust `tools3000_settings_model` **17/17 PASS** + `tools3000_gpui_host` **97/97 PASS (0 warnings)**；C++ 日志国际化门禁 `check-logger.js` 与全部反依赖/循环依赖静态门禁 100% 通过；
+  - 9 枚 Release 二进制同步至 `deploy_dist\` 并通过 DigiCert 时间戳签名 `Valid` + Defender 0 威胁 + 无缓存打包冒烟 (`6.96s`) PASS；覆盖部署 `C:\Program Files\Tools3000\` 全部 SHA-256 `MATCH=True`（实机主引擎常驻仅 `6.0 MB / CPU 0.0%`，`Tools3000_Owned_WebView2_Count = 0`，`tools3000.log` 0 ERROR）；完成 24+8 张全 DPI (`SetProcessDpiAwarenessContext(-4)`) 真机 22 页 + 二级弹窗 + 简洁/标准双档逐张像素级终审并热修全部 5 处细节瑕疵确认零缺陷。
+
 ### [2026-12-15] 手势编辑弹窗 5 卡可视化重构 + 49 项内置功能 3 列分组网格 + 全系统 C++ 原生屏幕准星吸管抓窗器 (`exp/ui-gpui`)
 - **1. 手势编辑弹窗 UX 重塑与全站内置功能选择器根治截断 (`settings_pages_control.rs`, `assets_icons.rs`)**：
   - **根治「显示 51 项实际只能看 10 项且滚不动」**：`BUILTIN_COMMANDS` 含 2 个已废弃占位，真实可用为 **49 项**，通过 `SettingsAppView::active_builtin_command_count()` 动态对账消除虚标；重构 `render_builtin_command_picker` 为 **3 列分组语义卡片网格**（`全部 (49)` 按 5 大分类带分组小标题呈现；`>12` 项采用定高外壳 `h(px(256.0)).overflow_hidden()` + 内层 `.size_full().overflow_y_scrollbar().pr(px(12.0))` + 每行 `.flex_shrink_0()` 彻底根治 Taffy 压缩截断），并新增 `auto_clear_desc_input` 在切换新内置功能时自动清除残留旧备注；

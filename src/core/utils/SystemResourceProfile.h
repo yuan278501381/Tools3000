@@ -514,6 +514,18 @@ struct ResourceGovernanceConstants {
     static constexpr uint32_t kWebViewMediaCacheMaxMB    = 16u;
     static constexpr uint32_t kSearchHistoryMaxRecords   = 1000u;
     static constexpr uint32_t kClipboardThumbMaxEdgePx   = 360u;
+
+    // GPUI 0.3 四级双模内存治理 SSOT 阈值（与 src/ui_gpui/gpui_host/src/memory_governor.rs 1:1 对齐）
+    static constexpr uint32_t kGpuiPopupIdleDestroySsdSec     = 45u;
+    static constexpr uint32_t kGpuiPopupIdleDestroyHddSec     = 120u;
+    static constexpr uint32_t kGpuiSearchIdleDestroySsdSec    = 180u;
+    static constexpr uint32_t kGpuiSearchIdleDestroyHddSec    = 600u;
+    static constexpr uint32_t kGpuiQuickLookIdleDestroySsdSec = 45u;
+    static constexpr uint32_t kGpuiQuickLookIdleDestroyHddSec = 120u;
+    static constexpr uint32_t kGpuiIdleExitSsdConstrainedSec  = 45u;
+    static constexpr uint32_t kGpuiIdleExitSsdBalancedSec     = 90u;
+    static constexpr uint32_t kGpuiIdleExitSsdHighCapacitySec = 180u;
+    static constexpr uint32_t kGpuiIdleExitHddSec             = 600u;
 };
 
 [[nodiscard]] inline constexpr const char* memoryTierToString(MemoryTier tier) noexcept {
@@ -542,6 +554,7 @@ struct ResourceProfileSnapshot {
     uint32_t totalMemoryGB = 16u;
     uint32_t dedicatedVramMB = 0u;
     uint32_t settingsIdleDestroyMin = ResourceGovernanceConstants::kSettingsIdleDestroySsdMin;
+    uint32_t gpuiIdleExitSsdSec = ResourceGovernanceConstants::kGpuiIdleExitSsdBalancedSec;
     bool hddPagefileGuardActive = false;
 };
 
@@ -560,6 +573,18 @@ struct ResourceProfileSnapshot {
     out.settingsIdleDestroyMin = appDataOnHdd
         ? ResourceGovernanceConstants::kSettingsIdleDestroyHddMin
         : ResourceGovernanceConstants::kSettingsIdleDestroySsdMin;
+    switch (out.budgets.memoryTier) {
+        case MemoryTier::Constrained:
+            out.gpuiIdleExitSsdSec = ResourceGovernanceConstants::kGpuiIdleExitSsdConstrainedSec;
+            break;
+        case MemoryTier::HighCapacity:
+            out.gpuiIdleExitSsdSec = ResourceGovernanceConstants::kGpuiIdleExitSsdHighCapacitySec;
+            break;
+        case MemoryTier::Balanced:
+        default:
+            out.gpuiIdleExitSsdSec = ResourceGovernanceConstants::kGpuiIdleExitSsdBalancedSec;
+            break;
+    }
     out.hddPagefileGuardActive = hw.systemDriveRotational;
     return out;
 }

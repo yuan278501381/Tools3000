@@ -13,14 +13,17 @@
 use std::time::Duration;
 
 use gpui_kit::component::animation::ease_out_cubic;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Icon, IconName};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, hsla, point, pulsating_between, px, rgb, Animation, AnimationExt as _, Bounds,
     BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement as _, PathBuilder, Pixels, SharedString, Stateful, Styled as _,
+    ParentElement as _, PathBuilder, Pixels, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _,
 };
 
-use crate::assets_icons::lucide_svg;
+use crate::assets_icons::{lucide_svg, t3k_icon_path};
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette, SurfaceMaterial};
 
 /// 精密桌面控件高度令牌（对齐 Arke / Argus / Windows 11 原生桌面尺度）
@@ -671,7 +674,7 @@ pub fn physical_keycap(combo: &str, mono_font: SharedString, pal: GpuiPalette) -
             .text_size(px(11.8))
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_muted)
-            .child("窗口管理中设置");
+            .child("未绑定");
     }
 
     let tok = pbt_keycap_tokens(pal);
@@ -783,7 +786,7 @@ pub fn physical_syntax_keycap(
         .child(
             div()
                 .font_family(mono_font)
-                .text_size(px(11.6))
+                .text_size(px(11.8))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text_col)
                 .whitespace_nowrap()
@@ -897,7 +900,7 @@ pub fn desktop_status_bar(pal: GpuiPalette) -> Div {
         .border_color(pal.border_hairline)
         .items_center()
         .justify_between()
-        .text_size(px(11.5))
+        .text_size(px(11.8))
         .text_color(pal.text_muted)
 }
 
@@ -925,7 +928,7 @@ pub fn status_pill(dot_color: Hsla, text: impl Into<String>, pal: GpuiPalette) -
         .child(div().size(px(6.0)).rounded(px(99.0)).bg(dot_color))
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(px(11.8))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_secondary)
                 .child(text.into()),
@@ -961,7 +964,7 @@ pub fn pulsing_status_pill(
         )
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(px(11.8))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_secondary)
                 .child(text.into()),
@@ -1002,7 +1005,7 @@ pub fn pipeline_flow_chips(steps: &[(&'static str, u32)], pal: GpuiPalette) -> i
                 .bg(if is_last { pal.wash_strong } else { pal.control_track })
                 .border_1()
                 .border_color(if is_last { pal.border_subtle } else { pal.border_hairline })
-                .text_size(px(11.5))
+                .text_size(px(11.8))
                 .font_weight(if is_last { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                 .text_color(if is_last { pal.text_primary } else { pal.text_secondary })
                 .child(*label),
@@ -1062,50 +1065,226 @@ pub fn gradient_hero_card(pal: GpuiPalette) -> Div {
         .border_color(pal.border_subtle)
 }
 
-/// 全局统一后端错误码自然中文翻译（严禁裸露英文错误码给终端用户）
-pub fn friendly_backend_error(raw: &str) -> String {
-    let trimmed = raw.trim();
+/// 将 Button 图标绑定到内置 24x24 官方 Lucide SVG（全站按钮图标唯一事实源）
+pub fn t3k_btn_icon(name: &str) -> Icon {
+    Icon::empty().path(t3k_icon_path(name))
+}
+
+/// Calm Technology 瑞士 5.5px 语义微点胶囊（1:1 对标旧版 WebView2 `.uikit-badge`）
+pub fn calm_dot_badge(text: impl Into<String>, dot_color: Hsla, pal: GpuiPalette) -> Div {
+    h_flex()
+        .px(px(7.0))
+        .py(px(1.5))
+        .gap(px(5.0))
+        .items_center()
+        .flex_shrink_0()
+        .rounded(px(R_CHIP))
+        .bg(pal.control_track)
+        .border_1()
+        .border_color(pal.border_hairline)
+        .child(div().size(px(5.5)).rounded(px(99.0)).flex_shrink_0().bg(dot_color))
+        .child(
+            div()
+                .text_size(px(11.8))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(pal.text_secondary)
+                .child(text.into()),
+        )
+}
+
+/// 紧凑单行微标签胶囊（Calm Technology 瑞士微点模式：中性沉降微灰底 + 炭黑字，杜绝满屏高饱和蓝膏药）
+pub fn micro_tag(text: impl Into<String>, accent: bool, pal: GpuiPalette) -> Div {
+    let label = text.into();
+    if accent {
+        calm_dot_badge(label, pal.accent, pal)
+    } else {
+        div()
+            .px(px(6.5))
+            .py(px(1.5))
+            .flex_shrink_0()
+            .rounded(px(R_CHIP))
+            .bg(pal.control_track)
+            .border_1()
+            .border_color(pal.border_hairline)
+            .text_size(px(11.8))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(pal.text_secondary)
+            .child(label)
+    }
+}
+
+/// 柔和语义告警/提示横幅（info / warning / danger）
+pub fn notice_banner(
+    icon_name: &str,
+    tone: Hsla,
+    title: impl Into<String>,
+    desc: impl Into<String>,
+    pal: GpuiPalette,
+) -> Div {
+    let title_s = title.into();
+    let desc_s = desc.into();
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .px(px(12.0))
+        .py(px(9.5))
+        .rounded(px(R_CARD))
+        .bg(pal.surface_elevated)
+        .border_1()
+        .border_color(tone)
+        .gap(px(9.0))
+        .items_start()
+        .child(
+            div()
+                .pt(px(1.5))
+                .flex_shrink_0()
+                .child(lucide_svg(icon_name, 14.5).text_color(tone)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(12.4))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .child(title_s),
+                )
+                .when(!desc_s.is_empty(), |c| {
+                    c.child(
+                        div()
+                            .text_size(px(11.8))
+                            .line_height(px(17.0))
+                            .text_color(pal.text_secondary)
+                            .child(desc_s),
+                    )
+                }),
+        )
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 全局可复用「列宽/容器截断自动悬停全文 Tooltip」原语家族 (SSOT)
+// ═════════════════════════════════════════════════════════════════════════════
+
+/// 估算混合中英文字符串在给定字号下的物理渲染宽度 (DIP)。
+/// 区分全角 CJK/全角标点 (~1.02em)、宽 ASCII 大写/数字 (~0.64em)、常规小写 (~0.56em) 与窄标点 (~0.36em)，
+/// 用于在列宽已知的表格单元格中精确判定是否触发截断，避免未截断列频繁弹出冗余 Tooltip 打扰视线。
+pub fn estimate_text_display_width_px(text: &str, font_size_px: f32) -> f32 {
+    let mut units = 0.0_f32;
+    for ch in text.chars() {
+        let w = if ch.is_ascii() {
+            match ch {
+                ' ' | '.' | ',' | ':' | ';' | '!' | '|' | '\'' | 'i' | 'l' | 'I' | 't' | 'f'
+                | 'j' | 'r' | '(' | ')' | '[' | ']' | '/' | '\\' => 0.38,
+                'W' | 'M' | 'Q' | 'G' | 'O' | 'D' | '@' | '%' | '#' | '&' => 0.80,
+                'A'..='Z' | '0'..='9' | 'm' | 'w' => 0.64,
+                _ => 0.56,
+            }
+        } else if ('\u{2E80}'..='\u{9FFF}').contains(&ch)
+            || ('\u{F900}'..='\u{FAFF}').contains(&ch)
+            || ('\u{FF00}'..='\u{FFEF}').contains(&ch)
+            || ('\u{3000}'..='\u{30FF}').contains(&ch)
+            || ('\u{AC00}'..='\u{D7AF}').contains(&ch)
+        {
+            1.02
+        } else {
+            0.78
+        };
+        units += w;
+    }
+    units * font_size_px.max(10.0)
+}
+
+/// 判定给定文本在目标可用宽度内是否可能因列宽/容器宽受限而被截断（含 4px 安全裕量）。
+#[inline]
+pub fn is_text_likely_truncated(text: &str, available_w_px: f32, font_size_px: f32) -> bool {
+    let trimmed = text.trim();
     if trimmed.is_empty() {
-        return "操作未完成，请稍后重试".into();
+        return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("window kit is not running") || lower.contains("window_kit_control_not_ready") {
-        return "窗口引擎正在按需唤醒，请稍候 1 秒后再试".into();
+    if available_w_px <= 8.0 {
+        return true;
     }
-    if lower.contains("window_kit_binary_missing") || lower.contains("tools3000_windowkit.exe not found") {
-        return "未找到 Tools3000_WindowKit.exe，请重新安装或修复组件".into();
-    }
-    if lower.contains("window_kit_launch_failed") {
-        return "窗口引擎启动失败，请检查安全软件拦截状态".into();
-    }
-    if lower.contains("tray_minimize_disabled") {
-        return "请先在「窗口轻工具」中开启最小化到托盘功能".into();
-    }
-    if lower.contains("search service initializing") || lower.contains("search service starting") {
-        return "全盘索引服务正在极速加载中，就绪后自动刷新结果".into();
-    }
-    if lower.contains("search window was not explicitly shown") {
-        return "请通过搜索快捷键或界面入口显式打开搜索窗口".into();
-    }
-    if lower.contains("invalid_webdav_url") {
-        return "请先填写有效的 WebDAV 服务器地址（以 https:// 开头）".into();
-    }
-    if lower.contains("invalid_s3") || lower.contains("missing_s3") {
-        return "请先完整填写对象存储 Endpoint、Bucket 与访问凭据".into();
-    }
-    if lower.contains("invalid_folder") || lower.contains("missing_folder") {
-        return "请先选择有效的本地同步盘备份目录".into();
-    }
-    if lower.contains("duplicate_trigger") {
-        return "已存在相同的快捷短语触发词，请更换一个缩写".into();
-    }
-    if lower.contains("timeout") {
-        return "操作响应超时，请稍后重试".into();
-    }
-    if lower.contains("unknown action") || lower.contains("method not found") {
-        return "该功能需要最新主引擎支持，请检查主程序运行状态".into();
-    }
-    trimmed.to_string()
+    estimate_text_display_width_px(trimmed, font_size_px) > (available_w_px - 4.0)
+}
+
+/// 通用截断文本容器（适用于弹性布局中未显式给出像素列宽的窄列/路径/规则摘要/卡片标题）：
+/// 自动附加 `.min_w_0().truncate()`，并在文本非空且存在截断风险时挂载悬停全文 Tooltip。
+pub fn truncated_text_with_tooltip(
+    id: impl Into<ElementId>,
+    text: impl Into<String>,
+    font_size_px: f32,
+    weight: FontWeight,
+    color: Hsla,
+) -> Stateful<Div> {
+    let full = text.into();
+    let show_tip = estimate_text_display_width_px(&full, font_size_px) > 108.0;
+    let tip = full.clone();
+    div()
+        .id(id)
+        .min_w_0()
+        .truncate()
+        .text_size(px(font_size_px))
+        .font_weight(weight)
+        .text_color(color)
+        .when(show_tip, move |el| {
+            let t = tip.clone();
+            el.tooltip(move |w, cx| Tooltip::new(t.clone()).build(w, cx))
+        })
+        .child(full)
+}
+
+/// 精确列宽自适应截断文本单元（专供 Everything 搜索表格等精确已知列宽场景）：
+/// 仅当估算文本宽度超过 `available_w_px` 时才挂载全文悬停 Tooltip；用户拖窄列宽瞬间激活、拖宽后静默。
+pub fn auto_tooltip_cell_text(
+    id: impl Into<ElementId>,
+    text: impl Into<String>,
+    available_w_px: f32,
+    font_size_px: f32,
+    weight: FontWeight,
+    color: Hsla,
+) -> Stateful<Div> {
+    let full = text.into();
+    let truncated = is_text_likely_truncated(&full, available_w_px, font_size_px);
+    let tip = full.clone();
+    div()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .truncate()
+        .text_size(px(font_size_px))
+        .font_weight(weight)
+        .text_color(color)
+        .when(truncated, move |el| {
+            let t = tip.clone();
+            el.tooltip(move |w, cx| Tooltip::new(t.clone()).build(w, cx))
+        })
+        .child(full)
+}
+
+/// 修饰器：为带自定义子节点（如双色搜索高亮文本）的已知列宽单元格自动按需挂载截断悬停全文 Tooltip。
+pub fn wrap_truncated_cell_tooltip(
+    id: impl Into<ElementId>,
+    full_text: impl Into<String>,
+    available_w_px: f32,
+    font_size_px: f32,
+    inner: impl IntoElement,
+) -> Stateful<Div> {
+    let full = full_text.into();
+    let truncated = is_text_likely_truncated(&full, available_w_px, font_size_px);
+    let tip = full.clone();
+    div()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .when(truncated, move |el| {
+            let t = tip.clone();
+            el.tooltip(move |w, cx| Tooltip::new(t.clone()).build(w, cx))
+        })
+        .child(inner)
 }
 
 #[cfg(test)]
@@ -1113,12 +1292,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn friendly_backend_error_translates_all_known_english_codes() {
-        assert!(friendly_backend_error("window kit is not running").contains("窗口引擎"));
-        assert!(friendly_backend_error("window_kit_binary_missing").contains("Tools3000_WindowKit.exe"));
-        assert!(friendly_backend_error("search service initializing").contains("索引服务"));
-        assert!(friendly_backend_error("invalid_webdav_url").contains("WebDAV"));
-        assert!(friendly_backend_error("duplicate_trigger").contains("触发词"));
+    fn truncated_text_width_estimator_distinguishes_short_and_overflowing_cells() {
+        assert!(!is_text_likely_truncated("main.rs", 120.0, 12.5));
+        assert!(is_text_likely_truncated(
+            "C:\\Users\\Developer\\Projects\\Tools3000\\src\\ui_gpui\\gpui_host\\src\\views\\search_table.rs",
+            220.0,
+            12.5
+        ));
+        assert!(is_text_likely_truncated("全局快速搜索与智能排序配置说明", 140.0, 13.0));
+        assert!(!is_text_likely_truncated("全局搜索", 140.0, 13.0));
+        assert!(!is_text_likely_truncated("   ", 20.0, 12.0));
     }
 
     #[test]

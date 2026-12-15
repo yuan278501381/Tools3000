@@ -78,6 +78,27 @@ use crate::window_shell::{
 
 pub const QUICKLOOK_WINDOW_TITLE: &str = "Tools3000 QuickLook";
 const SEARCH_WINDOW_TITLE_REF: &str = "Tools3000 搜索";
+const QUICKLOOK_HIDE_HEAVY_RELEASE_SECS: u64 = 10;
+const QUICKLOOK_PDF_CACHE_RADIUS: u32 = 2;
+const QUICKLOOK_POLL_ACTIVE_MS: u64 = 16;
+const QUICKLOOK_POLL_IDLE_VISIBLE_MS: u64 = 120;
+const QUICKLOOK_POLL_HIDDEN_MS: u64 = 500;
+
+/// 纯函数：围绕当前激活 PDF 页码计算允许保留的滑窗区间（±2 共 5 页，防百页 PDF 位图无限膨胀）
+fn should_keep_pdf_cached_page(page_idx: u32, active_page: u32) -> bool {
+    page_idx.abs_diff(active_page) <= QUICKLOOK_PDF_CACHE_RADIUS
+}
+
+/// 纯函数：根据当前交互活跃度计算后台消息泵自适应休眠周期（彻底消灭 16ms 永久 60Hz 空转）
+fn compute_quicklook_poll_interval(visible: bool, has_active_work: bool) -> Duration {
+    if !visible {
+        Duration::from_millis(QUICKLOOK_POLL_HIDDEN_MS)
+    } else if has_active_work {
+        Duration::from_millis(QUICKLOOK_POLL_ACTIVE_MS)
+    } else {
+        Duration::from_millis(QUICKLOOK_POLL_IDLE_VISIBLE_MS)
+    }
+}
 
 enum AsyncQlMsg {
     PayloadReady {
@@ -128,6 +149,9 @@ pub struct QuickLookAppView {
     pinned: bool,
     visible: bool,
     shown_at: Instant,
+    hidden_at: Option<Instant>,
+    heavy_cache_released: bool,
+    last_periodic_at: Instant,
     user_resized_in_session: bool,
     last_known_win_size: (f32, f32),
 
@@ -225,21 +249,24 @@ impl QuickLookAppView {
         })
         .detach();
 
-        // 轻量 16ms 异步消息泵 + 250ms 音频进度条更新 + 失焦自动隐藏守护
+        // 自适应节拍异步消息泵：活跃加载/播放期 16ms、静态可见 120ms、隐藏态 500ms（告别 60Hz 永久空转）
         cx.spawn(async move |this, cx| {
-            let mut tick_count: u64 = 0;
+            let mut next_delay = Duration::from_millis(QUICKLOOK_POLL_ACTIVE_MS);
             loop {
-                cx.background_executor().timer(Duration::from_millis(16)).await;
-                tick_count = tick_count.wrapping_add(1);
+                cx.background_executor().timer(next_delay).await;
+                let mut computed_delay = Duration::from_millis(QUICKLOOK_POLL_HIDDEN_MS);
                 let alive = this.update(cx, |view, cx| {
                     view.drain_async_messages(cx);
-                    if tick_count % 15 == 0 {
+                    if view.last_periodic_at.elapsed() >= Duration::from_millis(240) {
+                        view.last_periodic_at = Instant::now();
                         view.poll_periodic_tasks(cx);
                     }
+                    computed_delay = view.desired_poll_interval();
                 });
                 if alive.is_err() {
                     break;
                 }
+                next_delay = computed_delay;
             }
         })
         .detach();
@@ -258,6 +285,9 @@ impl QuickLookAppView {
             pinned: false,
             visible: true,
             shown_at: Instant::now(),
+            hidden_at: None,
+            heavy_cache_released: false,
+            last_periodic_at: Instant::now(),
             user_resized_in_session: false,
             last_known_win_size: (920.0, 660.0),
             loaded_image: None,
@@ -366,6 +396,8 @@ impl QuickLookAppView {
     ) {
         self.visible = true;
         self.shown_at = Instant::now();
+        self.hidden_at = None;
+        self.heavy_cache_released = false;
         if !keep_center {
             self.user_resized_in_session = false;
             self.nav_stack.clear();
@@ -378,6 +410,8 @@ impl QuickLookAppView {
 
     pub fn hide_self(&mut self, cx: &mut Context<Self>) {
         self.visible = false;
+        self.hidden_at = Some(Instant::now());
+        self.heavy_cache_released = false;
         self.pinned = false;
         self.audio_player.close();
         self.audio_playing = false;
@@ -593,6 +627,7 @@ impl QuickLookAppView {
                     }
                     if let Some(arc) = image {
                         self.pdf_page_cache.insert(page_idx, arc);
+                        self.prune_pdf_page_cache();
                     }
                     changed = true;
                 }
@@ -808,11 +843,64 @@ impl QuickLookAppView {
         let max_idx = self.payload.pdf_page_count.max(1).saturating_sub(1);
         let clamped = page_idx.min(max_idx);
         self.pdf_active_page = clamped;
+        self.prune_pdf_page_cache();
         self.request_pdf_page(clamped, cx);
         // 静默预加载下一页，翻页零等待！
         if clamped + 1 <= max_idx {
             self.request_pdf_page(clamped + 1, cx);
         }
+        cx.notify();
+    }
+
+    /// 维持 PDF 渲染页 ±2（共 5 页）滑窗，避免长文档翻阅时位图缓存无限上涨
+    fn prune_pdf_page_cache(&mut self) {
+        let active = self.pdf_active_page;
+        self.pdf_page_cache
+            .retain(|&page, _| should_keep_pdf_cached_page(page, active));
+    }
+
+    fn desired_poll_interval(&self) -> Duration {
+        let has_active_work = self.loading
+            || self.video_probing
+            || self.archive_extracting
+            || self.audio_playing
+            || !self.pdf_loading_pages.is_empty()
+            || self.toast_notice.is_some();
+        compute_quicklook_poll_interval(self.visible, has_active_work)
+    }
+
+    /// L0 温释放/显式修剪：立即释放高内存占用位图、PDF 页缓存、视频帧与长文本载荷（保留轻窗口壳以便极速复开）
+    pub fn release_heavy_caches(&mut self, cx: &mut Context<Self>) {
+        self.loaded_image = None;
+        self.pdf_page_cache.clear();
+        self.pdf_page_cache.shrink_to_fit();
+        self.pdf_loading_pages.clear();
+        self.embed_image_cache.clear();
+        self.embed_image_cache.shrink_to_fit();
+        self.video_frame_images.clear();
+        self.video_frame_images.shrink_to_fit();
+        self.video_poster_image = None;
+        self.video_probe = None;
+        if !self.visible {
+            self.code_lines.clear();
+            self.code_lines.shrink_to_fit();
+            self.md_blocks.clear();
+            self.md_blocks.shrink_to_fit();
+            self.csv_sheet = None;
+            self.payload.content.clear();
+            self.payload.content.shrink_to_fit();
+            self.payload.data_uri.clear();
+            self.payload.data_uri.shrink_to_fit();
+            self.payload.poster_data_uri.clear();
+            self.payload.poster_data_uri.shrink_to_fit();
+            self.payload.image_pages.clear();
+            self.payload.image_pages.shrink_to_fit();
+            self.payload.pdf_pages.clear();
+            self.payload.pdf_pages.shrink_to_fit();
+            self.payload.embedded_images.clear();
+            self.payload.embedded_images.shrink_to_fit();
+        }
+        self.heavy_cache_released = true;
         cx.notify();
     }
 
@@ -875,6 +963,16 @@ impl QuickLookAppView {
         {
             self.hide_self(cx);
             return;
+        }
+
+        // 3.5 隐藏满 10 秒自动温卸载重图/PDF/视频帧载荷（保留轻窗口壳供连按空格瞬开，由 memory_governor 45s/120s 回收窗口）
+        if !self.visible && !self.heavy_cache_released {
+            if let Some(since) = self.hidden_at {
+                if since.elapsed() >= Duration::from_secs(QUICKLOOK_HIDE_HEAVY_RELEASE_SECS) {
+                    self.release_heavy_caches(cx);
+                    return;
+                }
+            }
         }
 
         if notify {
@@ -3108,4 +3206,43 @@ fn build_offline_fallback_payload(path: &str) -> QuickLookPayload {
     }
 
     payload
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdf_sliding_window_keeps_active_page_plus_minus_two() {
+        assert!(!should_keep_pdf_cached_page(0, 5));
+        assert!(!should_keep_pdf_cached_page(2, 5));
+        assert!(should_keep_pdf_cached_page(3, 5));
+        assert!(should_keep_pdf_cached_page(5, 5));
+        assert!(should_keep_pdf_cached_page(7, 5));
+        assert!(!should_keep_pdf_cached_page(8, 5));
+        // 第 0 页下界不溢出
+        assert!(should_keep_pdf_cached_page(0, 0));
+        assert!(should_keep_pdf_cached_page(2, 0));
+        assert!(!should_keep_pdf_cached_page(3, 0));
+    }
+
+    #[test]
+    fn quicklook_poll_interval_scales_down_when_idle_or_hidden() {
+        assert_eq!(
+            compute_quicklook_poll_interval(true, true),
+            Duration::from_millis(QUICKLOOK_POLL_ACTIVE_MS)
+        );
+        assert_eq!(
+            compute_quicklook_poll_interval(true, false),
+            Duration::from_millis(QUICKLOOK_POLL_IDLE_VISIBLE_MS)
+        );
+        assert_eq!(
+            compute_quicklook_poll_interval(false, true),
+            Duration::from_millis(QUICKLOOK_POLL_HIDDEN_MS)
+        );
+        assert_eq!(
+            compute_quicklook_poll_interval(false, false),
+            Duration::from_millis(QUICKLOOK_POLL_HIDDEN_MS)
+        );
+    }
 }

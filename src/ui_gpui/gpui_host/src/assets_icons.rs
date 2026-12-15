@@ -205,35 +205,11 @@ pub fn lucide_svg(name: &str, size_px: f32) -> gpui_kit::Svg {
         .flex_shrink_0()
 }
 
-/// 24 设置页统一官方语义图标映射（1:1 对齐 ui/src/config/routes.ts）
+/// 24 设置页统一官方语义图标映射（以 `tools3000_settings_model::PAGES` 的 `icon_id` 为唯一事实源，零双份漂移）
 pub fn nav_icon_name(page_id: &str) -> &'static str {
-    match page_id {
-        "general" => "settings",
-        "plugins" => "boxes",
-        "hotkeys" => "command",
-        "workflows" => "zap",
-        "todo" => "square-check",
-        "capture" => "camera",
-        "history" => "history",
-        "ocr" => "scan-text",
-        "clipboard" => "clipboard-list",
-        "gesture" => "mouse",
-        "hotcorner" => "monitor-up",
-        "text_expander" => "text-cursor-input",
-        "window_manager" => "layout-grid",
-        "keyboard_remapper" => "keyboard-remap",
-        "search" => "search",
-        "dialog_enhancer" => "folder-symlink",
-        "file_locksmith" => "lock-open",
-        "picasa_viewer" => "image",
-        "keycast" => "keyboard",
-        "spotlight" => "sparkles",
-        "remote_boost" => "cast",
-        "stats" => "chart-column",
-        "performance" => "memory-stick",
-        "about" => "info",
-        _ => "settings",
-    }
+    tools3000_settings_model::find_page_by_id(page_id)
+        .map(|p| p.icon_id)
+        .unwrap_or("settings")
 }
 
 #[cfg(test)]

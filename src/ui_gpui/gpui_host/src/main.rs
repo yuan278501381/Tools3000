@@ -17,6 +17,7 @@
 mod assets_icons;
 mod color_management;
 mod host_router;
+mod ipc_errors;
 mod memory_governor;
 mod theme_bridge;
 mod ui_primitives;
@@ -219,8 +220,8 @@ fn destroy_window_handle_safely(handle: AnyWindowHandle, cx: &mut App) {
     });
 }
 
-/// 执行显式 L3 立即修剪：释放全部重视图缓存、销毁所有当前不可见的隐藏窗口，并收缩物理工作集
-fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cx: &mut App) {
+/// 执行显式 L3 立即修剪：释放全部重视图缓存、销毁允许回收的隐藏窗口（严格尊重搜索常驻开关与 HDD 防抖），并收缩物理工作集
+fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConfig, cx: &mut App) {
     let settings_slot = wins.borrow().settings.clone();
     if let Some((h, v)) = settings_slot {
         let _ = h.update(cx, |_, _, cx| {
@@ -231,6 +232,12 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cx: &mut App) {
     if let Some((h, v)) = search_slot {
         let _ = h.update(cx, |_, _, cx| {
             v.update(cx, |view, cx| view.release_transient_caches(cx));
+        });
+    }
+    let quicklook_slot = wins.borrow().quicklook.clone();
+    if let Some((h, v)) = quicklook_slot {
+        let _ = h.update(cx, |_, _, cx| {
+            v.update(cx, |view, cx| view.release_heavy_caches(cx));
         });
     }
 
@@ -255,7 +262,7 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cx: &mut App) {
                 handles_to_destroy.push(h);
             }
         }
-        if g.search.is_some() && !is_own_window_visible(TITLE_SEARCH) {
+        if !cfg.keep_search_resident && g.search.is_some() && !is_own_window_visible(TITLE_SEARCH) {
             if let Some((h, _)) = g.search.take() {
                 g.search_hidden_since = None;
                 handles_to_destroy.push(h);
@@ -271,7 +278,7 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cx: &mut App) {
     for h in handles_to_destroy {
         destroy_window_handle_safely(h, cx);
     }
-    let _ = trim_own_working_set(true, false);
+    let _ = trim_own_working_set(true, cfg.is_hdd);
 }
 
 /// 后台 5 秒周期巡检：执行 L1 隐藏浮窗 SwapChain 精准销毁 + L2 全窗归零自动退场 / 空壳热待命修剪
@@ -283,8 +290,16 @@ fn run_memory_governance_tick(
 ) -> bool {
     let now = Instant::now();
     let popup_delay = cfg.popup_idle_destroy_delay();
+    let quicklook_delay = cfg.quicklook_idle_destroy_delay();
     let search_delay = cfg.search_idle_destroy_delay();
     let reminder_delay = Duration::from_secs(REMINDER_IDLE_DESTROY_SECS);
+
+    // 探测设置窗是否持有外部交互租约（屏幕准星抓窗 / 全屏画手势 / 快捷键录制 / 二级模态窗 / 反馈提交中），
+    // 有活跃租约时绝不意外触发退场或抢断工作集。
+    let settings_has_lease = {
+        let slot = wins.borrow().settings.clone();
+        slot.is_some_and(|(_, v)| v.read(cx).has_active_external_lease())
+    };
 
     let mut handles_to_destroy: Vec<AnyWindowHandle> = Vec::new();
     let mut should_soft_trim = false;
@@ -338,13 +353,13 @@ fn run_memory_governance_tick(
             }
         }
 
-        // 3.5 检测并回收已隐藏的 GPUI QuickLook 预览窗（保留 45s 连按空格 0ms 瞬开热态，超期彻底销毁释放图片/PDF纹理）
+        // 3.5 检测并回收已隐藏的 GPUI QuickLook 预览窗（SSD 45s / HDD 120s 保留连按空格 0ms 瞬开热态，超期彻底销毁 D3D11 SwapChain）
         if g.quicklook.is_some() {
             if is_own_window_visible(QUICKLOOK_WINDOW_TITLE) {
                 g.quicklook_hidden_since = None;
             } else {
                 let since = *g.quicklook_hidden_since.get_or_insert(now);
-                if now.duration_since(since) >= Duration::from_secs(45) {
+                if now.duration_since(since) >= quicklook_delay {
                     if let Some((h, _)) = g.quicklook.take() {
                         g.quicklook_hidden_since = None;
                         handles_to_destroy.push(h);
@@ -378,8 +393,8 @@ fn run_memory_governance_tick(
             }
         }
 
-        // 6. L2 全窗归零治理（仅托管 IPC 模式生效，绝不影响独立预览调试窗）
-        if ipc_managed && !g.has_any_window_or_opening() && handles_to_destroy.is_empty() {
+        // 6. L2 全窗归零治理（仅托管 IPC 模式且无外部交互租约时生效，绝不影响独立预览调试窗或抓窗/录手势任务）
+        if ipc_managed && !settings_has_lease && !g.has_any_window_or_opening() && handles_to_destroy.is_empty() {
             let gone_since = *g.all_windows_gone_since.get_or_insert(now);
             match cfg.zero_window_exit_delay() {
                 Some(exit_delay) => {
@@ -443,7 +458,7 @@ fn open_or_focus_settings(
             .is_ok();
         if ok {
             reveal_and_focus_own_window(TITLE_SETTINGS);
-            if color_management::sync_to_window_title(TITLE_SETTINGS) {
+            if window_shell::sync_color_profile_for_window_title(TITLE_SETTINGS) {
                 let _ = handle.update(cx, |_, window, cx| {
                     apply_gpui_theme(dark, &accent, Some(window), cx);
                 });
@@ -468,7 +483,7 @@ fn open_or_focus_settings(
     let accent_after = accent.clone();
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
-        cx.new(|cx| SettingsAppView::new(diag, page, dark, accent, window, cx))
+        cx.new(|cx| SettingsAppView::new(diag, page, sub_tab, dark, accent, window, cx))
     });
     cx.spawn(async move |cx| {
         let res = task.await;
@@ -480,7 +495,7 @@ fn open_or_focus_settings(
             drop(guard);
             let _ = restore_settings_window_placement(TITLE_SETTINGS);
             reveal_and_focus_own_window(TITLE_SETTINGS);
-            if color_management::sync_to_window_title(TITLE_SETTINGS) {
+            if window_shell::sync_color_profile_for_window_title(TITLE_SETTINGS) {
                 let _ = cx.update(|cx| {
                     let _ = handle.update(cx, |_, window, cx| {
                         apply_gpui_theme(dark, &accent_after, Some(window), cx);
@@ -552,7 +567,7 @@ fn open_or_focus_search(
             let h_async = handle;
             cx.spawn(async move |cx| {
                 let _ = restore_search_window_placement_on_cursor_monitor(TITLE_SEARCH);
-                let color_changed = color_management::sync_to_window_title(TITLE_SEARCH);
+                let color_changed = window_shell::sync_color_profile_for_window_title(TITLE_SEARCH);
                 if color_changed {
                     let _ = cx.update(|cx| {
                         let _ = h_async.update(cx, |_, window, cx| {
@@ -634,7 +649,7 @@ fn open_or_focus_quicklook(
                 if !preview_only || !already_visible {
                     reveal_and_focus_own_window(QUICKLOOK_WINDOW_TITLE);
                 }
-                if color_management::sync_to_window_title(QUICKLOOK_WINDOW_TITLE) {
+                if window_shell::sync_color_profile_for_window_title(QUICKLOOK_WINDOW_TITLE) {
                     let _ = cx.update(|cx| {
                         let _ = h_async.update(cx, |_, window, cx| {
                             apply_gpui_theme(dark, &accent_sync, Some(window), cx);
@@ -672,7 +687,7 @@ fn open_or_focus_quicklook(
             guard.quicklook = Some(pair);
             drop(guard);
             reveal_and_focus_own_window(QUICKLOOK_WINDOW_TITLE);
-            if color_management::sync_to_window_title(QUICKLOOK_WINDOW_TITLE) {
+            if window_shell::sync_color_profile_for_window_title(QUICKLOOK_WINDOW_TITLE) {
                 let _ = cx.update(|cx| {
                     let _ = handle.update(cx, |_, window, cx| {
                         apply_gpui_theme(dark, &accent_after, Some(window), cx);
@@ -1107,6 +1122,8 @@ fn main() {
         .with_assets(Tools3000Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            // 依赖倒置：注入全窗口 DWM 材质同步回调，保持 color_management <- theme_bridge <- window_shell 单向 DAG
+            theme_bridge::register_backdrop_sync_hook(window_shell::sync_all_app_windows_backdrop);
             if ipc_ok {
                 // 托管宿主模式必须显式退出，严禁在用户关闭最后一个 GPUI 窗口时误杀常驻宿主进程
                 cx.set_quit_mode(QuitMode::Explicit);
@@ -1356,6 +1373,7 @@ fn main() {
                             }
                             HostUiCommand::ToggleTray { anchor } => {
                                 let w = wins.clone();
+                                w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
                                 let _ = cx.update(|cx| {
@@ -1371,6 +1389,7 @@ fn main() {
                                 payload,
                             } => {
                                 let w = wins.clone();
+                                w.borrow_mut().mark_active();
                                 let a = cur_accent.clone();
                                 let dk = cur_dark;
                                 let _ = cx.update(|cx| {
@@ -1532,8 +1551,9 @@ fn main() {
                             }
                             HostUiCommand::TrimMemory => {
                                 let w = wins.clone();
+                                let cfg_snap = *mem_loop.borrow();
                                 let _ = cx.update(|cx| {
-                                    run_explicit_memory_trim(&w, cx);
+                                    run_explicit_memory_trim(&w, cfg_snap, cx);
                                 });
                             }
                             HostUiCommand::Shutdown => {

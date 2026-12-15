@@ -63,7 +63,8 @@ pub const HOTKEY_CATALOG: &[HotkeyCatalogEntry] = &[
     HotkeyCatalogEntry { raw_name: "Toggle Search", label_zh: "全局快速搜索", label_en: "Toggle Instant Search", domain: HotkeyDomainId::Core, rank: 13, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Search In Current Folder", label_zh: "在当前文件夹中搜索", label_en: "Search In Current Folder", domain: HotkeyDomainId::Core, rank: 14, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Super Panel", label_zh: "呼出超级动作面板", label_en: "Open Super Panel", domain: HotkeyDomainId::Core, rank: 15, supports_app_exclusion: false },
-    HotkeyCatalogEntry { raw_name: "Open To Do", label_zh: "打开待办清单 (To Do)", label_en: "Open To Do", domain: HotkeyDomainId::Core, rank: 16, supports_app_exclusion: false },
+    HotkeyCatalogEntry { raw_name: "Open To Do", label_zh: "打开待办清单 (To Do)", label_en: "Open To Do", domain: HotkeyDomainId::Core, rank: 16, supports_app_exclusion: true },
+    HotkeyCatalogEntry { raw_name: "Quick Add Todo", label_zh: "极速添加待办任务", label_en: "Quick Add To Do", domain: HotkeyDomainId::Core, rank: 17, supports_app_exclusion: true },
     // Paste Queue
     HotkeyCatalogEntry { raw_name: "Paste Queue Next", label_zh: "粘贴队列下一条", label_en: "Paste Queue Next", domain: HotkeyDomainId::PasteQueue, rank: 20, supports_app_exclusion: false },
     HotkeyCatalogEntry { raw_name: "Toggle Paste Queue Recording", label_zh: "开关粘贴队列连续录制", label_en: "Toggle Queue Recording", domain: HotkeyDomainId::PasteQueue, rank: 21, supports_app_exclusion: false },
@@ -138,11 +139,9 @@ pub fn classify_hotkey_domain_and_rank(raw_name: &str) -> (HotkeyDomainId, u16) 
 }
 
 pub fn hotkey_supports_app_exclusion(raw_name: &str) -> bool {
-    HOTKEY_CATALOG
-        .iter()
-        .find(|e| e.raw_name == raw_name)
-        .map(|e| e.supports_app_exclusion)
-        .unwrap_or(false)
+    // 后端 HotkeyManager::setHotkeyAppExclusions 原生支持全部已注册全局热键的按应用动态避让，
+    // 不再人为限制仅 7 条，确保用户在任意热键旁都可按需配置防冲突避让应用。
+    !raw_name.trim().is_empty()
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -210,7 +209,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCmdSpec] = &[
     BuiltinCmdSpec { index: 13, group: BuiltinCmdGroup::Window, label_zh: "切换窗口置顶", label_en: "Toggle Always on Top", keywords: "pin topmost zhiding", deprecated: false },
     BuiltinCmdSpec { index: 14, group: BuiltinCmdGroup::Window, label_zh: "切换窗口半透明", label_en: "Toggle Transparency", keywords: "opacity transparency alpha touming", deprecated: false },
     BuiltinCmdSpec { index: 15, group: BuiltinCmdGroup::Tools, label_zh: "网页搜索选中文字", label_en: "Web Search Selection", keywords: "web search google bing baidu wangyesousuo", deprecated: false },
-    BuiltinCmdSpec { index: 16, group: BuiltinCmdGroup::Tools, label_zh: "呼出全局秒搜", label_en: "Instant Search", keywords: "quick search miaosou sousuo", deprecated: false },
+    BuiltinCmdSpec { index: 16, group: BuiltinCmdGroup::Tools, label_zh: "呼出全局搜索", label_en: "Instant Search", keywords: "quick search miaosou sousuo", deprecated: false },
     BuiltinCmdSpec { index: 17, group: BuiltinCmdGroup::Tools, label_zh: "轮盘菜单（已下线）", label_en: "Radial Menu (Legacy)", keywords: "radial menu", deprecated: true },
     BuiltinCmdSpec { index: 18, group: BuiltinCmdGroup::Tools, label_zh: "剪贴板直接贴图", label_en: "Paste as Pin", keywords: "pin paste tietu", deprecated: false },
     BuiltinCmdSpec { index: 19, group: BuiltinCmdGroup::Media, label_zh: "下一曲", label_en: "Next Track", keywords: "media next xiayiqu qiege", deprecated: false },

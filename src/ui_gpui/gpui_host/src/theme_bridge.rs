@@ -934,6 +934,21 @@ pub fn cached_mono_font_family() -> SharedString {
         .unwrap_or_else(|| SharedString::from("Consolas"))
 }
 
+/// 依赖倒置钩子：由上层宿主 (`main.rs`) 注入全窗口 DWM 材质同步回调，
+/// 彻底消除 `theme_bridge -> window_shell` 的循环反向依赖。
+static BACKDROP_SYNC_HOOK: OnceLock<fn(bool, SurfaceMaterial)> = OnceLock::new();
+
+pub fn register_backdrop_sync_hook(hook: fn(bool, SurfaceMaterial)) {
+    let _ = BACKDROP_SYNC_HOOK.set(hook);
+}
+
+#[inline]
+fn invoke_backdrop_sync_hook(dark: bool, material: SurfaceMaterial) {
+    if let Some(hook) = BACKDROP_SYNC_HOOK.get() {
+        hook(dark, material);
+    }
+}
+
 /// 将 Tools3000 宝石色盘、5 档表面材质与 Win11 DWM 硬件背景零闪烁同步至 GPUI 全局主题与全部主窗
 ///
 /// 零闪烁 4 重架构保障：
@@ -963,7 +978,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
         == Some(&next_sig);
     if same_theme && cx.has_global::<Theme>() {
         // 主题与材质均未变化：对可能新打开的主窗做幂等 DWM 补齐（已同步窗口内部 0 次 Win32 DWM 调用）
-        crate::window_shell::sync_all_app_windows_backdrop(dark, material);
+        invoke_backdrop_sync_hook(dark, material);
         return;
     }
 
@@ -976,7 +991,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
 
     // 阶段 1（前置 DWM）：非「半透明 -> 不透明」转换且需变更 DWM 时，先设好底层材质再绘制 GPUI 新帧
     if matches!(order, BackdropTransitionOrder::SyncDwmBeforeTheme) {
-        crate::window_shell::sync_all_app_windows_backdrop(dark, material);
+        invoke_backdrop_sync_hook(dark, material);
         if let Ok(mut g) = dwm_lock.lock() {
             *g = Some((dark, next_effective));
         }
@@ -990,7 +1005,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
                     DwmBackdropMode::Acrylic => SurfaceMaterial::Acrylic,
                     DwmBackdropMode::None => material,
                 };
-                crate::window_shell::sync_all_app_windows_backdrop(dark, keep_mat);
+                invoke_backdrop_sync_hook(dark, keep_mat);
             }
         }
     }
@@ -1120,7 +1135,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
                     latest_cap.supports_win11_backdrop,
                 );
                 if latest_eff == DwmBackdropMode::None {
-                    crate::window_shell::sync_all_app_windows_backdrop(dark, latest_mat);
+                    invoke_backdrop_sync_hook(dark, latest_mat);
                     if let Some(lock) = LAST_DWM_BROADCAST.get() {
                         if let Ok(mut g) = lock.lock() {
                             *g = Some((dark, DwmBackdropMode::None));
@@ -1131,7 +1146,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, _window: Option<&mut Window
             .detach();
         }
         BackdropTransitionOrder::SkipDwm => {
-            crate::window_shell::sync_all_app_windows_backdrop(dark, material);
+            invoke_backdrop_sync_hook(dark, material);
             if let Ok(mut g) = dwm_lock.lock() {
                 *g = Some((dark, next_effective));
             }

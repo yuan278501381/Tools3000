@@ -26,7 +26,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, Icon, TitleBar};
+use gpui_kit::component::{h_flex, v_flex, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rgba, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, Focusable as _,
@@ -48,12 +48,13 @@ use tools3000_todo_engine::{
     LIST_ASSIGNED, LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED, LIST_TASKS,
 };
 
-use crate::assets_icons::{lucide_svg, t3k_icon_path};
+use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
+use crate::ipc_errors::friendly_backend_error;
 use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
     animated_page_enter, desktop_status_bar, elevated_card, flat_divider, floating_shadows,
-    friendly_backend_error, kbd_cap_compact, kbd_combo_compact, mono_nav_icon, pill_shadows,
+    kbd_cap_compact, kbd_combo_compact, mono_nav_icon, pill_shadows, t3k_btn_icon,
     titlebar_clickable, tools3000_brand_logo, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CONTROL,
 };
 use crate::window_shell::{
@@ -187,10 +188,6 @@ pub(super) fn format_file_size(bytes: u64) -> String {
     } else {
         format!("{bytes} B")
     }
-}
-
-pub(super) fn t3k_btn_icon(name: &str) -> Icon {
-    Icon::empty().path(t3k_icon_path(name))
 }
 
 fn format_import_notice(prefix: &str, summary: &ImportSummary) -> String {

@@ -25,7 +25,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _, TitleBar};
+use gpui_kit::component::{h_flex, v_flex, Sizable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, hsla, img, px, rgb, AppContext as _, ClipboardItem, Context, Entity, Focusable as _,
@@ -42,11 +42,14 @@ use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
 mod search_table;
 #[path = "search_properties.rs"]
 mod search_properties;
+#[path = "search_column_modals.rs"]
+mod search_column_modals;
 #[path = "search_overlays.rs"]
 mod search_overlays;
 #[path = "search_web_rank.rs"]
 mod search_web_rank;
 
+use search_column_modals::{ColumnManagerModalState, PropertyPickerModalState};
 use search_overlays::{
     apply_syntax_completion_to_query, compute_syntax_completions, CategoryContextMenu,
     CategoryReorderDrag, ContentScanPausedState, PinnedEditorModalState, SyntaxCompletionItem,
@@ -57,30 +60,28 @@ use search_web_rank::{
     is_web_prioritized_before_files, normalize_disabled_result_types, normalize_result_type_order,
     WebEngineEditorState, WebSearchConfig, WebSearchEngine,
 };
-use search_properties::{
-    resolve_any_column_text, ColumnManagerModalState, PropertyCellValue, PropertyPickerModalState,
-    ViewportPropertyCache, PROPERTY_BATCH_MAX_FILES,
-};
+use search_properties::{PropertyCellValue, ViewportPropertyCache, PROPERTY_BATCH_MAX_FILES};
 use search_table::{
     canonical_sort_field, compute_resolved_column_widths, default_sort_direction_for_field,
-    is_server_sortable_field, sort_hits_by_field, table_row_stride, ColumnMenuState,
-    ColumnReorderDrag, ColumnResizeDrag, HScrollDrag, SearchColumnsConfig, TableColId,
-    VScrollDrag, ViewportPageInsertOutcome, VirtualViewportStore, SCROLLBAR_GUTTER_W,
+    is_server_sortable_field, resolve_any_column_text, sort_hits_by_field, table_row_stride,
+    ColumnMenuState, ColumnReorderDrag, ColumnResizeDrag, HScrollDrag, SearchColumnsConfig,
+    TableColId, VScrollDrag, ViewportPageInsertOutcome, VirtualViewportStore, SCROLLBAR_GUTTER_W,
     TABLE_BODY_PAD_Y, VIEWPORT_PAGE_SIZE,
 };
 
-use crate::assets_icons::{lucide_svg, t3k_icon_path};
+use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
+use crate::ipc_errors::friendly_backend_error;
 use crate::theme_bridge::{apply_gpui_theme, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    clear_search_capsule, desktop_status_bar, flat_divider, floating_shadows,
-    friendly_backend_error, kbd_cap_compact, kbd_combo_compact, menu_shortcut_hint,
-    pulsing_status_pill, svg_squircle, titlebar_clickable, tools3000_brand_logo, BTN_H_COMPACT,
-    BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
+    clear_search_capsule, desktop_status_bar, flat_divider, floating_shadows, kbd_cap_compact,
+    kbd_combo_compact, menu_shortcut_hint, pulsing_status_pill, svg_squircle, t3k_btn_icon,
+    titlebar_clickable, tools3000_brand_logo, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP,
+    R_CONTROL, R_OVERLAY,
 };
 use crate::window_shell::{
-    find_own_window_by_title, hide_own_window_by_title, is_own_window_visible,
-    save_search_window_placement, toggle_own_window_maximized,
+    find_own_window_by_title, hide_own_window_by_title, is_foreground_exempt_from_search_blur,
+    is_own_window_visible, save_search_window_placement, toggle_own_window_maximized,
 };
 
 const SEARCH_WINDOW_TITLE: &str = "Tools3000 搜索";
@@ -90,6 +91,9 @@ const SEARCH_HISTORY_MAX_ITEMS: usize = 25;
 const SEARCH_HISTORY_AUTO_RECORD_DELAY_MS: u64 = 1300;
 const LIVE_WATCH_INTERVAL_MS: u64 = 3000;
 const ICON_CACHE_MAX_ENTRIES: usize = 512;
+const SEARCH_HIDE_WARM_TRIM_SECS: u64 = 30;
+const SEARCH_WARM_KEEP_RESULTS: usize = 24;
+const SEARCH_WARM_KEEP_ICONS: usize = 64;
 const ICON_BATCH_MAX_ITEMS: usize = 40;
 const DEFAULT_UNLIMITED_QUERY_LIMIT: u64 = 10_000;
 const DEFAULT_CONTENT_QUERY_LIMIT: u64 = 500;
@@ -2026,10 +2030,6 @@ fn visual_for_category(cat: &str, dark: bool) -> (&'static str, u32, &'static st
     }
 }
 
-fn t3k_btn_icon(name: &str) -> Icon {
-    Icon::empty().path(t3k_icon_path(name))
-}
-
 fn is_initializing_error_text(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("initializing") || lower.contains("starting")
@@ -3242,6 +3242,8 @@ pub struct SearchAppView {
     pinned: bool,
     window_visible: bool,
     shown_at: Instant,
+    hidden_at: Option<Instant>,
+    warm_trimmed_after_hide: bool,
     inspector_open: bool,
 
     // 浮层与抽屉状态（Esc 按栈逐层关闭）
@@ -3339,8 +3341,9 @@ pub struct SearchAppView {
     last_index_generation: Option<u64>,
     last_live_refresh_at: Instant,
 
-    // 原生 Shell 图标缓存
+    // 原生 Shell 图标缓存（按 LRU 顺序淘汰，避免 0ms 暴清或随机驱逐）
     icon_cache: HashMap<String, Option<Arc<Image>>>,
+    icon_cache_lru: VecDeque<String>,
     icon_in_flight: HashSet<String>,
 
     // 异步回包队列
@@ -3491,6 +3494,7 @@ impl SearchAppView {
                 && this.pinned_editor_modal.is_none()
                 && !this.pinned_popover_open
                 && !this.prefs_drawer_open
+                && !is_foreground_exempt_from_search_blur()
             {
                 let _ = weak_blur.upgrade();
                 this.dismiss_search_window(window, cx);
@@ -3639,6 +3643,8 @@ impl SearchAppView {
             pinned: false,
             window_visible: true,
             shown_at: Instant::now(),
+            hidden_at: None,
+            warm_trimmed_after_hide: false,
             inspector_open: false,
             active_web_engine_id: None,
             web_quick_picker_open: false,
@@ -3722,6 +3728,7 @@ impl SearchAppView {
             last_index_generation: None,
             last_live_refresh_at: Instant::now(),
             icon_cache: HashMap::new(),
+            icon_cache_lru: VecDeque::new(),
             icon_in_flight: HashSet::new(),
             async_queue,
             pump_active: false,
@@ -3782,6 +3789,8 @@ impl SearchAppView {
     ) {
         self.window_visible = true;
         self.shown_at = Instant::now();
+        self.hidden_at = None;
+        self.warm_trimmed_after_hide = false;
         self.selected_idx = None;
         self.context_menu = None;
         self.column_menu = None;
@@ -3868,7 +3877,9 @@ impl SearchAppView {
     pub fn release_transient_caches(&mut self, cx: &mut Context<Self>) {
         self.icon_cache.clear();
         self.icon_cache.shrink_to_fit();
-        self.prop_cache.clear_in_flight();
+        self.icon_cache_lru.clear();
+        self.icon_cache_lru.shrink_to_fit();
+        self.prop_cache.clear_all();
         if !self.window_visible {
             self.close_active_viewport_session();
             self.results.clear();
@@ -3881,9 +3892,47 @@ impl SearchAppView {
         cx.notify();
     }
 
-    pub fn on_hidden_by_toggle(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn insert_icon_cache_lru(&mut self, key: String, img_opt: Option<Arc<Image>>) {
+        if self.icon_cache.contains_key(&key) {
+            self.icon_cache_lru.retain(|k| k != &key);
+        } else {
+            while self.icon_cache.len() >= ICON_CACHE_MAX_ENTRIES {
+                let Some(evict_k) = self.icon_cache_lru.pop_front() else {
+                    break;
+                };
+                self.icon_cache.remove(&evict_k);
+            }
+        }
+        self.icon_cache_lru.push_back(key.clone());
+        self.icon_cache.insert(key, img_opt);
+    }
+
+    /// L0 隐藏 30s 后温瘦身：保留首屏前 24 条结果与 Top-64 热点图标，兼顾再次呼出 0 闪烁与低堆内存占用
+    fn trim_warm_hidden_caches(&mut self, cx: &mut Context<Self>) {
+        self.warm_trimmed_after_hide = true;
+        while self.icon_cache_lru.len() > SEARCH_WARM_KEEP_ICONS {
+            if let Some(evict_k) = self.icon_cache_lru.pop_front() {
+                self.icon_cache.remove(&evict_k);
+            }
+        }
+        self.icon_cache.shrink_to_fit();
+        self.icon_cache_lru.shrink_to_fit();
+        self.prop_cache.trim_to(SEARCH_WARM_KEEP_ICONS);
+        if self.results.len() > SEARCH_WARM_KEEP_RESULTS {
+            self.results.truncate(SEARCH_WARM_KEEP_RESULTS);
+            self.results.shrink_to_fit();
+            if self.selected_idx.is_some_and(|i| i >= self.results.len()) {
+                self.selected_idx = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn mark_window_hidden_state(&mut self, cx: &mut Context<Self>) {
         save_search_window_placement(SEARCH_WINDOW_TITLE);
         self.window_visible = false;
+        self.hidden_at = Some(Instant::now());
+        self.warm_trimmed_after_hide = false;
         self.context_menu = None;
         self.column_menu = None;
         self.column_resize_drag = None;
@@ -3899,14 +3948,14 @@ impl SearchAppView {
         self.property_picker_modal = None;
         self.pinned_editor_modal = None;
         self.stop_active_search(cx);
-        // 隐藏后立即释放服务端视口会话、图标纹理与大结果集，大幅压降常驻态内存
+        // 仅关闭服务端分页会话（不 0ms 暴清图标与首屏前 24 条结果，连续高频 Alt+Space 零闪烁；30s 后由温瘦身回收）
         self.close_active_viewport_session();
-        self.icon_cache.clear();
-        self.icon_cache.shrink_to_fit();
-        if self.results.len() > 24 {
-            self.results.clear();
+        if self.results.len() > SEARCH_WARM_KEEP_RESULTS {
+            self.results.truncate(SEARCH_WARM_KEEP_RESULTS);
             self.results.shrink_to_fit();
-            self.selected_idx = None;
+            if self.selected_idx.is_some_and(|i| i >= self.results.len()) {
+                self.selected_idx = None;
+            }
         }
         self.vscroll_row_pos = 0.0;
         self.var_vscroll_px = 0.0;
@@ -3914,6 +3963,10 @@ impl SearchAppView {
         if is_ipc_connected() {
             call_rpc_fire_and_forget("search", "search.windowHidden", json!({}));
         }
+    }
+
+    pub fn on_hidden_by_toggle(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_window_hidden_state(cx);
     }
 
     // ── 统一行访问器与全规模虚拟视口按需分页拉取（SSOT）───────────────────────
@@ -4628,12 +4681,7 @@ impl SearchAppView {
                 AsyncUiUpdate::IconsLoaded(entries) => {
                     for (k, img_opt) in entries {
                         self.icon_in_flight.remove(&k);
-                        if self.icon_cache.len() >= ICON_CACHE_MAX_ENTRIES {
-                            if let Some(evict_k) = self.icon_cache.keys().next().cloned() {
-                                self.icon_cache.remove(&evict_k);
-                            }
-                        }
-                        self.icon_cache.insert(k, img_opt);
+                        self.insert_icon_cache_lru(k, img_opt);
                     }
                 }
                 AsyncUiUpdate::IndexGeneration {
@@ -5258,6 +5306,13 @@ impl SearchAppView {
                     .update(cx, |view, cx| {
                         let visible =
                             view.window_visible && is_own_window_visible(SEARCH_WINDOW_TITLE);
+                        if !visible && !view.warm_trimmed_after_hide {
+                            if let Some(since) = view.hidden_at {
+                                if since.elapsed() >= Duration::from_secs(SEARCH_HIDE_WARM_TRIM_SECS) {
+                                    view.trim_warm_hidden_caches(cx);
+                                }
+                            }
+                        }
                         if visible
                             && view.settings.live_refresh_enabled
                             && (!view.query.trim().is_empty()
@@ -6332,36 +6387,11 @@ impl SearchAppView {
 
     // ── 窗口隐藏/置顶/占位符/导航辅助 ────────────────────────────────────────
 
-    fn dismiss_search_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        save_search_window_placement(SEARCH_WINDOW_TITLE);
-        self.window_visible = false;
-        self.context_menu = None;
-        self.column_menu = None;
-        self.column_resize_drag = None;
-        self.column_reorder_drag = None;
-        self.cat_reorder_drag = None;
-        self.cat_context_menu = None;
-        self.vscroll_drag = None;
-        self.hscroll_drag = None;
-        self.history_dropdown_open = false;
-        self.pinned_popover_open = false;
-        self.rename_modal = None;
-        self.column_manager_modal = None;
-        self.property_picker_modal = None;
-        self.pinned_editor_modal = None;
-        self.stop_active_search(cx);
-        self.close_active_viewport_session();
-        self.vscroll_row_pos = 0.0;
-        self.var_vscroll_px = 0.0;
-        self.hscroll_px = 0.0;
-        if is_ipc_connected() {
-            call_rpc_fire_and_forget("search", "search.windowHidden", json!({}));
-        }
-        if self.settings.keep_window_resident {
-            hide_own_window_by_title(SEARCH_WINDOW_TITLE);
-        } else {
-            window.remove_window();
-        }
+    fn dismiss_search_window(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.mark_window_hidden_state(cx);
+        // 统一先温和隐藏（保留热 SwapChain 供连续呼出 0ms 瞬弹），超时由 memory_governor 按 SSD 180s / HDD 600s 自动回收；
+        // 若用户开启「搜索窗口常驻秒开」，memory_governor 永不销毁。
+        hide_own_window_by_title(SEARCH_WINDOW_TITLE);
         if is_ipc_connected() {
             call_rpc_fire_and_forget(
                 "quicklook",
