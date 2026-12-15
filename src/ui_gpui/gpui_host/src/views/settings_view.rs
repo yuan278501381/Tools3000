@@ -392,6 +392,8 @@ pub(super) fn selectable_chip(
     let el = h_flex()
         .id(id)
         .h(px(BTN_H_COMPACT))
+        .max_w_full()
+        .overflow_hidden()
         .px(px(10.0))
         .rounded(px(R_CONTROL))
         .gap(px(5.0))
@@ -402,16 +404,17 @@ pub(super) fn selectable_chip(
         .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
         .text_color(if active { pal.accent_text } else { pal.text_secondary });
 
+    let lbl_el = div().min_w_0().truncate().child(label.into());
     if active {
         el.border(px(1.5))
             .border_color(pal.accent)
-            .child(lucide_svg("check", 12.0).text_color(pal.accent_text))
-            .child(label.into())
+            .child(lucide_svg("check", 12.0).flex_shrink_0().text_color(pal.accent_text))
+            .child(lbl_el)
     } else {
         el.border_1()
             .border_color(pal.border_subtle)
             .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
-            .child(label.into())
+            .child(lbl_el)
     }
 }
 
@@ -620,6 +623,7 @@ pub(super) fn metric_tile(
     v_flex()
         .flex_1()
         .min_w(px(124.0))
+        .overflow_hidden()
         .px(px(14.0))
         .py(px(11.0))
         .rounded(px(R_CARD))
@@ -629,6 +633,9 @@ pub(super) fn metric_tile(
         .gap(px(3.0))
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .truncate()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_muted)
@@ -636,6 +643,9 @@ pub(super) fn metric_tile(
         )
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .truncate()
                 .text_size(px(16.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if accent_value { pal.accent_text } else { pal.text_primary })
@@ -644,6 +654,9 @@ pub(super) fn metric_tile(
         .when_some(sub, |col, s| {
             col.child(
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(11.5))
                     .text_color(pal.text_muted)
                     .child(s),
@@ -4680,6 +4693,7 @@ impl Render for SettingsAppView {
         self.sync_toast_auto_dismiss(cx);
 
         let viewport_w = window.viewport_size().width;
+        let viewport_h = window.viewport_size().height;
         let collapsed = self.sidebar_user_collapsed.unwrap_or(viewport_w < px(900.0));
         let is_narrow = viewport_w < px(980.0);
 
@@ -5291,7 +5305,12 @@ impl Render for SettingsAppView {
             // 4. 顶栏语言 / 外观与材质实体浮卡层（严防 Mica 透字重影，与模态窗互斥）
             .when_some(
                 if self.active_modal.is_none() && !self.gesture_editor_open {
-                    self.render_topbar_popover_overlay(pal, f32::from(viewport_w), cx)
+                    self.render_topbar_popover_overlay(
+                        pal,
+                        f32::from(viewport_w),
+                        f32::from(viewport_h),
+                        cx,
+                    )
                 } else {
                     None
                 },

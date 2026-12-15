@@ -6,6 +6,23 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] 浏览器网页搜索（13 引擎默认 Bing + 自定义 CRUD）、6 类搜索结果优先级自定义排序、亚克力防透字、To Do 画布真 GPU 圆角与窗口管理/全站溢出治理 (`exp/ui-gpui`)
+- **1. 浏览器网页搜索与可配置搜索引擎体系 (`src/ui_gpui/gpui_host/src/views/search_web_rank.rs`, `search_view.rs`, `search_overlays.rs`, `src/search/SearchPlugin.cpp`)**：
+  - **独立高内聚子模块 `search_web_rank.rs` + `/search/webSearch` 持久化**：开箱内置 13 款常用搜索引擎（**默认 Bing (`bi`)**，另含百度 `bd` / Google `g` / DuckDuckGo `ddg` / GitHub `gh` / Stack Overflow `so` / MDN `mdn` / 知乎 `zh` / Bilibili `bl` / 维基百科 `wiki` / 小红书 `xhs` / 京东 `jd` / 淘宝 `tb`），C++ 与 Rust 双端严格校验仅放行 `http://`/`https://` 且含 `{query}` 或 `%s` 占位符，完整 RFC 3986 UTF-8 编码防特殊字符截断与协议注入；
+  - **四重零摩擦交互入口**：① 前缀+空格/冒号瞬时锁定彩色引擎胶囊（`bi ` / `g ` / `bd ` / `gh `，退格/Esc 一键撤回）并切换至专属「浏览器网页搜索」舞台（实时 URL 预览 + 13 引擎速切网格，跳过本地磁盘 I/O）；② 任意非空搜索按 **`Shift+Enter`** 直接用默认引擎打开浏览器（严守 `Ctrl+Shift+Enter` 管理员运行不冲突）；③ 搜索框右侧双段胶囊 `[地球 Bing 搜 | ▾]` 一键直搜或弹引擎速选浮卡；④ 结果列表按用户 `resultTypeOrder` 中 `"web"` 位置自动在底部（默认）或顶部呈现紧凑网页直达条，本地 0 命中空态同步呈现主按钮与 6 枚快捷引擎芯片；
+  - **搜索设置升级 5-Tab 弹窗（`560px`）**：新增独立「网页搜索」页签，支持总开关、列表直达条开关、一键设默认、启停开关、内嵌新增/编辑表单、删除自定义引擎与恢复内置默认。
+- **2. 6 类搜索结果来源默认排序优先级与用户自由调节（C++ + 2,000 万行 MFT 引擎 + Rust 全链路同构） (`InstalledAppIndex.{h,cpp}`, `MftParser.h`, `MftParserQuery.cpp`, `service/main.cpp`, `SearchPlugin.cpp`, `search_web_rank.rs`, `search_overlays.rs`)**：
+  - **默认 6 类顺序 SSOT**：`["app", "command", "folder", "file", "bookmark", "web"]`（应用程序 → 系统设置与命令 → 文件夹 → 文件 → 浏览器书签 → 网页搜索），持久化至 `/search/resultTypeOrder` 与 `/search/disabledResultTypes`；
+  - **精确别名 Tier 0 护栏（防回退单测实证）**：`fuseSearchResults` 在支持自定义 `resultTypeOrder` 分桶的同时，对排在文件槽位之前的 `app`/`command` 保留 Tier 0 精确别名全匹配直达（确保敲 `env` 仍由「编辑系统环境变量」精准居首，不被非精确缩写应用抢位）；当用户手动把 `folder`/`file` 拖到最前时，文件稳居首位、应用与命令绝不抢 `topHitPinned`；
+  - **2,000 万行零额外内存原生「文件夹 vs 文件」位编码排序**：`MftParserQuery.cpp::packRelevanceSortKey` 将 `invFolderPrio` 精简为 12 bits（0..4095），将最高位 bit 63 分配给 `kindBit`（`FolderFileOrder::FoldersFirst / FilesFirst / Mixed`），由 `SearchPlugin::openViewport` 按 `resultTypeOrder` 中 `folder` 与 `file` 相对位置透传，空查询继续走 `DirectChunked` 零排序不损速。
+- **3. GPUI 物理渲染暗坑根治（亚克力弹窗防透字、To Do 画布真 GPU 几何圆角、搜索 `?` 顶层浮窗与全站 20 余项溢出清扫）**：
+  - **GPUI 同窗无局部模糊铁律 (`theme_bridge.rs`, `tray_view.rs`)**：GPUI 同 HWND 内半透 `div` 无局部高斯模糊，86% Alpha 仍会透出底层文字重影；将 `Mica/MicaAlt/Acrylic` 的 `overlay_bg` 与 `popover_bg` 锁定为 **100% 不透明专属材质色温**，通过四周清透 `modal_scrim` 与微晶描边体现材质联动；浅色半透托盘「退出」底色提亮为 `hex_alpha(0xFFF1F2, 0xCE)`；
+  - **GPUI `canvas` 绕过父级圆角裁剪暗坑 (`todo/theme.rs`, `todo/mod.rs`)**：GPUI `overflow_hidden()` `ContentMask` 仅做矩形裁剪不裁 `canvas::paint_path`；在 `render_procedural_backdrop_canvas` 顶部圆角区以 `0.5px` 弧线多边形几何裁切出丝滑 `10px` 真实圆角，且外层容器在程序化画布模式下不再涂底色避免露出直角；
+  - **搜索 `?` 帮助与历史防遮挡**：升级为顶层独立居中浮窗（`.absolute().inset_0().occlude()` + 动态视口限高 + 内部滚动 + `SYNTAX_GUIDE_ITEMS.len()` 动态计数 44 条）；
+  - **窗口管理世界级降噪重铸 & 全站防溢治理 (`settings_pages_{control,media,system}.rs`, `settings_modals.rs`, `settings_topbar.rs`, `ui_primitives.rs`, `quicklook/*`, `search_*`, `todo/*`)**：合并窗口管理 5 张 PID/工作集工程师巨卡至单行主控栏 + 悬停遥测 Tooltip，重绘超窄边铝合金微晶屏幕舞台与真实比例缩略图画廊，新增 `friendly_snap_layout_name` / `friendly_wm_scope_summary` 彻底隐藏 `DISPLAY#...#{GUID}` 与 `template_*` 机器串；全站 `elevated_card` 注入 `.w_full().min_w_0().overflow_hidden()`，清零 6 处 `+ +` 双加号、内部字段名泄漏、裸 `"Cascadia Code"` 与多处长串横向溢出；修正欢迎引导第 2 页粘贴队列顺序为递进式「连续录制 (`Alt+Shift+Q`) → 顺序粘贴 (`Alt+Q`)」。
+- **4. 全链路端到端验证与本机部署**：
+  - C++ `Tools3000Tests_Search` **130/130 PASS**；Rust `tools3000_gpui_host` **81/81 PASS** + `tools3000_win32_shell` **6/6 PASS**；5 枚核心 Release 二进制（`Tools3000.exe`、`Tools3000Core.dll`、`Tools3000_Service.exe`、`plugins\Plugin_Search.dll`、`Tools3000_GpuiHost.exe`）完成 DigiCert 时间戳签名 `Valid`、Defender 0 威胁、无缓存打包冒烟 (`6.96s`) PASS 并覆盖部署至 `C:\Program Files\Tools3000\`（5/5 SHA-256 `MATCH=True`，`Tools3000_Owned_WebView2_Count=0`，`tools3000.log` 0 ERROR）；完成 150% DPI 下 15 帧安装版全场景端到端实机交互截图并逐张像素级复审确认无瑕。
+
 ### [2026-12-15] 全站 7 窗统一真 5 档材质（含托盘与超级面板）、二/三级模态与浮层四阶微晶材质体系、To Do 圆角/纯色背景与紧凑任务间距精雕 (`exp/ui-gpui`)
 - **1. 托盘菜单 / 超级面板与全站 7 窗严格统一跟随 5 档硬件材质（方案 C · 2026-12-15 拍板，保持默认 `Mica` 云母轻透） (`win32_shell/src/chrome.rs`, `window_shell.rs`, `theme_bridge.rs`, `main.rs`, `tray_view.rs`, `superpanel_view.rs`, `search_view.rs`, `todo/{mod,reminder_popup}.rs`, `quicklook/mod.rs`)**：
   - **GPUI `WindowKind::PopUp` 启用真 DWM 材质根因与铁律**：此前 `build_floating_popup_options_at` 对托盘/超级面板传了 `WindowBackgroundAppearance::Transparent`（触发旧版 `SetWindowCompositionAttribute` 与 `DWMWA_SYSTEMBACKDROP_TYPE` 冲突）且未设硬件圆角，导致无法透出真 Win11 硬件云母/亚克力；现新增 `build_material_popup_options_at`（Win11 用 `MicaBackdrop`，Win10 降级回退 `Transparent`）与 `apply_dwm_popup_surface_backdrop`（Win11 首次设 `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND` 精准裁切 8px 硬件圆角防方角玻璃溢边 + 复用每 HWND 差分幂等缓存），并在 `sync_all_app_windows_backdrop` 中将 `"Tools3000 托盘菜单"` 与 `"Tools3000 超级面板"` 与 4 个主窗统一同步；

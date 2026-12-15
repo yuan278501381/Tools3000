@@ -276,6 +276,9 @@ const SPOTLIGHT_TRAIL_GALLERY: &[(&str, &str, &str, &str)] = &[
 // 1. 通用工具函数（零 Emoji、路径归一化、时间格式化、对比度计算、命令反查）
 // ═════════════════════════════════════════════════════════════════════════════
 
+/// 内置命令编号合法上限（0..=50 为 SSOT 常用命令表，51..=56 为扩展命令）
+const MAX_BUILTIN_COMMAND_ID: i64 = 56;
+
 /// 全量 BuiltinCommand 中文名称统一入口（优先查 SSOT 51 项，向下兼容 51..=56 扩展命令）
 fn builtin_command_label(idx: i64) -> &'static str {
     if idx >= 0 && (idx as usize) < BUILTIN_COMMANDS.len() {
@@ -1240,6 +1243,117 @@ fn notice_banner(
                     )
                 }),
         )
+}
+
+/// 将内置分屏模板英文原名映射为直观中文标签（保留用户自定义名称），大幅降低认知负担
+fn friendly_snap_layout_name(raw_name: &str, zone_count: usize) -> String {
+    match raw_name.trim().to_ascii_lowercase().as_str() {
+        "priority grid" => "主次三栏".to_string(),
+        "columns" => {
+            if zone_count == 2 {
+                "左右双列".to_string()
+            } else if zone_count == 3 {
+                "等宽三列".to_string()
+            } else {
+                format!("{zone_count} 列纵排")
+            }
+        }
+        "rows" => "上下横排".to_string(),
+        "grid" => "均匀网格".to_string(),
+        "focus" => "聚焦居中".to_string(),
+        _ => raw_name.trim().to_string(),
+    }
+}
+
+/// 生成人类可读的屏幕/桌面生效范围摘要（彻底隐藏底层 `DISPLAY#...#{GUID}` 硬件长串与 `template_*` ID）
+fn friendly_wm_scope_summary(
+    monitors: &[Value],
+    sel_mon_id: &str,
+    vdesktops: &[Value],
+    sel_vd_id: &str,
+    per_vd_enabled: bool,
+) -> String {
+    let mon_label = monitors
+        .iter()
+        .find(|m| m.get("id").and_then(Value::as_str) == Some(sel_mon_id))
+        .or_else(|| monitors.first())
+        .map(|m| {
+            let name = m.get("name").and_then(Value::as_str).unwrap_or("主显示器");
+            let prim = m.get("isPrimary").and_then(Value::as_bool).unwrap_or(false);
+            let mw = m.get("width").and_then(Value::as_u64).unwrap_or(0);
+            let mh = m.get("height").and_then(Value::as_u64).unwrap_or(0);
+            let tag = if prim { " 主屏" } else { "" };
+            if mw > 0 && mh > 0 {
+                format!("{name}{tag} ({mw}×{mh})")
+            } else {
+                format!("{name}{tag}")
+            }
+        })
+        .unwrap_or_else(|| "主显示器".to_string());
+
+    if per_vd_enabled && !vdesktops.is_empty() {
+        let vd_label = vdesktops
+            .iter()
+            .find(|d| d.get("id").and_then(Value::as_str) == Some(sel_vd_id))
+            .or_else(|| vdesktops.first())
+            .and_then(|d| d.get("name").and_then(Value::as_str))
+            .unwrap_or("当前桌面");
+        format!("{mon_label} · {vd_label}")
+    } else {
+        mon_label
+    }
+}
+
+/// 渲染 56×34 真实几何比例微型分屏缩略图（让用户一眼看懂每个布局形态，零英文术语猜谜成本）
+fn render_mini_snap_thumbnail(
+    lay: &SnapLayoutModel,
+    active: bool,
+    pal: GpuiPalette,
+) -> Div {
+    let tw = 62.0f32;
+    let th = 36.0f32;
+    let zone_bg = if active {
+        pal.accent_soft
+    } else if pal.dark {
+        hsla(0.0, 0.0, 1.0, 0.08)
+    } else {
+        hex_alpha(0x18181B, 0x0D)
+    };
+    let zone_bd = if active {
+        pal.accent_border
+    } else {
+        pal.border_subtle
+    };
+    div()
+        .relative()
+        .w(px(tw))
+        .h(px(th))
+        .rounded(px(5.0))
+        .bg(if pal.dark {
+            hsla(0.0, 0.0, 0.0, 0.28)
+        } else {
+            hex_alpha(0x18181B, 0x06)
+        })
+        .border_1()
+        .border_color(if active { pal.accent_border } else { pal.border_hairline })
+        .overflow_hidden()
+        .children(lay.zones.iter().map(|z| {
+            let gap = 1.6f32;
+            let x = (z.x_pct * tw + gap).max(1.5);
+            let y = (z.y_pct * th + gap).max(1.5);
+            let w = (z.w_pct * tw - gap * 2.0).max(5.0);
+            let h = (z.h_pct * th - gap * 2.0).max(5.0);
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(2.5))
+                .bg(zone_bg)
+                .border_1()
+                .border_color(zone_bd)
+        }))
 }
 
 /// 构造标准均匀网格布局 JSON（用于 SnapZones 新建网格布局）
@@ -2989,7 +3103,7 @@ impl SettingsAppView {
                                                 div()
                                                     .text_size(px(12.6))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child("排除隐藏文件与系统保护文件 (excludeHidden)"),
+                                                    .child("排除隐藏文件与系统保护文件"),
                                             )
                                             .child(
                                                 div()
@@ -3148,9 +3262,15 @@ impl SettingsAppView {
                                                     .min_w_0()
                                                     .gap(px(8.0))
                                                     .items_center()
-                                                    .child(lucide_svg("folder", 14.0).text_color(pal.text_muted))
+                                                    .child(
+                                                        lucide_svg("folder", 14.0)
+                                                            .flex_shrink_0()
+                                                            .text_color(pal.text_muted),
+                                                    )
                                                     .child(
                                                         div()
+                                                            .flex_1()
+                                                            .min_w_0()
                                                             .text_size(px(12.2))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .truncate()
@@ -3632,6 +3752,8 @@ impl SettingsAppView {
                                     .gap(px(8.0))
                                     .child(
                                         v_flex()
+                                            .flex_1()
+                                            .min_w_0()
                                             .gap(px(2.0))
                                             .child(
                                                 div()
@@ -3641,8 +3763,11 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .text_size(px(11.8))
                                                     .text_color(pal.text_muted)
+                                                    .truncate()
                                                     .child(format!("已探测可执行文件：{exe_path}")),
                                             ),
                                     )
@@ -3714,9 +3839,12 @@ impl SettingsAppView {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
+                                                    .overflow_hidden()
+                                                    .font_family(cached_mono_font_family())
                                                     .text_size(px(12.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
+                                                    .truncate()
                                                     .child(claude_code_cmd),
                                             )
                                             .child(
@@ -3777,9 +3905,14 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .font_family(cached_mono_font_family())
                                                     .text_size(px(11.8))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
+                                                    .truncate()
                                                     .child(cmd),
                                             )
                                     }))
@@ -3813,6 +3946,9 @@ impl SettingsAppView {
                                     )
                                     .child(
                                         v_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .overflow_hidden()
                                             .p(px(11.0))
                                             .rounded(px(R_CONTROL))
                                             .bg(pal.control_track)
@@ -3821,9 +3957,13 @@ impl SettingsAppView {
                                             .gap(px(2.0))
                                             .children(standard_mcp_json.lines().map(|line| {
                                                 div()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .font_family(cached_mono_font_family())
                                                     .text_size(px(12.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
+                                                    .truncate()
                                                     .child(line.to_string())
                                             })),
                                     )
@@ -3892,7 +4032,7 @@ impl SettingsAppView {
                                             .text_size(px(12.2))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
-                                            .child("允许访问根目录白名单 (externalApiAllowedRoots)"),
+                                            .child("允许访问根目录白名单"),
                                     )
                                     .child(Input::new(&allowed_roots_inp).cleanable(true)),
                             )
@@ -3904,7 +4044,7 @@ impl SettingsAppView {
                                             .text_size(px(12.2))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
-                                            .child("额外禁止访问路径 (externalApiExcludePaths)"),
+                                            .child("额外禁止访问路径"),
                                     )
                                     .child(Input::new(&excl_paths_inp).cleanable(true)),
                             ),
@@ -4176,7 +4316,7 @@ impl SettingsAppView {
         );
         let gst_bcmd_inp = self.get_or_create_input(
             "gst-edit-builtin-cmd",
-            "内置命令编号（0-56，或点击下方 51 项检索选择）",
+            "输入内置命令编号（0-56），或点击下方常用命令选择",
             window,
             cx,
         );
@@ -5406,12 +5546,18 @@ impl SettingsAppView {
                                                     2 => {
                                                         let b_str = bcmd_in_save.read(cx).value().trim().to_string();
                                                         let Ok(b_idx) = b_str.parse::<i64>() else {
-                                                            this.toast_text = Some(("请选择或输入有效的内置命令编号（0-56）".into(), true));
+                                                            this.toast_text = Some((
+                                                                format!("请选择或输入有效的内置命令编号（0-{MAX_BUILTIN_COMMAND_ID}）"),
+                                                                true,
+                                                            ));
                                                             cx.notify();
                                                             return;
                                                         };
-                                                        if !(0..=56).contains(&b_idx) {
-                                                            this.toast_text = Some(("内置命令编号超出合法范围（0-56）".into(), true));
+                                                        if !(0..=MAX_BUILTIN_COMMAND_ID).contains(&b_idx) {
+                                                            this.toast_text = Some((
+                                                                format!("内置命令编号超出合法范围（0-{MAX_BUILTIN_COMMAND_ID}）"),
+                                                                true,
+                                                            ));
                                                             cx.notify();
                                                             return;
                                                         }
@@ -6021,7 +6167,7 @@ impl SettingsAppView {
         );
         let gst_bcmd_inp = self.get_or_create_input(
             "gst-edit-builtin-cmd",
-            "内置命令编号（0-56，或点击下方 51 项检索选择）",
+            "输入内置命令编号（0-56），或点击下方常用命令选择",
             window,
             cx,
         );
@@ -7665,7 +7811,7 @@ impl SettingsAppView {
                 };
             }
             if let Ok(idx) = trimmed.parse::<i64>() {
-                if (0..=56).contains(&idx) {
+                if (0..=MAX_BUILTIN_COMMAND_ID).contains(&idx) {
                     return builtin_command_label(idx).to_string();
                 }
             }
@@ -8327,59 +8473,135 @@ impl SettingsAppView {
                     pal,
                 ))
             })
-            // 1. WindowKit 独立进程状态卡 + 刷新状态 + 总开关
-            .child(
+            // 1. 精炼单行窗口引擎主控栏（将 PID / 工作集 / 置顶 / 收纳等低频遥测收敛入状态胶囊悬停提示，首屏零噪音）
+            .child({
+                let status_tip = format!(
+                    "窗口引擎遥测：进程 PID {} · 物理内存 {:.1} MB · 置顶窗口 {} 个 · 托盘收纳 {} 个 · 布局库 {} 套",
+                    if self.wm_pid > 0 { self.wm_pid.to_string() } else { "按需拉起".to_string() },
+                    self.wm_ram_mb,
+                    pinned_count,
+                    tray_min_count,
+                    layouts.len()
+                );
+                let live_pill_label = if self.wm_running {
+                    format!("运行中 · {:.1} MB", self.wm_ram_mb)
+                } else if self.wm_enabled {
+                    "按需待机".to_string()
+                } else {
+                    "已停用".to_string()
+                };
                 elevated_card(pal)
-                    .p(px(16.0))
+                    .px(px(16.0))
+                    .py(px(13.0))
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
-                            .gap(px(10.0))
+                            .gap(px(12.0))
                             .child(
-                                v_flex()
-                                    .gap(px(2.0))
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(11.0))
+                                    .items_center()
                                     .child(
                                         div()
-                                            .text_size(px(14.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("WindowKit 独立纯 Rust 窗口引擎"),
+                                            .size(px(34.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(9.0))
+                                            .bg(pal.accent_soft)
+                                            .border_1()
+                                            .border_color(pal.accent_border)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                lucide_svg("layout-grid", 17.0)
+                                                    .text_color(pal.accent_text),
+                                            ),
                                     )
                                     .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(pal.text_muted)
-                                            .child("进程物理隔离，关闭时 0 MB 内存与零钩子驻留"),
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(1.5))
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .truncate()
+                                                    .child("窗口管理引擎"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(pal.text_muted)
+                                                    .truncate()
+                                                    .child("独立轻量进程按需托管，关闭时零内存与零钩子驻留"),
+                                            ),
                                     ),
                             )
                             .child(
                                 h_flex()
+                                    .flex_shrink_0()
                                     .gap(px(8.0))
                                     .items_center()
-                                    .flex_wrap()
-                                    .child(if self.wm_running {
-                                        pulsing_status_pill("wm-live-dot", pal.success, "子进程在线", pal)
-                                    } else if self.wm_enabled {
-                                        status_pill(pal.accent, "按需待机", pal)
-                                    } else {
-                                        status_pill(pal.text_muted, "已停用 (0 MB)", pal)
-                                    })
                                     .child(
-                                        std_button("wm-refresh-stats", "刷新状态", BTN_H_COMPACT)
-                                            .outline()
-                                            .icon(t3k_btn_icon("refresh-cw"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.fetch_domain_for_page("window_manager", cx);
-                                                if is_ipc_connected() {
-                                                    let dirty = this.async_dirty.clone();
-                                                    call_rpc("settings", "windowManager.getRuntimeStats", json!({}), move |v| {
-                                                        push_control_async("wm_runtime_stats_full", v, &dirty);
-                                                    });
-                                                }
-                                                this.toast_text = Some(("已刷新 WindowKit 进程状态与显示器拓扑".into(), false));
-                                                cx.notify();
-                                            })),
+                                        div()
+                                            .id("wm-status-telemetry-pill")
+                                            .tooltip(move |w, cx| {
+                                                Tooltip::new(status_tip.clone()).build(w, cx)
+                                            })
+                                            .child(if self.wm_running {
+                                                pulsing_status_pill(
+                                                    "wm-live-dot",
+                                                    pal.success,
+                                                    live_pill_label,
+                                                    pal,
+                                                )
+                                                .into_any_element()
+                                            } else if self.wm_enabled {
+                                                status_pill(pal.accent, live_pill_label, pal)
+                                                    .into_any_element()
+                                            } else {
+                                                status_pill(pal.text_muted, live_pill_label, pal)
+                                                    .into_any_element()
+                                            }),
+                                    )
+                                    .child(
+                                        icon_button(
+                                            "wm-refresh-stats",
+                                            "refresh-cw",
+                                            "刷新引擎状态与显示器拓扑",
+                                            BTN_H_COMPACT,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.fetch_domain_for_page("window_manager", cx);
+                                            if is_ipc_connected() {
+                                                let dirty = this.async_dirty.clone();
+                                                call_rpc(
+                                                    "settings",
+                                                    "windowManager.getRuntimeStats",
+                                                    json!({}),
+                                                    move |v| {
+                                                        push_control_async(
+                                                            "wm_runtime_stats_full",
+                                                            v,
+                                                            &dirty,
+                                                        );
+                                                    },
+                                                );
+                                            }
+                                            this.toast_text = Some((
+                                                "已刷新窗口管理引擎与显示器状态".into(),
+                                                false,
+                                            ));
+                                            cx.notify();
+                                        })),
                                     )
                                     .child(
                                         Switch::new("wm-master-toggle")
@@ -8390,9 +8612,9 @@ impl SettingsAppView {
                                                     "windowManager.updateSettings",
                                                     json!({ "enabled": *checked }),
                                                     if *checked {
-                                                        "已启用 WindowKit 窗口引擎"
+                                                        "已启用窗口管理引擎"
                                                     } else {
-                                                        "已停用 WindowKit 窗口引擎"
+                                                        "已停用窗口管理引擎"
                                                     },
                                                     "window_manager",
                                                     cx,
@@ -8401,55 +8623,12 @@ impl SettingsAppView {
                                             })),
                                     ),
                             ),
-                    ),
-            )
-            // 5 枚扁平遥测 KPI（含置顶窗口数 pinnedCount 与托盘收纳数 trayMinimizedCount）
-            .child(
-                div()
-                    .flex()
-                    .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row())
-                    .gap(px(10.0))
-                    .child(metric_tile(
-                        "进程 PID",
-                        if self.wm_pid > 0 { self.wm_pid.to_string() } else { "按需拉起".into() },
-                        None,
-                        false,
-                        pal,
-                    ))
-                    .child(metric_tile(
-                        "物理工作集",
-                        format!("{:.1} MB", self.wm_ram_mb),
-                        None,
-                        false,
-                        pal,
-                    ))
-                    .child(metric_tile(
-                        "置顶窗口数",
-                        format!("{pinned_count} 个"),
-                        None,
-                        pinned_count > 0,
-                        pal,
-                    ))
-                    .child(metric_tile(
-                        "托盘收纳数",
-                        format!("{tray_min_count} 个"),
-                        None,
-                        tray_min_count > 0,
-                        pal,
-                    ))
-                    .child(metric_tile(
-                        "分屏布局库",
-                        format!("{} 套", layouts.len()),
-                        None,
-                        true,
-                        pal,
-                    )),
-            )
+                    )
+            })
             // ── TAB 1: snap_zones ──────────────────────────────────────────────
             .when(self.active_sub_tab == "snap_zones" || self.active_sub_tab.is_empty(), |col| {
-                let stage_w = if is_narrow { 420.0f32 } else { 520.0f32 };
-                let stage_h = if is_narrow { 188.0f32 } else { 224.0f32 };
+                let stage_w = if is_narrow { 360.0f32 } else { 520.0f32 };
+                let stage_h = if is_narrow { 164.0f32 } else { 218.0f32 };
                 let mon_for_edit = sel_mon_id.clone();
                 let vd_for_edit = sel_vd_id.clone();
                 let lay_for_edit = active_layout.as_ref().map(|l| l.id.clone()).unwrap_or_default();
@@ -8464,6 +8643,27 @@ impl SettingsAppView {
                 let rename_inp_open = wm_rename_lay_inp.clone();
                 let active_lay_id_ops = active_layout.as_ref().map(|l| l.id.clone()).unwrap_or_default();
                 let active_lay_name_ops = active_layout.as_ref().map(|l| l.name.clone()).unwrap_or_default();
+                let active_lay_friendly = active_layout
+                    .as_ref()
+                    .map(|l| friendly_snap_layout_name(&l.name, l.zones.len()))
+                    .unwrap_or_else(|| "主次三栏".to_string());
+                let bound_lay_friendly = if bound_layout_id.is_empty() {
+                    String::new()
+                } else {
+                    layouts
+                        .iter()
+                        .find(|l| l.id == bound_layout_id)
+                        .map(|l| friendly_snap_layout_name(&l.name, l.zones.len()))
+                        .unwrap_or_else(|| "自定义布局".to_string())
+                };
+                let scope_summary = friendly_wm_scope_summary(
+                    &monitors,
+                    &sel_mon_id,
+                    &vdesktops,
+                    &sel_vd_id,
+                    per_vd_enabled,
+                );
+                let show_scope_pickers = monitors.len() > 1 || (per_vd_enabled && vdesktops.len() > 1);
                 let snap_excl_add = snap_excluded_apps.clone();
                 let snap_excl_all = snap_excluded_apps.clone();
                 let snap_excl_inp_save = wm_snap_excl_inp.clone();
@@ -8476,26 +8676,37 @@ impl SettingsAppView {
                                 .p(px(14.0))
                                 .child(
                                     h_flex()
+                                        .w_full()
+                                        .min_w_0()
                                         .items_center()
                                         .justify_between()
                                         .flex_wrap()
                                         .gap(px(10.0))
                                         .child(
                                             h_flex()
+                                                .flex_1()
+                                                .min_w_0()
                                                 .gap(px(8.0))
                                                 .items_center()
-                                                .child(lucide_svg("circle-alert", 15.0).text_color(pal.warning))
+                                                .child(
+                                                    lucide_svg("circle-alert", 15.0)
+                                                        .flex_shrink_0()
+                                                        .text_color(pal.warning),
+                                                )
                                                 .child(
                                                     div()
+                                                        .flex_1()
+                                                        .min_w_0()
                                                         .text_size(px(12.4))
                                                         .font_weight(FontWeight::SEMIBOLD)
+                                                        .truncate()
                                                         .child(format!(
-                                                            "检测到 {stale_total} 条过期分屏绑定（离线显示器 {stale_mon_cnt} 条 / 已删除虚拟桌面 {stale_vd_cnt} 条）"
+                                                            "检测到 {stale_total} 条过期分屏绑定（离线显示器 {stale_mon_cnt} 条 / 已删除桌面 {stale_vd_cnt} 条）"
                                                         )),
                                                 ),
                                         )
                                         .child(
-                                            std_button("wm-clean-stale", "一键清理过期绑定", BTN_H_COMPACT)
+                                            std_button("wm-clean-stale", "一键清理", BTN_H_COMPACT)
                                                 .outline()
                                                 .icon(t3k_btn_icon("trash-2"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -8519,57 +8730,59 @@ impl SettingsAppView {
                                 ),
                         )
                     })
-                    // 主拓扑舞台 + 多屏/虚桌绑定 + 4 入口按钮 + 布局 CRUD
+                    // 主视觉舞台：现代铝合金微晶屏幕 + 可视化布局画廊 + 渐进式披露多屏范围
                     .child(
                         elevated_card(pal)
-                            .p(px(16.0))
+                            .p(px(18.0))
                             .gap(px(14.0))
+                            .overflow_hidden()
                             .child(
                                 h_flex()
+                                    .w_full()
+                                    .min_w_0()
                                     .items_center()
                                     .justify_between()
                                     .flex_wrap()
                                     .gap(px(10.0))
                                     .child(
                                         v_flex()
-                                            .gap(px(2.0))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(2.5))
                                             .child(
-                                                div()
-                                                    .text_size(px(14.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(format!(
-                                                        "实时分屏拓扑：{}",
-                                                        active_layout.as_ref().map(|l| l.name.as_str()).unwrap_or("三列主屏")
+                                                h_flex()
+                                                    .gap(px(8.0))
+                                                    .items_center()
+                                                    .flex_wrap()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(14.5))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(pal.text_primary)
+                                                            .child("磁吸分屏布局"),
+                                                    )
+                                                    .child(micro_tag(
+                                                        active_lay_friendly.clone(),
+                                                        true,
+                                                        pal,
                                                     )),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(12.0))
                                                     .text_color(pal.text_muted)
-                                                    .child("支持多显示器与虚拟桌面独立绑定，点击下方模板即时生效"),
+                                                    .truncate()
+                                                    .child("拖动窗口按住 Shift 即可吸附热区，点击下方缩略卡片实时切换"),
                                             ),
                                     )
-                                    // 4 个核心入口按钮
+                                    // 精炼操作集群：1 主钮 + 1 次钮 + 2 图标快捷钮（告别 4 枚长文按钮墙）
                                     .child(
                                         h_flex()
+                                            .flex_shrink_0()
                                             .gap(px(6.0))
-                                            .flex_wrap()
+                                            .items_center()
                                             .child(
-                                                std_button("wm-open-lay-center", "布局管理中心", BTN_H_STANDARD)
-                                                    .outline()
-                                                    .icon(t3k_btn_icon("layout-grid"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.invoke_host_action_and_refresh(
-                                                            "windowManager.execAction",
-                                                            json!({ "action": canonical_wm_action("open_layout_editor") }),
-                                                            "已打开 SnapZones 布局管理中心",
-                                                            "window_manager",
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
-                                            .child(
-                                                std_button("wm-open-direct-ed", "1:1 全屏精细编辑", BTN_H_STANDARD)
+                                                std_button("wm-open-direct-ed", "全屏可视化编辑", BTN_H_COMPACT)
                                                     .primary()
                                                     .icon(t3k_btn_icon("pencil"))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -8582,67 +8795,102 @@ impl SettingsAppView {
                                                                 "desktopId": vd_for_edit,
                                                                 "layoutId": lay_for_edit,
                                                             }),
-                                                            "已拉起 1:1 全屏交互式分屏精细编辑器",
+                                                            "已拉起 1:1 全屏交互式分屏编辑器",
                                                             "window_manager",
                                                             cx,
                                                         );
                                                     })),
                                             )
                                             .child(
-                                                std_button("wm-import-pt", "导入 PowerToys FancyZones", BTN_H_STANDARD)
-                                                    .outline()
-                                                    .icon(t3k_btn_icon("download"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        if !is_ipc_connected() {
-                                                            this.toast_text = Some(("请从主程序启动以导入 PowerToys 布局".into(), true));
-                                                            cx.notify();
-                                                            return;
-                                                        }
-                                                        let dirty = this.async_dirty.clone();
-                                                        call_rpc("settings", "windowManager.importPowerToysLayouts", json!({}), move |v| {
-                                                            push_control_async("wm_import_pt", v, &dirty);
-                                                        });
-                                                        this.notify_async_dirty();
-                                                    })),
-                                            )
-                                            .child(
-                                                std_button("preview-snap-zones", "预览分屏叠层", BTN_H_STANDARD)
+                                                std_button("preview-snap-zones", "预览热区", BTN_H_COMPACT)
                                                     .outline()
                                                     .icon(t3k_btn_icon("eye"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.invoke_host_action_and_refresh(
                                                             "windowManager.execAction",
                                                             json!({ "action": canonical_wm_action("show_zones_preview") }),
-                                                            "已在当前屏幕触发 SnapZones 分屏叠层预览",
+                                                            "已在当前屏幕触发分屏热区叠层预览",
                                                             "window_manager",
                                                             cx,
                                                         );
                                                     })),
+                                            )
+                                            .child(
+                                                icon_button(
+                                                    "wm-open-lay-center",
+                                                    "layout-grid",
+                                                    "打开桌面布局管理中心",
+                                                    BTN_H_COMPACT,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.invoke_host_action_and_refresh(
+                                                        "windowManager.execAction",
+                                                        json!({ "action": canonical_wm_action("open_layout_editor") }),
+                                                        "已打开桌面布局管理中心",
+                                                        "window_manager",
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                icon_button(
+                                                    "wm-import-pt",
+                                                    "download",
+                                                    "从 PowerToys FancyZones 导入已有分屏布局",
+                                                    BTN_H_COMPACT,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if !is_ipc_connected() {
+                                                        this.toast_text = Some((
+                                                            "请从主程序启动以导入 PowerToys 布局".into(),
+                                                            true,
+                                                        ));
+                                                        cx.notify();
+                                                        return;
+                                                    }
+                                                    let dirty = this.async_dirty.clone();
+                                                    call_rpc(
+                                                        "settings",
+                                                        "windowManager.importPowerToysLayouts",
+                                                        json!({}),
+                                                        move |v| {
+                                                            push_control_async("wm_import_pt", v, &dirty);
+                                                        },
+                                                    );
+                                                    this.notify_async_dirty();
+                                                })),
                                             ),
                                     ),
                             )
-                            // 多显示器 + 虚拟桌面绑定选择器条
+                            // 渐进式披露的生效范围轻条（彻底隐藏 DISPLAY#...#{GUID} 硬件串，零溢出）
                             .when(!monitors.is_empty() || !vdesktops.is_empty(), |card| {
                                 card.child(
                                     v_flex()
-                                        .p(px(10.0))
+                                        .w_full()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .px(px(11.0))
+                                        .py(px(8.0))
                                         .rounded(px(R_CONTROL))
                                         .bg(pal.surface_elevated)
                                         .border_1()
                                         .border_color(pal.border_hairline)
                                         .gap(px(8.0))
-                                        .when(!monitors.is_empty(), |box_c| {
+                                        .when(show_scope_pickers && monitors.len() > 1, |box_c| {
                                             box_c.child(
                                                 h_flex()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .gap(px(6.0))
                                                     .flex_wrap()
                                                     .items_center()
                                                     .child(
                                                         div()
+                                                            .flex_shrink_0()
                                                             .text_size(px(12.0))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
-                                                            .child("目标显示器："),
+                                                            .child("显示器："),
                                                     )
                                                     .children(monitors.iter().enumerate().map(|(mi, m)| {
                                                         let mid = m.get("id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -8651,7 +8899,7 @@ impl SettingsAppView {
                                                         let mh = m.get("height").and_then(Value::as_u64).unwrap_or(0);
                                                         let prim = m.get("isPrimary").and_then(Value::as_bool).unwrap_or(false);
                                                         let lbl = format!(
-                                                            "{}{} ({mw}x{mh})",
+                                                            "{}{} ({mw}×{mh})",
                                                             mname,
                                                             if prim { " · 主屏" } else { "" }
                                                         );
@@ -8670,22 +8918,21 @@ impl SettingsAppView {
                                                     })),
                                             )
                                         })
-                                        .when(!vdesktops.is_empty(), |box_c| {
+                                        .when(show_scope_pickers && per_vd_enabled && vdesktops.len() > 1, |box_c| {
                                             box_c.child(
                                                 h_flex()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .gap(px(6.0))
                                                     .flex_wrap()
                                                     .items_center()
                                                     .child(
                                                         div()
+                                                            .flex_shrink_0()
                                                             .text_size(px(12.0))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
-                                                            .child(if per_vd_enabled {
-                                                                "虚拟桌面独立绑定："
-                                                            } else {
-                                                                "虚拟桌面（开启下方「按虚拟桌面独立绑定」后生效）："
-                                                            }),
+                                                            .child("虚拟桌面："),
                                                     )
                                                     .children(vdesktops.iter().enumerate().map(|(vi, vd)| {
                                                         let vid = vd.get("id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -8713,24 +8960,42 @@ impl SettingsAppView {
                                         })
                                         .child(
                                             h_flex()
+                                                .w_full()
+                                                .min_w_0()
                                                 .items_center()
                                                 .justify_between()
-                                                .flex_wrap()
                                                 .gap(px(8.0))
                                                 .child(
-                                                    div()
-                                                        .text_size(px(11.8))
-                                                        .text_color(pal.text_muted)
-                                                        .child(if bound_layout_id.is_empty() {
-                                                            format!("绑定槽位 [{binding_key}]：当前跟随全局默认布局")
-                                                        } else {
-                                                            format!("绑定槽位 [{binding_key}]：已独立绑定布局 ID `{bound_layout_id}`")
-                                                        }),
+                                                    h_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .gap(px(7.0))
+                                                        .items_center()
+                                                        .child(
+                                                            lucide_svg("monitor", 13.5)
+                                                                .flex_shrink_0()
+                                                                .text_color(pal.text_muted),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_size(px(12.0))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_secondary)
+                                                                .truncate()
+                                                                .child(if bound_lay_friendly.is_empty() {
+                                                                    format!("当前生效：{scope_summary} · 跟随全局默认布局")
+                                                                } else {
+                                                                    format!("当前生效：{scope_summary} · 已独立绑定「{bound_lay_friendly}」")
+                                                                }),
+                                                        ),
                                                 )
                                                 .when(!bound_layout_id.is_empty(), |r| {
                                                     r.child(
-                                                        std_button("wm-reset-binding", "重置为跟随默认", BTN_H_COMPACT)
-                                                            .outline()
+                                                        std_button("wm-reset-binding", "恢复默认", BTN_H_COMPACT)
+                                                            .ghost()
                                                             .icon(t3k_btn_icon("rotate-ccw"))
                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                 let mut next_map = bindings_reset.clone();
@@ -8744,7 +9009,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "windowManager.updateSettings",
                                                                     json!({ "settings": { "snapZones": { "monitorBindings": next_map } } }),
-                                                                    "已重置该屏幕/虚拟桌面绑定为跟随全局默认",
+                                                                    "已恢复该屏幕跟随全局默认布局",
                                                                     "window_manager",
                                                                     cx,
                                                                 );
@@ -8754,36 +9019,57 @@ impl SettingsAppView {
                                         ),
                                 )
                             })
-                            // 仿真屏幕分屏画布
+                            // 现代阳极氧化超窄边微晶显示器预览舞台
                             .child(
                                 v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .py(px(4.0))
                                     .items_center()
                                     .child(
                                         div()
-                                            .p(px(7.0))
-                                            .rounded(px(10.0))
-                                            .bg(if pal.dark { rgb(0x0B0B0D) } else { rgb(0x27272A) })
+                                            .p(px(4.5))
+                                            .rounded(px(12.0))
+                                            .bg(if pal.dark {
+                                                rgb(0x272B36)
+                                            } else {
+                                                rgb(0x333947)
+                                            })
                                             .border_1()
-                                            .border_color(hsla(0.0, 0.0, 1.0, 0.10))
+                                            .border_color(if pal.dark {
+                                                hsla(0.0, 0.0, 1.0, 0.14)
+                                            } else {
+                                                hex_alpha(0x18181B, 0x26)
+                                            })
+                                            .shadow(floating_shadows(pal.dark))
                                             .child(
                                                 div()
                                                     .relative()
                                                     .w(px(stage_w))
                                                     .h(px(stage_h))
-                                                    .rounded(px(6.0))
-                                                    .bg(if pal.dark { rgb(0x141518) } else { rgb(0xEFEFF1) })
+                                                    .rounded(px(8.0))
+                                                    .bg(if pal.dark {
+                                                        rgb(0x131722)
+                                                    } else {
+                                                        rgb(0xEEF2F8)
+                                                    })
                                                     .overflow_hidden()
                                                     .when_some(active_layout.clone(), |stage, lay| {
+                                                        let usable_h = stage_h - 14.0;
                                                         stage.children(lay.zones.into_iter().map(|z| {
                                                             let gap = 5.0f32;
                                                             let x = z.x_pct * stage_w + gap;
-                                                            let y = z.y_pct * stage_h + gap;
-                                                            let w = (z.w_pct * stage_w - gap * 2.0).max(28.0);
-                                                            let h = (z.h_pct * stage_h - gap * 2.0).max(28.0);
-                                                            let fill_col = if pal.dark {
-                                                                hsla(0.0, 0.0, 1.0, 0.055)
+                                                            let y = z.y_pct * usable_h + gap;
+                                                            let w = (z.w_pct * stage_w - gap * 2.0).max(32.0);
+                                                            let h = (z.h_pct * usable_h - gap * 2.0).max(32.0);
+                                                            let pct_w = (z.w_pct * 100.0).round() as u32;
+                                                            let pct_h = (z.h_pct * 100.0).round() as u32;
+                                                            let show_dim = w >= 86.0 && h >= 62.0;
+                                                            let zone_bg = if pal.dark {
+                                                                hex_alpha(pal.accent_hex, 0x22)
                                                             } else {
-                                                                hex_alpha(0x1B1B1B, 0x0A)
+                                                                hex_alpha(0xFFFFFF, 0xDE)
                                                             };
                                                             div()
                                                                 .absolute()
@@ -8791,185 +9077,319 @@ impl SettingsAppView {
                                                                 .top(px(y))
                                                                 .w(px(w))
                                                                 .h(px(h))
-                                                                .rounded(px(R_CONTROL))
-                                                                .bg(fill_col)
+                                                                .rounded(px(7.0))
+                                                                .bg(zone_bg)
                                                                 .border_1()
-                                                                .border_color(pal.border_strong)
+                                                                .border_color(pal.accent_border)
                                                                 .flex()
+                                                                .flex_col()
                                                                 .items_center()
                                                                 .justify_center()
+                                                                .gap(px(4.0))
                                                                 .child(
                                                                     div()
-                                                                        .px(px(8.0))
-                                                                        .py(px(2.5))
-                                                                        .rounded(px(R_CHIP))
-                                                                        .bg(pal.surface_bg)
+                                                                        .size(px(24.0))
+                                                                        .rounded(px(99.0))
+                                                                        .bg(pal.accent_soft)
                                                                         .border_1()
-                                                                        .border_color(pal.border_subtle)
-                                                                        .text_size(px(11.8))
-                                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                                        .text_color(pal.text_primary)
-                                                                        .child(format!("分区 #{}", z.index)),
+                                                                        .border_color(pal.accent_border)
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .text_size(px(12.0))
+                                                                        .font_weight(FontWeight::BOLD)
+                                                                        .text_color(pal.accent_text)
+                                                                        .child(z.index.to_string()),
                                                                 )
+                                                                .when(show_dim, |z_el| {
+                                                                    z_el.child(
+                                                                        div()
+                                                                            .text_size(px(11.0))
+                                                                            .font_weight(FontWeight::MEDIUM)
+                                                                            .text_color(pal.text_muted)
+                                                                            .child(format!("{pct_w}% × {pct_h}%")),
+                                                                    )
+                                                                })
                                                         }))
-                                                    }),
+                                                    })
+                                                    // 底部 10px 极简仿真任务栏指示条
+                                                    .child(
+                                                        h_flex()
+                                                            .absolute()
+                                                            .left_0()
+                                                            .right_0()
+                                                            .bottom_0()
+                                                            .h(px(10.0))
+                                                            .bg(if pal.dark {
+                                                                hsla(0.0, 0.0, 1.0, 0.06)
+                                                            } else {
+                                                                hex_alpha(0x18181B, 0x0C)
+                                                            })
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .gap(px(4.0))
+                                                            .child(div().w(px(12.0)).h(px(3.5)).rounded(px(99.0)).bg(pal.accent))
+                                                            .child(div().w(px(6.0)).h(px(3.5)).rounded(px(99.0)).bg(pal.border_strong))
+                                                            .child(div().w(px(6.0)).h(px(3.5)).rounded(px(99.0)).bg(pal.border_strong)),
+                                                    ),
                                             ),
                                     )
-                                    .child(div().w(px(48.0)).h(px(8.0)).bg(if pal.dark { rgb(0x27272A) } else { rgb(0x52525B) }))
-                                    .child(div().w(px(100.0)).h(px(4.0)).rounded(px(99.0)).bg(if pal.dark { rgb(0x3F3F46) } else { rgb(0x71717A) })),
+                                    // 纤细现代金属底座
+                                    .child(
+                                        div()
+                                            .w(px(38.0))
+                                            .h(px(7.0))
+                                            .bg(if pal.dark { rgb(0x2D3240) } else { rgb(0x9CA3AF) }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(88.0))
+                                            .h(px(3.5))
+                                            .rounded(px(99.0))
+                                            .bg(if pal.dark { rgb(0x3D4354) } else { rgb(0xB8C0CC) }),
+                                    ),
                             )
-                            // 布局列表芯片（点击同步写入 activeLayoutId 与当前 monitorBindings）
+                            // 可视化迷你缩略图布局画廊（含末尾「新建网格」卡片，一眼即懂零学习成本）
                             .child({
                                 let bkey_clk_base = binding_key.clone();
                                 let binds_clk_base = monitor_bindings.clone();
                                 let has_mon_or_vd = !monitors.is_empty() || per_vd_enabled;
                                 h_flex()
-                                    .gap(px(6.0))
+                                    .w_full()
+                                    .gap(px(8.0))
                                     .flex_wrap()
                                     .children(layouts.clone().into_iter().map(|lay| {
                                         let active = active_layout.as_ref().map(|a| a.id == lay.id).unwrap_or(false);
                                         let lid = lay.id.clone();
-                                        let lname = lay.name.clone();
+                                        let friendly = friendly_snap_layout_name(&lay.name, lay.zones.len());
+                                        let friendly_click = friendly.clone();
+                                        let zone_cnt = lay.zones.len();
                                         let bkey_c = bkey_clk_base.clone();
                                         let binds_c = binds_clk_base.clone();
-                                        selectable_chip(
-                                            SharedString::from(format!("snap-lay-{}", lay.id)),
-                                            format!("{} · {}区", lay.name, lay.zones.len()),
-                                            active,
-                                            pal,
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.selected_snap_layout_id = lid.clone();
-                                            let mut snap_patch = json!({ "activeLayoutId": lid });
-                                            let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                            write_dotted_value(dom, "settings.snapZones.activeLayoutId", json!(lid));
-                                            if has_mon_or_vd && !bkey_c.is_empty() {
-                                                let mut next_b = binds_c.clone();
-                                                next_b.insert(bkey_c.clone(), json!(lid));
-                                                write_dotted_value(
-                                                    dom,
-                                                    "settings.snapZones.monitorBindings",
-                                                    Value::Object(next_b.clone()),
-                                                );
-                                                if let Some(m) = snap_patch.as_object_mut() {
-                                                    m.insert("monitorBindings".into(), Value::Object(next_b));
+                                        let thumb = render_mini_snap_thumbnail(&lay, active, pal);
+                                        v_flex()
+                                            .id(SharedString::from(format!("snap-lay-{}", lay.id)))
+                                            .w(px(110.0))
+                                            .px(px(8.0))
+                                            .py(px(8.0))
+                                            .rounded(px(9.0))
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .cursor_pointer()
+                                            .bg(if active { pal.accent_soft } else { pal.surface_elevated })
+                                            .border_1()
+                                            .border_color(if active { pal.accent } else { pal.border_hairline })
+                                            .when(!active, |el| el.hover(move |s| s.bg(pal.wash).border_color(pal.border_strong)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.selected_snap_layout_id = lid.clone();
+                                                let mut snap_patch = json!({ "activeLayoutId": lid });
+                                                let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
+                                                write_dotted_value(dom, "settings.snapZones.activeLayoutId", json!(lid));
+                                                if has_mon_or_vd && !bkey_c.is_empty() {
+                                                    let mut next_b = binds_c.clone();
+                                                    next_b.insert(bkey_c.clone(), json!(lid));
+                                                    write_dotted_value(
+                                                        dom,
+                                                        "settings.snapZones.monitorBindings",
+                                                        Value::Object(next_b.clone()),
+                                                    );
+                                                    if let Some(m) = snap_patch.as_object_mut() {
+                                                        m.insert("monitorBindings".into(), Value::Object(next_b));
+                                                    }
                                                 }
-                                            }
-                                            this.invoke_host_action_and_refresh(
-                                                "windowManager.updateSettings",
-                                                json!({ "settings": { "snapZones": snap_patch } }),
-                                                format!("已应用分屏布局模板：{lname}"),
-                                                "window_manager",
-                                                cx,
-                                            );
-                                            cx.notify();
-                                        }))
+                                                this.invoke_host_action_and_refresh(
+                                                    "windowManager.updateSettings",
+                                                    json!({ "settings": { "snapZones": snap_patch } }),
+                                                    format!("已切换分屏布局：{friendly_click}"),
+                                                    "window_manager",
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child(thumb)
+                                            .child(
+                                                v_flex()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .items_center()
+                                                    .gap(px(1.0))
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .text_center()
+                                                            .text_size(px(12.0))
+                                                            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                                            .text_color(if active { pal.accent_text } else { pal.text_primary })
+                                                            .truncate()
+                                                            .child(friendly.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(pal.text_muted)
+                                                            .child(format!("{zone_cnt} 分区")),
+                                                    ),
+                                            )
                                     }))
+                                    // 画廊末尾：新建自定义网格卡片
+                                    .child(
+                                        v_flex()
+                                            .id("wm-toggle-new-grid")
+                                            .w(px(110.0))
+                                            .px(px(8.0))
+                                            .py(px(8.0))
+                                            .rounded(px(9.0))
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(px(6.0))
+                                            .cursor_pointer()
+                                            .bg(if new_grid_open { pal.accent_soft } else { gpui_kit::transparent_black() })
+                                            .border_1()
+                                            .border_color(if new_grid_open { pal.accent } else { pal.border_strong })
+                                            .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.ui_flags.insert("wm_new_grid_open".into(), !new_grid_open);
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .w(px(62.0))
+                                                    .h(px(36.0))
+                                                    .rounded(px(5.0))
+                                                    .bg(pal.control_track)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(
+                                                        lucide_svg(if new_grid_open { "x" } else { "plus" }, 16.0)
+                                                            .text_color(if new_grid_open { pal.accent_text } else { pal.text_secondary }),
+                                                    ),
+                                            )
+                                            .child(
+                                                v_flex()
+                                                    .items_center()
+                                                    .gap(px(1.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(if new_grid_open { pal.accent_text } else { pal.text_secondary })
+                                                            .child(if new_grid_open { "收起创建" } else { "新建网格" }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(pal.text_muted)
+                                                            .child("自定义行列"),
+                                                    ),
+                                            ),
+                                    )
                             })
-                            // 布局管理操作条：新建网格布局 / 重命名 / 复制 / 删除
+                            // 轻量次操作行：重命名 / 复制 / 删除（已清除双加号，无冗余视觉噪音）
                             .child(flat_divider(pal))
                             .child(
                                 h_flex()
+                                    .w_full()
                                     .gap(px(6.0))
                                     .flex_wrap()
                                     .items_center()
+                                    .justify_between()
                                     .child(
-                                        std_button(
-                                            "wm-toggle-new-grid",
-                                            if new_grid_open { "收起新建网格" } else { "+ 新建网格布局" },
-                                            BTN_H_COMPACT,
-                                        )
-                                        .outline()
-                                        .icon(t3k_btn_icon(if new_grid_open { "x" } else { "plus" }))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.ui_flags.insert("wm_new_grid_open".into(), !new_grid_open);
-                                            cx.notify();
-                                        })),
-                                    )
-                                    .child(
-                                        std_button("wm-lay-rename-btn", "重命名当前布局", BTN_H_COMPACT)
-                                            .outline()
-                                            .icon(t3k_btn_icon("pencil"))
-                                            .on_click(cx.listener({
-                                                let cur_n = active_lay_name_ops.clone();
-                                                move |this, _, window, cx| {
-                                                    let next_open = !rename_lay_open;
-                                                    this.ui_flags.insert("wm_rename_lay_open".into(), next_open);
-                                                    if next_open {
-                                                        rename_inp_open.update(cx, |s, cx| s.set_value(cur_n.clone(), window, cx));
-                                                    }
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    )
-                                    .child(
-                                        std_button("wm-lay-dup-btn", "复制当前布局", BTN_H_COMPACT)
-                                            .outline()
-                                            .icon(t3k_btn_icon("copy"))
-                                            .on_click(cx.listener({
+                                        h_flex()
+                                            .gap(px(6.0))
+                                            .flex_wrap()
+                                            .items_center()
+                                            .child(
+                                                std_button("wm-lay-rename-btn", "重命名", BTN_H_COMPACT)
+                                                    .ghost()
+                                                    .icon(t3k_btn_icon("pencil"))
+                                                    .on_click(cx.listener({
+                                                        let cur_n = active_lay_name_ops.clone();
+                                                        move |this, _, window, cx| {
+                                                            let next_open = !rename_lay_open;
+                                                            this.ui_flags.insert("wm_rename_lay_open".into(), next_open);
+                                                            if next_open {
+                                                                rename_inp_open.update(cx, |s, cx| s.set_value(cur_n.clone(), window, cx));
+                                                            }
+                                                            cx.notify();
+                                                        }
+                                                    })),
+                                            )
+                                            .child(
+                                                std_button("wm-lay-dup-btn", "复制副本", BTN_H_COMPACT)
+                                                    .ghost()
+                                                    .icon(t3k_btn_icon("copy"))
+                                                    .on_click(cx.listener({
+                                                        let aid = active_lay_id_ops.clone();
+                                                        let aname = active_lay_name_ops.clone();
+                                                        move |this, _, _, cx| {
+                                                            let mut next_lays = raw_lays_dup.clone();
+                                                            let unix_ms = std::time::SystemTime::now()
+                                                                .duration_since(std::time::UNIX_EPOCH)
+                                                                .map(|d| d.as_millis())
+                                                                .unwrap_or(0);
+                                                            let new_id = format!("custom_grid_{unix_ms}");
+                                                            let new_name = format!("{aname} (副本)");
+                                                            let mut cloned = next_lays
+                                                                .iter()
+                                                                .find(|l| l.get("id").and_then(Value::as_str) == Some(aid.as_str()))
+                                                                .cloned()
+                                                                .unwrap_or_else(|| build_grid_layout_json(new_id.clone(), new_name.clone(), 2, 2));
+                                                            if let Some(obj) = cloned.as_object_mut() {
+                                                                obj.insert("id".into(), json!(new_id));
+                                                                obj.insert("name".into(), json!(new_name));
+                                                                obj.insert("builtin".into(), json!(false));
+                                                            }
+                                                            next_lays.push(cloned);
+                                                            this.selected_snap_layout_id = new_id.clone();
+                                                            let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
+                                                            write_dotted_value(dom, "settings.snapZones.layouts", json!(next_lays));
+                                                            this.invoke_host_action_and_refresh(
+                                                                "windowManager.updateSettings",
+                                                                json!({ "settings": { "snapZones": { "layouts": next_lays, "activeLayoutId": new_id } } }),
+                                                                format!("已复制并创建新布局「{new_name}」"),
+                                                                "window_manager",
+                                                                cx,
+                                                            );
+                                                        }
+                                                    })),
+                                            )
+                                            .when(!active_is_builtin && !active_lay_id_ops.is_empty(), |r| {
                                                 let aid = active_lay_id_ops.clone();
                                                 let aname = active_lay_name_ops.clone();
-                                                move |this, _, _, cx| {
-                                                    let mut next_lays = raw_lays_dup.clone();
-                                                    let unix_ms = std::time::SystemTime::now()
-                                                        .duration_since(std::time::UNIX_EPOCH)
-                                                        .map(|d| d.as_millis())
-                                                        .unwrap_or(0);
-                                                    let new_id = format!("custom_grid_{unix_ms}");
-                                                    let new_name = format!("{aname} (副本)");
-                                                    let mut cloned = next_lays
-                                                        .iter()
-                                                        .find(|l| l.get("id").and_then(Value::as_str) == Some(aid.as_str()))
-                                                        .cloned()
-                                                        .unwrap_or_else(|| build_grid_layout_json(new_id.clone(), new_name.clone(), 2, 2));
-                                                    if let Some(obj) = cloned.as_object_mut() {
-                                                        obj.insert("id".into(), json!(new_id));
-                                                        obj.insert("name".into(), json!(new_name));
-                                                        obj.insert("builtin".into(), json!(false));
-                                                    }
-                                                    next_lays.push(cloned);
-                                                    this.selected_snap_layout_id = new_id.clone();
-                                                    let dom = this.domains.entry("window_manager".into()).or_insert_with(|| json!({}));
-                                                    write_dotted_value(dom, "settings.snapZones.layouts", json!(next_lays));
-                                                    this.invoke_host_action_and_refresh(
-                                                        "windowManager.updateSettings",
-                                                        json!({ "settings": { "snapZones": { "layouts": next_lays, "activeLayoutId": new_id } } }),
-                                                        format!("已复制并创建新布局「{new_name}」"),
-                                                        "window_manager",
-                                                        cx,
-                                                    );
-                                                }
-                                            })),
+                                                r.child(
+                                                    std_button("wm-lay-del-btn", "删除布局", BTN_H_COMPACT)
+                                                        .ghost()
+                                                        .icon(t3k_btn_icon("trash-2"))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            let mut next_lays = raw_lays_del.clone();
+                                                            next_lays.retain(|l| l.get("id").and_then(Value::as_str) != Some(aid.as_str()));
+                                                            let fallback_id = next_lays
+                                                                .first()
+                                                                .and_then(|l| l.get("id").and_then(Value::as_str))
+                                                                .unwrap_or("template_priority_grid")
+                                                                .to_string();
+                                                            this.open_confirm_modal(
+                                                                "删除自定义分屏布局",
+                                                                format!("确定要删除分屏布局「{aname}」吗？删除后绑定此布局的屏幕将回退默认布局。"),
+                                                                "确认删除",
+                                                                true,
+                                                                "windowManager.updateSettings",
+                                                                json!({ "settings": { "snapZones": { "layouts": next_lays, "activeLayoutId": fallback_id } } }),
+                                                                format!("已删除分屏布局「{aname}」"),
+                                                                "window_manager",
+                                                                cx,
+                                                            );
+                                                        })),
+                                                )
+                                            }),
                                     )
-                                    .when(!active_is_builtin && !active_lay_id_ops.is_empty(), |r| {
-                                        let aid = active_lay_id_ops.clone();
-                                        let aname = active_lay_name_ops.clone();
-                                        r.child(
-                                            std_button("wm-lay-del-btn", "删除此自定义布局", BTN_H_COMPACT)
-                                                .outline()
-                                                .icon(t3k_btn_icon("trash-2"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let mut next_lays = raw_lays_del.clone();
-                                                    next_lays.retain(|l| l.get("id").and_then(Value::as_str) != Some(aid.as_str()));
-                                                    let fallback_id = next_lays
-                                                        .first()
-                                                        .and_then(|l| l.get("id").and_then(Value::as_str))
-                                                        .unwrap_or("template_priority_grid")
-                                                        .to_string();
-                                                    this.open_confirm_modal(
-                                                        "删除自定义分屏布局",
-                                                        format!("确定要删除分屏布局「{aname}」吗？删除后绑定此布局的屏幕将回退默认布局。"),
-                                                        "确认删除",
-                                                        true,
-                                                        "windowManager.updateSettings",
-                                                        json!({ "settings": { "snapZones": { "layouts": next_lays, "activeLayoutId": fallback_id } } }),
-                                                        format!("已删除分屏布局「{aname}」"),
-                                                        "window_manager",
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                    }),
+                                    .child(
+                                        div()
+                                            .text_size(px(11.8))
+                                            .text_color(pal.text_muted)
+                                            .child(format!("共 {} 套分屏模板", layouts.len())),
+                                    ),
                             )
                             // 重命名内联行
                             .when(rename_lay_open, |card| {
@@ -9367,7 +9787,7 @@ impl SettingsAppView {
                                         .gap(px(6.0))
                                         .flex_wrap()
                                         .child(
-                                            std_button("ws-new-blank", "+ 新建空白工作区", BTN_H_COMPACT)
+                                            std_button("ws-new-blank", "新建空白工作区", BTN_H_COMPACT)
                                                 .outline()
                                                 .icon(t3k_btn_icon("plus"))
                                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -9510,7 +9930,7 @@ impl SettingsAppView {
                                 .text_size(px(12.2))
                                 .text_color(pal.text_muted)
                                 .child(if saved_workspaces.is_empty() {
-                                    "暂无已保存的工作区；点击上方「红框实时捕获桌面」或「+ 新建空白工作区」即可开始编排"
+                                    "暂无已保存的工作区；点击上方「红框实时捕获桌面」或「新建空白工作区」即可开始编排"
                                 } else {
                                     "当前搜索词未匹配到工作区"
                                 })
@@ -9750,13 +10170,17 @@ impl SettingsAppView {
                                                                             if is_folder { "folder" } else { "app-window" },
                                                                             12.5,
                                                                         )
+                                                                        .flex_shrink_0()
                                                                         .text_color(pal.accent_text),
                                                                     )
                                                                     .child(
                                                                         div()
+                                                                            .max_w(px(220.0))
+                                                                            .min_w_0()
                                                                             .text_size(px(12.0))
                                                                             .font_weight(FontWeight::MEDIUM)
                                                                             .text_color(pal.text_primary)
+                                                                            .truncate()
                                                                             .child(if let Some(z) = zone_idx {
                                                                                 format!("{albl} [区#{}]", z + 1)
                                                                             } else {
@@ -9811,7 +10235,7 @@ impl SettingsAppView {
                                                             .child(
                                                                 std_button(
                                                                     SharedString::from(format!("ws-add-app-{i}")),
-                                                                    "+ 添加应用",
+                                                                    "添加应用",
                                                                     BTN_H_STANDARD,
                                                                 )
                                                                 .outline()
@@ -9833,7 +10257,7 @@ impl SettingsAppView {
                                                             .child(
                                                                 std_button(
                                                                     SharedString::from(format!("ws-add-dir-{i}")),
-                                                                    "+ 添加目录",
+                                                                    "添加目录",
                                                                     BTN_H_STANDARD,
                                                                 )
                                                                 .outline()
@@ -12153,12 +12577,18 @@ impl SettingsAppView {
                                                     "builtin" => {
                                                         let raw_val = this.rm_to_val_input.read(cx).value().trim().to_string();
                                                         let Ok(b_idx) = raw_val.parse::<i64>() else {
-                                                            this.toast_text = Some(("请选择或输入有效的内置命令编号（0-56）".into(), true));
+                                                            this.toast_text = Some((
+                                                                format!("请选择或输入有效的内置命令编号（0-{MAX_BUILTIN_COMMAND_ID}）"),
+                                                                true,
+                                                            ));
                                                             cx.notify();
                                                             return;
                                                         };
-                                                        if !(0..=56).contains(&b_idx) {
-                                                            this.toast_text = Some(("内置命令编号必须在 0-56 之间".into(), true));
+                                                        if !(0..=MAX_BUILTIN_COMMAND_ID).contains(&b_idx) {
+                                                            this.toast_text = Some((
+                                                                format!("内置命令编号必须在 0-{MAX_BUILTIN_COMMAND_ID} 之间"),
+                                                                true,
+                                                            ));
                                                             cx.notify();
                                                             return;
                                                         }
@@ -12374,9 +12804,13 @@ impl SettingsAppView {
                                                 kbd_combo(&target_summary, pal).into_any_element()
                                             } else {
                                                 div()
+                                                    .min_w_0()
+                                                    .max_w_full()
+                                                    .overflow_hidden()
                                                     .text_size(px(12.5))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(if enabled { pal.text_primary } else { pal.text_muted })
+                                                    .truncate()
                                                     .child(target_summary)
                                                     .into_any_element()
                                             })
@@ -12385,9 +12819,13 @@ impl SettingsAppView {
                                             .when(show_label, |r| {
                                                 r.child(
                                                     div()
+                                                        .min_w_0()
+                                                        .max_w_full()
+                                                        .overflow_hidden()
                                                         .text_size(px(12.0))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
+                                                        .truncate()
                                                         .child(format!("· {label}")),
                                                 )
                                             }),
@@ -12509,7 +12947,11 @@ impl SettingsAppView {
                                 let already = pt_quick.iter().any(|x| x.eq_ignore_ascii_case(combo));
                                 selectable_chip(
                                     SharedString::from(format!("rm-pt-q-{qi}")),
-                                    format!("+ {combo}"),
+                                    if already {
+                                        combo.to_string()
+                                    } else {
+                                        format!("+ {combo}")
+                                    },
                                     already,
                                     pal,
                                 )
@@ -13121,7 +13563,9 @@ impl SettingsAppView {
                                     .child(
                                         v_flex()
                                             .flex_1()
+                                            .w_full()
                                             .min_w_0()
+                                            .overflow_hidden()
                                             .gap(px(3.0))
                                             .child(
                                                 h_flex()
@@ -13170,6 +13614,8 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 div()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .text_size(px(12.0))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
@@ -15116,7 +15562,7 @@ impl SettingsAppView {
                                                     .text_size(px(14.0))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(format!(
-                                                        "受管远程窗口类名 · targetClasses ({})",
+                                                        "受管远程窗口类名 ({})",
                                                         target_classes.len()
                                                     )),
                                             )
@@ -15258,5 +15704,53 @@ impl SettingsAppView {
                             })),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod control_page_tests {
+    use super::*;
+
+    #[test]
+    fn snap_layout_friendly_names_map_builtin_english_and_preserve_custom() {
+        assert_eq!(friendly_snap_layout_name("Priority Grid", 3), "主次三栏");
+        assert_eq!(friendly_snap_layout_name("Columns", 2), "左右双列");
+        assert_eq!(friendly_snap_layout_name("Columns", 3), "等宽三列");
+        assert_eq!(friendly_snap_layout_name("Rows", 2), "上下横排");
+        assert_eq!(friendly_snap_layout_name("Grid", 4), "均匀网格");
+        assert_eq!(friendly_snap_layout_name("Focus", 3), "聚焦居中");
+        assert_eq!(friendly_snap_layout_name("我的代码布局", 2), "我的代码布局");
+    }
+
+    #[test]
+    fn wm_scope_summary_never_leaks_raw_hardware_display_guid() {
+        let monitors = vec![json!({
+            "id": "DISPLAY#SDC414D#4&37B76432&0&UID8388688#{E6F07B5F-EE97-4A90-B076-33F57BF4EAA7}",
+            "name": "Display 1",
+            "width": 3456,
+            "height": 2160,
+            "isPrimary": true,
+        })];
+        let vdesktops = vec![json!({
+            "id": "{GUID-DESKTOP-01}",
+            "name": "常规",
+            "isCurrent": true,
+        })];
+
+        let summary = friendly_wm_scope_summary(
+            &monitors,
+            "DISPLAY#SDC414D#4&37B76432&0&UID8388688#{E6F07B5F-EE97-4A90-B076-33F57BF4EAA7}",
+            &vdesktops,
+            "{GUID-DESKTOP-01}",
+            true,
+        );
+        assert!(summary.contains("Display 1"));
+        assert!(summary.contains("主屏"));
+        assert!(summary.contains("3456×2160"));
+        assert!(summary.contains("常规"));
+        assert!(!summary.contains("DISPLAY#"));
+        assert!(!summary.contains("UID"));
+        assert!(!summary.contains("E6F07B5F"));
+        assert!(!summary.contains("{GUID"));
     }
 }

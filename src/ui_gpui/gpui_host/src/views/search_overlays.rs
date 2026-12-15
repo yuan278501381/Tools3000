@@ -82,9 +82,10 @@ pub struct ContentScanPausedState {
     pub plan_id: u64,
 }
 
-/// 4-Tab 浮动搜索设置面板页签定义（SSOT）
+/// 5-Tab 浮动搜索设置面板页签定义（SSOT）
 pub const PREFS_POPOVER_TABS: &[(&str, &str, &str)] = &[
-    ("view", "视图", "sliders-horizontal"),
+    ("view", "视图与排序", "sliders-horizontal"),
+    ("web", "网页搜索", "globe"),
     ("index", "索引与排除", "hard-drive"),
     ("bookmarks", "书签来源", "bookmark"),
     ("formats", "全文格式", "file-text"),
@@ -1384,6 +1385,8 @@ impl SearchAppView {
 
     pub(super) fn render_pinned_searches_popover(
         &self,
+        vp_w: f32,
+        vp_h: f32,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1393,6 +1396,9 @@ impl SearchAppView {
             || self.category != "all";
         let already_pinned = self.is_current_search_pinned();
         let reached_max = items.len() >= PINNED_SEARCHES_MAX_ITEMS;
+        let card_w = (vp_w - 24.0).clamp(280.0, 360.0);
+        let right_inset = if vp_w < card_w + 160.0 { 12.0 } else { 148.0 };
+        let max_card_h = (vp_h - 60.0).clamp(200.0, 440.0);
 
         div()
             .id("pinned-popover-backdrop")
@@ -1411,9 +1417,10 @@ impl SearchAppView {
                     .id("pinned-popover-card")
                     .absolute()
                     .top(px(38.0))
-                    .right(px(148.0))
-                    .w(px(360.0))
-                    .max_h(px(440.0))
+                    .right(px(right_inset))
+                    .w(px(card_w))
+                    .max_h(px(max_card_h))
+                    .overflow_hidden()
                     .p(px(10.0))
                     .gap(px(8.0))
                     .rounded(px(R_OVERLAY))
@@ -1558,10 +1565,15 @@ impl SearchAppView {
                                             .gap(px(2.0))
                                             .child(
                                                 h_flex()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
                                                     .gap(px(5.0))
                                                     .items_center()
                                                     .child(
                                                         div()
+                                                            .flex_1()
+                                                            .min_w_0()
                                                             .text_size(px(12.2))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_primary)
@@ -2179,8 +2191,8 @@ impl SearchAppView {
     ) -> impl IntoElement {
         let cur_win_size = crate::window_shell::get_own_window_dip_size("Tools3000 搜索");
         let is_max = crate::window_shell::is_own_window_maximized("Tools3000 搜索");
-        let card_w = (vp_w - 24.0).clamp(320.0, 486.0);
-        let max_card_h = (vp_h - 68.0).clamp(300.0, 620.0);
+        let card_w = (vp_w - 24.0).clamp(360.0, 560.0);
+        let max_card_h = (vp_h - 68.0).clamp(320.0, 640.0);
         let toggle_chip = |id: &'static str, label: &'static str, active: bool| {
             h_flex()
                 .id(id)
@@ -2216,6 +2228,7 @@ impl SearchAppView {
 
         let active_tab = self.prefs_active_tab;
         let tab_body = match active_tab {
+            "web" => self.render_web_search_prefs_tab(pal, cx).into_any_element(),
             "index" => {
                 let all_enabled = self.settings.enabled_drives.is_empty();
                 let total_rec = self.db_stats.total_records.max(self.total_indexed);
@@ -3350,49 +3363,8 @@ impl SearchAppView {
                                     }),
                             ),
                     )
-                    // 1b. 结果优先级策略（实时同步 /search/rankingProfile）
-                    .child(
-                        v_flex()
-                            .gap(px(4.0))
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("结果优先级策略"))
-                                    .child(
-                                        segmented_track(pal).children(
-                                            [
-                                                ("balanced_frecency", "智能均衡"),
-                                                ("launcher_first", "设置/应用优先"),
-                                                ("files_first", "文件优先"),
-                                            ]
-                                            .into_iter()
-                                            .map(|(id, lbl)| {
-                                                segmented_item(
-                                                    SharedString::from(format!("prefs-rank-{id}")),
-                                                    lbl,
-                                                    self.settings.ranking_profile == id,
-                                                    23.0,
-                                                    pal,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.set_ranking_profile(id, cx);
-                                                }))
-                                            }),
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.8))
-                                    .text_color(pal.text_muted)
-                                    .child(match self.settings.ranking_profile.as_str() {
-                                        "launcher_first" => "优先置顶命中的 Windows 系统设置、已安装应用与高频书签",
-                                        "files_first" => "优先展示本地文件，仅精确别名（如 env / 环境变量）置顶系统设置",
-                                        _ => "推荐：高置信系统设置、常用应用与精选书签智能置顶，不受文件列排序打散",
-                                    }),
-                            ),
-                    )
+                    // 1b. 6 类搜索结果来源排序顺序（默认：应用 -> 系统设置与命令 -> 文件夹 -> 文件 -> 书签 -> 网页搜索）
+                    .child(self.render_result_type_order_section(pal, cx))
                     // 2. 行高密度 + 文件图标风格
                     .child(
                         h_flex()

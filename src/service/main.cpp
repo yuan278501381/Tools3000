@@ -2096,6 +2096,11 @@ nlohmann::json ProcessSearchQuery(
 
                     const std::string sortFieldStr = reqJson.value("sortField", std::string("relevance"));
                     const std::string sortDirStr = reqJson.value("sortDirection", std::string("asc"));
+                    const std::string folderFileOrderStr = reqJson.value("folderFileOrder", std::string("mixed"));
+                    const FolderFileOrder vpFolderFileOrder =
+                        (folderFileOrderStr == "folders_first") ? FolderFileOrder::FoldersFirst :
+                        (folderFileOrderStr == "files_first")   ? FolderFileOrder::FilesFirst :
+                                                                  FolderFileOrder::Mixed;
                     const auto sortField = tools3000::service::viewport::parseSortField(sortFieldStr);
                     const bool sortAsc = (sortDirStr != "desc");
                     const size_t pageSize = std::clamp(
@@ -2234,7 +2239,8 @@ nlohmann::json ProcessSearchQuery(
                                     needRunHistory ? &runSnap : nullptr,
                                     needRunHistory ? &runBasenames : nullptr,
                                     sortKeys,
-                                    vpCancelled);
+                                    vpCancelled,
+                                    vpFolderFileOrder);
                             }
                         }
 

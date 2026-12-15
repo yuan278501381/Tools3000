@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -466,7 +467,7 @@ impl SearchAppView {
                                     .bg(pal.control_track)
                                     .border_1()
                                     .border_color(pal.border_hairline)
-                                    .overflow_hidden()
+                                    .overflow_y_scrollbar()
                                     .children(draft.iter().enumerate().map(|(i, col)| {
                                         let is_sel = i == sel_idx;
                                         let label = col.label_zh();
@@ -474,6 +475,7 @@ impl SearchAppView {
                                         let cid = col.id_str().to_string();
                                         h_flex()
                                             .id(SharedString::from(format!("col-mgr-row-{i}-{cid}")))
+                                            .flex_shrink_0()
                                             .w_full()
                                             .h(px(28.0))
                                             .px(px(8.0))

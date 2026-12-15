@@ -1585,7 +1585,7 @@ impl SettingsAppView {
                                     .child(
                                         std_button(
                                             "reg-add-fixed-btn",
-                                            "+ 新增固定选区",
+                                            "新增固定选区",
                                             BTN_H_COMPACT,
                                         )
                                         .primary()
@@ -1929,7 +1929,7 @@ impl SettingsAppView {
                         div()
                             .text_size(px(12.0))
                             .text_color(pal.text_muted)
-                            .child("暂无已记忆选区；点击右上角「+ 新增固定选区」手动创建，或完成区域截图后自动记录")
+                            .child("暂无已记忆选区；点击右上角「新增固定选区」手动创建，或完成区域截图后自动记录")
                             .into_any_element()
                     } else {
                         v_flex()
@@ -2197,7 +2197,7 @@ impl SettingsAppView {
                                     .child(
                                         std_button(
                                             "pin-grp-add-slot",
-                                            format!("+ 添加分组 (上限 {max_group_id})"),
+                                            format!("添加分组 (上限 {max_group_id})"),
                                             BTN_H_COMPACT,
                                         )
                                         .primary()
@@ -7347,7 +7347,7 @@ impl SettingsAppView {
                                             .text_size(px(11.8))
                                             .line_height(px(17.5))
                                             .text_color(pal.text_muted)
-                                            .child("原生遵循 Windows ExcludeClipboardContentFromMonitor 隐私标记，并默认避让 1Password / Bitwarden / KeePass 等密码软件"),
+                                            .child("原生遵循 Windows 系统剪贴板隐私保护规范，自动避让 1Password / Bitwarden / KeePass 等密码软件"),
                                     ),
                             ),
                     ),
@@ -7739,7 +7739,7 @@ impl SettingsAppView {
                         )
                         .when(!self.te_form_open, |b| b.primary())
                         .when(self.te_form_open, |b| b.outline())
-                        .icon(t3k_btn_icon("plus"))
+                        .icon(t3k_btn_icon(if self.te_form_open { "x" } else { "plus" }))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.te_form_open = !this.te_form_open;
                             if this.te_form_open {
@@ -7834,7 +7834,7 @@ impl SettingsAppView {
                                             div()
                                                 .text_size(px(13.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child("合并导入快捷短语 JSON (textExpander.importRules)"),
+                                                .child("合并导入快捷短语 JSON"),
                                         ),
                                 )
                                 .child(
@@ -8544,7 +8544,8 @@ impl SettingsAppView {
                                 .child(
                                     v_flex()
                                         .flex_1()
-                                        .min_w(px(220.0))
+                                        .min_w_0()
+                                        .overflow_hidden()
                                         .gap(px(3.5))
                                         .child(
                                             h_flex()
@@ -8555,16 +8556,19 @@ impl SettingsAppView {
                                                 .when(!lbl.is_empty(), |r| {
                                                     r.child(
                                                         div()
+                                                            .max_w_full()
+                                                            .min_w_0()
                                                             .text_size(px(12.8))
                                                             .font_weight(FontWeight::SEMIBOLD)
+                                                            .truncate()
                                                             .child(lbl),
                                                     )
                                                 })
                                                 .child(inline_code_pill(
                                                     if mode == "delimiter" {
-                                                        "Boundary"
+                                                        "分隔符"
                                                     } else {
-                                                        "Instant"
+                                                        "即时"
                                                     },
                                                     pal,
                                                 ))
@@ -8583,13 +8587,17 @@ impl SettingsAppView {
                                         )
                                         .child(
                                             div()
+                                                .w_full()
+                                                .min_w_0()
                                                 .text_size(px(12.0))
                                                 .text_color(pal.text_muted)
+                                                .truncate()
                                                 .child(rep_preview),
                                         ),
                                 )
                                 .child(
                                     h_flex()
+                                        .flex_shrink_0()
                                         .gap(px(6.0))
                                         .items_center()
                                         .child(
