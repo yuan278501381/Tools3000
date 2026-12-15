@@ -14,20 +14,71 @@
 //   - L3 一键显式修剪：响应性能页「立即释放闲置内存」即时清缓存 + 销毁隐藏浮窗 + 修剪。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde_json::json;
 use tools3000_ipc_client::emit_event;
 use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 
+// 以下常量与 C++ `src/core/utils/SystemResourceProfile.h::ResourceGovernanceConstants` 1:1 对齐 (SSOT)
 pub const POPUP_IDLE_DESTROY_SSD_SECS: u64 = 45;
 pub const POPUP_IDLE_DESTROY_HDD_SECS: u64 = 120;
 pub const SEARCH_IDLE_DESTROY_SSD_SECS: u64 = 180;
 pub const SEARCH_IDLE_DESTROY_HDD_SECS: u64 = 600;
-pub const ZERO_WINDOW_EXIT_SSD_SECS: u64 = 45;
+pub const QUICKLOOK_IDLE_DESTROY_SSD_SECS: u64 = 45;
+pub const QUICKLOOK_IDLE_DESTROY_HDD_SECS: u64 = 120;
+pub const ZERO_WINDOW_EXIT_SSD_CONSTRAINED_SECS: u64 = 45;
+pub const ZERO_WINDOW_EXIT_SSD_BALANCED_SECS: u64 = 90;
+pub const ZERO_WINDOW_EXIT_SSD_HIGH_CAPACITY_SECS: u64 = 180;
 pub const ZERO_WINDOW_EXIT_HDD_SECS: u64 = 600;
 pub const REMINDER_IDLE_DESTROY_SECS: u64 = 15;
+
+const GIB_BYTES: u64 = 1024 * 1024 * 1024;
+const CONSTRAINED_MAX_BYTES: u64 = 10 * GIB_BYTES;
+const HIGH_CAPACITY_MIN_BYTES: u64 = 28 * GIB_BYTES;
+
+/// 主机物理内存档位（与 C++ `tools3000::core::MemoryTier` 1:1 同构）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryTier {
+    /// <= 10 GiB（覆盖 4GB / 8GB 内存设备，优先激进控内存）
+    Constrained,
+    /// 10 GiB < RAM < 28 GiB（覆盖 12GB / 16GB / 24GB 主力设备，均衡温保活）
+    Balanced,
+    /// >= 28 GiB（覆盖 32GB / 64GB+ 工作站，拉长热保活换取零重开延迟）
+    HighCapacity,
+}
+
+impl MemoryTier {
+    pub const fn from_total_phys_bytes(total_bytes: u64) -> Self {
+        if total_bytes <= CONSTRAINED_MAX_BYTES {
+            Self::Constrained
+        } else if total_bytes >= HIGH_CAPACITY_MIN_BYTES {
+            Self::HighCapacity
+        } else {
+            Self::Balanced
+        }
+    }
+}
+
+/// 进程级单次探测并缓存主机物理内存档位（0 热路径开销）
+pub fn detect_host_memory_tier() -> MemoryTier {
+    static CACHED_TIER: OnceLock<MemoryTier> = OnceLock::new();
+    *CACHED_TIER.get_or_init(|| {
+        let mut status = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status).is_ok() };
+        if ok && status.ullTotalPhys > 0 {
+            MemoryTier::from_total_phys_bytes(status.ullTotalPhys)
+        } else {
+            MemoryTier::Balanced
+        }
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpuiMemoryPolicy {
@@ -59,6 +110,7 @@ pub struct GpuiMemoryConfig {
     pub policy: GpuiMemoryPolicy,
     pub keep_search_resident: bool,
     pub is_hdd: bool,
+    pub memory_tier: MemoryTier,
 }
 
 impl Default for GpuiMemoryConfig {
@@ -67,6 +119,7 @@ impl Default for GpuiMemoryConfig {
             policy: GpuiMemoryPolicy::WarmStandby,
             keep_search_resident: false,
             is_hdd: false,
+            memory_tier: detect_host_memory_tier(),
         }
     }
 }
@@ -81,7 +134,16 @@ impl GpuiMemoryConfig {
         })
     }
 
-    /// 隐藏秒搜窗口的销毁宽限时长（若用户启用「搜索窗口常驻秒开」，返回 None 永不销毁）
+    /// 隐藏 QuickLook 预览窗的销毁宽限时长（保留连按空格 0ms 瞬开热态，超期彻底销毁 D3D11 SwapChain）
+    pub fn quicklook_idle_destroy_delay(self) -> Duration {
+        Duration::from_secs(if self.is_hdd {
+            QUICKLOOK_IDLE_DESTROY_HDD_SECS
+        } else {
+            QUICKLOOK_IDLE_DESTROY_SSD_SECS
+        })
+    }
+
+    /// 隐藏搜索窗口的销毁宽限时长（若用户启用「搜索窗口常驻秒开」，返回 None 永不销毁）
     pub fn search_idle_destroy_delay(self) -> Option<Duration> {
         if self.keep_search_resident {
             return None;
@@ -93,14 +155,21 @@ impl GpuiMemoryConfig {
         }))
     }
 
-    /// 全窗归零后的进程优雅退场宽限时长（仅 AutoExit 模式生效，WarmStandby 返回 None）
+    /// 全窗归零后的进程优雅退场宽限时长（按总物理内存档位与磁盘介质自适应；WarmStandby 返回 None）
     pub fn zero_window_exit_delay(self) -> Option<Duration> {
         match self.policy {
-            GpuiMemoryPolicy::AutoExit => Some(Duration::from_secs(if self.is_hdd {
-                ZERO_WINDOW_EXIT_HDD_SECS
-            } else {
-                ZERO_WINDOW_EXIT_SSD_SECS
-            })),
+            GpuiMemoryPolicy::AutoExit => {
+                let secs = if self.is_hdd {
+                    ZERO_WINDOW_EXIT_HDD_SECS
+                } else {
+                    match self.memory_tier {
+                        MemoryTier::Constrained => ZERO_WINDOW_EXIT_SSD_CONSTRAINED_SECS,
+                        MemoryTier::Balanced => ZERO_WINDOW_EXIT_SSD_BALANCED_SECS,
+                        MemoryTier::HighCapacity => ZERO_WINDOW_EXIT_SSD_HIGH_CAPACITY_SECS,
+                    }
+                };
+                Some(Duration::from_secs(secs))
+            }
             GpuiMemoryPolicy::WarmStandby => None,
         }
     }
@@ -128,29 +197,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gpui_memory_policy_respects_ssd_hdd_and_dual_mode_budgets() {
+    fn memory_tier_classification_matches_cpp_thresholds() {
+        assert_eq!(MemoryTier::from_total_phys_bytes(8 * GIB_BYTES), MemoryTier::Constrained);
+        assert_eq!(MemoryTier::from_total_phys_bytes(10 * GIB_BYTES), MemoryTier::Constrained);
+        assert_eq!(MemoryTier::from_total_phys_bytes(16 * GIB_BYTES), MemoryTier::Balanced);
+        assert_eq!(MemoryTier::from_total_phys_bytes(24 * GIB_BYTES), MemoryTier::Balanced);
+        assert_eq!(MemoryTier::from_total_phys_bytes(28 * GIB_BYTES), MemoryTier::HighCapacity);
+        assert_eq!(MemoryTier::from_total_phys_bytes(64 * GIB_BYTES), MemoryTier::HighCapacity);
+    }
+
+    #[test]
+    fn gpui_memory_policy_respects_ssd_hdd_tier_and_dual_mode_budgets() {
         // 方案 A 默认策略：极速热待命（关窗销毁帧缓冲 + 空壳 15ms 瞬弹，永不误杀进程）
-        let default_cfg = GpuiMemoryConfig::default();
+        let default_cfg = GpuiMemoryConfig {
+            memory_tier: MemoryTier::Balanced,
+            ..Default::default()
+        };
         assert_eq!(default_cfg.policy, GpuiMemoryPolicy::WarmStandby);
         assert_eq!(default_cfg.popup_idle_destroy_delay(), Duration::from_secs(45));
+        assert_eq!(default_cfg.quicklook_idle_destroy_delay(), Duration::from_secs(45));
         assert_eq!(default_cfg.search_idle_destroy_delay(), Some(Duration::from_secs(180)));
         assert_eq!(default_cfg.zero_window_exit_delay(), None);
 
-        // 显式选择「智能退场归零」时：SSD 45s / HDD 600s 优雅退出至 0 MB
-        let ssd_auto = GpuiMemoryConfig {
+        // 显式选择「智能退场归零」时：按 8GB / 16GB / 32GB+ 与 HDD 精确分层
+        let ssd_8g = GpuiMemoryConfig {
             policy: GpuiMemoryPolicy::from_id("auto_exit"),
             keep_search_resident: false,
             is_hdd: false,
+            memory_tier: MemoryTier::Constrained,
         };
-        assert_eq!(ssd_auto.policy, GpuiMemoryPolicy::AutoExit);
-        assert_eq!(ssd_auto.zero_window_exit_delay(), Some(Duration::from_secs(45)));
+        assert_eq!(ssd_8g.zero_window_exit_delay(), Some(Duration::from_secs(45)));
+
+        let ssd_16g = GpuiMemoryConfig {
+            memory_tier: MemoryTier::Balanced,
+            ..ssd_8g
+        };
+        assert_eq!(ssd_16g.zero_window_exit_delay(), Some(Duration::from_secs(90)));
+
+        let ssd_32g = GpuiMemoryConfig {
+            memory_tier: MemoryTier::HighCapacity,
+            ..ssd_8g
+        };
+        assert_eq!(ssd_32g.zero_window_exit_delay(), Some(Duration::from_secs(180)));
 
         let hdd_auto = GpuiMemoryConfig {
             policy: GpuiMemoryPolicy::AutoExit,
             keep_search_resident: false,
             is_hdd: true,
+            memory_tier: MemoryTier::Constrained,
         };
         assert_eq!(hdd_auto.popup_idle_destroy_delay(), Duration::from_secs(120));
+        assert_eq!(hdd_auto.quicklook_idle_destroy_delay(), Duration::from_secs(120));
         assert_eq!(hdd_auto.search_idle_destroy_delay(), Some(Duration::from_secs(600)));
         assert_eq!(hdd_auto.zero_window_exit_delay(), Some(Duration::from_secs(600)));
 
@@ -158,6 +255,7 @@ mod tests {
             policy: GpuiMemoryPolicy::from_id("warm_standby"),
             keep_search_resident: true,
             is_hdd: false,
+            memory_tier: MemoryTier::HighCapacity,
         };
         assert_eq!(warm_resident.policy.as_str(), "warm_standby");
         assert_eq!(warm_resident.search_idle_destroy_delay(), None);

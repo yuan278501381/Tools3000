@@ -29,7 +29,7 @@ use crate::host_router::is_ipc_connected;
 use crate::theme_bridge::{current_surface_material, GpuiPalette, SurfaceMaterial};
 use crate::ui_primitives::{
     animated_popup_enter, clear_search_capsule, desktop_status_bar, flat_divider, floating_shadows,
-    kbd_cap, R_CONTROL, R_OVERLAY,
+    kbd_cap, truncated_text_with_tooltip, R_CONTROL, R_OVERLAY,
 };
 use crate::window_shell::{
     hide_own_window_by_title, is_own_window_visible, should_auto_dismiss_popup,
@@ -655,7 +655,7 @@ impl Render for SuperPanelView {
                                                 .bg(pal.control_track)
                                                 .border_1()
                                                 .border_color(pal.border_hairline)
-                                                .text_size(px(11.0))
+                                                .text_size(px(12.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .truncate()
@@ -666,13 +666,13 @@ impl Render for SuperPanelView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(format!("{} 项", filtered.len())),
                             ),
                     )
-                    // 紧凑 surface_elevated 纸面上下文预览条（1px 细线，无厚重阴影）
+                    // 紧凑 surface_elevated 纸面上下文预览条（1px 细线，截断时悬停显示全文 Tooltip）
                     .when(has_preview || self.context.selected_file_count > 0, |hdr| {
                         let preview_line = if has_preview {
                             self.context.preview.clone()
@@ -688,10 +688,13 @@ impl Render for SuperPanelView {
                                 .bg(pal.surface_elevated)
                                 .border_1()
                                 .border_color(pal.border_hairline)
-                                .text_size(px(12.0))
-                                .text_color(pal.text_secondary)
-                                .truncate()
-                                .child(preview_line),
+                                .child(truncated_text_with_tooltip(
+                                    "superpanel-context-preview",
+                                    preview_line,
+                                    12.0,
+                                    FontWeight::MEDIUM,
+                                    pal.text_secondary,
+                                )),
                         )
                     })
                     // 实时模糊过滤输入框（纯中性细边框）
@@ -812,26 +815,25 @@ impl Render for SuperPanelView {
                                     .min_w_0()
                                     .overflow_hidden()
                                     .gap(px(1.5))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(if selected {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::MEDIUM
-                                            })
-                                            .text_color(pal.text_primary)
-                                            .truncate()
-                                            .child(item.label),
-                                    )
+                                    .child(truncated_text_with_tooltip(
+                                        SharedString::from(format!("sp-lbl-{idx}")),
+                                        item.label,
+                                        12.5,
+                                        if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        },
+                                        pal.text_primary,
+                                    ))
                                     .when(has_sub, |c| {
-                                        c.child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(pal.text_muted)
-                                                .truncate()
-                                                .child(item.subtitle),
-                                        )
+                                        c.child(truncated_text_with_tooltip(
+                                            SharedString::from(format!("sp-sub-{idx}")),
+                                            item.subtitle,
+                                            12.0,
+                                            FontWeight::MEDIUM,
+                                            pal.text_muted,
+                                        ))
                                     }),
                             )
                             .when(selected, |row| row.child(kbd_cap("Enter", pal)))
@@ -839,7 +841,8 @@ impl Render for SuperPanelView {
                                 row.child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_size(px(11.0))
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
                                         .child(item.category),
                                 )
@@ -852,13 +855,15 @@ impl Render for SuperPanelView {
                 desktop_status_bar(pal)
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child("↑↓ 选择 · Enter 执行"),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child("Esc 关闭"),
                     ),

@@ -3099,6 +3099,7 @@ void MessageBridge::registerBuiltinHandlers() {
 
     registerHandler("app.trimMemory", [](const json&) -> json {
         releasePluginResourcesAndTrim();
+        EventBus::instance().publish(ConfigChangedEvent{"/perf/trimMemoryRequested", "1"});
         return {{"success", true}};
     });
 
@@ -3223,12 +3224,14 @@ void MessageBridge::registerBuiltinHandlers() {
                 {"statsSaveIntervalSec", b.statsSaveIntervalMs / 1000u},
                 {"hddPagefileGuardActive", snap.hddPagefileGuardActive},
                 {"gpuiMemoryPolicy", ConfigManager::instance().get<std::string>("/general/gpuiMemoryPolicy", "warm_standby")},
-                {"gpuiIdleExitSsdSec", 45},
-                {"gpuiIdleExitHddSec", 600},
-                {"gpuiPopupIdleDestroySsdSec", 20},
-                {"gpuiPopupIdleDestroyHddSec", 90},
-                {"gpuiSearchIdleDestroySsdSec", 120},
-                {"gpuiSearchIdleDestroyHddSec", 600}
+                {"gpuiIdleExitSsdSec", snap.gpuiIdleExitSsdSec},
+                {"gpuiIdleExitHddSec", C::kGpuiIdleExitHddSec},
+                {"gpuiPopupIdleDestroySsdSec", C::kGpuiPopupIdleDestroySsdSec},
+                {"gpuiPopupIdleDestroyHddSec", C::kGpuiPopupIdleDestroyHddSec},
+                {"gpuiSearchIdleDestroySsdSec", C::kGpuiSearchIdleDestroySsdSec},
+                {"gpuiSearchIdleDestroyHddSec", C::kGpuiSearchIdleDestroyHddSec},
+                {"gpuiQuickLookIdleDestroySsdSec", C::kGpuiQuickLookIdleDestroySsdSec},
+                {"gpuiQuickLookIdleDestroyHddSec", C::kGpuiQuickLookIdleDestroyHddSec}
             }}
         };
     });

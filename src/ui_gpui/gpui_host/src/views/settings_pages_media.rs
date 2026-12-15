@@ -1,19 +1,19 @@
 // settings_pages_media.rs — 视觉捕获与文本工具 7 页专属工作台
 // 覆盖页面：
-//   1. todo          (待办清单 WAL 工作台)
+//   1. todo          (待办清单本地数据库工作台)
 //   2. capture       (截图与标注 / 贴图 32 组与固定选区 / 3 模式录屏与双路音频 / 演播室运镜与双水印)
-//   3. history       (截图历史真实缩略图网格 + 安全清空 + 完整动作)
-//   4. ocr           (文字识别健康态 / 3 场景渐进式翻译通道 + BYOK 5 预设 / 离线模型 + 4 小语种 + 380ms 进度轮询)
-//   5. clipboard     (历史剪贴板统计 + 固定锚点摘要 + 粘贴队列指引 + 安全清空)
-//   6. text_expander (快捷短语 15 真实宏 + 多行编辑器 + 蓝色光标预览 + 导入 + 体验沙盒 + 11 敏感进程护卫)
-//   7. picasa_viewer (缺失告警 + UserChoice 冲突提示 + 41 真实格式高亮 + 真实快捷键 + 边界说明)
+//   3. history       (截图历史真实缩略图网格 + QuickLook 直呼大图 + 因果引导 + 完整动作)
+//   4. ocr           (文字识别健康态 / 3 场景渐进式翻译通道 + BYOK 5 预设 / 离线模型预警 + 4 小语种 + 380ms 进度轮询)
+//   5. clipboard     (历史剪贴板统计 + 固定锚点条件摘要 + 动态热键粘贴队列指引 + 安全清空)
+//   6. text_expander (快捷短语 15 真实宏 + 多行编辑器 + 蓝色光标预览 + 导入 + 体验沙盒 + 11 敏感进程联动 + 原生抓窗排除)
+//   7. picasa_viewer (缺失告警 + UserChoice 冲突提示 + 动态真实格式总数 + 视图分级展开 + 真实快捷键)
 //
 // 视觉与工程铁律：
 //   - 100% 严禁原生 Unicode Emoji，全量官方 Lucide 矢量 SVG 并显式 .text_color(...)；
 //   - Quiet Precision 纯中性暖纸/石墨纸美学，1px 极细分层，克制信号色预算；
 //   - 100% 真实 C++ IPC 闭环，零截断、零假宏、零假格式、零枚举错位。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -33,23 +33,24 @@ use gpui_kit::{
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
 use tools3000_settings_model::{
-    write_dotted_value, REAL_PICASA_FORMAT_GROUPS, REAL_TEXT_EXPANDER_MACROS,
+    write_dotted_value, SettingsViewMode, REAL_PICASA_FORMAT_GROUPS, REAL_TEXT_EXPANDER_MACROS,
 };
 use tools3000_todo_engine::{LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED};
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
-use super::pages_control::{micro_tag, notice_banner};
 use super::{
     flat_trash_button, format_bytes_human, icon_button, metric_tile, parse_hex_color,
-    selectable_chip, std_button, t3k_btn_icon, SettingsAppView,
+    selectable_chip, std_button, SettingsAppView,
 };
 use crate::assets_icons::lucide_svg;
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
-use crate::theme_bridge::{hex_alpha, GpuiPalette};
+use crate::ipc_errors::friendly_backend_error;
+use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    elevated_card, flat_divider, friendly_backend_error, gradient_hero_card, kbd_cap, kbd_combo,
+    elevated_card, flat_divider, gradient_hero_card, kbd_cap, kbd_combo, micro_tag, notice_banner,
     pill_shadows, pulsing_status_pill, section_heading, segmented_item, segmented_track,
-    status_pill, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
+    status_pill, t3k_btn_icon, truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD,
+    R_CHIP, R_CONTROL,
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -338,26 +339,69 @@ fn decode_base64_image_bytes(raw: &str) -> Option<(ImageFormat, Vec<u8>)> {
     Some((fmt, out))
 }
 
-fn history_thumbnail_cache() -> &'static Mutex<HashMap<String, Arc<Image>>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Arc<Image>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+const HISTORY_THUMB_LRU_CAP: usize = 48;
+
+#[derive(Default)]
+struct HistoryThumbLru {
+    entries: HashMap<String, Arc<Image>>,
+    order: VecDeque<String>,
+}
+
+impl HistoryThumbLru {
+    fn get(&mut self, key: &str) -> Option<Arc<Image>> {
+        let hit = self.entries.get(key)?.clone();
+        self.order.retain(|k| k != key);
+        self.order.push_back(key.to_string());
+        Some(hit)
+    }
+
+    fn insert(&mut self, key: String, img: Arc<Image>) {
+        if self.entries.contains_key(&key) {
+            self.order.retain(|k| k != &key);
+        } else {
+            while self.entries.len() >= HISTORY_THUMB_LRU_CAP {
+                let Some(evict) = self.order.pop_front() else {
+                    break;
+                };
+                self.entries.remove(&evict);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, img);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.order.clear();
+        self.order.shrink_to_fit();
+    }
+}
+
+fn history_thumbnail_cache() -> &'static Mutex<HistoryThumbLru> {
+    static CACHE: OnceLock<Mutex<HistoryThumbLru>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HistoryThumbLru::default()))
+}
+
+/// 离开截图历史页或触发显式内存修剪时释放缩略图 LRU，防止历史 Base64 位图永久滞留堆内存
+pub(super) fn clear_history_thumbnail_cache() {
+    if let Ok(mut guard) = history_thumbnail_cache().lock() {
+        guard.clear();
+    }
 }
 
 fn decode_cached_thumbnail(cache_key: &str, raw_b64: &str) -> Option<Arc<Image>> {
     if raw_b64.trim().is_empty() {
         return None;
     }
-    if let Ok(guard) = history_thumbnail_cache().lock() {
+    if let Ok(mut guard) = history_thumbnail_cache().lock() {
         if let Some(hit) = guard.get(cache_key) {
-            return Some(hit.clone());
+            return Some(hit);
         }
     }
     let (fmt, bytes) = decode_base64_image_bytes(raw_b64)?;
     let arc = Arc::new(Image::from_bytes(fmt, bytes));
     if let Ok(mut guard) = history_thumbnail_cache().lock() {
-        if guard.len() >= 96 {
-            guard.clear();
-        }
         guard.insert(cache_key.to_string(), arc.clone());
     }
     Some(arc)
@@ -638,11 +682,66 @@ fn file_basename(path: &str) -> String {
         .to_string()
 }
 
+/// 进程名规范化（剥除首尾引号与目录前缀并统一转小写，用于原生窗口拾取器去重写入）
+fn normalize_exe_name(raw: &str) -> String {
+    let mut s = raw.trim();
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        s = &s[1..s.len() - 1];
+    }
+    if let Some(pos) = s.rfind(['\\', '/']) {
+        s = &s[pos + 1..];
+    }
+    s.trim().to_ascii_lowercase()
+}
+
+/// 兼容解析字符串数组或逗号/分号分隔文本（适配 `excludedProcesses` 等混合返回形态）
+fn extract_string_list(val: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    match val {
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let norm = normalize_exe_name(s);
+                    if !norm.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&norm)) {
+                        out.push(norm);
+                    }
+                }
+            }
+        }
+        Some(Value::String(s)) => {
+            for part in s.split([',', ';', '，', '；', '\n']) {
+                let norm = normalize_exe_name(part);
+                if !norm.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&norm)) {
+                    out.push(norm);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// 将翻译后端返回的英文通道代码转换为清晰自然的中文说明，杜绝裸英文代码泄漏
+fn friendly_translate_provider_label(raw: &str) -> String {
+    let norm = raw.trim().to_ascii_lowercase();
+    match norm.as_str() {
+        "" => String::new(),
+        "free_auto" | "free" => "当前通道：免费聚合（自动兜底）".to_string(),
+        "edge" | "free_edge" | "microsoft_edge" => "当前通道：Microsoft Edge 免费源".to_string(),
+        "google" | "free_google" => "当前通道：Google 免费源".to_string(),
+        "openai" => "当前通道：OpenAI 兼容接口".to_string(),
+        "deepl" => "当前通道：DeepL 专业接口".to_string(),
+        "index_translate" | "bilibili" => "当前通道：免费 AI 翻译 (Index-Translate)".to_string(),
+        _ => format!("当前通道：{}", raw.trim()),
+    }
+}
+
 /// 精工微晶代码胶囊（用于坐标、文件名、掩码密钥、进程名）
 fn inline_code_pill(text: impl Into<String>, pal: GpuiPalette) -> Div {
     div()
         .px(px(6.5))
         .py(px(1.5))
+        .flex_shrink_0()
         .rounded(px(R_CHIP))
         .bg(pal.control_track)
         .border_1()
@@ -935,7 +1034,7 @@ impl SettingsAppView {
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
-    // 1. 待办清单工作台 (todo) — 直连 TodoStore WAL + 快速录入 + Microsoft To Do 双通道导入
+    // 1. 待办清单工作台 (todo) — 本地独立数据库 + 快速录入 + Microsoft To Do 双通道导入
     // ═══════════════════════════════════════════════════════════════════════════
     pub(super) fn render_todo_page(
         &mut self,
@@ -951,12 +1050,16 @@ impl SettingsAppView {
             .child(
                 gradient_hero_card(pal).child(
                     h_flex()
+                        .w_full()
+                        .min_w_0()
                         .items_center()
                         .justify_between()
                         .flex_wrap()
                         .gap(px(12.0))
                         .child(
                             v_flex()
+                                .flex_1()
+                                .min_w_0()
                                 .gap(px(2.5))
                                 .child(
                                     div()
@@ -967,16 +1070,19 @@ impl SettingsAppView {
                                 .child(
                                     div()
                                         .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
-                                        .child("纯 Rust WAL 原子持久存储，支持独立固定到 Windows 任务栏与多清单管理"),
+                                        .child("本地独立数据库、秒启零丢数据，支持固定到 Windows 任务栏与多清单高效管理"),
                                 ),
                         )
                         .child(
                             h_flex()
+                                .flex_shrink_0()
                                 .gap(px(6.0))
                                 .child(
                                     std_button("todo-refresh-local", "刷新统计", BTN_H_STANDARD)
                                         .outline()
+                                        .flex_shrink_0()
                                         .icon(t3k_btn_icon("refresh-cw"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.refresh_todo_local_state();
@@ -990,6 +1096,7 @@ impl SettingsAppView {
                                         BTN_H_STANDARD,
                                     )
                                     .primary()
+                                    .flex_shrink_0()
                                     .icon(t3k_btn_icon("external-link"))
                                     .on_click(|_, _, _| {
                                         push_host_command(HostUiCommand::ShowTodo {
@@ -1081,15 +1188,19 @@ impl SettingsAppView {
                     )
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .gap(px(8.0))
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .child(Input::new(&self.todo_quick_add_input).cleanable(true)),
                             )
                             .child(
                                 std_button("todo-quick-add-btn", "添加", BTN_H_STANDARD)
                                     .outline()
+                                    .flex_shrink_0()
                                     .icon(t3k_btn_icon("plus"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let raw = this
@@ -1119,12 +1230,16 @@ impl SettingsAppView {
                     .gap(px(12.0))
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
                             .gap(px(10.0))
                             .child(
                                 v_flex()
+                                    .flex_1()
+                                    .min_w_0()
                                     .gap(px(2.0))
                                     .child(
                                         div()
@@ -1135,8 +1250,9 @@ impl SettingsAppView {
                                     .child(
                                         div()
                                             .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
-                                            .child("支持直接读取本机客户端 SQLite 数据库，或导入 JSON / Outlook CSV / Markdown 文件（全自动幂等去重）"),
+                                            .child("支持直接读取本机 Microsoft To Do 客户端数据，或导入 JSON / Outlook CSV / Markdown 文件（自动去重、不重复覆盖）"),
                                     ),
                             )
                             .child(
@@ -1150,6 +1266,7 @@ impl SettingsAppView {
                                     BTN_H_STANDARD,
                                 )
                                 .outline()
+                                .flex_shrink_0()
                                 .disabled(self.todo_importing)
                                 .icon(t3k_btn_icon("folder-open"))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1160,11 +1277,14 @@ impl SettingsAppView {
                     .child(if self.todo_detected_ms_dbs.is_empty() {
                         div()
                             .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
-                            .child("未在当前系统检测到本地 Microsoft To Do 客户端数据库，您仍可通过右上角按钮手动选择导出的 JSON / CSV / Markdown / SQLite 文件完成迁移。")
+                            .child("未在当前系统检测到本地 Microsoft To Do 客户端数据，您仍可通过右上角按钮手动选择导出的 JSON / CSV / Markdown 或本地备份文件完成迁移。")
                             .into_any_element()
                     } else {
                         v_flex()
+                            .w_full()
+                            .min_w_0()
                             .child(flat_divider(pal))
                             .child(
                                 div()
@@ -1173,12 +1293,19 @@ impl SettingsAppView {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(format!(
-                                        "已自动探测到 {} 个本机 Microsoft To Do 客户端数据库",
+                                        "已自动探测到 {} 个本机 Microsoft To Do 客户端数据文件",
                                         self.todo_detected_ms_dbs.len()
                                     )),
                             )
                             .children(self.todo_detected_ms_dbs.iter().enumerate().map(|(idx, db)| {
+                                let db_path_label = format!(
+                                    "{} · {}",
+                                    format_bytes_human(db.size_bytes),
+                                    db.path.display()
+                                );
                                 h_flex()
+                                    .w_full()
+                                    .min_w_0()
                                     .px(px(6.0))
                                     .py(px(8.0))
                                     .rounded(px(R_CONTROL))
@@ -1194,22 +1321,24 @@ impl SettingsAppView {
                                             .overflow_hidden()
                                             .gap(px(1.5))
                                             .child(
-                                                div()
-                                                    .text_size(px(12.8))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .truncate()
-                                                    .child(db.account_hint.clone()),
+                                                truncated_text_with_tooltip(
+                                                    SharedString::from(format!("todo-ms-acc-{idx}")),
+                                                    db.account_hint.clone(),
+                                                    12.8,
+                                                    FontWeight::MEDIUM,
+                                                    pal.text_primary,
+                                                )
+                                                .w_full(),
                                             )
                                             .child(
-                                                div()
-                                                    .text_size(px(11.8))
-                                                    .text_color(pal.text_muted)
-                                                    .truncate()
-                                                    .child(format!(
-                                                        "{} · {}",
-                                                        format_bytes_human(db.size_bytes),
-                                                        db.path.display()
-                                                    )),
+                                                truncated_text_with_tooltip(
+                                                    SharedString::from(format!("todo-ms-path-{idx}")),
+                                                    db_path_label,
+                                                    11.8,
+                                                    FontWeight::MEDIUM,
+                                                    pal.text_muted,
+                                                )
+                                                .w_full(),
                                             ),
                                     )
                                     .child(
@@ -1219,6 +1348,7 @@ impl SettingsAppView {
                                             BTN_H_COMPACT,
                                         )
                                         .outline()
+                                        .flex_shrink_0()
                                         .icon(t3k_btn_icon("download"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.import_ms_todo_local_db(idx, cx);
@@ -1278,7 +1408,7 @@ impl SettingsAppView {
         }
     }
 
-    /// Tab 1 (`screenshot`): 截图界面内 5 项动作快捷键状态一览 + 一键恢复默认快捷条
+    /// Tab 1 (`screenshot`): 截图实时状态与一键恢复默认动作键条（零重复展示下方实体键帽槽）
     fn render_capture_screenshot_quickbar(
         &mut self,
         pal: GpuiPalette,
@@ -1286,121 +1416,143 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let cap_dom = self.domains.get("capture");
-        let mut items: Vec<(&'static str, String, bool)> = Vec::with_capacity(5);
-        let mut any_custom = false;
-        for &(field, _, label, dft) in DEFAULT_CAPTURE_ACTION_SHORTCUTS {
+        let hk_dom = self.domains.get("hotkeys");
+        let shot_hk = hk_dom
+            .and_then(|h| h.get("Screenshot"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let save_to_file = cap_dom
+            .and_then(|v| v.get("saveToFile"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let copy_to_clip = cap_dom
+            .and_then(|v| v.get("copyToClipboard"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let fmt = cap_dom
+            .and_then(|v| v.get("format"))
+            .and_then(Value::as_str)
+            .unwrap_or("png")
+            .to_ascii_uppercase();
+
+        let mut custom_count = 0usize;
+        for &(field, _, _, dft) in DEFAULT_CAPTURE_ACTION_SHORTCUTS {
             let cur = cap_dom
                 .and_then(|v| v.get(field))
                 .and_then(Value::as_str)
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| dft.to_string());
-            let changed = !cur.trim().eq_ignore_ascii_case(dft);
-            if changed {
-                any_custom = true;
+                .unwrap_or(dft);
+            if !cur.trim().eq_ignore_ascii_case(dft) {
+                custom_count += 1;
             }
-            items.push((label, cur, changed));
         }
+        let any_custom = custom_count > 0;
 
         elevated_card(pal)
-            .p(px(15.0))
-            .gap(px(10.0))
+            .p(px(14.0))
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(
                         h_flex()
+                            .flex_1()
+                            .min_w_0()
                             .gap(px(8.0))
                             .items_center()
                             .flex_wrap()
-                            .child(lucide_svg("keyboard", 15.0).text_color(pal.accent_text))
+                            .child(lucide_svg("camera", 15.0).text_color(pal.accent_text))
                             .child(
                                 div()
-                                    .text_size(px(13.5))
+                                    .text_size(px(13.2))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("截图界面内 5 项动作快捷键"),
+                                    .text_color(pal.text_primary)
+                                    .child("区域截图快览"),
                             )
-                            .child(if any_custom {
-                                status_pill(pal.accent, "已自定义", pal)
-                            } else {
-                                status_pill(pal.success, "默认方案", pal)
+                            .child(kbd_combo(&shot_hk, pal))
+                            .child(micro_tag(
+                                if copy_to_clip { "自动复制" } else { "不自动复制" },
+                                copy_to_clip,
+                                pal,
+                            ))
+                            .child(micro_tag(
+                                if save_to_file {
+                                    format!("自动落盘 {fmt}")
+                                } else {
+                                    "仅内存暂存".to_string()
+                                },
+                                save_to_file,
+                                pal,
+                            ))
+                            .when(any_custom, |r| {
+                                r.child(status_pill(
+                                    pal.accent,
+                                    format!("已自定义 {custom_count} 项选区内动作键"),
+                                    pal,
+                                ))
                             }),
                     )
                     .child(
-                        std_button("cap-reset-5-sc", "一键恢复默认 5 项快捷键", BTN_H_COMPACT)
-                            .outline()
-                            .disabled(!any_custom)
-                            .icon(t3k_btn_icon("rotate-ccw"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let payload = json!({
-                                    "shortcutPin": "Ctrl+T",
-                                    "shortcutOcr": "Ctrl+O",
-                                    "shortcutTranslate": "Ctrl+Shift+T",
-                                    "shortcutQrCode": "Ctrl+Q",
-                                    "shortcutScrollCapture": "Ctrl+L",
-                                });
-                                let dom = this
-                                    .domains
-                                    .entry("capture".to_string())
-                                    .or_insert_with(|| json!({}));
-                                for &(field, setting_id, _, dft) in DEFAULT_CAPTURE_ACTION_SHORTCUTS
-                                {
-                                    write_dotted_value(dom, field, json!(dft));
-                                    this.text_input_last_backend
-                                        .insert(setting_id.to_string(), dft.to_string());
-                                    if let Some(inp) = this.text_inputs.get(setting_id).cloned() {
-                                        let val = dft.to_string();
-                                        inp.update(cx, |s, cx| s.set_value(val, window, cx));
-                                    }
-                                }
-                                this.invoke_host_action_and_refresh(
-                                    "capture.updateSettings",
-                                    payload,
-                                    "已将截图界面内 5 项动作快捷键恢复为出厂默认值",
-                                    "capture",
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap(px(8.0))
-                    .flex_wrap()
-                    .items_center()
-                    .children(items.into_iter().map(|(lbl, val, changed)| {
                         h_flex()
-                            .px(px(9.0))
-                            .py(px(5.0))
-                            .rounded(px(R_CONTROL))
-                            .bg(if changed {
-                                pal.accent_soft
-                            } else {
-                                pal.surface_elevated
-                            })
-                            .border_1()
-                            .border_color(if changed {
-                                pal.accent_border
-                            } else {
-                                pal.border_hairline
-                            })
+                            .flex_shrink_0()
                             .gap(px(6.0))
                             .items_center()
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if changed {
-                                        pal.accent_text
-                                    } else {
-                                        pal.text_secondary
-                                    })
-                                    .child(lbl),
-                            )
-                            .child(kbd_combo(&val, pal))
-                    })),
+                            .when(any_custom, |r| {
+                                r.child(
+                                    std_button(
+                                        "cap-reset-5-sc",
+                                        "恢复 5 项默认动作键",
+                                        BTN_H_COMPACT,
+                                    )
+                                    .outline()
+                                    .flex_shrink_0()
+                                    .icon(t3k_btn_icon("rotate-ccw"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let payload = json!({
+                                            "shortcutPin": "Ctrl+T",
+                                            "shortcutOcr": "Ctrl+O",
+                                            "shortcutTranslate": "Ctrl+Shift+T",
+                                            "shortcutQrCode": "Ctrl+Q",
+                                            "shortcutScrollCapture": "Ctrl+L",
+                                        });
+                                        let dom = this
+                                            .domains
+                                            .entry("capture".to_string())
+                                            .or_insert_with(|| json!({}));
+                                        for &(field, setting_id, _, dft) in
+                                            DEFAULT_CAPTURE_ACTION_SHORTCUTS
+                                        {
+                                            write_dotted_value(dom, field, json!(dft));
+                                            this.text_input_last_backend
+                                                .insert(setting_id.to_string(), dft.to_string());
+                                            if let Some(inp) =
+                                                this.text_inputs.get(setting_id).cloned()
+                                            {
+                                                let val = dft.to_string();
+                                                inp.update(cx, |s, cx| {
+                                                    s.set_value(val, window, cx)
+                                                });
+                                            }
+                                        }
+                                        this.invoke_host_action_and_refresh(
+                                            "capture.updateSettings",
+                                            payload,
+                                            "已将截图界面内 5 项动作快捷键恢复为出厂默认值",
+                                            "capture",
+                                            cx,
+                                        );
+                                    })),
+                                )
+                            })
+                            .when(!any_custom, |r| {
+                                r.child(status_pill(pal.success, "选区内 5 项动作键为默认方案", pal))
+                            }),
+                    ),
             )
     }
 
@@ -1538,6 +1690,15 @@ impl SettingsAppView {
             cx,
         );
         let editing_gid = self.editing_pin_group_id;
+        let region_history_key = self
+            .domains
+            .get("capture")
+            .and_then(|c| c.get("regionHistoryKey"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("R")
+            .to_string();
 
         v_flex()
             .gap(px(14.0))
@@ -1548,12 +1709,16 @@ impl SettingsAppView {
                     .gap(px(12.0))
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
                             .gap(px(10.0))
                             .child(
                                 v_flex()
+                                    .flex_1()
+                                    .min_w_0()
                                     .gap(px(2.0))
                                     .child(
                                         h_flex()
@@ -1573,9 +1738,10 @@ impl SettingsAppView {
                                     .child(
                                         div()
                                             .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
                                             .child(format!(
-                                                "共 {total_regions} 个选区 · 已置顶 {pinned_regions} 个 · 截图时按 R 键可一键轮换复用"
+                                                "共 {total_regions} 个选区 · 已置顶 {pinned_regions} 个 · 截图时按 {region_history_key} 键可一键轮换复用"
                                             )),
                                     ),
                             )
@@ -1975,7 +2141,12 @@ impl SettingsAppView {
                                 let w_ed = reg_w_inp.clone();
                                 let h_ed = reg_h_inp.clone();
 
+                                let dim_text = format!("{w} × {h} px");
+                                let pos_text = format!("({l}, {t})");
+
                                 h_flex()
+                                    .w_full()
+                                    .min_w_0()
                                     .min_h(px(38.0))
                                     .px(px(6.0))
                                     .py(px(6.0))
@@ -1988,20 +2159,28 @@ impl SettingsAppView {
                                     .gap(px(8.0))
                                     .child(
                                         h_flex()
+                                            .flex_1()
+                                            .min_w_0()
                                             .gap(px(6.0))
                                             .items_center()
                                             .flex_wrap()
                                             .child(inline_code_pill(format!("#{}", idx + 1), pal))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.8))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_primary)
-                                                    .child(display_name),
+                                                    .min_w_0()
+                                                    .max_w(px(240.0))
+                                                    .child(truncated_text_with_tooltip(
+                                                        SharedString::from(format!("reg-name-{idx}")),
+                                                        display_name,
+                                                        12.8,
+                                                        FontWeight::MEDIUM,
+                                                        pal.text_primary,
+                                                    )),
                                             )
                                             .when(pinned, |r| {
                                                 r.child(
                                                     h_flex()
+                                                        .flex_shrink_0()
                                                         .px(px(6.0))
                                                         .py(px(1.5))
                                                         .rounded(px(R_CHIP))
@@ -2023,11 +2202,56 @@ impl SettingsAppView {
                                                         ),
                                                 )
                                             })
-                                            .child(inline_code_pill(format!("{w} × {h} px"), pal))
-                                            .child(inline_code_pill(format!("({l}, {t})"), pal)),
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .max_w(px(140.0))
+                                                    .px(px(6.5))
+                                                    .py(px(1.5))
+                                                    .rounded(px(R_CHIP))
+                                                    .bg(pal.control_track)
+                                                    .border_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .child(
+                                                        truncated_text_with_tooltip(
+                                                            SharedString::from(format!(
+                                                                "reg-dim-{idx}"
+                                                            )),
+                                                            dim_text,
+                                                            11.8,
+                                                            FontWeight::MEDIUM,
+                                                            pal.text_secondary,
+                                                        )
+                                                        .font_family(cached_mono_font_family()),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .max_w(px(140.0))
+                                                    .px(px(6.5))
+                                                    .py(px(1.5))
+                                                    .rounded(px(R_CHIP))
+                                                    .bg(pal.control_track)
+                                                    .border_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .child(
+                                                        truncated_text_with_tooltip(
+                                                            SharedString::from(format!(
+                                                                "reg-pos-{idx}"
+                                                            )),
+                                                            pos_text,
+                                                            11.8,
+                                                            FontWeight::MEDIUM,
+                                                            pal.text_secondary,
+                                                        )
+                                                        .font_family(cached_mono_font_family()),
+                                                    ),
+                                            ),
                                     )
                                     .child(
                                         h_flex()
+                                            .flex_shrink_0()
                                             .gap(px(5.0))
                                             .items_center()
                                             .flex_wrap()
@@ -2516,6 +2740,7 @@ impl SettingsAppView {
 
                                 h_flex()
                                     .w_full()
+                                    .min_w_0()
                                     .px(px(6.0))
                                     .py(px(7.0))
                                     .rounded(px(R_CONTROL))
@@ -2535,10 +2760,14 @@ impl SettingsAppView {
                                     // 左侧：颜色预览胶囊 + 贴图数 + Ctrl+N 徽标
                                     .child(
                                         h_flex()
+                                            .flex_1()
+                                            .min_w_0()
                                             .gap(px(6.0))
                                             .items_center()
                                             .child(
                                                 h_flex()
+                                                    .min_w_0()
+                                                    .max_w(px(220.0))
                                                     .h(px(26.0))
                                                     .px(px(9.0))
                                                     .rounded(px(99.0))
@@ -2552,20 +2781,26 @@ impl SettingsAppView {
                                                     .items_center()
                                                     .child(
                                                         div()
+                                                            .flex_shrink_0()
                                                             .size(px(8.0))
                                                             .rounded(px(99.0))
                                                             .bg(crate::theme_bridge::calibrated_rgb(col_u32)),
                                                     )
                                                     .child(
-                                                        div()
-                                                            .text_size(px(12.2))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(pal.text_primary)
-                                                            .child(preview_label),
+                                                        truncated_text_with_tooltip(
+                                                            SharedString::from(format!(
+                                                                "pg-lbl-{gid}"
+                                                            )),
+                                                            preview_label,
+                                                            12.2,
+                                                            FontWeight::SEMIBOLD,
+                                                            pal.text_primary,
+                                                        ),
                                                     )
                                                     .when(cnt > 0, |c| {
                                                         c.child(
                                                             div()
+                                                                .flex_shrink_0()
                                                                 .px(px(5.0))
                                                                 .rounded(px(99.0))
                                                                 .bg(pal.surface_bg)
@@ -2584,6 +2819,7 @@ impl SettingsAppView {
                                     // 右侧：12 色预设圆点 + 改名/自定义 HEX + 单组重置 + 解散
                                     .child(
                                         h_flex()
+                                            .flex_shrink_0()
                                             .gap(px(5.0))
                                             .items_center()
                                             .flex_wrap()
@@ -2750,6 +2986,14 @@ impl SettingsAppView {
             .unwrap_or("mp4_h264")
             .to_string();
         let is_gif = rec_format.eq_ignore_ascii_case("gif");
+        let cap_sys_audio = rec_dom
+            .and_then(|v| v.get("captureSystemAudio"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let cap_mic_audio = rec_dom
+            .and_then(|v| v.get("captureMicrophone"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let sys_dev_id = rec_dom
             .and_then(|v| v.get("systemAudioDeviceId"))
             .and_then(Value::as_str)
@@ -3115,6 +3359,8 @@ impl SettingsAppView {
                     .gap(px(12.0))
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
@@ -3132,49 +3378,78 @@ impl SettingsAppView {
                                     ),
                             )
                             .child(status_pill(
-                                if is_gif { pal.warning } else { pal.success },
                                 if is_gif {
-                                    "GIF 模式跳过音轨"
+                                    pal.warning
+                                } else if cap_sys_audio || cap_mic_audio {
+                                    pal.success
                                 } else {
-                                    "WASAPI 双轨独立增益"
+                                    pal.text_muted
+                                },
+                                if is_gif {
+                                    "GIF 模式不含音轨"
+                                } else if cap_sys_audio && cap_mic_audio {
+                                    "系统声音 + 麦克风已开启"
+                                } else if cap_sys_audio {
+                                    "系统声音已开启 · 麦克风未启用"
+                                } else if cap_mic_audio {
+                                    "麦克风已开启 · 系统声音未启用"
+                                } else {
+                                    "双路音频均未启用"
                                 },
                                 pal,
                             )),
                     )
-                    .child(if is_gif {
-                        h_flex()
-                            .px(px(12.0))
-                            .py(px(10.0))
-                            .rounded(px(R_CONTROL))
-                            .bg(pal.surface_elevated)
-                            .border_1()
-                            .border_color(pal.border_hairline)
-                            .gap(px(8.0))
-                            .items_center()
-                            .child(lucide_svg("info", 15.0).text_color(pal.warning))
-                            .child(
-                                div()
-                                    .text_size(px(12.2))
-                                    .text_color(pal.text_secondary)
-                                    .child("GIF 动图格式不含音轨，音频录制将自动跳过；切换至 MP4 / WebM 即可启用双路音频采集。"),
-                            )
-                            .into_any_element()
-                    } else {
+                    .when(is_gif, |col| {
+                        col.child(notice_banner(
+                            "info",
+                            pal.warning,
+                            "当前选择 GIF 动图格式，不含音轨",
+                            "当前选择 GIF 动图格式，不含音轨；切换至 MP4 / WebM 后可启用系统声音与麦克风。",
+                            pal,
+                        ))
+                    })
+                    .child(
                         v_flex()
+                            .w_full()
+                            .min_w_0()
                             .gap(px(12.0))
+                            .when(is_gif, |v| v.opacity(0.46))
                             // 系统声音设备 + 增益
                             .child(
                                 v_flex()
+                                    .w_full()
+                                    .min_w_0()
                                     .gap(px(7.0))
+                                    .when(!is_gif && !cap_sys_audio, |v| v.opacity(0.58))
                                     .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child("系统声音输出设备 (WASAPI Loopback)"),
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .items_center()
+                                            .justify_between()
+                                            .flex_wrap()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child("系统声音输出设备 (WASAPI Loopback)"),
+                                            )
+                                            .child(micro_tag(
+                                                if is_gif {
+                                                    "GIF 已跳过"
+                                                } else if cap_sys_audio {
+                                                    "已启用"
+                                                } else {
+                                                    "未启用"
+                                                },
+                                                !is_gif && cap_sys_audio,
+                                                pal,
+                                            )),
                                     )
                                     .child(
-                                        h_flex().gap(px(6.0)).flex_wrap().children(
+                                        h_flex().w_full().min_w_0().gap(px(6.0)).flex_wrap().children(
                                             sys_opts.into_iter().enumerate().map(|(i, (id, lbl))| {
                                                 let active = sys_dev_id == id;
                                                 let next_id = id.clone();
@@ -3184,24 +3459,28 @@ impl SettingsAppView {
                                                     active,
                                                     pal,
                                                 )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let dom = this
-                                                        .domains
-                                                        .entry("recording".to_string())
-                                                        .or_insert_with(|| json!({}));
-                                                    write_dotted_value(
-                                                        dom,
-                                                        "systemAudioDeviceId",
-                                                        json!(next_id),
-                                                    );
-                                                    this.invoke_host_action_and_refresh(
-                                                        "recording.updateSettings",
-                                                        json!({ "systemAudioDeviceId": next_id }),
-                                                        "已更新系统声音录制设备",
-                                                        "capture",
-                                                        cx,
-                                                    );
-                                                }))
+                                                .when(!is_gif, |chip| {
+                                                    chip.on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            let dom = this
+                                                                .domains
+                                                                .entry("recording".to_string())
+                                                                .or_insert_with(|| json!({}));
+                                                            write_dotted_value(
+                                                                dom,
+                                                                "systemAudioDeviceId",
+                                                                json!(next_id),
+                                                            );
+                                                            this.invoke_host_action_and_refresh(
+                                                                "recording.updateSettings",
+                                                                json!({ "systemAudioDeviceId": next_id }),
+                                                                "已更新系统声音录制设备",
+                                                                "capture",
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                })
                                             }),
                                         ),
                                     )
@@ -3213,6 +3492,7 @@ impl SettingsAppView {
                                             .child(
                                                 div()
                                                     .text_size(px(12.0))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child("系统声音增益："),
                                             )
@@ -3224,24 +3504,28 @@ impl SettingsAppView {
                                                     active,
                                                     pal,
                                                 )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let dom = this
-                                                        .domains
-                                                        .entry("recording".to_string())
-                                                        .or_insert_with(|| json!({}));
-                                                    write_dotted_value(
-                                                        dom,
-                                                        "systemAudioVolume",
-                                                        json!(vol),
-                                                    );
-                                                    this.invoke_host_action_and_refresh(
-                                                        "recording.updateSettings",
-                                                        json!({ "systemAudioVolume": vol }),
-                                                        format!("系统声音增益已设为 {vol}%"),
-                                                        "capture",
-                                                        cx,
-                                                    );
-                                                }))
+                                                .when(!is_gif, |chip| {
+                                                    chip.on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            let dom = this
+                                                                .domains
+                                                                .entry("recording".to_string())
+                                                                .or_insert_with(|| json!({}));
+                                                            write_dotted_value(
+                                                                dom,
+                                                                "systemAudioVolume",
+                                                                json!(vol),
+                                                            );
+                                                            this.invoke_host_action_and_refresh(
+                                                                "recording.updateSettings",
+                                                                json!({ "systemAudioVolume": vol }),
+                                                                format!("系统声音增益已设为 {vol}%"),
+                                                                "capture",
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                })
                                             })),
                                     ),
                             )
@@ -3249,16 +3533,39 @@ impl SettingsAppView {
                             // 麦克风设备 + 增益
                             .child(
                                 v_flex()
+                                    .w_full()
+                                    .min_w_0()
                                     .gap(px(7.0))
+                                    .when(!is_gif && !cap_mic_audio, |v| v.opacity(0.58))
                                     .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child("麦克风输入设备"),
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .items_center()
+                                            .justify_between()
+                                            .flex_wrap()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child("麦克风输入设备"),
+                                            )
+                                            .child(micro_tag(
+                                                if is_gif {
+                                                    "GIF 已跳过"
+                                                } else if cap_mic_audio {
+                                                    "已启用"
+                                                } else {
+                                                    "未启用"
+                                                },
+                                                !is_gif && cap_mic_audio,
+                                                pal,
+                                            )),
                                     )
                                     .child(
-                                        h_flex().gap(px(6.0)).flex_wrap().children(
+                                        h_flex().w_full().min_w_0().gap(px(6.0)).flex_wrap().children(
                                             mic_opts.into_iter().enumerate().map(|(i, (id, lbl))| {
                                                 let active = mic_dev_id == id;
                                                 let next_id = id.clone();
@@ -3268,24 +3575,28 @@ impl SettingsAppView {
                                                     active,
                                                     pal,
                                                 )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let dom = this
-                                                        .domains
-                                                        .entry("recording".to_string())
-                                                        .or_insert_with(|| json!({}));
-                                                    write_dotted_value(
-                                                        dom,
-                                                        "microphoneDeviceId",
-                                                        json!(next_id),
-                                                    );
-                                                    this.invoke_host_action_and_refresh(
-                                                        "recording.updateSettings",
-                                                        json!({ "microphoneDeviceId": next_id }),
-                                                        "已更新麦克风录制设备",
-                                                        "capture",
-                                                        cx,
-                                                    );
-                                                }))
+                                                .when(!is_gif, |chip| {
+                                                    chip.on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            let dom = this
+                                                                .domains
+                                                                .entry("recording".to_string())
+                                                                .or_insert_with(|| json!({}));
+                                                            write_dotted_value(
+                                                                dom,
+                                                                "microphoneDeviceId",
+                                                                json!(next_id),
+                                                            );
+                                                            this.invoke_host_action_and_refresh(
+                                                                "recording.updateSettings",
+                                                                json!({ "microphoneDeviceId": next_id }),
+                                                                "已更新麦克风录制设备",
+                                                                "capture",
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                })
                                             }),
                                         ),
                                     )
@@ -3297,6 +3608,7 @@ impl SettingsAppView {
                                             .child(
                                                 div()
                                                     .text_size(px(12.0))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
                                                     .child("麦克风增益："),
                                             )
@@ -3308,29 +3620,32 @@ impl SettingsAppView {
                                                     active,
                                                     pal,
                                                 )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let dom = this
-                                                        .domains
-                                                        .entry("recording".to_string())
-                                                        .or_insert_with(|| json!({}));
-                                                    write_dotted_value(
-                                                        dom,
-                                                        "microphoneVolume",
-                                                        json!(vol),
-                                                    );
-                                                    this.invoke_host_action_and_refresh(
-                                                        "recording.updateSettings",
-                                                        json!({ "microphoneVolume": vol }),
-                                                        format!("麦克风增益已设为 {vol}%"),
-                                                        "capture",
-                                                        cx,
-                                                    );
-                                                }))
+                                                .when(!is_gif, |chip| {
+                                                    chip.on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            let dom = this
+                                                                .domains
+                                                                .entry("recording".to_string())
+                                                                .or_insert_with(|| json!({}));
+                                                            write_dotted_value(
+                                                                dom,
+                                                                "microphoneVolume",
+                                                                json!(vol),
+                                                            );
+                                                            this.invoke_host_action_and_refresh(
+                                                                "recording.updateSettings",
+                                                                json!({ "microphoneVolume": vol }),
+                                                                format!("麦克风增益已设为 {vol}%"),
+                                                                "capture",
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                })
                                             })),
                                     ),
-                            )
-                            .into_any_element()
-                    }),
+                            ),
+                    ),
             )
     }
 
@@ -3555,233 +3870,307 @@ impl SettingsAppView {
                             }),
                     )
                     .when(cap_wm_forced, |col| {
-                        col.child(
-                            h_flex()
-                                .px(px(10.0))
-                                .py(px(8.0))
-                                .rounded(px(R_CONTROL))
-                                .bg(pal.surface_elevated)
-                                .border_1()
-                                .border_color(pal.border_hairline)
-                                .gap(px(7.0))
-                                .items_center()
-                                .child(lucide_svg("lock", 14.0).text_color(pal.warning))
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(pal.text_secondary)
-                                        .child("当前截图水印受企业合规策略强制保护，已锁定无法手动更改。"),
-                                ),
-                        )
+                        col.child(notice_banner(
+                            "lock",
+                            pal.warning,
+                            "企业管理员水印策略已强制锁定",
+                            "截图水印的图片、模板、样式预览与合规参数已由企业管理员策略强制锁定，无法手动修改或清空。",
+                            pal,
+                        ))
                     })
                     // 图片选择行
                     .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(10.0))
+                            .when(cap_wm_forced, |v| v.opacity(0.56))
                             .child(
                                 h_flex()
-                                    .gap(px(7.0))
+                                    .w_full()
+                                    .min_w_0()
                                     .items_center()
-                                    .flex_1()
-                                    .min_w(px(200.0))
-                                    .child(lucide_svg("image", 14.0).text_color(pal.text_muted))
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
                                     .child(
-                                        div()
-                                            .text_size(px(12.2))
-                                            .text_color(pal.text_secondary)
-                                            .truncate()
-                                            .child(if cap_wm_img.is_empty() {
-                                                "水印图片：尚未选择（图片水印模式下使用）".to_string()
-                                            } else {
-                                                format!("水印图片：{cap_wm_img}")
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(6.0))
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(7.0))
+                                            .items_center()
+                                            .child(lucide_svg("image", 14.0).text_color(pal.text_muted))
+                                            .child(
+                                                truncated_text_with_tooltip(
+                                                    "cap-wm-img-path",
+                                                    if cap_wm_img.is_empty() {
+                                                        "水印图片：尚未选择（图片水印模式下使用）"
+                                                            .to_string()
+                                                    } else {
+                                                        format!("水印图片：{cap_wm_img}")
+                                                    },
+                                                    12.2,
+                                                    FontWeight::MEDIUM,
+                                                    pal.text_secondary,
+                                                )
+                                                .flex_1(),
+                                            ),
+                                    )
                                     .child(
-                                        std_button(
-                                            "cap-wm-pick-img",
-                                            "选择水印图片",
-                                            BTN_H_COMPACT,
-                                        )
-                                        .outline()
-                                        .disabled(cap_wm_forced)
-                                        .icon(t3k_btn_icon("folder-open"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.call_rpc_media_cb(
-                                                "capture.pickWatermarkImage",
-                                                json!({}),
-                                                120_000,
-                                                window,
-                                                cx,
-                                                |view, resp, _, cx| {
-                                                    if resp
-                                                        .get("cancelled")
+                                        h_flex()
+                                            .flex_shrink_0()
+                                            .gap(px(6.0))
+                                            .child(
+                                                std_button(
+                                                    "cap-wm-pick-img",
+                                                    "选择水印图片",
+                                                    BTN_H_COMPACT,
+                                                )
+                                                .outline()
+                                                .flex_shrink_0()
+                                                .disabled(cap_wm_forced)
+                                                .icon(t3k_btn_icon("folder-open"))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    if this
+                                                        .domains
+                                                        .get("capture")
+                                                        .and_then(|c| c.get("watermarkPolicyForced"))
                                                         .and_then(Value::as_bool)
                                                         .unwrap_or(false)
                                                     {
                                                         return;
                                                     }
-                                                    let path = resp
-                                                        .get("path")
-                                                        .and_then(Value::as_str)
-                                                        .or_else(|| resp.as_str())
-                                                        .map(str::trim)
-                                                        .unwrap_or("")
-                                                        .to_string();
-                                                    if path.is_empty() {
-                                                        let err = resp
-                                                            .get("error")
-                                                            .and_then(Value::as_str)
-                                                            .unwrap_or("未选择有效水印图片");
-                                                        view.toast_text = Some((
-                                                            friendly_backend_error(err),
-                                                            true,
-                                                        ));
+                                                    this.call_rpc_media_cb(
+                                                        "capture.pickWatermarkImage",
+                                                        json!({}),
+                                                        120_000,
+                                                        window,
+                                                        cx,
+                                                        |view, resp, _, cx| {
+                                                            if resp
+                                                                .get("cancelled")
+                                                                .and_then(Value::as_bool)
+                                                                .unwrap_or(false)
+                                                            {
+                                                                return;
+                                                            }
+                                                            let path = resp
+                                                                .get("path")
+                                                                .and_then(Value::as_str)
+                                                                .or_else(|| resp.as_str())
+                                                                .map(str::trim)
+                                                                .unwrap_or("")
+                                                                .to_string();
+                                                            if path.is_empty() {
+                                                                let err = resp
+                                                                    .get("error")
+                                                                    .and_then(Value::as_str)
+                                                                    .unwrap_or("未选择有效水印图片");
+                                                                view.toast_text = Some((
+                                                                    friendly_backend_error(err),
+                                                                    true,
+                                                                ));
+                                                                return;
+                                                            }
+                                                            let dom = view
+                                                                .domains
+                                                                .entry("capture".to_string())
+                                                                .or_insert_with(|| json!({}));
+                                                            write_dotted_value(
+                                                                dom,
+                                                                "watermarkImagePath",
+                                                                json!(path),
+                                                            );
+                                                            view.invoke_host_action_and_refresh(
+                                                                "capture.updateSettings",
+                                                                json!({ "watermarkImagePath": path }),
+                                                                "已更新截图水印图片路径",
+                                                                "capture",
+                                                                cx,
+                                                            );
+                                                        },
+                                                    );
+                                                })),
+                                            )
+                                            .when(!cap_wm_img.is_empty(), |r| {
+                                                r.child(
+                                                    std_button(
+                                                        "cap-wm-clr-img",
+                                                        "清除",
+                                                        BTN_H_COMPACT,
+                                                    )
+                                                    .ghost()
+                                                    .flex_shrink_0()
+                                                    .disabled(cap_wm_forced)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if this
+                                                            .domains
+                                                            .get("capture")
+                                                            .and_then(|c| {
+                                                                c.get("watermarkPolicyForced")
+                                                            })
+                                                            .and_then(Value::as_bool)
+                                                            .unwrap_or(false)
+                                                        {
+                                                            return;
+                                                        }
+                                                        let dom = this
+                                                            .domains
+                                                            .entry("capture".to_string())
+                                                            .or_insert_with(|| json!({}));
+                                                        write_dotted_value(
+                                                            dom,
+                                                            "watermarkImagePath",
+                                                            json!(""),
+                                                        );
+                                                        this.invoke_host_action_and_refresh(
+                                                            "capture.updateSettings",
+                                                            json!({ "watermarkImagePath": "" }),
+                                                            "已清除截图水印图片",
+                                                            "capture",
+                                                            cx,
+                                                        );
+                                                    })),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .child(flat_divider(pal))
+                            // 6 变量令牌快捷追加 + 双行预设
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(px(6.0))
+                                    .child(
+                                        truncated_text_with_tooltip(
+                                            "cap-wm-tpl-preview",
+                                            format!("当前模板：{cap_wm_text}"),
+                                            12.0,
+                                            FontWeight::MEDIUM,
+                                            pal.text_muted,
+                                        )
+                                        .w_full(),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap(px(5.0))
+                                            .flex_wrap()
+                                            .items_center()
+                                            .children(WATERMARK_TOKENS.iter().enumerate().map(
+                                                |(ti, (tok, label))| {
+                                                    let cur_t = cap_wm_text.clone();
+                                                    let tok_s = *tok;
+                                                    std_button(
+                                                        SharedString::from(format!("cap-wm-tok-{ti}")),
+                                                        format!("{label} {tok}"),
+                                                        BTN_H_COMPACT,
+                                                    )
+                                                    .outline()
+                                                    .flex_shrink_0()
+                                                    .disabled(cap_wm_forced)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            if this
+                                                                .domains
+                                                                .get("capture")
+                                                                .and_then(|c| {
+                                                                    c.get("watermarkPolicyForced")
+                                                                })
+                                                                .and_then(Value::as_bool)
+                                                                .unwrap_or(false)
+                                                            {
+                                                                return;
+                                                            }
+                                                            let next = append_watermark_token(
+                                                                &cur_t, tok_s,
+                                                            );
+                                                            let dom = this
+                                                                .domains
+                                                                .entry("capture".to_string())
+                                                                .or_insert_with(|| json!({}));
+                                                            write_dotted_value(
+                                                                dom,
+                                                                "watermarkText",
+                                                                json!(next),
+                                                            );
+                                                            this.text_input_last_backend.insert(
+                                                                "stu-wm-text".into(),
+                                                                next.clone(),
+                                                            );
+                                                            if let Some(inp) = this
+                                                                .text_inputs
+                                                                .get("stu-wm-text")
+                                                                .cloned()
+                                                            {
+                                                                let v = next.clone();
+                                                                inp.update(cx, |s, cx| {
+                                                                    s.set_value(v, window, cx)
+                                                                });
+                                                            }
+                                                            this.invoke_host_action_and_refresh(
+                                                                "capture.updateSettings",
+                                                                json!({ "watermarkText": next }),
+                                                                format!("已插入水印令牌 {tok_s}"),
+                                                                "capture",
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                },
+                                            ))
+                                            .child(
+                                                std_button(
+                                                    "cap-wm-dualline",
+                                                    "双行预设",
+                                                    BTN_H_COMPACT,
+                                                )
+                                                .outline()
+                                                .flex_shrink_0()
+                                                .disabled(cap_wm_forced)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    if this
+                                                        .domains
+                                                        .get("capture")
+                                                        .and_then(|c| c.get("watermarkPolicyForced"))
+                                                        .and_then(Value::as_bool)
+                                                        .unwrap_or(false)
+                                                    {
                                                         return;
                                                     }
-                                                    let dom = view
-                                                        .domains
-                                                        .entry("capture".to_string())
-                                                        .or_insert_with(|| json!({}));
-                                                    write_dotted_value(
-                                                        dom,
-                                                        "watermarkImagePath",
-                                                        json!(path),
-                                                    );
-                                                    view.invoke_host_action_and_refresh(
-                                                        "capture.updateSettings",
-                                                        json!({ "watermarkImagePath": path }),
-                                                        "已更新截图水印图片路径",
-                                                        "capture",
-                                                        cx,
-                                                    );
-                                                },
-                                            );
-                                        })),
-                                    )
-                                    .when(!cap_wm_img.is_empty() && !cap_wm_forced, |r| {
-                                        r.child(
-                                            std_button("cap-wm-clr-img", "清除", BTN_H_COMPACT)
-                                                .ghost()
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let next = "{user}\\n{date} {time}".to_string();
                                                     let dom = this
                                                         .domains
                                                         .entry("capture".to_string())
                                                         .or_insert_with(|| json!({}));
                                                     write_dotted_value(
                                                         dom,
-                                                        "watermarkImagePath",
-                                                        json!(""),
+                                                        "watermarkText",
+                                                        json!(next),
                                                     );
+                                                    this.text_input_last_backend.insert(
+                                                        "stu-wm-text".into(),
+                                                        next.clone(),
+                                                    );
+                                                    if let Some(inp) = this
+                                                        .text_inputs
+                                                        .get("stu-wm-text")
+                                                        .cloned()
+                                                    {
+                                                        let v = next.clone();
+                                                        inp.update(cx, |s, cx| {
+                                                            s.set_value(v, window, cx)
+                                                        });
+                                                    }
                                                     this.invoke_host_action_and_refresh(
                                                         "capture.updateSettings",
-                                                        json!({ "watermarkImagePath": "" }),
-                                                        "已清除截图水印图片",
+                                                        json!({ "watermarkText": next }),
+                                                        "已应用双行截图水印模板",
                                                         "capture",
                                                         cx,
                                                     );
                                                 })),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(flat_divider(pal))
-                    // 6 变量令牌快捷追加 + 双行预设
-                    .child(
-                        v_flex()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(pal.text_muted)
-                                    .child(format!("当前模板：{cap_wm_text}")),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(5.0))
-                                    .flex_wrap()
-                                    .items_center()
-                                    .children(WATERMARK_TOKENS.iter().enumerate().map(
-                                        |(ti, (tok, label))| {
-                                            let cur_t = cap_wm_text.clone();
-                                            let tok_s = *tok;
-                                            std_button(
-                                                SharedString::from(format!("cap-wm-tok-{ti}")),
-                                                format!("{label} {tok}"),
-                                                BTN_H_COMPACT,
-                                            )
-                                            .outline()
-                                            .disabled(cap_wm_forced)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                let next = append_watermark_token(&cur_t, tok_s);
-                                                let dom = this
-                                                    .domains
-                                                    .entry("capture".to_string())
-                                                    .or_insert_with(|| json!({}));
-                                                write_dotted_value(
-                                                    dom,
-                                                    "watermarkText",
-                                                    json!(next),
-                                                );
-                                                this.text_input_last_backend
-                                                    .insert("stu-wm-text".into(), next.clone());
-                                                if let Some(inp) =
-                                                    this.text_inputs.get("stu-wm-text").cloned()
-                                                {
-                                                    let v = next.clone();
-                                                    inp.update(cx, |s, cx| {
-                                                        s.set_value(v, window, cx)
-                                                    });
-                                                }
-                                                this.invoke_host_action_and_refresh(
-                                                    "capture.updateSettings",
-                                                    json!({ "watermarkText": next }),
-                                                    format!("已插入水印令牌 {tok_s}"),
-                                                    "capture",
-                                                    cx,
-                                                );
-                                            }))
-                                        },
-                                    ))
-                                    .child(
-                                        std_button("cap-wm-dualline", "双行预设", BTN_H_COMPACT)
-                                            .outline()
-                                            .disabled(cap_wm_forced)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                let next = "{user}\\n{date} {time}".to_string();
-                                                let dom = this
-                                                    .domains
-                                                    .entry("capture".to_string())
-                                                    .or_insert_with(|| json!({}));
-                                                write_dotted_value(
-                                                    dom,
-                                                    "watermarkText",
-                                                    json!(next),
-                                                );
-                                                this.text_input_last_backend
-                                                    .insert("stu-wm-text".into(), next.clone());
-                                                if let Some(inp) =
-                                                    this.text_inputs.get("stu-wm-text").cloned()
-                                                {
-                                                    let v = next.clone();
-                                                    inp.update(cx, |s, cx| {
-                                                        s.set_value(v, window, cx)
-                                                    });
-                                                }
-                                                this.invoke_host_action_and_refresh(
-                                                    "capture.updateSettings",
-                                                    json!({ "watermarkText": next }),
-                                                    "已应用双行截图水印模板",
-                                                    "capture",
-                                                    cx,
-                                                );
-                                            })),
+                                            ),
                                     ),
                             ),
                     ),
@@ -3910,53 +4299,49 @@ impl SettingsAppView {
                             }),
                     )
                     .when(rec_wm_forced, |col| {
-                        col.child(
-                            h_flex()
-                                .px(px(10.0))
-                                .py(px(8.0))
-                                .rounded(px(R_CONTROL))
-                                .bg(pal.surface_elevated)
-                                .border_1()
-                                .border_color(pal.border_hairline)
-                                .gap(px(7.0))
-                                .items_center()
-                                .child(lucide_svg("lock", 14.0).text_color(pal.warning))
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(pal.text_secondary)
-                                        .child("当前演播室视频水印受企业合规策略强制保护，已锁定无法手动更改。"),
-                                ),
-                        )
+                        col.child(notice_banner(
+                            "lock",
+                            pal.warning,
+                            "企业管理员视频水印策略已强制锁定",
+                            "当前演播室视频水印受企业合规策略强制保护，已锁定无法手动更改。",
+                            pal,
+                        ))
                     })
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
                             .gap(px(8.0))
+                            .when(rec_wm_forced, |r| r.opacity(0.56))
                             .child(
                                 h_flex()
+                                    .flex_1()
+                                    .min_w_0()
                                     .gap(px(7.0))
                                     .items_center()
-                                    .flex_1()
-                                    .min_w(px(200.0))
                                     .child(lucide_svg("image", 14.0).text_color(pal.text_muted))
                                     .child(
-                                        div()
-                                            .text_size(px(12.2))
-                                            .text_color(pal.text_secondary)
-                                            .truncate()
-                                            .child(if rec_wm_img.is_empty() {
+                                        truncated_text_with_tooltip(
+                                            "stu-wm-img-path",
+                                            if rec_wm_img.is_empty() {
                                                 "视频水印图片：尚未选择（图片水印模式下使用）"
                                                     .to_string()
                                             } else {
                                                 format!("视频水印图片：{rec_wm_img}")
-                                            }),
+                                            },
+                                            12.2,
+                                            FontWeight::MEDIUM,
+                                            pal.text_secondary,
+                                        )
+                                        .flex_1(),
                                     ),
                             )
                             .child(
                                 h_flex()
+                                    .flex_shrink_0()
                                     .gap(px(6.0))
                                     .child(
                                         std_button(
@@ -3965,6 +4350,7 @@ impl SettingsAppView {
                                             BTN_H_COMPACT,
                                         )
                                         .outline()
+                                        .flex_shrink_0()
                                         .disabled(rec_wm_forced)
                                         .icon(t3k_btn_icon("folder-open"))
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -4024,6 +4410,7 @@ impl SettingsAppView {
                                         r.child(
                                             std_button("stu-wm-clr-img", "清除", BTN_H_COMPACT)
                                                 .ghost()
+                                                .flex_shrink_0()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     let dom = this
                                                         .domains
@@ -4049,12 +4436,19 @@ impl SettingsAppView {
                     .child(flat_divider(pal))
                     .child(
                         v_flex()
+                            .w_full()
+                            .min_w_0()
                             .gap(px(6.0))
+                            .when(rec_wm_forced, |v| v.opacity(0.56))
                             .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(pal.text_muted)
-                                    .child(format!("当前视频模板：{rec_wm_text}")),
+                                truncated_text_with_tooltip(
+                                    "stu-wm-tpl-preview",
+                                    format!("当前视频模板：{rec_wm_text}"),
+                                    12.0,
+                                    FontWeight::MEDIUM,
+                                    pal.text_muted,
+                                )
+                                .w_full(),
                             )
                             .child(
                                 h_flex()
@@ -4143,7 +4537,7 @@ impl SettingsAppView {
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
-    // 3. 截图历史工作台 (history) — 真实 base64 PNG 缩略图网格 + 安全清空 + 完整 5 动作
+    // 3. 截图历史工作台 (history) — 真实缩略图网格 + QuickLook 直呼大图 + 因果提示 + 完整动作
     // ═══════════════════════════════════════════════════════════════════════════
     pub(super) fn render_history_page(
         &mut self,
@@ -4152,6 +4546,41 @@ impl SettingsAppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // 按需补充拉取 capture 与 hotkeys 域，确保冷启直达历史页也能实时读取自动保存状态与真实截图热键
+        if is_ipc_connected() {
+            if !self.domains.contains_key("capture")
+                && !self.ui_flags.get("hist_fetched_cap").copied().unwrap_or(false)
+            {
+                self.ui_flags.insert("hist_fetched_cap".into(), true);
+                self.fetch_rpc_into("capture", "capture.getSettings", json!({}), cx);
+            }
+            if !self.domains.contains_key("hotkeys")
+                && !self.ui_flags.get("hist_fetched_hk").copied().unwrap_or(false)
+            {
+                self.ui_flags.insert("hist_fetched_hk".into(), true);
+                self.fetch_rpc_into("_hotkeys", "hotkey.getAll", json!({}), cx);
+            }
+        }
+
+        let shot_hotkey_label = self
+            .domains
+            .get("hotkeys")
+            .and_then(|h| h.get("Screenshot"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let shot_trigger_phrase = match &shot_hotkey_label {
+            Some(hk) => format!("按下 {hk} "),
+            None => "按下截图快捷键".to_string(),
+        };
+        let auto_save_disabled = self
+            .domains
+            .get("capture")
+            .and_then(|c| c.get("saveToFile"))
+            .and_then(Value::as_bool)
+            == Some(false);
+
         let q = self.history_filter.trim().to_ascii_lowercase();
         let total_cnt = self.history_items.len();
         let filtered: Vec<(usize, Value)> = self
@@ -4184,6 +4613,8 @@ impl SettingsAppView {
             // 顶部工具栏
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap(px(8.0))
                     .flex_wrap()
                     .items_center()
@@ -4205,6 +4636,7 @@ impl SettingsAppView {
                     .child(
                         std_button("hist-refresh", "刷新历史", BTN_H_STANDARD)
                             .outline()
+                            .flex_shrink_0()
                             .icon(t3k_btn_icon("refresh-cw"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.fetch_domain_for_page("history", cx);
@@ -4213,6 +4645,7 @@ impl SettingsAppView {
                     .child(
                         std_button("hist-clear", "清空全部历史", BTN_H_STANDARD)
                             .danger()
+                            .flex_shrink_0()
                             .disabled(total_cnt == 0)
                             .icon(t3k_btn_icon("trash-2"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -4230,6 +4663,51 @@ impl SettingsAppView {
                             })),
                     ),
             )
+            // 当自动保存到本地文件夹已关闭且历史为空时的清晰因果引导卡
+            .when(total_cnt == 0 && auto_save_disabled, |col| {
+                col.child(
+                    notice_banner(
+                        "circle-alert",
+                        pal.warning,
+                        "截图自动保存当前已关闭",
+                        "你当前关闭了「截图同时自动保存到本地文件夹」，截图不会沉淀到此历史库。",
+                        pal,
+                    )
+                    .items_center()
+                    .child(
+                        std_button(
+                            "hist-enable-autosave",
+                            "立即开启自动保存",
+                            BTN_H_COMPACT,
+                        )
+                        .primary()
+                        .flex_shrink_0()
+                        .icon(t3k_btn_icon("check"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let dom = this
+                                .domains
+                                .entry("capture".to_string())
+                                .or_insert_with(|| json!({}));
+                            write_dotted_value(dom, "saveToFile", json!(true));
+                            this.invoke_host_action_and_refresh(
+                                "capture.updateSettings",
+                                json!({ "saveToFile": true }),
+                                "已开启「截图同时自动保存到本地文件夹」",
+                                "history",
+                                cx,
+                            );
+                            if is_ipc_connected() {
+                                this.fetch_rpc_into(
+                                    "capture",
+                                    "capture.getSettings",
+                                    json!({}),
+                                    cx,
+                                );
+                            }
+                        })),
+                    ),
+                )
+            })
             // 缩略图网格主体
             .child(if filtered.is_empty() {
                 elevated_card(pal)
@@ -4250,13 +4728,17 @@ impl SettingsAppView {
                     .child(
                         div()
                             .text_size(px(12.2))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
-                            .child("按下 F1 完成区域截图后将自动出现在此处，支持原坐标一键贴图、复制、另存与定位文件夹"),
+                            .child(format!(
+                                "{shot_trigger_phrase}完成区域截图后将自动出现在此处，支持单击 QuickLook 大图预览、原坐标一键贴图、复制、另存与定位文件夹"
+                            )),
                     )
                     .when(total_cnt == 0, |c| {
                         c.child(
                             std_button("hist-try-cap", "立即截图一次", BTN_H_STANDARD)
                                 .primary()
+                                .flex_shrink_0()
                                 .icon(t3k_btn_icon("camera"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.invoke_host_action(
@@ -4276,6 +4758,7 @@ impl SettingsAppView {
                         let pad_count = cols.saturating_sub(row_slice.len());
                         h_flex()
                             .w_full()
+                            .min_w_0()
                             .gap(px(12.0))
                             .items_stretch()
                             .children(row_slice.iter().enumerate().map(|(col_i, (orig_pos, item))| {
@@ -4300,7 +4783,8 @@ impl SettingsAppView {
                                     .map(str::trim)
                                     .unwrap_or("")
                                     .to_string();
-                                let fname = if fpath.is_empty() {
+                                let has_file_path = !fpath.is_empty();
+                                let fname = if !has_file_path {
                                     "内存暂存".to_string()
                                 } else {
                                     file_basename(&fpath)
@@ -4322,7 +4806,7 @@ impl SettingsAppView {
                                 };
                                 let decoded_thumb = decode_cached_thumbnail(&cache_key, raw_b64);
                                 let disk_fallback: Option<PathBuf> =
-                                    if decoded_thumb.is_none() && !fpath.is_empty() {
+                                    if decoded_thumb.is_none() && has_file_path {
                                         let p = Path::new(&fpath);
                                         if p.is_file() {
                                             Some(p.to_path_buf())
@@ -4350,15 +4834,21 @@ impl SettingsAppView {
                                 let p_copy = copy_save_payload.clone();
                                 let p_save = copy_save_payload.clone();
                                 let p_del = open_payload;
-                                let fpath_pin_fb = fpath.clone();
+                                let fpath_ql = fpath.clone();
                                 let fpath_pin_fb2 = fpath.clone();
                                 let fpath_folder = fpath.clone();
+                                let fpath_display = fpath.clone();
+                                let thumb_tip: SharedString = if has_file_path {
+                                    SharedString::from("单击 QuickLook 大图预览")
+                                } else {
+                                    SharedString::from("内存暂存截图：单击恢复原坐标桌面贴图")
+                                };
 
                                 elevated_card(pal)
                                     .flex_1()
                                     .min_w_0()
                                     .overflow_hidden()
-                                    // 顶部真实缩略图画布（点击直接 history.open 恢复原坐标贴图！）
+                                    // 顶部真实缩略图画布（单击直呼原生 GPUI QuickLook 大图预览，纯内存条目回退原坐标贴图）
                                     .child(
                                         div()
                                             .id(SharedString::from(format!("h-thumb-{card_idx}")))
@@ -4373,22 +4863,22 @@ impl SettingsAppView {
                                             .justify_center()
                                             .overflow_hidden()
                                             .cursor_pointer()
-                                            .tooltip(|w, cx| {
-                                                Tooltip::new("点击直接恢复原坐标桌面贴图").build(w, cx)
+                                            .tooltip(move |w, cx| {
+                                                Tooltip::new(thumb_tip.clone()).build(w, cx)
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                if has_open_key {
+                                                if !fpath_ql.is_empty() {
+                                                    push_host_command(
+                                                        HostUiCommand::ShowQuickLook {
+                                                            path: fpath_ql.clone(),
+                                                            preview_only: false,
+                                                        },
+                                                    );
+                                                } else if has_open_key {
                                                     this.invoke_host_action(
                                                         "history.open",
                                                         p_open_thumb.clone(),
                                                         "已在原坐标恢复桌面贴图".into(),
-                                                        cx,
-                                                    );
-                                                } else if !fpath_pin_fb.is_empty() {
-                                                    this.invoke_host_action(
-                                                        "capture.pinImageFile",
-                                                        json!({ "path": fpath_pin_fb }),
-                                                        "已将历史截图贴到屏幕".into(),
                                                         cx,
                                                     );
                                                 }
@@ -4416,8 +4906,13 @@ impl SettingsAppView {
                                                     .child(
                                                         div()
                                                             .text_size(px(11.8))
+                                                            .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
-                                                            .child("点击恢复贴图"),
+                                                            .child(if has_file_path {
+                                                                "单击 QuickLook 预览"
+                                                            } else {
+                                                                "单击恢复贴图"
+                                                            }),
                                                     )
                                                     .into_any_element()
                                             })
@@ -4435,8 +4930,11 @@ impl SettingsAppView {
                                                     .gap(px(4.0))
                                                     .items_center()
                                                     .child(
-                                                        lucide_svg("pin", 11.0)
-                                                            .text_color(pal.accent_text),
+                                                        lucide_svg(
+                                                            if has_file_path { "eye" } else { "pin" },
+                                                            11.0,
+                                                        )
+                                                        .text_color(pal.accent_text),
                                                     )
                                                     .child(
                                                         div()
@@ -4447,39 +4945,83 @@ impl SettingsAppView {
                                                     ),
                                             ),
                                     )
-                                    // 下半部元数据与 5 项操作
+                                    // 下半部元数据（含完整文件路径 Tooltip）与 5 项操作
                                     .child(
                                         v_flex()
+                                            .w_full()
+                                            .min_w_0()
                                             .p(px(10.0))
-                                            .gap(px(7.0))
+                                            .gap(px(6.0))
                                             .child(
                                                 h_flex()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .items_center()
                                                     .justify_between()
                                                     .gap(px(6.0))
                                                     .child(
-                                                        div()
-                                                            .text_size(px(11.8))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(pal.text_secondary)
-                                                            .truncate()
-                                                            .child(ts),
+                                                        truncated_text_with_tooltip(
+                                                            SharedString::from(format!(
+                                                                "h-ts-{card_idx}"
+                                                            )),
+                                                            ts,
+                                                            11.8,
+                                                            FontWeight::MEDIUM,
+                                                            pal.text_secondary,
+                                                        )
+                                                        .flex_1(),
                                                     )
                                                     .child(
                                                         div()
-                                                            .max_w(px(136.0))
+                                                            .max_w(px(124.0))
+                                                            .min_w_0()
                                                             .px(px(6.0))
                                                             .py(px(1.0))
                                                             .rounded(px(R_CHIP))
                                                             .bg(pal.control_track)
-                                                            .text_size(px(11.8))
-                                                            .text_color(pal.text_muted)
-                                                            .truncate()
-                                                            .child(fname),
+                                                            .child(truncated_text_with_tooltip(
+                                                                SharedString::from(format!(
+                                                                    "h-fn-{card_idx}"
+                                                                )),
+                                                                fname,
+                                                                11.8,
+                                                                FontWeight::MEDIUM,
+                                                                pal.text_muted,
+                                                            )),
                                                     ),
                                             )
                                             .child(
                                                 h_flex()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .gap(px(5.0))
+                                                    .items_center()
+                                                    .child(
+                                                        lucide_svg("folder", 11.5)
+                                                            .text_color(pal.text_muted),
+                                                    )
+                                                    .child(
+                                                        truncated_text_with_tooltip(
+                                                            SharedString::from(format!(
+                                                                "h-fpath-{card_idx}"
+                                                            )),
+                                                            if has_file_path {
+                                                                fpath_display
+                                                            } else {
+                                                                "仅内存暂存（尚未自动落盘）"
+                                                                    .to_string()
+                                                            },
+                                                            11.8,
+                                                            FontWeight::MEDIUM,
+                                                            pal.text_muted,
+                                                        )
+                                                        .flex_1(),
+                                                    ),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .min_w_0()
                                                     .items_center()
                                                     .justify_between()
                                                     .gap(px(4.0))
@@ -4492,6 +5034,7 @@ impl SettingsAppView {
                                                             BTN_H_COMPACT,
                                                         )
                                                         .outline()
+                                                        .flex_shrink_0()
                                                         .icon(t3k_btn_icon("pin"))
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
@@ -4516,6 +5059,7 @@ impl SettingsAppView {
                                                     )
                                                     .child(
                                                         h_flex()
+                                                            .flex_shrink_0()
                                                             .gap(px(3.0))
                                                             .items_center()
                                                             .child(
@@ -5232,7 +5776,7 @@ impl SettingsAppView {
                                                     this.invoke_host_action_and_refresh(
                                                         "translate.updateSettings",
                                                         json!({ "provider": "free_auto" }),
-                                                        "已切换为免费极速双源通道 (free_auto)",
+                                                        "已切换为免费聚合（自动兜底）双源通道",
                                                         "ocr",
                                                         cx,
                                                     );
@@ -5468,8 +6012,9 @@ impl SettingsAppView {
                                         .child(
                                             div()
                                                 .text_size(px(11.8))
+                                                .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
-                                                .child("底层使用 provider: \"free_auto\"，零配置且支持双通道容灾"),
+                                                .child("当前通道：免费聚合（自动兜底），免配置并支持 Edge / Google 双源容灾切换"),
                                         ),
                                 )
                                 .child(
@@ -5656,9 +6201,13 @@ impl SettingsAppView {
                                 // OpenAI 兼容 / DeepL 具体表单
                                 .child(if custom_sub == "openai" {
                                     v_flex()
+                                        .w_full()
+                                        .min_w_0()
                                         .gap(px(9.0))
                                         .child(
                                             div()
+                                                .w_full()
+                                                .min_w_0()
                                                 .flex()
                                                 .when(is_narrow, |d| d.flex_col())
                                                 .when(!is_narrow, |d| d.flex_row())
@@ -5666,36 +6215,46 @@ impl SettingsAppView {
                                                 .child(
                                                     v_flex()
                                                         .flex_1()
+                                                        .min_w_0()
                                                         .gap(px(4.0))
                                                         .child(
                                                             div()
                                                                 .text_size(px(12.0))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
-                                                                .child("API Base URL"),
+                                                                .child("接口地址 (API Base URL)"),
                                                         )
                                                         .child(
-                                                            Input::new(&url_inp).cleanable(true),
+                                                            div()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .child(Input::new(&url_inp).cleanable(true)),
                                                         ),
                                                 )
                                                 .child(
                                                     v_flex()
                                                         .flex_1()
+                                                        .min_w_0()
                                                         .gap(px(4.0))
                                                         .child(
                                                             div()
                                                                 .text_size(px(12.0))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
-                                                                .child("模型名称 (Model)"),
+                                                                .child("模型名称"),
                                                         )
                                                         .child(
-                                                            Input::new(&model_inp).cleanable(true),
+                                                            div()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .child(Input::new(&model_inp).cleanable(true)),
                                                         ),
                                                 ),
                                         )
                                         .child(
                                             v_flex()
+                                                .w_full()
+                                                .min_w_0()
                                                 .gap(px(4.0))
                                                 .child(
                                                     h_flex()
@@ -5707,7 +6266,7 @@ impl SettingsAppView {
                                                                 .text_size(px(12.0))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
-                                                                .child("API Key（Windows DPAPI 加密存储）"),
+                                                                .child("API Key（本机加密存储）"),
                                                         )
                                                         .when(has_openai_key, |r| {
                                                             r.child(
@@ -5721,6 +6280,7 @@ impl SettingsAppView {
                                                                     .child(
                                                                         div()
                                                                             .text_size(px(11.8))
+                                                                            .font_weight(FontWeight::MEDIUM)
                                                                             .text_color(pal.success)
                                                                             .child("已安全存储"),
                                                                     )
@@ -5738,10 +6298,12 @@ impl SettingsAppView {
                                                 )
                                                 .child(
                                                     h_flex()
+                                                        .w_full()
+                                                        .min_w_0()
                                                         .gap(px(8.0))
                                                         .items_center()
                                                         .child(
-                                                            div().flex_1().child(
+                                                            div().flex_1().min_w_0().child(
                                                                 Input::new(&key_inp)
                                                                     .mask_toggle()
                                                                     .cleanable(true),
@@ -5756,6 +6318,7 @@ impl SettingsAppView {
                                                                     BTN_H_STANDARD,
                                                                 )
                                                                 .outline()
+                                                                .flex_shrink_0()
                                                                 .icon(t3k_btn_icon("trash-2"))
                                                                 .on_click(cx.listener(
                                                                     move |this, _, window, cx| {
@@ -5783,9 +6346,13 @@ impl SettingsAppView {
                                         .into_any_element()
                                 } else {
                                     v_flex()
+                                        .w_full()
+                                        .min_w_0()
                                         .gap(px(9.0))
                                         .child(
                                             v_flex()
+                                                .w_full()
+                                                .min_w_0()
                                                 .gap(px(4.0))
                                                 .child(
                                                     h_flex()
@@ -5797,7 +6364,7 @@ impl SettingsAppView {
                                                                 .text_size(px(12.0))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
-                                                                .child("DeepL Auth Key（Windows DPAPI 加密存储）"),
+                                                                .child("DeepL 授权密钥（本机加密存储）"),
                                                         )
                                                         .when(has_deepl_key, |r| {
                                                             r.child(
@@ -5811,6 +6378,7 @@ impl SettingsAppView {
                                                                     .child(
                                                                         div()
                                                                             .text_size(px(11.8))
+                                                                            .font_weight(FontWeight::MEDIUM)
                                                                             .text_color(pal.success)
                                                                             .child("已安全存储"),
                                                                     )
@@ -5828,10 +6396,12 @@ impl SettingsAppView {
                                                 )
                                                 .child(
                                                     h_flex()
+                                                        .w_full()
+                                                        .min_w_0()
                                                         .gap(px(8.0))
                                                         .items_center()
                                                         .child(
-                                                            div().flex_1().child(
+                                                            div().flex_1().min_w_0().child(
                                                                 Input::new(&deepl_key_inp)
                                                                     .mask_toggle()
                                                                     .cleanable(true),
@@ -5846,6 +6416,7 @@ impl SettingsAppView {
                                                                     BTN_H_STANDARD,
                                                                 )
                                                                 .outline()
+                                                                .flex_shrink_0()
                                                                 .icon(t3k_btn_icon("trash-2"))
                                                                 .on_click(cx.listener(
                                                                     move |this, _, window, cx| {
@@ -5872,16 +6443,21 @@ impl SettingsAppView {
                                         )
                                         .child(
                                             v_flex()
+                                                .w_full()
+                                                .min_w_0()
                                                 .gap(px(4.0))
                                                 .child(
                                                     div()
                                                         .text_size(px(12.0))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_secondary)
-                                                        .child("DeepL Endpoint（可选，留空自动识别 Free/Pro）"),
+                                                        .child("DeepL 接口地址（可选，留空自动识别免费版 / 专业版）"),
                                                 )
                                                 .child(
-                                                    Input::new(&deepl_ep_inp).cleanable(true),
+                                                    div()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .child(Input::new(&deepl_ep_inp).cleanable(true)),
                                                 ),
                                         )
                                         .into_any_element()
@@ -6150,7 +6726,10 @@ impl SettingsAppView {
                                                     pal,
                                                 ))
                                                 .when(!used.is_empty(), |r| {
-                                                    r.child(inline_code_pill(used, pal))
+                                                    r.child(inline_code_pill(
+                                                        friendly_translate_provider_label(&used),
+                                                        pal,
+                                                    ))
                                                 })
                                                 .when_some(elapsed.filter(|&e| e >= 0), |r, ms| {
                                                     r.child(inline_code_pill(
@@ -6182,9 +6761,10 @@ impl SettingsAppView {
             )
     }
 
-    /// 通用模型下载实时进度条组件（真实比例条 + 阶段 + 镜像域名 + MB/s）
+    /// 通用模型下载实时进度条组件（真实比例条 + 阶段 + 镜像地址 Tooltip + MB/s）
     fn render_model_download_progress(
         &self,
+        id_tag: &str,
         ms: &Value,
         default_file: &str,
         pal: GpuiPalette,
@@ -6205,6 +6785,8 @@ impl SettingsAppView {
             .unwrap_or(0);
         let mirror_host = ms
             .get("activeMirrorHost")
+            .or_else(|| ms.get("activeMirrorUrl"))
+            .or_else(|| ms.get("downloadUrl"))
             .and_then(Value::as_str)
             .unwrap_or("");
         let mirror_idx = ms.get("mirrorIndex").and_then(Value::as_i64).unwrap_or(0);
@@ -6226,7 +6808,7 @@ impl SettingsAppView {
                     "当前节点较慢，正在切换备用镜像...".to_string()
                 }
             }
-            "verifying" => "正在校验离线模型 SHA-256 完整性...".to_string(),
+            "verifying" => "正在校验离线模型完整性...".to_string(),
             _ => {
                 if !cur_file.is_empty() {
                     format!("正在下载：{cur_file}")
@@ -6237,7 +6819,7 @@ impl SettingsAppView {
         };
 
         let left_label = if !mirror_host.is_empty() && !matches!(phase, "probing" | "verifying") {
-            format!("{stage_text} · 镜像：{mirror_host}")
+            format!("{stage_text} · 下载地址：{mirror_host}")
         } else {
             stage_text
         };
@@ -6259,6 +6841,7 @@ impl SettingsAppView {
 
         v_flex()
             .w_full()
+            .min_w_0()
             .gap(px(5.0))
             .pt(px(4.0))
             .child(
@@ -6279,18 +6862,23 @@ impl SettingsAppView {
             .child(
                 h_flex()
                     .w_full()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
-                    .flex_wrap()
                     .gap(px(8.0))
                     .child(
-                        div()
-                            .text_size(px(11.8))
-                            .text_color(pal.text_muted)
-                            .child(left_label),
+                        truncated_text_with_tooltip(
+                            SharedString::from(format!("ocr-dl-prog-{id_tag}")),
+                            left_label,
+                            11.8,
+                            FontWeight::MEDIUM,
+                            pal.text_muted,
+                        )
+                        .flex_1(),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_size(px(11.8))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.accent_text)
@@ -6299,7 +6887,7 @@ impl SettingsAppView {
             )
     }
 
-    /// OCR Tab 3 (`models`): 核心模型 + Server + MI-GAN 修补 + 4 小语种扩展包 + 380ms 防串台进度条
+    /// OCR Tab 3 (`models`): 核心模型 + Server + MI-GAN 修补 + 4 小语种扩展包 + 联动预警 + 380ms 进度条
     fn render_ocr_models_workbench(
         &mut self,
         pal: GpuiPalette,
@@ -6313,6 +6901,18 @@ impl SettingsAppView {
             .unwrap_or(&self.ocr_status)
             .clone();
         let inpaint = self.inpaint_status.clone();
+
+        let ocr_dom = self.domains.get("ocr");
+        let engine_cfg = ocr_dom
+            .and_then(|v| v.get("engine"))
+            .and_then(Value::as_str)
+            .unwrap_or("auto")
+            .to_string();
+        let script_mode_cfg = ocr_dom
+            .and_then(|v| v.get("scriptMode"))
+            .and_then(Value::as_str)
+            .unwrap_or("auto")
+            .to_string();
 
         let mobile_ok = ms.get("installed").and_then(Value::as_bool).unwrap_or(false);
         let server_ok = ms
@@ -6415,14 +7015,132 @@ impl SettingsAppView {
             .map(|m| pack_states.get(m.id).map(|v| v.2).unwrap_or(m.est_bytes))
             .sum();
 
+        // 联动预警判定：强制离线 PP-OCRv6 但未下载基础模型，或所选小语种路由尚未安装
+        let offline_core_missing =
+            matches!(engine_cfg.as_str(), "paddle" | "ppocr_v4" | "ppocr") && !mobile_ok;
+        let missing_script_pack =
+            if !script_mode_cfg.is_empty() && !script_mode_cfg.eq_ignore_ascii_case("auto") {
+                OCR_SCRIPT_PACK_CATALOG.iter().find(|m| {
+                    m.id.eq_ignore_ascii_case(&script_mode_cfg)
+                        && !pack_states.get(m.id).map(|v| v.0).unwrap_or(false)
+                })
+            } else {
+                None
+            };
+        let dl_script_label = OCR_SCRIPT_PACK_CATALOG
+            .iter()
+            .find(|m| m.id.eq_ignore_ascii_case(&dl_script_id))
+            .map(|m| m.name.to_string())
+            .unwrap_or_else(|| "小语种扩展包".to_string());
+
         v_flex()
             .gap(px(14.0))
+            // ── 联动高亮预警 1：已选离线 PP-OCRv6 但基础模型未下载 ────────
+            .when(offline_core_missing, |col| {
+                col.child(
+                    notice_banner(
+                        "circle-alert",
+                        pal.warning,
+                        "已选择离线 PP-OCRv6 引擎，但基础模型尚未下载",
+                        "请先下载约 30 MB 离线基础模型（Mobile），否则截屏识字将无法使用本地高精度推理。",
+                        pal,
+                    )
+                    .items_center()
+                    .child(
+                        std_button(
+                            "ocr-warn-dl-mobile",
+                            if dl_mobile {
+                                "正在下载..."
+                            } else {
+                                "立即下载基础模型"
+                            },
+                            BTN_H_COMPACT,
+                        )
+                        .primary()
+                        .flex_shrink_0()
+                        .disabled(any_ocr_dl)
+                        .icon(t3k_btn_icon("download"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.call_rpc_media_cb(
+                                "ocr.downloadModel",
+                                json!({ "tier": "mobile" }),
+                                5000,
+                                window,
+                                cx,
+                                |view, resp, _, cx| {
+                                    if let Some(m) = resp.get("modelStatus").cloned() {
+                                        if let Some(obj) = view.ocr_status.as_object_mut() {
+                                            obj.insert("modelStatus".into(), m);
+                                        }
+                                    }
+                                    view.toast_text = Some((
+                                        "已开始下载 PP-OCRv6 轻量基础模型 (~30 MB)".into(),
+                                        false,
+                                    ));
+                                    view.ensure_ocr_model_poll_running(cx);
+                                },
+                            );
+                        })),
+                    ),
+                )
+            })
+            // ── 联动高亮预警 2：已选小语种识别路由但对应语种包尚未安装 ───────
+            .when_some(missing_script_pack, |col, meta| {
+                let pack_id = meta.id;
+                let pack_name = meta.name;
+                col.child(
+                    notice_banner(
+                        "circle-alert",
+                        pal.warning,
+                        format!("当前已选择「{pack_name}」路由，但该语种包尚未安装"),
+                        "点击右侧一键安装即可解锁对应小语种高精度离线识字。",
+                        pal,
+                    )
+                    .items_center()
+                    .child(
+                        std_button(
+                            "ocr-warn-dl-script",
+                            if dl_script { "正在下载..." } else { "立即一键安装" },
+                            BTN_H_COMPACT,
+                        )
+                        .primary()
+                        .flex_shrink_0()
+                        .disabled(any_ocr_dl)
+                        .icon(t3k_btn_icon("download"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.call_rpc_media_cb(
+                                "ocr.downloadScriptPack",
+                                json!({ "packId": pack_id }),
+                                5000,
+                                window,
+                                cx,
+                                move |view, resp, _, cx| {
+                                    if let Some(m) = resp.get("modelStatus").cloned() {
+                                        if let Some(obj) = view.ocr_status.as_object_mut() {
+                                            obj.insert("modelStatus".into(), m);
+                                        }
+                                    }
+                                    view.toast_text = Some((
+                                        format!("已启动 {pack_name} 后台下载"),
+                                        false,
+                                    ));
+                                    view.ensure_ocr_model_poll_running(cx);
+                                },
+                            );
+                        })),
+                    ),
+                )
+            })
             // ── 卡片 1：核心与增强离线 AI 模型 ──────────────────────────────
             .child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap(px(8.0))
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
@@ -6433,6 +7151,7 @@ impl SettingsAppView {
                                 r.child(
                                     std_button("ocr-open-model-dir", "打开模型目录", BTN_H_COMPACT)
                                         .ghost()
+                                        .flex_shrink_0()
                                         .icon(t3k_btn_icon("folder-open"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.invoke_host_action(
@@ -6445,6 +7164,27 @@ impl SettingsAppView {
                                 )
                             }),
                     )
+                    .when(!ocr_model_dir.is_empty(), |col| {
+                        col.child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .px(px(2.0))
+                                .gap(px(5.0))
+                                .items_center()
+                                .child(lucide_svg("folder", 12.5).text_color(pal.text_muted))
+                                .child(
+                                    truncated_text_with_tooltip(
+                                        "ocr-model-dir-path",
+                                        format!("本地存储目录：{ocr_model_dir}"),
+                                        11.8,
+                                        FontWeight::MEDIUM,
+                                        pal.text_muted,
+                                    )
+                                    .flex_1(),
+                                ),
+                        )
+                    })
                     .child(
                         elevated_card(pal)
                             .overflow_hidden()
@@ -6452,11 +7192,14 @@ impl SettingsAppView {
                             .child(
                                 v_flex()
                                     .w_full()
+                                    .min_w_0()
                                     .px(px(16.0))
                                     .py(px(13.0))
                                     .gap(px(8.0))
                                     .child(
                                         h_flex()
+                                            .w_full()
+                                            .min_w_0()
                                             .items_center()
                                             .justify_between()
                                             .flex_wrap()
@@ -6464,7 +7207,7 @@ impl SettingsAppView {
                                             .child(
                                                 v_flex()
                                                     .flex_1()
-                                                    .min_w(px(230.0))
+                                                    .min_w_0()
                                                     .gap(px(3.0))
                                                     .child(
                                                         h_flex()
@@ -6499,12 +7242,14 @@ impl SettingsAppView {
                                                     .child(
                                                         div()
                                                             .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child("体积约 30 MB · 内置 50 种语言（中英日及拉丁语系），毫秒级高精度离线识字"),
                                                     ),
                                             )
                                             .child(
                                                 h_flex()
+                                                    .flex_shrink_0()
                                                     .gap(px(6.0))
                                                     .when(dl_mobile, |r| {
                                                         r.child(
@@ -6514,6 +7259,7 @@ impl SettingsAppView {
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
+                                                            .flex_shrink_0()
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "ocr.cancelModelDownload",
@@ -6537,6 +7283,7 @@ impl SettingsAppView {
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .primary()
+                                                            .flex_shrink_0()
                                                             .disabled(any_ocr_dl)
                                                             .icon(t3k_btn_icon("download"))
                                                             .on_click(cx.listener(
@@ -6578,6 +7325,7 @@ impl SettingsAppView {
                                     )
                                     .when(dl_mobile, |col| {
                                         col.child(self.render_model_download_progress(
+                                            "mobile",
                                             &ms,
                                             "PP-OCRv6 Mobile",
                                             pal,
@@ -6588,6 +7336,7 @@ impl SettingsAppView {
                             .child(
                                 v_flex()
                                     .w_full()
+                                    .min_w_0()
                                     .px(px(16.0))
                                     .py(px(13.0))
                                     .border_t_1()
@@ -6595,6 +7344,8 @@ impl SettingsAppView {
                                     .gap(px(8.0))
                                     .child(
                                         h_flex()
+                                            .w_full()
+                                            .min_w_0()
                                             .items_center()
                                             .justify_between()
                                             .flex_wrap()
@@ -6602,7 +7353,7 @@ impl SettingsAppView {
                                             .child(
                                                 v_flex()
                                                     .flex_1()
-                                                    .min_w(px(230.0))
+                                                    .min_w_0()
                                                     .gap(px(3.0))
                                                     .child(
                                                         h_flex()
@@ -6631,12 +7382,14 @@ impl SettingsAppView {
                                                     .child(
                                                         div()
                                                             .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child("体积约 73 MB · 面向复杂多栏排版、密集表格与低清截图的高精度增强包"),
                                                     ),
                                             )
                                             .child(
                                                 h_flex()
+                                                    .flex_shrink_0()
                                                     .gap(px(6.0))
                                                     .when(dl_server, |r| {
                                                         r.child(
@@ -6646,6 +7399,7 @@ impl SettingsAppView {
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
+                                                            .flex_shrink_0()
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "ocr.cancelModelDownload",
@@ -6665,6 +7419,7 @@ impl SettingsAppView {
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
+                                                            .flex_shrink_0()
                                                             .disabled(any_ocr_dl)
                                                             .icon(t3k_btn_icon("download"))
                                                             .on_click(cx.listener(
@@ -6710,6 +7465,7 @@ impl SettingsAppView {
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
+                                                            .flex_shrink_0()
                                                             .disabled(any_ocr_dl)
                                                             .icon(t3k_btn_icon("trash-2"))
                                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -6727,16 +7483,18 @@ impl SettingsAppView {
                                     )
                                     .when(dl_server, |col| {
                                         col.child(self.render_model_download_progress(
+                                            "server",
                                             &ms,
                                             "PP-OCRv6 Server",
                                             pal,
                                         ))
                                     }),
                             )
-                            // 3. AI 局部修补模型 (migan_pipeline_v2.onnx · ~27 MB)
+                            // 3. AI 局部修补模型 (MI-GAN v2 · ~27 MB)
                             .child(
                                 v_flex()
                                     .w_full()
+                                    .min_w_0()
                                     .px(px(16.0))
                                     .py(px(13.0))
                                     .border_t_1()
@@ -6744,6 +7502,8 @@ impl SettingsAppView {
                                     .gap(px(8.0))
                                     .child(
                                         h_flex()
+                                            .w_full()
+                                            .min_w_0()
                                             .items_center()
                                             .justify_between()
                                             .flex_wrap()
@@ -6751,7 +7511,7 @@ impl SettingsAppView {
                                             .child(
                                                 v_flex()
                                                     .flex_1()
-                                                    .min_w(px(230.0))
+                                                    .min_w_0()
                                                     .gap(px(3.0))
                                                     .child(
                                                         h_flex()
@@ -6762,7 +7522,7 @@ impl SettingsAppView {
                                                                 div()
                                                                     .text_size(px(13.2))
                                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                                    .child("AI 局部修补模型 (migan_pipeline_v2.onnx)"),
+                                                                    .child("AI 局部背景修补模型 (MI-GAN v2)"),
                                                             )
                                                             .child(if dl_inpaint {
                                                                 pulsing_status_pill(
@@ -6788,12 +7548,26 @@ impl SettingsAppView {
                                                     .child(
                                                         div()
                                                             .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child("体积约 27 MB · 用于复杂照片/海报背景的原位译图与贴图改字无痕背景补全"),
-                                                    ),
+                                                    )
+                                                    .when(!inpaint_dir.is_empty() && inpaint_ok, |c| {
+                                                        c.child(
+                                                            truncated_text_with_tooltip(
+                                                                "ocr-inpaint-dir-path",
+                                                                format!("存储路径：{inpaint_dir}"),
+                                                                11.8,
+                                                                FontWeight::MEDIUM,
+                                                                pal.text_muted,
+                                                            )
+                                                            .w_full(),
+                                                        )
+                                                    }),
                                             )
                                             .child(
                                                 h_flex()
+                                                    .flex_shrink_0()
                                                     .gap(px(6.0))
                                                     .when(!inpaint_dir.is_empty() && inpaint_ok, |r| {
                                                         let idir = inpaint_dir.clone();
@@ -6804,6 +7578,7 @@ impl SettingsAppView {
                                                                 "打开修补模型目录",
                                                                 BTN_H_COMPACT,
                                                             )
+                                                            .flex_shrink_0()
                                                             .on_click(cx.listener(
                                                                 move |this, _, _, cx| {
                                                                     this.invoke_host_action(
@@ -6824,6 +7599,7 @@ impl SettingsAppView {
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
+                                                            .flex_shrink_0()
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "capture.cancelInpaintModelDownload",
@@ -6843,6 +7619,7 @@ impl SettingsAppView {
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
+                                                            .flex_shrink_0()
                                                             .icon(t3k_btn_icon("download"))
                                                             .on_click(cx.listener(
                                                                 |this, _, window, cx| {
@@ -6878,6 +7655,7 @@ impl SettingsAppView {
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
+                                                            .flex_shrink_0()
                                                             .icon(t3k_btn_icon("trash-2"))
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.invoke_host_action_and_refresh(
@@ -6894,8 +7672,9 @@ impl SettingsAppView {
                                     )
                                     .when(dl_inpaint, |col| {
                                         col.child(self.render_model_download_progress(
+                                            "inpaint",
                                             &inpaint,
-                                            "migan_pipeline_v2.onnx",
+                                            "AI 局部修补模型 (MI-GAN v2)",
                                             pal,
                                         ))
                                     })
@@ -6979,6 +7758,7 @@ impl SettingsAppView {
                             .child(if dl_script {
                                 std_button("ocr-cancel-script", "取消下载", BTN_H_COMPACT)
                                     .outline()
+                                    .flex_shrink_0()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.invoke_host_action_and_refresh(
                                             "ocr.cancelModelDownload",
@@ -6999,6 +7779,7 @@ impl SettingsAppView {
                                     BTN_H_COMPACT,
                                 )
                                 .outline()
+                                .flex_shrink_0()
                                 .disabled(any_ocr_dl)
                                 .icon(t3k_btn_icon("download"))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -7029,8 +7810,9 @@ impl SettingsAppView {
                     )
                     .when(dl_script, |col| {
                         col.child(self.render_model_download_progress(
+                            "script",
                             &ms,
-                            &format!("小语种包 ({dl_script_id})"),
+                            &dl_script_label,
                             pal,
                         ))
                     })
@@ -7103,9 +7885,11 @@ impl SettingsAppView {
                                                         format!("{pct_ocr}%"),
                                                         pal,
                                                     )
+                                                    .flex_shrink_0()
                                                     .into_any_element()
                                                 } else if inst {
                                                     h_flex()
+                                                        .flex_shrink_0()
                                                         .gap(px(5.0))
                                                         .items_center()
                                                         .child(status_pill(
@@ -7122,6 +7906,7 @@ impl SettingsAppView {
                                                                 "卸载此小语种包",
                                                                 BTN_H_COMPACT,
                                                             )
+                                                            .flex_shrink_0()
                                                             .disabled(any_ocr_dl)
                                                             .on_click(cx.listener(
                                                                 move |this, _, _, cx| {
@@ -7143,6 +7928,7 @@ impl SettingsAppView {
                                                         BTN_H_COMPACT,
                                                     )
                                                     .outline()
+                                                    .flex_shrink_0()
                                                     .disabled(any_ocr_dl)
                                                     .icon(t3k_btn_icon("download"))
                                                     .on_click(cx.listener(
@@ -7257,10 +8043,37 @@ impl SettingsAppView {
             .and_then(|v| v.get("windowPositionMode"))
             .and_then(Value::as_str)
             .unwrap_or("follow_mouse");
-        let pos_mode_zh = match pos_mode {
-            "fixed" => "固定锚点坐标",
-            "remember_last" => "记住上次位置",
-            _ => "跟随当前鼠标屏幕",
+        let is_fixed_pos_mode = pos_mode == "fixed";
+
+        let hk_dom = self.domains.get("hotkeys");
+        let read_queue_hk = |hk_name: &str, clip_field: &str, fallback: &str| -> String {
+            hk_dom
+                .and_then(|h| h.get(hk_name))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    clip_dom
+                        .and_then(|c| c.get(clip_field))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or(fallback)
+                .to_string()
+        };
+        let hk_q_record = read_queue_hk(
+            "Toggle Paste Queue Recording",
+            "pasteQueueRecordHotkey",
+            "Alt+Shift+Q",
+        );
+        let hk_q_next = read_queue_hk("Paste Queue Next", "pasteQueuePasteHotkey", "Alt+Q");
+        let hk_q_autofill = read_queue_hk("Paste Queue Auto-Fill Tab", "pasteQueueAutoFillHotkey", "");
+
+        let autofill_step_desc = if hk_q_autofill.is_empty() {
+            "3. 一键 Tab 自动填表：点悬浮胶囊（或在下方绑定快捷键）自动连续填表".to_string()
+        } else {
+            format!("3. 一键 Tab 自动填表：按 {hk_q_autofill} 或点悬浮胶囊自动连续填表")
         };
 
         v_flex()
@@ -7277,7 +8090,7 @@ impl SettingsAppView {
                     .child(metric_tile("已捕获图片", format!("{images} 张"), None, false, pal))
                     .child(metric_tile("本地数据库体积", format_bytes_human(db_bytes), None, false, pal)),
             )
-            // 粘贴队列 3 步指引 + Windows 隐私安全避让微横幅
+            // 粘贴队列 3 步递进指引（动态读取真实热键） + Windows 隐私安全避让微横幅
             .child(
                 div()
                     .w_full()
@@ -7298,12 +8111,17 @@ impl SettingsAppView {
                             .border_color(pal.border_hairline)
                             .gap(px(8.0))
                             .items_start()
-                            .child(lucide_svg("info", 14.5).flex_shrink_0().mt(px(1.5)).text_color(pal.accent_text))
+                            .child(
+                                lucide_svg("info", 14.5)
+                                    .flex_shrink_0()
+                                    .mt(px(1.5))
+                                    .text_color(pal.accent_text),
+                            )
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap(px(2.0))
+                                    .gap(px(3.0))
                                     .child(
                                         div()
                                             .text_size(px(12.2))
@@ -7313,9 +8131,12 @@ impl SettingsAppView {
                                     .child(
                                         div()
                                             .text_size(px(11.8))
+                                            .font_weight(FontWeight::MEDIUM)
                                             .line_height(px(17.5))
                                             .text_color(pal.text_muted)
-                                            .child("① Alt+Shift+Q 录制并依次 Ctrl+C 收集多项 → ② Alt+Q 顺序粘贴（不影响正常 Ctrl+V）→ ③ 或点悬浮胶囊一键 Tab 自动填表"),
+                                            .child(format!(
+                                                "1. 开启队列连续录制：按 {hk_q_record} 并依次 Ctrl+C 收集多项 → 2. 顺序粘贴下一项：按 {hk_q_next} 逐条粘贴（不影响正常 Ctrl+V）→ {autofill_step_desc}"
+                                            )),
                                     ),
                             ),
                     )
@@ -7331,7 +8152,12 @@ impl SettingsAppView {
                             .border_color(pal.border_hairline)
                             .gap(px(8.0))
                             .items_start()
-                            .child(lucide_svg("shield", 14.5).flex_shrink_0().mt(px(1.5)).text_color(pal.success))
+                            .child(
+                                lucide_svg("shield", 14.5)
+                                    .flex_shrink_0()
+                                    .mt(px(1.5))
+                                    .text_color(pal.success),
+                            )
                             .child(
                                 v_flex()
                                     .flex_1()
@@ -7346,6 +8172,7 @@ impl SettingsAppView {
                                     .child(
                                         div()
                                             .text_size(px(11.8))
+                                            .font_weight(FontWeight::MEDIUM)
                                             .line_height(px(17.5))
                                             .text_color(pal.text_muted)
                                             .child("原生遵循 Windows 系统剪贴板隐私保护规范，自动避让 1Password / Bitwarden / KeePass 等密码软件"),
@@ -7353,69 +8180,157 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // 窗口固定锚点状态摘要 + 全量动作栏
+            // 仅当定位策略为「固定坐标」时才展示固定窗口坐标锚点与一键捕获卡片，消除与底部定位选项的上下撕裂
+            .when(is_fixed_pos_mode, |col| {
+                col.child(
+                    elevated_card(pal)
+                        .p(px(15.0))
+                        .gap(px(11.0))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    h_flex()
+                                        .gap(px(7.0))
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(
+                                            lucide_svg("monitor", 14.5).text_color(pal.accent_text),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("固定窗口坐标锚点与一键捕获"),
+                                        )
+                                        .child(status_pill(
+                                            if has_fixed_anchor {
+                                                pal.success
+                                            } else {
+                                                pal.text_muted
+                                            },
+                                            if has_fixed_anchor {
+                                                "已记录固定锚点"
+                                            } else {
+                                                "尚未捕获锚点"
+                                            },
+                                            pal,
+                                        )),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap(px(5.0))
+                                        .flex_wrap()
+                                        .items_center()
+                                        .when(has_fixed_anchor, |r| {
+                                            r.when(!fixed_mon.is_empty(), |rr| {
+                                                rr.child(inline_code_pill(fixed_mon.clone(), pal))
+                                            })
+                                            .child(inline_code_pill(
+                                                format!("坐标 ({fixed_x}, {fixed_y})"),
+                                                pal,
+                                            ))
+                                            .child(inline_code_pill(
+                                                format!("{win_w}×{win_h} dp"),
+                                                pal,
+                                            ))
+                                        }),
+                                ),
+                        )
+                        .child(flat_divider(pal))
+                        .child(
+                            h_flex()
+                                .gap(px(6.0))
+                                .flex_wrap()
+                                .child(
+                                    std_button("clip-cap-pos", "捕获当前位置", BTN_H_STANDARD)
+                                        .primary()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("pin"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.call_rpc_media_cb(
+                                                "clipboard.captureFixedPlacement",
+                                                json!({}),
+                                                5000,
+                                                window,
+                                                cx,
+                                                |view, resp, _, cx| {
+                                                    if let Some(s) = resp.get("settings") {
+                                                        if let Some(obj) = s.as_object() {
+                                                            let dom = view
+                                                                .domains
+                                                                .entry("clipboard".to_string())
+                                                                .or_insert_with(|| json!({}));
+                                                            for (k, v) in obj {
+                                                                write_dotted_value(
+                                                                    dom,
+                                                                    k,
+                                                                    v.clone(),
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                    let captured = resp
+                                                        .get("captured")
+                                                        .and_then(Value::as_bool)
+                                                        .unwrap_or(false);
+                                                    if captured {
+                                                        view.toast_text = Some((
+                                                            "已将当前剪贴板窗口位置与尺寸记录为固定锚点"
+                                                                .into(),
+                                                            false,
+                                                        ));
+                                                        view.fetch_domain_for_page("clipboard", cx);
+                                                    } else {
+                                                        view.invoke_host_action(
+                                                            "clipboard.showWindow",
+                                                            json!({}),
+                                                            "已为您打开剪贴板窗口，请拖动到目标位置后再次点击捕获".into(),
+                                                            cx,
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    std_button("clip-rst-pos", "重置弹出位置", BTN_H_STANDARD)
+                                        .outline()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon("rotate-ccw"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.invoke_host_action_and_refresh(
+                                                "clipboard.resetPlacement",
+                                                json!({}),
+                                                "已重置剪贴板多屏位置锚点与默认尺寸",
+                                                "clipboard",
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        ),
+                )
+            })
+            // 常用操作与历史数据维护栏
             .child(
                 elevated_card(pal)
-                    .p(px(15.0))
-                    .gap(px(11.0))
+                    .p(px(14.0))
                     .child(
                         h_flex()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .child(
-                                h_flex()
-                                    .gap(px(7.0))
-                                    .items_center()
-                                    .flex_wrap()
-                                    .child(lucide_svg("monitor", 14.5).text_color(pal.accent_text))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("窗口固定锚点状态摘要"),
-                                    )
-                                    .child(status_pill(
-                                        if has_fixed_anchor {
-                                            pal.success
-                                        } else {
-                                            pal.text_muted
-                                        },
-                                        if has_fixed_anchor {
-                                            "已记录固定锚点"
-                                        } else {
-                                            "尚未捕获锚点"
-                                        },
-                                        pal,
-                                    )),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(5.0))
-                                    .flex_wrap()
-                                    .items_center()
-                                    .child(inline_code_pill(format!("策略：{pos_mode_zh}"), pal))
-                                    .when(has_fixed_anchor, |r| {
-                                        r.when(!fixed_mon.is_empty(), |rr| {
-                                            rr.child(inline_code_pill(fixed_mon.clone(), pal))
-                                        })
-                                        .child(inline_code_pill(
-                                            format!("坐标 ({fixed_x}, {fixed_y})"),
-                                            pal,
-                                        ))
-                                        .child(inline_code_pill(format!("{win_w}×{win_h} dp"), pal))
-                                    }),
-                            ),
-                    )
-                    .child(flat_divider(pal))
-                    .child(
-                        h_flex()
+                            .w_full()
+                            .min_w_0()
                             .gap(px(6.0))
                             .flex_wrap()
+                            .items_center()
                             .child(
                                 std_button("clip-open-now", "立即呼出历史剪贴板", BTN_H_STANDARD)
                                     .primary()
+                                    .flex_shrink_0()
                                     .icon(t3k_btn_icon("clipboard-list"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.invoke_host_action(
@@ -7427,68 +8342,9 @@ impl SettingsAppView {
                                     })),
                             )
                             .child(
-                                std_button("clip-cap-pos", "捕获当前位置", BTN_H_STANDARD)
-                                    .outline()
-                                    .icon(t3k_btn_icon("pin"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.call_rpc_media_cb(
-                                            "clipboard.captureFixedPlacement",
-                                            json!({}),
-                                            5000,
-                                            window,
-                                            cx,
-                                            |view, resp, _, cx| {
-                                                if let Some(s) = resp.get("settings") {
-                                                    if let Some(obj) = s.as_object() {
-                                                        let dom = view
-                                                            .domains
-                                                            .entry("clipboard".to_string())
-                                                            .or_insert_with(|| json!({}));
-                                                        for (k, v) in obj {
-                                                            write_dotted_value(dom, k, v.clone());
-                                                        }
-                                                    }
-                                                }
-                                                let captured = resp
-                                                    .get("captured")
-                                                    .and_then(Value::as_bool)
-                                                    .unwrap_or(false);
-                                                if captured {
-                                                    view.toast_text = Some((
-                                                        "已将当前剪贴板窗口位置与尺寸记录为固定锚点".into(),
-                                                        false,
-                                                    ));
-                                                    view.fetch_domain_for_page("clipboard", cx);
-                                                } else {
-                                                    // 自动呼出剪贴板窗方便用户拖动定位
-                                                    view.invoke_host_action(
-                                                        "clipboard.showWindow",
-                                                        json!({}),
-                                                        "已为您打开剪贴板窗口，请拖动到目标位置后再次点击捕获".into(),
-                                                        cx,
-                                                    );
-                                                }
-                                            },
-                                        );
-                                    })),
-                            )
-                            .child(
-                                std_button("clip-rst-pos", "重置弹出位置", BTN_H_STANDARD)
-                                    .outline()
-                                    .icon(t3k_btn_icon("rotate-ccw"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.invoke_host_action_and_refresh(
-                                            "clipboard.resetPlacement",
-                                            json!({}),
-                                            "已重置剪贴板多屏位置锚点与默认尺寸",
-                                            "clipboard",
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
                                 std_button("clip-open-dir", "打开数据目录", BTN_H_STANDARD)
                                     .ghost()
+                                    .flex_shrink_0()
                                     .icon(t3k_btn_icon("folder-open"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.invoke_host_action(
@@ -7502,6 +8358,7 @@ impl SettingsAppView {
                             .child(
                                 std_button("clip-clear-unpinned", "清空非置顶", BTN_H_STANDARD)
                                     .outline()
+                                    .flex_shrink_0()
                                     .disabled(total <= pinned)
                                     .icon(t3k_btn_icon("trash-2"))
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -7549,12 +8406,13 @@ impl SettingsAppView {
                                     BTN_H_STANDARD,
                                 )
                                 .danger()
+                                .flex_shrink_0()
                                 .disabled(total == 0)
                                 .icon(t3k_btn_icon("trash-2"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_confirm_modal(
                                         "确认清空全部剪贴板历史（含置顶）？",
-                                        "此操作将永久删除 SQLite 数据库中的全部文本、图片与已置顶收藏条目，且不可恢复。",
+                                        "此操作将永久删除本地历史数据库中的全部文本、图片与已置顶收藏条目，且不可恢复。",
                                         "确认全部清空",
                                         true,
                                         "clipboard.clearHistory",
@@ -7581,6 +8439,40 @@ impl SettingsAppView {
     ) -> impl IntoElement {
         // 底座遗留单行输入框字段已由多行 Textarea（te-body-area）接管，保留读取以避免跨文件 dead_code 告警
         let _ = &self.te_replacement_input;
+
+        // 消费原生窗口拾取器 / 屏幕准星抓窗返回结果 (`picked_app:te_excl`)，自动去重追加至 excludedProcesses 并持久化
+        if let Some(proc_raw) = self.ui_strings.remove("picked_app:te_excl") {
+            let norm = normalize_exe_name(&proc_raw);
+            if !norm.is_empty() {
+                let mut cur = extract_string_list(
+                    self.domains
+                        .get("text_expander")
+                        .and_then(|d| d.get("excludedProcesses")),
+                );
+                let added = !cur.iter().any(|x| x.eq_ignore_ascii_case(&norm));
+                if added {
+                    cur.push(norm.clone());
+                }
+                let dom = self
+                    .domains
+                    .entry("text_expander".to_string())
+                    .or_insert_with(|| json!({}));
+                write_dotted_value(dom, "excludedProcesses", json!(cur.clone()));
+                self.invoke_host_action_and_refresh(
+                    "textExpander.updateSettings",
+                    json!({ "excludedProcesses": cur }),
+                    if added {
+                        format!("已将 {norm} 加入快捷短语排除应用名单")
+                    } else {
+                        format!("{norm} 已在快捷短语排除名单中")
+                    },
+                    "text_expander",
+                    cx,
+                );
+            }
+        }
+
+        let is_simple_mode = matches!(self.view_mode, SettingsViewMode::Simple);
         let body_area = self.get_or_create_textarea(
             "te-body-area",
             "输入展开后的多行正文，支持点击下方 15 枚真实动态宏一键插入...",
@@ -7641,7 +8533,20 @@ impl SettingsAppView {
             .ui_flags
             .get("te_sandbox_collapsed")
             .copied()
-            .unwrap_or(false);
+            .unwrap_or(is_simple_mode);
+        let macros_collapsed = self
+            .ui_flags
+            .get("te_macros_collapsed")
+            .copied()
+            .unwrap_or(is_simple_mode);
+
+        let te_dom = self.domains.get("text_expander");
+        let auto_exclude_sensitive = te_dom
+            .and_then(|v| v.get("autoExcludeSensitiveApps"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let custom_excluded_procs =
+            extract_string_list(te_dom.and_then(|v| v.get("excludedProcesses")));
 
         let q = self.te_filter.trim().to_ascii_lowercase();
         let filtered: Vec<Value> = self
@@ -8220,66 +9125,118 @@ impl SettingsAppView {
                                         .into_any_element()
                                 }),
                         )
-                        // 15 枚 100% 真实有效动态宏（分组展示）
+                        // 15 枚 100% 真实有效动态宏（Simple 模式下默认折叠为一键展开胶囊，突出正文编辑器）
                         .child(
                             v_flex()
+                                .w_full()
+                                .min_w_0()
                                 .gap(px(8.0))
                                 .child(
                                     h_flex()
+                                        .w_full()
+                                        .min_w_0()
                                         .items_center()
                                         .justify_between()
                                         .flex_wrap()
                                         .gap(px(6.0))
                                         .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_secondary)
-                                                .child("15 枚内置动态宏（点击插入到展开正文）："),
+                                            h_flex()
+                                                .gap(px(6.0))
+                                                .items_center()
+                                                .flex_wrap()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(pal.text_secondary)
+                                                        .child("15 枚内置动态宏（点击插入到展开正文）"),
+                                                )
+                                                .when(!macros_collapsed, |r| {
+                                                    r.child(
+                                                        div()
+                                                            .text_size(px(11.8))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.text_muted)
+                                                            .child("支持任意天偏移：如 {{date+7d}} / {{date-30d}}"),
+                                                    )
+                                                }),
                                         )
                                         .child(
-                                            div()
-                                                .text_size(px(11.8))
-                                                .text_color(pal.text_muted)
-                                                .child("支持任意天偏移：如 {{date+7d}} / {{date-30d}}"),
-                                        ),
-                                )
-                                .children(macro_groups.iter().enumerate().map(|(gi, gname)| {
-                                    let items: Vec<_> = REAL_TEXT_EXPANDER_MACROS
-                                        .iter()
-                                        .filter(|m| m.group == *gname)
-                                        .collect();
-                                    h_flex()
-                                        .gap(px(5.0))
-                                        .flex_wrap()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .min_w(px(74.0))
-                                                .text_size(px(11.8))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(pal.text_muted)
-                                                .child(format!("{gname}：")),
-                                        )
-                                        .children(items.into_iter().enumerate().map(|(mi, m)| {
-                                            let tok = m.token;
-                                            let area_ins = body_for_macros.clone();
                                             std_button(
-                                                SharedString::from(format!("te-rmac-{gi}-{mi}")),
-                                                format!("{} {}", m.token, m.label),
+                                                "te-macros-toggle",
+                                                if macros_collapsed {
+                                                    "展开 15 枚动态宏速查"
+                                                } else {
+                                                    "收起速查"
+                                                },
                                                 BTN_H_COMPACT,
                                             )
                                             .outline()
-                                            .on_click(cx.listener(move |_, _, window, cx| {
-                                                let cur = area_ins.read(cx).value().to_string();
-                                                let next = format!("{cur}{tok}");
-                                                area_ins.update(cx, |s, cx| {
-                                                    s.set_value(next, window, cx)
-                                                });
-                                                cx.notify();
+                                            .flex_shrink_0()
+                                            .icon(t3k_btn_icon(if macros_collapsed {
+                                                "chevron-down"
+                                            } else {
+                                                "chevron-up"
                                             }))
-                                        }))
-                                })),
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.ui_flags.insert(
+                                                    "te_macros_collapsed".into(),
+                                                    !macros_collapsed,
+                                                );
+                                                cx.notify();
+                                            })),
+                                        ),
+                                )
+                                .when(!macros_collapsed, |col| {
+                                    col.children(macro_groups.iter().enumerate().map(
+                                        |(gi, gname)| {
+                                            let items: Vec<_> = REAL_TEXT_EXPANDER_MACROS
+                                                .iter()
+                                                .filter(|m| m.group == *gname)
+                                                .collect();
+                                            h_flex()
+                                                .gap(px(5.0))
+                                                .flex_wrap()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .min_w(px(74.0))
+                                                        .text_size(px(11.8))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_muted)
+                                                        .child(format!("{gname}：")),
+                                                )
+                                                .children(items.into_iter().enumerate().map(
+                                                    |(mi, m)| {
+                                                        let tok = m.token;
+                                                        let area_ins = body_for_macros.clone();
+                                                        std_button(
+                                                            SharedString::from(format!(
+                                                                "te-rmac-{gi}-{mi}"
+                                                            )),
+                                                            format!("{} {}", m.token, m.label),
+                                                            BTN_H_COMPACT,
+                                                        )
+                                                        .outline()
+                                                        .flex_shrink_0()
+                                                        .on_click(cx.listener(
+                                                            move |_, _, window, cx| {
+                                                                let cur = area_ins
+                                                                    .read(cx)
+                                                                    .value()
+                                                                    .to_string();
+                                                                let next = format!("{cur}{tok}");
+                                                                area_ins.update(cx, |s, cx| {
+                                                                    s.set_value(next, window, cx)
+                                                                });
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                    },
+                                                ))
+                                        },
+                                    ))
+                                }),
                         )
                         // 保存 / 取消按钮
                         .child(
@@ -8363,13 +9320,15 @@ impl SettingsAppView {
                         ),
                 )
             })
-            // ── 实时体验沙盒 (Live Try-it Sandbox) ──────────────────────────
+            // ── 实时体验沙盒 ───────────────────────────────────────────────
             .child(
                 elevated_card(pal)
                     .p(px(15.0))
                     .gap(px(10.0))
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
@@ -8383,17 +9342,19 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(13.5))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("实时体验沙盒 (Live Try-it Sandbox)"),
+                                            .child("实时体验沙盒"),
                                     ),
                             )
                             .child(
                                 h_flex()
+                                    .flex_shrink_0()
                                     .gap(px(6.0))
                                     .when(!sandbox_collapsed, |r| {
                                         let sb_clr = sandbox_area.clone();
                                         r.child(
                                             std_button("te-sb-clear", "清空沙盒", BTN_H_COMPACT)
                                                 .ghost()
+                                                .flex_shrink_0()
                                                 .on_click(cx.listener(move |_, _, window, cx| {
                                                     sb_clr.update(cx, |s, cx| {
                                                         s.set_value("", window, cx)
@@ -8409,10 +9370,11 @@ impl SettingsAppView {
                                             BTN_H_COMPACT,
                                         )
                                         .outline()
+                                        .flex_shrink_0()
                                         .icon(t3k_btn_icon(if sandbox_collapsed {
                                             "chevron-down"
                                         } else {
-                                            "chevron-right"
+                                            "chevron-up"
                                         }))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.ui_flags.insert(
@@ -8527,6 +9489,7 @@ impl SettingsAppView {
                             let id_e = id.clone();
                             let id_d = id;
                             let trig_e = trig.clone();
+                            let trig_del = trig.clone();
                             let rep_e = rep.clone();
                             let lbl_e = lbl.clone();
                             let body_ed = body_for_list_edit.clone();
@@ -8534,6 +9497,7 @@ impl SettingsAppView {
 
                             h_flex()
                                 .w_full()
+                                .min_w_0()
                                 .px(px(16.0))
                                 .py(px(11.0))
                                 .when(idx > 0, |row| row.border_t_1().border_color(pal.divider))
@@ -8550,19 +9514,50 @@ impl SettingsAppView {
                                         .gap(px(3.5))
                                         .child(
                                             h_flex()
+                                                .w_full()
+                                                .min_w_0()
                                                 .gap(px(6.0))
                                                 .items_center()
                                                 .flex_wrap()
-                                                .child(kbd_cap(trig, pal))
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .max_w(px(190.0))
+                                                        .h(px(24.0))
+                                                        .px(px(7.5))
+                                                        .rounded(px(6.0))
+                                                        .bg(pal.surface_elevated)
+                                                        .border_1()
+                                                        .border_color(pal.border_subtle)
+                                                        .flex()
+                                                        .items_center()
+                                                        .child(
+                                                            truncated_text_with_tooltip(
+                                                                SharedString::from(format!(
+                                                                    "te-trig-{idx}"
+                                                                )),
+                                                                trig,
+                                                                11.8,
+                                                                FontWeight::SEMIBOLD,
+                                                                pal.text_primary,
+                                                            )
+                                                            .font_family(cached_mono_font_family()),
+                                                        ),
+                                                )
                                                 .when(!lbl.is_empty(), |r| {
                                                     r.child(
                                                         div()
-                                                            .max_w_full()
                                                             .min_w_0()
-                                                            .text_size(px(12.8))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .truncate()
-                                                            .child(lbl),
+                                                            .max_w(px(260.0))
+                                                            .child(truncated_text_with_tooltip(
+                                                                SharedString::from(format!(
+                                                                    "te-lbl-{idx}"
+                                                                )),
+                                                                lbl,
+                                                                12.8,
+                                                                FontWeight::SEMIBOLD,
+                                                                pal.text_primary,
+                                                            )),
                                                     )
                                                 })
                                                 .child(inline_code_pill(
@@ -8581,19 +9576,22 @@ impl SettingsAppView {
                                                 })
                                                 .child(
                                                     div()
+                                                        .flex_shrink_0()
                                                         .text_size(px(11.8))
+                                                        .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
                                                         .child(format!("命中 {hits} 次")),
                                                 ),
                                         )
                                         .child(
-                                            div()
-                                                .w_full()
-                                                .min_w_0()
-                                                .text_size(px(12.0))
-                                                .text_color(pal.text_muted)
-                                                .truncate()
-                                                .child(rep_preview),
+                                            truncated_text_with_tooltip(
+                                                SharedString::from(format!("te-rep-{idx}")),
+                                                rep_preview,
+                                                12.0,
+                                                FontWeight::MEDIUM,
+                                                pal.text_muted,
+                                            )
+                                            .w_full(),
                                         ),
                                 )
                                 .child(
@@ -8627,6 +9625,7 @@ impl SettingsAppView {
                                                 "编辑短语（完整保留所有属性）",
                                                 BTN_H_COMPACT,
                                             )
+                                            .flex_shrink_0()
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.te_editing_id = Some(id_e.clone());
                                                 this.te_form_open = true;
@@ -8663,11 +9662,18 @@ impl SettingsAppView {
                                                 "删除短语",
                                                 pal,
                                             )
+                                            .flex_shrink_0()
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.invoke_host_action_and_refresh(
+                                                this.open_confirm_modal(
+                                                    "确认删除快捷短语规则？",
+                                                    format!(
+                                                        "即将永久删除触发缩写「{trig_del}」及其展开内容，此操作不可撤销。"
+                                                    ),
+                                                    "确认删除",
+                                                    true,
                                                     "textExpander.deleteRule",
                                                     json!({ "id": id_d }),
-                                                    "已删除快捷短语规则",
+                                                    format!("已删除快捷短语「{trig_del}」"),
                                                     "text_expander",
                                                     cx,
                                                 );
@@ -8678,41 +9684,281 @@ impl SettingsAppView {
                         .into_any_element()
                 }),
             )
-            // ── 底部 11 个内置受保护敏感进程护卫卡片 ────────────────────────
+            // ── 底部隐私守卫卡片：自定义排除应用（接入原生窗体拾取） + 11 个内置敏感进程联动态 ──
             .child(
                 elevated_card(pal)
                     .p(px(15.0))
-                    .gap(px(8.0))
+                    .gap(px(12.0))
+                    // 区域 A：自定义排除应用（支持原生窗体拾取与屏幕准星抓窗）
                     .child(
-                        h_flex()
-                            .gap(px(7.0))
-                            .items_center()
-                            .child(lucide_svg("shield", 14.5).text_color(pal.success))
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(8.0))
                             .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(7.0))
+                                            .items_center()
+                                            .child(
+                                                lucide_svg("app-window", 14.5)
+                                                    .text_color(pal.accent_text),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(format!(
+                                                        "自定义排除应用（{} 个）",
+                                                        custom_excluded_procs.len()
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .flex_shrink_0()
+                                            .gap(px(6.0))
+                                            .flex_wrap()
+                                            .child(
+                                                std_button(
+                                                    "te-excl-pick-win",
+                                                    "从运行窗口 / 预设添加",
+                                                    BTN_H_COMPACT,
+                                                )
+                                                .outline()
+                                                .flex_shrink_0()
+                                                .icon(t3k_btn_icon("app-window"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_window_picker_modal(
+                                                        "te_excl",
+                                                        "选择快捷短语排除应用",
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                std_button(
+                                                    "te-excl-screen-pick",
+                                                    "屏幕准星抓窗",
+                                                    BTN_H_COMPACT,
+                                                )
+                                                .outline()
+                                                .flex_shrink_0()
+                                                .icon(t3k_btn_icon("crosshair"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.start_native_screen_window_pick(
+                                                        "te_excl", cx,
+                                                    );
+                                                })),
+                                            ),
+                                    ),
+                            )
+                            .child(if custom_excluded_procs.is_empty() {
                                 div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!(
-                                        "内置受保护敏感进程（{} 个 · 自动静默防密码泄漏）",
-                                        sensitive_procs.len()
-                                    )),
-                            ),
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_muted)
+                                    .child("暂未添加自定义排除应用；点击右侧按钮可从运行中窗口挑选或直接用屏幕准星点选目标窗口。")
+                                    .into_any_element()
+                            } else {
+                                let all_excl = custom_excluded_procs.clone();
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .flex_wrap()
+                                    .children(custom_excluded_procs.into_iter().enumerate().map(
+                                        |(pi, proc_name)| {
+                                            let rem_name = proc_name.clone();
+                                            let cur_list = all_excl.clone();
+                                            h_flex()
+                                                .px(px(8.0))
+                                                .py(px(2.5))
+                                                .rounded(px(R_CHIP))
+                                                .bg(pal.control_track)
+                                                .border_1()
+                                                .border_color(pal.border_hairline)
+                                                .gap(px(5.0))
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .font_family(cached_mono_font_family())
+                                                        .text_size(px(11.8))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_primary)
+                                                        .child(proc_name),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "te-excl-rm-{pi}"
+                                                        )))
+                                                        .size(px(16.0))
+                                                        .rounded(px(99.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .cursor_pointer()
+                                                        .hover(move |s| s.bg(pal.wash_strong))
+                                                        .tooltip(|w, cx| {
+                                                            Tooltip::new("移出排除名单")
+                                                                .build(w, cx)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _window, cx| {
+                                                                let next: Vec<String> = cur_list
+                                                                    .iter()
+                                                                    .filter(|x| {
+                                                                        !x.eq_ignore_ascii_case(
+                                                                            &rem_name,
+                                                                        )
+                                                                    })
+                                                                    .cloned()
+                                                                    .collect();
+                                                                let dom = this
+                                                                    .domains
+                                                                    .entry(
+                                                                        "text_expander".to_string(),
+                                                                    )
+                                                                    .or_insert_with(|| json!({}));
+                                                                write_dotted_value(
+                                                                    dom,
+                                                                    "excludedProcesses",
+                                                                    json!(next.clone()),
+                                                                );
+                                                                this.invoke_host_action_and_refresh(
+                                                                    "textExpander.updateSettings",
+                                                                    json!({ "excludedProcesses": next }),
+                                                                    format!(
+                                                                        "已将 {rem_name} 移出排除名单"
+                                                                    ),
+                                                                    "text_expander",
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            lucide_svg("x", 11.0)
+                                                                .text_color(pal.text_muted),
+                                                        ),
+                                                )
+                                        },
+                                    ))
+                                    .into_any_element()
+                            }),
                     )
+                    .child(flat_divider(pal))
+                    // 区域 B：11 个内置受保护敏感进程（与上方 te-auto-excl 开关实时联动）
                     .child(
-                        h_flex()
-                            .gap(px(5.0))
-                            .flex_wrap()
-                            .children(
-                                sensitive_procs
-                                    .into_iter()
-                                    .map(|proc_name| inline_code_pill(proc_name, pal)),
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(8.0))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(7.0))
+                                            .items_center()
+                                            .flex_wrap()
+                                            .child(lucide_svg("shield", 14.5).text_color(
+                                                if auto_exclude_sensitive {
+                                                    pal.success
+                                                } else {
+                                                    pal.warning
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(format!(
+                                                        "内置受保护敏感进程（{} 个 · 密码管理器与安全终端）",
+                                                        sensitive_procs.len()
+                                                    )),
+                                            )
+                                            .child(status_pill(
+                                                if auto_exclude_sensitive {
+                                                    pal.success
+                                                } else {
+                                                    pal.warning
+                                                },
+                                                if auto_exclude_sensitive {
+                                                    "自动避让生效中"
+                                                } else {
+                                                    "自动避让已关闭"
+                                                },
+                                                pal,
+                                            )),
+                                    )
+                                    .when(!auto_exclude_sensitive, |r| {
+                                        r.child(
+                                            std_button(
+                                                "te-enable-auto-excl",
+                                                "开启自动避让",
+                                                BTN_H_COMPACT,
+                                            )
+                                            .primary()
+                                            .flex_shrink_0()
+                                            .icon(t3k_btn_icon("shield-check"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let dom = this
+                                                    .domains
+                                                    .entry("text_expander".to_string())
+                                                    .or_insert_with(|| json!({}));
+                                                write_dotted_value(
+                                                    dom,
+                                                    "autoExcludeSensitiveApps",
+                                                    json!(true),
+                                                );
+                                                this.invoke_host_action_and_refresh(
+                                                    "textExpander.updateSettings",
+                                                    json!({ "autoExcludeSensitiveApps": true }),
+                                                    "已开启密码管理器与安全终端自动避让",
+                                                    "text_expander",
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                    }),
+                            )
+                            .when(!auto_exclude_sensitive, |col| {
+                                col.child(notice_banner(
+                                    "circle-alert",
+                                    pal.warning,
+                                    "自动避让敏感应用当前已关闭",
+                                    "你已关闭上方「自动避让密码管理器与安全终端」开关，以下内置敏感进程保护暂不生效；建议保持开启以防止密码输入误触短语展开。",
+                                    pal,
+                                ))
+                            })
+                            .child(
+                                h_flex()
+                                    .gap(px(5.0))
+                                    .flex_wrap()
+                                    .when(!auto_exclude_sensitive, |r| r.opacity(0.46))
+                                    .children(
+                                        sensitive_procs
+                                            .into_iter()
+                                            .map(|proc_name| inline_code_pill(proc_name, pal)),
+                                    ),
                             ),
                     ),
             )
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
-    // 7. Picasa 看图器工作台 (picasa_viewer) — 缺失告警 + 格式关联概览 + UserChoice 冲突提示 + 41 真实格式高亮 + 真实快捷键
+    // 7. Picasa 看图器工作台 (picasa_viewer) — 缺失告警 + 格式关联概览 + UserChoice 冲突提示 + 动态真实格式高亮 + 真实快捷键
     // ═══════════════════════════════════════════════════════════════════════════
     pub(super) fn render_picasa_viewer_workbench(
         &mut self,
@@ -8721,11 +9967,28 @@ impl SettingsAppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let catalog_fmt_count: usize = REAL_PICASA_FORMAT_GROUPS
+            .iter()
+            .map(|(_, exts)| exts.len())
+            .sum();
+        let is_simple_mode = matches!(self.view_mode, SettingsViewMode::Simple);
+        let formats_expanded = self
+            .ui_flags
+            .get("pic_formats_expanded")
+            .copied()
+            .unwrap_or(!is_simple_mode);
+
         let pdom = self.domains.get("picasa");
         let installed = pdom
             .and_then(|v| v.get("installed"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let exe_path = pdom
+            .and_then(|v| v.get("exePath").or_else(|| v.get("binaryPath")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
         let reg_cnt = pdom
             .and_then(|v| v.get("registeredCount"))
             .and_then(Value::as_u64)
@@ -8734,7 +9997,7 @@ impl SettingsAppView {
             .and_then(|v| v.get("supportedCount"))
             .and_then(Value::as_u64)
             .filter(|&n| n > 0)
-            .unwrap_or(41);
+            .unwrap_or(catalog_fmt_count as u64);
         let eff_default_cnt = pdom
             .and_then(|v| v.get("effectiveDefaultCount"))
             .and_then(Value::as_u64)
@@ -8768,7 +10031,7 @@ impl SettingsAppView {
                     pal,
                 ))
             })
-            // ── 卡片 1：图片格式关联管理 + 快捷体验 + 41 种真实格式高亮矩阵（与窗口管理一致，无顶部冗余大卡片） ──
+            // ── 卡片 1：图片格式关联管理 + 快捷体验 + 动态真实格式矩阵（Simple 默认精简收起） ──
             .child(
                 elevated_card(pal)
                     .p(px(16.0))
@@ -8782,22 +10045,53 @@ impl SettingsAppView {
                             .flex_wrap()
                             .gap(px(10.0))
                             .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .flex_wrap()
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(3.0))
                                     .child(
-                                        div()
-                                            .text_size(px(14.2))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child("图片格式关联管理"),
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .flex_wrap()
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.2))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_primary)
+                                                    .child("图片格式关联管理"),
+                                            )
+                                            .child(micro_tag(
+                                                format!("已关联 {reg_cnt} / {supported_cnt}"),
+                                                reg_cnt > 0,
+                                                pal,
+                                            )),
                                     )
-                                    .child(micro_tag(
-                                        format!("已关联 {reg_cnt} / {supported_cnt}"),
-                                        reg_cnt > 0,
-                                        pal,
-                                    )),
+                                    .when(!exe_path.is_empty(), |c| {
+                                        c.child(
+                                            h_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .gap(px(5.0))
+                                                .items_center()
+                                                .child(
+                                                    lucide_svg("folder", 12.0)
+                                                        .text_color(pal.text_muted),
+                                                )
+                                                .child(
+                                                    truncated_text_with_tooltip(
+                                                        "pic-exe-path",
+                                                        format!("组件路径：{exe_path}"),
+                                                        11.8,
+                                                        FontWeight::MEDIUM,
+                                                        pal.text_muted,
+                                                    )
+                                                    .flex_1(),
+                                                ),
+                                        )
+                                    }),
                             )
                             .child(
                                 h_flex()
@@ -8807,6 +10101,7 @@ impl SettingsAppView {
                                     .child(
                                         std_button("pic-launch", "测试打开看图器", BTN_H_COMPACT)
                                             .outline()
+                                            .flex_shrink_0()
                                             .disabled(!installed)
                                             .icon(t3k_btn_icon("play"))
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -8825,6 +10120,7 @@ impl SettingsAppView {
                                             "刷新格式关联状态",
                                             BTN_H_COMPACT,
                                         )
+                                        .flex_shrink_0()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.fetch_rpc_into(
                                                 "picasa",
@@ -8862,6 +10158,7 @@ impl SettingsAppView {
                                         .flex_1()
                                         .min_w_0()
                                         .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(format!(
                                             "当前已有 {eff_default_cnt} 种格式作为系统默认生效；另有 {locked_cnt} 种格式被 Windows UserChoice 默认应用锁保护，可点击下方「打开系统默认应用」手动确认一次即可接管。"
@@ -8885,26 +10182,35 @@ impl SettingsAppView {
                                     .child(
                                         std_button(
                                             "pic-assoc-all",
-                                            format!("一键关联全部 {supported_cnt} 格式"),
+                                            format!("一键全选关联 ({supported_cnt} 格式)"),
                                             BTN_H_COMPACT,
                                         )
                                         .primary()
+                                        .flex_shrink_0()
                                         .disabled(!installed)
                                         .icon(t3k_btn_icon("layers"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                        .on_click(cx.listener(move |this, _, window, cx| {
                                             this.call_rpc_media_cb(
                                                 "picasaViewer.associateAll",
                                                 json!({}),
                                                 8000,
                                                 window,
                                                 cx,
-                                                |view, resp, _, cx| {
+                                                move |view, resp, _, cx| {
+                                                    let total_fmt = resp
+                                                        .get("status")
+                                                        .and_then(|st| st.get("supportedCount"))
+                                                        .and_then(Value::as_u64)
+                                                        .filter(|&n| n > 0)
+                                                        .unwrap_or(catalog_fmt_count as u64);
                                                     if let Some(st) = resp.get("status") {
                                                         view.domains
                                                             .insert("picasa".into(), st.clone());
                                                     }
                                                     view.toast_text = Some((
-                                                        "已完成全部 41 种图片格式注册关联".into(),
+                                                        format!(
+                                                            "已完成全部 {total_fmt} 种图片格式注册关联"
+                                                        ),
                                                         false,
                                                     ));
                                                     view.fetch_domain_for_page("picasa_viewer", cx);
@@ -8912,48 +10218,55 @@ impl SettingsAppView {
                                             );
                                         })),
                                     )
-                                    .child(
-                                        std_button(
-                                            "pic-custom-fmt",
-                                            "自定义勾选格式",
-                                            BTN_H_COMPACT,
+                                    .when(!is_simple_mode || formats_expanded, |r| {
+                                        r.child(
+                                            std_button(
+                                                "pic-custom-fmt",
+                                                "自定义勾选格式",
+                                                BTN_H_COMPACT,
+                                            )
+                                            .outline()
+                                            .flex_shrink_0()
+                                            .disabled(!installed)
+                                            .icon(t3k_btn_icon("sliders-horizontal"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "picasaViewer.openFormatConfig",
+                                                    json!({}),
+                                                    "已打开 Picasa 自定义图片格式勾选器".into(),
+                                                    cx,
+                                                );
+                                            })),
                                         )
-                                        .outline()
-                                        .disabled(!installed)
-                                        .icon(t3k_btn_icon("sliders-horizontal"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.invoke_host_action(
-                                                "picasaViewer.openFormatConfig",
-                                                json!({}),
-                                                "已打开 Picasa 自定义图片格式勾选器".into(),
-                                                cx,
-                                            );
-                                        })),
-                                    )
-                                    .child(
-                                        std_button(
-                                            "pic-def-apps",
-                                            "打开系统默认应用",
-                                            BTN_H_COMPACT,
+                                    })
+                                    .when(!is_simple_mode || formats_expanded || locked_cnt > 0, |r| {
+                                        r.child(
+                                            std_button(
+                                                "pic-def-apps",
+                                                "打开系统默认应用",
+                                                BTN_H_COMPACT,
+                                            )
+                                            .outline()
+                                            .flex_shrink_0()
+                                            .icon(t3k_btn_icon("external-link"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "picasaViewer.openDefaultApps",
+                                                    json!({}),
+                                                    "已打开 Windows 默认应用设置".into(),
+                                                    cx,
+                                                );
+                                            })),
                                         )
-                                        .outline()
-                                        .icon(t3k_btn_icon("external-link"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.invoke_host_action(
-                                                "picasaViewer.openDefaultApps",
-                                                json!({}),
-                                                "已打开 Windows 默认应用设置".into(),
-                                                cx,
-                                            );
-                                        })),
-                                    )
+                                    })
                                     .child(
                                         std_button(
                                             "pic-unassoc-all",
-                                            "取消全部关联",
+                                            "全部取消关联",
                                             BTN_H_COMPACT,
                                         )
                                         .ghost()
+                                        .flex_shrink_0()
                                         .disabled(!installed || reg_cnt == 0)
                                         .icon(t3k_btn_icon("x"))
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -8977,74 +10290,102 @@ impl SettingsAppView {
                                             );
                                         })),
                                     ),
+                            )
+                            .child(
+                                std_button(
+                                    "pic-toggle-formats",
+                                    if formats_expanded {
+                                        "收起格式明细".to_string()
+                                    } else {
+                                        format!("展开全部 {supported_cnt} 种格式明细")
+                                    },
+                                    BTN_H_COMPACT,
+                                )
+                                .outline()
+                                .flex_shrink_0()
+                                .icon(t3k_btn_icon(if formats_expanded {
+                                    "chevron-up"
+                                } else {
+                                    "chevron-down"
+                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ui_flags.insert(
+                                        "pic_formats_expanded".into(),
+                                        !formats_expanded,
+                                    );
+                                    cx.notify();
+                                })),
                             ),
                     )
-                    // REAL_PICASA_FORMAT_GROUPS 41 种真实格式（已关联强调色高亮，未关联中性灰）
-                    .child(
-                        v_flex().children(REAL_PICASA_FORMAT_GROUPS.iter().map(|(grp, exts)| {
-                            v_flex()
-                                .py(px(9.0))
-                                .border_t_1()
-                                .border_color(pal.divider)
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text_muted)
-                                        .child(*grp),
-                                )
-                                .child(
-                                    h_flex().gap(px(5.0)).flex_wrap().children(exts.iter().map(
-                                        |ext| {
-                                            let is_reg = registered_set
-                                                .contains(&ext.to_ascii_lowercase());
-                                            let upper_lbl = format!(".{}", ext.to_ascii_uppercase());
-                                            h_flex()
-                                                .px(px(7.0))
-                                                .py(px(2.0))
-                                                .rounded(px(R_CHIP))
-                                                .gap(px(4.0))
-                                                .items_center()
-                                                .bg(if is_reg {
-                                                    pal.accent_soft
-                                                } else {
-                                                    pal.control_track
-                                                })
-                                                .border_1()
-                                                .border_color(if is_reg {
-                                                    pal.accent_border
-                                                } else {
-                                                    pal.border_hairline
-                                                })
-                                                .when(is_reg, |c| {
-                                                    c.child(
+                    // REAL_PICASA_FORMAT_GROUPS 真实格式矩阵（Simple 默认折叠，Standard/Advanced 默认直展）
+                    .when(formats_expanded, |col| {
+                        col.child(v_flex().children(REAL_PICASA_FORMAT_GROUPS.iter().map(
+                            |(grp, exts)| {
+                                v_flex()
+                                    .py(px(9.0))
+                                    .border_t_1()
+                                    .border_color(pal.divider)
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_muted)
+                                            .child(*grp),
+                                    )
+                                    .child(
+                                        h_flex().gap(px(5.0)).flex_wrap().children(exts.iter().map(
+                                            |ext| {
+                                                let is_reg = registered_set
+                                                    .contains(&ext.to_ascii_lowercase());
+                                                let upper_lbl =
+                                                    format!(".{}", ext.to_ascii_uppercase());
+                                                h_flex()
+                                                    .px(px(7.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(R_CHIP))
+                                                    .gap(px(4.0))
+                                                    .items_center()
+                                                    .bg(if is_reg {
+                                                        pal.accent_soft
+                                                    } else {
+                                                        pal.control_track
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if is_reg {
+                                                        pal.accent_border
+                                                    } else {
+                                                        pal.border_hairline
+                                                    })
+                                                    .when(is_reg, |c| {
+                                                        c.child(
+                                                            div()
+                                                                .size(px(5.0))
+                                                                .rounded(px(99.0))
+                                                                .bg(pal.accent),
+                                                        )
+                                                    })
+                                                    .child(
                                                         div()
-                                                            .size(px(5.0))
-                                                            .rounded(px(99.0))
-                                                            .bg(pal.accent),
+                                                            .text_size(px(11.8))
+                                                            .font_weight(if is_reg {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::MEDIUM
+                                                            })
+                                                            .text_color(if is_reg {
+                                                                pal.accent_text
+                                                            } else {
+                                                                pal.text_muted
+                                                            })
+                                                            .child(upper_lbl),
                                                     )
-                                                })
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.8))
-                                                        .font_weight(if is_reg {
-                                                            FontWeight::SEMIBOLD
-                                                        } else {
-                                                            FontWeight::MEDIUM
-                                                        })
-                                                        .text_color(if is_reg {
-                                                            pal.accent_text
-                                                        } else {
-                                                            pal.text_muted
-                                                        })
-                                                        .child(upper_lbl),
-                                                )
-                                        },
-                                    )),
-                                )
-                        })),
-                    ),
+                                            },
+                                        )),
+                                    )
+                            },
+                        )))
+                    }),
             )
             // ── 卡片 3：快捷键速查卡（100% 对齐 src/viewer/src/app.rs） ────────
             .child(
@@ -9121,8 +10462,11 @@ impl SettingsAppView {
                             .child(
                                 div()
                                     .text_size(px(11.8))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child("本模块专注于复刻经典 Picasa Photo Viewer 的毫秒级悬浮看图、41 格式解码、平滑缩放、360° 全景与一键桌面贴图体验；不包含原版 Google Picasa 的相册库索引、人脸聚类或照片修图套件。"),
+                                    .child(format!(
+                                        "本模块专注于复刻经典 Picasa Photo Viewer 的毫秒级悬浮看图、{supported_cnt} 种格式解码、平滑缩放、360° 全景与一键桌面贴图体验；不包含原版 Google Picasa 的相册库索引、人脸聚类或照片修图套件。"
+                                    )),
                             ),
                     ),
             )

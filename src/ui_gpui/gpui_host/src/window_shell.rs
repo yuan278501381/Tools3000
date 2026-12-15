@@ -212,6 +212,14 @@ pub fn sync_all_app_windows_backdrop(dark: bool, material: SurfaceMaterial) {
     }
 }
 
+/// 按窗口标题单向同步显示器 ICC 色彩空间（维护 `color_management <- window_shell` 单向 DAG，零反依赖）
+pub fn sync_color_profile_for_window_title(expected_title: &str) -> bool {
+    let Some(hwnd) = find_own_window_by_title(expected_title) else {
+        return false;
+    };
+    crate::color_management::sync_to_hwnd(hwnd)
+}
+
 /// 获取自有 GPUI 窗口的 HWND 整数句柄（供 C++ 1000Hz 全局钩子零锁判定前台与联动）
 pub fn find_own_window_hwnd_u64(expected_title: &str) -> u64 {
     find_own_window_by_title(expected_title)
@@ -1415,6 +1423,37 @@ pub fn is_search_window_foreground_on_current_desktop(expected_title: &str) -> b
                 if cls.contains("QuickLook") || cls.contains("Tools3000_QuickLook") {
                     return true;
                 }
+            }
+        }
+        false
+    }
+}
+
+/// 判断当前前台窗口是否应豁免搜索窗的「失焦自动隐藏」：
+/// - 本进程其他同源窗口（如 GPUI QuickLook 快速预览窗、设置弹窗）处于前台；
+/// - 历史/独立 QuickLook 预览窗处于前台；
+/// - Windows 原生右键菜单 (`#32768`) 或系统文件属性框 (`#32770`) 处于前台。
+pub fn is_foreground_exempt_from_search_blur() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || !IsWindow(fg).as_bool() {
+            return false;
+        }
+        let mut fg_pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid != 0 && fg_pid == GetCurrentProcessId() {
+            return true;
+        }
+        let mut cls_buf = [0u16; 128];
+        let cls_len = GetClassNameW(fg, &mut cls_buf);
+        if cls_len > 0 {
+            let cls = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+            if cls == "#32768"
+                || cls == "#32770"
+                || cls.contains("QuickLook")
+                || cls.contains("Tools3000_QuickLook")
+            {
+                return true;
             }
         }
         false

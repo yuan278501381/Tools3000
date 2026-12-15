@@ -62,9 +62,7 @@ struct TOOLS3000CORE_API HotkeyDef {
     /// 检查快捷键是否符合四级安全矩阵标准（杜绝打字劫持灾难）
     bool isSafe() const;
 
-    bool operator==(const HotkeyDef& other) const {
-        return modifiers == other.modifiers && virtualKey == other.virtualKey && doubleTap == other.doubleTap;
-    }
+    bool operator==(const HotkeyDef& other) const noexcept;
 };
 
 using HotkeyCallback = std::function<void()>;

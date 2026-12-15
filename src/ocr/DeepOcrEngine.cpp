@@ -4038,12 +4038,9 @@ void DeepOcrEngine::trimIdleMemory() {
             }
         }
     }
-    // 阶段 1 软修剪：仅归还暂存显存并收缩当前进程物理工作集，保留全部已编译 DirectML Session 以保障下次 OCR 0ms 热启
-    ::SetProcessWorkingSetSizeEx(
-        ::GetCurrentProcess(),
-        static_cast<SIZE_T>(-1),
-        static_cast<SIZE_T>(-1),
-        0);
+    // 阶段 1 软修剪：仅归还暂存显存并经由核心层 WinUtils 统一入口收缩物理工作集（自动受 HDD 防抖与冷却节流保护），
+    // 保留全部已编译 DirectML Session 以保障下次 OCR 0ms 热启
+    tools3000::core::WinUtils::trimWorkingSet(false, false);
     LOG_INFO("DeepOcrEngine: stage-1 idle soft-trim completed (dxgiTrim={}, sessions={})",
              trimmedGpu ? "true" : "false", activeSessionCount());
 }

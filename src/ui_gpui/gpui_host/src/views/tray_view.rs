@@ -28,6 +28,7 @@ use gpui_kit::{
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
+use tools3000_settings_model::default_active_plugins;
 use tools3000_win32_shell::probe_backdrop_capabilities;
 
 use crate::assets_icons::lucide_svg;
@@ -616,35 +617,6 @@ fn parse_pin_group_state(val: &Value) -> TrayPinGroupState {
         catalog,
         palette_presets,
     }
-}
-
-fn default_active_plugins() -> HashSet<String> {
-    [
-        "capture",
-        "search",
-        "clipboard",
-        "text_expander",
-        "textexpander",
-        "window_manager",
-        "windowmanager",
-        "keyboard_remapper",
-        "keyboardremapper",
-        "gesture",
-        "keycast",
-        "spotlight",
-        "dialogenhancer",
-        "dialog_enhancer",
-        "file_locksmith",
-        "filelocksmith",
-        "quick_look",
-        "quicklook",
-        "todo",
-        "remote_boost",
-        "remote",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect()
 }
 
 pub struct TrayMenuView {

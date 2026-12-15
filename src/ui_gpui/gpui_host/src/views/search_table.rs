@@ -36,11 +36,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::assets_icons::lucide_svg;
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
-use crate::ui_primitives::{flat_divider, floating_shadows, R_CHIP, R_CONTROL, R_OVERLAY};
+use crate::ui_primitives::{
+    auto_tooltip_cell_text, flat_divider, floating_shadows, wrap_truncated_cell_tooltip, R_CHIP,
+    R_CONTROL, R_OVERLAY,
+};
 
 use super::search_properties::{
-    compute_local_extended_property, find_extended_property_spec, resolve_any_column_text,
-    ViewportPropertyCache,
+    compute_local_extended_property, find_extended_property_spec, ViewportPropertyCache,
 };
 use super::{
     format_relative_dir_in_scope, format_thousands_u64, render_highlighted_text,
@@ -1543,6 +1545,47 @@ pub fn format_table_extension(hit: &SearchHit) -> &str {
     hit.ext_label.as_str()
 }
 
+/// 读取单列统一文本值（供 CSV 导出、列宽 Auto-Fit 与表格渲染共用，单一事实源，单向依赖 search_properties）
+pub fn resolve_any_column_text(
+    col: &TableColId,
+    hit: &SearchHit,
+    prop_cache: &ViewportPropertyCache,
+) -> String {
+    match col {
+        TableColId::Builtin(b) => match b {
+            SearchColumn::Name => hit.name.clone(),
+            SearchColumn::Path => hit.parent_dir.clone(),
+            SearchColumn::Size => format_table_size(hit),
+            SearchColumn::RunCount => format_table_run_count(hit),
+            SearchColumn::DateModified => hit.modified_label.clone(),
+            SearchColumn::DateCreated => hit.created_label.clone(),
+            SearchColumn::DateAccessed => hit.accessed_label.clone(),
+            SearchColumn::Extension => format_table_extension(hit).to_string(),
+            SearchColumn::Type => prop_cache
+                .get(&hit.path, "type")
+                .map(|v| v.display.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format_table_type(hit).to_string()),
+            SearchColumn::Attributes => format_file_attributes_mask(hit.attributes, hit.is_dir),
+            SearchColumn::Snippet => hit
+                .snippets
+                .first()
+                .map(|s| format!("L{}: {}", s.line_number, s.line_content.trim()))
+                .unwrap_or_default(),
+        },
+        TableColId::Extended(id) => {
+            if let Some(local) = compute_local_extended_property(id, hit) {
+                return local;
+            }
+            prop_cache
+                .get(&hit.path, id)
+                .map(|v| v.display.clone())
+                .unwrap_or_default()
+        }
+    }
+}
+
 pub fn format_table_type(hit: &SearchHit) -> &'static str {
     match hit.result_type.as_str() {
         "app" => return "应用",
@@ -2571,11 +2614,28 @@ impl SearchAppView {
             .w_full()
             .h(px(base_row_h))
             .items_center()
-            .children(columns.iter().map(|(col, col_w)| {
+            .children(columns.iter().enumerate().map(|(col_i, (col, col_w))| {
                 let col_w = *col_w;
+                let cell_inner_w = (col_w - 18.0).max(16.0);
                 match col {
                     TableColId::Builtin(SearchColumn::Name) => {
                         let badge = badge_info.clone();
+                        let reserved_badge_w = if badge.is_some() { 48.0 } else { 0.0 }
+                            + if !run_count_col_visible && hit.run_count > 0 { 36.0 } else { 0.0 };
+                        let name_avail_w =
+                            (col_w - 21.0 - icon_box_px - 9.0 - reserved_badge_w).max(24.0);
+                        let name_inner = div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(px(name_font_px))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(pal.text_primary)
+                            .truncate()
+                            .child(render_highlighted_text(hit.name.clone(), keywords, pal));
                         h_flex()
                             .w(px(col_w))
                             .h_full()
@@ -2586,24 +2646,13 @@ impl SearchAppView {
                             .gap(px(9.0))
                             .items_center()
                             .child(self.render_hit_icon(hit, icon_box_px, icon_svg_px, pal))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(name_font_px))
-                                    .font_weight(if selected {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(pal.text_primary)
-                                    .truncate()
-                                    .child(render_highlighted_text(
-                                        hit.name.clone(),
-                                        keywords,
-                                        pal,
-                                    )),
-                            )
+                            .child(wrap_truncated_cell_tooltip(
+                                SharedString::from(format!("sc-{idx}-name")),
+                                hit.name.clone(),
+                                name_avail_w,
+                                name_font_px,
+                                name_inner,
+                            ))
                             .when_some(badge, |r, (tag, bbg, bbd, bfg)| {
                                 r.child(
                                     div()
@@ -2653,6 +2702,26 @@ impl SearchAppView {
                             hit.parent_dir.clone()
                         };
                         let empty_dir = display_dir.is_empty();
+                        let dir_tip = display_dir.clone();
+                        let dir_inner = div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if empty_dir {
+                                dash_color
+                            } else if selected {
+                                pal.text_primary
+                            } else {
+                                pal.text_secondary
+                            })
+                            .truncate()
+                            .child(if empty_dir {
+                                div().child("—").into_any_element()
+                            } else {
+                                render_highlighted_text(display_dir, keywords, pal)
+                                    .into_any_element()
+                            });
                         h_flex()
                             .w(px(col_w))
                             .h_full()
@@ -2660,27 +2729,13 @@ impl SearchAppView {
                             .min_w_0()
                             .px(px(9.0))
                             .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if empty_dir {
-                                        dash_color
-                                    } else if selected {
-                                        pal.text_primary
-                                    } else {
-                                        pal.text_secondary
-                                    })
-                                    .truncate()
-                                    .child(if empty_dir {
-                                        div().child("—").into_any_element()
-                                    } else {
-                                        render_highlighted_text(display_dir, keywords, pal)
-                                            .into_any_element()
-                                    }),
-                            )
+                            .child(wrap_truncated_cell_tooltip(
+                                SharedString::from(format!("sc-{idx}-path")),
+                                if empty_dir { String::new() } else { dir_tip },
+                                cell_inner_w,
+                                12.5,
+                                dir_inner,
+                            ))
                             .into_any_element()
                     }
                     TableColId::Builtin(SearchColumn::Size) => {
@@ -2695,17 +2750,16 @@ impl SearchAppView {
                             .items_center()
                             .justify_end()
                             .child(
-                                div()
-                                    .font_family(mono_font.clone())
-                                    .text_size(px(12.3))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_empty {
-                                        dash_color
-                                    } else {
-                                        pal.text_secondary
-                                    })
-                                    .truncate()
-                                    .child(if is_empty { "—".to_string() } else { size_txt }),
+                                auto_tooltip_cell_text(
+                                    SharedString::from(format!("sc-{idx}-size")),
+                                    if is_empty { "—".to_string() } else { size_txt },
+                                    cell_inner_w,
+                                    12.3,
+                                    FontWeight::MEDIUM,
+                                    if is_empty { dash_color } else { pal.text_secondary },
+                                )
+                                .font_family(mono_font.clone())
+                                .text_right(),
                             )
                             .into_any_element()
                     }
@@ -2755,19 +2809,22 @@ impl SearchAppView {
                             .items_center()
                             .justify_end()
                             .child(
-                                div()
-                                    .font_family(mono_font.clone())
-                                    .text_size(px(12.2))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_empty {
+                                auto_tooltip_cell_text(
+                                    SharedString::from(format!("sc-{idx}-dm")),
+                                    if is_empty { "—".to_string() } else { txt.clone() },
+                                    cell_inner_w,
+                                    12.2,
+                                    FontWeight::MEDIUM,
+                                    if is_empty {
                                         dash_color
                                     } else if selected {
                                         pal.text_secondary
                                     } else {
                                         pal.text_muted
-                                    })
-                                    .truncate()
-                                    .child(if is_empty { "—".to_string() } else { txt.clone() }),
+                                    },
+                                )
+                                .font_family(mono_font.clone())
+                                .text_right(),
                             )
                             .into_any_element()
                     }
@@ -2783,19 +2840,22 @@ impl SearchAppView {
                             .items_center()
                             .justify_end()
                             .child(
-                                div()
-                                    .font_family(mono_font.clone())
-                                    .text_size(px(12.2))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_empty {
+                                auto_tooltip_cell_text(
+                                    SharedString::from(format!("sc-{idx}-dc")),
+                                    if is_empty { "—".to_string() } else { txt.clone() },
+                                    cell_inner_w,
+                                    12.2,
+                                    FontWeight::MEDIUM,
+                                    if is_empty {
                                         dash_color
                                     } else if selected {
                                         pal.text_secondary
                                     } else {
                                         pal.text_muted
-                                    })
-                                    .truncate()
-                                    .child(if is_empty { "—".to_string() } else { txt.clone() }),
+                                    },
+                                )
+                                .font_family(mono_font.clone())
+                                .text_right(),
                             )
                             .into_any_element()
                     }
@@ -2811,13 +2871,16 @@ impl SearchAppView {
                             .items_center()
                             .justify_end()
                             .child(
-                                div()
-                                    .font_family(mono_font.clone())
-                                    .text_size(px(12.2))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_empty { dash_color } else { pal.text_muted })
-                                    .truncate()
-                                    .child(if is_empty { "—".to_string() } else { txt.clone() }),
+                                auto_tooltip_cell_text(
+                                    SharedString::from(format!("sc-{idx}-da")),
+                                    if is_empty { "—".to_string() } else { txt.clone() },
+                                    cell_inner_w,
+                                    12.2,
+                                    FontWeight::MEDIUM,
+                                    if is_empty { dash_color } else { pal.text_muted },
+                                )
+                                .font_family(mono_font.clone())
+                                .text_right(),
                             )
                             .into_any_element()
                     }
@@ -2832,17 +2895,15 @@ impl SearchAppView {
                             .px(px(9.0))
                             .items_center()
                             .child(
-                                div()
-                                    .font_family(mono_font.clone())
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_empty {
-                                        dash_color
-                                    } else {
-                                        pal.text_secondary
-                                    })
-                                    .truncate()
-                                    .child(if is_empty { "—".to_string() } else { ext.to_string() }),
+                                auto_tooltip_cell_text(
+                                    SharedString::from(format!("sc-{idx}-ext")),
+                                    if is_empty { "—".to_string() } else { ext.to_string() },
+                                    cell_inner_w,
+                                    12.0,
+                                    FontWeight::MEDIUM,
+                                    if is_empty { dash_color } else { pal.text_secondary },
+                                )
+                                .font_family(mono_font.clone()),
                             )
                             .into_any_element()
                     }
@@ -2856,18 +2917,14 @@ impl SearchAppView {
                             .min_w_0()
                             .px(px(9.0))
                             .items_center()
-                            .child(
-                                div()
-                                    .text_size(px(12.2))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_empty {
-                                        dash_color
-                                    } else {
-                                        pal.text_secondary
-                                    })
-                                    .truncate()
-                                    .child(if is_empty { "—".to_string() } else { txt }),
-                            )
+                            .child(auto_tooltip_cell_text(
+                                SharedString::from(format!("sc-{idx}-type")),
+                                if is_empty { "—".to_string() } else { txt },
+                                cell_inner_w,
+                                12.2,
+                                FontWeight::MEDIUM,
+                                if is_empty { dash_color } else { pal.text_secondary },
+                            ))
                             .into_any_element()
                     }
                     TableColId::Builtin(SearchColumn::Attributes) => {
@@ -2881,19 +2938,22 @@ impl SearchAppView {
                             .px(px(9.0))
                             .items_center()
                             .child(
-                                div()
-                                    .font_family(mono_font.clone())
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_empty { dash_color } else { pal.text_muted })
-                                    .truncate()
-                                    .child(if is_empty { "—".to_string() } else { attr_txt }),
+                                auto_tooltip_cell_text(
+                                    SharedString::from(format!("sc-{idx}-attr")),
+                                    if is_empty { "—".to_string() } else { attr_txt },
+                                    cell_inner_w,
+                                    12.0,
+                                    FontWeight::MEDIUM,
+                                    if is_empty { dash_color } else { pal.text_muted },
+                                )
+                                .font_family(mono_font.clone()),
                             )
                             .into_any_element()
                     }
                     TableColId::Builtin(SearchColumn::Snippet) => {
                         let snip_opt = hit.snippets.first().cloned();
                         let extra_cnt = hit.snippets.len().saturating_sub(1);
+                        let snip_avail_w = (col_w - 64.0).max(24.0);
                         h_flex()
                             .w(px(col_w))
                             .h_full()
@@ -2903,6 +2963,20 @@ impl SearchAppView {
                             .gap(px(6.0))
                             .items_center()
                             .when_some(snip_opt, |cell, snip| {
+                                let snip_tip = format!("L{}: {}", snip.line_number, snip.line_content.trim());
+                                let snip_inner = div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_primary)
+                                    .truncate()
+                                    .child(render_snippet_highlighted_text(
+                                        snip.line_content,
+                                        keywords,
+                                        pal,
+                                    ));
                                 cell.child(
                                     div()
                                         .flex_shrink_0()
@@ -2915,21 +2989,13 @@ impl SearchAppView {
                                         .text_color(pal.accent_text)
                                         .child(format!("L{}", snip.line_number)),
                                 )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .font_family(mono_font.clone())
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_primary)
-                                        .truncate()
-                                        .child(render_snippet_highlighted_text(
-                                            snip.line_content,
-                                            keywords,
-                                            pal,
-                                        )),
-                                )
+                                .child(wrap_truncated_cell_tooltip(
+                                    SharedString::from(format!("sc-{idx}-snip")),
+                                    snip_tip,
+                                    snip_avail_w,
+                                    12.0,
+                                    snip_inner,
+                                ))
                                 .when(extra_cnt > 0, |r| {
                                     r.child(
                                         div()
@@ -2954,19 +3020,22 @@ impl SearchAppView {
                             .items_center()
                             .when(col.align_right(), |el| el.justify_end())
                             .child(
-                                div()
-                                    .when(col.is_mono(), |el| el.font_family(mono_font.clone()))
-                                    .text_size(px(12.2))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_empty {
+                                auto_tooltip_cell_text(
+                                    SharedString::from(format!("sc-{idx}-ext-{col_i}")),
+                                    if is_empty { "—".to_string() } else { txt },
+                                    cell_inner_w,
+                                    12.2,
+                                    FontWeight::MEDIUM,
+                                    if is_empty {
                                         dash_color
                                     } else if selected {
                                         pal.text_primary
                                     } else {
                                         pal.text_secondary
-                                    })
-                                    .truncate()
-                                    .child(if is_empty { "—".to_string() } else { txt }),
+                                    },
+                                )
+                                .when(col.is_mono(), |el| el.font_family(mono_font.clone()))
+                                .when(col.align_right(), |el| el.text_right()),
                             )
                             .into_any_element()
                     }

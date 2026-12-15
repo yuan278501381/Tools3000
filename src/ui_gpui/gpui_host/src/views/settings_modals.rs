@@ -8,7 +8,9 @@
 //   6. HotkeyExclusion    — 单条全局热键按应用自动避让管理器
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, Textarea};
@@ -18,9 +20,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, hsla, point, px, rgb, AnyElement, Bounds, ClipboardItem, Context, FontWeight,
-    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window,
+    canvas, div, hsla, img, point, px, rgb, AnyElement, Bounds, ClipboardItem, Context,
+    ExternalPaths, FontWeight, HighlightStyle, Hsla, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, ObjectFit, ParentElement as _, PathBuilder, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
@@ -31,24 +34,134 @@ use tools3000_settings_model::{
 };
 
 use super::{
-    flat_trash_button, format_bytes_human, icon_button, selectable_chip, std_button, t3k_btn_icon,
-    ActiveModal, SettingsAppView,
+    flat_trash_button, format_bytes_human, icon_button, selectable_chip, std_button, ActiveModal,
+    SettingsAppView,
 };
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
+use crate::ipc_errors::friendly_backend_error;
 use crate::theme_bridge::{
     detect_system_dark_mode, find_accent_spec, hex_alpha, normalize_accent_id,
     resolved_mono_font_family, set_current_surface_material, GpuiPalette,
     ACCENT_PRESETS, MATERIAL_PRESETS,
 };
 use crate::ui_primitives::{
-    card_shadows, elevated_card, floating_shadows, friendly_backend_error, physical_keycap,
-    physical_syntax_keycap, pill_shadows, segmented_item, segmented_track, status_pill,
-    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
+    card_shadows, elevated_card, floating_shadows, physical_keycap, physical_syntax_keycap,
+    pill_shadows, segmented_item, segmented_track, status_pill, t3k_btn_icon, BTN_H_COMPACT,
+    BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
 };
 
 const GITHUB_RELEASES_URL: &str = "https://github.com/yuan278501381/Tools3000/releases";
 const GITHUB_ISSUES_URL: &str = "https://github.com/yuan278501381/Tools3000/issues";
+const FEEDBACK_MAX_IMAGE_BYTES: usize = 6 * 1024 * 1024;
+
+/// 无额外第三方依赖的轻量标准 Base64 编码器（专供本地拖放反馈截图封装 Data URI）
+fn encode_base64_standard(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3F) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 0x3F) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// 轻量 Base64 解码器（用于在反馈附件区直出原生 GPUI 缩略图预览）
+fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.is_empty() || clean.len() % 4 != 0 {
+        return None;
+    }
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// 将反馈截图 Data URI 实时解析为 GPUI Image 缩略图对象（供附件区高保真预览）
+fn decode_feedback_data_uri_image(uri: &str) -> Option<Arc<Image>> {
+    let (header, b64) = uri.split_once(";base64,")?;
+    let fmt = if header.contains("png") {
+        ImageFormat::Png
+    } else if header.contains("jpeg") || header.contains("jpg") {
+        ImageFormat::Jpeg
+    } else if header.contains("webp") {
+        ImageFormat::Webp
+    } else if header.contains("bmp") {
+        ImageFormat::Bmp
+    } else if header.contains("gif") {
+        ImageFormat::Gif
+    } else {
+        ImageFormat::Png
+    };
+    let bytes = decode_base64_standard(b64)?;
+    if bytes.is_empty() || bytes.len() > FEEDBACK_MAX_IMAGE_BYTES {
+        return None;
+    }
+    Some(Arc::new(Image::from_bytes(fmt, bytes)))
+}
+
+/// 从本地路径读取图片并编码为 Data URI（<= 6 MB 安全边界）
+fn load_local_image_as_data_uri(path: &Path) -> Result<(String, String, u64), String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "gif" => "image/gif",
+        _ => return Err("仅支持 PNG / JPG / WebP / BMP / GIF 格式的图片文件".into()),
+    };
+    let bytes = std::fs::read(path).map_err(|_| "无法读取该图片文件，请检查路径权限".to_string())?;
+    if bytes.is_empty() {
+        return Err("图片文件为空，无法附加".into());
+    }
+    if bytes.len() > FEEDBACK_MAX_IMAGE_BYTES {
+        return Err("所选图片超过 6 MB 上限，请压缩或裁剪后再附加".into());
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("attachment.png")
+        .to_string();
+    let sz = bytes.len() as u64;
+    let uri = format!("data:{mime};base64,{}", encode_base64_standard(&bytes));
+    Ok((uri, name, sz))
+}
 
 /// 使用 GPUI 原生 Canvas 分层绘制柔和顶部径向氛围微光（100% 联动深浅双主题与 6 款强调色）
 fn onboarding_top_ambient_glow(pal: GpuiPalette) -> AnyElement {
@@ -201,7 +314,15 @@ impl SettingsAppView {
     ) -> Option<AnyElement> {
         let modal = self.active_modal.clone()?;
         let is_whats_new = matches!(modal, ActiveModal::WhatsNew);
+        let is_feedback = matches!(modal, ActiveModal::Feedback);
         let is_onboarding = matches!(modal, ActiveModal::Onboarding { .. });
+        let is_hk_excl = matches!(modal, ActiveModal::HotkeyExclusion { .. });
+        let return_hk_excl_on_dismiss: Option<String> = match &modal {
+            ActiveModal::WindowPicker { target_tag, .. } => {
+                target_tag.strip_prefix("hotkey_excl:").map(String::from)
+            }
+            _ => None,
+        };
 
         let (max_w_px, max_h_px, body) = match modal {
             ActiveModal::Onboarding { step } => (
@@ -279,23 +400,19 @@ impl SettingsAppView {
                                     .when(!danger, |b| b.primary())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.active_modal = None;
-                                        let m_static: &'static str =
-                                            Box::leak(rpc_method.clone().into_boxed_str());
-                                        let r_static: &'static str =
-                                            Box::leak(refresh_page.clone().into_boxed_str());
-                                        if r_static.is_empty() {
+                                        if refresh_page.is_empty() {
                                             this.invoke_host_action(
-                                                m_static,
+                                                rpc_method.clone(),
                                                 payload.clone(),
                                                 success_msg.clone(),
                                                 cx,
                                             );
                                         } else {
                                             this.invoke_host_action_and_refresh(
-                                                m_static,
+                                                rpc_method.clone(),
                                                 payload.clone(),
                                                 success_msg.clone(),
-                                                r_static,
+                                                refresh_page.clone(),
                                                 cx,
                                             );
                                         }
@@ -321,6 +438,7 @@ impl SettingsAppView {
 
         let vp_h: f32 = window.viewport_size().height.into();
         let effective_max_h = max_h_px.min((vp_h - 40.0).max(320.0));
+        let fixed_shell_h = is_whats_new || is_feedback || is_hk_excl;
 
         Some(
             div()
@@ -337,7 +455,15 @@ impl SettingsAppView {
                     if is_whats_new && is_ipc_connected() {
                         call_rpc_fire_and_forget("settings", "app.markChangelogSeen", json!({}));
                     }
-                    this.active_modal = None;
+                    if is_feedback {
+                        this.clear_feedback_heavy_cache();
+                    }
+                    if let Some(hk_name) = return_hk_excl_on_dismiss.clone() {
+                        this.cancel_native_screen_window_pick(cx);
+                        this.active_modal = Some(ActiveModal::HotkeyExclusion { hotkey_name: hk_name });
+                    } else {
+                        this.active_modal = None;
+                    }
                     cx.notify();
                 }))
                 .child(
@@ -345,6 +471,7 @@ impl SettingsAppView {
                         .id("global-modal-card-stop")
                         .w(px(max_w_px))
                         .max_w_full()
+                        .when(fixed_shell_h, |el| el.h(px(effective_max_h)))
                         .max_h(px(effective_max_h))
                         .max_h_full()
                         .rounded(px(if is_onboarding { 18.0 } else { R_OVERLAY }))
@@ -362,6 +489,17 @@ impl SettingsAppView {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// 关闭反馈弹窗时立即释放大 Base64 截图与诊断预览缓存，杜绝隐式常驻内存滞留
+    pub(super) fn clear_feedback_heavy_cache(&mut self) {
+        self.ui_strings.remove("fb_screenshot_uri");
+        self.ui_strings.remove("fb_screenshot_name");
+        self.ui_strings.remove("fb_screenshot_size");
+        self.ui_values.remove("fb_preview");
+        self.ui_flags.remove("fb_preview_open");
+        self.ui_flags.remove("fb_preview_loading");
+        self.ui_flags.remove("fb_preview_full");
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -1095,6 +1233,7 @@ impl SettingsAppView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.ui_strings.insert("wn_focus_ver".into(), v_click.clone());
                         this.ui_flags.insert(format!("wn_rel:{v_click}"), true);
+                        this.whats_new_scroll.scroll_to_item(idx);
                         cx.notify();
                     }))
                     .child(
@@ -1133,13 +1272,14 @@ impl SettingsAppView {
 
         v_flex()
             .w_full()
-            .h_full()
-            .max_h(px(668.0))
+            .flex_1()
+            .min_h_0()
             .p(px(18.0))
             .gap(px(12.0))
             // ── 头部：标题 + 中文/EN 切换 + 关闭 ──
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .items_center()
                     .justify_between()
                     .gap(px(10.0))
@@ -1375,15 +1515,16 @@ impl SettingsAppView {
                             ),
                     ),
             )
-            // ── 主体区：左侧紧凑时间轴 + 右侧结构化版本卡片流（严格 items_start 顶对齐，绝不居中裁切顶部）──
+            // ── 主体区：左侧紧凑时间轴 + 右侧结构化版本卡片流（响应式 flex_1 绝不在矮屏裁切底部栏）──
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .items_start()
+                    .items_stretch()
                     .w_full()
+                    .flex_1()
                     .min_w_0()
-                    .h(px(396.0))
+                    .min_h_0()
                     .gap(px(10.0))
                     .overflow_hidden()
                     .when(!timeline_items.is_empty(), |row| {
@@ -1392,7 +1533,8 @@ impl SettingsAppView {
                                 .id("wn-timeline-scroll")
                                 .w(px(148.0))
                                 .flex_shrink_0()
-                                .h(px(396.0))
+                                .h_full()
+                                .min_h_0()
                                 .rounded(px(R_CARD))
                                 .bg(pal.paper_bg)
                                 .border_1()
@@ -1412,7 +1554,9 @@ impl SettingsAppView {
                             .id("wn-releases-scroll")
                             .flex_1()
                             .min_w_0()
-                            .h(px(396.0))
+                            .h_full()
+                            .min_h_0()
+                            .track_scroll(&self.whats_new_scroll)
                             .overflow_y_scrollbar()
                             .child(if release_cards.is_empty() {
                                 v_flex()
@@ -1473,6 +1617,7 @@ impl SettingsAppView {
             // ── 底部固定栏：双向自动显示开关 + GitHub 全部版本 + 我知道了 ──
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .pt(px(10.0))
                     .border_t_1()
                     .border_color(pal.divider)
@@ -1619,8 +1764,8 @@ impl SettingsAppView {
         let steps_area = self.get_or_create_textarea(
             "fb-steps-area",
             "1. 打开 ...\n2. 按下 ...\n3. 观察到 ...",
-            2,
-            5,
+            3,
+            6,
             window,
             cx,
         );
@@ -1860,13 +2005,14 @@ impl SettingsAppView {
 
         v_flex()
             .w_full()
-            .h_full()
-            .max_h(px(692.0))
+            .flex_1()
+            .min_h_0()
             .p(px(16.0))
             .gap(px(10.0))
             // ── 顶部标题栏 + 10 规则本地隐私脱敏徽标 ──
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .items_center()
                     .justify_between()
                     .gap(px(10.0))
@@ -1915,18 +2061,18 @@ impl SettingsAppView {
                     .child(
                         icon_button("close-feedback", "x", "关闭 (Esc)", BTN_H_COMPACT)
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_feedback_heavy_cache();
                                 this.active_modal = None;
                                 cx.notify();
                             })),
                     ),
             )
-            // ── 可滚动主体（绝不溢出裁切） ──
+            // ── 单层可滚动主体（严禁嵌套子滚动劫持滚轮，自适应视口高度零裁切） ──
             .child(
                 div()
                     .id("fb-modal-scroll")
                     .flex_1()
-                    .min_h(px(220.0))
-                    .max_h(px(536.0))
+                    .min_h_0()
                     .overflow_y_scrollbar()
                     .child(if let Some(res_el) = result_body {
                         div().pr(px(6.0)).child(res_el).into_any_element()
@@ -2051,71 +2197,142 @@ impl SettingsAppView {
                                     )
                                     .child(Input::new(&self.feedback_contact_input).cleanable(true)),
                             )
-                            // 截图附件区
-                            .child(
-                                h_flex()
+                            // 截图附件区（支持剪贴板贴图 + GPUI 原生外部拖放图片 + 即时缩略图预览）
+                            .child({
+                                let ss_thumb = if !ss_uri.is_empty() {
+                                    decode_feedback_data_uri_image(&ss_uri)
+                                } else {
+                                    None
+                                };
+                                v_flex()
+                                    .id("fb-screenshot-dropzone")
                                     .p(px(10.0))
                                     .rounded(px(R_CONTROL))
                                     .bg(pal.surface_elevated)
                                     .border_1()
                                     .border_color(pal.border_hairline)
-                                    .items_center()
-                                    .justify_between()
-                                    .flex_wrap()
                                     .gap(px(8.0))
-                                    .child(
-                                        std_button("fb-paste-clip-img", "从剪贴板粘贴截图", BTN_H_COMPACT)
-                                            .outline()
-                                            .icon(t3k_btn_icon("image"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if !is_ipc_connected() {
-                                                    this.toast_text = Some(("独立预览模式无法读取系统剪贴板图片".into(), true));
-                                                    cx.notify();
-                                                    return;
+                                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                                        if let Some(first) = paths.paths().first() {
+                                            match load_local_image_as_data_uri(first) {
+                                                Ok((uri, name, sz)) => {
+                                                    this.ui_strings.insert("fb_screenshot_uri".into(), uri);
+                                                    this.ui_strings.insert("fb_screenshot_name".into(), name.clone());
+                                                    this.ui_strings.insert("fb_screenshot_size".into(), sz.to_string());
+                                                    this.ui_strings.remove("fb_error");
+                                                    this.toast_text = Some((format!("已拖放附加本地截图：{name}"), false));
                                                 }
-                                                this.fetch_rpc_into("__fb_clip_img", "feedback.readClipboardImage", json!({}), cx);
-                                            })),
-                                    )
-                                    .child(if !ss_uri.is_empty() {
+                                                Err(err_msg) => {
+                                                    this.ui_strings.insert("fb_error".into(), err_msg.clone());
+                                                    this.toast_text = Some((err_msg, true));
+                                                }
+                                            }
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
                                         h_flex()
-                                            .px(px(8.0))
-                                            .py(px(3.0))
-                                            .rounded(px(R_CONTROL))
-                                            .bg(pal.surface_bg)
-                                            .border_1()
-                                            .border_color(pal.border_subtle)
-                                            .gap(px(6.0))
                                             .items_center()
-                                            .child(lucide_svg("image", 13.5).text_color(pal.accent_text))
+                                            .justify_between()
+                                            .flex_wrap()
+                                            .gap(px(8.0))
                                             .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_primary)
-                                                    .child(if ss_size > 0 {
-                                                        format!("{ss_name} ({})", format_bytes_human(ss_size))
-                                                    } else {
-                                                        ss_name.clone()
-                                                    }),
-                                            )
-                                            .child(
-                                                flat_trash_button("fb-rm-ss", "移除截图附件", pal)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.ui_strings.remove("fb_screenshot_uri");
-                                                        this.ui_strings.remove("fb_screenshot_name");
-                                                        this.ui_strings.remove("fb_screenshot_size");
-                                                        cx.notify();
-                                                    })),
-                                            )
-                                            .into_any_element()
-                                    } else {
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(pal.text_muted)
-                                            .child("尚未附加截图（最大 6 MB，截图后点击左侧按钮一键粘贴）")
-                                            .into_any_element()
-                                    }),
-                            )
+                                                h_flex()
+                                                    .gap(px(6.0))
+                                                    .items_center()
+                                                    .child(
+                                                        std_button("fb-paste-clip-img", "粘贴剪贴板截图", BTN_H_COMPACT)
+                                                            .outline()
+                                                            .icon(t3k_btn_icon("image"))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                if !is_ipc_connected() {
+                                                                    this.toast_text = Some(("独立预览模式无法读取系统剪贴板图片".into(), true));
+                                                                    cx.notify();
+                                                                    return;
+                                                                }
+                                                                this.fetch_rpc_into("__fb_clip_img", "feedback.readClipboardImage", json!({}), cx);
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.8))
+                                                            .text_color(pal.text_muted)
+                                                            .child("或将本地 PNG/JPG 图片直接拖放至此区域（<= 6 MB）"),
+                                                    ),
+                                            ),
+                                    )
+                                    .when(!ss_uri.is_empty(), |box_el| {
+                                        box_el.child(
+                                            h_flex()
+                                                .px(px(9.0))
+                                                .py(px(6.0))
+                                                .rounded(px(R_CONTROL))
+                                                .bg(pal.surface_bg)
+                                                .border_1()
+                                                .border_color(pal.border_subtle)
+                                                .gap(px(9.0))
+                                                .items_center()
+                                                .justify_between()
+                                                .child(
+                                                    h_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(9.0))
+                                                        .items_center()
+                                                        .when_some(ss_thumb, |r, thumb_img| {
+                                                            r.child(
+                                                                div()
+                                                                    .w(px(56.0))
+                                                                    .h(px(38.0))
+                                                                    .flex_shrink_0()
+                                                                    .rounded(px(5.0))
+                                                                    .overflow_hidden()
+                                                                    .border_1()
+                                                                    .border_color(pal.border_subtle)
+                                                                    .child(
+                                                                        img(thumb_img)
+                                                                            .size_full()
+                                                                            .object_fit(ObjectFit::Cover),
+                                                                    ),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            v_flex()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .gap(px(1.5))
+                                                                .child(
+                                                                    div()
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .truncate()
+                                                                        .text_size(px(12.2))
+                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                        .text_color(pal.text_primary)
+                                                                        .child(ss_name.clone()),
+                                                                )
+                                                                .when(ss_size > 0, |c| {
+                                                                    c.child(
+                                                                        div()
+                                                                            .text_size(px(11.8))
+                                                                            .text_color(pal.text_muted)
+                                                                            .child(format!("已就绪 · {}", format_bytes_human(ss_size))),
+                                                                    )
+                                                                }),
+                                                        ),
+                                                )
+                                                .child(
+                                                    flat_trash_button("fb-rm-ss", "移除截图附件", pal)
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.ui_strings.remove("fb_screenshot_uri");
+                                                            this.ui_strings.remove("fb_screenshot_name");
+                                                            this.ui_strings.remove("fb_screenshot_size");
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        )
+                                    })
+                            })
                             // 脱敏日志开关 + 预览脱敏数据按钮
                             .child(
                                 h_flex()
@@ -2251,18 +2468,50 @@ impl SettingsAppView {
                                                 ),
                                         )
                                         .when(!preview_loading && !report_txt.is_empty(), |box_el| {
-                                            box_el.child(
-                                                div()
-                                                    .id("fb-preview-md-scroll")
-                                                    .max_h(px(150.0))
-                                                    .p(px(9.0))
-                                                    .rounded(px(R_CONTROL))
-                                                    .bg(pal.control_track)
-                                                    .overflow_y_scrollbar()
-                                                    .text_size(px(11.8))
-                                                    .text_color(pal.text_secondary)
-                                                    .child(report_txt),
-                                            )
+                                            // 消除双层嵌套滚动劫持：纯流式展示（默认前 40 行，可一键展开全文），全弹窗统一单轴丝滑滚动
+                                            let show_full = self.ui_flags.get("fb_preview_full").copied().unwrap_or(false);
+                                            let lines: Vec<&str> = report_txt.lines().collect();
+                                            let total_lines = lines.len();
+                                            let shown_txt = if show_full || total_lines <= 40 {
+                                                report_txt.clone()
+                                            } else {
+                                                format!(
+                                                    "{}\n…（共 {} 行，已省略后 {} 行）",
+                                                    lines[..40].join("\n"),
+                                                    total_lines,
+                                                    total_lines - 40
+                                                )
+                                            };
+                                            box_el
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .p(px(9.0))
+                                                        .rounded(px(R_CONTROL))
+                                                        .bg(pal.control_track)
+                                                        .text_size(px(11.8))
+                                                        .text_color(pal.text_secondary)
+                                                        .child(shown_txt),
+                                                )
+                                                .when(total_lines > 40, |c| {
+                                                    c.child(
+                                                        std_button(
+                                                            "fb-preview-expand",
+                                                            if show_full {
+                                                                "收起为摘要（前 40 行）".to_string()
+                                                            } else {
+                                                                format!("展开查看全部 {total_lines} 行脱敏报文")
+                                                            },
+                                                            BTN_H_COMPACT,
+                                                        )
+                                                        .ghost()
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            let cur = this.ui_flags.get("fb_preview_full").copied().unwrap_or(false);
+                                                            this.ui_flags.insert("fb_preview_full".into(), !cur);
+                                                            cx.notify();
+                                                        })),
+                                                    )
+                                                })
                                         }),
                                 )
                             })
@@ -2273,6 +2522,7 @@ impl SettingsAppView {
             .when(!has_result, |col| {
                 col.child(
                     h_flex()
+                        .flex_shrink_0()
                         .pt(px(10.0))
                         .border_t_1()
                         .border_color(pal.divider)
@@ -2300,6 +2550,7 @@ impl SettingsAppView {
                                     std_button("fb-cancel-btn", "取消", BTN_H_STANDARD)
                                         .outline()
                                         .on_click(cx.listener(|this, _, _, cx| {
+                                            this.clear_feedback_heavy_cache();
                                             this.active_modal = None;
                                             cx.notify();
                                         })),
@@ -2318,21 +2569,26 @@ impl SettingsAppView {
                                     .disabled(self.feedback_submitting)
                                     .icon(t3k_btn_icon("upload"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let title = this.feedback_title_input.read(cx).value().trim().to_string();
-                                        if title.is_empty() {
-                                            let msg = "请先填写「问题标题」，简要概括您遇到的问题或建议".to_string();
+                                        let raw_title = this.feedback_title_input.read(cx).value().trim().to_string();
+                                        let desc = desc_for_submit.read(cx).value().trim().to_string();
+                                        if raw_title.is_empty() && desc.is_empty() {
+                                            let msg = "请至少填写「问题标题」或「详细说明」其中一项".to_string();
                                             this.ui_strings.insert("fb_error".into(), msg.clone());
                                             this.toast_text = Some((msg, true));
                                             cx.notify();
                                             return;
                                         }
+                                        let title = if raw_title.is_empty() {
+                                            desc.chars().take(36).collect::<String>()
+                                        } else {
+                                            raw_title
+                                        };
                                         if !is_ipc_connected() {
                                             this.toast_text = Some(("独立预览模式无法打包本地诊断日志".into(), true));
                                             cx.notify();
                                             return;
                                         }
                                         this.ui_strings.remove("fb_error");
-                                        let desc = desc_for_submit.read(cx).value().trim().to_string();
                                         let steps = steps_for_submit.read(cx).value().trim().to_string();
                                         let contact = this.feedback_contact_input.read(cx).value().trim().to_string();
                                         let ss_uri = this.ui_strings.get("fb_screenshot_uri").cloned().unwrap_or_default();
@@ -3770,14 +4026,19 @@ impl SettingsAppView {
                                     .child("支持直接从屏幕点击抓取任意窗口，或从运行中窗口与常见软件预设中快速选择"),
                             ),
                     )
-                    .child(
+                    .child({
+                        let return_hk = target_tag.strip_prefix("hotkey_excl:").map(String::from);
                         icon_button("close-wp", "x", "关闭 (Esc)", BTN_H_COMPACT)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.cancel_native_screen_window_pick(cx);
-                                this.active_modal = None;
+                                if let Some(hk_name) = return_hk.clone() {
+                                    this.active_modal = Some(ActiveModal::HotkeyExclusion { hotkey_name: hk_name });
+                                } else {
+                                    this.active_modal = None;
+                                }
                                 cx.notify();
-                            })),
-                    ),
+                            }))
+                    }),
             )
             // 原生屏幕准星吸管抓窗主控条（指哪抓哪，彻底告别 3 秒倒计时）
             .child(
@@ -4230,20 +4491,15 @@ impl SettingsAppView {
                                     .flex_wrap()
                                     .child(
                                         div()
+                                            .id("hk-excl-modal-title")
                                             .text_size(px(15.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
+                                            .tooltip({
+                                                let raw_hk = hotkey_name.clone();
+                                                move |w, cx| Tooltip::new(format!("快捷键标识：{raw_hk}")).build(w, cx)
+                                            })
                                             .child(format!("单热键应用避让 · {disp_name}")),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(6.5))
-                                            .py(px(1.0))
-                                            .rounded(px(R_CHIP))
-                                            .bg(pal.control_track)
-                                            .text_size(px(11.8))
-                                            .text_color(pal.text_muted)
-                                            .child(hotkey_name.clone()),
                                     ),
                             )
                             .child(
@@ -4307,13 +4563,12 @@ impl SettingsAppView {
                             })),
                     ),
             )
-            // 可滚动内容：当前已排除进程芯片 + 常用游戏/IDE 快捷芯片
+            // 可滚动内容：当前已排除进程芯片 + 常用游戏/IDE 快捷芯片（响应式高度防矮屏裁切）
             .child(
                 div()
                     .id("hk-excl-scroll")
                     .flex_1()
-                    .min_h(px(200.0))
-                    .max_h(px(390.0))
+                    .min_h_0()
                     .overflow_y_scrollbar()
                     .child(
                         v_flex()
@@ -4605,5 +4860,40 @@ pub(super) fn friendly_app_label_for_window(proc_name: &str, window_title: &str)
     match chs.next() {
         Some(first) => format!("{}{}", first.to_ascii_uppercase(), chs.as_str()),
         None => proc_trim.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feedback_base64_roundtrip_handles_all_padding_boundaries() {
+        for sample in [
+            b"".as_slice(),
+            b"A".as_slice(),
+            b"AB".as_slice(),
+            b"ABC".as_slice(),
+            b"Tools3000-GPUI-Native-Drop!\x00\xFF\x89PNG".as_slice(),
+        ] {
+            let encoded = encode_base64_standard(sample);
+            if sample.is_empty() {
+                assert!(encoded.is_empty());
+                assert!(decode_base64_standard(&encoded).is_none());
+            } else {
+                let decoded = decode_base64_standard(&encoded).expect("valid base64");
+                assert_eq!(decoded.as_slice(), sample);
+            }
+        }
+        assert!(decode_base64_standard("not-valid-base64!!!").is_none());
+    }
+
+    #[test]
+    fn split_process_entries_deduplicates_case_insensitively() {
+        let items = split_process_entries("code.exe, CODE.EXE; chrome.exe，msedge.exe；\n notepad.exe ");
+        assert_eq!(
+            items,
+            vec!["code.exe", "chrome.exe", "msedge.exe", "notepad.exe"]
+        );
     }
 }

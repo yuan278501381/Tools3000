@@ -18,10 +18,10 @@
 #include "search/SearchQueryConfigUtils.h"
 #include "search/SystemCommandCatalog.h"
 #include "core/ipc/WindowKitController.h"
-#include "service/PipeProtocol.h"
-#include "service/PipeEndpoint.h"
+#include "common/search_protocol/PipeProtocol.h"
+#include "common/search_protocol/PipeEndpoint.h"
 #include "service/SearchHistoryProtocol.h"
-#include "service/SearchRequestLimits.h"
+#include "common/search_protocol/SearchRequestLimits.h"
 #include <windows.h>
 #include <sddl.h>
 #include <shellapi.h>

@@ -1169,6 +1169,15 @@ bool checkSingleInstance() {
         }
     }
 
+    // 统一查找已有运行实例的消息宿主窗口（优先查找 HWND_MESSAGE 下的纯消息窗，再回退顶层窗口）
+    auto findExistingHostWindow = []() -> HWND {
+        HWND hwnd = FindWindowExW(HWND_MESSAGE, nullptr, WINDOW_CLASS_NAME, nullptr);
+        if (!hwnd) {
+            hwnd = FindWindowW(WINDOW_CLASS_NAME, nullptr);
+        }
+        return hwnd;
+    };
+
     // 若携带 --launch-workspace 参数，通过受控文件信号 + 注册消息通知已有运行实例直接拉起工作区（不唤醒设置窗口）
     if (const auto wsArg = extractLaunchWorkspaceArg(); wsArg.has_value() && !wsArg->empty()) {
         const auto cfgDir = tools3000::core::WinUtils::getConfigDirectory();
@@ -1180,7 +1189,7 @@ bool checkSingleInstance() {
         };
         tools3000::core::WinUtils::atomicWriteFileWithFlush(reqPath.wstring(), payload.dump());
         const UINT msgLaunch = RegisterWindowMessageW(kLaunchWorkspaceBroadcastName);
-        HWND existing = FindWindowW(WINDOW_CLASS_NAME, nullptr);
+        HWND existing = findExistingHostWindow();
         if (existing && msgLaunch != 0) {
             PostMessageW(existing, msgLaunch, 0, 0);
         } else if (msgLaunch != 0) {
@@ -1200,7 +1209,7 @@ bool checkSingleInstance() {
         };
         tools3000::core::WinUtils::atomicWriteFileWithFlush(reqPath.wstring(), payload.dump());
         const UINT msgPin = RegisterWindowMessageW(kPinImageBroadcastName);
-        HWND existing = FindWindowW(WINDOW_CLASS_NAME, nullptr);
+        HWND existing = findExistingHostWindow();
         if (existing && msgPin != 0) {
             PostMessageW(existing, msgPin, 0, 0);
         } else if (msgPin != 0) {
@@ -1221,7 +1230,7 @@ bool checkSingleInstance() {
         tools3000::core::WinUtils::atomicWriteFileWithFlush(reqPath.wstring(), payload.dump());
         AllowSetForegroundWindow(ASFW_ANY);
         const UINT msgOpen = RegisterWindowMessageW(kOpenSettingsPageBroadcastName);
-        HWND existing = FindWindowW(WINDOW_CLASS_NAME, nullptr);
+        HWND existing = findExistingHostWindow();
         if (existing && msgOpen != 0) {
             PostMessageW(existing, msgOpen, 0, 0);
         } else if (msgOpen != 0) {
@@ -1242,10 +1251,7 @@ bool checkSingleInstance() {
         tools3000::core::WinUtils::atomicWriteFileWithFlush(reqPath.wstring(), payload.dump());
         AllowSetForegroundWindow(ASFW_ANY);
         const UINT msgTodo = RegisterWindowMessageW(kOpenTodoListBroadcastName);
-        HWND existing = FindWindowExW(HWND_MESSAGE, nullptr, WINDOW_CLASS_NAME, nullptr);
-        if (!existing) {
-            existing = FindWindowW(WINDOW_CLASS_NAME, nullptr);
-        }
+        HWND existing = findExistingHostWindow();
         if (existing && msgTodo != 0) {
             PostMessageW(existing, msgTodo, 0, 0);
         } else if (msgTodo != 0) {
@@ -1258,7 +1264,7 @@ bool checkSingleInstance() {
     AllowSetForegroundWindow(ASFW_ANY);
 
     // 依然被占用时，通知已有实例唤醒并弹出设置窗口
-    HWND existing = FindWindowW(WINDOW_CLASS_NAME, nullptr);
+    HWND existing = findExistingHostWindow();
     if (existing) {
         DWORD targetPid = 0;
         GetWindowThreadProcessId(existing, &targetPid);

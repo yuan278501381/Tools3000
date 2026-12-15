@@ -100,6 +100,10 @@ bool HotkeyDef::isEmpty() const noexcept {
     return virtualKey == 0 && !isDoubleTap();
 }
 
+bool HotkeyDef::operator==(const HotkeyDef& other) const noexcept {
+    return modifiers == other.modifiers && virtualKey == other.virtualKey && doubleTap == other.doubleTap;
+}
+
 bool HotkeyDef::isSafe() const {
     if (doubleTap) {
         return isDoubleTap();

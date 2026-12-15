@@ -994,14 +994,6 @@ pub fn sync_to_hwnd(hwnd: HWND) -> bool {
     apply_monitor_device(&dev)
 }
 
-/// 按窗口标题同步至所在显示器（未找到窗口时保持当前态）
-pub fn sync_to_window_title(expected_title: &str) -> bool {
-    let Some(hwnd) = crate::window_shell::find_own_window_by_title(expected_title) else {
-        return false;
-    };
-    sync_to_hwnd(hwnd)
-}
-
 /// 清空显示器缓存并重新探测（例如收到显示配置变化或用户主动重载时）
 #[allow(dead_code)]
 pub fn invalidate_and_resync_primary() -> bool {
