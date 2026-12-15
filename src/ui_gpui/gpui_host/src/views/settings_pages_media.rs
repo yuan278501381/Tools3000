@@ -6,7 +6,7 @@
 //   4. ocr           (文字识别健康态 / 3 场景渐进式翻译通道 + BYOK 5 预设 / 离线模型 + 4 小语种 + 380ms 进度轮询)
 //   5. clipboard     (历史剪贴板统计 + 固定锚点摘要 + 粘贴队列指引 + 安全清空)
 //   6. text_expander (快捷短语 15 真实宏 + 多行编辑器 + 蓝色光标预览 + 导入 + 体验沙盒 + 11 敏感进程护卫)
-//   7. picasa_viewer (Picasa 看图器主开关 + UserChoice 冲突提示 + 41 真实格式高亮 + 真实快捷键 + 边界说明)
+//   7. picasa_viewer (缺失告警 + UserChoice 冲突提示 + 41 真实格式高亮 + 真实快捷键 + 边界说明)
 //
 // 视觉与工程铁律：
 //   - 100% 严禁原生 Unicode Emoji，全量官方 Lucide 矢量 SVG 并显式 .text_color(...)；
@@ -38,6 +38,7 @@ use tools3000_settings_model::{
 use tools3000_todo_engine::{LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED};
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
+use super::pages_control::{micro_tag, notice_banner};
 use super::{
     flat_trash_button, format_bytes_human, icon_button, metric_tile, parse_hex_color,
     selectable_chip, std_button, t3k_btn_icon, SettingsAppView,
@@ -8711,7 +8712,7 @@ impl SettingsAppView {
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
-    // 7. Picasa 看图器工作台 (picasa_viewer) — 主开关 + UserChoice 冲突提示 + 41 真实格式高亮 + 真实快捷键 + 边界说明
+    // 7. Picasa 看图器工作台 (picasa_viewer) — 缺失告警 + 格式关联概览 + UserChoice 冲突提示 + 41 真实格式高亮 + 真实快捷键
     // ═══════════════════════════════════════════════════════════════════════════
     pub(super) fn render_picasa_viewer_workbench(
         &mut self,
@@ -8725,10 +8726,6 @@ impl SettingsAppView {
             .and_then(|v| v.get("installed"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let enabled = pdom
-            .and_then(|v| v.get("enabled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         let reg_cnt = pdom
             .and_then(|v| v.get("registeredCount"))
             .and_then(Value::as_u64)
@@ -8759,163 +8756,54 @@ impl SettingsAppView {
             })
             .unwrap_or_default();
 
-        let is_running = installed && enabled;
-
         v_flex()
             .gap(px(14.0))
-            // ── 卡片 1：顶部主控卡（页内主开关 + 状态灯 + 已关联计数 + 测试打开/刷新 + UserChoice 提示） ──
+            // ── 异常告警：仅在未检测到看图器二进制组件时显示（模块总开关统一收归「功能模块」） ──
+            .when(!installed, |col| {
+                col.child(notice_banner(
+                    "circle-alert",
+                    pal.danger,
+                    "未找到 Picasa 极速看图器组件",
+                    "请检查安装目录完整性或是否被安全软件隔离；修复后点击下方「刷新状态」即可恢复。",
+                    pal,
+                ))
+            })
+            // ── 卡片 1：图片格式关联管理 + 快捷体验 + 41 种真实格式高亮矩阵（与窗口管理一致，无顶部冗余大卡片） ──
             .child(
                 elevated_card(pal)
                     .p(px(16.0))
                     .gap(px(12.0))
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
                             .gap(px(10.0))
                             .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w(px(240.0))
-                                    .gap(px(3.0))
-                                    .child(
-                                        h_flex()
-                                            .gap(px(8.0))
-                                            .items_center()
-                                            .flex_wrap()
-                                            .child(
-                                                lucide_svg("image", 16.0)
-                                                    .text_color(pal.accent_text),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(14.5))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child("Picasa 极速看图器 (Rust 原生复刻)"),
-                                            )
-                                            .child(status_pill(
-                                                if !installed {
-                                                    pal.danger
-                                                } else if is_running {
-                                                    pal.success
-                                                } else {
-                                                    pal.text_muted
-                                                },
-                                                if !installed {
-                                                    "未找到看图器组件"
-                                                } else if is_running {
-                                                    "已启用"
-                                                } else {
-                                                    "已停用"
-                                                },
-                                                pal,
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(pal.text_muted)
-                                            .child("毫秒级无边框悬浮看图，原生支持 41 种常见位图、现代高压缩、纹理与专业相机 RAW 解码"),
-                                    ),
-                            )
-                            .child(
                                 h_flex()
                                     .gap(px(8.0))
                                     .items_center()
+                                    .flex_wrap()
                                     .child(
                                         div()
-                                            .text_size(px(12.2))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_secondary)
-                                            .child(if enabled { "模块已开启" } else { "模块已关闭" }),
-                                    )
-                                    .child(
-                                        Switch::new("picasa-master-switch")
-                                            .checked(enabled)
-                                            .disabled(!installed)
-                                            .on_change(cx.listener(|this, checked, window, cx| {
-                                                let next = *checked;
-                                                let dom = this
-                                                    .domains
-                                                    .entry("picasa".to_string())
-                                                    .or_insert_with(|| json!({}));
-                                                write_dotted_value(dom, "enabled", json!(next));
-                                                this.call_rpc_media_cb(
-                                                    "picasaViewer.setEnabled",
-                                                    json!({ "enabled": next }),
-                                                    6000,
-                                                    window,
-                                                    cx,
-                                                    move |view, resp, _, cx| {
-                                                        if let Some(st) = resp.get("status") {
-                                                            view.domains.insert(
-                                                                "picasa".into(),
-                                                                st.clone(),
-                                                            );
-                                                        }
-                                                        let ok = resp
-                                                            .get("success")
-                                                            .and_then(Value::as_bool)
-                                                            .unwrap_or(true);
-                                                        if !ok {
-                                                            let err = resp
-                                                                .get("error")
-                                                                .and_then(Value::as_str)
-                                                                .unwrap_or("切换 Picasa 看图器状态失败");
-                                                            view.toast_text = Some((
-                                                                friendly_backend_error(err),
-                                                                true,
-                                                            ));
-                                                        } else {
-                                                            view.toast_text = Some((
-                                                                if next {
-                                                                    "已启用 Picasa 极速看图器".into()
-                                                                } else {
-                                                                    "已停用 Picasa 极速看图器".into()
-                                                                },
-                                                                false,
-                                                            ));
-                                                        }
-                                                        view.fetch_domain_for_page(
-                                                            "picasa_viewer",
-                                                            cx,
-                                                        );
-                                                    },
-                                                );
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(flat_divider(pal))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .child(
-                                h_flex()
-                                    .gap(px(7.0))
-                                    .items_center()
-                                    .child(
-                                        lucide_svg("square-check", 14.0)
-                                            .text_color(pal.accent_text),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_size(px(14.2))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
-                                            .child(format!(
-                                                "已关联格式：{reg_cnt} / {supported_cnt}"
-                                            )),
-                                    ),
+                                            .child("图片格式关联管理"),
+                                    )
+                                    .child(micro_tag(
+                                        format!("已关联 {reg_cnt} / {supported_cnt}"),
+                                        reg_cnt > 0,
+                                        pal,
+                                    )),
                             )
                             .child(
                                 h_flex()
+                                    .flex_shrink_0()
                                     .gap(px(6.0))
-                                    .flex_wrap()
+                                    .items_center()
                                     .child(
                                         std_button("pic-launch", "测试打开看图器", BTN_H_COMPACT)
                                             .outline()
@@ -8931,25 +8819,28 @@ impl SettingsAppView {
                                             })),
                                     )
                                     .child(
-                                        std_button("pic-refresh-st", "刷新状态", BTN_H_COMPACT)
-                                            .ghost()
-                                            .icon(t3k_btn_icon("refresh-cw"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.fetch_rpc_into(
-                                                    "picasa",
-                                                    "picasaViewer.getStatus",
-                                                    json!({}),
-                                                    cx,
-                                                );
-                                                this.toast_text =
-                                                    Some(("正在刷新 Picasa 格式关联状态".into(), false));
-                                                cx.notify();
-                                            })),
+                                        icon_button(
+                                            "pic-refresh-st",
+                                            "refresh-cw",
+                                            "刷新格式关联状态",
+                                            BTN_H_COMPACT,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.fetch_rpc_into(
+                                                "picasa",
+                                                "picasaViewer.getStatus",
+                                                json!({}),
+                                                cx,
+                                            );
+                                            this.toast_text =
+                                                Some(("正在刷新 Picasa 格式关联状态".into(), false));
+                                            cx.notify();
+                                        })),
                                     ),
                             ),
                     )
                     // UserChoice 系统默认应用锁冲突温和提示条
-                    .when(is_running && locked_cnt > 0, |col| {
+                    .when(installed && locked_cnt > 0, |col| {
                         col.child(
                             h_flex()
                                 .px(px(12.0))
@@ -8960,9 +8851,16 @@ impl SettingsAppView {
                                 .border_color(pal.border_subtle)
                                 .gap(px(8.0))
                                 .items_start()
-                                .child(lucide_svg("circle-alert", 15.0).text_color(pal.warning))
+                                .child(
+                                    lucide_svg("circle-alert", 15.0)
+                                        .flex_shrink_0()
+                                        .mt(px(1.5))
+                                        .text_color(pal.warning),
+                                )
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_size(px(12.0))
                                         .text_color(pal.text_secondary)
                                         .child(format!(
@@ -8970,25 +8868,16 @@ impl SettingsAppView {
                                         )),
                                 ),
                         )
-                    }),
-            )
-            // ── 卡片 2：4 项格式关联操作卡 + 41 种真实格式高亮矩阵 ────────────
-            .child(
-                elevated_card(pal)
-                    .p(px(16.0))
-                    .gap(px(12.0))
+                    })
+                    .child(flat_divider(pal))
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
                             .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(13.8))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("图片格式关联管理（41 种真实支持格式）"),
-                            )
                             .child(
                                 h_flex()
                                     .gap(px(6.0))
@@ -9201,6 +9090,8 @@ impl SettingsAppView {
             // ── 卡片 4：诚实边界说明微卡片 ───────────────────────────────────
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
                     .px(px(14.0))
                     .py(px(11.0))
                     .rounded(px(R_CARD))
@@ -9209,9 +9100,16 @@ impl SettingsAppView {
                     .border_color(pal.border_hairline)
                     .gap(px(9.0))
                     .items_start()
-                    .child(lucide_svg("info", 15.0).text_color(pal.accent_text))
+                    .child(
+                        lucide_svg("info", 15.0)
+                            .flex_shrink_0()
+                            .mt(px(1.5))
+                            .text_color(pal.accent_text),
+                    )
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .gap(px(2.5))
                             .child(
                                 div()
