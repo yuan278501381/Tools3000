@@ -63,6 +63,39 @@ pub const COLUMN_SETTINGS_BTN_W: f32 = 28.0;
 pub const SCROLLBAR_GUTTER_W: f32 = 14.0;
 /// 底部横向滚动条槽高（仅横向溢出时显示）
 pub const HSCROLL_GUTTER_H: f32 = 12.0;
+/// 表体列表上下内边距（与 `.py(px(TABLE_BODY_PAD_Y))` 单一事实源绑定，消除末行裁断）
+pub const TABLE_BODY_PAD_Y: f32 = 4.0;
+/// 单行外层圆角卡片边框 (`border_1()` 上下 2px) + 列表 `gap(2px)` 精确增量
+pub const TABLE_ROW_CHROME_EXTRA_H: f32 = 4.0;
+/// 滚动条轨道两端微呼吸留白（使滑块顶/底与轨道边缘贴齐而绝不悬空或裁切）
+pub const VSCROLL_TRACK_EDGE_PAD: f32 = 2.0;
+
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn GetAsyncKeyState(vkey: i32) -> i16;
+    fn GetSystemMetrics(index: i32) -> i32;
+}
+
+/// 实时核验物理鼠标主键是否仍处于按下态（兜底防止 Windows WM_CAPTURECHANGED 吞掉 MouseUp 后透明遮罩锁死界面）
+pub(super) fn is_primary_mouse_button_physically_down() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        const SM_SWAPBUTTON: i32 = 23;
+        const VK_LBUTTON: i32 = 0x01;
+        const VK_RBUTTON: i32 = 0x02;
+        let vkey = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        (GetAsyncKeyState(vkey) as u16 & 0x8000) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
 
 const COLUMNS_CONFIG_SCHEMA_VERSION: u32 = 3;
 const COLUMNS_CONFIG_FILE_NAME: &str = "search_columns.json";
@@ -333,25 +366,38 @@ impl VirtualViewportStore {
 
 #[derive(Debug, Clone, Copy)]
 pub struct VScrollDrag {
-    pub start_y: f32,
-    pub start_pos: f64,
-    pub track_h: f32,
-    pub thumb_h: f32,
-    pub max_scroll: f64,
+    /// 鼠标按下瞬间相对滑块顶部边缘的像素抓握偏移（绝对位置映射不变量，免疫窗口缩放/分页收紧/扫描增长）
+    pub grab_offset: f32,
     pub is_var_height: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct HScrollDrag {
-    pub start_x: f32,
-    pub start_px: f32,
-    pub track_w: f32,
-    pub thumb_w: f32,
-    pub max_scroll_px: f32,
+    /// 鼠标按下瞬间相对横向滑块左边缘的像素抓握偏移
+    pub grab_offset: f32,
+}
+
+/// 世界级绝对坐标滑块比例映射（0.0 = 严格触顶/左，1.0 = 严格触底/右，永远 1:1 咬死鼠标光标且绝不漂移）
+pub fn compute_abs_scroll_ratio(
+    cursor_pos: f32,
+    track_origin: f32,
+    track_len: f32,
+    thumb_len: f32,
+    grab_offset: f32,
+) -> f64 {
+    let safe_track = track_len.max(1.0);
+    let safe_thumb = thumb_len.clamp(1.0, safe_track);
+    let travel = (safe_track - safe_thumb).max(0.0);
+    if travel <= 0.5 {
+        return 0.0;
+    }
+    let desired_start = (cursor_pos - track_origin - grab_offset).clamp(0.0, travel);
+    ((desired_start / travel) as f64).clamp(0.0, 1.0)
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct VScrollMetrics {
+    #[allow(dead_code)]
     pub viewport_rows: f64,
     pub max_top_row: f64,
     pub clamped_pos: f64,
@@ -363,16 +409,19 @@ pub struct VScrollMetrics {
     pub scrollable: bool,
 }
 
-/// 纯 f64 亚像素等高虚拟视口坐标计算（支持 5,000 万+ 行零抖动精确滚动）
+/// 纯 f64 亚像素等高虚拟视口坐标计算（支持 5,000 万+ 行零抖动精确滚动；
+/// `track_h` 为右侧物理轨道与表体容器实测高度，内部自动扣除 `TABLE_BODY_PAD_Y * 2` 计算净可视行数，
+/// 并确保滑块在 `0%..100%` 行程中严格贴合轨道顶/底端 0 悬空、末行 100% 完整可见）
 pub fn compute_vscroll_metrics(
     total_rows: usize,
-    viewport_h: f32,
+    track_h: f32,
     row_h: f32,
     scroll_row_pos: f64,
 ) -> VScrollMetrics {
     let safe_row_h = row_h.max(16.0);
-    let safe_vp_h = viewport_h.max(safe_row_h);
-    let viewport_rows = (safe_vp_h as f64) / (safe_row_h as f64);
+    let safe_track_h = track_h.max(safe_row_h);
+    let content_vp_h = (safe_track_h - TABLE_BODY_PAD_Y * 2.0).max(safe_row_h);
+    let viewport_rows = (content_vp_h as f64) / (safe_row_h as f64);
     let max_top_row = ((total_rows as f64) - viewport_rows).max(0.0);
     let clamped_pos = if scroll_row_pos.is_finite() {
         scroll_row_pos.clamp(0.0, max_top_row)
@@ -384,18 +433,20 @@ pub fn compute_vscroll_metrics(
     let visible_count = (viewport_rows.ceil() as usize).saturating_add(2);
     let visible_end = first_row.saturating_add(visible_count).min(total_rows);
     let scrollable = max_top_row > 0.01;
+    let usable_track = (safe_track_h - VSCROLL_TRACK_EDGE_PAD * 2.0).max(16.0);
     let thumb_h = if scrollable && total_rows > 0 {
-        (((viewport_rows / (total_rows as f64)) * (safe_vp_h as f64)) as f32)
-            .clamp(32.0, safe_vp_h.max(32.0))
+        (((viewport_rows / (total_rows as f64)) * (usable_track as f64)) as f32)
+            .clamp(32.0, usable_track.max(32.0))
     } else {
-        safe_vp_h
+        usable_track
     };
-    let travel = (safe_vp_h - thumb_h).max(0.0);
-    let thumb_top = if scrollable && travel > 0.0 {
-        ((clamped_pos / max_top_row) * (travel as f64)) as f32
-    } else {
-        0.0
-    };
+    let travel = (usable_track - thumb_h).max(0.0);
+    let thumb_top = VSCROLL_TRACK_EDGE_PAD
+        + if scrollable && travel > 0.0 {
+            ((clamped_pos / max_top_row) * (travel as f64)) as f32
+        } else {
+            0.0
+        };
     VScrollMetrics {
         viewport_rows,
         max_top_row,
@@ -409,14 +460,14 @@ pub fn compute_vscroll_metrics(
     }
 }
 
-/// 变高全文摘要行单行总像素高度估算（与实际布局 1:1 匹配）
+/// 变高全文摘要行单行额外像素高度（与 `snippets_card` 真实布局 1:1 严格一致：
+/// `mt(3) + mb(6) + py(5)*2 + border_1(2) = 21px` + `lines*22` + `gap(3)*(lines-1)`）
 pub fn snippet_card_extra_height(snippet_count: usize) -> f32 {
     if snippet_count == 0 {
         return 0.0;
     }
     let lines = snippet_count.min(5) as f32;
-    // 上间距 4 + 卡片内边距 10 + 每行 22 + 行间 gap 3*(lines-1) + 下呼吸 7
-    4.0 + 10.0 + lines * 22.0 + (lines - 1.0).max(0.0) * 3.0 + 7.0
+    21.0 + lines * 22.0 + (lines - 1.0).max(0.0) * 3.0
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -433,16 +484,17 @@ pub struct VarVScrollMetrics {
     pub scrollable: bool,
 }
 
-/// 变高前缀和虚拟视口定位（供多行全文代码块卡片使用，O(log N) 二分定位 + 0 裁切）
+/// 变高前缀和虚拟视口定位（供多行全文代码块卡片使用，O(log N) 二分定位 + 0 裁切 + 贴底 0 悬空）
 pub fn compute_var_vscroll_metrics(
     prefix_tops: &[f64],
-    viewport_h: f32,
+    track_h: f32,
     scroll_px: f64,
 ) -> VarVScrollMetrics {
     let n = prefix_tops.len().saturating_sub(1);
-    let safe_vp = (viewport_h.max(40.0)) as f64;
+    let safe_track_h = track_h.max(40.0);
+    let content_vp = (safe_track_h - TABLE_BODY_PAD_Y * 2.0).max(32.0) as f64;
     let total_h = prefix_tops.last().copied().unwrap_or(0.0);
-    let max_scroll_px = (total_h - safe_vp).max(0.0);
+    let max_scroll_px = (total_h - content_vp).max(0.0);
     let clamped_px = if scroll_px.is_finite() {
         scroll_px.clamp(0.0, max_scroll_px)
     } else {
@@ -459,7 +511,7 @@ pub fn compute_var_vscroll_metrics(
     } else {
         (clamped_px - prefix_tops[first_row]).max(0.0) as f32
     };
-    let bottom_px = clamped_px + safe_vp + 80.0;
+    let bottom_px = clamped_px + content_vp + 80.0;
     let visible_end = if n == 0 {
         0
     } else {
@@ -467,17 +519,20 @@ pub fn compute_var_vscroll_metrics(
         pos.clamp(first_row + 1, n)
     };
     let scrollable = max_scroll_px > 0.5;
+    let usable_track = (safe_track_h - VSCROLL_TRACK_EDGE_PAD * 2.0).max(16.0);
     let thumb_h = if scrollable && total_h > 0.0 {
-        (((safe_vp / total_h) * safe_vp) as f32).clamp(32.0, viewport_h.max(32.0))
+        (((content_vp / total_h) * (usable_track as f64)) as f32)
+            .clamp(32.0, usable_track.max(32.0))
     } else {
-        viewport_h
+        usable_track
     };
-    let travel = (viewport_h - thumb_h).max(0.0);
-    let thumb_top = if scrollable && travel > 0.0 {
-        ((clamped_px / max_scroll_px) * (travel as f64)) as f32
-    } else {
-        0.0
-    };
+    let travel = (usable_track - thumb_h).max(0.0);
+    let thumb_top = VSCROLL_TRACK_EDGE_PAD
+        + if scrollable && travel > 0.0 {
+            ((clamped_px / max_scroll_px) * (travel as f64)) as f32
+        } else {
+            0.0
+        };
     VarVScrollMetrics {
         total_h,
         max_scroll_px,
@@ -498,6 +553,12 @@ pub fn row_height_for_density(density: &str) -> f32 {
         "comfortable" => 42.0,
         _ => 36.0,
     }
+}
+
+/// 单行真实总步进（`main_row` 高 + 外层 `border_1()` 2px + 列表 `gap(2px)` 2px，全仓单一事实源）
+#[inline]
+pub fn table_row_stride(density: &str) -> f32 {
+    row_height_for_density(density) + TABLE_ROW_CHROME_EXTRA_H
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2122,17 +2183,33 @@ impl SearchAppView {
             .inset_0()
             .occlude()
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                cx.stop_propagation();
                 this.handle_vscroll_drag_move(ev, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    cx.stop_propagation();
                     this.finish_vscroll_drag(cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.finish_vscroll_drag(cx);
+                }),
+            )
+            // 防锁死逃生阀：若系统 WM_CAPTURECHANGED 吞掉松键，下一次任意点击立刻释放透明遮罩绝不卡死界面
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseDownEvent, _, cx| {
+                    this.finish_vscroll_drag(cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _ev: &MouseDownEvent, _, cx| {
                     this.finish_vscroll_drag(cx);
                 }),
             )
@@ -2145,17 +2222,32 @@ impl SearchAppView {
             .inset_0()
             .occlude()
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                cx.stop_propagation();
                 this.handle_hscroll_drag_move(ev, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    cx.stop_propagation();
                     this.finish_hscroll_drag(cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.finish_hscroll_drag(cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseDownEvent, _, cx| {
+                    this.finish_hscroll_drag(cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _ev: &MouseDownEvent, _, cx| {
                     this.finish_hscroll_drag(cx);
                 }),
             )
@@ -2169,29 +2261,74 @@ impl SearchAppView {
         let Some(drag) = self.vscroll_drag else {
             return;
         };
-        if ev.pressed_button != Some(MouseButton::Left) {
+        if ev.pressed_button != Some(MouseButton::Left) || !is_primary_mouse_button_physically_down()
+        {
             self.finish_vscroll_drag(cx);
             return;
         }
-        let travel = (drag.track_h - drag.thumb_h).max(1.0) as f64;
+        let track_h = self.effective_vscroll_track_height();
+        let measured_ty = f32::from_bits(self.measured_vtrack_y.load(AtomicOrdering::Relaxed));
+        let track_top = if measured_ty.is_finite() && measured_ty > 0.0 {
+            measured_ty
+        } else {
+            f32::from_bits(self.measured_table_y.load(AtomicOrdering::Relaxed)) + TABLE_HEADER_HEIGHT
+        };
+        let usable_origin = track_top + VSCROLL_TRACK_EDGE_PAD;
+        let usable_track = (track_h - VSCROLL_TRACK_EDGE_PAD * 2.0).max(16.0);
         let cur_y: f32 = ev.position.y.into();
-        let dy = (cur_y - drag.start_y) as f64;
-        let next_pos =
-            (drag.start_pos + (dy / travel) * drag.max_scroll).clamp(0.0, drag.max_scroll);
-        if drag.is_var_height {
-            if (next_pos - self.var_vscroll_px).abs() >= 0.5 {
+
+        if drag.is_var_height && self.last_var_prefix_tops.len() > 1 {
+            let vm = compute_var_vscroll_metrics(
+                &self.last_var_prefix_tops,
+                track_h,
+                self.var_vscroll_px,
+            );
+            let ratio = compute_abs_scroll_ratio(
+                cur_y,
+                usable_origin,
+                usable_track,
+                vm.thumb_h,
+                drag.grab_offset,
+            );
+            let next_pos = (ratio * vm.max_scroll_px).clamp(0.0, vm.max_scroll_px);
+            if (next_pos - self.var_vscroll_px).abs() >= 0.25
+                || (ratio == 0.0 && self.var_vscroll_px > 0.0)
+                || (ratio == 1.0 && (self.var_vscroll_px - vm.max_scroll_px).abs() > 1e-3)
+            {
                 self.var_vscroll_px = next_pos;
                 cx.notify();
             }
-        } else if (next_pos - self.vscroll_row_pos).abs() >= 0.05 {
-            self.vscroll_row_pos = next_pos;
-            cx.notify();
+        } else {
+            let stride = table_row_stride(self.settings.density);
+            let vm = compute_vscroll_metrics(
+                self.total_row_count(),
+                track_h,
+                stride,
+                self.vscroll_row_pos,
+            );
+            let ratio = compute_abs_scroll_ratio(
+                cur_y,
+                usable_origin,
+                usable_track,
+                vm.thumb_h,
+                drag.grab_offset,
+            );
+            let next_pos = (ratio * vm.max_top_row).clamp(0.0, vm.max_top_row);
+            if (next_pos - self.vscroll_row_pos).abs() >= 1e-4
+                || (ratio == 0.0 && self.vscroll_row_pos > 0.0)
+                || (ratio == 1.0 && (self.vscroll_row_pos - vm.max_top_row).abs() > 1e-4)
+            {
+                self.vscroll_row_pos = next_pos;
+                cx.notify();
+            }
         }
     }
 
     pub(super) fn finish_vscroll_drag(&mut self, cx: &mut Context<Self>) {
         if self.vscroll_drag.take().is_some() {
             self.viewport_page_throttle_pending = false;
+            // 松手瞬间为当前停留视口立即补齐原生 Shell 图标与扩展属性，消除拖动期零开销占位
+            self.prefetch_visible_native_icons(cx);
             cx.notify();
         }
     }
@@ -2204,16 +2341,38 @@ impl SearchAppView {
         let Some(drag) = self.hscroll_drag else {
             return;
         };
-        if ev.pressed_button != Some(MouseButton::Left) {
+        if ev.pressed_button != Some(MouseButton::Left) || !is_primary_mouse_button_physically_down()
+        {
             self.finish_hscroll_drag(cx);
             return;
         }
-        let travel = (drag.track_w - drag.thumb_w).max(1.0);
+        let max_scroll_px = self.last_max_hscroll_px;
+        if max_scroll_px <= 1.0 {
+            self.hscroll_px = 0.0;
+            self.finish_hscroll_drag(cx);
+            return;
+        }
+        let measured_hx = f32::from_bits(self.measured_htrack_x.load(AtomicOrdering::Relaxed));
+        let track_x = if measured_hx.is_finite() && measured_hx > 0.0 {
+            measured_hx
+        } else {
+            f32::from_bits(self.measured_table_x.load(AtomicOrdering::Relaxed))
+        };
+        let measured_hw = f32::from_bits(self.measured_htrack_w.load(AtomicOrdering::Relaxed));
+        let track_w = if measured_hw.is_finite() && measured_hw >= 80.0 {
+            measured_hw
+        } else {
+            self.last_available_table_w.max(120.0)
+        };
+        let total_w = (track_w + max_scroll_px).max(track_w);
+        let thumb_w = ((track_w / total_w) * track_w).clamp(36.0, track_w);
         let cur_x: f32 = ev.position.x.into();
-        let dx = cur_x - drag.start_x;
-        let next_px = (drag.start_px + (dx / travel) * drag.max_scroll_px)
-            .clamp(0.0, drag.max_scroll_px);
-        if (next_px - self.hscroll_px).abs() >= 0.5 {
+        let ratio = compute_abs_scroll_ratio(cur_x, track_x, track_w, thumb_w, drag.grab_offset);
+        let next_px = ((ratio as f32) * max_scroll_px).clamp(0.0, max_scroll_px);
+        if (next_px - self.hscroll_px).abs() >= 0.25
+            || (ratio == 0.0 && self.hscroll_px > 0.0)
+            || (ratio == 1.0 && (self.hscroll_px - max_scroll_px).abs() > 0.25)
+        {
             self.hscroll_px = next_px;
             cx.notify();
         }
@@ -2254,6 +2413,8 @@ impl SearchAppView {
                     .w_full()
                     .h(px(base_row_h))
                     .rounded(px(8.0))
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
                     .items_center()
                     .bg(if idx % 2 == 1 {
                         even_bg
@@ -2990,6 +3151,8 @@ impl SearchAppView {
 
         // 受控横向偏移夹紧（0 `.overflow_x_scroll()`，绝不劫持垂直滚轮！）
         let max_hscroll = (layout.table_total_width - available_table_w).max(0.0);
+        self.last_available_table_w = available_table_w;
+        self.last_max_hscroll_px = max_hscroll;
         if max_hscroll <= 1.0 {
             self.hscroll_px = 0.0;
         } else {
@@ -3275,11 +3438,9 @@ impl SearchAppView {
                     ),
             );
 
-        // ── 2. 统一纵滚计算（等高千万行 f64 模式 vs 变高全文多行代码块前缀和模式）──
-        let body_vp_h = (self.effective_table_body_height()
-            - if show_hscroll_bar { HSCROLL_GUTTER_H } else { 0.0 })
-            .max(60.0);
-        let row_stride = base_row_h + 2.0;
+        // ── 2. 统一纵滚计算（物理轨道唯一事实源：严禁重复扣减 HSCROLL_GUTTER_H，与右侧轨道 0.00px 对齐）──
+        let body_vp_h = self.effective_vscroll_track_height();
+        let row_stride = table_row_stride(self.settings.density);
 
         let (
             vis_range,
@@ -3288,15 +3449,13 @@ impl SearchAppView {
             v_thumb_h,
             v_thumb_top,
             v_max_scroll,
-            v_cur_pos,
-            v_page_step,
             v_display_first_row,
         ) = if has_var_snippets {
             let mut prefix = Vec::with_capacity(self.results.len() + 1);
             let mut acc = 0.0f64;
             prefix.push(0.0);
             for h in &self.results {
-                acc += (base_row_h + 2.0 + snippet_card_extra_height(h.snippets.len())) as f64;
+                acc += (row_stride + snippet_card_extra_height(h.snippets.len())) as f64;
                 prefix.push(acc);
             }
             let vm = compute_var_vscroll_metrics(&prefix, body_vp_h, self.var_vscroll_px);
@@ -3309,8 +3468,6 @@ impl SearchAppView {
                 vm.thumb_h,
                 vm.thumb_top,
                 vm.max_scroll_px,
-                vm.clamped_px,
-                (body_vp_h as f64 * 0.85).max(80.0),
                 vm.first_row,
             )
         } else {
@@ -3324,15 +3481,16 @@ impl SearchAppView {
                 vm.thumb_h,
                 vm.thumb_top,
                 vm.max_top_row,
-                vm.clamped_pos,
-                (vm.viewport_rows - 1.0).max(1.0),
                 vm.first_row,
             )
         };
 
         self.ensure_viewport_pages_loaded(vis_range.clone(), cx);
-        self.prefetch_native_icons_for_range(vis_range.clone(), cx);
-        self.prefetch_extended_properties_for_range(vis_range.clone(), cx);
+        // 高速拖拽滚动条期间跳过过路行的原生 Shell 图标与扩展属性 IPC 预取，稳住 120fps 0 卡顿，松手即补全！
+        if self.vscroll_drag.is_none() {
+            self.prefetch_native_icons_for_range(vis_range.clone(), cx);
+            self.prefetch_extended_properties_for_range(vis_range.clone(), cx);
+        }
 
         let mut rendered_rows = Vec::with_capacity(vis_range.len());
         for idx in vis_range {
@@ -3366,6 +3524,11 @@ impl SearchAppView {
         let measured_h_slot = self.measured_table_h.clone();
         let measured_x_slot = self.measured_table_x.clone();
         let measured_y_slot = self.measured_table_y.clone();
+        let measured_vtrack_y_slot = self.measured_vtrack_y.clone();
+        let measured_vtrack_h_slot = self.measured_vtrack_h.clone();
+        let measured_vtrack_h_body_sync = self.measured_vtrack_h.clone();
+        let measured_htrack_x_slot = self.measured_htrack_x.clone();
+        let measured_htrack_w_slot = self.measured_htrack_w.clone();
 
         // ── 3. 表体视口：严格物理双轴滚轮隔离（垂直滚轮 100% 锁死 Y 轴 + stop_propagation）──
         let body_viewport = div()
@@ -3441,12 +3604,21 @@ impl SearchAppView {
             }))
             .child(
                 canvas(
-                    move |bounds, _, _| {
+                    move |bounds, window, _| {
                         let h: f32 = bounds.size.height.into();
                         if h.is_finite() && h >= 48.0 {
                             let prev = f32::from_bits(measured_h_slot.load(AtomicOrdering::Relaxed));
                             if (h - prev).abs() >= 1.0 {
                                 measured_h_slot.store(h.to_bits(), AtomicOrdering::Relaxed);
+                                // 若轨道高度尚为 0，先同步一次并立刻刷新下一帧，杜绝窗口拉伸/F11/横幅变动后滑块悬空
+                                if f32::from_bits(
+                                    measured_vtrack_h_body_sync.load(AtomicOrdering::Relaxed),
+                                ) < 48.0
+                                {
+                                    measured_vtrack_h_body_sync
+                                        .store(h.to_bits(), AtomicOrdering::Relaxed);
+                                }
+                                window.refresh();
                             }
                         }
                     },
@@ -3460,7 +3632,7 @@ impl SearchAppView {
                     .w(px(layout.table_total_width.max(available_table_w)))
                     .ml(px(-cur_hscroll))
                     .mt(px(-sub_top_px))
-                    .py(px(4.0))
+                    .py(px(TABLE_BODY_PAD_Y))
                     .gap(px(2.0))
                     .children(rendered_rows),
             )
@@ -3493,10 +3665,15 @@ impl SearchAppView {
                 )
             });
 
-        // ── 4. 底部受控横向微晶胶囊滚动条（静默 4px -> 悬停/拖拽 9px，仅溢出时出现）──
+        // ── 4. 底部受控横向微晶胶囊滚动条（全高 12px 命中热区 + 点击直达连拖 + 静默 4px -> 悬停/拖拽 9px）──
         let is_dragging_hscroll = self.hscroll_drag.is_some();
         let h_thumb_bar = if show_hscroll_bar {
-            let track_w = available_table_w.max(120.0);
+            let measured_hw = f32::from_bits(self.measured_htrack_w.load(AtomicOrdering::Relaxed));
+            let track_w = if measured_hw.is_finite() && measured_hw >= 80.0 {
+                measured_hw
+            } else {
+                available_table_w.max(120.0)
+            };
             let h_thumb_w = ((track_w / layout.table_total_width.max(track_w)) * track_w)
                 .clamp(36.0, track_w);
             let h_travel = (track_w - h_thumb_w).max(0.0);
@@ -3512,7 +3689,6 @@ impl SearchAppView {
             } else {
                 4.0f32
             };
-            let h_pad_v = ((HSCROLL_GUTTER_H - h_bar_thick) * 0.5).max(1.0);
             let h_bg = if is_dragging_hscroll {
                 pal.accent
             } else if self.hscroll_gutter_hovered {
@@ -3546,42 +3722,88 @@ impl SearchAppView {
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            let ox = f32::from_bits(
-                                this.measured_table_x.load(AtomicOrdering::Relaxed),
+                            let measured_hx =
+                                f32::from_bits(this.measured_htrack_x.load(AtomicOrdering::Relaxed));
+                            let ox = if measured_hx.is_finite() && measured_hx > 0.0 {
+                                measured_hx
+                            } else {
+                                f32::from_bits(this.measured_table_x.load(AtomicOrdering::Relaxed))
+                            };
+                            let grab = h_thumb_w * 0.5;
+                            let ratio = compute_abs_scroll_ratio(
+                                f32::from(ev.position.x),
+                                ox,
+                                track_w,
+                                h_thumb_w,
+                                grab,
                             );
-                            let rel_x = (f32::from(ev.position.x) - ox).clamp(0.0, track_w);
-                            if rel_x < h_thumb_left {
-                                this.hscroll_px = (this.hscroll_px - track_w * 0.65).clamp(0.0, max_hscroll);
-                            } else if rel_x > h_thumb_left + h_thumb_w {
-                                this.hscroll_px = (this.hscroll_px + track_w * 0.65).clamp(0.0, max_hscroll);
-                            }
+                            this.hscroll_px = ((ratio as f32) * max_hscroll).clamp(0.0, max_hscroll);
+                            this.hscroll_drag = Some(HScrollDrag { grab_offset: grab });
                             cx.notify();
                         }),
                     )
                     .child(
+                        canvas(
+                            move |bounds, window, _| {
+                                let hx: f32 = bounds.origin.x.into();
+                                let hw: f32 = bounds.size.width.into();
+                                if hx.is_finite() {
+                                    measured_htrack_x_slot.store(hx.to_bits(), AtomicOrdering::Relaxed);
+                                }
+                                if hw.is_finite() && hw >= 80.0 {
+                                    let prev = f32::from_bits(
+                                        measured_htrack_w_slot.load(AtomicOrdering::Relaxed),
+                                    );
+                                    if (hw - prev).abs() >= 1.0 {
+                                        measured_htrack_w_slot
+                                            .store(hw.to_bits(), AtomicOrdering::Relaxed);
+                                        window.refresh();
+                                    }
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(
+                        // 全高 12px 透明命中热区（内部垂直居中渲染微晶胶囊，彻底杜绝抓偏）
                         div()
                             .id("search-hscroll-thumb")
                             .absolute()
-                            .top(px(h_pad_v))
-                            .h(px(h_bar_thick))
+                            .top_0()
+                            .h_full()
                             .left(px(h_thumb_left))
                             .w(px(h_thumb_w))
-                            .rounded(px(99.0))
-                            .bg(h_bg)
+                            .flex()
+                            .items_center()
                             .cursor_pointer()
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
-                                    this.hscroll_drag = Some(HScrollDrag {
-                                        start_x: f32::from(ev.position.x),
-                                        start_px: cur_hscroll,
-                                        track_w,
-                                        thumb_w: h_thumb_w,
-                                        max_scroll_px: max_hscroll,
-                                    });
+                                    let measured_hx = f32::from_bits(
+                                        this.measured_htrack_x.load(AtomicOrdering::Relaxed),
+                                    );
+                                    let ox = if measured_hx.is_finite() && measured_hx > 0.0 {
+                                        measured_hx
+                                    } else {
+                                        f32::from_bits(
+                                            this.measured_table_x.load(AtomicOrdering::Relaxed),
+                                        )
+                                    };
+                                    let grab = (f32::from(ev.position.x) - (ox + h_thumb_left))
+                                        .clamp(0.0, h_thumb_w);
+                                    this.hscroll_drag = Some(HScrollDrag { grab_offset: grab });
                                     cx.notify();
                                 }),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(h_bar_thick))
+                                    .rounded(px(99.0))
+                                    .bg(h_bg),
                             ),
                     ),
             )
@@ -3589,8 +3811,8 @@ impl SearchAppView {
             None
         };
 
-        // ── 5. 贴窗最右缘 14px 专属槽：4 态自适应微晶胶囊纵向滚动条（永远 0 压字！）──
-        //   State 0 静默/滚轮滚动: 4px 轻透细丝
+        // ── 5. 贴窗最右缘 14px 专属槽：4 态自适应微晶胶囊纵向滚动条（永远 0 压字 + 0 悬空 + 全宽 14px 热区！）──
+        //   State 0 静默/滚轮滚动: 4px 轻透细丝（命中热区恒定 14px 全槽宽）
         //   State 1 鼠标在列表区:  6px 轻唤醒胶囊
         //   State 2 鼠标悬停滚槽: 11px 饱满易抓大胶囊
         //   State 3 按住拖拽滑块: 12px 主题色胶囊 + 实时 `#行号 / 总数` 定位气泡
@@ -3625,7 +3847,6 @@ impl SearchAppView {
                 },
             )
         };
-        let v_pad_h = ((SCROLLBAR_GUTTER_W - v_capsule_w) * 0.5).max(1.0);
 
         let right_scrollbar_gutter = v_flex()
             .w(px(SCROLLBAR_GUTTER_W))
@@ -3646,6 +3867,7 @@ impl SearchAppView {
                     .id("search-vscroll-track")
                     .relative()
                     .flex_1()
+                    .min_h_0()
                     .w_full()
                     .bg(if self.vscroll_gutter_hovered || is_dragging_vscroll {
                         if pal.dark {
@@ -3662,69 +3884,136 @@ impl SearchAppView {
                             cx.notify();
                         }
                     }))
+                    // 物理实测轨道几何作为唯一事实源（窗口拉伸/F11/横幅显隐瞬间 window.refresh() 对齐，永不悬空）
+                    .child(
+                        canvas(
+                            move |bounds, window, _| {
+                                let ty: f32 = bounds.origin.y.into();
+                                let th: f32 = bounds.size.height.into();
+                                if ty.is_finite() {
+                                    measured_vtrack_y_slot
+                                        .store(ty.to_bits(), AtomicOrdering::Relaxed);
+                                }
+                                if th.is_finite() && th >= 48.0 {
+                                    let prev = f32::from_bits(
+                                        measured_vtrack_h_slot.load(AtomicOrdering::Relaxed),
+                                    );
+                                    if (th - prev).abs() >= 1.0 {
+                                        measured_vtrack_h_slot
+                                            .store(th.to_bits(), AtomicOrdering::Relaxed);
+                                        window.refresh();
+                                    }
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                     .when(v_scrollable, |track| {
                         track
+                            // 轨道空白处按下左键：滑块中心瞬移到光标处并顺势无缝进入连续拖拽（指哪打哪、一拉即走）
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
-                                    let table_y = f32::from_bits(
-                                        this.measured_table_y.load(AtomicOrdering::Relaxed),
+                                    let measured_ty = f32::from_bits(
+                                        this.measured_vtrack_y.load(AtomicOrdering::Relaxed),
                                     );
-                                    let click_rel_y =
-                                        (f32::from(ev.position.y) - (table_y + TABLE_HEADER_HEIGHT))
-                                            .clamp(0.0, body_vp_h);
-                                    if click_rel_y < v_thumb_top {
-                                        if has_var_snippets {
-                                            this.var_vscroll_px = (this.var_vscroll_px - v_page_step)
-                                                .clamp(0.0, v_max_scroll);
-                                        } else {
-                                            this.vscroll_row_pos =
-                                                (this.vscroll_row_pos - v_page_step)
-                                                    .clamp(0.0, v_max_scroll);
-                                        }
-                                    } else if click_rel_y > v_thumb_top + v_thumb_h {
-                                        if has_var_snippets {
-                                            this.var_vscroll_px = (this.var_vscroll_px + v_page_step)
-                                                .clamp(0.0, v_max_scroll);
-                                        } else {
-                                            this.vscroll_row_pos =
-                                                (this.vscroll_row_pos + v_page_step)
-                                                    .clamp(0.0, v_max_scroll);
-                                        }
+                                    let track_top = if measured_ty.is_finite() && measured_ty > 0.0 {
+                                        measured_ty
+                                    } else {
+                                        f32::from_bits(
+                                            this.measured_table_y.load(AtomicOrdering::Relaxed),
+                                        ) + TABLE_HEADER_HEIGHT
+                                    };
+                                    let usable_origin = track_top + VSCROLL_TRACK_EDGE_PAD;
+                                    let usable_track =
+                                        (body_vp_h - VSCROLL_TRACK_EDGE_PAD * 2.0).max(16.0);
+                                    let grab = v_thumb_h * 0.5;
+                                    let ratio = compute_abs_scroll_ratio(
+                                        f32::from(ev.position.y),
+                                        usable_origin,
+                                        usable_track,
+                                        v_thumb_h,
+                                        grab,
+                                    );
+                                    let next_pos = (ratio * v_max_scroll).clamp(0.0, v_max_scroll);
+                                    if has_var_snippets {
+                                        this.var_vscroll_px = next_pos;
+                                    } else {
+                                        this.vscroll_row_pos = next_pos;
                                     }
+                                    this.vscroll_drag = Some(VScrollDrag {
+                                        grab_offset: grab,
+                                        is_var_height: has_var_snippets,
+                                    });
                                     cx.notify();
                                 }),
                             )
                             .child(
+                                // 全宽 14px 透明命中热区（内部居中渲染 4/6/11/12px 精致微晶胶囊，绝不抓偏！）
                                 div()
                                     .id("search-vscroll-thumb")
                                     .absolute()
-                                    .left(px(v_pad_h))
-                                    .w(px(v_capsule_w))
+                                    .left_0()
+                                    .w_full()
                                     .top(px(v_thumb_top))
                                     .h(px(v_thumb_h))
-                                    .rounded(px(99.0))
-                                    .bg(v_thumb_color)
+                                    .flex()
+                                    .justify_center()
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
+                                            let measured_ty = f32::from_bits(
+                                                this.measured_vtrack_y.load(AtomicOrdering::Relaxed),
+                                            );
+                                            let track_top =
+                                                if measured_ty.is_finite() && measured_ty > 0.0 {
+                                                    measured_ty
+                                                } else {
+                                                    f32::from_bits(
+                                                        this.measured_table_y
+                                                            .load(AtomicOrdering::Relaxed),
+                                                    ) + TABLE_HEADER_HEIGHT
+                                                };
+                                            let thumb_abs_top = track_top + v_thumb_top;
+                                            let grab = (f32::from(ev.position.y) - thumb_abs_top)
+                                                .clamp(0.0, v_thumb_h);
                                             this.vscroll_drag = Some(VScrollDrag {
-                                                start_y: f32::from(ev.position.y),
-                                                start_pos: v_cur_pos,
-                                                track_h: body_vp_h,
-                                                thumb_h: v_thumb_h,
-                                                max_scroll: v_max_scroll,
+                                                grab_offset: grab,
                                                 is_var_height: has_var_snippets,
                                             });
                                             cx.notify();
                                         }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(v_capsule_w))
+                                            .h_full()
+                                            .rounded(px(99.0))
+                                            .bg(v_thumb_color),
                                     ),
                             )
                     }),
-            );
+            )
+            // 横向滚动条存在时在右下角补齐 12px 对齐角块，确保左表体与右轨道底边 0.00px 齐平
+            .when(show_hscroll_bar, |col| {
+                col.child(
+                    div()
+                        .w_full()
+                        .h(px(HSCROLL_GUTTER_H))
+                        .flex_shrink_0()
+                        .border_t_1()
+                        .border_color(if self.hscroll_gutter_hovered || is_dragging_hscroll {
+                            pal.border_hairline
+                        } else {
+                            gpui_kit::transparent_black()
+                        }),
+                )
+            });
 
         // ── 6. 组合：左侧内容主区（表头 + 表体 + 可选横滚槽）+ 右侧贴窗 14px 专属滚动槽 ──
         h_flex()
@@ -4388,7 +4677,9 @@ mod tests {
         assert!(m.scrollable);
         assert_eq!(m.first_row, 49_999_980);
         assert!((m.sub_row_px - 19.0).abs() < 0.01);
-        assert_eq!(m.visible_end, 49_999_997);
+        // 540 - 2*TABLE_BODY_PAD_Y(4) = 532 => 532/38 = 14.0 行，+2 缓冲行 = 16 行
+        assert!((m.viewport_rows - 14.0).abs() < 1e-6);
+        assert_eq!(m.visible_end, 49_999_996);
         let m_end = compute_vscroll_metrics(total, 540.0, 38.0, total as f64);
         assert_eq!(m_end.visible_end, total);
         let mut long_hit = mock_hit("a.txt", "D:\\X", false, "file", 10, 1, 1, "TXT", 0, false);
@@ -4441,5 +4732,47 @@ mod tests {
         assert!(vp.try_claim_stale_reopen(now));
         assert!(!vp.try_claim_stale_reopen(now + Duration::from_millis(300)));
         assert!(vp.try_claim_stale_reopen(now + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn vscroll_thumb_kisses_track_bottom_without_floating_and_abs_drag_tracks_1_to_1() {
+        let track_h = 620.0f32;
+        let stride = table_row_stride("standard");
+        assert!((stride - 40.0).abs() < 1e-3);
+
+        let top_m = compute_vscroll_metrics(1772, track_h, stride, 0.0);
+        assert!((top_m.thumb_top - VSCROLL_TRACK_EDGE_PAD).abs() < 1e-3);
+
+        let end_m = compute_vscroll_metrics(1772, track_h, stride, 999999.0);
+        let bottom_edge = end_m.thumb_top + end_m.thumb_h;
+        assert!(
+            (bottom_edge - (track_h - VSCROLL_TRACK_EDGE_PAD)).abs() < 0.01,
+            "thumb bottom {bottom_edge} must kiss track bottom {}",
+            track_h - VSCROLL_TRACK_EDGE_PAD
+        );
+
+        // 绝对坐标映射：按下瞬间 0 跳动，拖至底部严格到 1.0，拖至顶部严格到 0.0
+        let track_origin = 140.0f32;
+        let usable_origin = track_origin + VSCROLL_TRACK_EDGE_PAD;
+        let usable_len = track_h - VSCROLL_TRACK_EDGE_PAD * 2.0;
+        let mid_m = compute_vscroll_metrics(1772, track_h, stride, end_m.max_top_row * 0.4);
+        let grab_offset = mid_m.thumb_h * 0.35;
+        let press_y = track_origin + mid_m.thumb_top + grab_offset;
+        let r0 = compute_abs_scroll_ratio(press_y, usable_origin, usable_len, mid_m.thumb_h, grab_offset);
+        assert!((r0 - 0.4).abs() < 1e-4, "zero jump on press: got {r0}");
+        let r_top = compute_abs_scroll_ratio(track_origin - 80.0, usable_origin, usable_len, mid_m.thumb_h, grab_offset);
+        assert_eq!(r_top, 0.0);
+        let r_bot = compute_abs_scroll_ratio(track_origin + track_h + 120.0, usable_origin, usable_len, mid_m.thumb_h, grab_offset);
+        assert_eq!(r_bot, 1.0);
+
+        // 变高全文卡片滑块同样严格贴顶/贴底，绝不悬空
+        let mut prefix = vec![0.0f64];
+        for i in 0..132usize {
+            prefix.push(prefix.last().unwrap() + (stride + snippet_card_extra_height((i % 3) + 1)) as f64);
+        }
+        let vm_end = compute_var_vscroll_metrics(&prefix, track_h, 999_999.0);
+        assert!(
+            ((vm_end.thumb_top + vm_end.thumb_h) - (track_h - VSCROLL_TRACK_EDGE_PAD)).abs() < 0.01
+        );
     }
 }

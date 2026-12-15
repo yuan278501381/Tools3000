@@ -704,7 +704,13 @@ impl SearchAppView {
             .collect();
 
         let show_sort_chip = self.settings.sort_field != "relevance";
-        let right_reserve = if show_sort_chip { 320.0 } else { 225.0 };
+        let show_on_demand_content_btn = !self.query.trim().is_empty()
+            && !self.searching
+            && self.calc_result.is_none()
+            && !super::is_effective_content_search(&self.query, self.category, self.search_mode)
+            && !super::is_local_only_prefix_query(&self.query, self.category);
+        let right_reserve = (if show_sort_chip { 320.0 } else { 225.0 })
+            + if show_on_demand_content_btn { 82.0 } else { 0.0 };
         let track_w = (vp_w - 32.0 - right_reserve).max(260.0);
 
         let mut content_w = estimate_category_pill_width("全部") + 14.0;
@@ -1032,12 +1038,45 @@ impl SearchAppView {
                         )
                     }),
             )
-            // 右侧（对齐旧版图 2）：排序复位胶囊 + 绿点命中数统计 + 一键导出 CSV 按钮
+            // 右侧（对齐旧版图 2）：按需「搜正文」一键穿透 + 排序复位胶囊 + 绿点命中数统计 + 一键导出 CSV 按钮
             .child(
                 h_flex()
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(7.0))
+                    .when(show_on_demand_content_btn, |r| {
+                        r.child(
+                            h_flex()
+                                .id("cat-bar-search-content-now")
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .gap(px(4.0))
+                                .rounded(px(6.0))
+                                .bg(pal.surface_elevated)
+                                .border_1()
+                                .border_color(pal.border_subtle)
+                                .items_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(pal.accent_soft).border_color(pal.accent_border))
+                                .tooltip(|w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "仅本次按需穿透检索文件内容（默认仅极速搜文件名）",
+                                    )
+                                    .build(w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_category("content", window, cx);
+                                }))
+                                .child(lucide_svg("file-text", 11.5).text_color(pal.accent_text))
+                                .child(
+                                    div()
+                                        .text_size(px(11.8))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_primary)
+                                        .child("搜正文"),
+                                ),
+                        )
+                    })
                     .when(show_sort_chip, |r| {
                         r.child(
                             h_flex()
@@ -3272,7 +3311,7 @@ impl SearchAppView {
                 v_flex()
                     .w_full()
                     .gap(px(10.0))
-                    // 1. 默认检索模式
+                    // 1. 默认检索模式（默认极速文件名，仅显式指定时才扫正文）
                     .child(
                         v_flex()
                             .gap(px(4.0))
@@ -3283,7 +3322,7 @@ impl SearchAppView {
                                     .child(div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("默认检索模式"))
                                     .child(
                                         segmented_track(pal).children(
-                                            [("name", "仅文件名"), ("both", "智能混合"), ("content", "仅全文")]
+                                            [("name", "仅文件名"), ("both", "同步扫正文"), ("content", "仅全文")]
                                                 .into_iter()
                                                 .map(|(id, lbl)| {
                                                     segmented_item(
@@ -3305,9 +3344,52 @@ impl SearchAppView {
                                     .text_size(px(11.8))
                                     .text_color(pal.text_muted)
                                     .child(match self.search_mode {
-                                        "both" => "同步检索文件名与文档正文内容，平衡速度与召回",
+                                        "both" => "每次输入同时扫描文档正文（磁盘 I/O 较慢，仅建议深度文档检索时临时开启）",
                                         "content" => "专注穿透检索文档、表格、PDF、代码与图纸正文",
-                                        _ => "毫秒级文件名极速响应（<5ms）；搜正文可切「全文」或输入 content:",
+                                        _ => "推荐：<5ms 极速检索文件名、应用、系统设置与书签；搜正文可点「全文」/「搜正文」或输入 content:",
+                                    }),
+                            ),
+                    )
+                    // 1b. 结果优先级策略（实时同步 /search/rankingProfile）
+                    .child(
+                        v_flex()
+                            .gap(px(4.0))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("结果优先级策略"))
+                                    .child(
+                                        segmented_track(pal).children(
+                                            [
+                                                ("balanced_frecency", "智能均衡"),
+                                                ("launcher_first", "设置/应用优先"),
+                                                ("files_first", "文件优先"),
+                                            ]
+                                            .into_iter()
+                                            .map(|(id, lbl)| {
+                                                segmented_item(
+                                                    SharedString::from(format!("prefs-rank-{id}")),
+                                                    lbl,
+                                                    self.settings.ranking_profile == id,
+                                                    23.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.set_ranking_profile(id, cx);
+                                                }))
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.8))
+                                    .text_color(pal.text_muted)
+                                    .child(match self.settings.ranking_profile.as_str() {
+                                        "launcher_first" => "优先置顶命中的 Windows 系统设置、已安装应用与高频书签",
+                                        "files_first" => "优先展示本地文件，仅精确别名（如 env / 环境变量）置顶系统设置",
+                                        _ => "推荐：高置信系统设置、常用应用与精选书签智能置顶，不受文件列排序打散",
                                     }),
                             ),
                     )

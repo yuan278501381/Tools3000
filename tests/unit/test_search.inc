@@ -4138,6 +4138,27 @@ TEST(SearchPluginInteractionAndSettingsSyncTest, ReturnsFileNotFoundCodeAndPersi
     EXPECT_TRUE(callSync("search.toggleMaximized", nlohmann::json::object()).value("maximized", false));
     EXPECT_FALSE(callSync("search.resetPlacement", nlohmann::json::object()).value("maximized", true));
     EXPECT_FALSE(callSync("search.getMaximized", nlohmann::json::object()).value("maximized", true));
+
+    // 4. 验证历史残留 "both" 的一次性幂等迁移：首次 getSettings 自动迁回极速 "name"，后续显式保存不再覆盖
+    ASSERT_TRUE(cfg.mergePatch({{"search", {
+        {"defaultSearchMode", "both"},
+        {"explicitContentOnlyV1Migrated", false},
+        {"uiPreferences", {{"searchMode", "both"}, {"sortField", "name"}}}
+    }}}, "/search"));
+    const auto migrated = callSync("search.getSettings", nlohmann::json::object());
+    EXPECT_EQ(migrated.value("defaultSearchMode", ""), "name");
+    ASSERT_TRUE(migrated.contains("uiPreferences") && migrated["uiPreferences"].is_object());
+    EXPECT_EQ(migrated["uiPreferences"].value("searchMode", ""), "name");
+    EXPECT_TRUE(cfg.get<bool>("/search/explicitContentOnlyV1Migrated", false));
+
+    // 5. 验证 env 与 环境变量 0ms 瞬搜必将「编辑系统环境变量」置顶（topHitPinned=true）
+    for (const char* q : {"env", "环境变量"}) {
+        const auto instant = callSync("search.queryLocalInstant", {{"query", q}});
+        ASSERT_TRUE(instant.contains("results") && instant["results"].is_array()) << q;
+        ASSERT_FALSE(instant["results"].empty()) << q;
+        EXPECT_EQ(instant["results"][0].value("name", ""), "编辑系统环境变量") << q;
+        EXPECT_TRUE(instant["results"][0].value("topHitPinned", false)) << q;
+    }
 }
 
 TEST(SearchServiceWakeupNonBlockingTest, MarkMetadataDirtyAndFastConcurrentDbStats) {
@@ -4970,6 +4991,28 @@ TEST(SystemCommandCatalogTest, MatchesGeekCommandsAndEnforcesStrictWhitelist) {
     EXPECT_FALSE(SystemCommandCatalog::parseCommandQuery("cmd:env").settingsOnly);
     EXPECT_FALSE(SystemCommandCatalog::shouldMixLauncherInGeneralQuery("set:wifi"));
     EXPECT_FALSE(SystemCommandCatalog::shouldMixLauncherInGeneralQuery("settings:sound"));
+    // 文件类型分类前缀（video:/doc:/pic:/code:/audio:/archive:）绝不泄漏系统命令与书签，常规 env / 环境变量必参与融合
+    for (const char* catScoped : {"video:", "video: env", "doc: report", "pic: cat", "code: main", "audio: bgm", "archive: zip"}) {
+        EXPECT_FALSE(SystemCommandCatalog::shouldMixLauncherInGeneralQuery(catScoped)) << catScoped;
+        EXPECT_FALSE(tools3000::search::BrowserBookmarkIndex::shouldMixBookmarksInGeneralQuery(catScoped)) << catScoped;
+    }
+    EXPECT_TRUE(SystemCommandCatalog::shouldMixLauncherInGeneralQuery("env"));
+    EXPECT_TRUE(SystemCommandCatalog::shouldMixLauncherInGeneralQuery("环境变量"));
+    for (const char* envQ : {"env", "环境变量"}) {
+        const auto cmds = SystemCommandCatalog::searchCommandsToJson(envQ, 10u, false, true);
+        ASSERT_FALSE(cmds.empty()) << envQ;
+        for (const auto profile : {tools3000::search::RankingProfile::BalancedFrecency,
+                                   tools3000::search::RankingProfile::LauncherFirst,
+                                   tools3000::search::RankingProfile::FilesFirst}) {
+            tools3000::search::FusionOptions opts;
+            opts.profile = profile;
+            const auto fused = tools3000::search::fuseSearchResults(
+                nlohmann::json::array(), nlohmann::json::array(), cmds, nlohmann::json::array(), opts);
+            ASSERT_FALSE(fused.empty()) << envQ;
+            EXPECT_TRUE(fused[0].value("topHitPinned", false)) << envQ;
+            EXPECT_EQ(fused[0].value("name", ""), "编辑系统环境变量") << envQ;
+        }
+    }
 
     const auto onlySettings = SystemCommandCatalog::searchCommands("", 100, true, /*settingsOnly=*/true);
     EXPECT_EQ(onlySettings.size(), settingsCount);
