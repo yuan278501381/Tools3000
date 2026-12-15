@@ -1397,5 +1397,10 @@
   "Workspaces": "작업 공간",
   "Yellow Sticky Note": "노란 메모지",
   "Zoom %.2fx": "줌 %.2fx",
-  "Zoom Frame %.1fx": "줌 프레임 %.1fx"
+  "Zoom Frame %.1fx": "줌 프레임 %.1fx",
+  "Show Shadow": "그림자 표시",
+  "Select folder containing offline OCR models": "오프라인 OCR 모델이 들어 있는 폴더 선택",
+  "Select offline OCR model files (.onnx / .zip)": "오프라인 OCR 모델 파일(.onnx / .zip) 선택",
+  "Select folder containing AI inpaint model": "AI 지우개 모델이 들어 있는 폴더 선택",
+  "Select MI-GAN 512 AI inpaint model (.onnx / .zip)": "MI-GAN 512 AI 지우개 모델(.onnx / .zip) 선택"
 }

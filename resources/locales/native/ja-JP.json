@@ -1397,5 +1397,10 @@
   "Workspaces": "ワークスペース",
   "Yellow Sticky Note": "黄色付箋メモ",
   "Zoom %.2fx": "ズーム %.2fx",
-  "Zoom Frame %.1fx": "ズーム視野 %.1fx"
+  "Zoom Frame %.1fx": "ズーム視野 %.1fx",
+  "Show Shadow": "影を表示",
+  "Select folder containing offline OCR models": "オフライン OCR モデルを含むフォルダーを選択",
+  "Select offline OCR model files (.onnx / .zip)": "オフライン OCR モデルファイル (.onnx / .zip) を選択",
+  "Select folder containing AI inpaint model": "AI 消しゴムモデルを含むフォルダーを選択",
+  "Select MI-GAN 512 AI inpaint model (.onnx / .zip)": "MI-GAN 512 AI 消しゴムモデル (.onnx / .zip) を選択"
 }

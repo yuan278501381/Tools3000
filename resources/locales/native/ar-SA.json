@@ -1397,5 +1397,10 @@
   "Workspaces": "مساحات العمل",
   "Yellow Sticky Note": "ملاحظة لاصقة صفراء",
   "Zoom %.2fx": "تكبير %.2fx",
-  "Zoom Frame %.1fx": "إطار التكبير %.1fx"
+  "Zoom Frame %.1fx": "إطار التكبير %.1fx",
+  "Show Shadow": "إظهار الظل",
+  "Select folder containing offline OCR models": "اختر مجلدًا يحتوي على نماذج OCR دون اتصال",
+  "Select offline OCR model files (.onnx / .zip)": "اختر ملفات نماذج OCR دون اتصال (.onnx / .zip)",
+  "Select folder containing AI inpaint model": "اختر مجلدًا يحتوي على نموذج الإزالة بالذكاء الاصطناعي",
+  "Select MI-GAN 512 AI inpaint model (.onnx / .zip)": "اختر نموذج الإزالة بالذكاء الاصطناعي MI-GAN 512 (.onnx / .zip)"
 }

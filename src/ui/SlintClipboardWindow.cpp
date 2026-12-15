@@ -79,9 +79,9 @@ std::filesystem::path locateNotoFontWoff2BesideExe() noexcept {
     try {
         const auto exeDir = tools3000::core::WinUtils::getExeDirectory();
         const std::array<std::filesystem::path, 3> dirs = {
-            exeDir / L"ui" / L"assets",
-            exeDir.parent_path().parent_path() / L"ui" / L"dist" / L"assets",
-            exeDir.parent_path().parent_path() / L"ui" / L"src" / L"assets" / L"fonts",
+            exeDir / L"resources" / L"fonts",
+            exeDir.parent_path().parent_path() / L"resources" / L"fonts",
+            exeDir.parent_path().parent_path().parent_path() / L"resources" / L"fonts",
         };
         std::error_code ec;
         for (const auto& dir : dirs) {

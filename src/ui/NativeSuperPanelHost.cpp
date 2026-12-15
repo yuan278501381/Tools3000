@@ -109,7 +109,7 @@ std::string toLowerAsciiSimple(std::string_view s) {
 bool isTools3000OwnProcessName(std::string_view procName) noexcept {
     const std::string low = toLowerAsciiSimple(procName);
     return low == "tools3000.exe" || low == "tools3000_gpuihost.exe" ||
-           low == "tools3000_uihost.exe" || low == "tools3000_windowkit.exe";
+           low == "tools3000_windowkit.exe";
 }
 
 bool isImageFilePath(std::string_view path) noexcept {
@@ -254,8 +254,9 @@ void NativeSuperPanelHost::ensureSubscriptions() {
         return;
     }
 
-    auto registerOn = [this](NativeUiHostClient& client) {
-        client.registerTargetEventListener("superpanel", [this](const std::string& method, const json& payload) {
+    NativeUiHostClient::gpuiInstance().registerTargetEventListener(
+        "superpanel",
+        [this](const std::string& method, const json& payload) {
             if (method == "shown") {
                 m_visible.store(true, std::memory_order_release);
                 const intptr_t rawHwnd = payload.value("hwnd", static_cast<intptr_t>(0));
@@ -278,9 +279,6 @@ void NativeSuperPanelHost::ensureSubscriptions() {
                 }
             }
         });
-    };
-    registerOn(NativeUiHostClient::instance());
-    registerOn(NativeUiHostClient::gpuiInstance());
 
     m_themeSubId = tools3000::core::EventBus::instance().subscribe<tools3000::core::ThemeChangedEvent>(
         [](const tools3000::core::ThemeChangedEvent&) {
@@ -292,9 +290,6 @@ void NativeSuperPanelHost::ensureSubscriptions() {
                 {"languageTag", cfg.get<std::string>("/general/language", "zh")},
                 {"fontFamily", cfg.get<std::string>("/general/fontFamily", "bundled")},
             };
-            if (NativeUiHostClient::instance().isConnected()) {
-                (void)NativeUiHostClient::instance().sendCommand("superpanel", "setAppearance", appearance);
-            }
             if (NativeUiHostClient::gpuiInstance().isConnected()) {
                 (void)NativeUiHostClient::gpuiInstance().sendCommand("superpanel", "setAppearance", appearance);
             }
@@ -363,9 +358,9 @@ void NativeSuperPanelHost::toggleAtCursor(POINT cursorPt, HWND preferredHwnd) {
                 m_lastForegroundHwnd = isOwnProcess ? nullptr : targetFg;
             }
 
-            auto& client = NativeUiHostClient::activeHostForPolicy();
+            auto& client = NativeUiHostClient::gpuiInstance();
             if (!client.ensureConnected(4000)) {
-                LOG_WARN("NativeSuperPanelHost: native UI host unavailable");
+                LOG_WARN("NativeSuperPanelHost: native GPUI host unavailable");
                 return;
             }
 
@@ -393,9 +388,6 @@ void NativeSuperPanelHost::toggleAtCursor(POINT cursorPt, HWND preferredHwnd) {
 
 void NativeSuperPanelHost::hide() {
     m_visible.store(false, std::memory_order_release);
-    if (NativeUiHostClient::instance().isConnected()) {
-        (void)NativeUiHostClient::instance().sendCommand("superpanel", "hide", json::object());
-    }
     if (NativeUiHostClient::gpuiInstance().isConnected()) {
         (void)NativeUiHostClient::gpuiInstance().sendCommand("superpanel", "hide", json::object());
     }
@@ -405,15 +397,11 @@ void NativeSuperPanelHost::destroy() {
     m_visible.store(false, std::memory_order_release);
     m_hwnd.store(nullptr, std::memory_order_release);
     if (m_subscribed.exchange(false, std::memory_order_acq_rel)) {
-        NativeUiHostClient::instance().unregisterTargetEventListener("superpanel");
         NativeUiHostClient::gpuiInstance().unregisterTargetEventListener("superpanel");
         if (m_themeSubId != 0) {
             tools3000::core::EventBus::instance().unsubscribe(m_themeSubId);
             m_themeSubId = 0;
         }
-    }
-    if (NativeUiHostClient::instance().isConnected()) {
-        (void)NativeUiHostClient::instance().sendCommand("superpanel", "destroy", json::object());
     }
     if (NativeUiHostClient::gpuiInstance().isConnected()) {
         (void)NativeUiHostClient::gpuiInstance().sendCommand("superpanel", "destroy", json::object());

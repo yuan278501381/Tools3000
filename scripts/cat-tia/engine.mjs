@@ -479,48 +479,9 @@ async function executeRustUnit(unit, { arch }) {
   };
 }
 
-async function executeUiUnit(unit, { relatedFiles = null } = {}) {
-  let res;
-  if (unit.id === 'ui:vitest' && Array.isArray(relatedFiles) && relatedFiles.length > 0) {
-    if (process.platform === 'win32') {
-      res = await spawnCapture('cmd.exe', ['/d', '/s', '/c', 'npx.cmd', 'vitest', 'related', '--run', '--passWithNoTests', ...relatedFiles], {
-        cwd: unit.uiDir,
-      });
-    } else {
-      res = await spawnCapture('npx', ['vitest', 'related', '--run', '--passWithNoTests', ...relatedFiles], {
-        cwd: unit.uiDir,
-      });
-    }
-  } else {
-    if (process.platform === 'win32') {
-      res = await spawnCapture('cmd.exe', ['/d', '/s', '/c', 'npm.cmd', 'run', unit.npmScript], {
-        cwd: unit.uiDir,
-      });
-    } else {
-      res = await spawnCapture('npm', ['run', unit.npmScript], {
-        cwd: unit.uiDir,
-      });
-    }
-  }
-
-  let passedCount = null;
-  if (unit.id === 'ui:vitest') {
-    const m = res.stdout.match(/Tests\s+(\d+)\s+passed/);
-    if (m) passedCount = Number(m[1]);
-  }
-
-  return {
-    passed: res.code === 0,
-    durationMs: res.durationMs,
-    passedCount,
-    stdout: res.stdout,
-    stderr: res.stderr,
-  };
-}
-
-async function executeStaticGateUnit(unit) {
+async function executeStaticGateUnit(unit, { projectRoot }) {
   const res = await spawnCapture(process.execPath, [unit.scriptAbs], {
-    cwd: unit.uiDir,
+    cwd: unit.cwd || projectRoot,
   });
   return {
     passed: res.code === 0,
@@ -703,7 +664,6 @@ async function main() {
 
   // 3. 按模式筛选候选执行集合
   let selectedUnits = units;
-  let vitestRelatedFiles = null;
 
   if (opts.mode === 'smart') {
     // L0 极速编码微循环：默认不跑重型 E2E 与重型 OCR（除非显式 --scope e2e 或直接改动了 OCR 代码）
@@ -713,13 +673,6 @@ async function main() {
       if (impact.meaningfulChanges.length === 0) return false;
       return impact.affectedUnitIds.has(u.id);
     });
-    // 如果前端改动较小，记录给 Vitest related（仅加速反馈，不签发全量 ui:vitest 凭证）
-    const changedUiFiles = impact.meaningfulChanges
-      .filter((rel) => rel.startsWith('ui/src/') && !rel.endsWith('changelogData.json'))
-      .map((rel) => rel.slice('ui/'.length));
-    if (changedUiFiles.length > 0 && changedUiFiles.length <= 15 && !impact.conservativeFallback) {
-      vitestRelatedFiles = changedUiFiles;
-    }
   } else if (opts.mode === 'affected') {
     // L1 提交前门禁：执行所有受变更影响的单元（含对应 E2E）
     selectedUnits = units.filter((u) => impact.affectedUnitIds.has(u.id));
@@ -766,8 +719,7 @@ async function main() {
       extraTokens,
     });
 
-    const isVitestSubset = Boolean(opts.mode === 'smart' && u.id === 'ui:vitest' && vitestRelatedFiles);
-    const receipt = (!opts.noCache && !isVitestSubset)
+    const receipt = !opts.noCache
       ? store.lookup(u.id, digest, unitEnvKey)
       : null;
 
@@ -778,7 +730,6 @@ async function main() {
       envKey: unitEnvKey,
       receipt,
       action: receipt ? 'cache-hit' : 'run',
-      isVitestSubset,
     });
   }
 
@@ -839,8 +790,7 @@ async function main() {
           const cnt = e.receipt.passedCount !== null ? `passed=${e.receipt.passedCount}, ` : '';
           console.log(`  [CACHE HIT] ${e.unit.id.padEnd(28)} (${cnt}verified ${formatAge(e.receipt.ageMs)}, digest=${e.digest.slice(0, 10)})`);
         } else {
-          const subsetTag = e.isVitestSubset ? ` [related:${vitestRelatedFiles.length} files]` : '';
-          console.log(`  [RUN]       ${e.unit.id.padEnd(28)} (pool=${e.unit.resourcePool}, files=${e.fileCount}, digest=${e.digest.slice(0, 10)})${subsetTag}`);
+          console.log(`  [RUN]       ${e.unit.id.padEnd(28)} (pool=${e.unit.resourcePool}, files=${e.fileCount}, digest=${e.digest.slice(0, 10)})`);
         }
       }
     }
@@ -888,12 +838,8 @@ async function main() {
         result = await executeCppUnit(u);
       } else if (u.kind === 'rust') {
         result = await executeRustUnit(u, { arch: opts.arch });
-      } else if (u.kind === 'ui') {
-        result = await executeUiUnit(u, {
-          relatedFiles: entry.isVitestSubset ? vitestRelatedFiles : null,
-        });
       } else if (u.kind === 'static-gate') {
-        result = await executeStaticGateUnit(u);
+        result = await executeStaticGateUnit(u, { projectRoot: opts.projectRoot });
       } else if (u.kind === 'node-test') {
         result = await executeNodeTestUnit(u, { projectRoot: opts.projectRoot });
       } else if (u.kind === 'e2e') {
@@ -902,7 +848,7 @@ async function main() {
         result = { passed: false, durationMs: 0, stdout: '', stderr: `[ERROR] 未知测试单元类型: ${u.kind}` };
       }
 
-      if (result.passed && !entry.isVitestSubset) {
+      if (result.passed) {
         store.record({
           unitId: u.id,
           inputDigest: entry.digest,
@@ -922,8 +868,7 @@ async function main() {
         const sec = (result.durationMs / 1000).toFixed(2);
         const cntText = result.passedCount !== null && result.passedCount !== undefined ? ` | passed=${result.passedCount}` : '';
         if (result.passed) {
-          const subsetNote = entry.isVitestSubset ? ' [related-subset, no-full-receipt]' : '';
-          console.log(`[PASS]      ${u.id.padEnd(28)} (${sec}s${cntText}, digest=${entry.digest.slice(0, 10)})${subsetNote}`);
+          console.log(`[PASS]      ${u.id.padEnd(28)} (${sec}s${cntText}, digest=${entry.digest.slice(0, 10)})`);
           if (opts.verbose && result.stdout?.trim()) {
             process.stdout.write(result.stdout.trimEnd() + '\n');
           }

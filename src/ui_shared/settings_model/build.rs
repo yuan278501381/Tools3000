@@ -68,12 +68,7 @@ fn resolve_repo_root(manifest_dir: &Path) -> PathBuf {
 }
 
 fn resolve_locales_dir(manifest_dir: &Path) -> PathBuf {
-    let root = resolve_repo_root(manifest_dir);
-    let root_i18n = root.join("i18n").join("locales");
-    if root_i18n.is_dir() {
-        return root_i18n;
-    }
-    root.join("ui").join("src").join("i18n").join("locales")
+    resolve_repo_root(manifest_dir).join("i18n").join("locales")
 }
 
 fn generate_i18n_catalog(manifest_dir: &Path, out_dir: &Path) {
@@ -153,7 +148,7 @@ fn parse_semver_sort_key(ver: &str) -> (u32, u32, u32, u8, u32) {
 fn generate_offline_changelog(manifest_dir: &Path, out_dir: &Path) {
     let repo_root = resolve_repo_root(manifest_dir);
     let docs_dir = repo_root.join("docs");
-    let structured_json_path = repo_root.join("ui").join("src").join("generated").join("changelogData.json");
+    let structured_json_path = repo_root.join("resources").join("generated").join("changelogData.json");
     println!("cargo:rerun-if-changed={}", docs_dir.display());
     println!("cargo:rerun-if-changed={}", structured_json_path.display());
 

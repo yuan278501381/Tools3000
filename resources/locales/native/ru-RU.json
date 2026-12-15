@@ -1397,5 +1397,10 @@
   "Workspaces": "Рабочие папки",
   "Yellow Sticky Note": "Жёлтый стикер",
   "Zoom %.2fx": "Зум %.2fx",
-  "Zoom Frame %.1fx": "Кадр зума %.1fx"
+  "Zoom Frame %.1fx": "Кадр зума %.1fx",
+  "Show Shadow": "Показывать тень",
+  "Select folder containing offline OCR models": "Выберите папку с офлайн-моделями OCR",
+  "Select offline OCR model files (.onnx / .zip)": "Выберите файлы офлайн-моделей OCR (.onnx / .zip)",
+  "Select folder containing AI inpaint model": "Выберите папку с моделью ИИ-ретуши",
+  "Select MI-GAN 512 AI inpaint model (.onnx / .zip)": "Выберите модель ИИ-ретуши MI-GAN 512 (.onnx / .zip)"
 }

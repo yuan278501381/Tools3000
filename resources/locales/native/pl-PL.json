@@ -1397,5 +1397,10 @@
   "Workspaces": "Obszary robocze",
   "Yellow Sticky Note": "Żółta karteczka",
   "Zoom %.2fx": "Powiększenie %.2fx",
-  "Zoom Frame %.1fx": "Kadr powiększenia %.1fx"
+  "Zoom Frame %.1fx": "Kadr powiększenia %.1fx",
+  "Show Shadow": "Pokaż cień",
+  "Select folder containing offline OCR models": "Wybierz folder z modelami OCR offline",
+  "Select offline OCR model files (.onnx / .zip)": "Wybierz pliki modeli OCR offline (.onnx / .zip)",
+  "Select folder containing AI inpaint model": "Wybierz folder z modelem retuszu AI",
+  "Select MI-GAN 512 AI inpaint model (.onnx / .zip)": "Wybierz model retuszu AI MI-GAN 512 (.onnx / .zip)"
 }

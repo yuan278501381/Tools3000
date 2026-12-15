@@ -3,12 +3,6 @@
 # while setting open-pull-requests-limit: 0 on routine version bumps to prevent noisy PR spam.
 version: 2
 updates:
-  - package-ecosystem: "npm"
-    directory: "/ui"
-    schedule:
-      interval: "monthly"
-    open-pull-requests-limit: 0
-
   - package-ecosystem: "cargo"
     directory: "/src/cli"
     schedule:

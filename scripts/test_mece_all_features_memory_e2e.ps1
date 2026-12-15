@@ -59,6 +59,12 @@ public static class T3kMemProbe {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
@@ -106,6 +112,23 @@ public static class T3kMemProbe {
             var sb = new StringBuilder(256);
             GetClassName(hWnd, sb, sb.Capacity);
             if (string.Equals(sb.ToString(), className, StringComparison.Ordinal)) {
+                found = hWnd;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static IntPtr FindVisibleWindowByTitleContainsForPid(int targetPid, string titleSubstring) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hWnd, _) => {
+            uint pid = 0;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if ((int)pid != targetPid || !IsWindowVisible(hWnd)) return true;
+            var sb = new StringBuilder(256);
+            GetWindowText(hWnd, sb, sb.Capacity);
+            if (sb.ToString().IndexOf(titleSubstring, StringComparison.OrdinalIgnoreCase) >= 0) {
                 found = hWnd;
                 return false;
             }
@@ -216,7 +239,7 @@ try {
     }
     Write-Host "[OK] [Gate] 冷路径延迟加载与零 .NET CLR 注入门禁 PASS"
 
-    # S2: 真实打开设置中心 WebView2 -> 渲染 -> 关闭 -> 挂起修剪稳态
+    # S2: 真实打开 GPUI 原生设置中心 (Tools3000_GpuiHost.exe) -> 渲染 -> 关闭 -> 回收稳态
     $msgHwnd = [T3kMemProbe]::FindWindowForPid($HostProc.Id, "Tools3000_MessageWindow")
     if ($msgHwnd -eq [IntPtr]::Zero) {
         throw "[ERROR] 未找到沙盒宿主 Tools3000_MessageWindow"
@@ -226,7 +249,16 @@ try {
     $s2Peak = Get-HostSnapshot -TargetPid $HostProc.Id -StageName "S2a_SettingsOpen_Active"
     $Telemetry += $s2Peak
 
-    $settingsHwnd = [T3kMemProbe]::FindWindowForPid($HostProc.Id, "Tools3000_SettingsWindow")
+    $expectedGpuiPath = [System.IO.Path]::GetFullPath((Join-Path $BinDir "Tools3000_GpuiHost.exe"))
+    $settingsHwnd = [IntPtr]::Zero
+    foreach ($gp in @(Get-Process -Name "Tools3000_GpuiHost" -ErrorAction SilentlyContinue)) {
+        try {
+            if ($gp.Path -and [System.IO.Path]::GetFullPath($gp.Path).Equals($expectedGpuiPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $settingsHwnd = [T3kMemProbe]::FindVisibleWindowByTitleContainsForPid($gp.Id, "Tools3000 设置中心")
+                if ($settingsHwnd -ne [IntPtr]::Zero) { break }
+            }
+        } catch {}
+    }
     if ($settingsHwnd -ne [IntPtr]::Zero) {
         [void][T3kMemProbe]::PostMessage($settingsHwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
     }

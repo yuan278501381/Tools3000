@@ -7,8 +7,8 @@
  *      自动获得编译器精确级文件依赖图；.tlog 不存在时自动安全回退到目录保守闭包；
  *   2. Rust: 自动递归发现 src/**\/Cargo.toml 所有 crate（含本地 path 依赖传递），
  *      增删 crate 零脚本改动；
- *   3. Frontend: 自动发现 ESLint / TypeScript / Vitest 与 ui/scripts/check-*.{js,mjs}
- *      所有静态门禁，按各自监听域分片算指纹，未登记的新增静态门禁自动保守全仓纳管；
+ *   3. Static Gates: 自动发现 scripts/gates/check-*.mjs 所有静态门禁，按各自监听域分片算指纹，
+ *      未登记的新增静态门禁自动保守全仓纳管；
  *   4. E2E: 自动扫描 scripts/ 中含 `# @t3k-e2e-id:` 声明头的脚本，随脚本增删自动纳管；
  *   5. Fail-Closed 守卫: 检测 Git 变更中未归属任何单元的受控源码，强制触发保守重跑。
  */
@@ -27,7 +27,6 @@ import { isVersionOnlyIgnoredPath, toPosixRel, walkFiles } from './fingerprint.m
 
 const CPP_SOURCE_EXTS = new Set(['.cpp', '.cc', '.cxx', '.c', '.h', '.hpp', '.hxx', '.inc', '.inl', '.in', '.rc']);
 const RUST_SOURCE_EXTS = new Set(['.rs', '.toml', '.lock', '.slint', '.svg']);
-const UI_SOURCE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.css', '.json', '.html']);
 
 /**
  * 智能解码 MSBuild .tlog（Windows 下通常为 UTF-16LE 带 BOM，也兼容 UTF-8）
@@ -57,7 +56,7 @@ export function readTextSmartEncoding(filePath) {
  */
 function buildRepoCaseMap(projectRoot) {
   const caseMap = new Map();
-  const rootDirs = ['src', 'tests', 'resources', 'scripts', 'ui', 'packaging'];
+  const rootDirs = ['src', 'tests', 'resources', 'scripts', 'i18n', 'packaging'];
   for (const sub of rootDirs) {
     const absSub = path.join(projectRoot, sub);
     if (!fs.existsSync(absSub)) continue;
@@ -294,7 +293,6 @@ export function discoverCppUnits(projectRoot, { arch = 'x64', config = 'Release'
           ...(s.fixtureDirs || []),
           'tests/unit/test_harness_main.cpp',
           'tests/unit/test_harness_hooks.h',
-          'tests/unit/test_tray_window_stub.cpp',
           'tests/unit/test_uia_helpers.h',
         ], CPP_SOURCE_EXTS);
 
@@ -414,12 +412,12 @@ export function discoverRustUnits(projectRoot) {
       }
     }
 
-    // 若 build.rs 编译期读取共享多语言字典 (ui/src/i18n/locales)，将其纳入输入集合
+    // 若 build.rs 编译期读取共享多语言字典 (i18n/locales)，将其纳入输入集合
     const buildRsPath = path.join(crateDir, 'build.rs');
     if (fs.existsSync(buildRsPath)) {
       const buildRsRaw = fs.readFileSync(buildRsPath, 'utf8');
       if (buildRsRaw.includes('i18n') && buildRsRaw.includes('locales')) {
-        const sharedLocalesDir = path.join(projectRoot, 'ui', 'src', 'i18n', 'locales');
+        const sharedLocalesDir = path.join(projectRoot, 'i18n', 'locales');
         if (fs.existsSync(sharedLocalesDir)) {
           extraPathInputs.push(...walkFiles(sharedLocalesDir, { extensions: new Set(['.json']) }));
         }
@@ -452,108 +450,54 @@ export function discoverRustUnits(projectRoot) {
 }
 
 /**
- * 3. 自发现前端质量门禁与测试（Vitest / ESLint / TypeScript / 8+ 静态规范门禁分域缓存）
+ * 3. 自发现仓库级静态质量门禁（扫描 scripts/gates/check-*.mjs，按监听域分片缓存）
  */
-export function discoverFrontendUnits(projectRoot) {
-  const uiDir = path.join(projectRoot, 'ui');
-  if (!fs.existsSync(path.join(uiDir, 'package.json'))) return [];
-
-  const uiSrcFiles = walkFiles(path.join(uiDir, 'src'), { extensions: UI_SOURCE_EXTS })
-    .filter((f) => !toPosixRel(projectRoot, f).endsWith('ui/src/generated/changelogData.json'));
-  const uiConfigFiles = [
-    'ui/package.json',
-    'ui/package-lock.json',
-    'ui/tsconfig.json',
-    'ui/tsconfig.app.json',
-    'ui/tsconfig.node.json',
-    'ui/vite.config.ts',
-    'ui/vitest.config.ts',
-    'ui/eslint.config.js',
-    'ui/eslint.config.mjs',
-  ]
-    .map((r) => path.join(projectRoot, r))
-    .filter((p) => fs.existsSync(p));
+export function discoverStaticGateUnits(projectRoot) {
+  const gatesDir = path.join(projectRoot, 'scripts', 'gates');
+  if (!fs.existsSync(gatesDir)) return [];
 
   const cppSourceFiles = walkFiles(path.join(projectRoot, 'src'), { extensions: CPP_SOURCE_EXTS });
+  const rustSourceFiles = walkFiles(path.join(projectRoot, 'src'), { extensions: RUST_SOURCE_EXTS });
   const localeResourceFiles = walkFiles(path.join(projectRoot, 'resources', 'locales'));
+  const i18nFiles = walkFiles(path.join(projectRoot, 'i18n'));
 
-  const units = [
-    {
-      id: 'ui:eslint',
-      kind: 'ui',
-      npmScript: 'lint:eslint',
-      uiDir,
-      tier: TEST_TIER.FAST,
-      resourcePool: RESOURCE_POOL.CPU_PARALLEL,
-      versionSensitive: false,
-      inputFiles: [...uiSrcFiles, ...uiConfigFiles],
-    },
-    {
-      id: 'ui:typecheck',
-      kind: 'ui',
-      npmScript: 'typecheck',
-      uiDir,
-      tier: TEST_TIER.FAST,
-      resourcePool: RESOURCE_POOL.CPU_PARALLEL,
-      versionSensitive: false,
-      inputFiles: [...uiSrcFiles, ...uiConfigFiles],
-    },
-    {
-      id: 'ui:vitest',
-      kind: 'ui',
-      npmScript: 'test',
-      uiDir,
-      tier: TEST_TIER.STANDARD,
-      resourcePool: RESOURCE_POOL.CPU_PARALLEL,
-      versionSensitive: false,
-      inputFiles: [...uiSrcFiles, ...uiConfigFiles],
-    },
-  ];
-
-  // 自发现 ui/scripts/check-*.{js,mjs} 静态规范门禁，并为已知脚本赋予精准最小输入域；
-  // 未来新增任何 check-*.{js,mjs} 未登记在此表时，自动保守绑定 ui/src + src（Fail-Closed）！
-  const scriptsDir = path.join(uiDir, 'scripts');
-  const langManifestPath = path.join(projectRoot, 'i18n', 'languages.manifest.json');
-  const langManifestFiles = fs.existsSync(langManifestPath) ? [langManifestPath] : [];
+  // 为已知门禁赋予精准最小输入域；
+  // 未来新增任何 check-*.{js,mjs} 未登记在此表时，自动保守绑定 src + i18n（Fail-Closed）！
   const gateInputMap = {
-    'check-i18n.js': () => [...uiSrcFiles, ...langManifestFiles],
-    'check-native-i18n.js': () => [
+    'check-i18n.mjs': () => [...i18nFiles, ...rustSourceFiles],
+    'check-native-i18n.mjs': () => [
       ...cppSourceFiles,
       ...localeResourceFiles,
       ...walkFiles(path.join(projectRoot, 'src', 'core', 'i18n')),
-      ...walkFiles(path.join(uiDir, 'src', 'i18n', 'locales')),
-      ...langManifestFiles,
+      ...i18nFiles,
     ],
-    'check-logger.js': () => [...cppSourceFiles, ...uiSrcFiles],
-    'check-css-variables.js': () => [...uiSrcFiles],
-    'check-typography.js': () => [...uiSrcFiles],
-    'check-trim-workingset.js': () => [...cppSourceFiles],
-    'check-path-encoding.mjs': () => [...cppSourceFiles, ...uiSrcFiles],
-    'check-module-insights-sync.mjs': () => [...cppSourceFiles, ...uiSrcFiles],
+    'check-logger.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
+    'check-trim-workingset.mjs': () => [...cppSourceFiles],
+    'check-path-encoding.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
+    'check-module-insights-sync.mjs': () => [...cppSourceFiles, ...rustSourceFiles],
   };
 
-  if (fs.existsSync(scriptsDir)) {
-    const gateScripts = fs.readdirSync(scriptsDir)
-      .filter((f) => /^check-.*\.(js|mjs)$/i.test(f) && f !== 'check-production-html.js')
-      .sort();
+  const gateScripts = fs.readdirSync(gatesDir)
+    .filter((f) => /^check-.*\.(js|mjs)$/i.test(f))
+    .sort();
 
-    for (const scriptName of gateScripts) {
-      const scriptAbs = path.join(scriptsDir, scriptName);
-      const resolver = gateInputMap[scriptName];
-      const scopedInputs = resolver ? resolver() : [...cppSourceFiles, ...uiSrcFiles];
-      const gateId = scriptName.replace(/^check-/, '').replace(/\.(js|mjs)$/i, '');
-      units.push({
-        id: `gate:${gateId}`,
-        kind: 'static-gate',
-        scriptName,
-        scriptAbs,
-        uiDir,
-        tier: TEST_TIER.FAST,
-        resourcePool: RESOURCE_POOL.CPU_PARALLEL,
-        versionSensitive: false,
-        inputFiles: [...new Set([scriptAbs, ...scopedInputs])],
-      });
-    }
+  const units = [];
+  for (const scriptName of gateScripts) {
+    const scriptAbs = path.join(gatesDir, scriptName);
+    const resolver = gateInputMap[scriptName];
+    const scopedInputs = resolver ? resolver() : [...cppSourceFiles, ...rustSourceFiles, ...i18nFiles];
+    const gateId = scriptName.replace(/^check-/, '').replace(/\.(js|mjs)$/i, '');
+    units.push({
+      id: `gate:${gateId}`,
+      kind: 'static-gate',
+      scriptName,
+      scriptAbs,
+      cwd: projectRoot,
+      tier: TEST_TIER.FAST,
+      resourcePool: RESOURCE_POOL.CPU_PARALLEL,
+      versionSensitive: false,
+      inputFiles: [...new Set([scriptAbs, ...scopedInputs])],
+    });
   }
 
   return units;
@@ -632,8 +576,8 @@ export function discoverE2eUnits(projectRoot, { arch = 'x64', config = 'Release'
 
     // 根据 @t3k-e2e-depends 自动收集目标 .tlog 与对应源码
     for (const dep of meta.depends) {
-      if (dep.toLowerCase() === 'ui') {
-        for (const f of walkFiles(path.join(projectRoot, 'ui', 'src'), { extensions: UI_SOURCE_EXTS })) {
+      if (dep.toLowerCase() === 'ui' || dep.toLowerCase() === 'gpui') {
+        for (const f of expandDirList(projectRoot, ['src/ui_gpui', 'src/ui_shared', 'i18n'])) {
           inputSet.add(f);
         }
         continue;
@@ -651,6 +595,7 @@ export function discoverE2eUnits(projectRoot, { arch = 'x64', config = 'Release'
         // 安全回退：映射到对应逻辑目录
         const dirGuess = {
           Tools3000: ['src/main.cpp', 'src/ui', 'src/tray', 'src/core', 'src/clipboard', 'src/keyboard_remapper', 'src/text_expander'],
+          Tools3000_GpuiHost: ['src/ui_gpui', 'src/ui_shared', 'i18n'],
           Tools3000Core: ['src/core', 'src/common'],
           Tools3000_Service: ['src/service'],
           Plugin_Capture: ['src/capture', 'src/ocr'],
@@ -773,11 +718,11 @@ export function analyzeImpactAndSafety(projectRoot, units, changedRelFiles) {
     }
 
     if (!matchedAny) {
-      // 检查是否属于受控源码/构建路径（src/、tests/、ui/src/、CMakeLists.txt、vcpkg.json）
+      // 检查是否属于受控源码/构建路径（src/、tests/、i18n/、CMakeLists.txt、vcpkg.json）
       const isCodeLike =
         rel.startsWith('src/') ||
         rel.startsWith('tests/') ||
-        rel.startsWith('ui/src/') ||
+        rel.startsWith('i18n/') ||
         rel === 'CMakeLists.txt' ||
         rel === 'vcpkg.json';
       if (isCodeLike) {
@@ -815,12 +760,8 @@ export function discoverAllUnits(projectRoot, { arch = 'x64', config = 'Release'
   if (want('rust')) {
     units.push(...discoverRustUnits(projectRoot));
   }
-  if (want('ui') || want('gates')) {
-    const fe = discoverFrontendUnits(projectRoot);
-    for (const u of fe) {
-      if (u.kind === 'static-gate' && (want('gates') || want('ui'))) units.push(u);
-      else if (u.kind === 'ui' && want('ui')) units.push(u);
-    }
+  if (want('gates')) {
+    units.push(...discoverStaticGateUnits(projectRoot));
   }
   if (want('gates')) {
     const engineTestFile = path.join(projectRoot, 'tests', 'cat-tia', 'engine.test.mjs');

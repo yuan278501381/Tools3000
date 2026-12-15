@@ -132,6 +132,7 @@ private:
     TrayIcon(const TrayIcon&) = delete;
     TrayIcon& operator=(const TrayIcon&) = delete;
 
+    std::wstring computeResolvedTooltipLocked() const;
     void applyResolvedIconAndTooltipLocked();
     void releaseBadgedIconLocked();
 
@@ -145,6 +146,9 @@ private:
     uint64_t m_gesturePauseSubId = 0;
     uint64_t m_themeChangedSubId = 0;
     uint64_t m_updateStatusSubId = 0;
+    uint64_t m_configChangedSubId = 0;
+    POINT m_lastMenuAnchor{0, 0};
+    uint64_t m_lastMenuShowTick = 0;
     std::atomic<bool> m_created{false};
     std::atomic<bool> m_gesturePaused{false};
     bool m_updateAvailable = false;

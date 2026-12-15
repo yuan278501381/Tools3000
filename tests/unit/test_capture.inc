@@ -23058,7 +23058,7 @@ TEST(CaptureToolbarLayoutTest, Issue69MixedDpiDualMonitorNeverDropsIntoLShapedHo
     }
 }
 
-TEST(CaptureIssues70And74And76RegressionTest, GifProgressBarExportJsonAudioLifecycleAndSearchWindowCapture) {
+TEST(CaptureIssues70And74And76RegressionTest, GifProgressBarExportJsonAudioLifecycleAndAppWindowCapture) {
     using namespace tools3000::capture;
 
     // 1. #70: 验证 GIF 底部进度条绘制像素断言（progress=0.5 仅左半段亮起，progress=1.0 铺满底边）
@@ -23109,7 +23109,7 @@ TEST(CaptureIssues70And74And76RegressionTest, GifProgressBarExportJsonAudioLifec
         EXPECT_FALSE(player.hasAudio());
     }
 
-    // 4. #74 评论2: 验证独立窗口录屏放行 Tools3000_SearchWindow，同时拦截内部瞬态捕获浮层
+    // 4. #74 评论2: 验证独立窗口录屏放行 Tools3000_StudioPreviewWindow 等原生应用窗，同时拦截内部瞬态捕获浮层
     {
         auto registerTestClass = [](const wchar_t* clsName) {
             WNDCLASSEXW wc{};
@@ -23119,11 +23119,11 @@ TEST(CaptureIssues70And74And76RegressionTest, GifProgressBarExportJsonAudioLifec
             wc.lpszClassName = clsName;
             RegisterClassExW(&wc);
         };
-        registerTestClass(L"Tools3000_SearchWindow");
+        registerTestClass(L"Tools3000_StudioPreviewWindow");
         registerTestClass(L"Tools3000_CaptureOverlay");
 
-        HWND searchMock = CreateWindowExW(
-            WS_EX_APPWINDOW, L"Tools3000_SearchWindow", L"Tools3000 Search",
+        HWND appMock = CreateWindowExW(
+            WS_EX_APPWINDOW, L"Tools3000_StudioPreviewWindow", L"Tools3000 Preview",
             WS_OVERLAPPEDWINDOW | WS_VISIBLE, 120, 120, 680, 480,
             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         HWND overlayMock = CreateWindowExW(
@@ -23131,9 +23131,9 @@ TEST(CaptureIssues70And74And76RegressionTest, GifProgressBarExportJsonAudioLifec
             WS_POPUP | WS_VISIBLE, 120, 120, 680, 480,
             nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
 
-        if (searchMock) {
-            EXPECT_TRUE(isCapturableTopLevelWindow(searchMock));
-            DestroyWindow(searchMock);
+        if (appMock) {
+            EXPECT_TRUE(isCapturableTopLevelWindow(appMock));
+            DestroyWindow(appMock);
         }
         if (overlayMock) {
             EXPECT_FALSE(isCapturableTopLevelWindow(overlayMock));

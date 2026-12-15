@@ -21,7 +21,7 @@ export const MAX_RECEIPTS_PER_UNIT = 16;
 
 /** 资源排他池分类：决定调度器的最大安全并发度 */
 export const RESOURCE_POOL = Object.freeze({
-  CPU_PARALLEL: 'cpu-parallel',           // 纯单测/静态检查/Rust/前端：可多核高并发
+  CPU_PARALLEL: 'cpu-parallel',           // 纯单测/静态检查/Rust：可多核高并发
   OCR_HEAVY: 'ocr-heavy',                 // 重型 ONNX/DirectML 推理：独占单槽避免线程争抢
   DESKTOP_EXCLUSIVE: 'desktop-exclusive', // 触碰全局剪贴板/顶层 Win32 窗口/桌面焦点的单测或 E2E：严格串行
 });
@@ -78,7 +78,7 @@ export const VERSION_ONLY_IGNORED_PATTERNS = [
   /^CHANGELOG\.md$/i,
   /^docs\/RELEASE_NOTES_v[\d.]+\.md$/i,
   /^docs\/site\/index\.html$/i,
-  /^ui\/src\/generated\/changelogData\.json$/i,
+  /^resources\/generated\/changelogData\.json$/i,
   /^bucket\/tools3000\.json$/i,
   /^packaging\/winget\//i,
   /^src\/viewer\/viewer\.(rc|manifest)$/i,

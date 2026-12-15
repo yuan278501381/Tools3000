@@ -105,6 +105,14 @@ void handleFallbackCommand(UINT cmd, const std::wstring& path, HWND owner) {
     }
 }
 
+HWND findActiveGpuiSearchWindow() noexcept {
+    HWND hwnd = FindWindowW(nullptr, L"Tools3000 搜索");
+    if (hwnd && IsWindow(hwnd) && IsWindowVisible(hwnd)) {
+        return hwnd;
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 ShellContextMenuService::ShellContextMenuService() = default;
@@ -135,13 +143,7 @@ bool ShellContextMenuService::showAsync(std::wstring path, int screenX, int scre
                                         bool extendedVerbs) {
     if (path.empty() || m_stopping.load(std::memory_order_acquire)) return false;
 
-    // 1. 设置搜索窗口活跃状态，防止失焦误收起
-    const HWND searchWindow = FindWindowW(L"Tools3000_SearchWindow", nullptr);
-    if (searchWindow && IsWindow(searchWindow)) {
-        SetPropW(searchWindow, L"Tools3000_ShellMenuActive", reinterpret_cast<HANDLE>(1));
-    }
-
-    // 2. 瞬间强制关闭上一次可能残留的弹出菜单，释放输入捕获
+    // 1. 瞬间强制关闭上一次可能残留的弹出菜单，释放输入捕获
     EndMenu();
     if (const HWND oldHelper = m_helperWindow.load(std::memory_order_acquire); oldHelper && IsWindow(oldHelper)) {
         PostMessageW(oldHelper, WM_CANCELMODE, 0, 0);
@@ -243,16 +245,10 @@ void ShellContextMenuService::threadMain() {
 }
 
 void ShellContextMenuService::processRequest(const MenuRequest& req) {
-    const HWND searchWindow = FindWindowW(L"Tools3000_SearchWindow", nullptr);
-    auto clearActive = [&]() {
-        if (searchWindow && IsWindow(searchWindow)) {
-            RemovePropW(searchWindow, L"Tools3000_ShellMenuActive");
-        }
-    };
+    const HWND searchWindow = findActiveGpuiSearchWindow();
 
     HWND helper = m_helperWindow.load(std::memory_order_acquire);
     if (!helper || !IsWindow(helper)) {
-        clearActive();
         return;
     }
 
@@ -275,7 +271,6 @@ void ShellContextMenuService::processRequest(const MenuRequest& req) {
         if (itemId) { ILFree(itemId); itemId = nullptr; }
         if (shellMenu) { DestroyMenu(shellMenu); shellMenu = nullptr; }
         if (fallbackMenu) { DestroyMenu(fallbackMenu); fallbackMenu = nullptr; }
-        clearActive();
     };
 
     try {

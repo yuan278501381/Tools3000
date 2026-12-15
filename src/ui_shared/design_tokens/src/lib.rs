@@ -261,10 +261,11 @@ pub fn find_bundled_noto_sans_sc_font() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let mut cur = exe.parent()?.to_path_buf();
     let rels = [
+        "resources/fonts/noto-sans-sc-500.woff2",
         "resources/fonts/NotoSansSC-Medium.ttf",
         "resources/fonts/NotoSansSC-Medium.otf",
         "resources/fonts/NotoSansSC-Medium.woff2",
-        "ui/public/fonts/NotoSansSC-Medium.woff2",
+        "fonts/noto-sans-sc-500.woff2",
         "fonts/NotoSansSC-Medium.ttf",
         "fonts/NotoSansSC-Medium.woff2",
     ];

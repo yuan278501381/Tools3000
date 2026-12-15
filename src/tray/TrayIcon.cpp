@@ -17,8 +17,6 @@
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 #include "ui/NativeUiHostClient.h"
-#include "ui/TrayWindow.h"
-#include "ui/UiEnginePolicy.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -250,17 +248,20 @@ TrayIcon::~TrayIcon() {
     uint64_t gestureSub = 0;
     uint64_t themeSub = 0;
     uint64_t updateSub = 0;
+    uint64_t configSub = 0;
     {
         std::lock_guard lock(m_mutex);
         gestureSub = std::exchange(m_gesturePauseSubId, 0);
         themeSub = std::exchange(m_themeChangedSubId, 0);
         updateSub = std::exchange(m_updateStatusSubId, 0);
+        configSub = std::exchange(m_configChangedSubId, 0);
         releaseBadgedIconLocked();
     }
     auto& bus = tools3000::core::EventBus::instance();
     if (gestureSub != 0) bus.unsubscribeAndWait(gestureSub);
     if (themeSub != 0) bus.unsubscribeAndWait(themeSub);
     if (updateSub != 0) bus.unsubscribeAndWait(updateSub);
+    if (configSub != 0) bus.unsubscribeAndWait(configSub);
 }
 
 TrayIcon& TrayIcon::instance() {
@@ -293,6 +294,15 @@ void TrayIcon::ensureEventSubscriptions() {
                 setUpdateBadge(ev.badgeVisible, ev.readyToInstall, ev.latestVersion);
             });
     }
+    if (m_configChangedSubId == 0 ||
+        bus.subscriberCount<tools3000::core::ConfigChangedEvent>() == 0) {
+        m_configChangedSubId = bus.subscribe<tools3000::core::ConfigChangedEvent>(
+            [this](const tools3000::core::ConfigChangedEvent& ev) {
+                if (ev.key == "/general/language" || ev.key == "*") {
+                    refreshThemeIcon();
+                }
+            });
+    }
 }
 
 void TrayIcon::releaseBadgedIconLocked() {
@@ -300,6 +310,24 @@ void TrayIcon::releaseBadgedIconLocked() {
         DestroyIcon(m_badgedIcon);
         m_badgedIcon = nullptr;
     }
+}
+
+std::wstring TrayIcon::computeResolvedTooltipLocked() const {
+    if (m_updateAvailable) {
+        const std::wstring verW = tools3000::core::WinUtils::utf8ToWstring(m_updateLatestVersion);
+        if (verW.empty()) {
+            return m_updateReadyToInstall
+                ? tools3000::core::trW(L"Tools3000 — 新版本已下载就绪，点击安装", L"Tools3000 - Update ready to install")
+                : tools3000::core::trW(L"Tools3000 — 发现新版本可更新", L"Tools3000 - Update available");
+        }
+        return m_updateReadyToInstall
+            ? tools3000::core::trFmtW(L"Tools3000 — 新版本 {0} 已就绪，点击安装", L"Tools3000 - Update {0} ready to install", {verW})
+            : tools3000::core::trFmtW(L"Tools3000 — 发现新版本 {0}，右键查看更新", L"Tools3000 - Update {0} available", {verW});
+    }
+    if (m_gesturePaused.load(std::memory_order_acquire)) {
+        return tools3000::core::trW(L"Tools3000 — 手势已暂停", L"Tools3000 - Gesture Paused");
+    }
+    return tools3000::core::trW(L"Tools3000 — 桌面效率工具", L"Tools3000 - Desktop Utility");
 }
 
 void TrayIcon::applyResolvedIconAndTooltipLocked() {
@@ -315,23 +343,7 @@ void TrayIcon::applyResolvedIconAndTooltipLocked() {
         m_nid.hIcon = displayIcon;
     }
 
-    std::wstring tip;
-    if (m_updateAvailable) {
-        const std::wstring verW = tools3000::core::WinUtils::utf8ToWstring(m_updateLatestVersion);
-        if (verW.empty()) {
-            tip = m_updateReadyToInstall
-                ? tools3000::core::trW(L"Tools3000 — 新版本已下载就绪，点击安装", L"Tools3000 - Update ready to install")
-                : tools3000::core::trW(L"Tools3000 — 发现新版本可更新", L"Tools3000 - Update available");
-        } else {
-            tip = m_updateReadyToInstall
-                ? tools3000::core::trFmtW(L"Tools3000 — 新版本 {0} 已就绪，点击安装", L"Tools3000 - Update {0} ready to install", {verW})
-                : tools3000::core::trFmtW(L"Tools3000 — 发现新版本 {0}，右键查看更新", L"Tools3000 - Update {0} available", {verW});
-        }
-    } else if (m_gesturePaused.load(std::memory_order_acquire)) {
-        tip = tools3000::core::trW(L"Tools3000 — 手势已暂停", L"Tools3000 - Gesture Paused");
-    } else {
-        tip = tools3000::core::trW(L"Tools3000 — 桌面效率工具", L"Tools3000 - Desktop Utility");
-    }
+    const std::wstring tip = computeResolvedTooltipLocked();
     wcsncpy_s(m_nid.szTip, tip.c_str(), _TRUNCATE);
 
     if (m_created.load(std::memory_order_acquire) && m_hwnd) {
@@ -374,12 +386,22 @@ void TrayIcon::refreshThemeIcon() {
     }
 
     std::lock_guard lock(m_mutex);
-    if (!m_hwnd) return;
+    const std::wstring expectedTip = computeResolvedTooltipLocked();
+    const bool tipChanged = (expectedTip != m_nid.szTip);
+    if (!m_hwnd) {
+        if (tipChanged) {
+            wcsncpy_s(m_nid.szTip, expectedTip.c_str(), _TRUNCATE);
+        }
+        return;
+    }
     UINT targetId = 0;
     HICON newIcon = loadThemeAppropriateIcon(&targetId, m_hwnd);
-    if (newIcon && (newIcon != m_icon || targetId != m_currentIconId)) {
+    const bool iconChanged = (newIcon && (newIcon != m_icon || targetId != m_currentIconId));
+    if (iconChanged) {
         m_icon = newIcon;
         m_currentIconId = targetId;
+    }
+    if (iconChanged || tipChanged) {
         applyResolvedIconAndTooltipLocked();
     }
 }
@@ -408,11 +430,8 @@ bool TrayIcon::create(HWND hwnd, HICON icon) {
     }
     m_nid.hIcon = m_icon;
 
-    if (m_gesturePaused.load(std::memory_order_acquire)) {
-        wcsncpy_s(m_nid.szTip, tools3000::core::trWCstr(L"Tools3000 — 手势已暂停", L"Tools3000 - Gesture Paused"), _TRUNCATE);
-    } else {
-        wcsncpy_s(m_nid.szTip, tools3000::core::trWCstr(L"Tools3000 — 桌面效率工具", L"Tools3000 - Desktop Utility"), _TRUNCATE);
-    }
+    const std::wstring tip = computeResolvedTooltipLocked();
+    wcsncpy_s(m_nid.szTip, tip.c_str(), _TRUNCATE);
 
     m_nid.cbSize = sizeof(NOTIFYICONDATAW);
     // 先行清理可能存在的旧残留
@@ -475,16 +494,19 @@ void TrayIcon::destroy() {
     uint64_t gestureSub = 0;
     uint64_t themeSub = 0;
     uint64_t updateSub = 0;
+    uint64_t configSub = 0;
     {
         std::lock_guard lock(m_mutex);
         gestureSub = std::exchange(m_gesturePauseSubId, 0);
         themeSub = std::exchange(m_themeChangedSubId, 0);
         updateSub = std::exchange(m_updateStatusSubId, 0);
+        configSub = std::exchange(m_configChangedSubId, 0);
     }
     auto& bus = tools3000::core::EventBus::instance();
     if (gestureSub != 0) bus.unsubscribeAndWait(gestureSub);
     if (themeSub != 0) bus.unsubscribeAndWait(themeSub);
     if (updateSub != 0) bus.unsubscribeAndWait(updateSub);
+    if (configSub != 0) bus.unsubscribeAndWait(configSub);
 
     EndMenu();
     {
@@ -601,12 +623,17 @@ bool TrayIcon::isCursorOnTrayIcon() const {
         if (PtInRect(&rc, pt) != FALSE) return true;
     }
 
-    // 容灾双保险：当光标物理位于任务栏或托盘溢出区时，结合唤起锚点 64px 物理半径作为保底判定
+    // 容灾双保险：当光标物理位于任务栏或托盘溢出区时，结合最近一次托盘唤起锚点 64px 物理半径作为保底判定
     HWND ptWnd = WindowFromPoint(pt);
-    if (tools3000::ui::TrayWindow::isTaskbarOrOverflowWindow(ptWnd)) {
-        if (tools3000::ui::TrayWindow::instance().isVisible() ||
-            (GetTickCount64() - tools3000::ui::TrayWindow::instance().lastHideTimeTick() <= 500)) {
-            const POINT anchor = tools3000::ui::TrayWindow::instance().anchor();
+    if (isTaskbarOrOverflowWindow(ptWnd)) {
+        POINT anchor{};
+        uint64_t showTick = 0;
+        {
+            std::lock_guard lock(m_mutex);
+            anchor = m_lastMenuAnchor;
+            showTick = m_lastMenuShowTick;
+        }
+        if (showTick != 0 && (GetTickCount64() - showTick <= 500)) {
             if (anchor.x != 0 || anchor.y != 0) {
                 const int dx = pt.x - anchor.x;
                 const int dy = pt.y - anchor.y;
@@ -657,15 +684,6 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
         case WM_LBUTTONUP: {
             m_lastRightClickMsg = 0;
             m_lastRightClickTick = 0;
-
-            // 若托盘卡片当前正处于激活显示状态，左键单击平滑收起（对齐标准系统托盘交互）
-            if (tools3000::ui::TrayWindow::instance().isVisible()) {
-                m_lastLeftClickMsg = 0;
-                m_lastLeftClickTick = 0;
-                tools3000::ui::TrayWindow::instance().hide();
-                hideGpuiTrayIfConnected();
-                break;
-            }
 
             // 防同一次点击产生的孪生消息 (WM_LBUTTONUP + NIN_SELECT) 误判为连击
             const bool isTwinLeftMsg =
@@ -761,9 +779,6 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
                 }
             }
             // 键盘回车选择或鼠标双击：直接唤起主设置窗口
-            if (tools3000::ui::TrayWindow::instance().isVisible()) {
-                tools3000::ui::TrayWindow::instance().hide();
-            }
             hideGpuiTrayIfConnected();
             fireCallback(TrayMenuId::OpenSettings);
             break;
@@ -771,9 +786,6 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
 
         case WM_MBUTTONUP: {
             // 中键单击托盘图标：快速唤起主设置窗口（方便左键单击绑定截图/功能的用户纯鼠标直达设置）
-            if (tools3000::ui::TrayWindow::instance().isVisible()) {
-                tools3000::ui::TrayWindow::instance().hide();
-            }
             hideGpuiTrayIfConnected();
             fireCallback(TrayMenuId::OpenSettings);
             break;
@@ -799,17 +811,6 @@ void TrayIcon::handleMessage(WPARAM wParam, LPARAM lParam) {
 }
 
 void TrayIcon::showContextMenu(int x, int y) {
-    // 如果托盘卡片当前正处于激活显示状态，再次点击托盘图标时执行平滑收起（Toggle）
-    if (tools3000::ui::TrayWindow::instance().isVisible()) {
-        const uint64_t showElapsed = GetTickCount64() - tools3000::ui::TrayWindow::instance().getShowTimeTick();
-        if (showElapsed < 350) {
-            // 刚呼出不到 350ms，严禁收起（防止同源孪生消息 WM_RBUTTONUP / WM_CONTEXTMENU 触发自杀式秒关）
-            return;
-        }
-        tools3000::ui::TrayWindow::instance().hide();
-        return;
-    }
-
     TrayAnchorInput anchorInput{};
     anchorInput.fallbackPt = {
         GetSystemMetrics(SM_CXSCREEN) - 100,
@@ -870,12 +871,8 @@ void TrayIcon::showContextMenu(int x, int y) {
         return;
     }
 
-    // 2. 若当前界面引擎解析为 GPUI 且 GPUI 宿主可用，优先路由至纯原生 GPUI 托盘菜单卡片
-    //    （失败时平滑回退至 WebView2 卡片或原生菜单，保障零断链）
-    const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
-    const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
-    if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
-        gpuiAvail) {
+    // 2. 直连纯原生 GPUI 托盘菜单卡片（失败或宿主不可用时 0ms 自动平滑降级原生菜单）
+    if (tools3000::ui::NativeUiHostClient::isGpuiHostAvailable()) {
         const HMONITOR mon = resolveMonitorForTrayAnchor(pt);
         const RECT workArea = tools3000::core::dpi::workArea(mon);
         const double scale = static_cast<double>(tools3000::core::dpi::scaleForMonitor(mon));
@@ -893,6 +890,11 @@ void TrayIcon::showContextMenu(int x, int y) {
                     {"scale", scale},
                     {"invokerDockHwnd", reinterpret_cast<int64_t>(invokerDock)}
                 })) {
+                {
+                    std::lock_guard lock(m_mutex);
+                    m_lastMenuAnchor = pt;
+                    m_lastMenuShowTick = GetTickCount64();
+                }
                 if (m_hwnd) {
                     PostMessageW(m_hwnd, WM_NULL, 0, 0);
                 }
@@ -901,18 +903,8 @@ void TrayIcon::showContextMenu(int x, int y) {
         }
     }
 
-    // 3. 自愈降级双保险链路：支持 WebView2 托盘卡片按需冷启动（DWMWA_CLOAK 原子揭幕）；
-    //    仅当缺失 WebView2 运行时或初始化故障时 0ms 自动平滑降级原生菜单。
-    if (!tools3000::ui::TrayWindow::instance().canUseWebViewMenu()) {
-        showNativeContextMenu(pt);
-        return;
-    }
-
-    // 正常状态调用现代 WebView2 磨砂质感托盘卡片
-    tools3000::ui::TrayWindow::instance().show(GetModuleHandleW(nullptr), pt.x, pt.y);
-    if (m_hwnd) {
-        PostMessageW(m_hwnd, WM_NULL, 0, 0);
-    }
+    // 3. 兜底降级链路：GPUI 宿主不可用或连接失败时 0ms 自动平滑降级 Windows 原生右键菜单
+    showNativeContextMenu(pt);
 }
 
 void TrayIcon::showNativeContextMenu(POINT pt) {
@@ -1093,9 +1085,6 @@ void TrayIcon::fireCallback(TrayMenuId id) {
 
 void TrayIcon::fireQuickFeature(const std::string& feature) {
     EndMenu();
-    if (tools3000::ui::TrayWindow::instance().isVisible()) {
-        tools3000::ui::TrayWindow::instance().hide();
-    }
     hideGpuiTrayIfConnected();
     auto cb = m_quickFeatureCallback;
     if (!cb) return;

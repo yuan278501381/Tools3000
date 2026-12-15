@@ -795,7 +795,6 @@ pub struct SettingsAppView {
     pub(super) search_query: String,
     pub(super) modified_only: bool,
     pub(super) advanced_expanded: bool,
-    pub(super) configured_engine: String,
     pub(super) elevated: bool,
     pub(super) toast_text: Option<(String, bool)>,
     toast_last_key: Option<(String, bool)>,
@@ -1182,7 +1181,6 @@ impl SettingsAppView {
             search_query: String::new(),
             modified_only: false,
             advanced_expanded: false,
-            configured_engine: "gpui".into(),
             elevated: false,
             toast_text: None,
             toast_last_key: None,
@@ -2069,7 +2067,6 @@ impl SettingsAppView {
         self.fetch_rpc_into("_autostart", "autoStart.get", json!({}), cx);
         self.fetch_rpc_into("_plugins", "plugins.getAll", json!({}), cx);
         self.fetch_rpc_into("_hotkeys", "hotkey.getAll", json!({}), cx);
-        self.fetch_rpc_into("_ui_engine", "uiEngine.get", json!({}), cx);
         self.fetch_rpc_into("_system_info", "app.getSystemInfo", json!({}), cx);
         self.fetch_rpc_into("_update_state", "app.getUpdateState", json!({}), cx);
         self.fetch_rpc_into("_view_mode", "config.get", json!({ "key": "/settings/viewMode" }), cx);
@@ -2290,11 +2287,6 @@ impl SettingsAppView {
                     if !raw.is_empty() {
                         self.view_mode = SettingsViewMode::from_str(raw);
                         self.advanced_expanded = matches!(self.view_mode, SettingsViewMode::Advanced);
-                    }
-                }
-                "_ui_engine" => {
-                    if let Some(active) = v.get("active").and_then(Value::as_str) {
-                        self.configured_engine = active.to_string();
                     }
                 }
                 "_plugins" => {
@@ -3266,30 +3258,6 @@ impl SettingsAppView {
             self.toast_text = Some((
                 format!("已预览变更：{}（从主程序启动即可持久化）", def.fallback_zh),
                 false,
-            ));
-        }
-        cx.notify();
-    }
-
-    pub(super) fn switch_ui_engine(&mut self, engine: &'static str, cx: &mut Context<Self>) {
-        self.configured_engine = engine.to_string();
-        if is_ipc_connected() {
-            call_rpc_fire_and_forget(
-                "settings",
-                "uiEngine.set",
-                json!({ "engine": engine, "reopen": true }),
-            );
-            self.toast_text = Some((
-                format!(
-                    "正在原地切换至「{}」（两套引擎完全互不干扰）",
-                    if engine == "gpui" { "GPUI 0.3.0 原生引擎" } else { "WebView2 经典引擎" }
-                ),
-                false,
-            ));
-        } else {
-            self.toast_text = Some((
-                "当前为独立预览模式；通过 Tools3000.exe 主程序打开即可一键原地互切 GPUI 与 WebView2".into(),
-                true,
             ));
         }
         cx.notify();

@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// MessageBridge.cpp — WebView2 ↔ C++ IPC 桥接层实现
+// MessageBridge.cpp — 原生 GPUI 宿主 <-> C++ IPC 桥接层实现
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/ipc/MessageBridge.h"
@@ -544,12 +544,16 @@ void broadcastAppearanceChangedEvent(bool notifyWindowKit = true) {
     if (notifyWindowKit) {
         tools3000::core::WindowKitController::instance().notifyHostEnvironmentChanged();
     }
+    const std::string lang = config.get<std::string>("/general/language", "auto");
+    tools3000::core::EventBus::instance().publish(tools3000::core::ConfigChangedEvent{
+        "/general/language", "", lang
+    });
     tools3000::core::MessageBridge::instance().pushEvent("appearance:changed", {
         {"theme", config.get<std::string>("/general/theme", "system")},
         {"accentColor", config.get<std::string>("/general/accentColor", "blue")},
         {"surfaceMaterial", config.get<std::string>("/general/surfaceMaterial", "mica")},
         {"trayIconTheme", config.get<std::string>("/general/trayIconTheme", "system")},
-        {"language", config.get<std::string>("/general/language", "auto")},
+        {"language", lang},
         {"systemLanguage", tools3000::core::UiI18n::getSystemLanguageTag()},
         {"rawSystemLanguage", tools3000::core::UiI18n::getRawSystemLocaleTag()},
         {"resolvedLanguage", tools3000::core::UiI18n::getEffectiveLanguageTag()},
@@ -3184,7 +3188,7 @@ void MessageBridge::registerBuiltinHandlers() {
                 {"isRemoteSession", hw.isRemoteSession},
                 {"gpuClass", gpuAdapterClassToString(hw.gpuClass)},
                 {"dedicatedVramMB", snap.dedicatedVramMB},
-                {"reducedWebViewGpuEffects", b.reducedWebViewGpuEffects}
+                {"reducedGpuEffects", b.reducedGpuEffects}
             }},
             {"budgets", {
                 {"pinHotPixelBudgetMB", b.pinHotPixelBudgetBytes / kMiB},
@@ -3212,11 +3216,6 @@ void MessageBridge::registerBuiltinHandlers() {
                 {"searchHistoryMaxRecords", C::kSearchHistoryMaxRecords},
                 {"traySuspendSec", C::kTraySuspendSec},
                 {"trayIdleDestroyMin", b.trayIdleDestroyMs / 60'000u},
-                {"webViewEnvZeroRefReleaseSec", b.webViewEnvZeroRefReleaseMs / 1000u},
-                {"webViewDiskCacheMaxMB", C::kWebViewDiskCacheMaxMB},
-                {"webViewMediaCacheMaxMB", C::kWebViewMediaCacheMaxMB},
-                {"preloadTrayOnStartup", b.preloadTrayWebViewOnStartup},
-                {"preloadSearchOnStartup", b.preloadSearchWebViewOnStartup},
                 {"overlayCompositorIdleReleaseSec", b.overlayCompositorIdleReleaseMs / 1000u},
                 {"idleTrimCooldownSec", b.idleTrimCooldownMs / 1000ULL},
                 {"idlePrivateWsWatermarkMB", b.idlePrivateWsWatermarkBytes / kMiB},
