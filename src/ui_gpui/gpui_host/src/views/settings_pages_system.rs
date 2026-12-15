@@ -51,11 +51,11 @@ use crate::theme_bridge::{
 };
 use tools3000_win32_shell::probe_backdrop_capabilities;
 use crate::ui_primitives::{
-    elevated_card, flat_divider, gradient_hero_card, hotkey_empty_prompt, hotkey_recorder_slot,
-    hotkey_recording_prompt, kbd_cap, kbd_combo, notice_banner, pipeline_flow_chips,
-    section_heading, segmented_item, segmented_track, status_pill, t3k_btn_icon,
-    tools3000_brand_logo_framed, truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD,
-    R_CARD, R_CHIP, R_CONTROL,
+    closing_motto_banner, elevated_card, flat_divider, gradient_hero_card, hotkey_empty_prompt,
+    hotkey_recorder_slot, hotkey_recording_prompt, kbd_cap, kbd_combo, notice_banner,
+    pipeline_flow_chips, section_heading, segmented_item, segmented_track, status_pill,
+    t3k_btn_icon, tools3000_brand_logo_framed, truncated_text_with_tooltip, BTN_H_COMPACT,
+    BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
 };
 use crate::window_shell::current_working_set_mb;
 
@@ -8964,38 +8964,12 @@ impl SettingsAppView {
             .child(
                 v_flex()
                     .w_full()
-                    .mt(px(14.0))
+                    .mt(px(16.0))
                     .pb(px(10.0))
                     .gap(px(14.0))
                     .items_center()
-                    // 终章微光落款：左右 72px 主题微光线 + 居中「世事纷繁，托盘清净。」
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(14.0))
-                            .py(px(4.0))
-                            .child(
-                                div()
-                                    .w(px(72.0))
-                                    .h(px(1.0))
-                                    .bg(pal.accent_soft),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_secondary)
-                                    .child("世事纷繁，托盘清净。"),
-                            )
-                            .child(
-                                div()
-                                    .w(px(72.0))
-                                    .h(px(1.0))
-                                    .bg(pal.accent_soft),
-                            ),
-                    )
+                    // 终章微光落款：左右对称渐隐发丝微光线 + 居中「世事纷繁，托盘清净。」
+                    .child(closing_motto_banner("世事纷繁，托盘清净。", pal))
                     // 居中极简顶线版权与 SignPath.io / SignPath Foundation 开源签名致谢
                     .child(
                         v_flex()
@@ -9043,23 +9017,29 @@ impl SettingsAppView {
                                     .text_color(pal.text_muted)
                                     .child("Licensed under the")
                                     .child(
-                                        div()
-                                            .id("about-footer-license")
-                                            .cursor_pointer()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_secondary)
-                                            .hover(move |s| s.text_color(pal.accent_text))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.invoke_host_action(
-                                                    "system.openUrl",
-                                                    json!({ "url": "https://github.com/yuan278501381/Tools3000/blob/main/LICENSE" }),
-                                                    "已在浏览器打开 GPL-3.0 开源协议".into(),
-                                                    cx,
-                                                );
-                                            }))
-                                            .child("GPL-3.0 License"),
+                                        h_flex()
+                                            .items_center()
+                                            .gap_0()
+                                            .child(
+                                                div()
+                                                    .id("about-footer-license")
+                                                    .cursor_pointer()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_secondary)
+                                                    .hover(move |s| s.text_color(pal.accent_text))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.invoke_host_action(
+                                                            "system.openUrl",
+                                                            json!({ "url": "https://github.com/yuan278501381/Tools3000/blob/main/LICENSE" }),
+                                                            "已在浏览器打开 GPL-3.0 开源协议".into(),
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child("GPL-3.0 License"),
+                                            )
+                                            .child("."),
                                     )
-                                    .child(". Designed with passion for extreme productivity."),
+                                    .child("Designed with passion for extreme productivity."),
                             )
                             .child(
                                 h_flex()
@@ -9071,41 +9051,52 @@ impl SettingsAppView {
                                     .text_color(pal.text_muted)
                                     .child("Free code signing provided by")
                                     .child(
-                                        div()
-                                            .id("about-signpath-io")
-                                            .cursor_pointer()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_secondary)
-                                            .hover(move |s| s.text_color(pal.accent_text))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.invoke_host_action(
-                                                    "system.openUrl",
-                                                    json!({ "url": "https://signpath.io/" }),
-                                                    "已在浏览器打开 SignPath.io".into(),
-                                                    cx,
-                                                );
-                                            }))
-                                            .child("SignPath.io"),
+                                        h_flex()
+                                            .items_center()
+                                            .gap_0()
+                                            .child(
+                                                div()
+                                                    .id("about-signpath-io")
+                                                    .cursor_pointer()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_secondary)
+                                                    .hover(move |s| s.text_color(pal.accent_text))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.invoke_host_action(
+                                                            "system.openUrl",
+                                                            json!({ "url": "https://signpath.io/" }),
+                                                            "已在浏览器打开 SignPath.io".into(),
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child("SignPath.io"),
+                                            )
+                                            .child(","),
                                     )
-                                    .child(", certificate by")
+                                    .child("certificate by")
                                     .child(
-                                        div()
-                                            .id("about-signpath-org")
-                                            .cursor_pointer()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_secondary)
-                                            .hover(move |s| s.text_color(pal.accent_text))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.invoke_host_action(
-                                                    "system.openUrl",
-                                                    json!({ "url": "https://signpath.org/" }),
-                                                    "已在浏览器打开 SignPath Foundation".into(),
-                                                    cx,
-                                                );
-                                            }))
-                                            .child("SignPath Foundation"),
-                                    )
-                                    .child("."),
+                                        h_flex()
+                                            .items_center()
+                                            .gap_0()
+                                            .child(
+                                                div()
+                                                    .id("about-signpath-org")
+                                                    .cursor_pointer()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.text_secondary)
+                                                    .hover(move |s| s.text_color(pal.accent_text))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.invoke_host_action(
+                                                            "system.openUrl",
+                                                            json!({ "url": "https://signpath.org/" }),
+                                                            "已在浏览器打开 SignPath Foundation".into(),
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child("SignPath Foundation"),
+                                            )
+                                            .child("."),
+                                    ),
                             ),
                     ),
             )

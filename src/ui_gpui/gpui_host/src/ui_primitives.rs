@@ -17,10 +17,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, hsla, point, pulsating_between, px, rgb, Animation, AnimationExt as _,
-    AnyElement, Bounds, BoxShadow, Div, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _,
+    canvas, div, hsla, linear_color_stop, linear_gradient, point, pulsating_between, px, rgb,
+    Animation, AnimationExt as _, AnyElement, Bounds, BoxShadow, Div, ElementId, FontWeight, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
 };
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
@@ -1672,6 +1672,70 @@ pub fn aluminum_monitor_mockup(
         })
 }
 
+/// 计算终章微光修饰线的内端光学峰值色（对标 CSS `color-mix(in srgb, var(--primary) 34%, var(--hairline))`）：
+/// - 浅色模式：以柔和低饱和主题色相调和墨色骨架（`alpha = 0.40`），在浅瓷/云母底上温润清晰、绝不隐形；
+/// - 深色模式：以高明度主题微光调和银灰骨架（`alpha = 0.44`），在曜石底上呈现丝绒微光而不刺眼。
+pub fn closing_motto_rule_peak_color(pal: GpuiPalette) -> Hsla {
+    if pal.dark {
+        Hsla {
+            h: pal.accent_text.h,
+            s: (pal.accent_text.s * 0.48).clamp(0.14, 0.50),
+            l: 0.72,
+            a: 0.44,
+        }
+    } else {
+        Hsla {
+            h: pal.accent.h,
+            s: (pal.accent.s * 0.46).clamp(0.14, 0.48),
+            l: 0.48,
+            a: 0.40,
+        }
+    }
+}
+
+/// 单侧发丝级线性渐隐修饰线（外端使用同色相 `a = 0.0` 实现零灰边电影级平滑消隐）
+pub fn faded_hairline_rule(peak: Hsla, fade_in_left_to_right: bool) -> Div {
+    let outer = Hsla { a: 0.0, ..peak };
+    let (from, to) = if fade_in_left_to_right {
+        (outer, peak)
+    } else {
+        (peak, outer)
+    };
+    div()
+        .flex_1()
+        .min_w(px(36.0))
+        .max_w(px(84.0))
+        .h(px(1.0))
+        .rounded_full()
+        .bg(linear_gradient(
+            90.0,
+            linear_color_stop(from, 0.0),
+            linear_color_stop(to, 1.0),
+        ))
+}
+
+/// 书刊扉页级「左右对称微光渐隐修饰线 + 居中落款引语」可复用排版原语
+pub fn closing_motto_banner(quote: impl Into<SharedString>, pal: GpuiPalette) -> Div {
+    let peak = closing_motto_rule_peak_color(pal);
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .gap(px(16.0))
+        .px(px(16.0))
+        .py(px(6.0))
+        .child(faded_hairline_rule(peak, true))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(TYPE_SUBHEAD))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(pal.text_secondary)
+                .child(quote.into()),
+        )
+        .child(faded_hairline_rule(peak, false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1764,5 +1828,27 @@ mod tests {
         assert_eq!(split_hotkey_tokens("+"), vec!["+"]);
         assert_eq!(split_hotkey_tokens("  "), Vec::<&str>::new());
         assert!(!cached_mono_font_family().is_empty());
+    }
+
+    #[test]
+    fn closing_motto_rule_gradient_has_visible_peak_and_consistent_hue() {
+        for accent in ["blue", "amber", "emerald", "violet", "rose"] {
+            for dark in [false, true] {
+                let pal = GpuiPalette::build_palette(
+                    dark,
+                    accent,
+                    crate::theme_bridge::SurfaceMaterial::Mica,
+                    true,
+                );
+                let peak = closing_motto_rule_peak_color(pal);
+                // 严禁退回低对比度 accent_soft (alpha ~0.08 隐形线)，确保 1px 细线在深浅色下均温润清晰
+                assert!(
+                    peak.a >= 0.36 && peak.a <= 0.52,
+                    "accent={accent} dark={dark} alpha={}",
+                    peak.a
+                );
+                assert!(peak.s >= 0.14 && peak.s <= 0.52);
+            }
+        }
     }
 }
