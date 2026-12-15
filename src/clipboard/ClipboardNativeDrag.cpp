@@ -521,6 +521,7 @@ void dispatchSmartDropPasteAsync(
             } else {
                 in.ki.dwFlags = flags;
             }
+            in.ki.dwExtraInfo = ClipboardManager::kInternalKeyboardInjectedTag;
             inputs.push_back(in);
         };
 

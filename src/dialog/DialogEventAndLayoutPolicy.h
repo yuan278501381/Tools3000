@@ -19,14 +19,45 @@
 
 namespace tools3000::dialog {
 
-/// 文件对话框架构 5 类 MECE 分类
+/// 文件对话框架构 MECE 分类
 enum class DialogArchitecture : uint8_t {
     Unknown = 0,
-    ModernIFileDialog = 1,   // Vista+ COM IFileOpenDialog / IFileSaveDialog (DUIViewWndClassName / DirectUIHWND / Address Band Root)
-    LegacyExplorer = 2,      // OFN_EXPLORER: 含 SHELLDLL_DefView 但无 DirectUIHWND / Address Band
-    ClassicOpenFileName = 3, // 经典 OPENFILENAME: 含 edt1 (1152) / cmb13 (1148) 但无 SHELLDLL_DefView
-    BrowseForFolder = 4,     // SHBrowseForFolder (SysTreeView32 / NamespaceTreeControl)
+    ModernIFileDialog = 1,       // Vista+ COM IFileOpenDialog / IFileSaveDialog (DUIViewWndClassName / DirectUIHWND / Address Band Root)
+    LegacyExplorer = 2,          // OFN_EXPLORER: 含 SHELLDLL_DefView 但无 DirectUIHWND / Address Band
+    ClassicOpenFileName = 3,     // 经典 OPENFILENAME: 含 edt1 (1152) / cmb13 (1148) 但无 SHELLDLL_DefView
+    BrowseForFolder = 4,         // SHBrowseForFolder (SysTreeView32 / NamespaceTreeControl)
+    CustomExtractPathDialog = 5, // 第三方解压/压缩路径对话框（如 WinRAR #32770，可零侵入扩展 7-Zip/Bandizip）
 };
+
+/// 第三方自定义解压/压缩路径对话框适配策略描述符（开放封闭：新增压缩工具仅需追加条目）
+struct CustomExtractDialogPolicy {
+    std::wstring_view processNameLower;
+    bool allowTabControl{true};
+    bool requireTreeView{true};
+};
+
+/// 判断进程名是否命中受支持的自定义解压/压缩路径对话框策略（大小写不敏感，零 I/O）
+inline bool isCustomExtractPathDialogProcess(std::wstring_view processName) noexcept {
+    if (processName.empty()) return false;
+    static constexpr CustomExtractDialogPolicy kPolicies[] = {
+        {L"winrar.exe", true, true},
+    };
+    auto ieq = [](std::wstring_view a, std::wstring_view b) noexcept -> bool {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            const wchar_t ca = (a[i] >= L'A' && a[i] <= L'Z') ? static_cast<wchar_t>(a[i] + (L'a' - L'A')) : a[i];
+            const wchar_t cb = (b[i] >= L'A' && b[i] <= L'Z') ? static_cast<wchar_t>(b[i] + (L'a' - L'A')) : b[i];
+            if (ca != cb) return false;
+        }
+        return true;
+    };
+    for (const auto& policy : kPolicies) {
+        if (ieq(processName, policy.processNameLower)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /// 文件对话框业务模式 3 类分类（无法明确时保持 Unknown，按最安全模式处理）
 enum class DialogMode : uint8_t {
@@ -52,6 +83,8 @@ struct DialogStructureSignals {
     bool hasApplyButton{false};
     bool hasTabControl{false};
     bool hasProgressIndicator{false};
+    bool hasEditablePathInput{false};     // 存在可编辑单行路径输入框（ComboBox -> Edit 或独立 Edit）
+    bool isCustomExtractPathHost{false};  // 进程命中 CustomExtractDialogPolicy（如 winrar.exe）
     int totalControls{0};
 };
 
@@ -141,8 +174,15 @@ inline std::wstring normalizeDialogUiLabel(std::wstring_view raw) {
     return cleaned;
 }
 
-/// MECE 5 类文件对话框架构纯函数分类器
+/// MECE 文件对话框架构纯函数分类器
 inline DialogArchitecture classifyDialogArchitecture(const DialogStructureSignals& s) noexcept {
+    // 优先匹配受支持的自定义解压/压缩路径对话框（如 WinRAR #32770）：
+    // 明确豁免 SysTabControl32 引发的属性页误杀，同时仍受向导后退按钮与进度框约束保护。
+    if (s.isCustomExtractPathHost && s.hasTreeView && s.hasEditablePathInput && s.hasOkButton &&
+        !s.hasBackButton && !s.hasProgressIndicator) {
+        return DialogArchitecture::CustomExtractPathDialog;
+    }
+
     if (s.hasBackButton || s.hasApplyButton || s.hasTabControl || s.hasProgressIndicator) {
         return DialogArchitecture::Unknown;
     }
@@ -179,7 +219,8 @@ inline DialogMode classifyDialogMode(const DialogModeSignals& s) {
     if (s.architecture == DialogArchitecture::Unknown) {
         return DialogMode::Unknown;
     }
-    if (s.architecture == DialogArchitecture::BrowseForFolder) {
+    if (s.architecture == DialogArchitecture::BrowseForFolder ||
+        s.architecture == DialogArchitecture::CustomExtractPathDialog) {
         return DialogMode::PickFolder;
     }
 
@@ -464,6 +505,7 @@ enum class FileManagerKind : uint8_t {
     ModernThirdParty = 6,  // Files.exe / DoubleCmd.exe / FreeCommander.exe / MultiCommander.exe
     Arke = 7,              // ArkeWindow (官方 v1 命名管道 + WM_COPYDATA 集成协议)
     OneCommander = 8,      // OneCommander.exe (UIA AutomationId="CurrentPathGet" 直取)
+    WinRar = 9,            // WinRarWindow / winrar.exe (支持浏览目录与压缩包自动降级父目录)
 };
 
 /// 可安全通过 UIA 导航的非标准文件对话框类型（纯 GPU 黑盒如 Blender 严禁匹配）
@@ -530,6 +572,9 @@ inline FileManagerKind classifyFileManagerWindow(
     if (className == L"ArkeWindow.Popup") {
         return FileManagerKind::None;
     }
+    if (className == L"WinRarWindow") {
+        return FileManagerKind::WinRar;
+    }
 
     auto ieq = [](std::wstring_view a, std::wstring_view b) noexcept -> bool {
         if (a.size() != b.size()) return false;
@@ -538,6 +583,10 @@ inline FileManagerKind classifyFileManagerWindow(
         }
         return true;
     };
+
+    if (ieq(processName, L"winrar.exe") && className != L"#32770") {
+        return FileManagerKind::WinRar;
+    }
 
     if (ieq(processName, L"arke.exe")) {
         return FileManagerKind::Arke;
@@ -801,6 +850,44 @@ inline NonStandardEditSelection selectBestNonStandardEditCandidate(
     return NonStandardEditSelection{};
 }
 
+/// 判断路径是否指向常见压缩包文件扩展名（用于 WinRAR 来源端自动降级提取其父目录）
+inline bool isArchiveFileExtensionW(std::wstring_view path) noexcept {
+    if (path.empty()) return false;
+    const size_t sep = path.find_last_of(L"\\/");
+    const std::wstring_view fileName = (sep == std::wstring_view::npos) ? path : path.substr(sep + 1);
+    const size_t dot = fileName.rfind(L'.');
+    if (dot == std::wstring_view::npos || dot == 0 || dot + 1 >= fileName.size()) {
+        return false;
+    }
+    const std::wstring_view ext = fileName.substr(dot);
+    static constexpr std::wstring_view kArchiveExts[] = {
+        L".rar", L".zip", L".7z", L".tar", L".gz", L".bz2", L".xz",
+        L".tgz", L".tbz2", L".txz", L".zst", L".iso", L".cab", L".jar",
+        L".arj", L".lzh", L".ace", L".uue", L".zipx", L".rev", L".001"
+    };
+    for (const auto& candidate : kArchiveExts) {
+        if (ext.size() != candidate.size()) continue;
+        bool eq = true;
+        for (size_t i = 0; i < ext.size(); ++i) {
+            if (foldUnicodeLowerInvariant(ext[i]) != candidate[i]) {
+                eq = false;
+                break;
+            }
+        }
+        if (eq) return true;
+    }
+    return false;
+}
+
+/// 若路径指向压缩包文件，安全降级返回其父目录路径（保留盘符根目录尾斜杠）
+inline std::wstring downgradeArchivePathToParentDir(std::wstring_view candidatePath) {
+    if (candidatePath.empty()) return {};
+    if (!isArchiveFileExtensionW(candidatePath)) {
+        return std::wstring(candidatePath);
+    }
+    return resolveQuickJumpDirectoryCandidate(candidatePath, /*pathIsDirectory=*/false, /*pathIsRegularFile=*/true);
+}
+
 /// 纯函数从第三方文件管理器路径栏/标题栏原始文本中清洗并提取本地盘符或 UNC 目录路径
 inline std::wstring extractDirectoryFromFileManagerText(
     FileManagerKind kind,
@@ -869,9 +956,10 @@ inline std::wstring extractDirectoryFromFileManagerText(
     }
 
     std::wstring candidate = s.substr(startPos);
-    // 剥离常见窗体标题尾缀如 " - XYplorer" / " - Directory Opus" / " - OneCommander"
+    // 剥离常见窗体标题尾缀如 " - XYplorer" / " - Directory Opus" / " - OneCommander" / " - WinRAR"
     for (const wchar_t* sep : {L" - XYplorer", L" - Directory Opus", L" - Total Commander",
-                               L" - OneCommander", L" - Files", L" - FreeCommander", L" - Q-Dir"}) {
+                               L" - OneCommander", L" - Files", L" - FreeCommander", L" - Q-Dir",
+                               L" - WinRAR"}) {
         const size_t pos = candidate.find(sep);
         if (pos != std::wstring::npos) {
             candidate.erase(pos);
@@ -887,6 +975,12 @@ inline std::wstring extractDirectoryFromFileManagerText(
     }
     if (candidate.size() == 2 && std::iswalpha(candidate[0]) && candidate[1] == L':') {
         candidate.push_back(L'\\');
+    }
+    if (kind == FileManagerKind::WinRar && isArchiveFileExtensionW(candidate)) {
+        const std::wstring parent = downgradeArchivePathToParentDir(candidate);
+        if (!parent.empty()) {
+            return parent;
+        }
     }
     return candidate;
 }

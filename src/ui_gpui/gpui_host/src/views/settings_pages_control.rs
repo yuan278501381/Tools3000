@@ -89,7 +89,7 @@ fn clickable_kbd_preset_pill(
 
 static CONTROL_ASYNC_QUEUE: OnceLock<Mutex<Vec<(String, Value)>>> = OnceLock::new();
 
-pub(super) fn push_control_async(tag: impl Into<String>, val: Value, dirty: &std::sync::atomic::AtomicBool) {
+pub(super) fn push_control_async(tag: impl Into<String>, val: Value, dirty: &super::AsyncWakeFlag) {
     let q = CONTROL_ASYNC_QUEUE.get_or_init(|| Mutex::new(Vec::new()));
     if let Ok(mut guard) = q.lock() {
         guard.push((tag.into(), val));
@@ -996,6 +996,7 @@ fn format_gesture_action_summary(
             };
             ("Shell 命令", det)
         }
+        5 => ("已禁用 · 屏蔽全局", String::new()),
         _ => ("动作", String::new()),
     };
 
@@ -5053,6 +5054,7 @@ impl SettingsAppView {
             (3, "app-window", "启动应用", "打开或切换软件"),
             (4, "terminal", "终端命令", "PowerShell / CMD"),
             (1, "code", "Lua 脚本", "自定义本地自动化"),
+            (5, "ban", "禁用 / 无动作", "屏蔽当前软件中的全局同名手势"),
         ];
 
         let overlay_backdrop = pal.modal_scrim;
@@ -5532,7 +5534,7 @@ impl SettingsAppView {
                                             ),
                                     )
                                 })
-                                // ── 第 2 步：选择要执行的动作（5 张可视化动作类型卡 + 对应参数面板） ──
+                                // ── 第 2 步：选择要执行的动作（6 张可视化动作类型卡 + 对应参数面板） ──
                                 .child(
                                     v_flex()
                                         .flex_shrink_0()
@@ -5558,110 +5560,111 @@ impl SettingsAppView {
                                                 ),
                                         )
                                         .child(
-                                            h_flex()
+                                            v_flex()
                                                 .w_full()
                                                 .gap(px(8.0))
-                                                .when(is_narrow, |r| r.flex_wrap())
-                                                .children(action_cards.iter().map(|(tid, icon_name, title, sub)| {
-                                                    let active = cur_atype == *tid;
-                                                    let next_t = *tid;
-                                                    v_flex()
-                                                        .id(SharedString::from(format!("gst-at-{tid}")))
-                                                        .flex_1()
-                                                        .min_w(px(if is_narrow { 140.0 } else { 118.0 }))
-                                                        .px(px(10.0))
-                                                        .py(px(9.0))
-                                                        .gap(px(4.0))
-                                                        .rounded(px(10.0))
-                                                        .cursor_pointer()
-                                                        .border_1()
-                                                        .border_color(if active {
-                                                            pal.accent_border
-                                                        } else {
-                                                            pal.border_hairline
-                                                        })
-                                                        .bg(if active {
-                                                            pal.accent_soft
-                                                        } else {
-                                                            pal.surface_bg
-                                                        })
-                                                        .hover(move |s| {
-                                                            if active {
-                                                                s
+                                                .children(action_cards.chunks(if is_narrow { 2 } else { 3 }).map(|row| {
+                                                    h_flex().w_full().gap(px(8.0)).children(row.iter().map(|(tid, icon_name, title, sub)| {
+                                                        let active = cur_atype == *tid;
+                                                        let next_t = *tid;
+                                                        v_flex()
+                                                            .id(SharedString::from(format!("gst-at-{tid}")))
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .px(px(10.0))
+                                                            .py(px(9.0))
+                                                            .gap(px(4.0))
+                                                            .rounded(px(10.0))
+                                                            .cursor_pointer()
+                                                            .border_1()
+                                                            .border_color(if active {
+                                                                pal.accent_border
                                                             } else {
-                                                                s.bg(pal.wash).border_color(pal.border_subtle)
-                                                            }
-                                                        })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.gesture_edit_action_type = next_t;
-                                                            cx.notify();
-                                                        }))
-                                                        .child(
-                                                            h_flex()
-                                                                .items_center()
-                                                                .justify_between()
-                                                                .gap(px(6.0))
-                                                                .child(
-                                                                    div()
-                                                                        .size(px(26.0))
-                                                                        .rounded(px(7.0))
-                                                                        .bg(if active {
-                                                                            pal.accent
-                                                                        } else {
-                                                                            pal.wash
-                                                                        })
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .justify_center()
-                                                                        .child(
-                                                                            lucide_svg(icon_name, 14.0).text_color(
-                                                                                if active {
-                                                                                    pal.on_accent
-                                                                                } else {
-                                                                                    pal.text_secondary
-                                                                                },
-                                                                            ),
-                                                                        ),
-                                                                )
-                                                                .when(active, |r| {
-                                                                    r.child(
+                                                                pal.border_hairline
+                                                            })
+                                                            .bg(if active {
+                                                                pal.accent_soft
+                                                            } else {
+                                                                pal.surface_bg
+                                                            })
+                                                            .hover(move |s| {
+                                                                if active {
+                                                                    s
+                                                                } else {
+                                                                    s.bg(pal.wash).border_color(pal.border_subtle)
+                                                                }
+                                                            })
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.gesture_edit_action_type = next_t;
+                                                                cx.notify();
+                                                            }))
+                                                            .child(
+                                                                h_flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .gap(px(6.0))
+                                                                    .child(
                                                                         div()
-                                                                            .size(px(16.0))
-                                                                            .rounded_full()
-                                                                            .bg(pal.accent)
+                                                                            .size(px(26.0))
+                                                                            .rounded(px(7.0))
+                                                                            .bg(if active {
+                                                                                pal.accent
+                                                                            } else {
+                                                                                pal.wash
+                                                                            })
                                                                             .flex()
                                                                             .items_center()
                                                                             .justify_center()
                                                                             .child(
-                                                                                lucide_svg("check", 10.5)
-                                                                                    .text_color(pal.on_accent),
+                                                                                lucide_svg(icon_name, 14.0).text_color(
+                                                                                    if active {
+                                                                                        pal.on_accent
+                                                                                    } else {
+                                                                                        pal.text_secondary
+                                                                                    },
+                                                                                ),
                                                                             ),
                                                                     )
-                                                                }),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(crate::typography::TYPE_BODY))
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(if active {
-                                                                    pal.accent_text
-                                                                } else {
-                                                                    pal.text_primary
-                                                                })
-                                                                .truncate()
-                                                                .child(*title),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(pal.text_muted)
-                                                                .truncate()
-                                                                .child((*sub).to_string()),
-                                                        )
+                                                                    .when(active, |r| {
+                                                                        r.child(
+                                                                            div()
+                                                                                .size(px(16.0))
+                                                                                .rounded_full()
+                                                                                .bg(pal.accent)
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .justify_center()
+                                                                                .child(
+                                                                                    lucide_svg("check", 10.5)
+                                                                                        .text_color(pal.on_accent),
+                                                                                ),
+                                                                        )
+                                                                    }),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(crate::typography::TYPE_BODY))
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(if active {
+                                                                        pal.accent_text
+                                                                    } else {
+                                                                        pal.text_primary
+                                                                    })
+                                                                    .truncate()
+                                                                    .child(*title),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_muted)
+                                                                    .truncate()
+                                                                    .child((*sub).to_string()),
+                                                            )
+                                                    }))
                                                 })),
                                         )
-                                        // 5 类动作完整参数区
+                                        // 6 类动作完整参数区
                                         .child(match cur_atype {
                                             0 => {
                                                 let quick_ks: &[&'static str] = &[
@@ -5977,6 +5980,48 @@ impl SettingsAppView {
                                                     .child(Textarea::new(&gst_scmd_area))
                                                     .into_any_element()
                                             }
+                                            5 => h_flex()
+                                                .w_full()
+                                                .p(px(12.0))
+                                                .rounded(px(R_CARD))
+                                                .bg(pal.surface_bg)
+                                                .border_1()
+                                                .border_color(pal.border_hairline)
+                                                .gap(px(10.0))
+                                                .items_start()
+                                                .child(
+                                                    div()
+                                                        .size(px(28.0))
+                                                        .flex_shrink_0()
+                                                        .rounded(px(7.0))
+                                                        .bg(pal.wash)
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .child(lucide_svg("ban", 14.5).text_color(pal.text_secondary)),
+                                                )
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(3.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(pal.text_primary)
+                                                                .child("禁用 / 无动作（无需填写额外参数）"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .line_height(px(crate::typography::LH_CAPTION))
+                                                                .text_color(pal.text_secondary)
+                                                                .child("在当前应用配置下触发此手势时静默忽略，彻底屏蔽全局默认同名手势且不误弹右键菜单"),
+                                                        ),
+                                                )
+                                                .into_any_element(),
                                             _ => v_flex()
                                                 .gap(px(6.0))
                                                 .child(
@@ -6381,6 +6426,18 @@ impl SettingsAppView {
                                                             }
                                                         }
                                                         obj
+                                                    }
+                                                    5 => {
+                                                        let nm = if raw_name.is_empty() {
+                                                            "禁用此手势".to_string()
+                                                        } else {
+                                                            raw_name
+                                                        };
+                                                        json!({
+                                                            "type": 5,
+                                                            "name": nm,
+                                                            "description": desc,
+                                                        })
                                                     }
                                                     _ => {
                                                         let scmd = scmd_in_save.read(cx).value().trim().to_string();
@@ -17074,6 +17131,28 @@ mod control_page_tests {
         assert_eq!(name, "上一个虚拟桌面");
         assert_eq!(badge, "内置命令");
         assert!(!detail.contains("#25"), "detail should not expose internal numeric ID: {detail}");
+    }
+
+    #[test]
+    fn gesture_none_action_summary_renders_neutral_disable_badge() {
+        let domains = std::collections::HashMap::new();
+        let unnamed = json!({
+            "type": 5,
+            "name": "",
+        });
+        let (name, badge, detail) = format_gesture_action_summary(&unnamed, &domains);
+        assert_eq!(name, "已禁用 · 屏蔽全局");
+        assert_eq!(badge, "已禁用 · 屏蔽全局");
+        assert!(detail.is_empty());
+
+        let named = json!({
+            "type": 5,
+            "name": "禁用此手势",
+        });
+        let (name2, badge2, detail2) = format_gesture_action_summary(&named, &domains);
+        assert_eq!(name2, "禁用此手势");
+        assert_eq!(badge2, "已禁用 · 屏蔽全局");
+        assert!(detail2.is_empty());
     }
 
     #[test]

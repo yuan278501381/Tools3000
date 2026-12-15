@@ -27,6 +27,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <opencv2/core.hpp>
 #include <opencv2/dnn.hpp>
 #include <string>
@@ -176,6 +177,7 @@ struct DeepOcrRunStats {
 
 /// 仅在进入长耗时/深度识别链路时触发的阶段回调类型；常规热态毫秒级快路径保持静默零打扰
 enum class OcrRecognitionStage : uint32_t {
+    Heartbeat                = 0u, // 内部续期心跳帧（不弹出 UI 提示，仅用于慢编着色器/长推理期间保活续期）
     LowConfidenceRefining    = 1u, // 疑难低置信度行触发高精度模型精修
     AutoScriptSwitching      = 2u, // 自动检测到韩/俄/阿/泰语切换扩展模型复核
     DeepModelLoading         = 3u, // 离线深度识别引擎/Worker 首次冷启动加载模型
@@ -302,6 +304,19 @@ public:
     /// 查询模型安装与后台下载实时状态
     DeepOcrModelStatus getModelStatus() const;
 
+    /// 构建全量模型离线下载直链清单 JSON（SSOT 直接复用源码中真实生效镜像 URL，覆盖 mobile_base/server_enhance/4 大语种包）
+    nlohmann::json buildOfflineDownloadManifestJson() const;
+
+    /// 从本地 .onnx 文件、目录（递归 2 层）或 .zip 压缩包离线导入官方 OCR 模型（强校验完整性、词典与 IR 钳位并原子落盘热重载）
+    bool importOfflineFiles(
+        const std::vector<std::wstring>& sourcePaths,
+        std::string& outSummary,
+        std::string& outError,
+        std::vector<std::string>* outImportedFiles = nullptr);
+
+    /// 重新扫描模型目录、清理旧下载错误并释放缓存热刷新状态
+    void rescanModels();
+
     /// 启动后台安全 HTTPS 模型包流式下载（tier: "mobile" 极速轻量版 | "server" 高精度增强版）
     bool startModelDownload(const std::string& tier = "mobile");
 
@@ -335,6 +350,7 @@ public:
     void setStageCallback(OcrStageCallback cb);
     OcrStageCallback currentStageCallback() const;
     void notifyStage(OcrRecognitionStage stage, uint32_t count, const std::string& detail) const;
+    void notifyHeartbeat(const std::string& detail) const;
 
     /// 独立 OCR Worker 进程安全模式：强制跳过 DirectML GPU，使用纯 CPU SIMD / OpenCV DNN 稳定推理
     void setForceCpuOnlyModeForWorker(bool forceCpu) noexcept;
@@ -344,6 +360,9 @@ public:
 
     /// 查询是否因检测到 WinML DirectML 运行期异常而触发了 GPU 熔断降级
     bool isGpuRuntimeBlacklisted() const noexcept;
+
+    /// 重置运行期 GPU 熔断黑名单（供设置页手动恢复 GPU 加速与安全模式冷却恢复）
+    void resetGpuRuntimeBlacklist() noexcept;
 
     /// 供自动化测试复位纯 CPU / GPU 熔断状态
     void resetCpuSafeModeForTest() noexcept;

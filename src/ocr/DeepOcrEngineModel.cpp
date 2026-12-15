@@ -18,8 +18,10 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -2030,6 +2032,464 @@ void DeepOcrEngine::downloadWorkerLoop(
     } else {
         deep_ocr_detail::cleanupDeepOcrWorkingSet();
     }
+}
+
+namespace {
+
+std::wstring toLowerW(std::wstring s) {
+    for (auto& ch : s) {
+        ch = static_cast<wchar_t>(std::towlower(ch));
+    }
+    return s;
+}
+
+std::string buildMirrorDisplayLabel(const wchar_t* wideUrl, tools3000::core::net::MirrorRegion region) {
+    const std::string host = tools3000::core::net::ResilientModelDownloader::extractUrlHostUtf8(wideUrl);
+    const std::string urlUtf8 = tools3000::core::WinUtils::wstringToUtf8(wideUrl ? wideUrl : L"");
+    std::string label;
+    if (host.find("modelscope.cn") != std::string::npos) {
+        label = "ModelScope CN";
+    } else if (host.find("modelscope.ai") != std::string::npos) {
+        label = "ModelScope Global";
+    } else if (host.find("hf-mirror.com") != std::string::npos) {
+        label = "HF-Mirror CN";
+    } else if (host.find("huggingface.co") != std::string::npos) {
+        label = "HuggingFace Global";
+    } else if (host.find("github") != std::string::npos) {
+        label = "GitHub";
+    } else if (!host.empty()) {
+        label = host;
+    } else {
+        label = (region == tools3000::core::net::MirrorRegion::China) ? "China Mirror" : "Global Mirror";
+    }
+    if (urlUtf8.find("/v3.10.0/") != std::string::npos) {
+        label += " (v3.10.0)";
+    } else if (urlUtf8.find("/master/") != std::string::npos) {
+        label += " (master)";
+    }
+    return label;
+}
+
+nlohmann::json serializeSpecForManifest(const ModelDownloadSpec& spec, const std::filesystem::path& modelDir) {
+    nlohmann::json urls = nlohmann::json::array();
+    for (const auto& entry : spec.mirrors) {
+        if (!entry.url || wcslen(entry.url) == 0) continue;
+        const std::string urlUtf8 = tools3000::core::WinUtils::wstringToUtf8(entry.url);
+        const std::string host = tools3000::core::net::ResilientModelDownloader::extractUrlHostUtf8(entry.url);
+        urls.push_back({
+            {"label", buildMirrorDisplayLabel(entry.url, entry.region)},
+            {"host", host},
+            {"url", urlUtf8},
+        });
+    }
+    const std::filesystem::path localPath = modelDir / spec.localFileName;
+    const bool filePresent = deep_ocr_detail::isValidOnnxFileHeader(
+        localPath, spec.minValidBytes,
+        (spec.localFileName == DeepOcrConstants::kV6RecMediumModelFileName)
+            ? DeepOcrConstants::kMaxServerModelBytes
+            : (120ULL * 1024ULL * 1024ULL));
+    return {
+        {"fileName", spec.displayName},
+        {"expectedBytes", spec.estimatedBytes},
+        {"minBytes", spec.minValidBytes},
+        {"installed", filePresent},
+        {"urls", std::move(urls)},
+    };
+}
+
+std::wstring escapePowerShellSingleQuoted(const std::wstring& value) {
+    std::wstring escaped;
+    escaped.reserve(value.size() + 8);
+    for (wchar_t ch : value) {
+        if (ch == L'\'') {
+            escaped += L"''";
+        } else if (ch == L'\r' || ch == L'\n' || ch == L'\0') {
+            continue;
+        } else {
+            escaped.push_back(ch);
+        }
+    }
+    return escaped;
+}
+
+bool extractZipToTempDir(const std::filesystem::path& zipPath, const std::filesystem::path& destDir, std::string& outErr) {
+    std::error_code ec;
+    std::filesystem::create_directories(destDir, ec);
+    if (ec) {
+        outErr = "failed to create temporary directory for zip extraction";
+        return false;
+    }
+
+    const std::wstring srcEsc = escapePowerShellSingleQuoted(zipPath.wstring());
+    const std::wstring dstEsc = escapePowerShellSingleQuoted(destDir.wstring());
+    std::wstring cmdLine =
+        L"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "
+        L"\"Expand-Archive -LiteralPath '" + srcEsc + L"' -DestinationPath '" + dstEsc + L"' -Force\"";
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(
+            nullptr,
+            cmdLine.data(),
+            nullptr,
+            nullptr,
+            FALSE,
+            CREATE_NO_WINDOW,
+            nullptr,
+            nullptr,
+            &si,
+            &pi)) {
+        outErr = "failed to launch powershell archive extractor (err=" + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+
+    constexpr DWORD kZipExtractTimeoutMs = 120000;
+    const DWORD waitRes = WaitForSingleObject(pi.hProcess, kZipExtractTimeoutMs);
+    DWORD exitCode = 1;
+    if (waitRes == WAIT_OBJECT_0) {
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    if (waitRes != WAIT_OBJECT_0 || exitCode != 0) {
+        outErr = "failed to extract zip archive (exitCode=" + std::to_string(exitCode) + ")";
+        return false;
+    }
+    return true;
+}
+
+void collectOnnxFilesInDir(const std::filesystem::path& dir, int maxDepth, std::vector<std::filesystem::path>& outFiles) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir, ec) || ec) return;
+    std::filesystem::recursive_directory_iterator it(
+        dir, std::filesystem::directory_options::skip_permission_denied, ec);
+    std::filesystem::recursive_directory_iterator end;
+    while (!ec && it != end) {
+        if (it.depth() > maxDepth) {
+            it.disable_recursion_pending();
+        } else {
+            std::error_code fEc;
+            if (it->is_regular_file(fEc) && !fEc) {
+                if (toLowerW(it->path().extension().wstring()) == L".onnx") {
+                    outFiles.push_back(it->path());
+                }
+            }
+        }
+        it.increment(ec);
+    }
+}
+
+std::wstring extractUrlFileNameLower(const wchar_t* url) {
+    if (!url || !*url) return {};
+    std::wstring s(url);
+    const size_t q = s.find(L'?');
+    if (q != std::wstring::npos) s.resize(q);
+    const size_t slash = s.find_last_of(L"/\\");
+    if (slash != std::wstring::npos && slash + 1 < s.size()) {
+        return toLowerW(s.substr(slash + 1));
+    }
+    return {};
+}
+
+} // namespace
+
+nlohmann::json DeepOcrEngine::buildOfflineDownloadManifestJson() const {
+    bool installed = false;
+    const std::filesystem::path modelDir = resolveModelDirectory(&installed);
+    const std::string targetDirUtf8 = tools3000::core::WinUtils::wstringToUtf8(defaultInstallDirectory().wstring());
+
+    nlohmann::json packs = nlohmann::json::array();
+
+    // 1. PP-OCRv6 Mobile Base (3 files)
+    {
+        nlohmann::json files = nlohmann::json::array();
+        for (const auto& spec : kModelSpecs) {
+            files.push_back(serializeSpecForManifest(spec, modelDir));
+        }
+        packs.push_back({
+            {"packId", "mobile_base"},
+            {"packTitle", "PP-OCRv6 Mobile Base"},
+            {"targetDir", targetDirUtf8},
+            {"installed", deep_ocr_detail::isV6BaseBundlePresent(modelDir)},
+            {"files", std::move(files)},
+        });
+    }
+
+    // 2. PP-OCRv6 Server High-Precision Enhance
+    {
+        nlohmann::json files = nlohmann::json::array();
+        files.push_back(serializeSpecForManifest(kServerRecModelSpec, modelDir));
+        packs.push_back({
+            {"packId", "server_enhance"},
+            {"packTitle", "PP-OCRv6 Server High-Precision"},
+            {"targetDir", targetDirUtf8},
+            {"installed", isServerModelInstalled()},
+            {"files", std::move(files)},
+        });
+    }
+
+    // 3. 4 Multilingual Script Packs
+    auto scriptTitle = [](std::string_view id) -> std::string {
+        if (id == "korean") return "Korean Script Pack";
+        if (id == "cyrillic") return "Cyrillic Script Pack";
+        if (id == "arabic") return "Arabic Script Pack";
+        if (id == "thai") return "Thai Script Pack";
+        return std::string(id);
+    };
+    for (const auto& item : kScriptPackSpecs) {
+        nlohmann::json files = nlohmann::json::array();
+        files.push_back(serializeSpecForManifest(item.spec, modelDir));
+        packs.push_back({
+            {"packId", std::string("script_") + item.id},
+            {"packTitle", scriptTitle(item.id)},
+            {"targetDir", targetDirUtf8},
+            {"installed", isScriptPackInstalled(item.id)},
+            {"files", std::move(files)},
+        });
+    }
+
+    return {
+        {"targetDir", targetDirUtf8},
+        {"packs", std::move(packs)},
+    };
+}
+
+bool DeepOcrEngine::importOfflineFiles(
+    const std::vector<std::wstring>& sourcePaths,
+    std::string& outSummary,
+    std::string& outError,
+    std::vector<std::string>* outImportedFiles) {
+    outSummary.clear();
+    outError.clear();
+    if (outImportedFiles) {
+        outImportedFiles->clear();
+    }
+
+    if (m_downloading.load(std::memory_order_acquire)) {
+        outError = "Model download is currently in progress. Please cancel or wait before importing.";
+        return false;
+    }
+    if (sourcePaths.empty()) {
+        outError = "No input files, folders, or zip archives were provided.";
+        return false;
+    }
+
+    // Build SSOT lookup map: lowercase standard filename + mirror URL basenames -> ModelDownloadSpec*
+    std::unordered_map<std::wstring, const ModelDownloadSpec*> specByFileName;
+    auto registerSpec = [&](const ModelDownloadSpec& spec) {
+        specByFileName[toLowerW(spec.localFileName)] = &spec;
+        for (const auto& m : spec.mirrors) {
+            const std::wstring mirrorBase = extractUrlFileNameLower(m.url);
+            if (!mirrorBase.empty()) {
+                specByFileName[mirrorBase] = &spec;
+            }
+        }
+    };
+    for (const auto& spec : kModelSpecs) registerSpec(spec);
+    registerSpec(kServerRecModelSpec);
+    for (const auto& item : kScriptPackSpecs) registerSpec(item.spec);
+
+    // Collect candidate .onnx files (supporting .onnx files, directories up to 2 levels, and .zip archives)
+    std::vector<std::filesystem::path> candidateOnnxFiles;
+    std::vector<std::filesystem::path> tempExtractDirs;
+    struct TempDirCleaner {
+        std::vector<std::filesystem::path>& dirs;
+        ~TempDirCleaner() {
+            for (const auto& d : dirs) {
+                std::error_code ec;
+                std::filesystem::remove_all(d, ec);
+            }
+        }
+    } tempCleaner{tempExtractDirs};
+
+    std::vector<std::string> warnings;
+    for (const auto& rawPath : sourcePaths) {
+        if (rawPath.empty()) continue;
+        std::filesystem::path p(rawPath);
+        std::error_code ec;
+        if (!std::filesystem::exists(p, ec) || ec) {
+            warnings.push_back("Path not found: " + tools3000::core::WinUtils::wstringToUtf8(rawPath));
+            continue;
+        }
+        if (std::filesystem::is_directory(p, ec) && !ec) {
+            collectOnnxFilesInDir(p, /*maxDepth=*/2, candidateOnnxFiles);
+        } else if (std::filesystem::is_regular_file(p, ec) && !ec) {
+            const std::wstring ext = toLowerW(p.extension().wstring());
+            if (ext == L".onnx") {
+                candidateOnnxFiles.push_back(p);
+            } else if (ext == L".zip") {
+                std::error_code tmpEc;
+                const auto tempRoot = std::filesystem::temp_directory_path(tmpEc);
+                if (tmpEc || tempRoot.empty()) {
+                    warnings.push_back("Cannot access temp directory for zip extraction");
+                    continue;
+                }
+                const auto extractDir = tempRoot /
+                    (L"t3k_ocr_import_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+                     std::to_wstring(GetTickCount64()) + L"_" + std::to_wstring(tempExtractDirs.size()));
+                tempExtractDirs.push_back(extractDir);
+                std::string zipErr;
+                if (!extractZipToTempDir(p, extractDir, zipErr)) {
+                    warnings.push_back(zipErr);
+                    continue;
+                }
+                collectOnnxFilesInDir(extractDir, /*maxDepth=*/2, candidateOnnxFiles);
+            }
+        }
+    }
+
+    if (candidateOnnxFiles.empty()) {
+        outError = warnings.empty()
+            ? "No recognizable .onnx model files were found in the selected path(s)."
+            : warnings.front();
+        return false;
+    }
+
+    // Resolve target directory (respect custom test directory if set)
+    std::filesystem::path targetDir;
+    {
+        std::lock_guard<std::mutex> lock(m_pathMutex);
+        targetDir = !m_customTestModelDir.empty() ? m_customTestModelDir : defaultInstallDirectory();
+    }
+    std::error_code dirEc;
+    std::filesystem::create_directories(targetDir, dirEc);
+    if (dirEc) {
+        outError = "Failed to create OCR model target directory.";
+        return false;
+    }
+
+    std::set<std::string> importedNames;
+    std::vector<std::string> validationErrors;
+    bool importedServerRec = false;
+
+    for (const auto& candidate : candidateOnnxFiles) {
+        const std::wstring lowerBase = toLowerW(candidate.filename().wstring());
+        const auto it = specByFileName.find(lowerBase);
+        if (it == specByFileName.end() || !it->second) {
+            continue;
+        }
+        const ModelDownloadSpec& spec = *it->second;
+        const size_t maxBytes = (spec.localFileName == DeepOcrConstants::kV6RecMediumModelFileName)
+            ? static_cast<size_t>(DeepOcrConstants::kMaxServerModelBytes)
+            : (120u * 1024u * 1024u);
+
+        std::vector<uint8_t> bytes;
+        if (!readFileBytes(candidate, bytes, maxBytes)) {
+            validationErrors.push_back(std::string(spec.displayName) + ": unreadable or exceeds size limit");
+            continue;
+        }
+        if (bytes.size() < spec.minValidBytes ||
+            !isCompleteOnnxModelProto(bytes.data(), bytes.size(), spec.minValidBytes)) {
+            validationErrors.push_back(std::string(spec.displayName) + ": incomplete or corrupted ONNX protobuf");
+            continue;
+        }
+        if (spec.requiresEmbeddedDict) {
+            std::vector<std::string> dictKeys;
+            const size_t minKeys = spec.isScriptExtOnnx ? 64u : DeepOcrConstants::kMinDictKeyLines;
+            if (!extractEmbeddedCharacterDictFromOnnx(bytes.data(), bytes.size(), dictKeys) ||
+                dictKeys.size() < minKeys) {
+                validationErrors.push_back(std::string(spec.displayName) + ": missing valid embedded character dictionary");
+                continue;
+            }
+        }
+
+        // Normalize IR version in memory for WinML compatibility before atomic persistence
+        (void)clampOnnxIrVersionForWinMl(bytes);
+
+        const std::filesystem::path finalPath = targetDir / spec.localFileName;
+        const std::filesystem::path partPath = targetDir / (std::wstring(spec.localFileName) + L".import.part");
+        {
+            std::ofstream ofs(partPath, std::ios::binary | std::ios::trunc);
+            if (!ofs) {
+                validationErrors.push_back(std::string(spec.displayName) + ": failed to open temporary target file");
+                continue;
+            }
+            ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            ofs.flush();
+            if (!ofs) {
+                ofs.close();
+                std::error_code rmEc;
+                std::filesystem::remove(partPath, rmEc);
+                validationErrors.push_back(std::string(spec.displayName) + ": write failed");
+                continue;
+            }
+        }
+
+        if (MoveFileExW(partPath.c_str(), finalPath.c_str(),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
+            std::error_code rmEc;
+            std::filesystem::remove(partPath, rmEc);
+            validationErrors.push_back(std::string(spec.displayName) + ": atomic replace failed (err=" +
+                                       std::to_string(GetLastError()) + ")");
+            continue;
+        }
+
+        importedNames.insert(spec.displayName);
+        if (spec.localFileName == DeepOcrConstants::kV6RecMediumModelFileName) {
+            importedServerRec = true;
+        }
+        LOG_INFO("DeepOcrEngine: imported offline OCR model file {} ({} bytes)",
+                 spec.displayName, bytes.size());
+    }
+
+    if (importedNames.empty()) {
+        if (!validationErrors.empty()) {
+            outError = validationErrors.front();
+        } else {
+            outError = "No recognized official PP-OCRv6 model files matched in the selected source(s).";
+        }
+        return false;
+    }
+
+    if (outImportedFiles) {
+        outImportedFiles->assign(importedNames.begin(), importedNames.end());
+    }
+    if (importedServerRec) {
+        try {
+            auto& cfg = tools3000::core::ConfigManager::instance();
+            if (!cfg.mergePatch({{"ocr", {{"modelTier", "server"}}}}, "/ocr")) {
+                cfg.set<std::string>("/ocr/modelTier", "server");
+            }
+        } catch (...) {
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_downloadMutex);
+        m_lastDownloadError.clear();
+    }
+    m_progressPercent.store(isModelInstalled() ? 100 : 0, std::memory_order_release);
+    releaseLoadedModels();
+
+    outSummary = "Imported " + std::to_string(importedNames.size()) + " OCR model file(s): ";
+    size_t idx = 0;
+    for (const auto& name : importedNames) {
+        if (idx++ > 0) outSummary += ", ";
+        outSummary += name;
+    }
+    if (!validationErrors.empty()) {
+        outSummary += " (" + std::to_string(validationErrors.size()) + " skipped)";
+    }
+    LOG_INFO("DeepOcrEngine: offline import finished ({})", outSummary);
+    return true;
+}
+
+void DeepOcrEngine::rescanModels() {
+    if (!m_downloading.load(std::memory_order_acquire)) {
+        {
+            std::lock_guard<std::mutex> lock(m_downloadMutex);
+            m_lastDownloadError.clear();
+        }
+        m_progressPercent.store(isModelInstalled() ? 100 : 0, std::memory_order_release);
+    }
+    releaseLoadedModels();
+    LOG_INFO("DeepOcrEngine: model directory rescanned and cached sessions released");
 }
 
 } // namespace tools3000::ocr

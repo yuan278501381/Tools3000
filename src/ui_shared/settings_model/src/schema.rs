@@ -576,7 +576,7 @@ const OCR_PRES_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "workbench", label_key: "", fallback_zh: "工作台窗口（可编辑对比）", fallback_en: "Workbench" },
     ChoiceOption { value: "ephemeral", label_key: "", fallback_zh: "轻盈悬浮窗", fallback_en: "Floating Card" },
     ChoiceOption { value: "pin", label_key: "", fallback_zh: "贴图原位选字", fallback_en: "Pin Live Text" },
-    ChoiceOption { value: "silent_copy", label_key: "", fallback_zh: "静默识别直写剪贴板", fallback_en: "Silent Copy" },
+    ChoiceOption { value: "silent_copy", label_key: "", fallback_zh: "静默识别直写剪贴板（截图栏 Shift+OCR 可单次触发）", fallback_en: "Silent Copy (Shift+Click OCR for one-shot)" },
 ];
 const OCR_INPLACE_STYLE_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "overlay", label_key: "", fallback_zh: "原图叠加层（保留底图细节）", fallback_en: "Overlay on Original" },
@@ -921,6 +921,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("cap-copy-clip", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "copyToClipboard", "capture.updateSettings", "true", "截图完成自动复制到剪贴板", "Auto-Copy to Clipboard", "确认或双击选区后立即写入系统剪贴板", "Copy captured image to clipboard on confirm", "copyToClipboard copy clipboard fuzhi"),
     def_toggle!("cap-save-file", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "saveToFile", "capture.updateSettings", "true", "同时自动保存到本地文件夹", "Auto-Save to Disk", "每次确认截图时自动按时间戳落盘一份图片", "Automatically save every capture to folder", "saveToFile auto save baocun"),
     def_path!("cap-save-dir", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "saveDirectory", "capture.updateSettings", "打开目录", "截图默认保存目录", "Screenshot Save Directory", "自动保存与快捷保存图片的默认目标文件夹", "Target folder for saved screenshots", "saveDirectory folder path mulu"),
+    def_toggle!("cap-persist-history", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "persistHistory", "capture.updateSettings", "true", "重启后保留截图历史", "Persist Capture History Across Restarts", "本地缓存近期截图历史索引，退出软件或重启电脑后仍可找回并一键重新贴图", "Cache recent screenshot history locally so items survive restarts and can be re-pinned in one click", "persistHistory history capture restart chongqi jietulishi"),
     def_choice!("cap-format", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "format", "capture.updateSettings", "\"png\"", CAP_FORMAT_CHOICES, "默认图片格式", "Image Format", "无损 PNG 或高压缩 JPG / WebP", "Image encoding format", "format png jpg webp bmp"),
     def_int!("cap-quality", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "quality", "capture.updateSettings", "90", 70, 100, 5, "%", "JPG / WebP 压缩质量", "Compression Quality", "数值越高画质越清晰，体积略增（仅 JPG / WebP 生效）", "Lossy compression quality", "quality jpg webp")
         .with_dep("cap-format", DepCondition::OneOf(&["jpg", "webp"]), DepUnmetBehavior::Hide, "仅在默认格式为 JPG / WebP 时生效"),
@@ -961,6 +962,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("cap-pin-border", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Standard, "capture", "pinShowBorder", "capture.updateSettings", "true", "显示贴图分组流光边框", "Show Pin Group Border", "按所属分组配色在贴图边缘渲染识别边框", "Render subtle color border by pin group", "pin border"),
     def_choice!("cap-pin-bstyle", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Advanced, "capture", "pinBorderStyle", "capture.updateSettings", "\"soft_glow\"", PIN_BORDER_CHOICES, "贴图边框视觉风格", "Pin Border Style", "柔和流光、鲜亮边框或纯立体投影", "Border rendering style", "pin border style")
         .with_dep("cap-pin-border", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启贴图分组流光边框"),
+    def_toggle!("cap-pin-shadow", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Standard, "capture", "pinShowShadow", "capture.updateSettings", "true", "贴图显示悬浮阴影", "Show Pin Drop Shadow", "为桌面贴图绘制柔和悬浮阴影；关闭后可纯平面无影并排对比（亦可在单张贴图右键切换）", "Draw a soft drop shadow for desktop pins; disable for flat shadowless side-by-side comparison (also toggleable via pin right-click menu)", "pinShowShadow shadow pin tietu yinying"),
     def_choice!("cap-pin-dbl", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Standard, "capture", "pinDoubleClickAction", "capture.updateSettings", "\"edit\"", PIN_DBLCLICK_CHOICES, "双击贴图动作", "Double-Click Pin Action", "双击贴图时进入标注编辑、折叠缩略或直接关闭", "Action on double-clicking a pin", "pin double click"),
     def_choice!("cap-pin-mid", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Advanced, "capture", "pinMiddleClickAction", "capture.updateSettings", "\"reset_scale\"", PIN_MIDCLICK_CHOICES, "中键点击贴图动作", "Middle-Click Pin Action", "鼠标中键点击贴图时的快捷动作", "Action on middle-clicking a pin", "pin middle click"),
     def_toggle!("cap-pin-tb-ann", "capture", "pin_region", "悬停工具栏与右键菜单", "Toolbar & Shell Integration", SettingLevel::Advanced, "capture", "pinToolbarShowAnnotate", "capture.updateSettings", "true", "悬停工具栏显示「标注」按钮", "Show Annotate Button", "贴图工具栏直出二次标注入口", "Show annotate button on pin toolbar", "pin toolbar annotate"),
@@ -1052,7 +1054,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("ocr-engine", "ocr", "recognize", "文字识别 (OCR) 核心设置", "OCR Core Settings", SettingLevel::Essential, "ocr", "engine", "ocr.updateSettings", "\"auto\"", OCR_ENGINE_CHOICES, "OCR 识别引擎", "OCR Engine", "自动优先使用离线高精度 PP-OCRv6，未下载时自动降级系统 OCR", "Prefer offline PP-OCRv6 with Windows OCR fallback", "ocr engine ppocr windows"),
     def_choice!("ocr-win-lang", "ocr", "recognize", "文字识别 (OCR) 核心设置", "OCR Core Settings", SettingLevel::Standard, "ocr", "language", "ocr.updateSettings", "\"auto\"", OCR_WIN_LANG_CHOICES, "Windows 内置 OCR 识别语种", "Windows OCR Language", "使用 Windows 系统 OCR 引擎时优先匹配的语言包", "Preferred language pack for Windows built-in OCR", "ocr language windows")
         .with_dep("ocr-engine", DepCondition::NotEquals("paddle"), DepUnmetBehavior::Hide, "仅在使用 Windows 系统 OCR 时生效"),
-    def_choice!("ocr-pres", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Standard, "ocr", "capturePresentation", "ocr.updateSettings", "\"workbench\"", OCR_PRES_CHOICES, "识别结果展示形态", "OCR Result Presentation", "选择工作台窗口、轻悬浮窗、贴图选字或静默直写剪贴板", "How OCR results are displayed", "ocr presentation workbench silent"),
+    def_choice!("ocr-pres", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Standard, "ocr", "capturePresentation", "ocr.updateSettings", "\"workbench\"", OCR_PRES_CHOICES, "识别结果展示形态", "OCR Result Presentation", "选择工作台窗口、轻悬浮窗、贴图选字或静默直写剪贴板（截图工具栏中按住 Shift 点击 OCR 按钮亦可单次静默识字复制）", "How OCR results are displayed (hold Shift and click OCR on the capture toolbar for one-shot silent copy)", "ocr presentation workbench silent shift"),
     def_choice!("ocr-inplace-style", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Advanced, "ocr", "inPlaceCanvasStyle", "ocr.updateSettings", "\"overlay\"", OCR_INPLACE_STYLE_CHOICES, "原位视图画布风格", "In-Place Canvas Style", "保留原图底色叠层或切换纯净白底清晰排版", "Overlay on original screenshot or clean canvas", "inPlaceCanvasStyle overlay clean")
         .with_dep("ocr-pres", DepCondition::NotEquals("silent_copy"), DepUnmetBehavior::Hide, "静默直写剪贴板模式不展示画布"),
     def_toggle!("ocr-copy", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Essential, "ocr", "copyResult", "ocr.updateSettings", "true", "识别完成后自动复制全文", "Auto-Copy OCR Result", "识别结果立刻写入系统剪贴板随时粘贴", "Automatically copy recognized text", "ocr copy result"),
@@ -1085,6 +1087,8 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("clip-plain", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "plainTextByDefault", "clipboard.updateSettings", "false", "默认以纯文本格式粘贴", "Plain Text by Default", "自动剥离富文本字体颜色与排版格式", "Strip rich formatting by default", "plainText"),
     def_toggle!("clip-hide-blur", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Essential, "clipboard", "hideOnBlur", "clipboard.updateSettings", "true", "点击窗口外部自动隐藏", "Auto-Hide on Blur", "未置顶时点击其他窗口即收起面板", "Hide popup when clicking outside", "hideOnBlur"),
     def_toggle!("clip-hide-paste", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Essential, "clipboard", "hideOnPaste", "clipboard.updateSettings", "true", "粘贴完成后自动关闭面板", "Hide After Paste", "连续批量粘贴时可关闭此项", "Dismiss popup after pasting", "hideOnPaste"),
+    def_toggle!("clip-dedup", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "dedupEnabled", "clipboard.updateSettings", "true", "自动去重并置顶最新复制", "Auto-Deduplicate & Promote Latest Copy", "重复复制相同纯文本（含不同网页来源）时自动合并去重并置顶至第一顺位", "Merge duplicate plain text copies (even across different web sources) and promote to the top", "dedupEnabled dedup duplicate top quchong zhiding"),
+    def_toggle!("clip-promote-paste", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "promoteOnPaste", "clipboard.updateSettings", "false", "从历史面板粘贴后置顶该项", "Promote Item on Paste", "在历史剪贴板选中旧记录粘贴后，自动将其更新至最新顺位方便连续复用", "Move older clipboard entry to the top after pasting from history for easy reuse", "promoteOnPaste promote paste top zhiding fuyong"),
     def_toggle!("clip-keep-drag", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Advanced, "clipboard", "keepOpenAfterDrag", "clipboard.updateSettings", "true", "拖拽移动面板后保持打开", "Keep Open After Drag", "拖动面板微调位置后不因焦点抖动误关闭", "Prevent closing after dragging clipboard window", "keepOpenAfterDrag"),
     def_toggle!("clip-single-click", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "singleClickPaste", "clipboard.updateSettings", "false", "单击条目直接粘贴（免双击）", "Single-Click to Paste", "开启后鼠标单击列表条目即刻粘贴", "Paste immediately on single click", "singleClickPaste"),
     def_toggle!("clip-focus-search", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "autoFocusSearchOnShow", "clipboard.updateSettings", "false", "呼出时自动聚焦顶部搜索框", "Auto-Focus Search on Open", "打开面板瞬间直接打字筛选（100% 兼容中文输入法）", "Focus search input on open", "autoFocusSearchOnShow"),
@@ -2310,6 +2314,36 @@ mod tests {
         // General 语言 17 项 (auto + 16 语种) & 托盘 8 功能
         assert_eq!(find_setting_by_id("gen-language").unwrap().choices.len(), 17);
         assert_eq!(find_setting_by_id("gen-tray-feature").unwrap().choices.len(), 8);
+
+        // #247 贴图阴影开关 + #230 重启保留截图历史 + #246 剪贴板去重与粘贴置顶 + OCR Shift 静默复制提示
+        let pin_shadow = find_setting_by_id("cap-pin-shadow").expect("cap-pin-shadow must exist");
+        assert_eq!(pin_shadow.domain, "capture");
+        assert_eq!(pin_shadow.field_path, "pinShowShadow");
+        assert_eq!(pin_shadow.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(pin_shadow), json!(true));
+        let (m, p) = build_domain_update_rpc(pin_shadow, json!(false)).unwrap();
+        assert_eq!((m.as_str(), p), ("capture.updateSettings", json!({ "pinShowShadow": false })));
+
+        let persist_hist = find_setting_by_id("cap-persist-history").expect("cap-persist-history must exist");
+        assert_eq!(persist_hist.domain, "capture");
+        assert_eq!(persist_hist.field_path, "persistHistory");
+        assert_eq!(persist_hist.rpc_method, "capture.updateSettings");
+        assert_eq!(default_value(persist_hist), json!(true));
+
+        let clip_dedup = find_setting_by_id("clip-dedup").expect("clip-dedup must exist");
+        assert_eq!(clip_dedup.domain, "clipboard");
+        assert_eq!(clip_dedup.field_path, "dedupEnabled");
+        assert_eq!(clip_dedup.rpc_method, "clipboard.updateSettings");
+        assert_eq!(default_value(clip_dedup), json!(true));
+
+        let clip_promote = find_setting_by_id("clip-promote-paste").expect("clip-promote-paste must exist");
+        assert_eq!(clip_promote.domain, "clipboard");
+        assert_eq!(clip_promote.field_path, "promoteOnPaste");
+        assert_eq!(clip_promote.rpc_method, "clipboard.updateSettings");
+        assert_eq!(default_value(clip_promote), json!(false));
+
+        let ocr_pres = find_setting_by_id("ocr-pres").expect("ocr-pres must exist");
+        assert!(ocr_pres.desc_fallback_zh.contains("Shift"));
     }
 
     #[test]

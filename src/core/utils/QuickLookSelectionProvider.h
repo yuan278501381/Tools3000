@@ -121,6 +121,10 @@ public:
     /// 判断窗口类名与进程名是否属于 Coodesker（酷呆桌面）
     static bool isCoodeskerWindow(std::wstring_view rootClass, std::wstring_view processNameLower) noexcept;
 
+    /// 判断当前前台窗口是否处于酷呆桌面接管态（_cls_desk_ 自绘桌面层或 _cls_shellbrowser_ 映射盒）
+    /// 供 WH_KEYBOARD_LL 钩子微秒级判断是否放行 VK_SPACE 由酷呆桌面通过兼容管道推送真实选中项
+    static bool isCoodeskerDesktopTakeover(HWND fgHwnd) noexcept;
+
     /// 判断进程名是否属于 OneCommander 文件管理器
     static bool isOneCommanderWindow(std::wstring_view processNameLower) noexcept;
 

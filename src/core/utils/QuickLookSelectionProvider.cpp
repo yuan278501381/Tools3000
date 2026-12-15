@@ -343,6 +343,82 @@ std::wstring readListBoxFocusedTextBounded(HWND listBoxHwnd) {
     return buf;
 }
 
+bool equalsInsensitiveW(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::towlower(a[i]) != std::towlower(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool hasCoodeskerDesktopChildLayers(HWND hostHwnd) noexcept {
+    if (!hostHwnd || !IsWindow(hostHwnd)) return false;
+
+    if (FindWindowExW(hostHwnd, nullptr, L"_cls_desk_", nullptr) != nullptr ||
+        FindWindowExW(hostHwnd, nullptr, L"_cls_shellbrowser_", nullptr) != nullptr) {
+        return true;
+    }
+
+    HWND defView = FindWindowExW(hostHwnd, nullptr, L"SHELLDLL_DefView", nullptr);
+    if (!defView) return false;
+
+    if (FindWindowExW(defView, nullptr, L"_cls_desk_", nullptr) != nullptr ||
+        FindWindowExW(defView, nullptr, L"_cls_shellbrowser_", nullptr) != nullptr) {
+        return true;
+    }
+
+    HWND listView = FindWindowExW(defView, nullptr, L"SysListView32", nullptr);
+    if (listView) {
+        if (FindWindowExW(listView, nullptr, L"_cls_shellbrowser_", nullptr) != nullptr ||
+            FindWindowExW(listView, nullptr, L"_cls_desk_", nullptr) != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isDesktopWindowTakenOverByCoodesker(HWND fgRoot) noexcept {
+    if (hasCoodeskerDesktopChildLayers(fgRoot)) {
+        return true;
+    }
+
+    HWND progman = FindWindowW(L"Progman", nullptr);
+    if (progman && progman != fgRoot && hasCoodeskerDesktopChildLayers(progman)) {
+        return true;
+    }
+
+    // 兼容 Win10/Win11 SHELLDLL_DefView 托管在兄弟 WorkerW 下的桌面拓扑（有界最多扫 16 个）
+    HWND worker = nullptr;
+    for (int i = 0; i < 16; ++i) {
+        worker = FindWindowExW(nullptr, worker, L"WorkerW", nullptr);
+        if (!worker) break;
+        if (worker == fgRoot) continue;
+        if (FindWindowExW(worker, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr) {
+            if (hasCoodeskerDesktopChildLayers(worker)) {
+                return true;
+            }
+            break;
+        }
+    }
+    return false;
+}
+
+bool isHwndOrAncestorCoodeskerLayer(HWND candidate, HWND stopRoot) noexcept {
+    HWND cur = candidate;
+    for (int depth = 0; depth < 6 && cur && IsWindow(cur); ++depth) {
+        const std::wstring cls = getClassNameW(cur);
+        const std::wstring proc = getProcessNameLowerFast(cur);
+        if (QuickLookSelectionRegistry::isCoodeskerWindow(cls, proc)) {
+            return true;
+        }
+        if (cur == stopRoot) break;
+        cur = GetParent(cur);
+    }
+    return false;
+}
+
 // ── Provider 1: Windows 资源管理器与原生桌面 (100% 复用原稳健实现) ───────────
 
 class ExplorerDesktopQuickLookProvider final : public IQuickLookSelectionProvider {
@@ -368,6 +444,12 @@ public:
             return false;
         }
         if (!focusClass.empty() && QuickLookSelectionRegistry::isTextInputControlClass(focusClass)) {
+            return false;
+        }
+        // 防串台保护：若桌面已被酷呆桌面 (_cls_desk_ / _cls_shellbrowser_) 接管，
+        // 严禁走原生 Explorer 桌面回退读取 SWC_DESKTOP 残留旧项！
+        if ((rootClass == L"Progman" || rootClass == L"WorkerW") &&
+            QuickLookSelectionRegistry::isCoodeskerDesktopTakeover(fgRoot)) {
             return false;
         }
         return WinUtils::isExplorerWindowReadyForQuickLook(fgRoot);
@@ -457,7 +539,7 @@ public:
     }
 
     bool canHandleFast(
-        HWND,
+        HWND fgRoot,
         std::wstring_view rootClass,
         std::wstring_view processNameLower,
         HWND focusHwnd,
@@ -465,10 +547,16 @@ public:
         bool hasCaret,
         bool inMenuMode) const noexcept override {
         bool matched = QuickLookSelectionRegistry::isCoodeskerWindow(rootClass, processNameLower);
-        // 兼容酷呆桌面将收纳盒作为 WorkerW/Progman 子窗口托管的桌面拓扑
-        if (!matched && focusHwnd && (rootClass == L"Progman" || rootClass == L"WorkerW")) {
-            const std::wstring focusProc = getProcessNameLowerFast(focusHwnd);
-            matched = QuickLookSelectionRegistry::isCoodeskerWindow(focusClass, focusProc);
+        // 兼容酷呆桌面将自绘层 (_cls_desk_) 与映射文件夹盒 (_cls_shellbrowser_) 托管于 Progman/WorkerW 的拓扑
+        if (!matched && (rootClass == L"Progman" || rootClass == L"WorkerW")) {
+            if (focusHwnd) {
+                const std::wstring focusProc = getProcessNameLowerFast(focusHwnd);
+                matched = QuickLookSelectionRegistry::isCoodeskerWindow(focusClass, focusProc) ||
+                          isHwndOrAncestorCoodeskerLayer(focusHwnd, fgRoot);
+            }
+            if (!matched) {
+                matched = isDesktopWindowTakenOverByCoodesker(fgRoot);
+            }
         }
         if (!matched) {
             return false;
@@ -481,21 +569,32 @@ public:
     }
 
     std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
-        if (!fgRoot || !IsWindow(fgRoot)) return std::nullopt;
+        auto res = resolveSelectedFileEx(fgRoot);
+        if (res.status == QuickLookResolveStatus::MatchedFile && !res.filePath.empty()) {
+            return res.filePath;
+        }
+        return std::nullopt;
+    }
 
-        // 1. 优先尝试标准 UIA 焦点元素（酷呆桌面盒子和映射盒均支持 UIA 图标名/Tooltip）
-        const FocusedUiaSnapshot uia = queryFocusedUiaElementSnapshot();
-        if (auto direct = extractExistingFilePathFromRawText(uia.helpText); direct.has_value()) {
-            return direct;
+    QuickLookResolveResult resolveSelectedFileEx(HWND fgRoot) const override {
+        QuickLookResolveResult out{};
+        if (!fgRoot || !IsWindow(fgRoot)) return out;
+
+        // 1. 优先尝试标准 UIA 焦点元素（酷呆映射盒/常规盒若暴露真实图标名/Tooltip 路径可直接命中）
+        const FocusedUiaSnapshot uia = queryFocusedUiaElementSnapshot(/*expandItemCandidates=*/true);
+        if (uia.isEditableTextInput) {
+            out.status = QuickLookResolveStatus::TextInputFocused;
+            return out;
         }
-        if (auto direct = extractExistingFilePathFromRawText(uia.value); direct.has_value()) {
-            return direct;
-        }
-        if (auto direct = extractExistingFilePathFromRawText(uia.name); direct.has_value()) {
-            return direct;
+        for (const auto& raw : uia.candidateLabels) {
+            if (auto direct = extractExistingFilePathFromRawText(raw); direct.has_value()) {
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = std::move(*direct);
+                return out;
+            }
         }
 
-        // 2. 构建候选目录优先级列表：映射盒标题目录 -> 映射盒子控件路径 -> 用户桌面 -> 公共桌面
+        // 2. 构建候选目录优先级列表：映射盒标题/子控件目录 -> 用户桌面 -> 公共桌面
         std::vector<std::wstring> candidateDirs;
         auto pushUniqueDir = [&](const std::wstring& dir) {
             if (dir.empty() || !pathExistsFast(dir)) return;
@@ -513,18 +612,23 @@ public:
         pushUniqueDir(getKnownFolderW(FOLDERID_PublicDesktop));
 
         // 3. 若 UIA 返回了图标名称，在候选目录中做精确匹配 + 隐藏扩展名 / .lnk / .url 解析
-        if (!uia.name.empty()) {
-            if (auto hit = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(uia.name, candidateDirs);
+        for (const auto& raw : uia.candidateLabels) {
+            if (raw.empty()) continue;
+            if (auto hit = QuickLookSelectionRegistry::resolveItemInCandidateDirectories(raw, candidateDirs);
                 hit.has_value()) {
-                return hit;
+                out.status = QuickLookResolveStatus::MatchedFile;
+                out.filePath = std::move(*hit);
+                return out;
             }
         }
 
-        // 4. 兜底：若酷呆桌面当前托管了系统桌面 SHELLDLL_DefView，尝试走系统桌面选中项接口
-        if (auto desktopSel = WinUtils::getSelectedExplorerFile(); desktopSel.has_value()) {
-            return desktopSel;
+        // 4. 防串台铁律：当焦点位于 _cls_shellbrowser_ 或桌面被酷呆 _cls_desk_ 接管时，
+        //    绝对严禁盲目回退 WinUtils::getSelectedExplorerFile() 的 SWC_DESKTOP 残留旧项！
+        //    由 QuickLookCompatPipeServer 接收酷呆主动推送的真实绝对路径完成精准预览。
+        if (QuickLookSelectionRegistry::isCoodeskerDesktopTakeover(fgRoot)) {
+            return out;
         }
-        return std::nullopt;
+        return out;
     }
 };
 
@@ -773,9 +877,10 @@ QuickLookSelectionRegistry& QuickLookSelectionRegistry::instance() {
 }
 
 QuickLookSelectionRegistry::QuickLookSelectionRegistry() {
+    // Coodesker 优先于 ExplorerDesktop 注册，确保被酷呆接管的桌面与映射盒绝不误落至 SWC_DESKTOP 残留选中项
+    m_providers.push_back(std::make_shared<CoodeskerQuickLookProvider>());
     m_providers.push_back(std::make_shared<ExplorerDesktopQuickLookProvider>());
     m_providers.push_back(std::make_shared<TotalCommanderQuickLookProvider>());
-    m_providers.push_back(std::make_shared<CoodeskerQuickLookProvider>());
     m_providers.push_back(std::make_shared<OneCommanderQuickLookProvider>());
     m_providers.push_back(std::make_shared<ArkeQuickLookProvider>());
 }
@@ -851,10 +956,55 @@ bool QuickLookSelectionRegistry::isTotalCommanderListClass(std::wstring_view foc
 bool QuickLookSelectionRegistry::isCoodeskerWindow(
     std::wstring_view rootClass,
     std::wstring_view processNameLower) noexcept {
-    if (processNameLower == L"coodesker.exe" || processNameLower == L"coodesker64.exe") {
+    if (equalsInsensitiveW(processNameLower, L"coodesker.exe") ||
+        equalsInsensitiveW(processNameLower, L"coodesker64.exe") ||
+        equalsInsensitiveW(processNameLower, L"coodesker-x64.exe")) {
         return true;
     }
-    return containsInsensitiveW(rootClass, L"Coodesker");
+    return containsInsensitiveW(rootClass, L"Coodesker") ||
+           equalsInsensitiveW(rootClass, L"_cls_desk_") ||
+           equalsInsensitiveW(rootClass, L"_cls_shellbrowser_");
+}
+
+bool QuickLookSelectionRegistry::isCoodeskerDesktopTakeover(HWND fgHwnd) noexcept {
+    if (!fgHwnd || !IsWindow(fgHwnd)) return false;
+    if ((instance().adapterMask() & QuickLookAdapterMask::kCoodesker) == 0) {
+        return false;
+    }
+
+    HWND fgRoot = GetAncestor(fgHwnd, GA_ROOT);
+    if (!fgRoot) fgRoot = fgHwnd;
+
+    const std::wstring rootClass = getClassNameW(fgRoot);
+    const std::wstring procLower = getProcessNameLowerFast(fgRoot);
+    if (isCoodeskerWindow(rootClass, procLower)) {
+        return true;
+    }
+
+    if (rootClass == L"Progman" || rootClass == L"WorkerW") {
+        if (fgHwnd != fgRoot && isHwndOrAncestorCoodeskerLayer(fgHwnd, fgRoot)) {
+            return true;
+        }
+        const DWORD fgTid = GetWindowThreadProcessId(fgRoot, nullptr);
+        GUITHREADINFO gti{};
+        gti.cbSize = sizeof(gti);
+        if (fgTid != 0 && GetGUIThreadInfo(fgTid, &gti) && gti.hwndFocus) {
+            if (isHwndOrAncestorCoodeskerLayer(gti.hwndFocus, fgRoot)) {
+                return true;
+            }
+        }
+        GUITHREADINFO globalGti{};
+        globalGti.cbSize = sizeof(globalGti);
+        if (GetGUIThreadInfo(0, &globalGti) && globalGti.hwndFocus) {
+            if (isHwndOrAncestorCoodeskerLayer(globalGti.hwndFocus, fgRoot)) {
+                return true;
+            }
+        }
+        if (isDesktopWindowTakenOverByCoodesker(fgRoot)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool QuickLookSelectionRegistry::isOneCommanderWindow(std::wstring_view processNameLower) noexcept {

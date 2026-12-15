@@ -208,7 +208,7 @@ private:
     std::unordered_map<std::string, std::list<std::pair<std::string, Entry>>::iterator> m_map;
 };
 
-/// 判断单条文本是否已明显属于目标语种（例如 Postman 中译场景下的 "$batch-UDTs批量新增表"），免发多余请求
+/// 判断单条文本是否已明显属于目标语种（免发多余请求；英译中时严防英文边缘误带少量汉字被错误跳过）
 bool textAlreadyInTargetLanguage(
     std::string_view text,
     std::string_view targetLang,
@@ -216,24 +216,43 @@ bool textAlreadyInTargetLanguage(
     if (text.empty()) return true;
     const std::wstring ws = WinUtils::utf8ToWstring(std::string(text));
     size_t han = 0, kana = 0, hangul = 0, cyrillic = 0, arabic = 0, latin = 0, nonAsciiLatin = 0;
+    size_t englishWordCount = 0;
+    size_t curWordLetters = 0;
     for (wchar_t ch : ws) {
         const uint32_t cp = static_cast<uint32_t>(ch);
+        const bool isAsciiAlpha = (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
+        if (isAsciiAlpha) {
+            ++curWordLetters;
+        } else {
+            if (curWordLetters >= 2) {
+                ++englishWordCount;
+            }
+            curWordLetters = 0;
+        }
+
         if ((cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF)) ++han;
         else if ((cp >= 0x3040 && cp <= 0x30FF) || (cp >= 0x31F0 && cp <= 0x31FF)) ++kana;
         else if ((cp >= 0xAC00 && cp <= 0xD7AF) || (cp >= 0x1100 && cp <= 0x11FF)) ++hangul;
         else if (cp >= 0x0400 && cp <= 0x04FF) ++cyrillic;
         else if ((cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x077F) ||
                  (cp >= 0x08A0 && cp <= 0x08FF)) ++arabic;
-        else if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z')) ++latin;
+        else if (isAsciiAlpha) ++latin;
         else if ((cp >= 0x00C0 && cp <= 0x024F) || (cp >= 0x1E00 && cp <= 0x1EFF)) ++nonAsciiLatin;
     }
-    const size_t total = han + kana + hangul + cyrillic + arabic + latin + nonAsciiLatin;
+    if (curWordLetters >= 2) {
+        ++englishWordCount;
+    }
+    const size_t latinAll = latin + nonAsciiLatin;
+    const size_t total = han + kana + hangul + cyrillic + arabic + latinAll;
     if (total == 0) return true;
     if (targetLang == "zh-CN") {
-        // 已包含简体/汉字且无日/韩/俄/阿文：短技术标签（<=32字且含>=2汉字，如 "$batch-UDTs批量新增表"）或汉字比例足够直接保留；
+        // 仅当汉字占主导（>= 50% 汉字且无日/韩/俄/阿文，且并非明显多词英文短语）时才跳过翻译；
+        // 彻底避免划选英文句子时边缘误带 2 个界面汉字导致英译中直接不翻译。
         // 注意：绝不对 targetLang == "zh-TW" 触发汉字免译，保障简繁互译正常发送至翻译引擎。
-        if (han >= 2 && kana == 0 && hangul == 0 && cyrillic == 0 && arabic == 0 &&
-            (ws.size() <= 32 || han * 3 >= latin)) {
+        const bool looksLikeEnglishPhrase = (englishWordCount >= 2 && latinAll >= 8 && han < latinAll);
+        if (!looksLikeEnglishPhrase &&
+            han >= 2 && kana == 0 && hangul == 0 && cyrillic == 0 && arabic == 0 &&
+            han * 2 >= (han + latinAll)) {
             return true;
         }
     } else if (targetLang == "en") {
@@ -357,7 +376,58 @@ struct WinHttpResult {
     DWORD statusCode = 0;
     DWORD win32Error = 0;
     std::string body;
+    std::vector<std::wstring> setCookies;
 };
+
+std::string mergeCookieHeader(
+    const std::string& existingCookieHeader,
+    const std::vector<std::wstring>& setCookies) {
+    std::vector<std::pair<std::string, std::string>> pairs;
+    auto upsertPair = [&](std::string_view kvRaw) {
+        const std::string kv = trimAscii(kvRaw);
+        const size_t eq = kv.find('=');
+        if (eq == std::string::npos || eq == 0) return;
+        const std::string name = trimAscii(std::string_view(kv).substr(0, eq));
+        const std::string val = trimAscii(std::string_view(kv).substr(eq + 1));
+        if (name.empty()) return;
+        for (auto& p : pairs) {
+            if (p.first == name) {
+                p.second = val;
+                return;
+            }
+        }
+        pairs.emplace_back(name, val);
+    };
+
+    if (!existingCookieHeader.empty()) {
+        size_t pos = 0;
+        while (pos < existingCookieHeader.size()) {
+            const size_t semi = existingCookieHeader.find(';', pos);
+            const size_t end = (semi == std::string::npos) ? existingCookieHeader.size() : semi;
+            upsertPair(std::string_view(existingCookieHeader).substr(pos, end - pos));
+            if (semi == std::string::npos) break;
+            pos = semi + 1;
+        }
+    }
+
+    for (const auto& wCookie : setCookies) {
+        const std::string utf8 = WinUtils::wstringToUtf8(wCookie);
+        const size_t semi = utf8.find(';');
+        const std::string_view firstPart = (semi == std::string::npos)
+            ? std::string_view(utf8)
+            : std::string_view(utf8).substr(0, semi);
+        upsertPair(firstPart);
+    }
+
+    std::string merged;
+    for (size_t i = 0; i < pairs.size(); ++i) {
+        if (i > 0) merged += "; ";
+        merged += pairs[i].first;
+        merged.push_back('=');
+        merged += pairs[i].second;
+    }
+    return merged;
+}
 
 WinHttpResult executeHttpRequest(
     const ParsedHttpUrl& url,
@@ -440,6 +510,37 @@ WinHttpResult executeHttpRequest(
                 WINHTTP_NO_HEADER_INDEX);
             result.statusCode = statusCode;
             result.transportOk = true;
+
+            // Collect all Set-Cookie response headers for session cookie persistence (e.g., Bing/Edge translator)
+            DWORD cookieIdx = 0;
+            for (int guard = 0; guard < 32; ++guard) {
+                DWORD cookieBufBytes = 0;
+                DWORD probeIdx = cookieIdx;
+                (void)WinHttpQueryHeaders(
+                    request,
+                    WINHTTP_QUERY_SET_COOKIE,
+                    WINHTTP_HEADER_NAME_BY_INDEX,
+                    WINHTTP_NO_OUTPUT_BUFFER,
+                    &cookieBufBytes,
+                    &probeIdx);
+                if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || cookieBufBytes < sizeof(wchar_t)) {
+                    break;
+                }
+                std::wstring cookieVal(cookieBufBytes / sizeof(wchar_t), L'\0');
+                if (!WinHttpQueryHeaders(
+                        request,
+                        WINHTTP_QUERY_SET_COOKIE,
+                        WINHTTP_HEADER_NAME_BY_INDEX,
+                        cookieVal.data(),
+                        &cookieBufBytes,
+                        &cookieIdx)) {
+                    break;
+                }
+                while (!cookieVal.empty() && cookieVal.back() == L'\0') cookieVal.pop_back();
+                if (!cookieVal.empty()) {
+                    result.setCookies.push_back(std::move(cookieVal));
+                }
+            }
 
             while (true) {
                 if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
@@ -692,6 +793,7 @@ struct BingCredsSnapshot {
     std::string iid;
     std::string key;
     std::string token;
+    std::string cookieHeader;
     uint32_t reqSeq = 1;
 };
 
@@ -699,9 +801,12 @@ class EdgeFreeProvider final : public ITranslationProvider {
 public:
     using CredsAcquirer = std::function<bool(int, const std::atomic<bool>*, BingCredsSnapshot&, std::string&, std::string&)>;
     using CredsInvalidator = std::function<void()>;
+    using CookieUpdater = std::function<void(const std::string&, const std::vector<std::wstring>&)>;
 
-    EdgeFreeProvider(CredsAcquirer acquirer, CredsInvalidator invalidator)
-        : m_acquireCreds(std::move(acquirer)), m_invalidateCreds(std::move(invalidator)) {}
+    EdgeFreeProvider(CredsAcquirer acquirer, CredsInvalidator invalidator, CookieUpdater cookieUpdater = {})
+        : m_acquireCreds(std::move(acquirer)),
+          m_invalidateCreds(std::move(invalidator)),
+          m_updateCookies(std::move(cookieUpdater)) {}
 
     const char* id() const noexcept override { return "edge_free"; }
 
@@ -779,13 +884,21 @@ public:
                     "&token=" + percentEncodeUtf8(creds.token) +
                     "&key=" + percentEncodeUtf8(creds.key);
                 const std::wstring wHost = WinUtils::utf8ToWstring(creds.host);
-                const std::wstring headers =
+                std::wstring headers =
                     L"Content-Type: application/x-www-form-urlencoded; charset=utf-8\r\n"
+                    L"Accept: */*\r\n"
+                    L"Accept-Language: zh-CN,zh;q=0.9,en;q=0.8\r\n"
                     L"Referer: https://" + wHost + L"/translator\r\n"
                     L"Origin: https://" + wHost + L"\r\n";
+                if (!creds.cookieHeader.empty()) {
+                    headers += L"Cookie: " + WinUtils::utf8ToWstring(creds.cookieHeader) + L"\r\n";
+                }
 
                 const WinHttpResult http = executeHttpRequest(
                     parsed, L"POST", headers, formBody, edgeTimeoutMs, cancelFlag);
+                if (http.transportOk && !http.setCookies.empty() && m_updateCookies) {
+                    m_updateCookies(creds.host, http.setCookies);
+                }
                 if (http.cancelled) {
                     errCode = "cancelled";
                     return false;
@@ -944,6 +1057,7 @@ public:
 private:
     CredsAcquirer m_acquireCreds;
     CredsInvalidator m_invalidateCreds;
+    CookieUpdater m_updateCookies;
 };
 
 class GoogleFreeProvider final : public ITranslationProvider {
@@ -1694,7 +1808,13 @@ bool TranslationService::acquireBingCredentials(
     for (const char* host : kBingHosts) {
         const ParsedHttpUrl pageUrl = crackUrl(std::string("https://") + host + "/translator");
         const WinHttpResult http = executeHttpRequest(
-            pageUrl, L"GET", L"Accept: text/html\r\n", "", timeoutMs, cancelFlag);
+            pageUrl,
+            L"GET",
+            L"Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n"
+            L"Accept-Language: zh-CN,zh;q=0.9,en;q=0.8\r\n",
+            "",
+            timeoutMs,
+            cancelFlag);
         if (http.cancelled) {
             outErrorCode = "cancelled";
             return false;
@@ -1717,6 +1837,7 @@ bool TranslationService::acquireBingCredentials(
             outErrorDetail = std::string(host) + "_creds_parse_failed";
             continue;
         }
+        fresh.cookieHeader = mergeCookieHeader("", http.setCookies);
         fresh.expireUnix = unixNowSeconds() + 1500; // 25 分钟安全有效期（官方 TTL 60 分钟）
         fresh.reqSeq = 1;
         {
@@ -1967,7 +2088,8 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
             uniqueToTranslate, effectiveSource, effectiveTarget, settings, cancelFlag), false);
     }
 
-    // AutoFree 双源故障转移：遵循 settings.freePrimary 决定主/备顺序，任一失败无缝回退另一通道
+    // AutoFree 双源+Index-Translate 三重故障转移：遵循 settings.freePrimary 决定主/备顺序，
+    // 当 edge_free (如 403) 与 google_free (如 429) 均不可用时，自动无缝降级免 Key 的 Index-Translate 形成双向容灾闭环。
     EdgeFreeProvider edgeProvider(
         [this](int timeoutMs, const std::atomic<bool>* cancel, BingCredsSnapshot& snap,
                std::string& errCode, std::string& errDetail) {
@@ -1980,10 +2102,18 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
             snap.iid = std::move(creds.iid);
             snap.key = std::move(creds.key);
             snap.token = std::move(creds.token);
+            snap.cookieHeader = std::move(creds.cookieHeader);
             snap.reqSeq = creds.reqSeq;
             return true;
         },
-        [this]() { clearTokenCache(); });
+        [this]() { clearTokenCache(); },
+        [this](const std::string& host, const std::vector<std::wstring>& newCookies) {
+            if (newCookies.empty()) return;
+            std::lock_guard<std::mutex> lock(m_edgeTokenMutex);
+            if (m_cachedBingCreds.host == host) {
+                m_cachedBingCreds.cookieHeader = mergeCookieHeader(m_cachedBingCreds.cookieHeader, newCookies);
+            }
+        });
     GoogleFreeProvider googleProvider;
 
     const int64_t nowSec = unixNowSeconds();
@@ -1997,10 +2127,22 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
         ? static_cast<ITranslationProvider&>(edgeProvider)
         : static_cast<ITranslationProvider&>(googleProvider);
 
+    auto markEdgeCooldownIfAuthOrRateError = [&](const TranslationBatchResult& r) {
+        if (r.errorCode == "rate_limited" ||
+            r.errorDetail.find("403") != std::string::npos ||
+            r.errorDetail.find("401") != std::string::npos ||
+            r.errorDetail.find("429") != std::string::npos) {
+            m_edgeCooldownUntilUnix.store(unixNowSeconds() + 300, std::memory_order_release);
+        }
+    };
+
     TranslationBatchResult primaryRes = primaryProvider.translate(
         uniqueToTranslate, effectiveSource, effectiveTarget, settings, cancelFlag);
     if (primaryRes.success || primaryRes.errorCode == "cancelled") {
         return finalizeWithMerge(std::move(primaryRes), fellBackFromPrimary);
+    }
+    if (std::string_view(primaryProvider.id()) == "edge_free") {
+        markEdgeCooldownIfAuthOrRateError(primaryRes);
     }
 
     LOG_WARN("TranslationService: primary free provider {} failed ({}:{}), falling back to {}",
@@ -2017,6 +2159,40 @@ TranslationBatchResult TranslationService::translateBatchWithSettings(
             m_edgeCooldownUntilUnix.store(unixNowSeconds() + 300, std::memory_order_release);
         }
         return finalizeWithMerge(std::move(fallbackRes), true);
+    }
+    if (std::string_view(fallbackProvider.id()) == "edge_free") {
+        markEdgeCooldownIfAuthOrRateError(fallbackRes);
+    }
+
+    // 双向容灾闭环：当 AutoFree 的 Google/Edge 双通道全部受阻（如 Google 429 + Edge 403），
+    // 且并非刚从 Index-Translate 回退而来时，自动切至免 Key 公益 Index-Translate 兜底。
+    if (!fellBackFromPrimary && !request.bypassCache) {
+        LOG_WARN("TranslationService: both free providers failed ({}:{} / {}:{}); falling back to keyless Index-Translate",
+                 primaryProvider.id(), primaryRes.errorDetail,
+                 fallbackProvider.id(), fallbackRes.errorDetail);
+        if (request.onStage) {
+            request.onStage(TranslationStage::SwitchingFallback, 0u, 0u, "index_translate");
+        }
+        TranslationSettings indexSettings = settings;
+        indexSettings.provider = TranslationConstants::kProviderOpenAiCompatible;
+        indexSettings.openaiBaseUrl = TranslationConstants::kIndexTranslateBaseUrl;
+        indexSettings.openaiModel = TranslationConstants::kIndexTranslateDefaultModel;
+        indexSettings.openaiApiKey.clear();
+
+        OpenAiCompatibleProvider indexProvider(request.onStage);
+        TranslationBatchResult indexRes = indexProvider.translate(
+            uniqueToTranslate, effectiveSource, effectiveTarget, indexSettings, cancelFlag);
+        if (indexRes.success || indexRes.errorCode == "cancelled") {
+            if (indexRes.success) {
+                indexRes.providerUsed = "index_translate";
+            }
+            return finalizeWithMerge(std::move(indexRes), true);
+        }
+        fallbackRes.errorDetail =
+            std::string(primaryProvider.id()) + "=" + primaryRes.errorCode + "(" + primaryRes.errorDetail + "); " +
+            fallbackProvider.id() + "=" + fallbackRes.errorCode + "(" + fallbackRes.errorDetail + "); " +
+            "index_translate=" + indexRes.errorCode + "(" + indexRes.errorDetail + ")";
+        return stampElapsed(std::move(fallbackRes));
     }
 
     fallbackRes.errorDetail = std::string(primaryProvider.id()) + "=" + primaryRes.errorCode + "(" +

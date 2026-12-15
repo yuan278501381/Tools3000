@@ -438,7 +438,14 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
         if (wantsTranslate) {
             tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::CaptureRegionTranslate);
         } else {
-            tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::CaptureRegionOcr);
+            const bool forceSilentCopy =
+                (wf.id == "preset.capture_ocr_copy") || (wf.outputAction == "copy_clipboard");
+            auto& bridge = tools3000::core::MessageBridge::instance();
+            if (forceSilentCopy && bridge.hasHandler("capture.triggerOcr")) {
+                (void)bridge.invokeHandler("capture.triggerOcr", json{{"presentation", "silent_copy"}});
+            } else {
+                tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::CaptureRegionOcr);
+            }
         }
         return;
     }

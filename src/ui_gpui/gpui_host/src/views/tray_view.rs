@@ -620,6 +620,196 @@ fn parse_pin_group_state(val: &Value) -> TrayPinGroupState {
     }
 }
 
+#[derive(Clone)]
+struct TrayPatchQueue {
+    items: Arc<Mutex<Vec<TrayAsyncPatch>>>,
+    wake_tx: std::sync::mpsc::Sender<()>,
+}
+
+impl TrayPatchQueue {
+    fn new() -> (Self, std::sync::mpsc::Receiver<()>) {
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        (
+            Self {
+                items: Arc::new(Mutex::new(Vec::new())),
+                wake_tx,
+            },
+            wake_rx,
+        )
+    }
+
+    fn push(&self, patch: TrayAsyncPatch) {
+        if let Ok(mut g) = self.items.lock() {
+            g.push(patch);
+        }
+        let _ = self.wake_tx.send(());
+    }
+
+    fn push_batch(&self, patches: Vec<TrayAsyncPatch>) {
+        if patches.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.items.lock() {
+            g.extend(patches);
+        }
+        let _ = self.wake_tx.send(());
+    }
+
+    fn drain_all(&self) -> Vec<TrayAsyncPatch> {
+        self.items
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default()
+    }
+}
+
+fn parse_plugins_patch(val: &Value) -> Option<TrayAsyncPatch> {
+    let arr = val.as_array()?;
+    let mut active = HashSet::new();
+    let mut has_restart_flag = false;
+    let mut any_restart = false;
+    for p in arr {
+        if let Some(rr) = p.get("restartRequired").and_then(Value::as_bool) {
+            has_restart_flag = true;
+            if rr {
+                any_restart = true;
+            }
+        }
+        let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        let is_active = p.get("active").and_then(Value::as_bool).unwrap_or(false);
+        if enabled && is_active {
+            if let Some(id) = p.get("id").and_then(Value::as_str) {
+                active.insert(id.to_string());
+                for a in expand_plugin_aliases(id) {
+                    active.insert(a.to_string());
+                }
+            }
+        }
+    }
+    Some(TrayAsyncPatch::Plugins {
+        active,
+        pending_restart: if has_restart_flag {
+            Some(any_restart)
+        } else {
+            None
+        },
+    })
+}
+
+fn parse_gesture_state_patch(val: &Value) -> Option<TrayAsyncPatch> {
+    if !val.is_object() {
+        return None;
+    }
+    let enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let paused = val.get("paused").and_then(Value::as_bool).unwrap_or(false);
+    Some(TrayAsyncPatch::GestureState { enabled, paused })
+}
+
+fn parse_remote_settings_patch(val: &Value) -> Option<TrayAsyncPatch> {
+    if !val.is_object() {
+        return None;
+    }
+    let enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let sc = val
+        .get("emergencyShortcut")
+        .and_then(Value::as_str)
+        .map(format_compact_shortcut);
+    Some(TrayAsyncPatch::RemoteSettings {
+        enabled,
+        emergency_shortcut: sc,
+    })
+}
+
+fn parse_general_settings_patch(val: &Value) -> Option<TrayAsyncPatch> {
+    if !val.is_object() {
+        return None;
+    }
+    let elevated = val.get("elevated").and_then(Value::as_bool).unwrap_or(false);
+    let theme = val.get("theme").and_then(Value::as_str).map(String::from);
+    let accent_color = val.get("accentColor").and_then(Value::as_str).map(String::from);
+    let surface_material = val
+        .get("surfaceMaterial")
+        .and_then(Value::as_str)
+        .map(String::from);
+    Some(TrayAsyncPatch::GeneralSettings {
+        elevated,
+        theme,
+        accent_color,
+        surface_material,
+    })
+}
+
+fn parse_hotkeys_patch(val: &Value) -> Option<TrayAsyncPatch> {
+    let arr = val.as_array()?;
+    let mut map = HashMap::new();
+    for item in arr {
+        if let (Some(name), Some(sc)) = (
+            item.get("name").and_then(Value::as_str),
+            item.get("shortcut").and_then(Value::as_str),
+        ) {
+            map.insert(name.to_string(), format_compact_shortcut(sc));
+        }
+    }
+    Some(TrayAsyncPatch::Hotkeys(map))
+}
+
+/// 解析合并批量 RPC `tray.getSnapshot` 回包（1 次 IPC 拿齐托盘首屏全部 7 域状态）。
+/// 若后端未实现或返回错误/空壳对象，返回 `None` 触发调用方平滑回退原 7 路独立 RPC。
+fn parse_tray_snapshot_patches(val: &Value) -> Option<Vec<TrayAsyncPatch>> {
+    let obj = val.as_object()?;
+    if obj.get("success").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    if obj
+        .get("error")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return None;
+    }
+    let has_core_field = obj.contains_key("plugins")
+        || obj.contains_key("general")
+        || obj.contains_key("hotkeys")
+        || obj.contains_key("gestureState")
+        || obj.contains_key("updateState")
+        || obj.contains_key("pinGroups");
+    if !has_core_field {
+        return None;
+    }
+
+    let mut patches = Vec::with_capacity(7);
+    if let Some(p) = obj.get("plugins").and_then(parse_plugins_patch) {
+        patches.push(p);
+    }
+    if let Some(g) = obj.get("gestureState").and_then(parse_gesture_state_patch) {
+        patches.push(g);
+    }
+    if let Some(r) = obj
+        .get("remoteSettings")
+        .or_else(|| obj.get("remote"))
+        .and_then(parse_remote_settings_patch)
+    {
+        patches.push(r);
+    }
+    if let Some(gen) = obj.get("general").and_then(parse_general_settings_patch) {
+        patches.push(gen);
+    }
+    if let Some(upd) = obj.get("updateState").and_then(parse_update_banner) {
+        patches.push(TrayAsyncPatch::UpdateState(upd));
+    }
+    if let Some(hks) = obj.get("hotkeys").and_then(parse_hotkeys_patch) {
+        patches.push(hks);
+    }
+    if let Some(pg) = obj.get("pinGroups").filter(|v| v.is_object()) {
+        patches.push(TrayAsyncPatch::PinGroups(parse_pin_group_state(pg)));
+    }
+    if patches.is_empty() {
+        None
+    } else {
+        Some(patches)
+    }
+}
+
 pub struct TrayMenuView {
     dark: bool,
     accent: String,
@@ -650,7 +840,7 @@ pub struct TrayMenuView {
     pending_pin_confirm: Option<PendingPinConfirm>,
     last_synced_height_dip: f32,
 
-    pending_patches: Arc<Mutex<Vec<TrayAsyncPatch>>>,
+    pending_patches: TrayPatchQueue,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -734,6 +924,41 @@ impl TrayMenuView {
             }
         }
 
+        let (pending_patches, patch_wake_rx) = TrayPatchQueue::new();
+        {
+            let rx_shared = Arc::new(Mutex::new(patch_wake_rx));
+            cx.spawn(async move |this, cx| loop {
+                let rx_bg = rx_shared.clone();
+                let woken = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let Ok(guard) = rx_bg.lock() else {
+                            return false;
+                        };
+                        if guard.recv().is_err() {
+                            return false;
+                        }
+                        while guard.try_recv().is_ok() {}
+                        true
+                    })
+                    .await;
+                if !woken {
+                    break;
+                }
+                let ok = this
+                    .update(cx, |view, cx| {
+                        if view.drain_patches() {
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !ok {
+                    break;
+                }
+            })
+            .detach();
+        }
+
         let mut view = Self {
             dark,
             accent,
@@ -762,7 +987,7 @@ impl TrayMenuView {
             pin_skip_blur_commit: false,
             pending_pin_confirm: None,
             last_synced_height_dip: TRAY_DEFAULT_HEIGHT_DIP,
-            pending_patches: Arc::new(Mutex::new(Vec::new())),
+            pending_patches,
             _subscriptions: subs,
         };
         view.on_shown(invoker_dock_hwnd, cx);
@@ -1079,45 +1304,15 @@ impl TrayMenuView {
         .detach();
     }
 
-    fn push_patch(queue: &Arc<Mutex<Vec<TrayAsyncPatch>>>, patch: TrayAsyncPatch) {
-        if let Ok(mut g) = queue.lock() {
-            g.push(patch);
-        }
+    fn push_patch(queue: &TrayPatchQueue, patch: TrayAsyncPatch) {
+        queue.push(patch);
     }
 
-    fn schedule_patch_drain(&self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            for _ in 0..35 {
-                cx.background_executor()
-                    .timer(Duration::from_millis(45))
-                    .await;
-                let mut drained = false;
-                let ok = this
-                    .update(cx, |view, cx| {
-                        if view.drain_patches() {
-                            drained = true;
-                            cx.notify();
-                        }
-                    })
-                    .is_ok();
-                if !ok {
-                    break;
-                }
-                if drained {
-                    // 再宽容观察 2 轮收拢并发 RPC 返回
-                    continue;
-                }
-            }
-        })
-        .detach();
-    }
+    /// 兼容已有调用点：已全面升级为 `TrayPatchQueue` 零轮询事件驱动通道，入队 <0.1ms 瞬间唤醒主线程。
+    fn schedule_patch_drain(&self, _cx: &mut Context<Self>) {}
 
     fn drain_patches(&mut self) -> bool {
-        let patches: Vec<TrayAsyncPatch> = self
-            .pending_patches
-            .lock()
-            .map(|mut q| q.drain(..).collect())
-            .unwrap_or_default();
+        let patches = self.pending_patches.drain_all();
         if patches.is_empty() {
             return false;
         }
@@ -1261,105 +1456,36 @@ impl TrayMenuView {
         true
     }
 
-    pub fn refresh_from_ipc(&mut self, cx: &mut Context<Self>) {
-        if !is_ipc_connected() {
-            return;
-        }
-        let q = self.pending_patches.clone();
-
-        // 1. plugins.getAll
+    /// 兼容旧版后端的 7 路独立 RPC 回退刷新路径
+    fn refresh_from_ipc_legacy(q: TrayPatchQueue) {
         let q1 = q.clone();
         call_rpc("tray", "plugins.getAll", json!({}), move |val| {
-            let Some(arr) = val.as_array() else {
-                return;
-            };
-            let mut active = HashSet::new();
-            let mut has_restart_flag = false;
-            let mut any_restart = false;
-            for p in arr {
-                if let Some(rr) = p.get("restartRequired").and_then(Value::as_bool) {
-                    has_restart_flag = true;
-                    if rr {
-                        any_restart = true;
-                    }
-                }
-                let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-                let is_active = p.get("active").and_then(Value::as_bool).unwrap_or(false);
-                if enabled && is_active {
-                    if let Some(id) = p.get("id").and_then(Value::as_str) {
-                        active.insert(id.to_string());
-                        for a in expand_plugin_aliases(id) {
-                            active.insert(a.to_string());
-                        }
-                    }
-                }
+            if let Some(patch) = parse_plugins_patch(&val) {
+                Self::push_patch(&q1, patch);
             }
-            Self::push_patch(
-                &q1,
-                TrayAsyncPatch::Plugins {
-                    active,
-                    pending_restart: if has_restart_flag {
-                        Some(any_restart)
-                    } else {
-                        None
-                    },
-                },
-            );
         });
 
-        // 2. gesture.getState
         let q2 = q.clone();
         call_rpc("tray", "gesture.getState", json!({}), move |val| {
-            if val.is_object() {
-                let enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-                let paused = val.get("paused").and_then(Value::as_bool).unwrap_or(false);
-                Self::push_patch(&q2, TrayAsyncPatch::GestureState { enabled, paused });
+            if let Some(patch) = parse_gesture_state_patch(&val) {
+                Self::push_patch(&q2, patch);
             }
         });
 
-        // 3. remote.getSettings
         let q3 = q.clone();
         call_rpc("tray", "remote.getSettings", json!({}), move |val| {
-            if val.is_object() {
-                let enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-                let sc = val
-                    .get("emergencyShortcut")
-                    .and_then(Value::as_str)
-                    .map(format_compact_shortcut);
-                Self::push_patch(
-                    &q3,
-                    TrayAsyncPatch::RemoteSettings {
-                        enabled,
-                        emergency_shortcut: sc,
-                    },
-                );
+            if let Some(patch) = parse_remote_settings_patch(&val) {
+                Self::push_patch(&q3, patch);
             }
         });
 
-        // 4. general.getSettings（同步管理员态、明暗主题、宝石强调色与材质）
         let q4 = q.clone();
         call_rpc("tray", "general.getSettings", json!({}), move |val| {
-            if val.is_object() {
-                let elevated = val.get("elevated").and_then(Value::as_bool).unwrap_or(false);
-                let theme = val.get("theme").and_then(Value::as_str).map(String::from);
-                let accent_color = val.get("accentColor").and_then(Value::as_str).map(String::from);
-                let surface_material = val
-                    .get("surfaceMaterial")
-                    .and_then(Value::as_str)
-                    .map(String::from);
-                Self::push_patch(
-                    &q4,
-                    TrayAsyncPatch::GeneralSettings {
-                        elevated,
-                        theme,
-                        accent_color,
-                        surface_material,
-                    },
-                );
+            if let Some(patch) = parse_general_settings_patch(&val) {
+                Self::push_patch(&q4, patch);
             }
         });
 
-        // 5. app.getUpdateState
         let q5 = q.clone();
         call_rpc("tray", "app.getUpdateState", json!({}), move |val| {
             if let Some(banner) = parse_update_banner(&val) {
@@ -1367,32 +1493,35 @@ impl TrayMenuView {
             }
         });
 
-        // 6. hotkey.getAll
         let q6 = q.clone();
         call_rpc("tray", "hotkey.getAll", json!({}), move |val| {
-            let Some(arr) = val.as_array() else {
-                return;
-            };
-            let mut map = HashMap::new();
-            for item in arr {
-                if let (Some(name), Some(sc)) = (
-                    item.get("name").and_then(Value::as_str),
-                    item.get("shortcut").and_then(Value::as_str),
-                ) {
-                    map.insert(name.to_string(), format_compact_shortcut(sc));
-                }
+            if let Some(patch) = parse_hotkeys_patch(&val) {
+                Self::push_patch(&q6, patch);
             }
-            Self::push_patch(&q6, TrayAsyncPatch::Hotkeys(map));
         });
 
-        // 7. capture.pinGroupControl
         let q7 = q.clone();
         call_rpc("tray", "capture.pinGroupControl", json!({}), move |val| {
             if val.is_object() {
                 Self::push_patch(&q7, TrayAsyncPatch::PinGroups(parse_pin_group_state(&val)));
             }
         });
+    }
 
+    pub fn refresh_from_ipc(&mut self, cx: &mut Context<Self>) {
+        if !is_ipc_connected() {
+            return;
+        }
+        let q = self.pending_patches.clone();
+        // 优先调用合并批量 RPC `tray.getSnapshot`（1 次 IPC 拿齐 7 域状态大幅压缩冷启首帧延迟）；
+        // 若后端尚未实现或返回异常，自动平滑回退原 7 路独立 RPC。
+        call_rpc("tray", "tray.getSnapshot", json!({}), move |val| {
+            if let Some(patches) = parse_tray_snapshot_patches(&val) {
+                q.push_batch(patches);
+            } else {
+                Self::refresh_from_ipc_legacy(q);
+            }
+        });
         self.schedule_patch_drain(cx);
     }
 
@@ -3762,5 +3891,32 @@ mod tests {
             TRAY_MODULES.iter().any(|m| m.id == "search" && m.label == "搜索"),
             "tray search label must stay unified as 搜索"
         );
+    }
+
+    #[test]
+    fn tray_snapshot_parser_unpacks_all_7_domains_and_falls_back_on_error() {
+        let snap = json!({
+            "success": true,
+            "general": { "elevated": true, "theme": "dark", "accentColor": "emerald" },
+            "plugins": [
+                { "id": "capture", "enabled": true, "active": true },
+                { "id": "search", "enabled": true, "active": true }
+            ],
+            "hotkeys": [
+                { "name": "Toggle Search", "shortcut": "Alt+Space" },
+                { "name": "Screenshot", "shortcut": "F1" }
+            ],
+            "updateState": { "hasUpdate": false, "badgeVisible": false },
+            "gestureState": { "enabled": true, "paused": true },
+            "pinGroups": { "totalCount": 2, "ungroupedCount": 2, "groups": [] },
+            "remoteSettings": { "enabled": true, "emergencyShortcut": "Ctrl+Alt+F12" }
+        });
+        let patches = parse_tray_snapshot_patches(&snap).expect("valid snapshot");
+        assert_eq!(patches.len(), 7);
+
+        // 后端未实现 / 报错 -> 返回 None 触发平滑回退 7 路独立 RPC
+        assert!(parse_tray_snapshot_patches(&json!({ "error": "unknown method" })).is_none());
+        assert!(parse_tray_snapshot_patches(&json!({ "success": false })).is_none());
+        assert!(parse_tray_snapshot_patches(&json!({})).is_none());
     }
 }

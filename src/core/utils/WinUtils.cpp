@@ -24,6 +24,7 @@
 #include <dwmapi.h>
 #include <gdiplus.h>
 #include <wrl/client.h>
+#include <UIAutomation.h>
 #include <tlhelp32.h>
 #include <malloc.h>
 #include <algorithm>
@@ -869,12 +870,15 @@ bool isEligibleTopLevelAppWindow(HWND hwnd) noexcept {
 }
 
 void pulseNeutralForegroundUnlock() noexcept {
+    constexpr ULONG_PTR kInternalKeyboardTag = 0x54334B42u;
     INPUT inputs[2]{};
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = VK_F24;
+    inputs[0].ki.dwExtraInfo = kInternalKeyboardTag;
     inputs[1].type = INPUT_KEYBOARD;
     inputs[1].ki.wVk = VK_F24;
     inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs[1].ki.dwExtraInfo = kInternalKeyboardTag;
     SendInput(2, inputs, sizeof(INPUT));
 }
 
@@ -4102,6 +4106,195 @@ bool WinUtils::shouldSuppressGlobalCtrlCForTesting(
     return false;
 }
 
+namespace {
+
+struct SelectionClipboardSlot {
+    UINT format = 0;
+    std::vector<uint8_t> data;
+};
+
+UINT cfSelectionExcludeMonitor() noexcept {
+    static const UINT id = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+    return id;
+}
+
+UINT cfSelectionCanIncludeInHistory() noexcept {
+    static const UINT id = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+    return id;
+}
+
+UINT cfSelectionViewerIgnore() noexcept {
+    static const UINT id = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
+    return id;
+}
+
+bool isSafeSelectionClipboardFormat(UINT fmt) noexcept {
+    if (fmt == CF_BITMAP || fmt == CF_ENHMETAFILE || fmt == CF_METAFILEPICT ||
+        fmt == CF_PALETTE || fmt == CF_OWNERDISPLAY) {
+        return false;
+    }
+    if (fmt == cfSelectionExcludeMonitor() ||
+        fmt == cfSelectionCanIncludeInHistory() ||
+        fmt == cfSelectionViewerIgnore()) {
+        return false;
+    }
+    return true;
+}
+
+bool openSelectionClipboardWithRetry(int attempts = 10) noexcept {
+    for (int i = 0; i < attempts; ++i) {
+        if (OpenClipboard(nullptr)) return true;
+        Sleep(8);
+    }
+    return false;
+}
+
+void attachSelectionSilentClipboardMarkers() noexcept {
+    if (const UINT f1 = cfSelectionExcludeMonitor()) {
+        if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
+            if (auto* p = static_cast<DWORD*>(GlobalLock(h))) {
+                *p = 0;
+                GlobalUnlock(h);
+                if (!SetClipboardData(f1, h)) GlobalFree(h);
+            } else {
+                GlobalFree(h);
+            }
+        }
+    }
+    if (const UINT f2 = cfSelectionCanIncludeInHistory()) {
+        if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
+            if (auto* p = static_cast<DWORD*>(GlobalLock(h))) {
+                *p = 0;
+                GlobalUnlock(h);
+                if (!SetClipboardData(f2, h)) GlobalFree(h);
+            } else {
+                GlobalFree(h);
+            }
+        }
+    }
+    if (const UINT f3 = cfSelectionViewerIgnore()) {
+        if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, 2)) {
+            if (auto* p = static_cast<char*>(GlobalLock(h))) {
+                p[0] = 0;
+                p[1] = 0;
+                GlobalUnlock(h);
+                if (!SetClipboardData(f3, h)) GlobalFree(h);
+            } else {
+                GlobalFree(h);
+            }
+        }
+    }
+}
+
+std::vector<SelectionClipboardSlot> snapshotClipboardForSelection() noexcept {
+    std::vector<SelectionClipboardSlot> slots;
+    if (!openSelectionClipboardWithRetry(8)) return slots;
+    constexpr size_t kMaxFormatBytes = 8u * 1024u * 1024u;
+    UINT fmt = 0;
+    while ((fmt = EnumClipboardFormats(fmt)) != 0) {
+        if (!isSafeSelectionClipboardFormat(fmt)) continue;
+        HANDLE h = GetClipboardData(fmt);
+        if (!h) continue;
+        const SIZE_T sz = GlobalSize(h);
+        if (sz == 0 || sz > kMaxFormatBytes) continue;
+        if (const void* ptr = GlobalLock(h)) {
+            SelectionClipboardSlot slot{};
+            slot.format = fmt;
+            try {
+                slot.data.resize(sz);
+                std::memcpy(slot.data.data(), ptr, sz);
+                slots.push_back(std::move(slot));
+            } catch (...) {
+            }
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return slots;
+}
+
+void restoreClipboardAfterSelection(const std::vector<SelectionClipboardSlot>& slots) noexcept {
+    if (!openSelectionClipboardWithRetry(10)) return;
+    EmptyClipboard();
+    for (const auto& slot : slots) {
+        if (slot.data.empty()) continue;
+        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, slot.data.size());
+        if (!h) continue;
+        if (void* dst = GlobalLock(h)) {
+            std::memcpy(dst, slot.data.data(), slot.data.size());
+            GlobalUnlock(h);
+            if (!SetClipboardData(slot.format, h)) {
+                GlobalFree(h);
+            }
+        } else {
+            GlobalFree(h);
+        }
+    }
+    attachSelectionSilentClipboardMarkers();
+    CloseClipboard();
+}
+
+std::string tryCaptureSelectedTextViaUia() noexcept {
+    std::string outUtf8;
+    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool needUninit = (coHr == S_OK || coHr == S_FALSE);
+    try {
+        Microsoft::WRL::ComPtr<IUIAutomation> uia;
+        if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))) && uia) {
+            Microsoft::WRL::ComPtr<IUIAutomationElement> focused;
+            if (SUCCEEDED(uia->GetFocusedElement(&focused)) && focused) {
+                Microsoft::WRL::ComPtr<IUIAutomationTextPattern> textPattern;
+                Microsoft::WRL::ComPtr<IUIAutomationTextPattern2> textPattern2;
+                if (SUCCEEDED(focused->GetCurrentPatternAs(UIA_TextPattern2Id, IID_PPV_ARGS(&textPattern2))) && textPattern2) {
+                    textPattern = textPattern2;
+                } else {
+                    (void)focused->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&textPattern));
+                }
+
+                if (textPattern) {
+                    Microsoft::WRL::ComPtr<IUIAutomationTextRangeArray> selection;
+                    if (SUCCEEDED(textPattern->GetSelection(&selection)) && selection) {
+                        int rangeCount = 0;
+                        if (SUCCEEDED(selection->get_Length(&rangeCount)) && rangeCount > 0) {
+                            std::wstring combined;
+                            constexpr int kMaxCharsPerRange = 16384;
+                            const int safeCount = (std::min)(rangeCount, 8);
+                            for (int i = 0; i < safeCount; ++i) {
+                                Microsoft::WRL::ComPtr<IUIAutomationTextRange> range;
+                                if (SUCCEEDED(selection->GetElement(i, &range)) && range) {
+                                    BSTR bstr = nullptr;
+                                    if (SUCCEEDED(range->GetText(kMaxCharsPerRange, &bstr)) && bstr) {
+                                        const UINT len = SysStringLen(bstr);
+                                        if (len > 0) {
+                                            if (!combined.empty()) combined.push_back(L'\n');
+                                            combined.append(bstr, len);
+                                        }
+                                        SysFreeString(bstr);
+                                    }
+                                }
+                            }
+                            const bool hasNonWhitespace = std::any_of(combined.begin(), combined.end(), [](wchar_t ch) {
+                                return !std::iswspace(ch);
+                            });
+                            if (hasNonWhitespace) {
+                                outUtf8 = WinUtils::wstringToUtf8(combined);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } catch (...) {
+        outUtf8.clear();
+    }
+    if (needUninit) {
+        CoUninitialize();
+    }
+    return outUtf8;
+}
+
+} // namespace
+
 std::string WinUtils::captureSelectedText() {
     if (isAutomatedTestEnvironment()) {
         const HWND fg = GetForegroundWindow();
@@ -4118,66 +4311,86 @@ std::string WinUtils::captureSelectedText() {
         }
     }
 
-    // 仅快照当前剪贴板序列号，绝不预读或回退返回剪贴板中可能存在的密码/隐私内容
+    // 第一梯队：优先尝试 UI Automation TextPattern::GetSelection()，零剪贴板污染、零热键冲突、毫秒级直取浏览器/VS Code/Office 选区
+    if (std::string uiaSelected = tryCaptureSelectedTextViaUia(); !uiaSelected.empty()) {
+        LOG_DEBUG("WinUtils::captureSelectedText: captured {} bytes via UIA TextPattern", uiaSelected.size());
+        return uiaSelected;
+    }
+
+    // 第二梯队：安全回退模拟 Ctrl+C（备份并还原原剪贴板 + 分离修饰键软释放与 Ctrl+C + 放宽轮询窗口）
+    const std::vector<SelectionClipboardSlot> savedClipboard = snapshotClipboardForSelection();
     const DWORD seqBefore = GetClipboardSequenceNumber();
 
-    std::vector<INPUT> inputs;
-    inputs.reserve(12);
-    auto appendKey = [&inputs](WORD vk, DWORD flags) {
+    auto appendKey = [](std::vector<INPUT>& vec, WORD vk, DWORD flags) {
         INPUT in{};
         in.type = INPUT_KEYBOARD;
         in.ki.wVk = vk;
         in.ki.dwFlags = flags;
-        inputs.push_back(in);
+        vec.push_back(in);
     };
 
-    // 若用户刚通过组合热键（如 Alt+X / Ctrl+Alt+C）触发划词，先短暂等待物理修饰键松开（最长 55ms），
-    // 避免目标应用（Chrome/Electron/VSCode/IDE）在 Alt 或触发字母键尚未释放时忽略随后的 Ctrl+C。
-    for (int waitStep = 0; waitStep < 11; ++waitStep) {
-        const bool anyBlockingModDown =
+    // 等待热键触发修饰键及触发字母键物理松开（最长 120ms），避免目标浏览器在按键未弹起时吞掉 Ctrl+C
+    for (int waitStep = 0; waitStep < 24; ++waitStep) {
+        bool anyBlockingDown =
             ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) ||
             ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) ||
             ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
             ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0);
-        if (!anyBlockingModDown) {
+        if (!anyBlockingDown) {
+            for (int vk = 'A'; vk <= 'Z'; ++vk) {
+                if ((GetAsyncKeyState(vk) & 0x8000) != 0) {
+                    anyBlockingDown = true;
+                    break;
+                }
+            }
+        }
+        if (!anyBlockingDown) {
             break;
         }
         Sleep(5);
     }
 
-    // 若用户仍按住组合修饰键，先抬起冲突修饰键，确保目标窗口收到纯净 Ctrl+C。
-    // 仅当 Alt 实际处于按下态时，才先行注入无害掩护键 VK_F24 脉冲再释放 Alt，杜绝误激活菜单栏 (SC_KEYMENU) 吞掉 Ctrl+C。
+    // SendInput #1：若仍有冲突修饰键按住，先行独立软释放并间隔 25ms，杜绝 Alt 触发浏览器菜单栏吞掉后续 Ctrl+C
+    std::vector<INPUT> releaseInputs;
+    releaseInputs.reserve(10);
     const bool lAltDown = (GetAsyncKeyState(VK_LMENU) & 0x8000) != 0;
     const bool rAltDown = (GetAsyncKeyState(VK_RMENU) & 0x8000) != 0;
     const bool altDown = lAltDown || rAltDown || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
     if (altDown) {
-        appendKey(VK_F24, 0);
-        appendKey(VK_F24, KEYEVENTF_KEYUP);
-        if (lAltDown) appendKey(VK_LMENU, KEYEVENTF_KEYUP);
-        if (rAltDown) appendKey(VK_RMENU, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY);
-        appendKey(VK_MENU, KEYEVENTF_KEYUP);
+        appendKey(releaseInputs, VK_F24, 0);
+        appendKey(releaseInputs, VK_F24, KEYEVENTF_KEYUP);
+        if (lAltDown) appendKey(releaseInputs, VK_LMENU, KEYEVENTF_KEYUP);
+        if (rAltDown) appendKey(releaseInputs, VK_RMENU, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY);
+        appendKey(releaseInputs, VK_MENU, KEYEVENTF_KEYUP);
     }
-    if ((GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0) appendKey(VK_LSHIFT, KEYEVENTF_KEYUP);
-    if ((GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0) appendKey(VK_RSHIFT, KEYEVENTF_KEYUP);
-    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) appendKey(VK_SHIFT, KEYEVENTF_KEYUP);
-    if ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) appendKey(VK_LWIN, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY);
-    if ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) appendKey(VK_RWIN, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY);
+    if ((GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0) appendKey(releaseInputs, VK_LSHIFT, KEYEVENTF_KEYUP);
+    if ((GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0) appendKey(releaseInputs, VK_RSHIFT, KEYEVENTF_KEYUP);
+    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) appendKey(releaseInputs, VK_SHIFT, KEYEVENTF_KEYUP);
+    if ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) appendKey(releaseInputs, VK_LWIN, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY);
+    if ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) appendKey(releaseInputs, VK_RWIN, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY);
 
+    if (!releaseInputs.empty()) {
+        SendInput(static_cast<UINT>(releaseInputs.size()), releaseInputs.data(), sizeof(INPUT));
+        Sleep(25);
+    }
+
+    // SendInput #2：发送纯净 Ctrl+C
+    std::vector<INPUT> copyInputs;
+    copyInputs.reserve(4);
     const bool ctrlAlreadyDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
     if (!ctrlAlreadyDown) {
-        appendKey(VK_CONTROL, 0);
+        appendKey(copyInputs, VK_CONTROL, 0);
     }
-    appendKey('C', 0);
-    appendKey('C', KEYEVENTF_KEYUP);
+    appendKey(copyInputs, 'C', 0);
+    appendKey(copyInputs, 'C', KEYEVENTF_KEYUP);
     if (!ctrlAlreadyDown) {
-        appendKey(VK_CONTROL, KEYEVENTF_KEYUP);
+        appendKey(copyInputs, VK_CONTROL, KEYEVENTF_KEYUP);
     }
+    SendInput(static_cast<UINT>(copyInputs.size()), copyInputs.data(), sizeof(INPUT));
 
-    SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
-
-    // 轮询剪贴板序列号更新（最快 5ms 即刻返回，最长等待 180ms 兼容 Electron/Chrome/VSCode/Word 慢拷贝）
+    // 轮询剪贴板序列号更新（最快 5ms 即刻返回，最长等待 280ms 兼容 Chrome/Edge/Firefox/Electron/Word 慢拷贝）
     bool updated = false;
-    for (int step = 0; step < 36; ++step) {
+    for (int step = 0; step < 56; ++step) {
         Sleep(5);
         if (GetClipboardSequenceNumber() != seqBefore) {
             updated = true;
@@ -4188,7 +4401,10 @@ std::string WinUtils::captureSelectedText() {
         return {};
     }
 
-    return getClipboardText();
+    std::string captured = getClipboardText();
+    // 立即无痕还原用户原始剪贴板并挂载静默旁路标记
+    restoreClipboardAfterSelection(savedClipboard);
+    return captured;
 }
 
 std::vector<WinUtils::SystemDriveInfo> WinUtils::getSystemDrives() {

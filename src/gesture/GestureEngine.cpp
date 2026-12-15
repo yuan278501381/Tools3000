@@ -37,6 +37,9 @@ namespace tools3000::gesture {
 
 namespace {
 
+// 统一 Profile 查表正交语义（与形状匹配、斜向感知、边缘点击完全自洽）：
+//   1. 活跃 Profile 中 enabled == true 的规则（含 ActionType::None）直接命中并彻底遮蔽 default 全局同编码；
+//   2. 活跃 Profile 中 enabled == false 仅代表临时停用本条覆写，跳过并恢复继承 default 全局配置。
 std::optional<GestureMapping> lookupProfileMapping(
     const std::optional<GestureProfile>& profile,
     const std::optional<GestureProfile>& fallback,
@@ -110,12 +113,14 @@ std::vector<ShapeMatchCandidate> collectShapeMatchCandidates(
 
     auto scanProfile = [&](const GestureProfile& prof) {
         for (const auto& mapping : prof.getMappings()) {
-            const std::string codeUpper = toUpperAscii(mapping.gestureCode);
-            // 保持活跃 Profile 优先级：即便活跃 Profile 显式禁用了该编码，也阻止 fallback 同编码复活
-            if (!seenCodes.insert(codeUpper).second) {
+            // 正交语义：enabled == false 仅停用本条覆写，不占位阻断 fallback 继承；
+            // enabled == true（含 ActionType::None 显式屏蔽）参与候选并占位遮蔽 fallback，
+            // 同时避免被屏蔽手势因缺席候选集而被形状容错误兜底成其他相似手势。
+            if (!mapping.enabled) {
                 continue;
             }
-            if (!mapping.enabled) {
+            const std::string codeUpper = toUpperAscii(mapping.gestureCode);
+            if (!seenCodes.insert(codeUpper).second) {
                 continue;
             }
             const size_t plusPos = codeUpper.rfind('+');
@@ -156,12 +161,13 @@ ProfileRecognitionHints computeProfileRecognitionHints(
 
     auto scanProfile = [&](const GestureProfile& prof) {
         for (const auto& mapping : prof.getMappings()) {
-            const std::string codeUpper = toUpperAscii(mapping.gestureCode);
-            // 保持活跃 Profile 优先级：活跃 Profile 显式禁用的编码不得由 fallback 复活
-            if (!seenCodes.insert(codeUpper).second) {
+            // 正交语义：enabled == false 仅停用本条覆写，不占位阻断 fallback 斜向感知继承；
+            // enabled == true（含 ActionType::None 显式屏蔽）保留斜向扇区识别并占位遮蔽 fallback。
+            if (!mapping.enabled) {
                 continue;
             }
-            if (!mapping.enabled) {
+            const std::string codeUpper = toUpperAscii(mapping.gestureCode);
+            if (!seenCodes.insert(codeUpper).second) {
                 continue;
             }
             const size_t plusPos = codeUpper.rfind('+');
@@ -476,20 +482,9 @@ std::optional<GestureMapping> lookupExactEdgeClickMapping(
     const std::optional<GestureProfile>& profile,
     const std::optional<GestureProfile>& fallback,
     const std::string& fullCode) {
-    if (fullCode.empty()) {
-        return std::nullopt;
-    }
-    if (profile) {
-        if (auto mapping = profile->findMapping(fullCode)) {
-            return mapping->enabled ? mapping : std::nullopt;
-        }
-    }
-    if (fallback && (!profile || profile->name() != "default")) {
-        if (auto mapping = fallback->findMapping(fullCode)) {
-            return mapping->enabled ? mapping : std::nullopt;
-        }
-    }
-    return std::nullopt;
+    // 与 lookupProfileMapping 保持 100% 一致的正交继承语义：
+    // enabled == true（含 ActionType::None）遮蔽全局；enabled == false 恢复继承 default。
+    return lookupProfileMapping(profile, fallback, fullCode);
 }
 
 bool matchesConfiguredExceptionRule(HWND target) {
@@ -2744,9 +2739,11 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                     bareTemplates,
                     liveBareFallback);
 
-                // B5.3: 仅精确方向命中允许触发 instantExecute（禁止对形状模糊兜底或首段裁噪中途抢跑执行）
+                // B5.3: 仅精确方向命中允许触发 instantExecute（禁止对形状模糊兜底、首段裁噪或 ActionType::None 中途抢跑执行）
                 if (resolved.mapping && !resolved.isShapeFallback && !resolved.isLeadingInertiaTrim &&
-                    resolved.mapping->instantExecute && !m_profileResolvedLocally) {
+                    resolved.mapping->instantExecute &&
+                    resolved.mapping->action.type != ActionType::None &&
+                    !m_profileResolvedLocally) {
                     if (m_contextWorker.joinable() && !m_contextResolved.load(std::memory_order_acquire)) {
                         std::unique_lock ctxLock(m_contextResultMutex);
                         m_contextResultCv.wait_for(ctxLock, std::chrono::milliseconds(15), [&]() {
@@ -2805,10 +2802,11 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
                         m_liveHeldLabel.clear();
                         liveLabel.clear();
                     } else {
+                        const std::string previewLabel = gestureActionHudPreviewLabel(resolved.mapping->action);
                         m_liveHadMatch = true;
                         m_liveMatchTick = GetTickCount();
-                        m_liveHeldLabel = resolved.mapping->action.name;
-                        liveLabel = resolved.mapping->action.name;
+                        m_liveHeldLabel = previewLabel;
+                        liveLabel = previewLabel;
                     }
                 } else if (keepLiveGestureMatch(
                                false, m_liveHadMatch,
@@ -2837,7 +2835,9 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
             }
 
             if (resolved.mapping && !resolved.isShapeFallback && !resolved.isLeadingInertiaTrim &&
-                resolved.mapping->instantExecute && !m_instantExecutedDuringTracking) {
+                resolved.mapping->instantExecute &&
+                resolved.mapping->action.type != ActionType::None &&
+                !m_instantExecutedDuringTracking) {
                 m_instantExecutedDuringTracking = true;
                 m_gestureConsumed = true;
                 tools3000::core::TraceId::setCurrent(m_gestureTraceId);
@@ -3066,6 +3066,18 @@ void GestureEngine::endTracking(const MouseEvent& event) {
                 edgeZoneSnap, gestureModsSnap, MouseEventType::MiddleDown, "Click");
             if (const auto matchedClick = lookupExactEdgeClickMapping(profile, fallback, clickCode)) {
                 const GestureAction& action = matchedClick->action;
+                if (action.type == ActionType::None) {
+                    LOG_INFO("Gesture edge middle-click matched disabled/no-op action; consumed silently: fullCode={}, profile={}",
+                             clickCode, profile->name());
+                    if (overlayWasActivated && hasOverlayVisuals()) {
+                        auto& trail = GestureTrailOverlay::instance();
+                        trail.setRecognized(false);
+                        trail.setLiveAction("");
+                        trail.endTrail("");
+                    }
+                    m_state = GestureState::Idle;
+                    return;
+                }
                 LOG_INFO("Gesture edge middle-click executed: fullCode={}, action={}, profile={}",
                          clickCode, action.name, profile->name());
 
@@ -3191,6 +3203,19 @@ void GestureEngine::endTracking(const MouseEvent& event) {
                      resolved.shapeDiag.top2Code.empty() ? "none" : resolved.shapeDiag.top2Code,
                      resolved.shapeDiag.top2Percent, shapeThreshold, action.name);
         }
+        if (action.type == ActionType::None) {
+            LOG_INFO("Gesture matched disabled/no-op action; consumed silently: matchedCode={}, profile={}",
+                     matchedCode, profile->name());
+            // 静默优雅消费：不执行外部动作、不弹 Toast、绝不回放原生右键菜单，已有轨迹柔和中性灰淡出
+            if (overlayWasActivated && hasOverlayVisuals()) {
+                auto& trail = GestureTrailOverlay::instance();
+                trail.setRecognized(false);
+                trail.setLiveAction("");
+                trail.endTrail("");
+            }
+            m_state = GestureState::Idle;
+            return;
+        }
         LOG_INFO("执行手势动作: gesture={}, matchedCode={}, action={}, profile={}",
                  hasValidResult ? result->toArrowString() : matchedCode, matchedCode, action.name, profile->name());
 
@@ -3266,6 +3291,10 @@ void GestureEngine::executeActionInternal(
     POINT startPt,
     POINT endPt,
     bool isEdgeTriggered) {
+    if (action.type == ActionType::None) {
+        LOG_DEBUG("Gesture executeActionInternal skipped no-op ActionType::None");
+        return;
+    }
     // 屏幕边缘触发的当前应用音量控制：直接锁定前台应用（绝不按屏幕边缘像素命中后台最大化窗口），
     // 并零焦无阻塞异步派发至 WASAPI 引擎，防止边缘滚轮串窗或焦点抖动。
     if (isEdgeTriggered &&
@@ -3463,6 +3492,22 @@ bool GestureEngine::handleWheelGesture(const MouseEvent& event) {
 
     const GestureAction& action = matchedMapping->action;
     const std::string matchedCode = matchedMapping->gestureCode.empty() ? fullCode : matchedMapping->gestureCode;
+    if (action.type == ActionType::None) {
+        LOG_INFO("Wheel gesture matched disabled/no-op action; consumed silently: matchedCode={}, profile={}",
+                 matchedCode, profile->name());
+        if (isTracking) {
+            m_wheelExecutedDuringTracking = true;
+            m_gestureConsumed = true;
+        }
+        if (m_trailOverlayActivated && hasOverlayVisuals()) {
+            auto& trail = GestureTrailOverlay::instance();
+            trail.setRecognized(false);
+            trail.setLiveAction("");
+            trail.endTrail("");
+            m_trailOverlayActivated = false;
+        }
+        return true;
+    }
     LOG_INFO("执行手势动作: gesture={}, matchedCode={}, action={}, profile={}",
              bareCode, matchedCode, action.name, profile->name());
 
@@ -4099,7 +4144,7 @@ uint32_t GestureEngine::computeTriggerMask() const {
                 continue;
             }
             for (const auto& m : prof.getMappings()) {
-                if (!m.enabled) continue;
+                if (!m.enabled || m.action.type == ActionType::None) continue;
                 const std::string upper = toUpperAscii(m.gestureCode);
                 const bool hasEdgePrefix =
                     upper.rfind("TOPEDGE+", 0) == 0 ||

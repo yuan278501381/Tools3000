@@ -55,6 +55,8 @@ struct ClipboardSettings {
     bool plainTextByDefault = false;
     bool captureImages = true;
     bool captureFiles = true;
+    bool dedupEnabled = true;
+    bool promoteOnPaste = false;
     bool hidePinnedInOtherCategories = false;
     bool hideOnBlur = true;
     bool hideOnPaste = true;
@@ -162,7 +164,8 @@ public:
                             bool autoPaste, HWND targetHwnd = nullptr);
 
     // ── 粘贴队列（顺序接力粘贴 / Paste Queue）统一引擎接口 ──
-    static constexpr ULONG_PTR kPasteQueueInjectedTag = 0x54335051u; ///< "T3PQ" 防底层钩子自触发递归
+    static constexpr ULONG_PTR kInternalKeyboardInjectedTag = 0x54334B42u; ///< "T3KB" 通用内部合成按键防自回环签名
+    static constexpr ULONG_PTR kPasteQueueInjectedTag = 0x54335051u;       ///< "T3PQ" 防底层钩子自触发递归
 
     nlohmann::json getPasteQueueStateJson() const;
     PasteQueueSnapshot getPasteQueueSnapshot() const;

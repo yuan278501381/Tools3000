@@ -447,7 +447,7 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
             b.captureHistoryMaxMemoryBytes = 48ULL * kMiB;
             b.inpaintCacheMaxBytes         = 36ULL * kMiB;
             b.inpaintCacheMaxEntries       = 48u;
-            b.ocrWorkerIdleSeconds         = hw.isRemoteSession ? 60 : 240;
+            b.ocrWorkerIdleSeconds         = hw.isRemoteSession ? 60 : 900;
             b.idleTrimCooldownMs           = 90'000ULL;
             b.idlePrivateWsWatermarkBytes  = 18ULL * kMiB;
             b.idleTotalWsWatermarkBytes    = 30ULL * kMiB;
@@ -467,7 +467,7 @@ inline void probeBestGpuAdapter(GpuAdapterClass& outClass, uint64_t& outDedicate
             b.captureHistoryMaxMemoryBytes = 32ULL * kMiB;
             b.inpaintCacheMaxBytes         = 20ULL * kMiB;
             b.inpaintCacheMaxEntries       = 24u;
-            b.ocrWorkerIdleSeconds         = hw.isRemoteSession ? 60 : 180;
+            b.ocrWorkerIdleSeconds         = hw.isRemoteSession ? 60 : 600;
             b.idleTrimCooldownMs           = 60'000ULL;
             b.idlePrivateWsWatermarkBytes  = 14ULL * kMiB;
             b.idleTotalWsWatermarkBytes    = 24ULL * kMiB;
@@ -527,6 +527,15 @@ struct ResourceGovernanceConstants {
     static constexpr uint32_t kGpuiIdleExitSsdHighCapacitySec = 180u;
     static constexpr uint32_t kGpuiIdleExitHddSec             = 600u;
 };
+
+[[nodiscard]] inline constexpr const char* defaultGpuiMemoryPolicyId(MemoryTier tier) noexcept {
+    switch (tier) {
+        case MemoryTier::Constrained:  return "auto_exit";
+        case MemoryTier::HighCapacity:
+        case MemoryTier::Balanced:
+        default:                       return "warm_standby";
+    }
+}
 
 [[nodiscard]] inline constexpr const char* memoryTierToString(MemoryTier tier) noexcept {
     switch (tier) {
@@ -637,6 +646,25 @@ inline bool currentExeDriveRotational() noexcept {
         }
     }();
     return s_exeRotational;
+}
+
+/// 获取应用数据目录所在盘符是否为机械硬盘（进程级单次缓存，避免热路径重复 IOCTL）
+inline bool currentAppDataDriveRotational() noexcept {
+    static const bool s_appDataRotational = []() noexcept {
+        try {
+            return WinUtils::isPathOnRotationalDisk(WinUtils::getAppDataDirectory());
+        } catch (...) {
+            return false;
+        }
+    }();
+    return s_appDataRotational;
+}
+
+/// 按当前主机物理内存档位返回默认 GPUI 内存策略（<=10GB: auto_exit；>=16GB: warm_standby）
+inline const char* currentDefaultGpuiMemoryPolicyId() noexcept {
+    static const char* const s_defaultPolicy =
+        defaultGpuiMemoryPolicyId(computeAdaptiveResourceBudgets(currentHostHardwareSnapshot()).memoryTier);
+    return s_defaultPolicy;
 }
 
 /// 按调用方数据目录精准解析读盘型原生弹窗治理策略（各自传入自身 dataDir，互不耦合）

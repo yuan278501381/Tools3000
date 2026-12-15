@@ -90,6 +90,7 @@ std::string g_CompatTokenPipeName;
 std::wstring g_CompatTokenClientSid;
 bool g_UseKernelServicePipeSddl = false;
 std::string g_IsolatedPortableToken;
+std::wstring g_CustomDbDir;
 
 namespace {
 
@@ -513,6 +514,111 @@ std::wstring expandQueryEnvForClient(
 }  // namespace
 
 std::string WStringToString(const std::wstring& wstr);
+void RequestServiceShutdown();
+void flushHistoryAndSaveSnapshotIfNeeded(bool forceSave);
+
+namespace {
+
+std::filesystem::path getServiceExeDirectory() {
+    std::vector<wchar_t> buffer(MAX_PATH, L'\0');
+    while (buffer.size() <= 32768) {
+        SetLastError(ERROR_SUCCESS);
+        const DWORD copied = GetModuleFileNameW(
+            nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (copied == 0) {
+            return {};
+        }
+        if (copied < buffer.size() - 1 && GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+            return std::filesystem::path(std::wstring(buffer.data(), copied)).parent_path();
+        }
+        if (buffer.size() >= 32768) {
+            return std::filesystem::path(std::wstring(buffer.data(), copied)).parent_path();
+        }
+        buffer.resize(buffer.size() * 2, L'\0');
+    }
+    return {};
+}
+
+std::wstring resolveServiceDbPath() {
+    // CRIT-05: SCM LocalSystem service always keeps its snapshot in its own protected profile directory.
+    if (tools3000::service::pipe_auth::isCurrentProcessLocalSystem()) {
+        return L"";
+    }
+
+    auto makeDbPathInDir = [](const std::filesystem::path& dir) -> std::wstring {
+        if (dir.empty()) return L"";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        return (dir / L"Tools3000.db").wstring();
+    };
+
+    // 1. Explicit --db-dir= argument passed by SearchPlugin (from WinUtils::getAppDataDirectory()).
+    if (!g_CustomDbDir.empty()) {
+        const std::filesystem::path argPath(g_CustomDbDir);
+        if (argPath.is_absolute()) {
+            return makeDbPathInDir(argPath);
+        }
+        spdlog::warn("Ignoring non-absolute --db-dir argument");
+    }
+
+    // 2. TOOLS3000_DATA_ROOT environment variable (aligned with WinUtils::getAppDataDirectory()).
+    const DWORD envLen = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", nullptr, 0);
+    if (envLen > 1) {
+        std::vector<wchar_t> envBuf(envLen, L'\0');
+        const DWORD copied = GetEnvironmentVariableW(L"TOOLS3000_DATA_ROOT", envBuf.data(), envLen);
+        if (copied > 0 && copied < envLen) {
+            const std::filesystem::path envPath(std::wstring(envBuf.data(), copied));
+            if (envPath.is_absolute()) {
+                return makeDbPathInDir(envPath);
+            }
+        }
+    }
+
+    // 3. Standalone portable auto-detection next to Tools3000_Service.exe.
+    const std::filesystem::path exeDir = getServiceExeDirectory();
+    if (!exeDir.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) {
+            return makeDbPathInDir(exeDir / L".tools3000");
+        }
+        ec.clear();
+        if (std::filesystem::is_directory(exeDir / L"data", ec)) {
+            return makeDbPathInDir(exeDir / L"data");
+        }
+        ec.clear();
+        if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) {
+            return makeDbPathInDir(exeDir / L"portable_data");
+        }
+        ec.clear();
+        if (std::filesystem::is_regular_file(exeDir / L"portable.flag", ec) &&
+            !std::filesystem::exists(exeDir / L"unins000.exe", ec)) {
+            return makeDbPathInDir(exeDir / L"data");
+        }
+    }
+
+    return L"";
+}
+
+BOOL WINAPI StandaloneConsoleCtrlHandler(DWORD ctrlType) {
+    switch (ctrlType) {
+        case CTRL_SHUTDOWN_EVENT:
+        case CTRL_LOGOFF_EVENT:
+        case CTRL_CLOSE_EVENT:
+        case CTRL_C_EVENT:
+        case CTRL_BREAK_EVENT:
+            spdlog::info("Standalone service received console control event ({}); flushing search index snapshot.", ctrlType);
+            flushHistoryAndSaveSnapshotIfNeeded(false);
+            RequestServiceShutdown();
+            for (int i = 0; i < 40 && g_SearchIndexReady.load(std::memory_order_acquire); ++i) {
+                Sleep(50);
+            }
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+}  // namespace
 
 bool configurePipeEndpoint(DWORD argc, wchar_t** argv) {
     std::string token;
@@ -520,17 +626,26 @@ bool configurePipeEndpoint(DWORD argc, wchar_t** argv) {
     bool isolatedPortable = false;
     bool hasTokenArg = false;
     bool hasSidArg = false;
+    g_CustomDbDir.clear();
 
     for (DWORD index = 0; index < argc; ++index) {
         const std::wstring_view arg = argv[index] ? argv[index] : L"";
         constexpr std::wstring_view tokenPrefix = L"--pipe-token=";
         constexpr std::wstring_view sidPrefix = L"--client-sid=";
+        constexpr std::wstring_view dbDirPrefix = L"--db-dir=";
         if (arg.starts_with(tokenPrefix)) {
             hasTokenArg = true;
             token = WStringToString(std::wstring(arg.substr(tokenPrefix.size())));
         } else if (arg.starts_with(sidPrefix)) {
             hasSidArg = true;
             sid = std::wstring(arg.substr(sidPrefix.size()));
+        } else if (arg.starts_with(dbDirPrefix)) {
+            g_CustomDbDir = std::wstring(arg.substr(dbDirPrefix.size()));
+            while (g_CustomDbDir.size() >= 2 &&
+                   g_CustomDbDir.front() == L'"' &&
+                   g_CustomDbDir.back() == L'"') {
+                g_CustomDbDir = g_CustomDbDir.substr(1, g_CustomDbDir.size() - 2);
+            }
         } else if (arg == L"--portable-isolated") {
             isolatedPortable = true;
         }
@@ -758,6 +873,24 @@ void handleDeviceHotplugChange() {
 LRESULT CALLBACK HotplugSinkWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     constexpr UINT_PTR kDebounceTimerId = 1;
     switch (msg) {
+        case WM_QUERYENDSESSION:
+            if (!g_RunningAsWindowsService.load(std::memory_order_acquire)) {
+                ShutdownBlockReasonCreate(hwnd, L"Saving Tools3000 search index cache...");
+            }
+            return TRUE;
+        case WM_ENDSESSION:
+            if (wParam != FALSE) {
+                spdlog::info("Service hotplug window received WM_ENDSESSION (lParam=0x{:X}); flushing search index snapshot.",
+                             static_cast<uint64_t>(lParam));
+                flushHistoryAndSaveSnapshotIfNeeded(false);
+                if (!g_RunningAsWindowsService.load(std::memory_order_acquire)) {
+                    ShutdownBlockReasonDestroy(hwnd);
+                }
+                RequestServiceShutdown();
+            } else if (!g_RunningAsWindowsService.load(std::memory_order_acquire)) {
+                ShutdownBlockReasonDestroy(hwnd);
+            }
+            return 0;
         case WM_DEVICECHANGE:
             if (wParam == DBT_DEVICEARRIVAL ||
                 wParam == DBT_DEVICEREMOVECOMPLETE ||
@@ -777,6 +910,9 @@ LRESULT CALLBACK HotplugSinkWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
+            if (!g_RunningAsWindowsService.load(std::memory_order_acquire)) {
+                ShutdownBlockReasonDestroy(hwnd);
+            }
             PostQuitMessage(0);
             return 0;
         default:
@@ -942,6 +1078,7 @@ bool isSystemOrDbOnRotationalHdd() noexcept {
 }
 
 std::atomic<uint64_t> g_LastAutoCompactSnapshotTick{0};
+std::atomic<uint64_t> g_LastSnapshotSavedTick{0};
 
 struct ParserMemoryBreakdown {
     bool allPopulatedVolumesMapped = false;
@@ -1038,9 +1175,42 @@ void scheduleSnapshot(std::vector<std::shared_ptr<MftParser>> parsers, std::stri
     g_SnapshotJob = std::jthread(
         [parsers = std::move(parsers), reason = std::string(reason)](std::stop_token stop) {
             ScopedBackgroundIoMode bgIo;
+            // 若单个慢机械盘扫描超过 30 秒，先为已完成的 SSD 卷落盘一次子集快照，防止中途断电/关机白扫；
+            // 待全部卷完成后再补写完整快照。
+            constexpr uint64_t kPartialSubsetSnapshotDelayMs = 30ULL * 1000ULL;
+            const uint64_t waitStartTick = GetTickCount64();
+            bool partialSubsetSaved = false;
             while (!stop.stop_requested() &&
                    (g_InitialIndexWorkers.load(std::memory_order_acquire) > 0 ||
                     g_DynamicIndexWorkers.load(std::memory_order_acquire) > 0)) {
+                if (!partialSubsetSaved && (GetTickCount64() - waitStartTick) >= kPartialSubsetSnapshotDelayMs) {
+                    const auto rawParsers = toRawParserPointers(parsers);
+                    bool anyReady = false;
+                    for (auto* p : rawParsers) {
+                        if (p && p->isInitialScanDone()) {
+                            anyReady = true;
+                            break;
+                        }
+                    }
+                    if (anyReady) {
+                        partialSubsetSaved = true;
+                        try {
+                            for (auto* p : rawParsers) {
+                                if (p && p->isInitialScanDone()) p->flushPendingUsnChanges();
+                            }
+                            if (tools3000::service::db::DatabaseManager::instance().saveSnapshot(rawParsers)) {
+                                recordPersistedUsns(rawParsers);
+                                g_LastSnapshotSavedTick.store(GetTickCount64(), std::memory_order_release);
+                                spdlog::info("{} partial volume subset snapshot saved while remaining volumes continue scanning",
+                                             reason);
+                            }
+                        } catch (const std::exception& e) {
+                            spdlog::warn("{} partial volume subset snapshot failed: {}", reason, e.what());
+                        } catch (...) {
+                            spdlog::warn("{} partial volume subset snapshot failed with unknown exception", reason);
+                        }
+                    }
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
             try {
@@ -1052,6 +1222,7 @@ void scheduleSnapshot(std::vector<std::shared_ptr<MftParser>> parsers, std::stri
                     const bool ok = tools3000::service::db::DatabaseManager::instance().saveSnapshot(rawParsers);
                     if (ok) {
                         recordPersistedUsns(rawParsers);
+                        g_LastSnapshotSavedTick.store(GetTickCount64(), std::memory_order_release);
                     }
                     spdlog::info("{} database snapshot {}", reason, ok ? "saved" : "failed");
                 }
@@ -1116,6 +1287,7 @@ bool scheduleRebuild() {
                 const auto rawParsers = toRawParserPointers(parsers);
                 if (tools3000::service::db::DatabaseManager::instance().saveSnapshot(rawParsers)) {
                     recordPersistedUsns(rawParsers);
+                    g_LastSnapshotSavedTick.store(GetTickCount64(), std::memory_order_release);
                 }
             }
         } catch (const std::exception& e) {
@@ -1266,6 +1438,7 @@ void flushHistoryAndSaveSnapshotIfNeeded(bool forceSave) {
             const bool saved = tools3000::service::db::DatabaseManager::instance().saveSnapshot(rawParsers);
             if (saved) {
                 recordPersistedUsns(rawParsers);
+                g_LastSnapshotSavedTick.store(GetTickCount64(), std::memory_order_release);
             }
             spdlog::info("Pre-shutdown USN-advance snapshot {}", saved ? "saved" : "skipped/failed");
         } catch (const std::exception& e) {
@@ -1299,14 +1472,56 @@ void MemoryPolicyWatchdogThread() {
             continue;
         }
 
+        const uint64_t nowTick = GetTickCount64();
+        const uint64_t lastTick = g_LastUserActivityTick.load(std::memory_order_acquire);
+        const uint64_t idleMs = (lastTick > 0 && nowTick > lastTick) ? (nowTick - lastTick) : 0ULL;
+
+        // 运行期 USN 游标定期压实（已从 FullResident 的 early-continue 中解耦，覆盖全部内存策略）：
+        // 当用户无查询闲置 >= 60s 且满足冷却期 (5 分钟) 时，若累计 Delta/待合并 USN >= 5000 条、
+        // 存在未映射卷、或距上次成功写盘 >= 20 分钟且存在未落盘 USN 增量，则温和在后台推进快照游标，
+        // 确保长跑多日或异常断电重启时 USN 永不越界。
+        constexpr uint64_t kAutoCompactCooldownMs = 5ULL * 60ULL * 1000ULL;
+        constexpr uint64_t kPeriodicUsnCheckpointIdleGuardMs = 60ULL * 1000ULL;
+        constexpr uint64_t kPeriodicUsnCheckpointIntervalMs = 20ULL * 60ULL * 1000ULL;
+        constexpr size_t kPeriodicUsnCheckpointDeltaThreshold = 5000u;
+        const uint64_t lastCompactTick = g_LastAutoCompactSnapshotTick.load(std::memory_order_acquire);
+        if (idleMs >= kPeriodicUsnCheckpointIdleGuardMs &&
+            (lastCompactTick == 0 || (nowTick >= lastCompactTick && (nowTick - lastCompactTick) >= kAutoCompactCooldownMs))) {
+            const auto parsers = snapshotParsers();
+            const auto rawParsers = toRawParserPointers(parsers);
+            const ParserMemoryBreakdown breakdown = collectParserMemoryBreakdown(parsers);
+            size_t totalPendingUsn = 0;
+            for (const auto& parser : parsers) {
+                if (parser) {
+                    totalPendingUsn += parser->pendingUsnChangeCount();
+                }
+            }
+            const size_t totalPendingOrDelta = breakdown.totalDeltaRecords + totalPendingUsn;
+            const bool usnAdvanced = hasAnyUsnAdvancedSincePersist(rawParsers);
+            const uint64_t lastSavedTick = g_LastSnapshotSavedTick.load(std::memory_order_acquire);
+            const bool saveIntervalElapsed =
+                (lastSavedTick == 0) ||
+                (nowTick >= lastSavedTick && (nowTick - lastSavedTick) >= kPeriodicUsnCheckpointIntervalMs);
+
+            const bool compactForDelta = tools3000::service::ServiceStoragePolicy::shouldCompactDeltaSnapshot(
+                breakdown.totalDeltaRecords, breakdown.anyUnmappedPopulatedVolume);
+            const bool compactForChangeCount = (totalPendingOrDelta >= kPeriodicUsnCheckpointDeltaThreshold);
+            const bool compactForTimeWindow = saveIntervalElapsed && (usnAdvanced || totalPendingOrDelta > 0);
+
+            if (compactForDelta || compactForChangeCount || compactForTimeWindow) {
+                g_LastAutoCompactSnapshotTick.store(nowTick, std::memory_order_release);
+                const char* compactReason = compactForDelta
+                    ? "Idle Delta compact"
+                    : (compactForChangeCount ? "Periodic USN threshold checkpoint" : "Periodic USN interval checkpoint");
+                scheduleSnapshot(parsers, compactReason);
+            }
+        }
+
         const auto mode = static_cast<ServiceMemoryMode>(g_MemoryMode.load(std::memory_order_acquire));
         if (mode == ServiceMemoryMode::FullResident) {
             continue;
         }
 
-        const uint64_t nowTick = GetTickCount64();
-        const uint64_t lastTick = g_LastUserActivityTick.load(std::memory_order_acquire);
-        const uint64_t idleMs = (lastTick > 0 && nowTick > lastTick) ? (nowTick - lastTick) : 0ULL;
         const uint64_t trimThresholdMs = static_cast<uint64_t>(g_IdleTrimMinutes.load(std::memory_order_acquire)) * 60000ULL;
         const uint64_t stopThresholdMs = static_cast<uint64_t>(g_IdleStopMinutes.load(std::memory_order_acquire)) * 60000ULL;
 
@@ -1338,20 +1553,6 @@ void MemoryPolicyWatchdogThread() {
         if (mode == ServiceMemoryMode::IdleTrim) {
             if (shouldRunIdleTrim()) {
                 PerformServiceMemoryTrim();
-            }
-            // 闲置期 Delta 压实：若长时间后台 USN 累积大量 Delta（>= 32768 条）或存在未映射卷，
-            // 按最小 5 分钟冷却期后台合并写出新 EASYDB03 并无缝切回只读 mmap，彻底归零私有堆。
-            constexpr uint64_t kAutoCompactCooldownMs = 5ULL * 60ULL * 1000ULL;
-            const uint64_t lastCompactTick = g_LastAutoCompactSnapshotTick.load(std::memory_order_acquire);
-            if (idleMs >= trimThresholdMs &&
-                (lastCompactTick == 0 || (nowTick >= lastCompactTick && (nowTick - lastCompactTick) >= kAutoCompactCooldownMs))) {
-                const auto parsers = snapshotParsers();
-                const ParserMemoryBreakdown breakdown = collectParserMemoryBreakdown(parsers);
-                if (tools3000::service::ServiceStoragePolicy::shouldCompactDeltaSnapshot(
-                        breakdown.totalDeltaRecords, breakdown.anyUnmappedPopulatedVolume)) {
-                    g_LastAutoCompactSnapshotTick.store(nowTick, std::memory_order_release);
-                    scheduleSnapshot(parsers, "Idle Delta compact");
-                }
             }
         } else if (mode == ServiceMemoryMode::IdleStop) {
             if (idleMs >= stopThresholdMs) {
@@ -1968,6 +2169,7 @@ nlohmann::json ProcessSearchQuery(
                     bool ok = tools3000::service::db::DatabaseManager::instance().saveSnapshot(allParsers);
                     if (ok) {
                         recordPersistedUsns(allParsers);
+                        g_LastSnapshotSavedTick.store(GetTickCount64(), std::memory_order_release);
                     }
                     return {{"success", ok}};
                 }
@@ -3723,7 +3925,10 @@ void IPCServerThread() {
     // Note (`CRIT-05`): RunHistoryManager and SearchHistoryManager are bound per-connection
     // under the authenticated low-privilege client token (`%LOCALAPPDATA%\Tools3000\service_user_data`),
     // never initialized globally under `LocalSystem` in user-writable directories.
-    tools3000::service::db::DatabaseManager::instance().init();
+    const std::wstring resolvedDbPath = resolveServiceDbPath();
+    tools3000::service::db::DatabaseManager::instance().init(resolvedDbPath);
+    spdlog::info("Search index snapshot path initialized: {}",
+                 WStringToString(tools3000::service::db::DatabaseManager::instance().getDbPath()));
 
     g_AcceptBackgroundJobs.store(true, std::memory_order_release);
 
@@ -3803,6 +4008,7 @@ void IPCServerThread() {
 
     if (snapshotLoaded) {
         recordPersistedUsns(rawParsers);
+        g_LastSnapshotSavedTick.store(GetTickCount64(), std::memory_order_release);
         const ParserMemoryBreakdown loadStats = collectParserMemoryBreakdown(initialParsers);
         spdlog::info(
             "Loaded database snapshot from Tools3000.db in {} ms (mapped={} MB, privateIndex={} MB, deltaRecs={}, allMapped={}, needsV3Upgrade={})",
@@ -4110,13 +4316,17 @@ int main(int argc, char** argv) {
         if (wideArgv) LocalFree(wideArgv);
         if (!configured) return 1;
         spdlog::info("Running in debug mode (Console).");
+        g_ShutdownSnapshotFlushed.store(false, std::memory_order_release);
+        SetConsoleCtrlHandler(StandaloneConsoleCtrlHandler, TRUE);
         g_ServiceStopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
         g_IsRunning = true;
         std::thread ipcThread(IPCServerThread);
         std::cout << "Press ENTER to stop..." << std::endl;
         std::cin.get();
+        flushHistoryAndSaveSnapshotIfNeeded(false);
         RequestServiceShutdown();
         if (ipcThread.joinable()) ipcThread.join();
+        SetConsoleCtrlHandler(StandaloneConsoleCtrlHandler, FALSE);
         CloseHandle(g_ServiceStopEvent);
         g_ServiceStopEvent = INVALID_HANDLE_VALUE;
         return 0;
@@ -4137,9 +4347,12 @@ int main(int argc, char** argv) {
             if (wideArgv) LocalFree(wideArgv);
             if (!configured) return 1;
             spdlog::info("Running in standalone background mode (per-user named pipe server).");
+            g_ShutdownSnapshotFlushed.store(false, std::memory_order_release);
+            SetConsoleCtrlHandler(StandaloneConsoleCtrlHandler, TRUE);
             g_ServiceStopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
             g_IsRunning = true;
             IPCServerThread();
+            SetConsoleCtrlHandler(StandaloneConsoleCtrlHandler, FALSE);
             CloseHandle(g_ServiceStopEvent);
             g_ServiceStopEvent = INVALID_HANDLE_VALUE;
             return 0;

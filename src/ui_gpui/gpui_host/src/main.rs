@@ -27,6 +27,7 @@ mod window_shell;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -103,6 +104,120 @@ fn has_flag(flag: &str) -> bool {
     std::env::args().any(|a| a == flag)
 }
 
+/// 搜索窗权威可见性状态机（#232 彻底封死极速连按 Alt+Space 3 处竞态）：
+/// - `desired_visible`: 宿主权威逻辑可见态（不依赖尚未落地的异步 Win32 ShowWindow）；
+/// - `toggle_epoch`: 单调递增版本号，每次显示/隐藏/关闭意图立即递增，所有在途异步复显与首帧揭幕回调
+///   必须强校验 `epoch == current_epoch && desired_visible`，过期任务立即静默作废。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SearchVisibilityGate {
+    desired_visible: bool,
+    toggle_epoch: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchToggleDecision {
+    Show { epoch: u64 },
+    Hide { epoch: u64 },
+}
+
+impl SearchVisibilityGate {
+    fn begin_show(&mut self) -> u64 {
+        self.desired_visible = true;
+        self.toggle_epoch = self.toggle_epoch.wrapping_add(1);
+        self.toggle_epoch
+    }
+
+    fn mark_hidden(&mut self) -> u64 {
+        self.desired_visible = false;
+        self.toggle_epoch = self.toggle_epoch.wrapping_add(1);
+        self.toggle_epoch
+    }
+
+    fn is_show_epoch_current(&self, epoch: u64) -> bool {
+        self.desired_visible && self.toggle_epoch == epoch
+    }
+
+    /// 冷启建窗期间收到新搜索热键时的权威翻转裁决
+    fn decide_while_opening(&mut self, is_toggle: bool, has_payload: bool) -> SearchToggleDecision {
+        if is_toggle && !has_payload && self.desired_visible {
+            SearchToggleDecision::Hide {
+                epoch: self.mark_hidden(),
+            }
+        } else {
+            SearchToggleDecision::Show {
+                epoch: self.begin_show(),
+            }
+        }
+    }
+
+    /// 已建窗状态收到搜索热键时的权威裁决：
+    /// - 以权威逻辑态为主，结合前台实况：
+    ///   1. 逻辑态已要求显示且（尚未真正 ShowWindow 完成 || 正在当前桌面前台 || 处于刚呼出过渡期）-> 隐藏；
+    ///   2. OS 明确证实窗口此刻正在当前桌面前台获焦 -> 隐藏；
+    ///   3. 逻辑态为隐藏，或窗口虽可见但已被其他应用遮挡在后台 -> 显现并聚焦。
+    fn decide_for_existing(
+        &mut self,
+        is_toggle: bool,
+        has_payload: bool,
+        fg_on_current_desktop: bool,
+        visible_now: bool,
+        view_recently_shown: bool,
+    ) -> SearchToggleDecision {
+        if is_toggle && !has_payload {
+            let should_hide = (self.desired_visible
+                && (!visible_now || fg_on_current_desktop || view_recently_shown))
+                || fg_on_current_desktop;
+            if should_hide {
+                return SearchToggleDecision::Hide {
+                    epoch: self.mark_hidden(),
+                };
+            }
+        }
+        SearchToggleDecision::Show {
+            epoch: self.begin_show(),
+        }
+    }
+}
+
+fn is_bare_toggle_search_cmd(cmd: &HostUiCommand) -> bool {
+    matches!(
+        cmd,
+        HostUiCommand::ShowSearch {
+            initial_query: None,
+            folder_scope: None,
+            is_toggle: true,
+        }
+    )
+}
+
+/// 同帧管道 batch 折叠：当搜索窗当前未在前台显现时，将连续无参 `ShowSearch { is_toggle: true }`
+/// 按奇偶精确抵消（偶数次完全抵消 0 复显/0 建窗，奇数次折叠为 1 次），彻底杜绝连发双复显。
+fn coalesce_search_toggle_batch(
+    batch: Vec<HostUiCommand>,
+    search_currently_foreground_or_visible: bool,
+) -> Vec<HostUiCommand> {
+    if search_currently_foreground_or_visible || batch.len() < 2 {
+        return batch;
+    }
+    let mut out: Vec<HostUiCommand> = Vec::with_capacity(batch.len());
+    for cmd in batch {
+        if is_bare_toggle_search_cmd(&cmd)
+            && out.last().is_some_and(is_bare_toggle_search_cmd)
+        {
+            out.pop();
+        } else {
+            out.push(cmd);
+        }
+    }
+    out
+}
+
+fn is_search_show_epoch_current(gate: &Arc<Mutex<SearchVisibilityGate>>, epoch: u64) -> bool {
+    gate.lock()
+        .map(|g| g.is_show_epoch_current(epoch))
+        .unwrap_or(false)
+}
+
 #[derive(Default)]
 struct OpenWindows {
     settings: Option<(AnyWindowHandle, Entity<SettingsAppView>)>,
@@ -114,7 +229,9 @@ struct OpenWindows {
     quicklook: Option<(AnyWindowHandle, Entity<QuickLookAppView>)>,
     opening_settings: bool,
     opening_search: bool,
-    pending_toggle_close_search: bool,
+    search_desired_visible: bool,
+    search_toggle_epoch: u64,
+    search_gate: Arc<Mutex<SearchVisibilityGate>>,
     opening_todo: bool,
     opening_reminder: bool,
     opening_tray: bool,
@@ -132,6 +249,86 @@ struct OpenWindows {
 }
 
 impl OpenWindows {
+    fn sync_search_fields_from_gate(&mut self) {
+        if let Ok(g) = self.search_gate.lock() {
+            self.search_desired_visible = g.desired_visible;
+            self.search_toggle_epoch = g.toggle_epoch;
+        }
+    }
+
+    fn begin_search_show(&mut self) -> u64 {
+        let epoch = self
+            .search_gate
+            .lock()
+            .map(|mut g| g.begin_show())
+            .unwrap_or_else(|_| {
+                self.search_desired_visible = true;
+                self.search_toggle_epoch = self.search_toggle_epoch.wrapping_add(1);
+                self.search_toggle_epoch
+            });
+        self.search_desired_visible = true;
+        self.search_toggle_epoch = epoch;
+        epoch
+    }
+
+    fn mark_search_hidden(&mut self) -> u64 {
+        let epoch = self
+            .search_gate
+            .lock()
+            .map(|mut g| g.mark_hidden())
+            .unwrap_or_else(|_| {
+                self.search_desired_visible = false;
+                self.search_toggle_epoch = self.search_toggle_epoch.wrapping_add(1);
+                self.search_toggle_epoch
+            });
+        self.search_desired_visible = false;
+        self.search_toggle_epoch = epoch;
+        epoch
+    }
+
+    fn decide_search_while_opening(
+        &mut self,
+        is_toggle: bool,
+        has_payload: bool,
+    ) -> SearchToggleDecision {
+        let decision = self
+            .search_gate
+            .lock()
+            .map(|mut g| g.decide_while_opening(is_toggle, has_payload))
+            .unwrap_or(SearchToggleDecision::Show {
+                epoch: self.search_toggle_epoch.wrapping_add(1),
+            });
+        self.sync_search_fields_from_gate();
+        decision
+    }
+
+    fn decide_search_for_existing(
+        &mut self,
+        is_toggle: bool,
+        has_payload: bool,
+        fg_on_current_desktop: bool,
+        visible_now: bool,
+        view_recently_shown: bool,
+    ) -> SearchToggleDecision {
+        let decision = self
+            .search_gate
+            .lock()
+            .map(|mut g| {
+                g.decide_for_existing(
+                    is_toggle,
+                    has_payload,
+                    fg_on_current_desktop,
+                    visible_now,
+                    view_recently_shown,
+                )
+            })
+            .unwrap_or(SearchToggleDecision::Show {
+                epoch: self.search_toggle_epoch.wrapping_add(1),
+            });
+        self.sync_search_fields_from_gate();
+        decision
+    }
+
     fn clear_closed(&mut self, closed_id: WindowId) {
         let mut any_closed = false;
         if self.settings.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
@@ -141,6 +338,7 @@ impl OpenWindows {
         if self.search.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.search = None;
             self.search_hidden_since = None;
+            let _ = self.mark_search_hidden();
             if crate::host_router::is_ipc_connected() {
                 tools3000_ipc_client::call_rpc_fire_and_forget(
                     "quicklook",
@@ -271,6 +469,7 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConf
         if !cfg.keep_search_resident && g.search.is_some() && !is_own_window_visible(TITLE_SEARCH) {
             if let Some((h, _)) = g.search.take() {
                 g.search_hidden_since = None;
+                let _ = g.mark_search_hidden();
                 handles_to_destroy.push(h);
             }
         }
@@ -385,6 +584,7 @@ fn run_memory_governance_tick(
                     if now.duration_since(since) >= delay {
                         if let Some((h, _)) = g.search.take() {
                             g.search_hidden_since = None;
+                            let _ = g.mark_search_hidden();
                             handles_to_destroy.push(h);
                         }
                     }
@@ -524,123 +724,169 @@ fn open_or_focus_search(
     accent: String,
     cx: &mut App,
 ) {
-    let existing = wins.borrow().search.clone();
+    let has_non_empty_query = initial_query.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let has_payload = has_non_empty_query || folder_scope.is_some();
+    let (existing, search_gate) = {
+        let mut g = wins.borrow_mut();
+        g.sync_search_fields_from_gate();
+        (g.search.clone(), g.search_gate.clone())
+    };
     if let Some((handle, view)) = existing {
-        // 世界级热键语义（仅在当前活动虚拟桌面的前台获焦态或首帧呼出过渡期生效，绝不误杀后台或跨桌面窗口）：
+        // 世界级热键语义（结合权威逻辑态 search_desired_visible 与前台实况裁决开关，彻底封死极速连按竞态）：
         //   - 若用户已显式选中结果行 -> 再次按搜索快捷键直接触发 QuickLook 快速预览；
-        //   - 若未选中任何结果行 -> 再次按搜索快捷键立即保存位置并隐藏搜索窗，绝不等待全盘检索完成！
-        let has_non_empty_query = initial_query.as_deref().is_some_and(|s| !s.trim().is_empty());
+        //   - 若未选中任何结果行或上一条复显任务仍在途 -> 立即递增 epoch 作废在途复显并隐藏搜索窗！
         let mut view_recently_shown = false;
         let _ = handle.update(cx, |_, _, cx| {
             view_recently_shown = view.read(cx).is_visible_and_active_toggle_candidate();
         });
         let fg_on_current_desktop = is_search_window_foreground_on_current_desktop(TITLE_SEARCH);
         let visible_now = is_own_window_visible(TITLE_SEARCH);
-        if is_toggle
-            && !has_non_empty_query
-            && (fg_on_current_desktop || (visible_now && view_recently_shown))
-        {
-            let mut handled_as_preview = false;
-            let _ = handle.update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| {
-                    handled_as_preview = v.handle_search_hotkey_when_foreground(window, cx);
-                });
-            });
-            if handled_as_preview {
-                return;
-            }
-            let _ = handle.update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.on_hidden_by_toggle(window, cx));
-            });
-            hide_own_window_by_title(TITLE_SEARCH);
-            sync_gpui_search_state_to_cpp(false);
-            return;
-        }
-        let q_clone = initial_query.clone();
-        let scope_clone = folder_scope.clone();
-        let accent_sync = accent.clone();
-        let view_for_restore = view.clone();
-        if handle
-            .update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| {
-                    // 先锁住位置恢复保护位，防止窗口从隐藏复显前误写盘覆盖用户记忆坐标
-                    v.mark_placement_restoring();
-                    let scope_triggered = if let Some(next_scope) = scope_clone {
-                        v.apply_folder_scope(next_scope, window, cx)
-                    } else {
-                        false
-                    };
-                    v.focus_and_apply_query(q_clone, scope_triggered, window, cx);
-                });
-            })
-            .is_ok()
-        {
-            // 严格脱离 &mut App (AppCell) 借用栈后再执行跨屏定位与窗口几何还原：
-            // 1. 先在隐藏态 1:1 复原记忆坐标与尺寸（0 居中闪烁）；
-            // 2. 再一次性置前显现并解锁位置记忆；
-            // 3. 严防同步 SetWindowPos / ShowWindow 重入 WndProc(WM_SIZE) 被吞导致 SwapChain 变形！
-            let h_async = handle;
-            cx.spawn(async move |cx| {
-                let (_restored, want_max) =
-                    restore_search_window_placement_and_check_maximized(TITLE_SEARCH);
-                let color_changed = window_shell::sync_color_profile_for_window_title(TITLE_SEARCH);
-                reveal_and_focus_own_window_with_maximize(TITLE_SEARCH, want_max);
-                sync_gpui_search_state_to_cpp(true);
-                let _ = cx.update(|cx| {
-                    let _ = h_async.update(cx, |_, window, cx| {
-                        if color_changed {
-                            apply_gpui_theme(dark, &accent_sync, Some(window), cx);
-                        }
-                        view_for_restore.update(cx, |v, cx| {
-                            v.mark_placement_restored();
-                            v.refocus_query_input(window, cx);
+        let decision = wins.borrow_mut().decide_search_for_existing(
+            is_toggle,
+            has_payload,
+            fg_on_current_desktop,
+            visible_now,
+            view_recently_shown,
+        );
+        match decision {
+            SearchToggleDecision::Hide { .. } => {
+                if fg_on_current_desktop || (visible_now && view_recently_shown) {
+                    let mut handled_as_preview = false;
+                    let _ = handle.update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            handled_as_preview = v.handle_search_hotkey_when_foreground(window, cx);
                         });
                     });
+                    if handled_as_preview {
+                        // 作为 QuickLook 预览触发消费了按键，搜索窗继续保持逻辑可见态
+                        let _ = wins.borrow_mut().begin_search_show();
+                        return;
+                    }
+                }
+                let _ = handle.update(cx, |_, window, cx| {
+                    view.update(cx, |v, cx| v.on_hidden_by_toggle(window, cx));
                 });
-            })
-            .detach();
-            return;
+                hide_own_window_by_title(TITLE_SEARCH);
+                sync_gpui_search_state_to_cpp(false);
+                return;
+            }
+            SearchToggleDecision::Show { epoch: req_epoch } => {
+                let q_clone = initial_query.clone();
+                let scope_clone = folder_scope.clone();
+                let accent_sync = accent.clone();
+                let view_for_restore = view.clone();
+                if handle
+                    .update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            // 先锁住位置恢复保护位，防止窗口从隐藏复显前误写盘覆盖用户记忆坐标
+                            v.mark_placement_restoring();
+                            let scope_triggered = if let Some(next_scope) = scope_clone {
+                                v.apply_folder_scope(next_scope, window, cx)
+                            } else {
+                                false
+                            };
+                            v.focus_and_apply_query(q_clone, scope_triggered, window, cx);
+                        });
+                    })
+                    .is_ok()
+                {
+                    // 严格脱离 &mut App (AppCell) 借用栈后再执行跨屏定位与窗口几何还原：
+                    // 1. 先校验 epoch == current_epoch && search_desired_visible，过期任务立即静默作废；
+                    // 2. 在隐藏态 1:1 复原记忆坐标与尺寸（0 居中闪烁）；
+                    // 3. 再次校验 epoch 后一次性置前显现并解锁位置记忆。
+                    let h_async = handle;
+                    let gate_async = search_gate.clone();
+                    cx.spawn(async move |cx| {
+                        if !is_search_show_epoch_current(&gate_async, req_epoch) {
+                            return;
+                        }
+                        let (_restored, want_max) =
+                            restore_search_window_placement_and_check_maximized(TITLE_SEARCH);
+                        let color_changed =
+                            window_shell::sync_color_profile_for_window_title(TITLE_SEARCH);
+                        if !is_search_show_epoch_current(&gate_async, req_epoch) {
+                            return;
+                        }
+                        reveal_and_focus_own_window_with_maximize(TITLE_SEARCH, want_max);
+                        sync_gpui_search_state_to_cpp(true);
+                        let _ = cx.update(|cx| {
+                            if !is_search_show_epoch_current(&gate_async, req_epoch) {
+                                return;
+                            }
+                            let _ = h_async.update(cx, |_, window, cx| {
+                                if color_changed {
+                                    apply_gpui_theme(dark, &accent_sync, Some(window), cx);
+                                }
+                                view_for_restore.update(cx, |v, cx| {
+                                    v.mark_placement_restored();
+                                    v.refocus_query_input(window, cx);
+                                });
+                            });
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+                let mut g = wins.borrow_mut();
+                g.search = None;
+                let _ = g.mark_search_hidden();
+            }
         }
-        wins.borrow_mut().search = None;
     }
     if wins.borrow().opening_search {
-        // 冷启建窗期间用户再次按下 Alt+Space：绝不静默丢弃，记录待关闭意图待首帧完成后秒关！
-        if is_toggle && initial_query.as_deref().map_or(true, |s| s.trim().is_empty()) {
-            let mut g = wins.borrow_mut();
-            g.pending_toggle_close_search = !g.pending_toggle_close_search;
-        }
+        // 冷启建窗期间再次按下 Alt+Space：通过权威状态机直接翻转 desired_visible 并递增 epoch
+        let _ = wins
+            .borrow_mut()
+            .decide_search_while_opening(is_toggle, has_payload);
         return;
     }
-    {
+    let req_epoch = {
         let mut g = wins.borrow_mut();
         g.opening_search = true;
-        g.pending_toggle_close_search = false;
-    }
+        g.begin_search_show()
+    };
 
     let init_folder_scope = folder_scope.flatten();
     let opts = build_search_window_options(TITLE_SEARCH, 980.0, 640.0, cx);
+    let gate_for_view = search_gate.clone();
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
-        cx.new(|cx| SearchAppView::new(initial_query, init_folder_scope, dark, accent, window, cx))
+        cx.new(|cx| {
+            let mut v =
+                SearchAppView::new(initial_query, init_folder_scope, dark, accent, window, cx);
+            let gate_cb = gate_for_view.clone();
+            v.set_on_hidden_callback(Arc::new(move || {
+                if let Ok(mut g) = gate_cb.lock() {
+                    let _ = g.mark_hidden();
+                }
+            }));
+            v
+        })
     });
+    let gate_for_task = search_gate;
     cx.spawn(async move |cx| {
         let res = task.await;
-        let should_close_immediately;
         let pair_opt = {
             let mut guard = wins.borrow_mut();
             guard.opening_search = false;
-            should_close_immediately = guard.pending_toggle_close_search;
-            guard.pending_toggle_close_search = false;
+            guard.sync_search_fields_from_gate();
             if let Ok(pair) = res {
                 let p = pair.clone();
                 guard.search = Some(pair);
                 Some(p)
             } else {
+                let _ = guard.mark_search_hidden();
                 None
             }
         };
         if let Some((handle, view)) = pair_opt {
-            if should_close_immediately {
+            // 读取建窗完成瞬间的权威逻辑态与最新 epoch（完美支持冷启期间 1/2/3 次连续翻转：
+            // 偶数次 -> desired_visible=false 立即静默隐藏；奇数次 -> 以最新 reveal_epoch 进入首帧揭幕校验）
+            let (want_visible_now, reveal_epoch) = gate_for_task
+                .lock()
+                .map(|g| (g.desired_visible, g.toggle_epoch))
+                .unwrap_or((false, req_epoch));
+            if !want_visible_now {
                 let _ = cx.update(|cx| {
                     let _ = handle.update(cx, |_, window, cx| {
                         view.update(cx, |v, cx| v.on_hidden_by_toggle(window, cx));
@@ -653,9 +899,65 @@ fn open_or_focus_search(
             let (_restored, want_max) =
                 restore_search_window_placement_and_check_maximized(TITLE_SEARCH);
             sync_own_window_backdrop_by_title(TITLE_SEARCH, dark, current_surface_material());
+
+            // 冷启建窗等待首帧 GPU 提交（window.on_next_frame）+ 150ms 兜底后再揭幕，
+            // 彻底杜绝首帧闪白/黑底，且揭幕前强校验 reveal_epoch 防止过期任务拉起已取消窗口。
+            let revealed_once = Arc::new(AtomicBool::new(false));
+            let reveal_on_frame_once = revealed_once.clone();
+            let gate_frame = gate_for_task.clone();
+            let handle_frame = handle;
+            let view_frame = view.clone();
+            let _ = cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, _cx| {
+                    window.refresh();
+                    window.on_next_frame(move |_window, cx| {
+                        if reveal_on_frame_once.swap(true, Ordering::AcqRel) {
+                            return;
+                        }
+                        cx.spawn(async move |cx| {
+                            if !is_search_show_epoch_current(&gate_frame, reveal_epoch) {
+                                hide_own_window_by_title(TITLE_SEARCH);
+                                sync_gpui_search_state_to_cpp(false);
+                                return;
+                            }
+                            reveal_and_focus_own_window_with_maximize(TITLE_SEARCH, want_max);
+                            sync_gpui_search_state_to_cpp(true);
+                            let _ = cx.update(|cx| {
+                                if !is_search_show_epoch_current(&gate_frame, reveal_epoch) {
+                                    return;
+                                }
+                                let _ = handle_frame.update(cx, |_, window, cx| {
+                                    view_frame.update(cx, |v, cx| {
+                                        v.mark_placement_restored();
+                                        v.refocus_query_input(window, cx);
+                                    });
+                                });
+                            });
+                        })
+                        .detach();
+                    });
+                });
+            });
+
+            // 150ms 兜底：若隐藏态未触发首帧 VSync 回调，确保窗口仍按时揭幕（同样强校验 reveal_epoch）
+            let gate_fallback = gate_for_task.clone();
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            if revealed_once.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            if !is_search_show_epoch_current(&gate_fallback, reveal_epoch) {
+                hide_own_window_by_title(TITLE_SEARCH);
+                sync_gpui_search_state_to_cpp(false);
+                return;
+            }
             reveal_and_focus_own_window_with_maximize(TITLE_SEARCH, want_max);
             sync_gpui_search_state_to_cpp(true);
             let _ = cx.update(|cx| {
+                if !is_search_show_epoch_current(&gate_fallback, reveal_epoch) {
+                    return;
+                }
                 let _ = handle.update(cx, |_, window, cx| {
                     view.update(cx, |v, cx| {
                         v.mark_placement_restored();
@@ -1455,6 +1757,14 @@ fn main() {
                     if batch.is_empty() {
                         break;
                     }
+                    let search_fg_or_visible = {
+                        let mut g = wins.borrow_mut();
+                        g.sync_search_fields_from_gate();
+                        g.search_desired_visible
+                            || is_own_window_visible(TITLE_SEARCH)
+                            || is_search_window_foreground_on_current_desktop(TITLE_SEARCH)
+                    };
+                    let batch = coalesce_search_toggle_batch(batch, search_fg_or_visible);
                     for cmd in batch {
                         match cmd {
                             HostUiCommand::ShowSettings { page, sub_tab } => {
@@ -1696,7 +2006,7 @@ fn main() {
                                 is_hdd,
                             } => {
                                 let mut g = mem_loop.borrow_mut();
-                                g.policy = GpuiMemoryPolicy::from_id(&policy);
+                                g.policy = GpuiMemoryPolicy::from_id_or_default(&policy, g.memory_tier);
                                 g.keep_search_resident = keep_search_resident;
                                 g.is_hdd = is_hdd;
                             }
@@ -1717,4 +2027,118 @@ fn main() {
             })
             .detach();
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bare_toggle_cmd() -> HostUiCommand {
+        HostUiCommand::ShowSearch {
+            initial_query: None,
+            folder_scope: None,
+            is_toggle: true,
+        }
+    }
+
+    #[test]
+    fn search_visibility_gate_prevents_stale_async_reveal_after_rapid_double_toggle() {
+        let mut gate = SearchVisibilityGate::default();
+        assert!(!gate.desired_visible);
+        assert_eq!(gate.toggle_epoch, 0);
+
+        // 1. 隐藏态首次按 Alt+Space -> 期望显现，获取 epoch = 1
+        let d1 = gate.decide_for_existing(true, false, false, false, false);
+        assert_eq!(d1, SearchToggleDecision::Show { epoch: 1 });
+        assert!(gate.is_show_epoch_current(1));
+
+        // 2. 异步复显尚未落地 (visible_now = false) 时极速连按第二次 Alt+Space -> 权威逻辑态直接翻转隐藏
+        let d2 = gate.decide_for_existing(true, false, false, false, false);
+        assert_eq!(d2, SearchToggleDecision::Hide { epoch: 2 });
+        assert!(!gate.desired_visible);
+        // 第 1 次在途异步复显闭包校验 epoch = 1 立即失效作废
+        assert!(!gate.is_show_epoch_current(1));
+
+        // 3. 再次按 Alt+Space -> 正常重新显现 (epoch = 3)
+        let d3 = gate.decide_for_existing(true, false, false, false, false);
+        assert_eq!(d3, SearchToggleDecision::Show { epoch: 3 });
+        assert!(gate.is_show_epoch_current(3));
+
+        // 4. 失焦/ESC/叉号触发隐藏同步 -> desired_visible 复位且 epoch 递增，旧任务立刻作废
+        let e4 = gate.mark_hidden();
+        assert_eq!(e4, 4);
+        assert!(!gate.desired_visible);
+        assert!(!gate.is_show_epoch_current(3));
+    }
+
+    #[test]
+    fn search_visibility_gate_handles_opening_toggles_and_background_refocus() {
+        let mut gate = SearchVisibilityGate::default();
+        // 冷启建窗中连续翻转：开 -> 关 -> 开
+        let open_epoch = gate.begin_show();
+        assert_eq!(open_epoch, 1);
+        assert_eq!(
+            gate.decide_while_opening(true, false),
+            SearchToggleDecision::Hide { epoch: 2 }
+        );
+        assert!(!gate.is_show_epoch_current(open_epoch));
+        assert_eq!(
+            gate.decide_while_opening(true, false),
+            SearchToggleDecision::Show { epoch: 3 }
+        );
+        assert!(gate.is_show_epoch_current(3));
+
+        // 窗口固定可见但被其他软件遮挡在后台 (visible=true, fg=false, recently_shown=false)：
+        // 按 Alt+Space 必须裁决为 Show 重新拉回前台而非误隐藏
+        assert_eq!(
+            gate.decide_for_existing(true, false, false, true, false),
+            SearchToggleDecision::Show { epoch: 4 }
+        );
+
+        // 窗口在前台获焦时按 Alt+Space -> 裁决为 Hide
+        assert_eq!(
+            gate.decide_for_existing(true, false, true, true, false),
+            SearchToggleDecision::Hide { epoch: 5 }
+        );
+
+        // 带显式查询参数时始终 Show，绝不误隐藏
+        let _ = gate.begin_show();
+        assert!(matches!(
+            gate.decide_for_existing(true, true, true, true, true),
+            SearchToggleDecision::Show { .. }
+        ));
+    }
+
+    #[test]
+    fn coalesce_search_toggle_batch_cancels_even_pairs_and_preserves_odd_and_payloads() {
+        // 隐藏态同帧连续 2 条无参 toggle -> 完全抵消为空
+        let pair = coalesce_search_toggle_batch(vec![bare_toggle_cmd(), bare_toggle_cmd()], false);
+        assert!(pair.is_empty());
+
+        // 隐藏态同帧连续 3 条无参 toggle -> 折叠为 1 条
+        let triple = coalesce_search_toggle_batch(
+            vec![bare_toggle_cmd(), bare_toggle_cmd(), bare_toggle_cmd()],
+            false,
+        );
+        assert_eq!(triple.len(), 1);
+
+        // 带 query 的 ShowSearch 绝不被抵消
+        let with_query = coalesce_search_toggle_batch(
+            vec![
+                HostUiCommand::ShowSearch {
+                    initial_query: Some("cargo".into()),
+                    folder_scope: None,
+                    is_toggle: true,
+                },
+                bare_toggle_cmd(),
+            ],
+            false,
+        );
+        assert_eq!(with_query.len(), 2);
+
+        // 前台可见态不提前抵消（交给状态机结合 QuickLook 预览语义裁决）
+        let fg_pair =
+            coalesce_search_toggle_batch(vec![bare_toggle_cmd(), bare_toggle_cmd()], true);
+        assert_eq!(fg_pair.len(), 2);
+    }
 }

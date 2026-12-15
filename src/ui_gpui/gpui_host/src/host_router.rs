@@ -288,11 +288,16 @@ fn handle_envelope(env: HostEnvelope) {
             });
         }
         (_, "setMemoryPolicy") => {
+            let default_policy = crate::memory_governor::GpuiMemoryPolicy::default_for_tier(
+                crate::memory_governor::detect_host_memory_tier(),
+            )
+            .as_str();
             let policy = env
                 .payload
                 .get("policy")
                 .and_then(Value::as_str)
-                .unwrap_or("warm_standby")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(default_policy)
                 .to_string();
             let keep_search_resident = env
                 .payload

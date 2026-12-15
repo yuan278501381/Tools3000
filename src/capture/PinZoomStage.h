@@ -77,7 +77,9 @@ struct PinZoomStageFrameParams {
     float dpiScale = 1.0f;
     bool focused = true;
     bool clickThrough = false;
+    bool showShadow = true;
     int groupId = 0;
+    HWND ownerHwnd = nullptr;
     std::wstring badgeText;
 };
 
@@ -486,7 +488,27 @@ public:
         return true;
     }
 
-    /// 显示舞台至最顶层（不抢焦点）并启动 VSync 节拍器
+    /// 解析缩放舞台相对 Z-Order 锚点：锚定于原 PinWindow 上方紧邻的窗口之后，
+    /// 避免滚轮缩放底层贴图时硬编码 HWND_TOPMOST 反压更高层级的其他贴图。
+    static HWND resolveStageInsertAfter(HWND stageHwnd, HWND ownerHwnd) noexcept {
+        if (!ownerHwnd || !IsWindow(ownerHwnd)) {
+            return HWND_TOPMOST;
+        }
+        HWND prev = GetWindow(ownerHwnd, GW_HWNDPREV);
+        int guard = 0;
+        while (prev && prev == stageHwnd && guard++ < 16) {
+            prev = GetWindow(prev, GW_HWNDPREV);
+        }
+        if (!prev || !IsWindow(prev)) {
+            return HWND_TOPMOST;
+        }
+        if ((GetWindowLongPtrW(prev, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
+            return HWND_TOPMOST;
+        }
+        return prev;
+    }
+
+    /// 按原 PinWindow 相对 Z-Order 显示舞台（不抢焦点、不反压更高贴图）并启动 VSync 节拍器
     bool beginSession(const PinZoomStageFrameParams& firstFrame) {
         if (!m_hwnd || !m_d2dContext || !m_swapChain || !m_dcompDevice || !m_dcompVisual) {
             return false;
@@ -509,8 +531,9 @@ public:
             return false;
         }
 
+        const HWND insertAfter = resolveStageInsertAfter(m_hwnd, firstFrame.ownerHwnd);
         SetWindowPos(
-            m_hwnd, HWND_TOPMOST,
+            m_hwnd, insertAfter,
             m_bounds.left, m_bounds.top, m_bounds.width, m_bounds.height,
             SWP_NOACTIVATE | SWP_SHOWWINDOW);
         m_visible = true;
@@ -549,8 +572,8 @@ public:
         m_d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
         m_d2dContext->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
 
-        // 1. 轻柔外阴影（贴合系统 CS_DROPSHADOW 悬浮质感，仅 2 次快速填充）
-        if (m_sharedBrush && opacity > 0.25f) {
+        // 1. 轻柔外阴影（贴合系统悬浮质感，受 showShadow 独立开关控制）
+        if (frame.showShadow && m_sharedBrush && opacity > 0.25f) {
             const float shScale = opacity;
             const D2D1_RECT_F outerSh = D2D1::RectF(
                 localLeft - 3.0f, localTop - 1.0f, localRight + 3.0f, localBottom + 5.0f);

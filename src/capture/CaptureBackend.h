@@ -69,6 +69,44 @@ void setCaptureBackendFactoryForTesting(CaptureBackendFactory factory);
 /// (e.g. during a UAC elevation prompt or Win+L lock screen transition).
 bool isDesktopTemporarilyInaccessible() noexcept;
 
+/// Per-monitor HDR display descriptor discovered via DXGI 1.6 and DisplayConfig.
+struct HdrDisplayInfo {
+    std::wstring deviceName;
+    RECT desktopRect{};
+    float sdrWhiteNits = 240.0f;
+    bool isHdr = false;
+};
+
+/// Enumerates active displays currently running in an HDR color space (PQ / scRGB)
+/// together with each display's Windows SDR white level in nits.
+/// Returns an empty vector with near-zero overhead when no display is in HDR mode.
+std::vector<HdrDisplayInfo> enumerateHdrDisplays();
+
+/// Portable IEEE-754 binary16 (FP16) to single-precision float conversion (x64 & ARM64).
+float halfFloatToFloat(std::uint16_t bits) noexcept;
+
+/// Tone maps a row of linear scRGB FP16 pixels (R16G16B16A16_FLOAT) into sRGB BGRA8,
+/// normalized by sdrWhiteNits / 80.0 with highlight-preserving filmic compression.
+void toneMapScRgbFp16RowToBgra8(
+    const std::uint16_t* srcRgba16f,
+    std::uint8_t* dstBgra8,
+    int pixelCount,
+    float sdrWhiteNits,
+    bool hasHdrHighlights = true) noexcept;
+
+/// Captures active HDR monitors via IDXGIOutput5::DuplicateOutput1 (R16G16B16A16_FLOAT),
+/// tone maps each HDR monitor using its real SDR white level, and writes the result into
+/// the corresponding sub-rectangles of a virtual-desktop BGRA8 buffer.
+/// Non-HDR monitors remain untouched (0 overhead on SDR-only systems).
+bool captureHdrDisplaysIntoVirtualBgra(
+    std::uint8_t* dstBgra,
+    int dstWidth,
+    int dstHeight,
+    int dstStride,
+    int virtualOriginX,
+    int virtualOriginY,
+    std::uint32_t acquireTimeoutMs = 120u);
+
 }  // namespace tools3000::capture
 
 #endif  // TOOLS3000_CAPTURE_CAPTUREBACKEND_H

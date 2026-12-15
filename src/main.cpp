@@ -59,6 +59,7 @@
 #include "core/utils/WinCallbackGuard.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/QuickLookSelectionProvider.h"
+#include "core/utils/QuickLookCompatPipeServer.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/ElevationPolicy.h"
 #include "core/config/ConfigManager.h"
@@ -1867,14 +1868,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
             if (!gpui.isConnected()) return;
             auto& cfg = tools3000::core::ConfigManager::instance();
-            const std::string policy = cfg.get<std::string>("/general/gpuiMemoryPolicy", "auto_exit");
+            const std::string policy = cfg.get<std::string>(
+                "/general/gpuiMemoryPolicy",
+                tools3000::core::currentDefaultGpuiMemoryPolicyId());
             const bool keepSearch = cfg.get<bool>("/search/keepWindowResident", false);
-            bool isHdd = false;
-            try {
-                isHdd = tools3000::core::WinUtils::isPathOnRotationalDisk(
-                    tools3000::core::WinUtils::getAppDataDirectory());
-            } catch (...) {
-            }
+            const bool isHdd = tools3000::core::currentAppDataDriveRotational() ||
+                               tools3000::core::currentHostHardwareSnapshot().systemDriveRotational;
             (void)gpui.sendCommand("*", "setMemoryPolicy", {
                 {"policy", policy},
                 {"keepSearchResident", keepSearch},
@@ -2140,10 +2139,66 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             : cfg.get<bool>("/quicklook/enabled", false);
         g_quickLookEnabled.store(quickLookEnabled, std::memory_order_release);
         tools3000::core::QuickLookSelectionRegistry::instance().reloadFromConfig();
+        auto& qlCompatPipe = tools3000::core::QuickLookCompatPipeServer::instance();
+        qlCompatPipe.setMessageCallback([](const tools3000::core::QuickLookPipeMessage& msg) {
+            if (!g_quickLookEnabled.load(std::memory_order_acquire)) {
+                return;
+            }
+            tools3000::core::MainThreadDispatcher::instance().post([msg]() {
+                if (!g_quickLookEnabled.load(std::memory_order_acquire)) {
+                    return;
+                }
+                auto& ql = tools3000::ui::QuickLookWindow::instance();
+                switch (msg.command) {
+                    case tools3000::core::QuickLookPipeCommand::Toggle: {
+                        if (ql.isVisible()) {
+                            const std::wstring cur = ql.currentFilePath();
+                            if (msg.path.empty() || (!cur.empty() && _wcsicmp(cur.c_str(), msg.path.c_str()) == 0)) {
+                                ql.hide();
+                                return;
+                            }
+                        }
+                        if (!msg.path.empty()) {
+                            ql.show(msg.path);
+                        }
+                        break;
+                    }
+                    case tools3000::core::QuickLookPipeCommand::Switch:
+                        if (ql.isVisible() && !msg.path.empty()) {
+                            ql.previewFile(msg.path);
+                        }
+                        break;
+                    case tools3000::core::QuickLookPipeCommand::Invoke:
+                        if (!msg.path.empty()) {
+                            ql.show(msg.path);
+                        }
+                        break;
+                    case tools3000::core::QuickLookPipeCommand::RunAndClose:
+                        if (!msg.path.empty()) {
+                            tools3000::core::WinUtils::openFile(msg.path);
+                        }
+                        ql.hide();
+                        break;
+                    case tools3000::core::QuickLookPipeCommand::Close:
+                    case tools3000::core::QuickLookPipeCommand::Forget:
+                    case tools3000::core::QuickLookPipeCommand::Quit:
+                        ql.hide();
+                        break;
+                    default:
+                        break;
+                }
+            });
+        });
+        if (quickLookEnabled) {
+            (void)qlCompatPipe.start(false);
+        }
         tools3000::core::EventBus::instance().subscribe<tools3000::core::QuickLookStateChangedEvent>(
             [](const tools3000::core::QuickLookStateChangedEvent& e) {
                 g_quickLookEnabled.store(e.enabled, std::memory_order_release);
-                if (!e.enabled) {
+                if (e.enabled) {
+                    (void)tools3000::core::QuickLookCompatPipeServer::instance().start(false);
+                } else {
+                    tools3000::core::QuickLookCompatPipeServer::instance().stop();
                     tools3000::core::MainThreadDispatcher::instance().post([]() {
                         tools3000::ui::QuickLookWindow::instance().destroy();
                     });
@@ -4887,6 +4942,13 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                         });
                         return true;
                     }
+                    const HWND fgForSpace = GetForegroundWindow();
+                    if (tools3000::core::QuickLookCompatPipeServer::instance().isRunning() &&
+                        tools3000::core::QuickLookSelectionRegistry::isCoodeskerDesktopTakeover(fgForSpace)) {
+                        // 酷呆桌面 (Coodesker) 通过 Native-x64.dll 主动向 QuickLook 兼容管道推送精确路径，
+                        // 此处放行 VK_SPACE 避免钩子截胡导致永远停留在旧的 SWC_DESKTOP 选中项。
+                        return false;
+                    }
                     if (tools3000::core::QuickLookSelectionRegistry::instance().canHandleForegroundFast()) {
                         tools3000::core::MainThreadDispatcher::instance().postDeferred([]() {
                             const auto res = tools3000::core::QuickLookSelectionRegistry::instance()
@@ -4896,13 +4958,17 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                                 tools3000::ui::QuickLookWindow::instance().show(res.filePath);
                             } else if (res.status == tools3000::core::QuickLookResolveStatus::TextInputFocused) {
                                 // WPF / 现代自绘文件管理器重命名或搜索过滤输入框获焦：
-                                // 注入带 LLKHF_INJECTED 标识的原生空格脉冲，100% 归还空格输入且绝不重入钩子
+                                // 注入带内部魔术标签的原生空格脉冲，100% 归还空格输入且绝不重入钩子
                                 INPUT spaceInputs[2]{};
                                 spaceInputs[0].type = INPUT_KEYBOARD;
                                 spaceInputs[0].ki.wVk = VK_SPACE;
+                                spaceInputs[0].ki.dwExtraInfo =
+                                    tools3000::core::KeyboardHook::kInternalKeyboardExtraInfoTag;
                                 spaceInputs[1].type = INPUT_KEYBOARD;
                                 spaceInputs[1].ki.wVk = VK_SPACE;
                                 spaceInputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+                                spaceInputs[1].ki.dwExtraInfo =
+                                    tools3000::core::KeyboardHook::kInternalKeyboardExtraInfoTag;
                                 SendInput(2, spaceInputs, sizeof(INPUT));
                             }
                         });
@@ -5252,6 +5318,7 @@ void shutdownSubsystems() {
     tools3000::ui::SettingsWindow::instance().destroy();
     tools3000::ui::SearchWindow::instance().destroy();
     tools3000::ui::destroyAllClipboardPopupHosts();
+    tools3000::core::QuickLookCompatPipeServer::instance().stop();
     tools3000::ui::QuickLookWindow::instance().destroy();
     tools3000::ui::TrayWindow::instance().destroy();
     tools3000::ui::NativeSuperPanelHost::instance().destroy();

@@ -10,17 +10,19 @@
 //   4. 零裸英文错误泄漏：统一将后端错误码翻译为清晰自然的中文指引。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::animation::ease_out_cubic;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Icon, IconName};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, hsla, linear_color_stop, linear_gradient, point, pulsating_between, px, rgb,
-    Animation, AnimationExt as _, AnyElement, Bounds, BoxShadow, Div, ElementId, FontWeight, Hsla,
-    InteractiveElement, IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, Div, ElementId, FontWeight,
+    Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement as _, PathBuilder, Pixels,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
@@ -1736,6 +1738,549 @@ pub fn closing_motto_banner(quote: impl Into<SharedString>, pal: GpuiPalette) ->
         .child(faded_hairline_rule(peak, false))
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+// 全仓统一「离线手动下载直链展示 + 本地导入校验热重载」纯数据驱动原语 (SSOT)
+// ═════════════════════════════════════════════════════════════════════════════
+
+/// 单个模型文件的镜像直链描述（对接后端 `downloadManifest.packs[].files[].urls[]`）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfflineModelMirrorLink {
+    pub label: String,
+    pub host: String,
+    pub url: String,
+}
+
+/// 单个规范模型文件条目（对接后端 `downloadManifest.packs[].files[]`）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfflineModelFileSpec {
+    pub file_name: String,
+    pub expected_bytes: u64,
+    pub min_bytes: u64,
+    pub installed: bool,
+    pub urls: Vec<OfflineModelMirrorLink>,
+}
+
+/// 离线模型包规格（对接后端 `downloadManifest.packs[]`）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfflineModelPackSpec {
+    pub pack_id: String,
+    pub pack_title: String,
+    pub target_dir: String,
+    pub installed: bool,
+    pub files: Vec<OfflineModelFileSpec>,
+}
+
+/// 离线模型面板交互回调集合（纯回调解耦，不反向依赖任何业务视图）
+pub struct OfflineModelPanelActions {
+    pub on_copy_url: Rc<dyn Fn(String, &mut Window, &mut App)>,
+    pub on_open_url: Rc<dyn Fn(String, &mut Window, &mut App)>,
+    pub on_copy_all_urls: Rc<dyn Fn(String, &mut Window, &mut App)>,
+    pub on_import_files: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_import_folder: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_rescan: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_open_dir: Rc<dyn Fn(String, &mut Window, &mut App)>,
+}
+
+/// 将预期文件字节数格式化为清晰的约略体积字符串（如 `~73.1 MB`、`~512 KB`）
+pub fn format_expected_model_size(bytes: u64) -> String {
+    if bytes == 0 {
+        return "体积未知".to_string();
+    }
+    const MIB: f64 = 1024.0 * 1024.0;
+    const KIB: f64 = 1024.0;
+    if bytes >= 1024 * 1024 {
+        format!("~{:.1} MB", (bytes as f64) / MIB)
+    } else if bytes >= 1024 {
+        format!("~{:.0} KB", (bytes as f64) / KIB)
+    } else {
+        format!("~{bytes} B")
+    }
+}
+
+/// 从后端 `downloadManifest` JSON 统一解析全部离线模型包清单
+pub fn parse_offline_model_manifest(manifest: &serde_json::Value) -> Vec<OfflineModelPackSpec> {
+    let default_target_dir = manifest
+        .get("targetDir")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let Some(packs_arr) = manifest.get("packs").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(packs_arr.len());
+    for pack in packs_arr {
+        let pack_id = pack
+            .get("packId")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if pack_id.is_empty() {
+            continue;
+        }
+        let pack_title = pack
+            .get("packTitle")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(&pack_id)
+            .to_string();
+        let target_dir = pack
+            .get("targetDir")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| default_target_dir.clone());
+        let installed = pack
+            .get("installed")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let files = pack
+            .get("files")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|f| {
+                        let file_name = f
+                            .get("fileName")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if file_name.is_empty() {
+                            return None;
+                        }
+                        let expected_bytes = f
+                            .get("expectedBytes")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0);
+                        let min_bytes = f
+                            .get("minBytes")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0);
+                        let file_installed = f
+                            .get("installed")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        let urls = f
+                            .get("urls")
+                            .and_then(serde_json::Value::as_array)
+                            .map(|uarr| {
+                                uarr.iter()
+                                    .filter_map(|u| {
+                                        let url = u
+                                            .get("url")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("")
+                                            .trim()
+                                            .to_string();
+                                        if url.is_empty() {
+                                            return None;
+                                        }
+                                        let host = u
+                                            .get("host")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("")
+                                            .trim()
+                                            .to_string();
+                                        let label = u
+                                            .get("label")
+                                            .and_then(serde_json::Value::as_str)
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                            .map(String::from)
+                                            .unwrap_or_else(|| {
+                                                if !host.is_empty() {
+                                                    host.clone()
+                                                } else {
+                                                    "镜像直链".to_string()
+                                                }
+                                            });
+                                        Some(OfflineModelMirrorLink { label, host, url })
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        Some(OfflineModelFileSpec {
+                            file_name,
+                            expected_bytes,
+                            min_bytes,
+                            installed: file_installed,
+                            urls,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        out.push(OfflineModelPackSpec {
+            pack_id,
+            pack_title,
+            target_dir,
+            installed,
+            files,
+        });
+    }
+    out
+}
+
+/// 按 `packId` 从后端 `downloadManifest` 中精准查找单个离线模型包
+pub fn find_offline_pack_spec(
+    manifest: &serde_json::Value,
+    pack_id: &str,
+) -> Option<OfflineModelPackSpec> {
+    parse_offline_model_manifest(manifest)
+        .into_iter()
+        .find(|p| p.pack_id.eq_ignore_ascii_case(pack_id))
+}
+
+/// 汇总当前模型包的全部真实直链文本（带文件注释头，方便粘贴到浏览器或批量下载器）
+pub fn collect_offline_pack_urls_text(pack: &OfflineModelPackSpec) -> String {
+    let mut lines = Vec::new();
+    for file in &pack.files {
+        if file.urls.is_empty() {
+            continue;
+        }
+        lines.push(format!(
+            "# {} ({})",
+            file.file_name,
+            format_expected_model_size(file.expected_bytes)
+        ));
+        for mirror in &file.urls {
+            lines.push(mirror.url.clone());
+        }
+    }
+    lines.join("\n")
+}
+
+/// 全仓统一「离线手动下载直链展示 + 本地导入校验热重载」可复用面板原语
+///
+/// 对标 VS Code / Umi-OCR / Blender 离线安装体验：
+///   1. 展示规范文件名 + 预计体积 + 已就绪/待下载状态徽章；
+///   2. 展示全部真实镜像直链（ModelScope CN / HF-Mirror / 备源），长 URL 截断防溢出并悬停全文 Tooltip，
+///      每条配「复制链接」与「浏览器打开」；
+///   3. 底部统一工具栏提供「复制全部链接」「导入本地文件 / 压缩包 (.onnx/.zip)」「导入文件夹」
+///      「重新扫描目录」「打开模型目录」。
+pub fn offline_model_manifest_panel(
+    id_prefix: impl Into<String>,
+    pack: &OfflineModelPackSpec,
+    is_narrow: bool,
+    pal: GpuiPalette,
+    actions: OfflineModelPanelActions,
+) -> Div {
+    let prefix = id_prefix.into();
+    let total_files = pack.files.len();
+    let ready_files = pack.files.iter().filter(|f| f.installed).count();
+    let all_urls_text = collect_offline_pack_urls_text(pack);
+    let has_any_url = !all_urls_text.is_empty();
+    let target_dir = pack.target_dir.clone();
+
+    let copy_all_cb = actions.on_copy_all_urls.clone();
+    let import_files_cb = actions.on_import_files.clone();
+    let import_folder_cb = actions.on_import_folder.clone();
+    let rescan_cb = actions.on_rescan.clone();
+    let open_dir_cb = actions.on_open_dir.clone();
+
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .p(px(12.0))
+        .rounded(px(R_CARD))
+        .bg(pal.surface_elevated)
+        .border_1()
+        .border_color(pal.border_hairline)
+        .gap(px(10.0))
+        // ── 顶部标题栏：说明 + 文件就绪计数 ──
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(8.0))
+                .child(
+                    h_flex()
+                        .gap(px(6.0))
+                        .items_center()
+                        .min_w_0()
+                        .child(lucide_svg("link", 13.5).text_color(pal.accent_text))
+                        .child(
+                            div()
+                                .text_size(px(TYPE_CAPTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_primary)
+                                .child("离线手动下载直链与本地导入"),
+                        ),
+                )
+                .child(status_pill(
+                    if total_files > 0 && ready_files == total_files {
+                        pal.success
+                    } else if ready_files > 0 {
+                        pal.accent
+                    } else {
+                        pal.warning
+                    },
+                    format!("{ready_files}/{total_files} 文件已就绪"),
+                    pal,
+                )),
+        )
+        // ── 目标存放目录（截断防溢出 + 悬停全文） ──
+        .when(!target_dir.is_empty(), |col| {
+            col.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(5.0))
+                    .items_center()
+                    .child(lucide_svg("folder", 12.5).text_color(pal.text_muted))
+                    .child(
+                        truncated_text_with_tooltip(
+                            SharedString::from(format!("{prefix}-target-dir")),
+                            format!("目标目录：{target_dir}"),
+                            TYPE_CAPTION,
+                            FontWeight::MEDIUM,
+                            pal.text_muted,
+                        )
+                        .flex_1()
+                        .font_family(cached_mono_font_family()),
+                    ),
+            )
+        })
+        // ── 规范文件与镜像直链清单 ──
+        .child(if pack.files.is_empty() {
+            div()
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(R_CONTROL))
+                .bg(pal.surface_bg)
+                .border_1()
+                .border_color(pal.border_hairline)
+                .text_size(px(TYPE_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(pal.text_muted)
+                .child("联机状态就绪后将自动展示官方镜像直链；您也可直接点击下方按钮导入已下载的 .onnx / .zip 模型包。")
+                .into_any_element()
+        } else {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(8.0))
+                .children(pack.files.iter().enumerate().map(|(fi, file)| {
+                    let size_lbl = format_expected_model_size(file.expected_bytes);
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .p(px(10.0))
+                        .rounded(px(R_CONTROL))
+                        .bg(pal.surface_bg)
+                        .border_1()
+                        .border_color(if file.installed {
+                            pal.accent_border
+                        } else {
+                            pal.border_hairline
+                        })
+                        .gap(px(7.0))
+                        // 文件名 + 预计体积 + 就绪状态
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(R_CHIP))
+                                                .bg(pal.control_track)
+                                                .border_1()
+                                                .border_color(pal.border_hairline)
+                                                .font_family(cached_mono_font_family())
+                                                .text_size(px(TYPE_CAPTION))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
+                                                .child(file.file_name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(TYPE_CAPTION))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .tabular_nums()
+                                                .text_color(pal.text_muted)
+                                                .child(size_lbl),
+                                        ),
+                                )
+                                .child(if file.installed {
+                                    status_pill(pal.success, "已就绪", pal)
+                                } else {
+                                    status_pill(pal.warning, "待下载", pal)
+                                }),
+                        )
+                        // 全部真实镜像直链列表
+                        .children(file.urls.iter().enumerate().map(|(ui, mirror)| {
+                            let url_copy = mirror.url.clone();
+                            let url_open = mirror.url.clone();
+                            let on_copy = actions.on_copy_url.clone();
+                            let on_open = actions.on_open_url.clone();
+                            let row = div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .when(is_narrow, |d| d.flex_col().items_stretch())
+                                .when(!is_narrow, |d| d.flex_row().items_center())
+                                .gap(px(6.0))
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .rounded(px(R_CHIP))
+                                .bg(pal.surface_elevated)
+                                .border_1()
+                                .border_color(pal.border_hairline)
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(micro_tag(mirror.label.clone(), ui == 0, pal))
+                                        .child(
+                                            truncated_text_with_tooltip(
+                                                SharedString::from(format!(
+                                                    "{prefix}-f{fi}-u{ui}-txt"
+                                                )),
+                                                mirror.url.clone(),
+                                                TYPE_CAPTION,
+                                                FontWeight::MEDIUM,
+                                                pal.text_secondary,
+                                            )
+                                            .flex_1()
+                                            .font_family(cached_mono_font_family()),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "{prefix}-f{fi}-u{ui}-cp"
+                                            )))
+                                            .outline()
+                                            .h(px(BTN_H_COMPACT))
+                                            .px(px(8.0))
+                                            .rounded(px(R_CONTROL))
+                                            .icon(t3k_btn_icon("copy"))
+                                            .label("复制链接")
+                                            .on_click(move |_, window, cx| {
+                                                on_copy(url_copy.clone(), window, cx);
+                                            }),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "{prefix}-f{fi}-u{ui}-open"
+                                            )))
+                                            .outline()
+                                            .h(px(BTN_H_COMPACT))
+                                            .px(px(8.0))
+                                            .rounded(px(R_CONTROL))
+                                            .icon(t3k_btn_icon("external-link"))
+                                            .label("浏览器打开")
+                                            .on_click(move |_, window, cx| {
+                                                on_open(url_open.clone(), window, cx);
+                                            }),
+                                        ),
+                                );
+                            row
+                        }))
+                }))
+                .into_any_element()
+        })
+        // ── 底部统一离线导入工具栏 ──
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .pt(px(2.0))
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .when(has_any_url, |bar| {
+                    let payload_all = all_urls_text.clone();
+                    bar.child(
+                        Button::new(SharedString::from(format!("{prefix}-copy-all")))
+                            .outline()
+                            .h(px(BTN_H_COMPACT))
+                            .px(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .icon(t3k_btn_icon("copy"))
+                            .label("复制全部链接")
+                            .on_click(move |_, window, cx| {
+                                copy_all_cb(payload_all.clone(), window, cx);
+                            }),
+                    )
+                })
+                .child(
+                    Button::new(SharedString::from(format!("{prefix}-import-files")))
+                        .primary()
+                        .h(px(BTN_H_COMPACT))
+                        .px(px(10.0))
+                        .rounded(px(R_CONTROL))
+                        .icon(t3k_btn_icon("upload"))
+                        .label("导入本地文件 / 压缩包 (.onnx/.zip)")
+                        .on_click(move |_, window, cx| {
+                            import_files_cb(window, cx);
+                        }),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("{prefix}-import-folder")))
+                        .outline()
+                        .h(px(BTN_H_COMPACT))
+                        .px(px(9.0))
+                        .rounded(px(R_CONTROL))
+                        .icon(t3k_btn_icon("folder-input"))
+                        .label("导入文件夹")
+                        .on_click(move |_, window, cx| {
+                            import_folder_cb(window, cx);
+                        }),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("{prefix}-rescan")))
+                        .outline()
+                        .h(px(BTN_H_COMPACT))
+                        .px(px(9.0))
+                        .rounded(px(R_CONTROL))
+                        .icon(t3k_btn_icon("refresh-cw"))
+                        .label("重新扫描目录")
+                        .on_click(move |_, window, cx| {
+                            rescan_cb(window, cx);
+                        }),
+                )
+                .when(!target_dir.is_empty(), |bar| {
+                    let dir_arg = target_dir.clone();
+                    bar.child(
+                        Button::new(SharedString::from(format!("{prefix}-open-dir")))
+                            .ghost()
+                            .h(px(BTN_H_COMPACT))
+                            .px(px(9.0))
+                            .rounded(px(R_CONTROL))
+                            .icon(t3k_btn_icon("folder-open"))
+                            .label("打开模型目录")
+                            .on_click(move |_, window, cx| {
+                                open_dir_cb(dir_arg.clone(), window, cx);
+                            }),
+                    )
+                }),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1850,5 +2395,54 @@ mod tests {
                 assert!(peak.s >= 0.14 && peak.s <= 0.52);
             }
         }
+    }
+
+    #[test]
+    fn offline_model_manifest_parser_and_size_formatter_handle_real_backend_payload() {
+        let raw = serde_json::json!({
+            "targetDir": "C:\\Users\\Demo\\AppData\\Local\\Tools3000\\models\\ocr",
+            "packs": [
+                {
+                    "packId": "server_enhance",
+                    "packTitle": "PP-OCRv6 Server High-Precision",
+                    "targetDir": "C:\\Users\\Demo\\AppData\\Local\\Tools3000\\models\\ocr",
+                    "installed": false,
+                    "files": [
+                        {
+                            "fileName": "ch_PP-OCRv5_rec_server_infer.onnx",
+                            "expectedBytes": 76_650_000_u64,
+                            "minBytes": 50_000_000_u64,
+                            "installed": false,
+                            "urls": [
+                                {
+                                    "label": "ModelScope CN",
+                                    "host": "modelscope.cn",
+                                    "url": "https://modelscope.cn/models/example/server.onnx"
+                                },
+                                {
+                                    "label": "HF-Mirror CN",
+                                    "host": "hf-mirror.com",
+                                    "url": "https://hf-mirror.com/example/server.onnx"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let pack = find_offline_pack_spec(&raw, "server_enhance").expect("server_enhance pack");
+        assert_eq!(pack.files.len(), 1);
+        assert_eq!(pack.files[0].file_name, "ch_PP-OCRv5_rec_server_infer.onnx");
+        assert_eq!(pack.files[0].urls.len(), 2);
+        assert_eq!(pack.files[0].urls[0].label, "ModelScope CN");
+        assert_eq!(format_expected_model_size(76_650_000), "~73.1 MB");
+        assert_eq!(format_expected_model_size(524_288), "~512 KB");
+        assert_eq!(format_expected_model_size(0), "体积未知");
+
+        let all_urls = collect_offline_pack_urls_text(&pack);
+        assert!(all_urls.contains("ch_PP-OCRv5_rec_server_infer.onnx"));
+        assert!(all_urls.contains("https://modelscope.cn/models/example/server.onnx"));
+        assert!(all_urls.contains("https://hf-mirror.com/example/server.onnx"));
     }
 }

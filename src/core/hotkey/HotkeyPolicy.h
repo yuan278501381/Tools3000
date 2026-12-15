@@ -45,7 +45,8 @@ inline bool hotkeyLooksExternallyConflicted(bool hasKey, bool armed, bool regist
 /// 1. 严禁截胡锁屏 Win+L 与系统 SAS Ctrl+Alt+Del；
 /// 2. 截获所有带 Win 键组合、动作录制模式下的 Ctrl+Esc / Ctrl+Shift+Esc / Alt+Tab / Alt+Esc；
 /// 3. 截获 PrintScreen (VK_SNAPSHOT) 的任意修饰组合（Windows/Chromium 常丢 KeyDown 且易被 Win11 截图工具抢占）；
-/// 4. 截获无修饰键时的安全独立功能键（F1~F24 / Pause / ScrollLock / 小键盘算符 / 媒体键，排除 Esc / Backspace / 字母数字）。
+/// 4. 截获 Ctrl+Space 与 Alt+Space（早于 Windows IME/TSF 与窗口系统菜单原子截获，免疫输入法切换劫持）；
+/// 5. 截获无修饰键时的安全独立功能键（F1~F24 / Pause / ScrollLock / 小键盘算符 / 媒体键，排除 Esc / Backspace / 字母数字）。
 inline bool shouldNativeCaptureHotkeyDown(
     DWORD vk,
     bool hasCtrl,
@@ -67,10 +68,13 @@ inline bool shouldNativeCaptureHotkeyDown(
          ((vk == VK_TAB || vk == VK_ESCAPE) && hasAlt && !hasCtrl));
 
     const bool isPrintScreenCombo = (vk == VK_SNAPSHOT);
+    const bool isSpaceSystemCombo =
+        (vk == VK_SPACE && !hasWin) &&
+        ((hasCtrl && !hasAlt) || (hasAlt && !hasCtrl));
     const bool isSoloSafeFunctionKey =
         (!hasCtrl && !hasAlt && !hasShift && !hasWin) && soloSafeWithoutMods;
 
-    return hasWin || isSystemActionCombo || isPrintScreenCombo || isSoloSafeFunctionKey;
+    return hasWin || isSystemActionCombo || isPrintScreenCombo || isSpaceSystemCombo || isSoloSafeFunctionKey;
 }
 
 }  // namespace tools3000::core

@@ -389,8 +389,21 @@ public:
         if (inFlight) m_ocrReady.store(false, std::memory_order_release);
     }
 
-    /// 激活并获取当前贴图窗口的键盘焦点（确保快捷键如旋转 R / 1 / 2 等即时生效）
+    /// 激活并获取当前贴图窗口的键盘焦点并置前至贴图池顶部（显式点击/创建/切换时调用）
     void focusWindow();
+
+    /// 仅切换键盘焦点以响应悬停快捷键与滚轮缩放，绝不调用 BringWindowToTop 或改写贴图 Z-Order
+    void focusWindowPreserveZOrder();
+
+    /// 贴图阴影独立开关（#247）：与边框样式彻底解耦，支持全局配置与单张贴图即时切换
+    static void setGlobalShowShadow(bool show);
+    static bool globalShowShadow();
+    void setShowShadow(bool show);
+    bool showShadow() const;
+
+    /// 维护双层 Z-Order 池不变量：[悬浮工具栏] > [所有贴图本体] > [所有贴图外扩投影/光环]
+    static void syncPinZOrderPool(HWND raisedPinHwnd = nullptr) noexcept;
+    static HWND findLowestVisiblePinHwnd() noexcept;
 
     /// 设置鼠标穿透（点透）。开启后窗口忽略所有鼠标事件，透传到下层窗口。
     void setClickThrough(bool enable);
@@ -478,6 +491,7 @@ private:
     SIZE computeFoldCapsuleSize(float dpiScale);
     void applySharpWindowCorners();
     void updateWindowCornerRegion();
+    void focusWindowInternal(bool raiseZOrder);
     void render();
     void onExternalFloatingBarHoverEnter();
     void onExternalFloatingBarHoverLeave();
@@ -534,6 +548,8 @@ private:
     POINT m_pressStartClientPt{};
     bool m_dragThresholdExceeded = false;
     bool m_clickThrough = false;
+    bool m_showShadow = true;
+    bool m_suppressZOrderRaise = false;
     bool m_focused = false;  // 选中态（键盘焦点）：显示高亮边框，可按 Esc 隐藏
     int m_historyBrowseIndex = 0;  // 获焦状态下时光机翻页游标 (0=最新, 1=上一张...)
     bool m_inverted = false;

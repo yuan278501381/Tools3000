@@ -5,12 +5,12 @@
 //   - L0 活跃期瘦身：离开重图页/隐藏搜索窗立即释放 RenderImage 纹理与历史缩略图；
 //   - L1 单窗隐藏精准回收：隐藏浮窗（托盘/超级面板/提醒/非驻留搜索）超时后真正
 //     `window.remove_window()` 销毁 D3D11 SwapChain，立省 20~45 MB/窗；
-//   - L2 双模式共存（用户自选，与 SystemResourceProfile 硬件画像联动）：
-//       * WarmStandby（默认推荐 · 极速热待命）：关闭窗口后自动销毁空闲窗释放全部 D3D11
-//         SwapChain 帧缓冲并执行工作集软修剪，仅留 ~10~18 MB 空壳换取右键托盘与 Alt+Space
-//         永久 15ms 级瞬弹；
-//       * AutoExit（极客省内存 · 智能退场归零）：全窗归零后 SSD 45s / HDD 10min 优雅
-//         退出进程，后台内存彻底归 0.0 MB（托盘/热键/待办提醒守护仍由 2MB 主引擎承接）；
+//   - L2 双模式共存（按主机硬件档位自动推荐默认策略，同时支持用户随时切换）：
+//       * Constrained (<=10GB) 默认 AutoExit（智能退场归零）：全窗归零后 SSD 45s / HDD 10min
+//         优雅退出进程，后台内存彻底归 0.0 MB（托盘/热键/待办提醒守护仍由 2MB 主引擎承接）；
+//       * Balanced (16~24GB) & HighCapacity (>=28GB) 默认 WarmStandby（极速热待命）：关闭窗口后
+//         自动销毁空闲窗释放全部 D3D11 SwapChain 帧缓冲并执行工作集软修剪，仅留 ~10~18 MB 空壳
+//         换取托盘右键、设置中心与 Alt+Space 永久 15ms 级瞬弹；用户亦可在性能页随时切回 AutoExit；
 //   - L3 一键显式修剪：响应性能页「立即释放闲置内存」即时清缓存 + 销毁隐藏浮窗 + 修剪。
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -82,22 +82,37 @@ pub fn detect_host_memory_tier() -> MemoryTier {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpuiMemoryPolicy {
-    /// 智能退场归零（极客省内存）：全部窗口关闭/销毁且静置达标后进程优雅退出（0 MB）
+    /// 智能退场归零（<=10GB 内存档位默认）：全部窗口关闭/销毁且静置达标后进程优雅退出（0 MB）
     AutoExit,
-    /// 极速热待命（默认推荐）：销毁空闲窗释放显存帧缓冲后保留 ~10~18 MB 空壳进程（15ms 级瞬弹）
+    /// 极速热待命（16GB+ 内存档位默认）：销毁空闲窗释放显存帧缓冲后保留 ~10~18 MB 空壳进程（15ms 级瞬弹）
     WarmStandby,
 }
 
 impl GpuiMemoryPolicy {
-    pub fn from_id(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "warm_standby" | "standby" | "resident" => Self::WarmStandby,
-            _ => Self::AutoExit,
+    /// 按主机物理内存档位返回默认推荐策略：
+    /// - `Constrained` (<=10GB)：默认 `AutoExit`（极致省内存，全窗关闭后彻底归 0 MB）；
+    /// - `Balanced` (16~24GB) 与 `HighCapacity` (>=28GB)：默认 `WarmStandby`（~10~18MB 换取永久 15ms 瞬弹）。
+    pub const fn default_for_tier(tier: MemoryTier) -> Self {
+        match tier {
+            MemoryTier::Constrained => Self::AutoExit,
+            MemoryTier::Balanced | MemoryTier::HighCapacity => Self::WarmStandby,
         }
     }
 
-    #[cfg(test)]
-    pub fn as_str(self) -> &'static str {
+    pub fn from_id_or_default(raw: &str, tier: MemoryTier) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "warm_standby" | "standby" | "resident" => Self::WarmStandby,
+            "auto_exit" | "exit" | "zero" => Self::AutoExit,
+            _ => Self::default_for_tier(tier),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn from_id(raw: &str) -> Self {
+        Self::from_id_or_default(raw, detect_host_memory_tier())
+    }
+
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::AutoExit => "auto_exit",
             Self::WarmStandby => "warm_standby",
@@ -113,14 +128,20 @@ pub struct GpuiMemoryConfig {
     pub memory_tier: MemoryTier,
 }
 
-impl Default for GpuiMemoryConfig {
-    fn default() -> Self {
+impl GpuiMemoryConfig {
+    pub const fn default_for_tier(memory_tier: MemoryTier) -> Self {
         Self {
-            policy: GpuiMemoryPolicy::AutoExit,
+            policy: GpuiMemoryPolicy::default_for_tier(memory_tier),
             keep_search_resident: false,
             is_hdd: false,
-            memory_tier: detect_host_memory_tier(),
+            memory_tier,
         }
+    }
+}
+
+impl Default for GpuiMemoryConfig {
+    fn default() -> Self {
+        Self::default_for_tier(detect_host_memory_tier())
     }
 }
 
@@ -208,20 +229,53 @@ mod tests {
 
     #[test]
     fn gpui_memory_policy_respects_ssd_hdd_tier_and_dual_mode_budgets() {
-        // 默认策略：智能退场归零（全窗关闭后 45s/90s/180s 内保持 15ms 热复用，超期优雅退出归 0.0 MB）
-        let default_cfg = GpuiMemoryConfig {
-            memory_tier: MemoryTier::Balanced,
-            ..Default::default()
-        };
-        assert_eq!(default_cfg.policy, GpuiMemoryPolicy::AutoExit);
-        assert_eq!(default_cfg.popup_idle_destroy_delay(), Duration::from_secs(45));
-        assert_eq!(default_cfg.quicklook_idle_destroy_delay(), Duration::from_secs(45));
-        assert_eq!(default_cfg.search_idle_destroy_delay(), Some(Duration::from_secs(180)));
-        assert_eq!(default_cfg.zero_window_exit_delay(), Some(Duration::from_secs(90)));
+        // 按硬件档位自适应默认策略：
+        // <=10GB (Constrained) 默认 AutoExit；16~24GB (Balanced) 与 >=28GB (HighCapacity) 默认 WarmStandby
+        assert_eq!(
+            GpuiMemoryPolicy::default_for_tier(MemoryTier::Constrained),
+            GpuiMemoryPolicy::AutoExit
+        );
+        assert_eq!(
+            GpuiMemoryPolicy::default_for_tier(MemoryTier::Balanced),
+            GpuiMemoryPolicy::WarmStandby
+        );
+        assert_eq!(
+            GpuiMemoryPolicy::default_for_tier(MemoryTier::HighCapacity),
+            GpuiMemoryPolicy::WarmStandby
+        );
+        assert_eq!(
+            GpuiMemoryPolicy::from_id_or_default("", MemoryTier::Constrained),
+            GpuiMemoryPolicy::AutoExit
+        );
+        assert_eq!(
+            GpuiMemoryPolicy::from_id_or_default("auto", MemoryTier::Balanced),
+            GpuiMemoryPolicy::WarmStandby
+        );
 
-        // 显式选择「智能退场归零」时：按 8GB / 16GB / 32GB+ 与 HDD 精确分层
+        let constrained_default = GpuiMemoryConfig::default_for_tier(MemoryTier::Constrained);
+        assert_eq!(constrained_default.policy, GpuiMemoryPolicy::AutoExit);
+        assert_eq!(
+            constrained_default.zero_window_exit_delay(),
+            Some(Duration::from_secs(45))
+        );
+
+        let balanced_default = GpuiMemoryConfig::default_for_tier(MemoryTier::Balanced);
+        assert_eq!(balanced_default.policy, GpuiMemoryPolicy::WarmStandby);
+        assert_eq!(balanced_default.popup_idle_destroy_delay(), Duration::from_secs(45));
+        assert_eq!(balanced_default.quicklook_idle_destroy_delay(), Duration::from_secs(45));
+        assert_eq!(
+            balanced_default.search_idle_destroy_delay(),
+            Some(Duration::from_secs(180))
+        );
+        assert_eq!(balanced_default.zero_window_exit_delay(), None);
+
+        let high_default = GpuiMemoryConfig::default_for_tier(MemoryTier::HighCapacity);
+        assert_eq!(high_default.policy, GpuiMemoryPolicy::WarmStandby);
+        assert_eq!(high_default.zero_window_exit_delay(), None);
+
+        // 用户在任意档位均可显式切回「智能退场归零」：按 8GB / 16GB / 32GB+ 与 HDD 精确分层
         let ssd_8g = GpuiMemoryConfig {
-            policy: GpuiMemoryPolicy::from_id("auto_exit"),
+            policy: GpuiMemoryPolicy::from_id_or_default("auto_exit", MemoryTier::Constrained),
             keep_search_resident: false,
             is_hdd: false,
             memory_tier: MemoryTier::Constrained,
@@ -229,12 +283,14 @@ mod tests {
         assert_eq!(ssd_8g.zero_window_exit_delay(), Some(Duration::from_secs(45)));
 
         let ssd_16g = GpuiMemoryConfig {
+            policy: GpuiMemoryPolicy::from_id_or_default("auto_exit", MemoryTier::Balanced),
             memory_tier: MemoryTier::Balanced,
             ..ssd_8g
         };
         assert_eq!(ssd_16g.zero_window_exit_delay(), Some(Duration::from_secs(90)));
 
         let ssd_32g = GpuiMemoryConfig {
+            policy: GpuiMemoryPolicy::from_id_or_default("auto_exit", MemoryTier::HighCapacity),
             memory_tier: MemoryTier::HighCapacity,
             ..ssd_8g
         };
@@ -252,7 +308,7 @@ mod tests {
         assert_eq!(hdd_auto.zero_window_exit_delay(), Some(Duration::from_secs(600)));
 
         let warm_resident = GpuiMemoryConfig {
-            policy: GpuiMemoryPolicy::from_id("warm_standby"),
+            policy: GpuiMemoryPolicy::from_id_or_default("warm_standby", MemoryTier::Constrained),
             keep_search_resident: true,
             is_hdd: false,
             memory_tier: MemoryTier::HighCapacity,

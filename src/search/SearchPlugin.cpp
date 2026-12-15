@@ -611,6 +611,18 @@ static bool ensureSearchServiceRunning() {
         if (g_forcePortableService) {
             cmd += L" --portable-isolated";
         }
+        const std::filesystem::path appDataDir = tools3000::core::WinUtils::getAppDataDirectory();
+        if (!appDataDir.empty()) {
+            std::wstring dbDirStr = appDataDir.wstring();
+            while (dbDirStr.size() > 3 && (dbDirStr.back() == L'\\' || dbDirStr.back() == L'/')) {
+                dbDirStr.pop_back();
+            }
+            // 防御盘符根目录末尾反斜杠在 CommandLineToArgvW 中转义闭合双引号
+            if (!dbDirStr.empty() && dbDirStr.back() == L'\\') {
+                dbDirStr.push_back(L'\\');
+            }
+            cmd += L" --db-dir=\"" + dbDirStr + L"\"";
+        }
         if (CreateProcessW(serviceExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
                            CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, exeDir.c_str(), &si, &pi)) {
             g_serviceSpawnedByUs.store(true);

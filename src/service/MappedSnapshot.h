@@ -23,6 +23,8 @@
 #include <string>
 #include <vector>
 
+class MftParser;
+
 namespace tools3000::service {
 
 struct StoredFileRecord;
@@ -78,10 +80,12 @@ struct alignas(8) DbVolumeDirectoryV3 {
     uint64_t asciiPoolOffset = 0;
     uint64_t widePoolOffset = 0;
     uint64_t volumeFlags = 0;
-    uint64_t reserved2 = 0;
+    uint64_t usnJournalId = 0;  // 复用原 reserved2 槽位持久化 NTFS UsnJournalID（旧快照为 0 保持兼容）
     uint64_t reserved3[2] = {};
 };
 static_assert(sizeof(DbVolumeDirectoryV3) == 128, "DbVolumeDirectoryV3 must remain 128 bytes");
+static_assert(offsetof(DbVolumeDirectoryV3, usnJournalId) == 104,
+              "DbVolumeDirectoryV3::usnJournalId must occupy original reserved2 slot");
 
 struct alignas(4) MappedPinyinEntry {
     uint32_t initialsOffset = 0;
@@ -128,6 +132,9 @@ struct MappedVolumeBaseline {
 
     uint64_t mappedBytes = 0;
 
+    /// 从父映射文件目录项读取该卷持久化的 NTFS UsnJournalID（旧快照为 0）
+    inline uint64_t usnJournalId() const noexcept;
+
     bool valid() const noexcept {
         return owner != nullptr &&
                (recordCount == 0 || (records != nullptr && hashSlots != nullptr && hashSlotCount > 0));
@@ -169,6 +176,33 @@ public:
     const std::wstring& filePath() const noexcept { return m_filePath; }
     size_t volumeCount() const noexcept { return m_volumes.size(); }
 
+    /// 按目录索引提取该卷持久化的 NTFS UsnJournalID（旧快照为 0）
+    uint64_t volumeUsnJournalIdAt(size_t index) const noexcept {
+        return (index < m_volumes.size()) ? m_volumes[index].usnJournalId : 0ULL;
+    }
+
+    /// 按盘符（大小写不敏感）提取该卷持久化的 NTFS UsnJournalID（旧快照为 0）
+    uint64_t volumeUsnJournalId(char driveLetter) const noexcept {
+        auto toUpperAscii = [](uint16_t raw) noexcept -> char {
+            if (raw > 0x7Fu) return 0;
+            const unsigned char ch = static_cast<unsigned char>(raw);
+            if (ch >= 'a' && ch <= 'z') return static_cast<char>(ch - ('a' - 'A'));
+            if (ch >= 'A' && ch <= 'Z') return static_cast<char>(ch);
+            return 0;
+        };
+        const char target = (driveLetter == 0)
+            ? '\0'
+            : toUpperAscii(static_cast<unsigned char>(driveLetter));
+        if (driveLetter != 0 && target == 0) return 0ULL;
+        for (const auto& dir : m_volumes) {
+            const char entryDrive = (dir.driveLetter == 0) ? '\0' : toUpperAscii(dir.driveLetter);
+            if (entryDrive == target) {
+                return dir.usnJournalId;
+            }
+        }
+        return 0ULL;
+    }
+
     /// 按盘符（大小写不敏感）提取该卷的只读零拷贝基线视图
     bool getVolumeBaseline(char driveLetter, MappedVolumeBaseline& outView) const noexcept;
 
@@ -186,5 +220,19 @@ private:
     snapshot_v3::DbHeaderV3 m_header{};
     std::vector<snapshot_v3::DbVolumeDirectoryV3> m_volumes;
 };
+
+inline uint64_t MappedVolumeBaseline::usnJournalId() const noexcept {
+    return owner ? owner->volumeUsnJournalId(driveLetter) : 0ULL;
+}
+
+/// 判定快照记录的 UsnJournalID 与当前卷实时 UsnJournalID 是否发生重建不匹配（旧快照 0 保持兼容）
+inline constexpr bool shouldRebuildForUsnJournalIdMismatch(
+    uint64_t savedJournalId,
+    uint64_t currentJournalId) noexcept {
+    return savedJournalId != 0ULL && savedJournalId != currentJournalId;
+}
+
+/// 查询 MftParser 实例当前已知的 NTFS UsnJournalID（由 MftParser.cpp 实现）
+uint64_t getMftParserUsnJournalId(const MftParser* parser) noexcept;
 
 }  // namespace tools3000::service

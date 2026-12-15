@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cwctype>
 #include <deque>
 #include <fstream>
 #include <memory>
@@ -1456,6 +1457,287 @@ AiInpaintModelStatus AiInpaintEngine::getModelStatus() const {
         st.state = "not_installed";
     }
     return st;
+}
+
+namespace {
+
+std::wstring toLowerInpaintW(std::wstring s) {
+    for (auto& ch : s) {
+        ch = static_cast<wchar_t>(std::towlower(ch));
+    }
+    return s;
+}
+
+std::wstring escapeInpaintPsSingleQuoted(const std::wstring& value) {
+    std::wstring escaped;
+    escaped.reserve(value.size() + 8);
+    for (wchar_t ch : value) {
+        if (ch == L'\'') {
+            escaped += L"''";
+        } else if (ch == L'\r' || ch == L'\n' || ch == L'\0') {
+            continue;
+        } else {
+            escaped.push_back(ch);
+        }
+    }
+    return escaped;
+}
+
+bool extractInpaintZipToTempDir(const std::filesystem::path& zipPath, const std::filesystem::path& destDir, std::string& outErr) {
+    std::error_code ec;
+    std::filesystem::create_directories(destDir, ec);
+    if (ec) {
+        outErr = "failed to create temp folder for zip extraction";
+        return false;
+    }
+    const std::wstring srcEsc = escapeInpaintPsSingleQuoted(zipPath.wstring());
+    const std::wstring dstEsc = escapeInpaintPsSingleQuoted(destDir.wstring());
+    std::wstring cmdLine =
+        L"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "
+        L"\"Expand-Archive -LiteralPath '" + srcEsc + L"' -DestinationPath '" + dstEsc + L"' -Force\"";
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        outErr = "failed to launch powershell archive extractor";
+        return false;
+    }
+    const DWORD waitRes = WaitForSingleObject(pi.hProcess, 120000);
+    DWORD exitCode = 1;
+    if (waitRes == WAIT_OBJECT_0) {
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (waitRes != WAIT_OBJECT_0 || exitCode != 0) {
+        outErr = "failed to extract zip archive";
+        return false;
+    }
+    return true;
+}
+
+void collectInpaintOnnxFiles(const std::filesystem::path& dir, int maxDepth, std::vector<std::filesystem::path>& outFiles) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir, ec) || ec) return;
+    std::filesystem::recursive_directory_iterator it(
+        dir, std::filesystem::directory_options::skip_permission_denied, ec);
+    std::filesystem::recursive_directory_iterator end;
+    while (!ec && it != end) {
+        if (it.depth() > maxDepth) {
+            it.disable_recursion_pending();
+        } else {
+            std::error_code fEc;
+            if (it->is_regular_file(fEc) && !fEc) {
+                if (toLowerInpaintW(it->path().extension().wstring()) == L".onnx") {
+                    outFiles.push_back(it->path());
+                }
+            }
+        }
+        it.increment(ec);
+    }
+}
+
+} // namespace
+
+nlohmann::json AiInpaintEngine::buildOfflineDownloadManifestJson() const {
+    bool installed = false;
+    const auto dir = resolveModelDirectory(&installed);
+    const std::string targetDirUtf8 = tools3000::core::WinUtils::wstringToUtf8(dir.wstring());
+    const std::string fileNameUtf8 = tools3000::core::WinUtils::wstringToUtf8(std::wstring(kInpaintModelFileName));
+
+    nlohmann::json urls = nlohmann::json::array();
+    for (const wchar_t* wideUrl : kInpaintModelUrls) {
+        if (!wideUrl || wcslen(wideUrl) == 0) continue;
+        const std::string urlUtf8 = tools3000::core::WinUtils::wstringToUtf8(wideUrl);
+        const std::string host = tools3000::core::net::ResilientModelDownloader::extractUrlHostUtf8(wideUrl);
+        std::string label = host;
+        if (host.find("hf-mirror.com") != std::string::npos) {
+            label = "HF-Mirror CN";
+        } else if (host.find("huggingface.co") != std::string::npos) {
+            label = "HuggingFace Global";
+        }
+        urls.push_back({
+            {"label", label},
+            {"host", host},
+            {"url", urlUtf8},
+        });
+    }
+
+    nlohmann::json fileEntry = {
+        {"fileName", fileNameUtf8},
+        {"aliases", nlohmann::json::array({"migan_512_places2.onnx"})},
+        {"expectedBytes", kInpaintModelExpectedBytes},
+        {"minBytes", kInpaintModelMinValidBytes},
+        {"installed", installed},
+        {"urls", std::move(urls)},
+    };
+
+    nlohmann::json pack = {
+        {"packId", "ai_inpaint_migan_512"},
+        {"packTitle", "MI-GAN 512 AI Inpaint"},
+        {"targetDir", targetDirUtf8},
+        {"installed", installed},
+        {"files", nlohmann::json::array({std::move(fileEntry)})},
+    };
+
+    return {
+        {"targetDir", targetDirUtf8},
+        {"packs", nlohmann::json::array({std::move(pack)})},
+    };
+}
+
+bool AiInpaintEngine::importOfflineFiles(const std::vector<std::wstring>& sourcePaths, std::string& outError) {
+    outError.clear();
+    if (m_downloading.load(std::memory_order_acquire)) {
+        outError = "AI inpaint model download is currently in progress.";
+        return false;
+    }
+    if (sourcePaths.empty()) {
+        outError = "No input file, folder, or zip archive was provided.";
+        return false;
+    }
+
+    std::vector<std::filesystem::path> candidateOnnxFiles;
+    std::vector<std::filesystem::path> tempExtractDirs;
+    struct TempDirCleaner {
+        std::vector<std::filesystem::path>& dirs;
+        ~TempDirCleaner() {
+            for (const auto& d : dirs) {
+                std::error_code ec;
+                std::filesystem::remove_all(d, ec);
+            }
+        }
+    } tempCleaner{tempExtractDirs};
+
+    bool singleExplicitFile = (sourcePaths.size() == 1);
+    for (const auto& rawPath : sourcePaths) {
+        if (rawPath.empty()) continue;
+        std::filesystem::path p(rawPath);
+        std::error_code ec;
+        if (!std::filesystem::exists(p, ec) || ec) continue;
+        if (std::filesystem::is_directory(p, ec) && !ec) {
+            singleExplicitFile = false;
+            collectInpaintOnnxFiles(p, /*maxDepth=*/2, candidateOnnxFiles);
+        } else if (std::filesystem::is_regular_file(p, ec) && !ec) {
+            const std::wstring ext = toLowerInpaintW(p.extension().wstring());
+            if (ext == L".onnx") {
+                candidateOnnxFiles.push_back(p);
+            } else if (ext == L".zip") {
+                singleExplicitFile = false;
+                std::error_code tmpEc;
+                const auto tempRoot = std::filesystem::temp_directory_path(tmpEc);
+                if (tmpEc || tempRoot.empty()) continue;
+                const auto extractDir = tempRoot /
+                    (L"t3k_inpaint_import_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+                     std::to_wstring(GetTickCount64()) + L"_" + std::to_wstring(tempExtractDirs.size()));
+                tempExtractDirs.push_back(extractDir);
+                std::string zipErr;
+                if (!extractInpaintZipToTempDir(p, extractDir, zipErr)) {
+                    outError = zipErr;
+                    continue;
+                }
+                collectInpaintOnnxFiles(extractDir, /*maxDepth=*/2, candidateOnnxFiles);
+            }
+        }
+    }
+
+    if (candidateOnnxFiles.empty()) {
+        if (outError.empty()) {
+            outError = "No .onnx file found in the selected path(s).";
+        }
+        return false;
+    }
+
+    // Prefer exact known MI-GAN filename match, otherwise allow a single explicitly chosen .onnx file
+    std::filesystem::path chosen;
+    for (const auto& c : candidateOnnxFiles) {
+        const std::wstring base = toLowerInpaintW(c.filename().wstring());
+        if (base == toLowerInpaintW(kInpaintModelFileName) ||
+            base == L"migan_512_places2.onnx" ||
+            base.find(L"migan") != std::wstring::npos) {
+            chosen = c;
+            break;
+        }
+    }
+    if (chosen.empty() && singleExplicitFile && candidateOnnxFiles.size() == 1) {
+        chosen = candidateOnnxFiles.front();
+    }
+    if (chosen.empty()) {
+        outError = "No recognized MI-GAN 512 ONNX file (migan_pipeline_v2.onnx / migan_512_places2.onnx) matched.";
+        return false;
+    }
+
+    constexpr uint64_t kMaxInpaintModelBytes = 80ULL * 1024ULL * 1024ULL;
+    std::error_code szEc;
+    const auto fsz = std::filesystem::file_size(chosen, szEc);
+    if (szEc || fsz < kInpaintModelMinValidBytes || fsz > kMaxInpaintModelBytes) {
+        outError = "Selected ONNX file size is out of valid range for MI-GAN 512 (expected 10MB..80MB).";
+        return false;
+    }
+    if (!verifyOnnxModelProtoFileComplete(chosen, kInpaintModelMinValidBytes)) {
+        outError = "Selected file failed ONNX ModelProto integrity verification.";
+        return false;
+    }
+
+    const auto targetDir = resolveModelDirectory(nullptr);
+    std::error_code dirEc;
+    std::filesystem::create_directories(targetDir, dirEc);
+    if (dirEc) {
+        outError = "Failed to create AI inpaint model directory.";
+        return false;
+    }
+    const auto destPath = targetDir / kInpaintModelFileName;
+    const auto partPath = targetDir / (std::wstring(kInpaintModelFileName) + L".import.part");
+
+    std::error_code cpEc;
+    std::filesystem::copy_file(chosen, partPath, std::filesystem::copy_options::overwrite_existing, cpEc);
+    if (cpEc) {
+        outError = "Failed to stage imported AI inpaint model file.";
+        return false;
+    }
+
+    if (MoveFileExW(partPath.c_str(), destPath.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
+        std::error_code rmEc;
+        std::filesystem::remove(partPath, rmEc);
+        outError = "Atomic replace of AI inpaint model failed (err=" + std::to_string(GetLastError()) + ").";
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_downloadMutex);
+        m_lastDownloadError.clear();
+    }
+    m_progressPercent.store(100, std::memory_order_release);
+    m_downloadedBytes.store(fsz, std::memory_order_release);
+    m_totalBytes.store(fsz, std::memory_order_release);
+    m_gpuCircuitBroken.store(false, std::memory_order_release);
+    releaseResources();
+    InpaintAsyncRefiner::instance().invalidateModelStatusCache();
+    InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
+    LOG_INFO("AiInpaintEngine: imported offline MI-GAN 512 model ({} bytes)", fsz);
+    return true;
+}
+
+void AiInpaintEngine::rescanModel() {
+    if (!m_downloading.load(std::memory_order_acquire)) {
+        {
+            std::lock_guard<std::mutex> lock(m_downloadMutex);
+            m_lastDownloadError.clear();
+        }
+        const bool installed = isModelInstalled();
+        m_progressPercent.store(installed ? 100 : 0, std::memory_order_release);
+    }
+    m_gpuCircuitBroken.store(false, std::memory_order_release);
+    releaseResources();
+    InpaintAsyncRefiner::instance().invalidateModelStatusCache();
+    InpaintAsyncRefiner::instance().invalidateSessionAndClearCache();
+    LOG_INFO("AiInpaintEngine: model directory rescanned and cached session invalidated");
 }
 
 bool AiInpaintEngine::startModelDownload() {

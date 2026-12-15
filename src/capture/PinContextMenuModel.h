@@ -125,6 +125,7 @@ enum class PinMenuAction {
     ToggleGrayscale,
     ToggleFold,
     ToggleClickThrough,
+    ToggleShadow,
     ArrangeAllPins,
     ToggleHideAllPins,
     CloseOtherPins,
@@ -261,6 +262,7 @@ struct PinContextMenuSnapshot {
     bool isInverted = false;
     bool isGrayscale = false;
     bool isClickThrough = false;
+    bool showShadow = true;
     bool isTextSelectionMode = false;
     bool hasSelectedText = false;
     bool hasPinnedSourceText = false;

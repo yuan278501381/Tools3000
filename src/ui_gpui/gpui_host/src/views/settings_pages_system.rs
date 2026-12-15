@@ -7009,18 +7009,51 @@ impl SettingsAppView {
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
         let gpui_ws = current_working_set_mb();
+        let host_mem_tier = match mem_tier_raw.to_ascii_lowercase().as_str() {
+            "constrained" | "low" => crate::memory_governor::MemoryTier::Constrained,
+            "high" | "high_capacity" | "workstation" => {
+                crate::memory_governor::MemoryTier::HighCapacity
+            }
+            "balanced" | "standard" => {
+                if total_gb > 0.0 {
+                    crate::memory_governor::MemoryTier::from_total_phys_bytes(
+                        (total_gb * 1024.0 * 1024.0 * 1024.0) as u64,
+                    )
+                } else {
+                    crate::memory_governor::detect_host_memory_tier()
+                }
+            }
+            _ => crate::memory_governor::detect_host_memory_tier(),
+        };
+        let recommended_policy =
+            crate::memory_governor::GpuiMemoryPolicy::default_for_tier(host_mem_tier);
+        let recommend_warm_standby =
+            recommended_policy == crate::memory_governor::GpuiMemoryPolicy::WarmStandby;
+        let tier_recommend_summary = match host_mem_tier {
+            crate::memory_governor::MemoryTier::Constrained => {
+                "当前主机为紧凑内存档 (<=10 GB) · 推荐「智能退场归零」以极致压缩后台内存，亦支持随时切至热待命"
+            }
+            crate::memory_governor::MemoryTier::Balanced => {
+                "当前主机为均衡内存档 (16–24 GB) · 推荐「极速热待命」以 ~10–18 MB 换取托盘与设置永久 15ms 瞬弹，也可随时切回自动归零"
+            }
+            crate::memory_governor::MemoryTier::HighCapacity => {
+                "当前主机为充裕内存档 (>=28 GB) · 推荐「极速热待命」常驻空壳永久 15ms 瞬弹，也可按需切回自动归零"
+            }
+        };
         let gpui_mem_policy = self
             .domains
             .get("general")
             .and_then(|v| v.get("gpuiMemoryPolicy"))
             .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
             .or_else(|| {
                 self.perf_profile
                     .get("budgets")
                     .and_then(|b| b.get("gpuiMemoryPolicy"))
                     .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
             })
-            .unwrap_or("auto_exit")
+            .unwrap_or(recommended_policy.as_str())
             .to_string();
         let is_warm_standby = gpui_mem_policy == "warm_standby";
         let use_hdd_tier = hdd_guard || app_data_hdd;
@@ -7481,9 +7514,18 @@ impl SettingsAppView {
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
-                                                    .child("关闭全部界面窗口后，按需在「后台 0 MB 彻底退场」与「<35ms 极速热待命」间随时切换"),
+                                                    .child(tier_recommend_summary),
                                             ),
-                                    ),
+                                    )
+                                    .child(status_pill(
+                                        pal.accent,
+                                        if recommend_warm_standby {
+                                            "本机档位默认：极速热待命"
+                                        } else {
+                                            "本机档位默认：智能退场归零"
+                                        },
+                                        pal,
+                                    )),
                             )
                             .child(
                                 div()
@@ -7538,7 +7580,11 @@ impl SettingsAppView {
                                                             } else {
                                                                 pal.text_primary
                                                             })
-                                                            .child("极速热待命（永久驻留）"),
+                                                            .child(if recommend_warm_standby {
+                                                                "极速热待命（本机档位推荐）"
+                                                            } else {
+                                                                "极速热待命（永久驻留）"
+                                                            }),
                                                     )
                                                     .child(status_pill(
                                                         if is_warm_standby { pal.success } else { pal.text_muted },
@@ -7600,7 +7646,11 @@ impl SettingsAppView {
                                                             } else {
                                                                 pal.text_primary
                                                             })
-                                                            .child("智能退场归零（推荐）"),
+                                                            .child(if !recommend_warm_standby {
+                                                                "智能退场归零（本机档位推荐）"
+                                                            } else {
+                                                                "智能退场归零（极省内存）"
+                                                            }),
                                                     )
                                                     .child(status_pill(
                                                         if !is_warm_standby { pal.accent } else { pal.text_muted },

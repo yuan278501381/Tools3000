@@ -17,6 +17,7 @@
 #include <opencv2/core.hpp>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <chrono>
@@ -37,6 +38,7 @@ struct HistoryEntry {
     uint64_t contentFingerprint = 0;   // 预计算 64-bit 全像素 FNV-1a 指纹（push 时计算一次，F3 贴图零解码去重）
     std::string timestamp;             // ISO 8601 时间戳
     std::string filePath;              // 保存路径（如有）
+    std::string cacheFilePath;         // 内部缓存 PNG 路径（仅未另存剪贴板截图持久化使用）
 
     /// 生成缩略图
     static cv::Mat createThumbnail(const cv::Mat& source, int maxWidth = 160);
@@ -109,16 +111,30 @@ public:
     /// 返回 JSON 数组: [{id, index, timestamp, width, height, filePath}, ...]
     std::string toMetadataJson() const;
 
+    /// 持久化开关与磁盘缓存生命周期契约（默认开启）
+    void setPersistEnabled(bool enabled);
+    bool isPersistEnabled() const;
+    void loadFromDiskIfNeeded();
+    void saveToDiskAsync();
+    void clearPersistedCache();
+
 private:
-    CaptureHistory() = default;
+    struct PersistCoordinator;
+
+    CaptureHistory();
+    ~CaptureHistory();
     CaptureHistory(const CaptureHistory&) = delete;
     CaptureHistory& operator=(const CaptureHistory&) = delete;
 
-    std::deque<HistoryEntry> m_entries;
+    mutable std::deque<HistoryEntry> m_entries;
     uint64_t m_nextId = 1;
     int m_maxSize = 20;
-    size_t m_totalBytes = 0;
+    mutable size_t m_totalBytes = 0;
+    bool m_persistEnabled = true;
+    std::wstring m_loadedCacheDir;
+    std::shared_ptr<PersistCoordinator> m_persist;
     static constexpr size_t MAX_MEMORY_BYTES = 32ull * 1024ull * 1024ull;
+    static constexpr uint64_t MAX_DISK_CACHE_BYTES = 120ull * 1024ull * 1024ull;
     mutable std::mutex m_mutex;
 };
 

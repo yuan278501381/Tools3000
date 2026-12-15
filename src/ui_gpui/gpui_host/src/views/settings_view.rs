@@ -748,6 +748,38 @@ impl LazyInputSlot {
     }
 }
 
+/// 零轮询事件驱动异步脏标记（写入队列后立即经 mpsc 通道 <0.1ms 唤醒主线程消费，
+/// 空闲时彻底阻塞挂起零 CPU 占用；窗口销毁后 Sender 释放自动优雅退出后台协程）。
+#[derive(Clone)]
+pub(super) struct AsyncWakeFlag {
+    dirty: Arc<AtomicBool>,
+    tx: std::sync::mpsc::Sender<()>,
+}
+
+impl AsyncWakeFlag {
+    fn new() -> (Self, std::sync::mpsc::Receiver<()>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (
+            Self {
+                dirty: Arc::new(AtomicBool::new(false)),
+                tx,
+            },
+            rx,
+        )
+    }
+
+    pub(super) fn store(&self, val: bool, order: Ordering) {
+        self.dirty.store(val, order);
+        if val {
+            let _ = self.tx.send(());
+        }
+    }
+
+    fn dirty_flag(&self) -> Arc<AtomicBool> {
+        self.dirty.clone()
+    }
+}
+
 pub struct SettingsAppView {
     // ── 核心外观、导航与响应式状态 ──
     pub(super) diag: GpuiHostDiagnostics,
@@ -778,7 +810,7 @@ pub struct SettingsAppView {
     pub(super) quicklook_adapters: Value,
 
     pub(super) domains: HashMap<String, Value>,
-    pub(super) async_dirty: Arc<AtomicBool>,
+    pub(super) async_dirty: AsyncWakeFlag,
     legacy_poll_pending: Arc<AtomicUsize>,
     pub(super) pending_domain_updates: Arc<Mutex<Vec<(String, Value)>>>,
     pub(super) pending_toasts: Arc<Mutex<Vec<(String, bool)>>>,
@@ -976,17 +1008,16 @@ impl SettingsAppView {
             let is_global_shortcut = (ctrl && !ev.keystroke.modifiers.alt
                 && (key.eq_ignore_ascii_case("b") || key.eq_ignore_ascii_case("k")))
                 || key.eq_ignore_ascii_case("escape");
-            let should_handle = weak_self
+            let (is_recording, should_handle) = weak_self
                 .upgrade()
                 .map(|ent| {
                     let s = ent.read(cx);
-                    s.recording_hotkey.is_some()
-                        || s.inline_hotkey_target.is_some()
-                        || ((s.active_modal.is_some() || s.gesture_editor_open)
-                            && key.eq_ignore_ascii_case("escape"))
-                        || is_global_shortcut
+                    let rec = s.recording_hotkey.is_some() || s.inline_hotkey_target.is_some();
+                    let modal_esc = (s.active_modal.is_some() || s.gesture_editor_open)
+                        && key.eq_ignore_ascii_case("escape");
+                    (rec, rec || modal_esc || is_global_shortcut)
                 })
-                .unwrap_or(false);
+                .unwrap_or((false, false));
             if should_handle {
                 let kd = KeyDownEvent {
                     keystroke: ev.keystroke.clone(),
@@ -996,7 +1027,9 @@ impl SettingsAppView {
                 let _ = weak_self.update(cx, |this, cx| {
                     this.handle_key_down(&kd, window, cx);
                 });
-                if is_global_shortcut {
+                // 快捷键录制态消费任意按键时强制 stop_propagation，阻止底层继续调用
+                // TranslateMessage 触发 Windows 中文 IME 切换（如 Ctrl+Space）或二次冒泡到 .on_key_down。
+                if is_recording || is_global_shortcut {
                     cx.stop_propagation();
                 }
             }
@@ -1036,25 +1069,57 @@ impl SettingsAppView {
             .unwrap_or_else(|| default_sub_tab(&page).to_string());
         let initial_theme = if dark { "dark".to_string() } else { "light".to_string() };
 
-        let async_dirty = Arc::new(AtomicBool::new(false));
+        let (async_dirty, async_wake_rx) = AsyncWakeFlag::new();
         let legacy_poll_pending = Arc::new(AtomicUsize::new(0));
         let pending_domain_updates: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
         let pending_toasts: Arc<Mutex<Vec<(String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
         let pending_action_results: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
 
-        // 唯一常驻轻量事件泵：每 45ms 做一次极低开销原子检查；空闲时 0 锁竞争、0 重绘、近乎 0% CPU；
-        // 仅在有异步 IPC 回包时消费队列并触发重绘，窗口关闭或实体销毁自动退出循环零泄漏。
+        // 零轮询事件驱动异步回包泵：
+        // - 任意异步 IPC 写入队列并调用 `async_dirty.store(true, ...)` 时 <0.1ms 瞬间唤醒主线程消费，
+        //   彻底消除旧版 0~45ms 首屏与交互尾延迟；
+        // - 仅当存在未迁移 legacy 计数时临时以 8ms 极短脉冲兜底检测，空队列自动切回无限阻塞休眠（0% CPU）；
+        // - 仅持有 `dirty_flag: Arc<AtomicBool>` 与 `Receiver`，绝不保活 `Sender`，关窗自动退出零泄漏。
         {
-            let pump_dirty = async_dirty.clone();
+            let pump_dirty = async_dirty.dirty_flag();
             let pump_legacy = legacy_poll_pending.clone();
             let pump_dom = pending_domain_updates.clone();
             let pump_toast = pending_toasts.clone();
             let pump_act = pending_action_results.clone();
             let pump_win_handle = window.window_handle();
+            let rx_shared = Arc::new(Mutex::new(async_wake_rx));
             cx.spawn(async move |this, cx| loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(45))
+                let rx_bg = rx_shared.clone();
+                let has_legacy = pump_legacy.load(Ordering::Acquire) > 0;
+                let woken = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let Ok(guard) = rx_bg.lock() else {
+                            return false;
+                        };
+                        if has_legacy {
+                            match guard.recv_timeout(Duration::from_millis(8)) {
+                                Ok(()) => {
+                                    while guard.try_recv().is_ok() {}
+                                    true
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => true,
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
+                            }
+                        } else {
+                            match guard.recv() {
+                                Ok(()) => {
+                                    while guard.try_recv().is_ok() {}
+                                    true
+                                }
+                                Err(_) => false,
+                            }
+                        }
+                    })
                     .await;
+                if !woken {
+                    break;
+                }
                 let mut should_drain = pump_dirty.swap(false, Ordering::AcqRel);
                 if !should_drain && pump_legacy.load(Ordering::Acquire) > 0 {
                     let has_act = pump_act.try_lock().map(|g| !g.is_empty()).unwrap_or(false);
@@ -3347,6 +3412,8 @@ impl SettingsAppView {
         self.toast_text = Some((
             if combo.is_empty() {
                 "已清空快捷键绑定".into()
+            } else if combo.eq_ignore_ascii_case("Ctrl+Space") {
+                format!("已录制快捷键：{combo}（将由底层钩子接管系统默认中英文切换键）")
             } else {
                 format!("已录制快捷键：{combo}")
             },
@@ -3398,6 +3465,8 @@ impl SettingsAppView {
             );
             let label = if combo.is_empty() {
                 format!("已清空「{disp}」快捷键")
+            } else if combo.eq_ignore_ascii_case("Ctrl+Space") {
+                format!("已将「{disp}」绑定为 {combo}（已由底层钩子接管系统默认中英文切换键）")
             } else {
                 format!("已将「{disp}」绑定为 {combo}")
             };
@@ -3412,6 +3481,8 @@ impl SettingsAppView {
             self.toast_text = Some((
                 if combo.is_empty() {
                     format!("预览清空「{disp}」快捷键")
+                } else if combo.eq_ignore_ascii_case("Ctrl+Space") {
+                    format!("预览绑定「{disp}」为 {combo}（联机后将由底层钩子接管系统默认中英文切换键）")
                 } else {
                     format!("预览绑定「{disp}」为 {combo}")
                 },
@@ -6061,6 +6132,26 @@ mod tests {
         // 单独 F1 允许
         ev.keystroke.key = "f1".to_string();
         assert_eq!(format_recorded_hotkey(&ev).as_deref(), Some("F1"));
+
+        // #249 Ctrl+Space 规范格式化（配合 intercept_keystrokes 的 stop_propagation 阻止 IME 劫持）
+        ev.keystroke.modifiers.control = true;
+        ev.keystroke.key = "space".to_string();
+        assert_eq!(format_recorded_hotkey(&ev).as_deref(), Some("Ctrl+Space"));
+    }
+
+    #[test]
+    fn async_wake_flag_notifies_immediately_and_exits_cleanly_when_dropped() {
+        let (flag, rx) = AsyncWakeFlag::new();
+        let raw_dirty = flag.dirty_flag();
+        assert!(!raw_dirty.load(Ordering::Acquire));
+
+        flag.store(true, Ordering::Release);
+        assert!(raw_dirty.load(Ordering::Acquire));
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_ok());
+
+        // 释放全部 Sender 后接收端自动感知 Disconnected，确保关窗零线程泄漏
+        drop(flag);
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
     }
 
     #[test]
