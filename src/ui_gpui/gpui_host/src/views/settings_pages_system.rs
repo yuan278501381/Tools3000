@@ -3109,9 +3109,9 @@ impl SettingsAppView {
                             ),
                     )
                     .child(
-                        std_button("pick-global-excl", "从运行窗口 / 预设拾取", BTN_H_COMPACT)
+                        std_button("pick-global-excl", "从屏幕抓取 / 选择应用", BTN_H_COMPACT)
                             .outline()
-                            .icon(t3k_btn_icon("app-window"))
+                            .icon(t3k_btn_icon("crosshair"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_window_picker_modal(
                                     "global_excl",
@@ -4138,9 +4138,9 @@ impl SettingsAppView {
                                     })),
                             )
                             .child(
-                                std_button("hk-open-gexcl-pick", "全局排除拾取器", BTN_H_COMPACT)
+                                std_button("hk-open-gexcl-pick", "从屏幕抓取 / 排除应用", BTN_H_COMPACT)
                                     .outline()
-                                    .icon(t3k_btn_icon("app-window"))
+                                    .icon(t3k_btn_icon("crosshair"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_window_picker_modal(
                                             "global_excl",

@@ -84,6 +84,7 @@
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/QuickLookSelectionProvider.h"
 #include "core/utils/WindowContextResolver.h"
+#include "core/utils/ScreenWindowPicker.h"
 #include "core/utils/WinUtils.h"
 #include "core/utils/FileManagerLauncher.h"
 #include "core/utils/SessionIsolation.h"
@@ -127,3 +128,25 @@ using tools3000::gesture::HotCorner;
 using tools3000::gesture::HotCornerEngine;
 
 #include "test_core.inc"
+
+TEST(ScreenWindowPickerTest, FiltersAllTools3000SuiteProcessesCaseInsensitively) {
+    EXPECT_TRUE(ScreenWindowPicker::isTools3000SuiteProcess(L"Tools3000.exe"));
+    EXPECT_TRUE(ScreenWindowPicker::isTools3000SuiteProcess(L"tools3000_gpuihost.exe"));
+    EXPECT_TRUE(ScreenWindowPicker::isTools3000SuiteProcess(L"TOOLS3000_WINDOWKIT.EXE"));
+    EXPECT_TRUE(ScreenWindowPicker::isTools3000SuiteProcess(L"Tools3000_Todo.exe"));
+    EXPECT_TRUE(ScreenWindowPicker::isTools3000SuiteProcess(L"Tools3000_Viewer.exe"));
+    EXPECT_TRUE(ScreenWindowPicker::isTools3000SuiteProcess(L"Tools3000_Service.exe"));
+    EXPECT_FALSE(ScreenWindowPicker::isTools3000SuiteProcess(L"chrome.exe"));
+    EXPECT_FALSE(ScreenWindowPicker::isTools3000SuiteProcess(L"Code.exe"));
+    EXPECT_FALSE(ScreenWindowPicker::isTools3000SuiteProcess(L""));
+}
+
+TEST(ScreenWindowPickerTest, IgnoresDesktopAndTaskbarShellButAllowsExplorerCabinet) {
+    EXPECT_TRUE(ScreenWindowPicker::isIgnoredShellWindow(L"Progman", L"Program Manager"));
+    EXPECT_TRUE(ScreenWindowPicker::isIgnoredShellWindow(L"Shell_TrayWnd", L""));
+    EXPECT_TRUE(ScreenWindowPicker::isIgnoredShellWindow(L"Shell_SecondaryTrayWnd", L""));
+    EXPECT_TRUE(ScreenWindowPicker::isIgnoredShellWindow(L"WorkerW", L""));
+    EXPECT_TRUE(ScreenWindowPicker::isIgnoredShellWindow(L"WorkerW", L"Program Manager"));
+    EXPECT_FALSE(ScreenWindowPicker::isIgnoredShellWindow(L"CabinetWClass", L"文档"));
+    EXPECT_FALSE(ScreenWindowPicker::isIgnoredShellWindow(L"Chrome_WidgetWin_1", L"GitHub"));
+}

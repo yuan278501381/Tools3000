@@ -589,7 +589,7 @@ fn combo_has_modifier(raw: &str) -> bool {
     })
 }
 
-/// 从 `window.getOpenWindows` 返回中去重提取运行中应用进程列表
+/// 从 `window.getOpenWindows` 返回中去重提取运行中应用进程列表（统一复用全套件过滤 SSOT）
 fn unique_running_processes(open_windows: &[Value]) -> Vec<(String, String)> {
     let mut seen: Vec<String> = Vec::new();
     let mut out: Vec<(String, String)> = Vec::new();
@@ -601,11 +601,7 @@ fn unique_running_processes(open_windows: &[Value]) -> Vec<(String, String)> {
             .and_then(Value::as_str)
             .unwrap_or("");
         let proc_norm = normalize_exe_name(raw_proc);
-        if proc_norm.is_empty()
-            || proc_norm == "tools3000.exe"
-            || proc_norm == "tools3000_gpuihost.exe"
-            || proc_norm == "tools3000_windowkit.exe"
-        {
+        if proc_norm.is_empty() || super::settings_modals::is_tools3000_suite_process(&proc_norm) {
             continue;
         }
         if seen.iter().any(|x| x == &proc_norm) {
@@ -1786,22 +1782,41 @@ impl SettingsAppView {
             }
         }
 
-        // 2. 消费通用窗口拾取器返回结果 (`picked_app:<target_tag>`)
+        // 2. 消费通用窗口拾取器 / 原生屏幕准星抓窗返回结果 (`picked_app:<target_tag>`)
         if let Some(proc_raw) = self.ui_strings.remove("picked_app:gesture_scope") {
+            let meta = self.ui_values.remove("picked_app_meta:gesture_scope");
             let norm = normalize_exe_name(&proc_raw);
-            if !norm.is_empty() {
+            if !norm.is_empty() && !super::settings_modals::is_tools3000_suite_process(&norm) {
                 self.gesture_add_scope_open = true;
-                if let Some(inp) = self.text_inputs.get("gst-scope-proc").cloned() {
-                    let v = norm.clone();
-                    inp.update(cx, |s, cx| s.set_value(v, window, cx));
-                }
-                if let Some(ninp) = self.text_inputs.get("gst-scope-name").cloned() {
-                    if ninp.read(cx).value().trim().is_empty() {
-                        let v = norm.clone();
-                        ninp.update(cx, |s, cx| s.set_value(v, window, cx));
-                    }
-                }
-                self.toast_text = Some((format!("已拾取进程：{norm}"), false));
+                let meta_title = meta
+                    .as_ref()
+                    .and_then(|m| m.get("title").and_then(Value::as_str))
+                    .unwrap_or("");
+                let friendly = super::settings_modals::friendly_app_label_for_window(&norm, meta_title);
+                let proc_inp = self.get_or_create_input(
+                    "gst-scope-proc",
+                    "目标进程名（如 chrome.exe / code.exe）",
+                    window,
+                    cx,
+                );
+                let name_inp = self.get_or_create_input(
+                    "gst-scope-name",
+                    "显示名称（如 Google Chrome，可选）",
+                    window,
+                    cx,
+                );
+                let cls_inp = self.get_or_create_input(
+                    "gst-scope-winclass",
+                    "可选窗口类名（如 CabinetWClass，留空则匹配该进程全部窗口）",
+                    window,
+                    cx,
+                );
+                let v_proc = norm.clone();
+                proc_inp.update(cx, |s, cx| s.set_value(v_proc, window, cx));
+                let v_name = friendly.clone();
+                name_inp.update(cx, |s, cx| s.set_value(v_name, window, cx));
+                cls_inp.update(cx, |s, cx| s.set_value("", window, cx));
+                self.toast_text = Some((format!("已锁定目标应用：{friendly} ({norm})，点击「保存并切换」生效"), false));
             }
         }
         if let Some(proc_raw) = self.ui_strings.remove("picked_app:wm_snap_excl") {
@@ -2049,6 +2064,57 @@ impl SettingsAppView {
 
     /// 通用 51 项内置命令选择器（5 分类 + 实时中英/拼音搜索 + #39 布局 / #40 工作区联动）
     #[allow(clippy::too_many_arguments)]
+    /// 返回当前实际可用的非废弃内置命令总数（过滤已下线历史编号，永不虚标）
+    fn active_builtin_command_count() -> usize {
+        BUILTIN_COMMANDS.iter().filter(|c| !c.deprecated).count()
+    }
+
+    /// 按内置命令所属分组映射官方 Lucide 矢量图标名
+    fn builtin_command_group_icon(group: BuiltinCmdGroup) -> &'static str {
+        match group {
+            BuiltinCmdGroup::Window => "app-window",
+            BuiltinCmdGroup::WindowKit => "layout-grid",
+            BuiltinCmdGroup::Tools => "sparkles",
+            BuiltinCmdGroup::Media => "volume-2",
+            BuiltinCmdGroup::System => "monitor",
+        }
+    }
+
+    /// 按具体内置命令语义精准映射官方 Lucide 矢量图标名（彻底告别误导性的固定闪电图标）
+    fn builtin_command_icon(index: usize) -> &'static str {
+        match index {
+            0 | 1 => "x",
+            2 => "maximize-2",
+            3 | 4 => "minimize-2",
+            5 | 25 | 26 => "monitor",
+            7 => "layers",
+            8 => "lock",
+            9 => "pause",
+            10 => "camera",
+            11 => "video",
+            12 => "undo-2",
+            13 | 18 => "pin",
+            14 => "eye",
+            15 => "globe",
+            16 => "search",
+            19 | 20 | 21 => "music",
+            22 | 23 | 44 | 45 => "volume-2",
+            24 | 46 => "volume-x",
+            27 | 28 => "keyboard",
+            29 | 30 => "sun",
+            31 => "sparkles",
+            32..=43 => "layout-grid",
+            47 => "app-window",
+            48 => "arrow-up",
+            49 => "arrow-down",
+            50 => "shield",
+            other => BUILTIN_COMMANDS
+                .get(other)
+                .map(|c| Self::builtin_command_group_icon(c.group))
+                .unwrap_or("sparkles"),
+        }
+    }
+
     fn render_builtin_command_picker(
         &mut self,
         prefix: &'static str,
@@ -2056,16 +2122,18 @@ impl SettingsAppView {
         param_input: Option<&gpui_kit::Entity<gpui_kit::component::input::InputState>>,
         target_cmd_input: Option<&gpui_kit::Entity<gpui_kit::component::input::InputState>>,
         auto_fill_name_input: Option<&gpui_kit::Entity<gpui_kit::component::input::InputState>>,
+        auto_clear_desc_input: Option<&gpui_kit::Entity<gpui_kit::component::input::InputState>>,
         on_pick_direct: Option<Box<dyn Fn(&mut Self, usize, &'static str, &mut Window, &mut Context<Self>) + 'static>>,
         pal: GpuiPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let total_active = Self::active_builtin_command_count();
         let search_key = format!("{prefix}-bcmd-search");
         let group_key = format!("{prefix}_bcmd_group");
         let search_inp = self.get_or_create_input(
             &search_key,
-            "搜索 51 项内置命令（支持中文 / 英文 / 拼音首字母 / 编号）...",
+            "搜索内置功能（如 截图 / 锁屏 / 音量 / 下一曲 / 分屏）...",
             window,
             cx,
         );
@@ -2085,7 +2153,7 @@ impl SettingsAppView {
         };
         let filtered = filter_builtin_commands(&query, group_opt);
 
-        let all_bcmd_label = format!("全部 ({})", BUILTIN_COMMANDS.len());
+        let all_bcmd_label = format!("全部 ({total_active})");
         let group_tabs: &[(&'static str, &str)] = &[
             ("all", all_bcmd_label.as_str()),
             ("window", "窗口与标签"),
@@ -2094,12 +2162,10 @@ impl SettingsAppView {
             ("media", "媒体音量"),
             ("system", "系统桌面"),
         ];
-        // 核验与 BUILTIN_CMD_GROUP_ORDER 同源
-        let _ = BUILTIN_CMD_GROUP_ORDER.len();
 
         let direct_cb = on_pick_direct.map(std::rc::Rc::new);
 
-        // #39 布局列表 / #40 工作区列表（用于自动联动选择 param）
+        // 布局列表 / 工作区列表（用于自动联动选择 param）
         let snap_layouts: Vec<(String, String)> = self
             .domains
             .get("window_manager")
@@ -2153,17 +2219,185 @@ impl SettingsAppView {
         let open_flag_key = format!("{prefix}_bcmd_picker_open");
         let is_picker_open = self.ui_flags.get(&open_flag_key).copied().unwrap_or(false)
             || !query.trim().is_empty();
-        let selected_cmd_label = if selected_idx >= 0 {
-            let lbl = catalog_builtin_command_label(selected_idx as usize, true);
-            if lbl.is_empty() { None } else { Some(lbl) }
+        let selected_spec = if selected_idx >= 0 {
+            BUILTIN_COMMANDS.get(selected_idx as usize)
         } else {
             None
         };
+        let selected_cmd_label = selected_spec
+            .map(|c| c.label_zh)
+            .or_else(|| {
+                if selected_idx >= 0 {
+                    let lbl = catalog_builtin_command_label(selected_idx as usize, true);
+                    if lbl.is_empty() { None } else { Some(lbl) }
+                } else {
+                    None
+                }
+            });
+        let selected_icon = if selected_idx >= 0 {
+            Self::builtin_command_icon(selected_idx as usize)
+        } else {
+            "sparkles"
+        };
+        let selected_group_label = selected_spec
+            .map(|c| c.group.label(true))
+            .unwrap_or("内置系统与效率能力");
         let open_key_btn = open_flag_key.clone();
+        let close_key_grid = open_flag_key.clone();
+
+        // 构造分组视图：看「全部」且未输入关键词时按 5 大分类分组呈现，清晰易扫读；
+        // 选单分类或搜索时直接呈现紧凑结果矩阵
+        let show_grouped_headers = group_opt.is_none() && query.trim().is_empty();
+        let grouped_sections: Vec<(&'static str, &'static str, Vec<&'static tools3000_settings_model::BuiltinCmdSpec>)> =
+            if show_grouped_headers {
+                BUILTIN_CMD_GROUP_ORDER
+                    .iter()
+                    .filter_map(|g| {
+                        let items: Vec<_> = filtered.iter().copied().filter(|c| c.group == *g).collect();
+                        if items.is_empty() {
+                            None
+                        } else {
+                            Some((g.label(true), Self::builtin_command_group_icon(*g), items))
+                        }
+                    })
+                    .collect()
+            } else {
+                vec![("", "", filtered.clone())]
+            };
+
+        // 判定是否需要固定高度滚动视口（> 12 项或分组展示时定高 256px + 可视滚条；<= 12 项直接自适应零滚动）
+        let need_scroll_box = filtered.len() > 12 || show_grouped_headers;
+
+        let build_cmd_card = |cmd: &'static tools3000_settings_model::BuiltinCmdSpec,
+                              t_inp: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
+                              n_inp: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
+                              d_inp: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
+                              cb_opt: Option<std::rc::Rc<Box<dyn Fn(&mut Self, usize, &'static str, &mut Window, &mut Context<Self>)>>>,
+                              ck: String,
+                              s_clear: gpui_kit::Entity<gpui_kit::component::input::InputState>,
+                              cx: &mut Context<Self>| {
+            let cid = cmd.index;
+            let clbl = cmd.label_zh;
+            let cicon = Self::builtin_command_icon(cid);
+            let active = selected_idx == cid as i64;
+            let prev_sel = selected_idx;
+            h_flex()
+                .id(SharedString::from(format!("{prefix}-bcmd-{cid}")))
+                .flex_1()
+                .min_w_0()
+                .h(px(34.0))
+                .px(px(9.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(if active { pal.accent_border } else { pal.border_hairline })
+                .bg(if active { pal.accent_soft } else { pal.surface_elevated })
+                .hover(move |s| {
+                    s.bg(if active { pal.accent_soft } else { pal.wash })
+                })
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(ti) = &t_inp {
+                        ti.update(cx, |s, cx| s.set_value(cid.to_string(), window, cx));
+                    }
+                    if let Some(ni) = &n_inp {
+                        ni.update(cx, |s, cx| s.set_value(clbl, window, cx));
+                    }
+                    // 切换至不同内置功能时自动清理残留的旧规则说明，避免出现“锁定屏幕 · 上一曲”错位
+                    if cid as i64 != prev_sel {
+                        if let Some(di) = &d_inp {
+                            di.update(cx, |s, cx| s.set_value("", window, cx));
+                        }
+                    }
+                    if let Some(cb) = &cb_opt {
+                        cb(this, cid, clbl, window, cx);
+                    }
+                    s_clear.update(cx, |s, cx| s.set_value("", window, cx));
+                    this.ui_flags.insert(ck.clone(), false);
+                    cx.notify();
+                }))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(7.0))
+                        .items_center()
+                        .child(
+                            lucide_svg(cicon, 13.5)
+                                .flex_shrink_0()
+                                .text_color(if active { pal.accent_text } else { pal.text_muted }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.2))
+                                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                .text_color(if active { pal.accent_text } else { pal.text_primary })
+                                .child(clbl),
+                        ),
+                )
+                .when(active, |r| {
+                    r.child(
+                        lucide_svg("check", 13.0)
+                            .flex_shrink_0()
+                            .text_color(pal.accent_text),
+                    )
+                })
+        };
+
+        // 将分组内容构建为 3 列紧凑行（每行显式 flex_shrink_0() 彻底消灭 Taffy 压缩截断！）
+        let cols_per_row: usize = 3;
+        let mut grid_blocks: Vec<AnyElement> = Vec::new();
+        for (sec_title, sec_icon, items) in grouped_sections {
+            let mut sec_col = v_flex().w_full().flex_shrink_0().gap(px(5.0));
+            if !sec_title.is_empty() {
+                sec_col = sec_col.child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .px(px(2.0))
+                        .pt(px(2.0))
+                        .gap(px(5.0))
+                        .items_center()
+                        .child(lucide_svg(sec_icon, 12.0).text_color(pal.text_muted))
+                        .child(
+                            div()
+                                .text_size(px(11.4))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_muted)
+                                .child(format!("{sec_title} ({})", items.len())),
+                        ),
+                );
+            }
+            for chunk in items.chunks(cols_per_row) {
+                let mut row = h_flex().w_full().flex_shrink_0().gap(px(6.0)).items_center();
+                for &cmd in chunk {
+                    row = row.child(build_cmd_card(
+                        cmd,
+                        target_cmd_input.cloned(),
+                        auto_fill_name_input.cloned(),
+                        auto_clear_desc_input.cloned(),
+                        direct_cb.clone(),
+                        close_key_grid.clone(),
+                        search_inp.clone(),
+                        cx,
+                    ));
+                }
+                // 末行不足 3 列时补透明占位，保持等宽网格严格齐整
+                for _ in chunk.len()..cols_per_row {
+                    row = row.child(div().flex_1().min_w_0());
+                }
+                sec_col = sec_col.child(row);
+            }
+            grid_blocks.push(sec_col.into_any_element());
+        }
 
         v_flex()
             .gap(px(8.0))
-            // 1. 清爽的当前已选命令摘要卡（默认折叠 51 项列表，彻底告别满屏密密麻麻按钮墙！）
+            // 1. 当前已选功能摘要卡（真实语义图标 + 所属分类说明，彻底移除固定闪电与 #编号）
             .child(
                 h_flex()
                     .w_full()
@@ -2184,45 +2418,43 @@ impl SettingsAppView {
                         h_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(8.0))
+                            .gap(px(9.0))
                             .items_center()
                             .child(
                                 div()
-                                    .size(px(26.0))
+                                    .size(px(30.0))
                                     .flex_shrink_0()
-                                    .rounded(px(7.0))
+                                    .rounded(px(8.0))
                                     .bg(pal.accent_soft)
+                                    .border_1()
+                                    .border_color(pal.accent_border)
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(lucide_svg("zap", 13.5).text_color(pal.accent_text)),
+                                    .child(lucide_svg(selected_icon, 15.0).text_color(pal.accent_text)),
                             )
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap(px(1.0))
+                                    .gap(px(1.5))
                                     .child(
                                         div()
-                                            .text_size(px(12.6))
+                                            .text_size(px(13.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .truncate()
-                                            .child(if let Some(lbl) = selected_cmd_label {
-                                                format!("{lbl}")
-                                            } else {
-                                                "尚未选择内置命令".to_string()
-                                            }),
+                                            .child(selected_cmd_label.unwrap_or("请选择要执行的内置功能")),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.2))
+                                            .text_size(px(11.6))
                                             .text_color(pal.text_muted)
                                             .truncate()
                                             .child(if selected_cmd_label.is_some() {
-                                                format!("命令编号 #{selected_idx} · 点击右侧可按分类或拼音检索全部 51 项内置命令")
+                                                format!("{selected_group_label} · 点击右侧可按分类或关键词快速更换")
                                             } else {
-                                                "支持窗口控制、分屏工作区、截图 OCR、音量与系统操作共 51 项命令".to_string()
+                                                format!("涵盖窗口控制、分屏工作区、截图 OCR、媒体音量与系统操作共 {total_active} 项")
                                             }),
                                     ),
                             ),
@@ -2230,7 +2462,7 @@ impl SettingsAppView {
                     .child(
                         std_button(
                             SharedString::from(format!("{prefix}-bcmd-toggle")),
-                            if is_picker_open { "收起列表" } else { "选择 / 更换命令" },
+                            if is_picker_open { "收起列表" } else { "选择 / 更换功能" },
                             BTN_H_COMPACT,
                         )
                         .when(!is_picker_open, |b| b.outline())
@@ -2243,153 +2475,82 @@ impl SettingsAppView {
                         })),
                     ),
             )
-            // 2. 展开后呈现简洁可搜索、限高 216px 滚动的清爽单列命令列表
+            // 2. 展开后的 3 列语义分组功能面板（定高 256px + 原生可视滚条 + flex_shrink_0，全部 49 项 100% 顺滑可达）
             .when(is_picker_open, |col| {
-                let close_key = open_flag_key.clone();
                 col.child(
                     v_flex()
                         .p(px(10.0))
-                        .rounded(px(9.0))
+                        .rounded(px(10.0))
                         .bg(pal.surface_bg)
                         .border_1()
                         .border_color(pal.border_subtle)
                         .gap(px(8.0))
                         .child(
-                            h_flex()
-                                .gap(px(8.0))
-                                .flex_wrap()
-                                .items_center()
+                            v_flex()
+                                .gap(px(7.0))
+                                .child(Input::new(&search_inp).cleanable(true))
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.0))
-                                        .child(Input::new(&search_inp).cleanable(true)),
-                                )
-                                .child(
-                                    segmented_track(pal)
-                                        .flex_wrap()
-                                        .children(group_tabs.iter().map(|(gid, glbl)| {
-                                            let active = cur_group_str == *gid;
-                                            let gk = group_key.clone();
-                                            let next_g = (*gid).to_string();
-                                            segmented_item(
-                                                SharedString::from(format!("{prefix}-bg-{gid}")),
-                                                *glbl,
-                                                active,
-                                                23.0,
-                                                pal,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.ui_strings.insert(gk.clone(), next_g.clone());
-                                                cx.notify();
-                                            }))
-                                        })),
+                                    h_flex().child(
+                                        segmented_track(pal)
+                                            .flex_wrap()
+                                            .children(group_tabs.iter().map(|(gid, glbl)| {
+                                                let active = cur_group_str == *gid;
+                                                let gk = group_key.clone();
+                                                let next_g = (*gid).to_string();
+                                                segmented_item(
+                                                    SharedString::from(format!("{prefix}-bg-{gid}")),
+                                                    *glbl,
+                                                    active,
+                                                    23.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.ui_strings.insert(gk.clone(), next_g.clone());
+                                                    cx.notify();
+                                                }))
+                                            })),
+                                    ),
                                 ),
                         )
                         .child(if filtered.is_empty() {
                             div()
-                                .py(px(14.0))
+                                .py(px(16.0))
                                 .text_center()
                                 .text_size(px(12.0))
                                 .text_color(pal.text_muted)
-                                .child("未匹配到内置命令，请更换中文、英文或拼音关键词")
+                                .child("未匹配到内置功能，请尝试其他中文、英文或拼音关键词")
+                                .into_any_element()
+                        } else if need_scroll_box {
+                            // 严格遵循 GPUI 定高外壳 + size_full().overflow_y_scrollbar() 铁律，彻底杜绝截断与无滚条
+                            div()
+                                .w_full()
+                                .h(px(256.0))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("{prefix}-bcmd-scroll")))
+                                        .size_full()
+                                        .overflow_y_scrollbar()
+                                        .pr(px(12.0))
+                                        .child(
+                                            v_flex()
+                                                .w_full()
+                                                .gap(px(10.0))
+                                                .pb(px(4.0))
+                                                .children(grid_blocks),
+                                        ),
+                                )
                                 .into_any_element()
                         } else {
                             v_flex()
-                                .id(SharedString::from(format!("{prefix}-bcmd-scroll")))
-                                .max_h(px(216.0))
-                                .overflow_y_scroll()
-                                .gap(px(2.0))
-                                .children(filtered.into_iter().map(|cmd| {
-                                    let cid = cmd.index;
-                                    let clbl = cmd.label_zh;
-                                    let active = selected_idx == cid as i64;
-                                    let t_inp = target_cmd_input.cloned();
-                                    let n_inp = auto_fill_name_input.cloned();
-                                    let cb_opt = direct_cb.clone();
-                                    let ck = close_key.clone();
-                                    let s_clear = search_inp.clone();
-                                    h_flex()
-                                        .id(SharedString::from(format!("{prefix}-bcmd-{cid}")))
-                                        .w_full()
-                                        .h(px(32.0))
-                                        .px(px(10.0))
-                                        .rounded(px(R_CONTROL))
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
-                                        .cursor_pointer()
-                                        .bg(if active {
-                                            pal.accent_soft
-                                        } else {
-                                            gpui_kit::transparent_black()
-                                        })
-                                        .hover(move |s| {
-                                            s.bg(if active { pal.accent_soft } else { pal.wash })
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            if let Some(ti) = &t_inp {
-                                                ti.update(cx, |s, cx| {
-                                                    s.set_value(cid.to_string(), window, cx)
-                                                });
-                                            }
-                                            if let Some(ni) = &n_inp {
-                                                ni.update(cx, |s, cx| s.set_value(clbl, window, cx));
-                                            }
-                                            if let Some(cb) = &cb_opt {
-                                                cb(this, cid, clbl, window, cx);
-                                            }
-                                            s_clear.update(cx, |s, cx| s.set_value("", window, cx));
-                                            this.ui_flags.insert(ck.clone(), false);
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            h_flex()
-                                                .gap(px(8.0))
-                                                .items_center()
-                                                .min_w_0()
-                                                .child(
-                                                    div()
-                                                        .w(px(32.0))
-                                                        .font_family(cached_mono_font_family())
-                                                        .text_size(px(11.2))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(if active {
-                                                            pal.accent_text
-                                                        } else {
-                                                            pal.text_muted
-                                                        })
-                                                        .child(format!("#{cid}")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.4))
-                                                        .font_weight(if active {
-                                                            FontWeight::SEMIBOLD
-                                                        } else {
-                                                            FontWeight::MEDIUM
-                                                        })
-                                                        .text_color(if active {
-                                                            pal.accent_text
-                                                        } else {
-                                                            pal.text_primary
-                                                        })
-                                                        .truncate()
-                                                        .child(clbl),
-                                                ),
-                                        )
-                                        .when(active, |r| {
-                                            r.child(
-                                                lucide_svg("check", 13.5)
-                                                    .text_color(pal.accent_text),
-                                            )
-                                        })
-                                }))
+                                .w_full()
+                                .gap(px(8.0))
+                                .children(grid_blocks)
                                 .into_any_element()
                         }),
                 )
             })
-            // 选中 #39（应用指定分屏布局）自动联动展示真实 SnapZones 布局列表
+            // 选中「应用指定分屏布局」自动联动展示真实 SnapZones 布局列表
             .when(selected_idx == 39 && param_input.is_some(), |col| {
                 let p_inp = param_input.cloned().unwrap();
                 col.child(
@@ -2405,13 +2566,13 @@ impl SettingsAppView {
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_secondary)
-                                .child("选择目标分屏布局（#39 应用指定分屏布局）"),
+                                .child("选择要应用的目标分屏布局"),
                         )
                         .child(if snap_layouts.is_empty() {
                             div()
                                 .text_size(px(11.8))
                                 .text_color(pal.text_muted)
-                                .child("尚未加载到分屏布局，请先在「窗口管理」页配置或手动输入布局 ID")
+                                .child("尚未加载到分屏布局，请先在「窗口管理」页配置")
                                 .into_any_element()
                         } else {
                             h_flex()
@@ -2436,7 +2597,7 @@ impl SettingsAppView {
                         }),
                 )
             })
-            // 选中 #40（启动指定工作区）自动联动展示真实 Workspaces 列表
+            // 选中「启动指定工作区」自动联动展示真实 Workspaces 列表
             .when(selected_idx == 40 && param_input.is_some(), |col| {
                 let p_inp = param_input.cloned().unwrap();
                 col.child(
@@ -2452,7 +2613,7 @@ impl SettingsAppView {
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_secondary)
-                                .child("选择目标工作区（#40 启动指定工作区）"),
+                                .child("选择要启动的目标工作区"),
                         )
                         .child(if workspaces_list.is_empty() {
                             div()
@@ -4417,13 +4578,13 @@ impl SettingsAppView {
         );
         let gst_bcmd_inp = self.get_or_create_input(
             "gst-edit-builtin-cmd",
-            "输入内置命令编号（0-56），或点击下方常用命令选择",
+            "请选择下方内置功能",
             window,
             cx,
         );
         let gst_bparam_inp = self.get_or_create_input(
             "gst-edit-builtin-param",
-            "可选命令参数（#39 分屏布局 ID / #40 工作区 ID）",
+            "可选参数（分屏布局名称或工作区 ID）",
             window,
             cx,
         );
@@ -4532,6 +4693,7 @@ impl SettingsAppView {
                 Some(&gst_bparam_inp),
                 Some(&gst_bcmd_inp),
                 Some(&gst_name_inp),
+                Some(&gst_desc_inp),
                 None,
                 pal,
                 window,
@@ -4598,9 +4760,9 @@ impl SettingsAppView {
         };
 
         let vp = window.viewport_size();
-        let modal_w = (f32::from(vp.width) - 56.0).clamp(520.0, 736.0);
-        let modal_max_h = (f32::from(vp.height) - 68.0).clamp(440.0, 680.0);
-        let is_narrow = modal_w < 600.0;
+        let modal_w = (f32::from(vp.width) - 56.0).clamp(540.0, 760.0);
+        let modal_max_h = (f32::from(vp.height) - 68.0).clamp(460.0, 720.0);
+        let is_narrow = modal_w < 620.0;
 
         let prof_name_for_save = active_profile_name.clone();
         let mappings_for_save = mappings.clone();
@@ -4665,13 +4827,14 @@ impl SettingsAppView {
             ("TopEdge+Middle+Click", "上边缘中键单击"),
             ("Middle+Click", "中键单击"),
         ];
-        let builtin_tab_label = format!("内置命令 ({})", BUILTIN_COMMANDS.len());
-        let action_types: &[(i64, &str)] = &[
-            (0, "模拟快捷键"),
-            (2, builtin_tab_label.as_str()),
-            (3, "启动程序"),
-            (4, "Shell 命令"),
-            (1, "Lua 脚本"),
+        let active_builtin_count = Self::active_builtin_command_count();
+        let builtin_card_sub = format!("截图/锁屏等 {active_builtin_count} 项");
+        let action_cards: &[(i64, &'static str, &'static str, &str)] = &[
+            (2, "sparkles", "内置功能", builtin_card_sub.as_str()),
+            (0, "keyboard", "模拟快捷键", "发送按键或组合键"),
+            (3, "app-window", "启动应用", "打开或切换软件"),
+            (4, "terminal", "终端命令", "PowerShell / CMD"),
+            (1, "code", "Lua 脚本", "自定义本地自动化"),
         ];
 
         let overlay_backdrop = pal.modal_scrim;
@@ -4796,6 +4959,7 @@ impl SettingsAppView {
                                 .child(
                                     div()
                                         .w_full()
+                                        .flex_shrink_0()
                                         .p(px(13.0))
                                         .rounded(px(10.0))
                                         .bg(pal.surface_bg)
@@ -4967,28 +5131,33 @@ impl SettingsAppView {
                                 )
                                 // 冲突 / 前缀冲突实时告警横幅
                                 .when_some(exact_conflict, |box_c, conflict_name| {
-                                    box_c.child(notice_banner(
-                                        "circle-alert",
-                                        pal.danger,
-                                        format!("手势轨迹冲突：与现有规则「{conflict_name}」完全重合"),
-                                        "继续保存将覆盖该条同名轨迹的映射；如不希望覆盖，请重新在屏幕绘制或微调触发按键/边缘。",
-                                        pal,
-                                    ))
+                                    box_c.child(
+                                        div().flex_shrink_0().child(notice_banner(
+                                            "circle-alert",
+                                            pal.danger,
+                                            format!("手势轨迹冲突：与现有规则「{conflict_name}」完全重合"),
+                                            "继续保存将覆盖该条同名轨迹的映射；如不希望覆盖，请重新在屏幕绘制或微调触发按键/边缘。",
+                                            pal,
+                                        )),
+                                    )
                                 })
                                 .when(!prefix_conflicts.is_empty(), |box_c| {
                                     let joined = prefix_conflicts.join("、");
-                                    box_c.child(notice_banner(
-                                        "info",
-                                        pal.warning,
-                                        "即时触发可能导致手势抢占",
-                                        format!("与以下规则互为前缀且存在「即时触发」：{joined}。划出更长手势时可能会被短轨迹提前截断触发。"),
-                                        pal,
-                                    ))
+                                    box_c.child(
+                                        div().flex_shrink_0().child(notice_banner(
+                                            "info",
+                                            pal.warning,
+                                            "即时触发可能导致手势抢占",
+                                            format!("与以下规则互为前缀且存在「即时触发」：{joined}。划出更长手势时可能会被短轨迹提前截断触发。"),
+                                            pal,
+                                        )),
+                                    )
                                 })
                                 // 可折叠手动微调抽屉（默认收起，按需展开）
                                 .when(manual_tweak_open, |box_c| {
                                     box_c.child(
                                         v_flex()
+                                            .flex_shrink_0()
                                             .p(px(12.0))
                                             .rounded(px(9.0))
                                             .bg(pal.surface_bg)
@@ -5145,72 +5314,134 @@ impl SettingsAppView {
                                             ),
                                     )
                                 })
-                                // ── 第 2 步：设置触发动作与名称 ──
+                                // ── 第 2 步：选择要执行的动作（5 张可视化动作类型卡 + 对应参数面板） ──
                                 .child(
                                     v_flex()
+                                        .flex_shrink_0()
                                         .gap(px(10.0))
                                         .child(
-                                            div()
-                                                .text_size(px(13.2))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_primary)
-                                                .child("2. 设置触发动作与名称"),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .when(is_narrow, |d| d.flex_col())
-                                                .when(!is_narrow, |d| d.flex_row())
-                                                .gap(px(10.0))
+                                            h_flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.0))
                                                 .child(
-                                                    v_flex()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .gap(px(4.0))
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(11.8))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(pal.text_secondary)
-                                                                .child("动作名称"),
-                                                        )
-                                                        .child(Input::new(&gst_name_inp).cleanable(true)),
+                                                    div()
+                                                        .text_size(px(13.2))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(pal.text_primary)
+                                                        .child("2. 选择要执行的动作"),
                                                 )
                                                 .child(
-                                                    v_flex()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .gap(px(4.0))
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(11.8))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(pal.text_secondary)
-                                                                .child("备注说明（可选）"),
-                                                        )
-                                                        .child(Input::new(&gst_desc_inp).cleanable(true)),
+                                                    div()
+                                                        .text_size(px(11.8))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_muted)
+                                                        .child("先选动作类型，下方配置具体内容"),
                                                 ),
                                         )
                                         .child(
-                                            h_flex().child(
-                                                segmented_track(pal)
-                                                    .flex_wrap()
-                                                    .children(action_types.iter().map(|(tid, lbl)| {
-                                                        let active = cur_atype == *tid;
-                                                        let next_t = *tid;
-                                                        segmented_item(
-                                                            SharedString::from(format!("gst-at-{tid}")),
-                                                            *lbl,
-                                                            active,
-                                                            26.0,
-                                                            pal,
-                                                        )
+                                            h_flex()
+                                                .w_full()
+                                                .gap(px(8.0))
+                                                .when(is_narrow, |r| r.flex_wrap())
+                                                .children(action_cards.iter().map(|(tid, icon_name, title, sub)| {
+                                                    let active = cur_atype == *tid;
+                                                    let next_t = *tid;
+                                                    v_flex()
+                                                        .id(SharedString::from(format!("gst-at-{tid}")))
+                                                        .flex_1()
+                                                        .min_w(px(if is_narrow { 140.0 } else { 118.0 }))
+                                                        .px(px(10.0))
+                                                        .py(px(9.0))
+                                                        .gap(px(4.0))
+                                                        .rounded(px(10.0))
+                                                        .cursor_pointer()
+                                                        .border_1()
+                                                        .border_color(if active {
+                                                            pal.accent_border
+                                                        } else {
+                                                            pal.border_hairline
+                                                        })
+                                                        .bg(if active {
+                                                            pal.accent_soft
+                                                        } else {
+                                                            pal.surface_bg
+                                                        })
+                                                        .hover(move |s| {
+                                                            if active {
+                                                                s
+                                                            } else {
+                                                                s.bg(pal.wash).border_color(pal.border_subtle)
+                                                            }
+                                                        })
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.gesture_edit_action_type = next_t;
                                                             cx.notify();
                                                         }))
-                                                    })),
-                                            ),
+                                                        .child(
+                                                            h_flex()
+                                                                .items_center()
+                                                                .justify_between()
+                                                                .gap(px(6.0))
+                                                                .child(
+                                                                    div()
+                                                                        .size(px(26.0))
+                                                                        .rounded(px(7.0))
+                                                                        .bg(if active {
+                                                                            pal.accent
+                                                                        } else {
+                                                                            pal.wash
+                                                                        })
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .child(
+                                                                            lucide_svg(icon_name, 14.0).text_color(
+                                                                                if active {
+                                                                                    pal.on_accent
+                                                                                } else {
+                                                                                    pal.text_secondary
+                                                                                },
+                                                                            ),
+                                                                        ),
+                                                                )
+                                                                .when(active, |r| {
+                                                                    r.child(
+                                                                        div()
+                                                                            .size(px(16.0))
+                                                                            .rounded_full()
+                                                                            .bg(pal.accent)
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_center()
+                                                                            .child(
+                                                                                lucide_svg("check", 10.5)
+                                                                                    .text_color(pal.on_accent),
+                                                                            ),
+                                                                    )
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(12.6))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(if active {
+                                                                    pal.accent_text
+                                                                } else {
+                                                                    pal.text_primary
+                                                                })
+                                                                .truncate()
+                                                                .child(*title),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.8))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_muted)
+                                                                .truncate()
+                                                                .child((*sub).to_string()),
+                                                        )
+                                                })),
                                         )
                                         // 5 类动作完整参数区
                                         .child(match cur_atype {
@@ -5310,7 +5541,7 @@ impl SettingsAppView {
                                                                     .text_size(px(12.0))
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(pal.text_muted)
-                                                                    .child("运行模式 (runMode)："),
+                                                                    .child("窗口激活策略："),
                                                             )
                                                             .child(
                                                                 segmented_track(pal).flex_wrap().children(run_modes.iter().map(|(mid, mlbl)| {
@@ -5549,9 +5780,71 @@ impl SettingsAppView {
                                                 .into_any_element(),
                                         }),
                                 )
-                                // ── 第 3 步：可折叠高级执行选项（配白话场景解释，新手零打扰） ──
+                                // ── 第 3 步：显示名称与备注（紧跟动作选择，随选定内置功能自动同步） ──
                                 .child(
                                     v_flex()
+                                        .flex_shrink_0()
+                                        .gap(px(8.0))
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.2))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(pal.text_primary)
+                                                        .child("3. 显示名称与备注"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.8))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text_muted)
+                                                        .child("将显示在手势列表与触发提示气泡中"),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .when(is_narrow, |d| d.flex_col())
+                                                .when(!is_narrow, |d| d.flex_row())
+                                                .gap(px(10.0))
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(4.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.8))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_secondary)
+                                                                .child("动作名称"),
+                                                        )
+                                                        .child(Input::new(&gst_name_inp).cleanable(true)),
+                                                )
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap(px(4.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.8))
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(pal.text_secondary)
+                                                                .child("备注说明（可选）"),
+                                                        )
+                                                        .child(Input::new(&gst_desc_inp).cleanable(true)),
+                                                ),
+                                        ),
+                                )
+                                // ── 可折叠高级执行选项（配白话场景解释，新手零打扰） ──
+                                .child(
+                                    v_flex()
+                                        .flex_shrink_0()
                                         .w_full()
                                         .rounded(px(10.0))
                                         .bg(pal.surface_bg)
@@ -5987,8 +6280,45 @@ impl SettingsAppView {
         )
     }
 
+    /// 确保手势编辑器全部 13 个输入控件已初始化（防止首次打开设置即点击编辑时漏回填）
+    fn ensure_gesture_editor_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let single_line: [(&str, &str); 11] = [
+            ("gst-edit-code", "手势编码（如 D-R / Middle+L / LeftEdge+WheelUp）"),
+            ("gst-edit-name", "动作显示名称（如 关闭标签页 / 区域截图）"),
+            ("gst-edit-desc", "动作说明备注（可选）"),
+            ("gst-edit-keystroke", "组合键（如 Alt+Left / Ctrl+W / Win+Tab）"),
+            ("gst-edit-builtin-cmd", "请选择下方内置功能"),
+            ("gst-edit-builtin-param", "可选参数（分屏布局名称或工作区 ID）"),
+            ("gst-edit-prog-path", "程序路径或命令（如 notepad.exe / C:\\...）"),
+            ("gst-edit-prog-args", "启动参数（可选）"),
+            ("gst-edit-match-cmdline", "可选命令行 / Profile 匹配关键字（激活/切换模式按命令行精确区分多实例）"),
+            ("gst-edit-match-title", "可选窗口标题匹配关键字（激活/切换模式优先匹配含该标题的窗口）"),
+            ("gst-edit-shell-workdir", "自定义工作目录（如 D:\\Projects，支持 {{dir}}）"),
+        ];
+        for (k, ph) in single_line {
+            let _ = self.get_or_create_input(k, ph, window, cx);
+        }
+        let _ = self.get_or_create_textarea(
+            "gst-edit-shell-cmd-area",
+            "多行 Shell 命令（支持 {{dir}} / {{file}} / {{title}} / {{exe}} / {{clipboard}}；keep_open 模式下可留空直接打开终端）",
+            3,
+            8,
+            window,
+            cx,
+        );
+        let _ = self.get_or_create_textarea(
+            "gst-edit-lua-area",
+            "-- Lua 本地自动化脚本示例\nt3k.toast('Hello from Tools3000!')",
+            4,
+            12,
+            window,
+            cx,
+        );
+    }
+
     /// 打开「新建手势」居中弹窗并清空全部编辑器草稿字段
     fn open_new_gesture_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_gesture_editor_inputs(window, cx);
         let inputs_clear = [
             "gst-edit-code",
             "gst-edit-name",
@@ -6002,6 +6332,7 @@ impl SettingsAppView {
             "gst-edit-shell-workdir",
             "gst-edit-shell-cmd-area",
             "gst-edit-lua-area",
+            "gst-bcmd-search",
         ];
         for key in inputs_clear {
             if let Some(inp) = self.text_inputs.get(key).cloned() {
@@ -6012,12 +6343,14 @@ impl SettingsAppView {
             bcmd.update(cx, |s, cx| s.set_value("10", window, cx));
         }
         self.gesture_editing_idx = None;
-        self.gesture_edit_action_type = 0;
+        self.gesture_edit_action_type = 2;
         self.gesture_edit_instant = false;
         self.gesture_edit_silent = false;
         self.ui_flags.insert("gst_screen_recording".into(), false);
         self.ui_flags.insert("gst_manual_tweak_open".into(), false);
         self.ui_flags.insert("gst_ed_adv_open".into(), false);
+        self.ui_flags.insert("gst_bcmd_picker_open".into(), true);
+        self.ui_strings.insert("gst_bcmd_group".into(), "all".into());
         self.ui_strings.insert("gst_edit_run_mode".into(), "always_new".into());
         self.ui_strings.insert("gst_edit_shell_type".into(), "powershell".into());
         self.ui_strings.insert("gst_edit_shell_style".into(), "keep_open".into());
@@ -6047,11 +6380,17 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_gesture_editor_inputs(window, cx);
         self.gesture_editing_idx = Some(orig_idx);
         self.gesture_editor_open = true;
         self.ui_flags.insert("gst_screen_recording".into(), false);
         self.ui_flags.insert("gst_manual_tweak_open".into(), false);
         self.ui_flags.insert("gst_ed_adv_open".into(), instant || silent);
+        self.ui_flags.insert("gst_bcmd_picker_open".into(), false);
+        self.ui_strings.insert("gst_bcmd_group".into(), "all".into());
+        if let Some(search_inp) = self.text_inputs.get("gst-bcmd-search").cloned() {
+            search_inp.update(cx, |s, cx| s.set_value("", window, cx));
+        }
         self.gesture_edit_action_type = action_edit.get("type").and_then(Value::as_i64).unwrap_or(0);
         self.gesture_edit_instant = instant;
         self.gesture_edit_silent = silent;
@@ -6270,19 +6609,19 @@ impl SettingsAppView {
 
         let gst_scope_proc_inp = self.get_or_create_input(
             "gst-scope-proc",
-            "进程名（如 photoshop.exe / code.exe，支持 * 通配符）",
+            "目标进程名（如 chrome.exe / code.exe）",
             window,
             cx,
         );
         let gst_scope_cls_inp = self.get_or_create_input(
             "gst-scope-winclass",
-            "可选窗口类名（如 CabinetWClass）",
+            "可选窗口类名（如 CabinetWClass，留空则匹配该进程全部窗口）",
             window,
             cx,
         );
         let gst_scope_name_inp = self.get_or_create_input(
             "gst-scope-name",
-            "显示名称（可选，留空自动使用进程名）",
+            "显示名称（如 Google Chrome，可选）",
             window,
             cx,
         );
@@ -6568,7 +6907,7 @@ impl SettingsAppView {
                                             .w_full()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(11.4))
+                                            .text_size(px(11.8))
                                             .text_color(pal.text_muted)
                                             .child(s),
                                     )
@@ -6583,13 +6922,23 @@ impl SettingsAppView {
                             .py(px(1.0))
                             .rounded(px(99.0))
                             .bg(if active { pal.surface_bg } else { pal.control_track })
-                            .text_size(px(11.4))
+                            .text_size(px(11.8))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if active { pal.accent_text } else { pal.text_muted })
                             .child(b),
                     )
                 })
         };
+
+        let proc_in_open_dnd = gst_scope_proc_inp.clone();
+        let cls_in_open_dnd = gst_scope_cls_inp.clone();
+        let name_in_open_dnd = gst_scope_name_inp.clone();
+        let proc_in_open_dnd2 = gst_scope_proc_inp.clone();
+        let cls_in_open_dnd2 = gst_scope_cls_inp.clone();
+        let name_in_open_dnd2 = gst_scope_name_inp.clone();
+        let proc_in_open_app = gst_scope_proc_inp.clone();
+        let cls_in_open_app = gst_scope_cls_inp.clone();
+        let name_in_open_app = gst_scope_name_inp.clone();
 
         let target_sidebar_card = elevated_card(pal)
             .when(!is_narrow, |d| d.w(px(216.0)).flex_shrink_0())
@@ -6603,7 +6952,7 @@ impl SettingsAppView {
                     .child(
                         div()
                             .px(px(8.0))
-                            .text_size(px(11.4))
+                            .text_size(px(11.8))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted)
                             .child("全局手势"),
@@ -6641,19 +6990,21 @@ impl SettingsAppView {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(11.4))
+                                    .text_size(px(11.8))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_muted)
                                     .child("免打扰 / 禁用"),
                             )
                             .child(
                                 icon_button("gst-tree-add-dnd", "plus", "添加免打扰应用（禁用手势）", 22.0)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         this.gesture_add_scope_effect = 1;
                                         this.gesture_add_scope_open = true;
-                                        if this.open_windows.is_empty() {
-                                            this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
-                                        }
+                                        this.ui_flags.insert("gst_scope_adv_open".into(), false);
+                                        proc_in_open_dnd.update(cx, |s, cx| s.set_value("", window, cx));
+                                        cls_in_open_dnd.update(cx, |s, cx| s.set_value("", window, cx));
+                                        name_in_open_dnd.update(cx, |s, cx| s.set_value("", window, cx));
+                                        this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
                                         cx.notify();
                                     })),
                             ),
@@ -6720,12 +7071,36 @@ impl SettingsAppView {
                     }))
                     .when(disabled_rules.is_empty(), |col| {
                         col.child(
-                            div()
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .text_size(px(11.6))
-                                .text_color(pal.text_muted)
-                                .child("暂无免打扰应用"),
+                            h_flex()
+                                .id("gst-tree-empty-dnd-add")
+                                .w_full()
+                                .px(px(9.0))
+                                .py(px(6.0))
+                                .gap(px(6.0))
+                                .rounded(px(8.0))
+                                .cursor_pointer()
+                                .items_center()
+                                .border_1()
+                                .border_color(pal.border_hairline)
+                                .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.gesture_add_scope_effect = 1;
+                                    this.gesture_add_scope_open = true;
+                                    this.ui_flags.insert("gst_scope_adv_open".into(), false);
+                                    proc_in_open_dnd2.update(cx, |s, cx| s.set_value("", window, cx));
+                                    cls_in_open_dnd2.update(cx, |s, cx| s.set_value("", window, cx));
+                                    name_in_open_dnd2.update(cx, |s, cx| s.set_value("", window, cx));
+                                    this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
+                                    cx.notify();
+                                }))
+                                .child(lucide_svg("plus", 12.5).text_color(pal.text_muted))
+                                .child(
+                                    div()
+                                        .text_size(px(11.8))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child("添加免打扰应用"),
+                                ),
                         )
                     }),
             )
@@ -6741,19 +7116,21 @@ impl SettingsAppView {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(11.4))
+                                    .text_size(px(11.8))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_muted)
                                     .child("指定应用专属"),
                             )
                             .child(
                                 icon_button("gst-tree-add-app", "plus", "添加应用专属手势配置", 22.0)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         this.gesture_add_scope_effect = 2;
                                         this.gesture_add_scope_open = true;
-                                        if this.open_windows.is_empty() {
-                                            this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
-                                        }
+                                        this.ui_flags.insert("gst_scope_adv_open".into(), false);
+                                        proc_in_open_app.update(cx, |s, cx| s.set_value("", window, cx));
+                                        cls_in_open_app.update(cx, |s, cx| s.set_value("", window, cx));
+                                        name_in_open_app.update(cx, |s, cx| s.set_value("", window, cx));
+                                        this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
                                         cx.notify();
                                     })),
                             ),
@@ -6846,22 +7223,7 @@ impl SettingsAppView {
                                 cx.notify();
                             }
                         }))
-                    }))
-                    .child(
-                        div().pt(px(3.0)).child(
-                            std_button("gst-sc-picker-btn", "拾取运行中窗口 / 22 预设", BTN_H_COMPACT)
-                                .outline()
-                                .w_full()
-                                .icon(t3k_btn_icon("app-window"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_window_picker_modal(
-                                        "gesture_scope",
-                                        "选择鼠标手势作用域目标进程",
-                                        cx,
-                                    );
-                                })),
-                        ),
-                    ),
+                    })),
             )
             .child(flat_divider(pal))
             // 分组 4：特殊系统区域
@@ -6871,7 +7233,7 @@ impl SettingsAppView {
                     .child(
                         div()
                             .px(px(8.0))
-                            .text_size(px(11.4))
+                            .text_size(px(11.8))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted)
                             .child("特殊区域"),
@@ -6944,17 +7306,25 @@ impl SettingsAppView {
                     ),
             );
 
-        // ── 构建右侧「添加应用目标」内联折叠卡（点击左侧 `+` 或窗口拾取器后展开） ──
+        // ── 构建右侧「添加应用目标」内联折叠卡（原生屏幕准星抓窗 + 常见软件预设 + 清晰运行中窗口卡片） ──
         let live_proc = gst_scope_proc_inp.read(cx).value().to_string();
         let live_cls = gst_scope_cls_inp.read(cx).value().to_string();
         let has_wildcard = live_proc.contains('*')
             || live_proc.contains('?')
             || live_cls.contains('*')
             || live_cls.contains('?');
+        let scope_adv_open =
+            *self.ui_flags.get("gst_scope_adv_open").unwrap_or(&false) || !live_cls.trim().is_empty();
+        let is_screen_picking = self
+            .ui_flags
+            .get("screen_picking")
+            .copied()
+            .unwrap_or(false);
         let proc_in_save = gst_scope_proc_inp.clone();
         let cls_in_save = gst_scope_cls_inp.clone();
         let name_in_save = gst_scope_name_inp.clone();
         let proc_in_pick = gst_scope_proc_inp.clone();
+        let cls_in_pick = gst_scope_cls_inp.clone();
         let name_in_pick = gst_scope_name_inp.clone();
         let rules_for_add = rules_all.clone();
 
@@ -6970,80 +7340,234 @@ impl SettingsAppView {
                     elevated_card(pal)
                         .p(px(15.0))
                         .border_color(pal.accent_border)
-                        .gap(px(10.0))
+                        .gap(px(11.0))
                         .child(
                             h_flex()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.0))
                                 .child(
-                                    div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text_primary)
-                                        .child(if self.gesture_add_scope_effect == 1 {
-                                            "添加免打扰应用（前台自动禁用手势）"
-                                        } else {
-                                            "添加指定应用专属手势配置"
-                                        }),
+                                    v_flex()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
+                                                .child(if self.gesture_add_scope_effect == 1 {
+                                                    "添加免打扰应用（前台自动禁用手势）"
+                                                } else {
+                                                    "添加指定应用专属手势配置"
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.8))
+                                                .text_color(pal.text_muted)
+                                                .child("直接从屏幕点选任意窗口，或从运行中软件与常见软件预设中一键选取"),
+                                        ),
                                 )
                                 .child(
                                     icon_button("gst-close-add-scope", "x", "收起", 24.0)
                                         .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_native_screen_window_pick(cx);
                                             this.gesture_add_scope_open = false;
                                             cx.notify();
                                         })),
                                 ),
                         )
+                        // 第 1 层：原生屏幕准星抓窗（黄金主入口） + 22 款软件预设 + 刷新
+                        .child(
+                            h_flex()
+                                .p(px(10.0))
+                                .rounded(px(9.0))
+                                .bg(if is_screen_picking { pal.accent_soft } else { pal.surface_bg })
+                                .border_1()
+                                .border_color(if is_screen_picking {
+                                    pal.accent_border
+                                } else {
+                                    pal.border_hairline
+                                })
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(if is_screen_picking {
+                                            std_button("gst-cancel-screen-pick", "取消屏幕抓窗 (Esc)", BTN_H_STANDARD)
+                                                .outline()
+                                                .icon(t3k_btn_icon("x"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.cancel_native_screen_window_pick(cx);
+                                                }))
+                                        } else {
+                                            std_button("gst-start-screen-pick", "从屏幕直接抓取窗口", BTN_H_STANDARD)
+                                                .primary()
+                                                .icon(t3k_btn_icon("crosshair"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.start_native_screen_window_pick("gesture_scope", cx);
+                                                }))
+                                        })
+                                        .child(
+                                            std_button("gst-open-presets-pick", "22 款常用软件预设", BTN_H_STANDARD)
+                                                .outline()
+                                                .icon(t3k_btn_icon("app-window"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_window_picker_modal(
+                                                        "gesture_scope",
+                                                        "从常用软件预设选择目标应用",
+                                                        cx,
+                                                    );
+                                                    this.ui_strings.insert("wp_tab".into(), "presets".into());
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    std_button("gst-refresh-open-wins", "刷新窗口", BTN_H_COMPACT)
+                                        .ghost()
+                                        .icon(t3k_btn_icon("refresh-cw"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        // 第 2 层：当前正在运行的软件（人类可读应用名 + 图标 + 淡色进程名，告别难懂裸 .exe 墙）
                         .when(!running_procs.is_empty(), |box_col| {
                             box_col.child(
                                 v_flex()
-                                    .gap(px(5.0))
+                                    .gap(px(6.0))
                                     .child(
                                         div()
                                             .text_size(px(11.8))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
-                                            .child("点选当前正在运行的窗口进程："),
+                                            .child("或点击当前正在运行的软件快速填入："),
                                     )
                                     .child(
                                         h_flex()
-                                            .gap(px(5.0))
+                                            .gap(px(6.0))
                                             .flex_wrap()
-                                            .children(running_procs.iter().enumerate().map(|(pi, (proc_n, wtitle))| {
+                                            .children(running_procs.iter().take(10).enumerate().map(|(pi, (proc_n, wtitle))| {
                                                 let pin = proc_in_pick.clone();
+                                                let cin = cls_in_pick.clone();
                                                 let nin = name_in_pick.clone();
                                                 let p_val = proc_n.clone();
-                                                let t_val = if wtitle.is_empty() {
-                                                    proc_n.clone()
+                                                let friendly = super::settings_modals::friendly_app_label_for_window(proc_n, wtitle);
+                                                let t_val = friendly.clone();
+                                                let selected = live_proc.trim().eq_ignore_ascii_case(proc_n);
+                                                let tip = if wtitle.is_empty() {
+                                                    format!("{friendly} ({proc_n})")
                                                 } else {
-                                                    wtitle.chars().take(24).collect()
+                                                    format!("{wtitle}\n进程：{proc_n}")
                                                 };
-                                                std_button(
-                                                    SharedString::from(format!("gst-sc-pick-{pi}")),
-                                                    proc_n.clone(),
-                                                    BTN_H_COMPACT,
-                                                )
-                                                .outline()
-                                                .on_click(cx.listener(move |_, _, window, cx| {
-                                                    pin.update(cx, |s, cx| s.set_value(p_val.clone(), window, cx));
-                                                    nin.update(cx, |s, cx| s.set_value(t_val.clone(), window, cx));
-                                                    cx.notify();
-                                                }))
+                                                h_flex()
+                                                    .id(SharedString::from(format!("gst-sc-pick-{pi}")))
+                                                    .px(px(9.0))
+                                                    .py(px(5.0))
+                                                    .gap(px(6.0))
+                                                    .rounded(px(8.0))
+                                                    .cursor_pointer()
+                                                    .items_center()
+                                                    .bg(if selected { pal.accent_soft } else { pal.surface_bg })
+                                                    .border_1()
+                                                    .border_color(if selected {
+                                                        pal.accent_border
+                                                    } else {
+                                                        pal.border_hairline
+                                                    })
+                                                    .hover(move |s| {
+                                                        if selected {
+                                                            s
+                                                        } else {
+                                                            s.bg(pal.wash).border_color(pal.accent_border)
+                                                        }
+                                                    })
+                                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                                    .on_click(cx.listener(move |_, _, window, cx| {
+                                                        pin.update(cx, |s, cx| s.set_value(p_val.clone(), window, cx));
+                                                        nin.update(cx, |s, cx| s.set_value(t_val.clone(), window, cx));
+                                                        cin.update(cx, |s, cx| s.set_value("", window, cx));
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        lucide_svg(gesture_target_icon(proc_n), 13.0)
+                                                            .text_color(if selected { pal.accent_text } else { pal.text_secondary }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .max_w(px(140.0))
+                                                            .truncate()
+                                                            .text_size(px(12.2))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(if selected { pal.accent_text } else { pal.text_primary })
+                                                            .child(friendly),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.8))
+                                                            .text_color(pal.text_muted)
+                                                            .child(proc_n.clone()),
+                                                    )
                                             })),
                                     ),
                             )
                         })
+                        // 第 3 层：精简双输入行（进程名 + 显示名称） + 折叠高级（窗口类名 / 通配符）
                         .child(
                             div()
                                 .flex()
                                 .when(is_narrow, |d| d.flex_col())
                                 .when(!is_narrow, |d| d.flex_row())
                                 .gap(px(8.0))
-                                .child(div().flex_1().child(Input::new(&gst_scope_proc_inp).cleanable(true)))
-                                .child(div().flex_1().child(Input::new(&gst_scope_cls_inp).cleanable(true)))
-                                .child(div().flex_1().child(Input::new(&gst_scope_name_inp).cleanable(true))),
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(3.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.8))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child("目标进程名"),
+                                        )
+                                        .child(Input::new(&gst_scope_proc_inp).cleanable(true)),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(3.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.8))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_secondary)
+                                                .child("显示名称"),
+                                        )
+                                        .child(Input::new(&gst_scope_name_inp).cleanable(true)),
+                                ),
                         )
+                        .when(scope_adv_open, |box_col| {
+                            box_col.child(
+                                v_flex()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.8))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child("高级：按窗口类名精准限定（支持 * / ? 通配符，留空匹配该软件所有窗口）"),
+                                    )
+                                    .child(Input::new(&gst_scope_cls_inp).cleanable(true)),
+                            )
+                        })
                         .when(has_wildcard, |box_col| {
                             box_col.child(
                                 h_flex()
@@ -7065,23 +7589,50 @@ impl SettingsAppView {
                                 .flex_wrap()
                                 .gap(px(8.0))
                                 .child(
-                                    segmented_track(pal).children(
-                                        [(1i64, "禁用手势（免打扰）"), (2i64, "应用专属手势")]
-                                            .into_iter()
-                                            .map(|(eff, lbl)| {
-                                                segmented_item(
-                                                    SharedString::from(format!("gst-sc-eff-{eff}")),
-                                                    lbl,
-                                                    self.gesture_add_scope_effect == eff,
-                                                    24.0,
-                                                    pal,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.gesture_add_scope_effect = eff;
-                                                    cx.notify();
-                                                }))
-                                            }),
-                                    ),
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(
+                                            segmented_track(pal).children(
+                                                [(1i64, "禁用手势（免打扰）"), (2i64, "应用专属手势")]
+                                                    .into_iter()
+                                                    .map(|(eff, lbl)| {
+                                                        segmented_item(
+                                                            SharedString::from(format!("gst-sc-eff-{eff}")),
+                                                            lbl,
+                                                            self.gesture_add_scope_effect == eff,
+                                                            24.0,
+                                                            pal,
+                                                        )
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.gesture_add_scope_effect = eff;
+                                                            cx.notify();
+                                                        }))
+                                                    }),
+                                            ),
+                                        )
+                                        .child(
+                                            std_button(
+                                                "gst-scope-toggle-adv",
+                                                if scope_adv_open { "收起类名" } else { "高级：窗口类名" },
+                                                BTN_H_COMPACT,
+                                            )
+                                            .ghost()
+                                            .icon(t3k_btn_icon(if scope_adv_open {
+                                                "chevron-up"
+                                            } else {
+                                                "sliders-horizontal"
+                                            }))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let cur = *this
+                                                    .ui_flags
+                                                    .get("gst_scope_adv_open")
+                                                    .unwrap_or(&false);
+                                                this.ui_flags.insert("gst_scope_adv_open".into(), !cur);
+                                                cx.notify();
+                                            })),
+                                        ),
                                 )
                                 .child(
                                     std_button("gst-sc-save", "保存并切换", BTN_H_STANDARD)
@@ -8734,10 +9285,11 @@ impl SettingsAppView {
         let sel_builtin_idx = sel_current.parse::<i64>().unwrap_or(-1);
         let hk_recording_hc = self.inline_hotkey_target.as_deref() == Some("hc-hotkey");
 
-        // 预先构建 51 项内置命令选择器（点击即直接写入当前选中触发角）
+        // 预先构建内置功能选择器（点击即直接写入当前选中触发角）
         let hc_builtin_picker = self.render_builtin_command_picker(
             "hc",
             sel_builtin_idx,
+            None,
             None,
             None,
             None,
@@ -10457,9 +11009,9 @@ impl SettingsAppView {
                                             ),
                                     )
                                     .child(
-                                        std_button("wm-snap-excl-pick", "拾取运行中窗口 / 22 预设", BTN_H_COMPACT)
+                                        std_button("wm-snap-excl-pick", "从屏幕抓取 / 选择应用", BTN_H_COMPACT)
                                             .outline()
-                                            .icon(t3k_btn_icon("app-window"))
+                                            .icon(t3k_btn_icon("crosshair"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.open_window_picker_modal(
                                                     "wm_snap_excl",
@@ -11781,9 +12333,9 @@ impl SettingsAppView {
                                             ),
                                     )
                                     .child(
-                                        std_button("wm-altdrag-excl-pick", "拾取运行中窗口 / 22 预设", BTN_H_COMPACT)
+                                        std_button("wm-altdrag-excl-pick", "从屏幕抓取 / 选择应用", BTN_H_COMPACT)
                                             .outline()
-                                            .icon(t3k_btn_icon("app-window"))
+                                            .icon(t3k_btn_icon("crosshair"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.open_window_picker_modal(
                                                     "wm_altdrag_excl",
@@ -12161,7 +12713,7 @@ impl SettingsAppView {
             && live_to_bid >= 0
             && is_window_management_command(live_to_bid as usize);
 
-        // 提前构建 Builtin 51 项选择器（避免在 closure 中重复借用 &mut self）
+        // 提前构建内置功能选择器（避免在 closure 中重复借用 &mut self）
         let rm_to_inp_clone = self.rm_to_val_input.clone();
         let rm_builtin_picker_el = if self.rm_new_rule_open && self.rm_new_action_type == "builtin" {
             Some(self.render_builtin_command_picker(
@@ -12170,6 +12722,7 @@ impl SettingsAppView {
                 Some(&rm_cmd_param_inp),
                 Some(&rm_to_inp_clone),
                 Some(&rm_label_inp),
+                None,
                 None,
                 pal,
                 window,
@@ -12353,9 +12906,9 @@ impl SettingsAppView {
                                 h_flex()
                                     .gap(px(6.0))
                                     .child(
-                                        std_button("rm-prof-winpicker", "拾取运行中窗口 / 22 预设", BTN_H_COMPACT)
+                                        std_button("rm-prof-winpicker", "从屏幕抓取 / 选择应用", BTN_H_COMPACT)
                                             .outline()
-                                            .icon(t3k_btn_icon("app-window"))
+                                            .icon(t3k_btn_icon("crosshair"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.open_window_picker_modal(
                                                     "rm_profile",
@@ -13923,9 +14476,9 @@ impl SettingsAppView {
                                     .child(format!("键盘映射排除应用名单 ({excl_len})")),
                             )
                             .child(
-                                std_button("rm-excl-winpicker", "拾取运行中窗口 / 22 预设", BTN_H_COMPACT)
+                                std_button("rm-excl-winpicker", "从屏幕抓取 / 选择应用", BTN_H_COMPACT)
                                     .outline()
-                                    .icon(t3k_btn_icon("app-window"))
+                                    .icon(t3k_btn_icon("crosshair"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_window_picker_modal(
                                             "rm_excl",
@@ -16657,5 +17210,75 @@ mod control_page_tests {
         // 精确重复轨迹无论是否即时触发都必须报红
         let (exact_dup, _) = detect_gesture_conflicts("D-R", &mappings, None, false);
         assert_eq!(exact_dup.as_deref(), Some("关闭标签页"));
+    }
+
+    #[test]
+    fn builtin_command_picker_count_and_semantic_icons_are_accurate_and_embedded() {
+        use gpui_kit::AssetSource as _;
+        use crate::assets_icons::{t3k_icon_path, Tools3000Assets};
+
+        let active_cmds = filter_builtin_commands("", None);
+        assert_eq!(
+            SettingsAppView::active_builtin_command_count(),
+            active_cmds.len(),
+            "active builtin command count must match non-deprecated filtered commands"
+        );
+        assert_eq!(active_cmds.len(), 49);
+
+        // 锁定屏幕、区域截图、切换虚拟桌面等高频内置功能必须使用语义图标而非硬编码闪电 zap
+        assert_eq!(SettingsAppView::builtin_command_icon(8), "lock");
+        assert_eq!(SettingsAppView::builtin_command_icon(10), "camera");
+        assert_eq!(SettingsAppView::builtin_command_icon(24), "volume-x");
+
+        let mut distinct_icons = std::collections::HashSet::new();
+        for cmd in &active_cmds {
+            let icon = SettingsAppView::builtin_command_icon(cmd.index);
+            assert!(
+                icon != "zap",
+                "builtin command #{} ({}) must not fall back to misleading generic zap icon",
+                cmd.index,
+                cmd.label_zh
+            );
+            distinct_icons.insert(icon);
+            let path = t3k_icon_path(icon);
+            let loaded = Tools3000Assets.load(path.as_ref()).expect("asset load ok");
+            assert!(
+                loaded.is_some(),
+                "builtin command #{} icon '{}' ({}) missing from Tools3000Assets",
+                cmd.index,
+                icon,
+                path
+            );
+        }
+        assert!(distinct_icons.len() >= 15, "expected rich semantic icon diversity");
+    }
+
+    #[test]
+    fn running_window_filter_excludes_all_tools3000_suite_processes() {
+        let open_windows = vec![
+            json!({ "processName": "Tools3000.exe", "title": "Tools3000" }),
+            json!({ "processName": "Tools3000_GpuiHost.exe", "title": "Tools3000 设置" }),
+            json!({ "processName": "tools3000_windowkit.exe", "title": "WindowKit" }),
+            json!({ "processName": "Tools3000_Todo.exe", "title": "To Do" }),
+            json!({ "processName": "Tools3000_Viewer.exe", "title": "QuickLook" }),
+            json!({ "processName": "chrome.exe", "title": "GitHub - Google Chrome" }),
+            json!({ "processName": "Code.exe", "title": "settings.rs - Tools3000 - Visual Studio Code" }),
+        ];
+        let filtered = unique_running_processes(&open_windows);
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered[0].0, "chrome.exe");
+        assert_eq!(filtered[1].0, "code.exe");
+        assert!(super::super::settings_modals::is_tools3000_suite_process("C:\\Program Files\\Tools3000\\Tools3000_GpuiHost.exe"));
+        assert!(!super::super::settings_modals::is_tools3000_suite_process("chrome.exe"));
+    }
+
+    #[test]
+    fn friendly_app_label_prefers_human_readable_names_over_raw_exe() {
+        use super::super::settings_modals::friendly_app_label_for_window;
+        assert_eq!(friendly_app_label_for_window("chrome.exe", "Any Tab - Google Chrome"), "Chrome");
+        assert_eq!(friendly_app_label_for_window("Code.exe", "main.rs - VS Code"), "VS Code");
+        assert_eq!(friendly_app_label_for_window("explorer.exe", "下载"), "文件资源管理器");
+        assert_eq!(friendly_app_label_for_window("typora.exe", "README.md - Typora"), "Typora");
+        assert_eq!(friendly_app_label_for_window("argus-admin.exe", ""), "Argus-admin");
     }
 }

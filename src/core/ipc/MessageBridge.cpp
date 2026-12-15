@@ -18,6 +18,7 @@
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/SystemResourceProfile.h"
 #include "core/utils/WinUtils.h"
+#include "core/utils/ScreenWindowPicker.h"
 #include "core/utils/FileManagerLauncher.h"
 #include "core/utils/OutOfProcessFileDialog.h"
 #include "core/utils/QuickLookSelectionProvider.h"
@@ -2498,6 +2499,9 @@ void MessageBridge::registerBuiltinHandlers() {
              "config.reset",
              "capture.browseDirectory",
              "window.getOpenWindows",
+             "window.getForegroundInfo",
+             "window.startScreenPick",
+             "window.cancelScreenPick",
              "picasaViewer.getStatus",
              "picasaViewer.setEnabled",
              "picasaViewer.updateSettings",
@@ -4801,7 +4805,7 @@ void MessageBridge::registerBuiltinHandlers() {
         };
     });
 
-    // ── 打开的窗口与进程枚举 ─────────────────────────────────────────────
+    // ── 打开的窗口与进程枚举（严格过滤 Tools3000 自身套件进程并自动穿透 UWP 壳）──
     registerHostHandler("window.getOpenWindows", [](const json&) -> json {
         struct WindowItem {
             std::string title;
@@ -4812,7 +4816,7 @@ void MessageBridge::registerBuiltinHandlers() {
 
         std::vector<WindowItem> windows;
         EnumWindows([](HWND hwnd, LPARAM lParam) -> BOOL {
-            if (!IsWindowVisible(hwnd)) return TRUE;
+            if (!IsWindowVisible(hwnd) || ScreenWindowPicker::isWindowCloaked(hwnd)) return TRUE;
 
             RECT rc{};
             if (GetWindowRect(hwnd, &rc)) {
@@ -4820,25 +4824,22 @@ void MessageBridge::registerBuiltinHandlers() {
             }
 
             LONG exStyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
-            if (exStyle & WS_EX_TOOLWINDOW) return TRUE;
+            if ((exStyle & WS_EX_TOOLWINDOW) && !(exStyle & WS_EX_APPWINDOW)) return TRUE;
 
             wchar_t cls[256]{};
             GetClassNameW(hwnd, cls, 256);
             std::wstring clsStr = cls;
-            if (clsStr == L"Progman" || clsStr == L"Shell_TrayWnd" || 
-                clsStr == L"Windows.UI.Core.CoreWindow") {
+            std::wstring title = WinUtils::getWindowTitle(hwnd);
+            if (title.empty()) return TRUE;
+            if (ScreenWindowPicker::isIgnoredShellWindow(clsStr, title)) {
                 return TRUE;
             }
 
+            std::wstring procName;
             DWORD pid = 0;
-            GetWindowThreadProcessId(hwnd, &pid);
+            if (!ScreenWindowPicker::resolveRealWindowProcess(hwnd, procName, pid)) return TRUE;
             if (pid == 0 || pid == GetCurrentProcessId()) return TRUE;
-
-            std::wstring procName = WinUtils::processNameFromPid(pid);
-            if (procName.empty()) return TRUE;
-
-            std::wstring title = WinUtils::getWindowTitle(hwnd);
-            if (title.empty()) return TRUE;
+            if (ScreenWindowPicker::isTools3000SuiteProcess(procName)) return TRUE;
 
             auto* list = reinterpret_cast<std::vector<WindowItem>*>(lParam);
             std::string u8Proc = WinUtils::wstringToUtf8(procName);
@@ -4870,9 +4871,14 @@ void MessageBridge::registerBuiltinHandlers() {
     registerHostHandler("window.getForegroundInfo", [](const json&) -> json {
         HWND hwnd = GetForegroundWindow();
         if (!hwnd) return {{"success", false}};
+        std::wstring procName;
         DWORD pid = 0;
-        GetWindowThreadProcessId(hwnd, &pid);
-        std::wstring procName = WinUtils::processNameFromPid(pid);
+        if (!ScreenWindowPicker::resolveRealWindowProcess(hwnd, procName, pid)) {
+            return {{"success", false}};
+        }
+        if (pid == GetCurrentProcessId() || ScreenWindowPicker::isTools3000SuiteProcess(procName)) {
+            return {{"success", false}, {"isSelfProcess", true}};
+        }
         std::wstring title = WinUtils::getWindowTitle(hwnd);
         std::wstring cls = WinUtils::getWindowClassName(hwnd);
         return {
@@ -4882,6 +4888,39 @@ void MessageBridge::registerBuiltinHandlers() {
             {"windowClass", WinUtils::wstringToUtf8(cls)},
             {"pid", pid}
         };
+    });
+
+    registerHostHandler("window.startScreenPick", [](const json& params) -> json {
+        uint32_t timeoutMs = 60000;
+        if (params.is_object() && params.contains("timeoutMs") && params["timeoutMs"].is_number_unsigned()) {
+            timeoutMs = params["timeoutMs"].get<uint32_t>();
+        }
+        const bool ok = ScreenWindowPicker::instance().start(
+            [](const ScreenWindowPickResult& res) {
+                MessageBridge::instance().pushEvent("window:screenPicked", {
+                    {"success", true},
+                    {"title", res.title},
+                    {"processName", res.processName},
+                    {"windowClass", res.windowClass},
+                    {"pid", res.pid}
+                });
+            },
+            [](const std::string& reason) {
+                MessageBridge::instance().pushEvent("window:screenPickCancelled", {
+                    {"reason", reason}
+                });
+            },
+            timeoutMs);
+        return {{"success", ok}, {"active", ScreenWindowPicker::instance().isActive()}};
+    });
+
+    registerHostHandler("window.cancelScreenPick", [](const json& params) -> json {
+        std::string reason = "cancelled";
+        if (params.is_object() && params.contains("reason") && params["reason"].is_string()) {
+            reason = params["reason"].get<std::string>();
+        }
+        const bool cancelled = ScreenWindowPicker::instance().cancel(reason);
+        return {{"success", true}, {"cancelled", cancelled}};
     });
 
     registerHostHandler("picasaViewer.getStatus", [](const json&) -> json {

@@ -1528,6 +1528,48 @@ impl SettingsAppView {
                 self.toast_text = Some((msg.into(), false));
                 cx.notify();
             }
+            "window:screenPicked" | "window.screenPicked" => {
+                self.ui_flags.insert("screen_picking".into(), false);
+                let target_tag = self
+                    .ui_strings
+                    .remove("screen_pick_target")
+                    .or_else(|| match &self.active_modal {
+                        Some(ActiveModal::WindowPicker { target_tag, .. }) => Some(target_tag.clone()),
+                        _ => None,
+                    });
+                let proc_name = payload
+                    .get("processName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if proc_name.is_empty() || settings_modals::is_tools3000_suite_process(&proc_name) {
+                    self.toast_text = Some(("未选中有效外部软件窗口，请重新抓取或从列表选择".into(), true));
+                    cx.notify();
+                } else if let Some(tag) = target_tag {
+                    self.ui_values
+                        .insert(format!("picked_app_meta:{tag}"), payload);
+                    self.apply_window_picker_selection(&tag, &proc_name, cx);
+                } else {
+                    self.toast_text = Some((format!("已抓取目标进程：{proc_name}"), false));
+                    cx.notify();
+                }
+            }
+            "window:screenPickCancelled" | "window.screenPickCancelled" => {
+                self.ui_flags.insert("screen_picking".into(), false);
+                self.ui_strings.remove("screen_pick_target");
+                let reason = payload.get("reason").and_then(Value::as_str).unwrap_or("cancelled");
+                let msg = match reason {
+                    "escape" => "已按 Esc 取消屏幕窗口抓取",
+                    "right_click" => "已通过右键取消屏幕窗口抓取",
+                    "timeout" => "屏幕窗口抓取超时已自动退出",
+                    "no_target" => "点击位置未检测到可匹配的外部软件窗口",
+                    "hook_failed" => "无法启动系统屏幕抓窗钩子，请从运行窗口列表选择",
+                    _ => "已取消屏幕窗口抓取",
+                };
+                self.toast_text = Some((msg.into(), reason == "hook_failed" || reason == "no_target"));
+                cx.notify();
+            }
             "windowManager:stateChanged" | "windowManager:workspaceCaptured" => {
                 if self.active_page == "window_manager" || self.active_page == "performance" {
                     self.fetch_rpc_into("window_manager", "windowManager.getSettings", json!({}), cx);
@@ -3101,18 +3143,64 @@ impl SettingsAppView {
         cx.notify();
     }
 
-    /// 通用运行中窗口 / 常用软件拾取模态窗入口（附 3 秒抓前台窗 + 22 款预设）
+    /// 通用运行中窗口 / 常用软件拾取模态窗入口（附原生屏幕准星抓窗 + 22 款预设）
     pub(super) fn open_window_picker_modal(
         &mut self,
         target_tag: impl Into<String>,
         title: impl Into<String>,
         cx: &mut Context<Self>,
     ) {
+        self.ui_strings.insert("wp_tab".into(), "running".into());
         self.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
         self.active_modal = Some(ActiveModal::WindowPicker {
             target_tag: target_tag.into(),
             title: title.into(),
         });
+        cx.notify();
+    }
+
+    /// 启动 C++ 原生屏幕准星吸管抓窗（自动暂隐设置窗 -> 高亮目标窗口外框 -> 左键锁定并恢复）
+    pub(super) fn start_native_screen_window_pick(
+        &mut self,
+        target_tag: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_ipc_connected() {
+            self.toast_text = Some(("独立预览模式无法使用原生屏幕抓窗，请从主程序启动".into(), true));
+            cx.notify();
+            return;
+        }
+        self.ui_strings
+            .insert("screen_pick_target".into(), target_tag.into());
+        self.ui_flags.insert("screen_picking".into(), true);
+        call_rpc_fire_and_forget(
+            "settings",
+            "window.startScreenPick",
+            json!({ "timeoutMs": 60000 }),
+        );
+        self.toast_text = Some((
+            "屏幕抓窗已开启：移至目标软件窗口高亮外框后左键选中（右键或 Esc 取消）".into(),
+            false,
+        ));
+        cx.notify();
+    }
+
+    /// 取消进行中的原生屏幕准星抓窗会话
+    pub(super) fn cancel_native_screen_window_pick(&mut self, cx: &mut Context<Self>) {
+        let was_picking = self
+            .ui_flags
+            .get("screen_picking")
+            .copied()
+            .unwrap_or(false);
+        self.ui_flags.insert("screen_picking".into(), false);
+        self.ui_strings.remove("screen_pick_target");
+        if was_picking && is_ipc_connected() {
+            call_rpc_fire_and_forget(
+                "settings",
+                "window.cancelScreenPick",
+                json!({ "reason": "cancelled" }),
+            );
+        }
         cx.notify();
     }
 
@@ -3192,6 +3280,17 @@ impl SettingsAppView {
         if self.active_topbar_popover.is_some() && key == "escape" {
             self.active_topbar_popover = None;
             cx.notify();
+            return;
+        }
+        // 1.55 若正在执行原生屏幕准星抓窗，按 Esc 优先取消抓窗
+        if key == "escape"
+            && self
+                .ui_flags
+                .get("screen_picking")
+                .copied()
+                .unwrap_or(false)
+        {
+            self.cancel_native_screen_window_pick(cx);
             return;
         }
         // 1.6 手势规则居中编辑弹窗打开时按 Esc：若正在全屏录制先取消录制，否则优雅关闭弹窗
