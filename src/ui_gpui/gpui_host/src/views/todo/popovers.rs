@@ -352,7 +352,7 @@ impl TodoAppView {
                     .child(lucide_svg(icon, 14.0).text_color(pal.accent_text))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(title.to_string()),
@@ -415,14 +415,14 @@ impl TodoAppView {
                 }))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_primary)
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .text_color(pal.text_muted)
                         .child(val),
                 )
@@ -447,7 +447,7 @@ impl TodoAppView {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted)
                             .child("自定义日期与时刻"),
@@ -473,7 +473,7 @@ impl TodoAppView {
                                 div()
                                     .flex_1()
                                     .text_center()
-                                    .text_size(px(12.5))
+                                    .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(custom_date_str),
@@ -531,7 +531,7 @@ impl TodoAppView {
                                     .bg(opaque_popover_sub_bg(pal))
                                     .border_1()
                                     .border_color(pal.border_hairline)
-                                    .text_size(px(13.0))
+                                    .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.accent_text)
                                     .child(custom_time_str),
@@ -590,7 +590,7 @@ impl TodoAppView {
                                         } else {
                                             pal.border_hairline
                                         })
-                                        .text_size(px(11.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if active {
                                             pal.on_accent
@@ -721,7 +721,7 @@ impl TodoAppView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(format!("{year} 年 {month:02} 月")),
@@ -755,7 +755,7 @@ impl TodoAppView {
                                 div()
                                     .w(px(36.0))
                                     .text_center()
-                                    .text_size(px(11.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_muted)
                                     .child(wd)
@@ -812,11 +812,11 @@ impl TodoAppView {
                                     }))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(if is_selected || cell.is_today {
                                                 FontWeight::SEMIBOLD
                                             } else {
-                                                FontWeight::NORMAL
+                                                FontWeight::MEDIUM
                                             })
                                             .text_color(if is_selected {
                                                 pal.on_accent
@@ -912,7 +912,7 @@ impl TodoAppView {
                             }))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(if selected {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -938,7 +938,7 @@ impl TodoAppView {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted)
                             .child("自定义循环频率"),
@@ -949,7 +949,7 @@ impl TodoAppView {
                             .items_center()
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_secondary)
                                     .child("每"),
                             )
@@ -969,7 +969,7 @@ impl TodoAppView {
                                 div()
                                     .w(px(28.0))
                                     .text_center()
-                                    .text_size(px(13.0))
+                                    .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(self.rec_custom_interval.to_string()),
@@ -1010,7 +1010,7 @@ impl TodoAppView {
                                             } else {
                                                 pal.border_hairline
                                             })
-                                            .text_size(px(11.5))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if active {
                                                 pal.on_accent
@@ -1053,7 +1053,7 @@ impl TodoAppView {
                                             } else {
                                                 pal.border_hairline
                                             })
-                                            .text_size(px(11.5))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if picked {
                                                 pal.on_accent
@@ -1130,7 +1130,7 @@ impl TodoAppView {
                     .gap(px(9.0))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
                             .child("记录负责跟进的同事或外部联系人，可在左侧「委派跟进」统一追踪。"),
                     )
@@ -1170,7 +1170,7 @@ impl TodoAppView {
                                 .gap(px(5.0))
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_muted)
                                         .child("常用跟进人（点击秒选）"),
@@ -1219,7 +1219,7 @@ impl TodoAppView {
                                                 }))
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.0))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(if is_cur {
                                                             pal.on_accent
@@ -1231,7 +1231,7 @@ impl TodoAppView {
                                                 .when(cnt > 0, |chip| {
                                                     chip.child(
                                                         div()
-                                                            .text_size(px(10.5))
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .text_color(if is_cur {
                                                                 pal.on_accent
                                                             } else {
@@ -1314,7 +1314,7 @@ impl TodoAppView {
                         }))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(crate::typography::TYPE_BODY))
                                 .text_color(pal.text_primary)
                                 .truncate()
                                 .child(name),
@@ -1395,7 +1395,7 @@ impl TodoAppView {
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(12.5))
+                        .text_size(px(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if danger { pal.danger } else { pal.text_primary })
                         .truncate()
@@ -1486,7 +1486,7 @@ impl TodoAppView {
                     menu_item("more-sort-toggle", "arrow-up-down", "排序依据", false)
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child(cur_sort.label_zh()),
                         )
@@ -1547,11 +1547,11 @@ impl TodoAppView {
                                     }))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(if selected {
                                                 FontWeight::SEMIBOLD
                                             } else {
-                                                FontWeight::NORMAL
+                                                FontWeight::MEDIUM
                                             })
                                             .text_color(if selected {
                                                 pal.accent_text
@@ -1588,7 +1588,7 @@ impl TodoAppView {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .child("主题"),
@@ -1606,7 +1606,7 @@ impl TodoAppView {
                                                     .rounded(px(4.0))
                                                     .cursor_pointer()
                                                     .hover(|s| s.bg(pal.wash_strong))
-                                                    .text_size(px(11.0))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_secondary)
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.preview_theme_override = None;
@@ -1626,7 +1626,7 @@ impl TodoAppView {
                                                     .rounded(px(4.0))
                                                     .cursor_pointer()
                                                     .hover(|s| s.bg(pal.wash_strong))
-                                                    .text_size(px(11.0))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.accent_text)
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.preview_theme_override = None;
@@ -1692,7 +1692,7 @@ impl TodoAppView {
                                         .child(lucide_svg("image", 12.5).text_color(pal.text_secondary))
                                         .child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_primary)
                                                 .truncate()
@@ -1778,7 +1778,7 @@ impl TodoAppView {
                                 .gap(px(7.0))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.danger)
                                         .child(format!(
@@ -1903,7 +1903,7 @@ impl TodoAppView {
                         }))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(crate::typography::TYPE_BODY))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if danger { pal.danger } else { pal.text_primary })
                                 .truncate()
@@ -1922,7 +1922,7 @@ impl TodoAppView {
                     div()
                         .px(px(12.0))
                         .py(px(4.0))
-                        .text_size(px(11.8))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_muted)
                         .truncate()
@@ -2001,7 +2001,7 @@ impl TodoAppView {
                                         }))
                                         .child(
                                             div()
-                                                .text_size(px(12.0))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(if is_in {
                                                     pal.accent_text
                                                 } else {
@@ -2044,7 +2044,7 @@ impl TodoAppView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(12.0))
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_secondary)
                                                     .child("移出当前分组"),
                                             ),
@@ -2104,7 +2104,7 @@ impl TodoAppView {
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(11.8))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.danger)
                                 .child(format!("确认删除「{list_name}」（含 {total_tasks_in_list} 项）？")),
@@ -2184,7 +2184,7 @@ impl TodoAppView {
                     div()
                         .px(px(12.0))
                         .py(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_muted)
                         .truncate()
@@ -2211,7 +2211,7 @@ impl TodoAppView {
                                 .child(lucide_svg("pencil", 14.0).text_color(pal.text_secondary))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(px(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .child("重命名组"),
@@ -2237,7 +2237,7 @@ impl TodoAppView {
                         .child(lucide_svg("folder-minus", 14.0).text_color(pal.danger))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(crate::typography::TYPE_BODY))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.danger)
                                 .child("解散组（保留所有清单）"),
@@ -2299,7 +2299,7 @@ impl TodoAppView {
                         }))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(crate::typography::TYPE_BODY))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if danger { pal.danger } else { pal.text_primary })
                                 .truncate()
@@ -2433,7 +2433,7 @@ impl TodoAppView {
                                 .child(lucide_svg("folder-input", 14.0).text_color(pal.text_secondary))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(px(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .child("将任务移动到..."),
@@ -2510,7 +2510,7 @@ impl TodoAppView {
                         }))
                         .child(
                             div()
-                                .text_size(px(12.2))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_primary)
                                 .truncate()
                                 .child(name),

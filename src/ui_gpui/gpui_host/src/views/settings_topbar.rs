@@ -417,7 +417,7 @@ impl SettingsAppView {
             }))
             .child(
                 div()
-                    .text_size(px(11.8))
+                    .text_size(px(crate::typography::TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if elevated {
                         pal.text_secondary
@@ -434,7 +434,7 @@ impl SettingsAppView {
             .child(tools3000_brand_logo(19.0))
             .child(
                 div()
-                    .text_size(px(13.5))
+                    .text_size(px(crate::typography::TYPE_BODY))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(pal.text_primary)
                     .child("Tools3000"),
@@ -590,7 +590,7 @@ impl SettingsAppView {
                 )
                 .child(
                     div()
-                        .text_size(px(12.2))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .child(lang_pill_label),
                 )
@@ -668,7 +668,7 @@ impl SettingsAppView {
                 )
                 .child(
                     div()
-                        .text_size(px(12.2))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .child(theme_pill_label),
                 )
@@ -835,7 +835,7 @@ impl SettingsAppView {
                                         .items_center()
                                         .justify_center()
                                         .bg(if selected { pal.accent } else { badge_bg })
-                                        .text_size(px(10.5))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(if selected {
                                             Hsla::from(rgb(0xFFFFFF))
@@ -849,7 +849,7 @@ impl SettingsAppView {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(12.2))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(if selected {
                                             FontWeight::SEMIBOLD
                                         } else {
@@ -875,7 +875,7 @@ impl SettingsAppView {
                                             .py(px(1.0))
                                             .rounded(px(99.0))
                                             .bg(pal.accent_soft)
-                                            .text_size(px(10.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.accent_text)
                                             .child("定制"),
@@ -936,7 +936,7 @@ impl SettingsAppView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(if is_auto {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -1009,7 +1009,7 @@ impl SettingsAppView {
                                             .items_center()
                                             .justify_center()
                                             .bg(if selected { pal.accent } else { pal.accent_soft })
-                                            .text_size(px(10.5))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(if selected {
                                                 Hsla::from(rgb(0xFFFFFF))
@@ -1023,7 +1023,7 @@ impl SettingsAppView {
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(12.2))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if selected {
                                                 pal.accent_text
@@ -1044,7 +1044,7 @@ impl SettingsAppView {
                                             .py(px(1.0))
                                             .rounded(px(99.0))
                                             .bg(tok.badge_bg)
-                                            .text_size(px(10.0))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child(if *is_rtl { "自定义 · RTL" } else { "自定义" }),
                                     )
@@ -1064,7 +1064,7 @@ impl SettingsAppView {
                 .child(
                     div()
                         .px(px(6.0))
-                        .text_size(px(11.5))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_muted)
                         .child("自定义语言包"),
@@ -1179,7 +1179,7 @@ impl SettingsAppView {
                     )
                     .child(
                         div()
-                            .text_size(px(12.2))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(if active {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -1245,7 +1245,7 @@ impl SettingsAppView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(11.8))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(if active {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -1338,7 +1338,7 @@ impl SettingsAppView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(12.2))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(if selected {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -1400,7 +1400,7 @@ impl SettingsAppView {
                             .child(lucide_svg("palette", 14.5).text_color(pal.accent_text))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child("外观与材质"),
@@ -1414,7 +1414,7 @@ impl SettingsAppView {
                             .bg(tok.well_bg)
                             .border_1()
                             .border_color(tok.divider)
-                            .text_size(px(11.0))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child(dwm_badge_text),
@@ -1435,14 +1435,14 @@ impl SettingsAppView {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_muted)
                                     .child("表面材质"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.accent_text)
                                     .child(self.surface_material.label_zh()),
@@ -1459,7 +1459,7 @@ impl SettingsAppView {
                     .gap(px(7.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted)
                             .child("主题强调色"),

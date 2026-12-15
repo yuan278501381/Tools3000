@@ -25,6 +25,12 @@ use gpui_kit::{
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette, SurfaceMaterial};
+#[allow(unused_imports)]
+pub use crate::typography::{
+    quantize_type_size, tabular_num_features, TypographyExt, LH_BODY, LH_CAPTION, LH_DISPLAY,
+    LH_SUBHEAD, LH_TITLE, TYPE_BODY, TYPE_CAPTION, TYPE_DISPLAY, TYPE_HARDWARE_SILKSCREEN,
+    TYPE_SUBHEAD, TYPE_TITLE, WEIGHT_BODY, WEIGHT_DISPLAY, WEIGHT_STRONG,
+};
 
 /// 精密桌面控件高度令牌（对齐 Arke / Argus / Windows 11 原生桌面尺度）
 pub const BTN_H_COMPACT: f32 = 26.0;
@@ -615,7 +621,7 @@ pub fn kbd_combo(combo: &str, pal: GpuiPalette) -> Div {
     let parts = split_hotkey_tokens(combo);
     if parts.is_empty() {
         return div()
-            .text_size(px(12.0))
+            .text_size(px(crate::typography::TYPE_CAPTION))
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_muted)
             .whitespace_nowrap()
@@ -627,7 +633,7 @@ pub fn kbd_combo(combo: &str, pal: GpuiPalette) -> Div {
             row = row.child(
                 div()
                     .font_family(cached_mono_font_family())
-                    .text_size(px(11.0))
+                    .text_size(px(crate::typography::TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
                     .child("+"),
@@ -650,7 +656,7 @@ pub fn kbd_combo_compact(combo: &str, pal: GpuiPalette) -> Div {
             row = row.child(
                 div()
                     .font_family(cached_mono_font_family())
-                    .text_size(px(10.0))
+                    .text_size(px(crate::typography::TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
                     .child("+"),
@@ -678,7 +684,7 @@ pub fn menu_shortcut_hint(combo: &str, pal: GpuiPalette) -> Div {
             row = row.child(
                 div()
                     .font_family(mono.clone())
-                    .text_size(px(11.8))
+                    .text_size(px(crate::typography::TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
                     .child("+"),
@@ -775,7 +781,7 @@ pub fn hotkey_recording_prompt(text: &'static str, pal: GpuiPalette) -> Div {
         .child(lucide_svg("keyboard", 13.5).text_color(pal.accent_text))
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.accent_text)
                 .whitespace_nowrap()
@@ -787,7 +793,7 @@ pub fn hotkey_recording_prompt(text: &'static str, pal: GpuiPalette) -> Div {
 pub fn hotkey_empty_prompt(text: &'static str, pal: GpuiPalette) -> Div {
     div()
         .px(px(4.5))
-        .text_size(px(12.0))
+        .text_size(px(crate::typography::TYPE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(pal.text_muted)
         .whitespace_nowrap()
@@ -820,7 +826,7 @@ pub fn physical_keycap(combo: &str, mono_font: SharedString, pal: GpuiPalette) -
             .bg(pal.control_track)
             .border_1()
             .border_color(pal.border_hairline)
-            .text_size(px(11.8))
+            .text_size(px(crate::typography::TYPE_CAPTION))
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_muted)
             .child("未绑定");
@@ -833,7 +839,7 @@ pub fn physical_keycap(combo: &str, mono_font: SharedString, pal: GpuiPalette) -
             inner = inner.child(
                 div()
                     .font_family(mono_font.clone())
-                    .text_size(px(11.2))
+                    .text_size(px(crate::typography::TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
                     .child("+"),
@@ -948,7 +954,7 @@ pub fn physical_syntax_keycap(
         .child(
             div()
                 .font_family(mono_font)
-                .text_size(px(11.8))
+                .text_size(px(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text_col)
                 .whitespace_nowrap()
@@ -1032,7 +1038,7 @@ pub fn segmented_item(
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_size(px(12.5))
+            .text_size(px(crate::typography::TYPE_BODY))
             .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .text_color(if active { pal.text_primary } else { pal.text_secondary }),
     );
@@ -1062,7 +1068,7 @@ pub fn desktop_status_bar(pal: GpuiPalette) -> Div {
         .border_color(pal.border_hairline)
         .items_center()
         .justify_between()
-        .text_size(px(11.8))
+        .text_size(px(crate::typography::TYPE_CAPTION))
         .text_color(pal.text_muted)
 }
 
@@ -1070,8 +1076,7 @@ pub fn desktop_status_bar(pal: GpuiPalette) -> Div {
 pub fn section_heading(title: impl Into<String>, pal: GpuiPalette) -> Div {
     div()
         .px(px(2.0))
-        .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .type_caption_strong()
         .text_color(pal.text_muted)
         .child(title.into())
 }
@@ -1090,8 +1095,8 @@ pub fn status_pill(dot_color: Hsla, text: impl Into<String>, pal: GpuiPalette) -
         .child(div().size(px(6.0)).rounded(px(99.0)).bg(dot_color))
         .child(
             div()
-                .text_size(px(11.8))
-                .font_weight(FontWeight::MEDIUM)
+                .type_caption()
+                .tabular_nums()
                 .text_color(pal.text_secondary)
                 .child(text.into()),
         )
@@ -1126,7 +1131,7 @@ pub fn pulsing_status_pill(
         )
         .child(
             div()
-                .text_size(px(11.8))
+                .text_size(px(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_secondary)
                 .child(text.into()),
@@ -1167,7 +1172,7 @@ pub fn pipeline_flow_chips(steps: &[(&'static str, u32)], pal: GpuiPalette) -> i
                 .bg(if is_last { pal.wash_strong } else { pal.control_track })
                 .border_1()
                 .border_color(if is_last { pal.border_subtle } else { pal.border_hairline })
-                .text_size(px(11.8))
+                .text_size(px(crate::typography::TYPE_CAPTION))
                 .font_weight(if is_last { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                 .text_color(if is_last { pal.text_primary } else { pal.text_secondary })
                 .child(*label),
@@ -1207,7 +1212,7 @@ pub fn clear_search_capsule(
             .child(lucide_svg("x", 12.5).text_color(icon_col))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(crate::typography::TYPE_CAPTION))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(icon_col)
                     .child(txt),
@@ -1247,7 +1252,7 @@ pub fn calm_dot_badge(text: impl Into<String>, dot_color: Hsla, pal: GpuiPalette
         .child(div().size(px(5.5)).rounded(px(99.0)).flex_shrink_0().bg(dot_color))
         .child(
             div()
-                .text_size(px(11.8))
+                .text_size(px(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_secondary)
                 .child(text.into()),
@@ -1268,8 +1273,8 @@ pub fn micro_tag(text: impl Into<String>, accent: bool, pal: GpuiPalette) -> Div
             .bg(pal.control_track)
             .border_1()
             .border_color(pal.border_hairline)
-            .text_size(px(11.8))
-            .font_weight(FontWeight::MEDIUM)
+            .type_caption()
+            .tabular_nums()
             .text_color(pal.text_secondary)
             .child(label)
     }
@@ -1309,7 +1314,7 @@ pub fn notice_banner(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(12.4))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
                         .child(title_s),
@@ -1317,7 +1322,7 @@ pub fn notice_banner(
                 .when(!desc_s.is_empty(), |c| {
                     c.child(
                         div()
-                            .text_size(px(11.8))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .line_height(px(17.0))
                             .text_color(pal.text_secondary)
                             .child(desc_s),
@@ -1381,15 +1386,21 @@ pub fn truncated_text_with_tooltip(
     weight: FontWeight,
     color: Hsla,
 ) -> Stateful<Div> {
+    let sz = quantize_type_size(font_size_px);
+    let safe_weight = if weight.0 < WEIGHT_BODY.0 {
+        WEIGHT_BODY
+    } else {
+        weight
+    };
     let full = text.into();
-    let show_tip = estimate_text_display_width_px(&full, font_size_px) > 108.0;
+    let show_tip = estimate_text_display_width_px(&full, sz) > 108.0;
     let tip = full.clone();
     div()
         .id(id)
         .min_w_0()
         .truncate()
-        .text_size(px(font_size_px))
-        .font_weight(weight)
+        .text_size(px(sz))
+        .font_weight(safe_weight)
         .text_color(color)
         .when(show_tip, move |el| {
             let t = tip.clone();
@@ -1408,16 +1419,22 @@ pub fn auto_tooltip_cell_text(
     weight: FontWeight,
     color: Hsla,
 ) -> Stateful<Div> {
+    let sz = quantize_type_size(font_size_px);
+    let safe_weight = if weight.0 < WEIGHT_BODY.0 {
+        WEIGHT_BODY
+    } else {
+        weight
+    };
     let full = text.into();
-    let truncated = is_text_likely_truncated(&full, available_w_px, font_size_px);
+    let truncated = is_text_likely_truncated(&full, available_w_px, sz);
     let tip = full.clone();
     div()
         .id(id)
         .w_full()
         .min_w_0()
         .truncate()
-        .text_size(px(font_size_px))
-        .font_weight(weight)
+        .text_size(px(sz))
+        .font_weight(safe_weight)
         .text_color(color)
         .when(truncated, move |el| {
             let t = tip.clone();
@@ -1647,7 +1664,7 @@ pub fn aluminum_monitor_mockup(
             col.child(
                 div()
                     .pt(px(6.0))
-                    .text_size(px(11.8))
+                    .text_size(px(crate::typography::TYPE_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted)
                     .child(cap),

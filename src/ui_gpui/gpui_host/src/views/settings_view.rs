@@ -60,8 +60,8 @@ use crate::ui_primitives::{
     animated_page_enter, clear_search_capsule, desktop_status_bar, elevated_card, flat_divider,
     floating_shadows, hotkey_empty_prompt, hotkey_recorder_slot, hotkey_recording_prompt,
     kbd_combo, kbd_combo_compact, mono_nav_icon, paper_surface, pill_shadows, section_heading,
-    segmented_item, segmented_track, t3k_btn_icon, truncated_text_with_tooltip, BTN_H_COMPACT,
-    BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, TAB_H_STANDARD, TITLEBAR_H,
+    segmented_item, segmented_track, t3k_btn_icon, truncated_text_with_tooltip, TypographyExt as _,
+    BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, TAB_H_STANDARD, TITLEBAR_H,
 };
 use crate::window_shell::{current_working_set_mb, GpuiHostDiagnostics};
 
@@ -398,7 +398,7 @@ pub(super) fn selectable_chip(
         .items_center()
         .cursor_pointer()
         .bg(pal.surface_bg)
-        .text_size(px(12.2))
+        .text_size(px(crate::typography::TYPE_CAPTION))
         .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
         .text_color(if active { pal.accent_text } else { pal.text_secondary });
 
@@ -435,7 +435,7 @@ pub(super) fn segmented_icon_item(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .text_size(px(12.5))
+        .text_size(px(crate::typography::TYPE_BODY))
         .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
         .text_color(fg);
 
@@ -612,7 +612,7 @@ pub(super) fn metric_tile(
             truncated_text_with_tooltip(
                 SharedString::from(format!("mt-lbl-{id_seed}")),
                 lbl,
-                12.0,
+                crate::typography::TYPE_CAPTION,
                 FontWeight::MEDIUM,
                 pal.text_muted,
             )
@@ -622,10 +622,11 @@ pub(super) fn metric_tile(
             truncated_text_with_tooltip(
                 SharedString::from(format!("mt-val-{id_seed}")),
                 val,
-                16.5,
+                crate::typography::TYPE_TITLE,
                 FontWeight::SEMIBOLD,
                 if accent_value { pal.accent_text } else { pal.text_primary },
             )
+            .tabular_nums()
             .w_full(),
         )
         .when_some(sub, |col, s| {
@@ -656,6 +657,94 @@ pub(super) fn format_bytes_human(bytes: u64) -> String {
         format!("{:.0} KB", b / KB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+/// 子页面/弹窗按需懒创建的输入控件槽位（彻底消除打开设置窗瞬间急切创建 32 个未访问页面 InputState）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum LazyInputSlot {
+    BackupFolder,
+    BackupWebdavUrl,
+    BackupWebdavUser,
+    BackupWebdavPass,
+    BackupS3Endpoint,
+    BackupS3Region,
+    BackupS3Bucket,
+    BackupS3Prefix,
+    BackupS3Ak,
+    BackupS3Sk,
+    BackupPassphrase,
+    GlobalExcl,
+    TodoQuickAdd,
+    WfName,
+    WfDesc,
+    PinGroupName,
+    HistorySearch,
+    HotcornerKeystroke,
+    TeSearch,
+    TeTrigger,
+    TeLabel,
+    WorkspaceName,
+    RmFromKey,
+    RmToVal,
+    RmExcl,
+    SearchExcl,
+    DlgFavPath,
+    DlgBlacklist,
+    RemoteProc,
+    FeedbackTitle,
+    FeedbackContact,
+}
+
+impl LazyInputSlot {
+    pub(super) const fn spec(self) -> (&'static str, bool) {
+        match self {
+            Self::BackupFolder => ("选择本地同步盘目录（如 OneDrive / Dropbox 文件夹）", false),
+            Self::BackupWebdavUrl => ("WebDAV 地址（如 https://dav.example.com/Tools3000）", false),
+            Self::BackupWebdavUser => ("WebDAV 用户名 / 邮箱", false),
+            Self::BackupWebdavPass => ("应用专用凭证（本地加密存储）", true),
+            Self::BackupS3Endpoint => ("对象存储 Endpoint（如 https://<id>.r2.cloudflarestorage.com）", false),
+            Self::BackupS3Region => ("区域 Region（如 auto / us-east-1）", false),
+            Self::BackupS3Bucket => ("存储桶 Bucket 名称", false),
+            Self::BackupS3Prefix => ("对象前缀 Prefix（默认 tools3000-backups/）", false),
+            Self::BackupS3Ak => ("Access Key ID", false),
+            Self::BackupS3Sk => ("Secret Access Key", true),
+            Self::BackupPassphrase => ("AES-256-GCM 端到端加密口令", true),
+            Self::GlobalExcl => ("输入进程名（如 valorant.exe）按回车或点击添加", false),
+            Self::TodoQuickAdd => ("快速添加一条待办至「我的一天」，支持 #标签，回车即存...", false),
+            Self::WfName => ("动作流名称（如：净化文本并翻译）", false),
+            Self::WfDesc => ("简要描述用途（可选）", false),
+            Self::PinGroupName => ("输入贴图分组新名称...", false),
+            Self::HistorySearch => ("按文件名、路径或日期筛选截图历史...", false),
+            Self::HotcornerKeystroke => ("自定义快捷键（如 Win+Tab / Ctrl+Shift+S）", false),
+            Self::TeSearch => ("搜索触发词、展开正文或标签...", false),
+            Self::TeTrigger => ("触发缩写（如 ;sig 或 ;mail）", false),
+            Self::TeLabel => ("短语备注标签（可选）", false),
+            Self::WorkspaceName => ("输入新工作区名称（如：全栈开发 / 日常办公）...", false),
+            Self::RmFromKey => ("源触发键（如 H / CapsLock+J）", false),
+            Self::RmToVal => ("目标输出（如 Left / Ctrl+C / 程序路径）", false),
+            Self::RmExcl => ("排除进程名（如 cs2.exe）", false),
+            Self::SearchExcl => ("输入要排除索引的目录完整路径...", false),
+            Self::DlgFavPath => ("输入收藏文件夹完整路径（如 D:\\Projects）", false),
+            Self::DlgBlacklist => ("输入要排除对话框助手的进程名（如 notepad.exe）", false),
+            Self::RemoteProc => ("添加远控软件进程名（如 todesk.exe / rustdesk.exe）", false),
+            Self::FeedbackTitle => ("一句话概括您遇到的问题或体验建议...", false),
+            Self::FeedbackContact => ("可选联系方式或 GitHub 用户名（便于跟进回复）", false),
+        }
+    }
+
+    pub(super) const fn backup_field_key(self) -> Option<&'static str> {
+        match self {
+            Self::BackupFolder => Some("folderPath"),
+            Self::BackupWebdavUrl => Some("webdavUrl"),
+            Self::BackupWebdavUser => Some("webdavUsername"),
+            Self::BackupS3Endpoint => Some("s3Endpoint"),
+            Self::BackupS3Region => Some("s3Region"),
+            Self::BackupS3Bucket => Some("s3Bucket"),
+            Self::BackupS3Prefix => Some("s3Prefix"),
+            Self::BackupS3Ak => Some("s3AccessKeyId"),
+            _ => None,
+        }
     }
 }
 
@@ -847,40 +936,10 @@ pub struct SettingsAppView {
     pub(super) update_state: Value,
     pub(super) privacy_ping_preview: Value,
 
-    // ── 专用持久化 InputState 实体 ──
+    // ── 顶部常驻搜索框 + 子页面/弹窗按需懒创建输入控件池 ──
     pub(super) search_input: Entity<InputState>,
-    pub(super) backup_folder_input: Entity<InputState>,
-    pub(super) backup_webdav_url_input: Entity<InputState>,
-    pub(super) backup_webdav_user_input: Entity<InputState>,
-    pub(super) backup_webdav_pass_input: Entity<InputState>,
-    pub(super) backup_s3_endpoint_input: Entity<InputState>,
-    pub(super) backup_s3_region_input: Entity<InputState>,
-    pub(super) backup_s3_bucket_input: Entity<InputState>,
-    pub(super) backup_s3_prefix_input: Entity<InputState>,
-    pub(super) backup_s3_ak_input: Entity<InputState>,
-    pub(super) backup_s3_sk_input: Entity<InputState>,
-    pub(super) backup_passphrase_input: Entity<InputState>,
-    pub(super) global_excl_input: Entity<InputState>,
-    pub(super) todo_quick_add_input: Entity<InputState>,
-    pub(super) wf_name_input: Entity<InputState>,
-    pub(super) wf_desc_input: Entity<InputState>,
-    pub(super) pin_group_name_input: Entity<InputState>,
-    pub(super) history_search_input: Entity<InputState>,
-    pub(super) hotcorner_keystroke_input: Entity<InputState>,
-    pub(super) te_search_input: Entity<InputState>,
-    pub(super) te_trigger_input: Entity<InputState>,
-    pub(super) te_replacement_input: Entity<InputState>,
-    pub(super) te_label_input: Entity<InputState>,
-    pub(super) workspace_name_input: Entity<InputState>,
-    pub(super) rm_from_key_input: Entity<InputState>,
-    pub(super) rm_to_val_input: Entity<InputState>,
-    pub(super) rm_excl_input: Entity<InputState>,
-    pub(super) search_excl_input: Entity<InputState>,
-    pub(super) dlg_fav_path_input: Entity<InputState>,
-    pub(super) dlg_blacklist_input: Entity<InputState>,
-    pub(super) remote_proc_input: Entity<InputState>,
-    pub(super) feedback_title_input: Entity<InputState>,
-    pub(super) feedback_contact_input: Entity<InputState>,
+    pub(super) lazy_inputs: HashMap<LazyInputSlot, Entity<InputState>>,
+    lazy_input_subs: HashMap<LazyInputSlot, Subscription>,
     main_scroll_handle: ScrollHandle,
     pub(super) whats_new_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -896,76 +955,13 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mk_input = |ph: &'static str, masked: bool, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                let mut st = InputState::new(window, cx).placeholder(ph);
-                if masked {
-                    st = st.masked(true);
-                }
-                st
-            })
-        };
-
-        let search_input = mk_input("搜索设置或快捷键...", false, window, cx);
-        let backup_folder_input = mk_input("选择本地同步盘目录（如 OneDrive / Dropbox 文件夹）", false, window, cx);
-        let backup_webdav_url_input = mk_input("WebDAV 地址（如 https://dav.example.com/Tools3000）", false, window, cx);
-        let backup_webdav_user_input = mk_input("WebDAV 用户名 / 邮箱", false, window, cx);
-        let backup_webdav_pass_input = mk_input("应用专用凭证（本地加密存储）", true, window, cx);
-        let backup_s3_endpoint_input = mk_input("对象存储 Endpoint（如 https://<id>.r2.cloudflarestorage.com）", false, window, cx);
-        let backup_s3_region_input = mk_input("区域 Region（如 auto / us-east-1）", false, window, cx);
-        let backup_s3_bucket_input = mk_input("存储桶 Bucket 名称", false, window, cx);
-        let backup_s3_prefix_input = mk_input("对象前缀 Prefix（默认 tools3000-backups/）", false, window, cx);
-        let backup_s3_ak_input = mk_input("Access Key ID", false, window, cx);
-        let backup_s3_sk_input = mk_input("Secret Access Key", true, window, cx);
-        let backup_passphrase_input = mk_input("AES-256-GCM 端到端加密口令", true, window, cx);
-        let global_excl_input = mk_input("输入进程名（如 valorant.exe）按回车或点击添加", false, window, cx);
-        let todo_quick_add_input = mk_input("快速添加一条待办至「我的一天」，支持 #标签，回车即存...", false, window, cx);
-        let wf_name_input = mk_input("动作流名称（如：净化文本并翻译）", false, window, cx);
-        let wf_desc_input = mk_input("简要描述用途（可选）", false, window, cx);
-        let pin_group_name_input = mk_input("输入贴图分组新名称...", false, window, cx);
-        let history_search_input = mk_input("按文件名、路径或日期筛选截图历史...", false, window, cx);
-        let hotcorner_keystroke_input = mk_input("自定义快捷键（如 Win+Tab / Ctrl+Shift+S）", false, window, cx);
-        let te_search_input = mk_input("搜索触发词、展开正文或标签...", false, window, cx);
-        let te_trigger_input = mk_input("触发缩写（如 ;sig 或 ;mail）", false, window, cx);
-        let te_replacement_input = mk_input("展开内容（支持下方宏变量一键插入）", false, window, cx);
-        let te_label_input = mk_input("短语备注标签（可选）", false, window, cx);
-        let workspace_name_input = mk_input("输入新工作区名称（如：全栈开发 / 日常办公）...", false, window, cx);
-        let rm_from_key_input = mk_input("源触发键（如 H / CapsLock+J）", false, window, cx);
-        let rm_to_val_input = mk_input("目标输出（如 Left / Ctrl+C / 程序路径）", false, window, cx);
-        let rm_excl_input = mk_input("排除进程名（如 cs2.exe）", false, window, cx);
-        let search_excl_input = mk_input("输入要排除索引的目录完整路径...", false, window, cx);
-        let dlg_fav_path_input = mk_input("输入收藏文件夹完整路径（如 D:\\Projects）", false, window, cx);
-        let dlg_blacklist_input = mk_input("输入要排除对话框助手的进程名（如 notepad.exe）", false, window, cx);
-        let remote_proc_input = mk_input("添加远控软件进程名（如 todesk.exe / rustdesk.exe）", false, window, cx);
-        let feedback_title_input = mk_input("一句话概括您遇到的问题或体验建议...", false, window, cx);
-        let feedback_contact_input = mk_input("可选联系方式或 GitHub 用户名（便于跟进回复）", false, window, cx);
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索设置或快捷键..."));
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(&search_input, window, |this, state, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.search_query = state.read(cx).value().to_string();
                 cx.notify();
-            }
-        }));
-        subs.push(cx.subscribe_in(&history_search_input, window, |this, state, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                this.history_filter = state.read(cx).value().to_string();
-                cx.notify();
-            }
-        }));
-        subs.push(cx.subscribe_in(&te_search_input, window, |this, state, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                this.te_filter = state.read(cx).value().to_string();
-                cx.notify();
-            }
-        }));
-        subs.push(cx.subscribe_in(&todo_quick_add_input, window, |this, state, ev: &InputEvent, window, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                let raw = state.read(cx).value().trim().to_string();
-                if !raw.is_empty() {
-                    this.quick_add_todo_task(&raw, cx);
-                    state.update(cx, |s, cx| s.set_value("", window, cx));
-                }
             }
         }));
 
@@ -1260,38 +1256,8 @@ impl SettingsAppView {
             update_state: json!({}),
             privacy_ping_preview: json!({}),
             search_input,
-            backup_folder_input,
-            backup_webdav_url_input,
-            backup_webdav_user_input,
-            backup_webdav_pass_input,
-            backup_s3_endpoint_input,
-            backup_s3_region_input,
-            backup_s3_bucket_input,
-            backup_s3_prefix_input,
-            backup_s3_ak_input,
-            backup_s3_sk_input,
-            backup_passphrase_input,
-            global_excl_input,
-            todo_quick_add_input,
-            wf_name_input,
-            wf_desc_input,
-            pin_group_name_input,
-            history_search_input,
-            hotcorner_keystroke_input,
-            te_search_input,
-            te_trigger_input,
-            te_replacement_input,
-            te_label_input,
-            workspace_name_input,
-            rm_from_key_input,
-            rm_to_val_input,
-            rm_excl_input,
-            search_excl_input,
-            dlg_fav_path_input,
-            dlg_blacklist_input,
-            remote_proc_input,
-            feedback_title_input,
-            feedback_contact_input,
+            lazy_inputs: HashMap::new(),
+            lazy_input_subs: HashMap::new(),
             main_scroll_handle: ScrollHandle::new(),
             whats_new_scroll: ScrollHandle::new(),
             _subscriptions: subs,
@@ -1391,15 +1357,214 @@ impl SettingsAppView {
             || self.feedback_submitting
     }
 
+    /// 清理所有进程级设置静态位图/图标解码缓存（关窗与显式内存修剪统一调用）
+    pub fn clear_all_settings_static_caches() {
+        pages_media::clear_history_thumbnail_cache();
+        pages_wm_tabs::clear_ws_app_icon_cache();
+    }
+
+    pub(super) fn ensure_lazy_input(
+        &mut self,
+        slot: LazyInputSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(existing) = self.lazy_inputs.get(&slot) {
+            return existing.clone();
+        }
+        let (ph, masked) = slot.spec();
+        let initial_val = slot.backup_field_key().and_then(|key| {
+            let b = self.domains.get("backup")?;
+            let s = b.get("settings").unwrap_or(b);
+            s.get(key)
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .map(ToString::to_string)
+        });
+        let entity = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder(ph);
+            if masked {
+                st = st.masked(true);
+            }
+            if let Some(val) = initial_val {
+                st.set_value(val, window, cx);
+            }
+            st
+        });
+        match slot {
+            LazyInputSlot::HistorySearch => {
+                let sub = cx.subscribe_in(&entity, window, |this, state, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        this.history_filter = state.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                });
+                self.lazy_input_subs.insert(slot, sub);
+            }
+            LazyInputSlot::TeSearch => {
+                let sub = cx.subscribe_in(&entity, window, |this, state, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        this.te_filter = state.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                });
+                self.lazy_input_subs.insert(slot, sub);
+            }
+            LazyInputSlot::TodoQuickAdd => {
+                let sub = cx.subscribe_in(&entity, window, |this, state, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        let raw = state.read(cx).value().trim().to_string();
+                        if !raw.is_empty() {
+                            this.quick_add_todo_task(&raw, cx);
+                            state.update(cx, |s, cx| s.set_value("", window, cx));
+                        }
+                    }
+                });
+                self.lazy_input_subs.insert(slot, sub);
+            }
+            _ => {}
+        }
+        self.lazy_inputs.insert(slot, entity.clone());
+        entity
+    }
+
+    pub(super) fn lazy_input(&self, slot: LazyInputSlot) -> &Entity<InputState> {
+        self.lazy_inputs
+            .get(&slot)
+            .expect("lazy input slot must be ensured for active page/modal before render")
+    }
+
+    pub(super) fn try_lazy_input(&self, slot: LazyInputSlot) -> Option<&Entity<InputState>> {
+        self.lazy_inputs.get(&slot)
+    }
+
+    pub(super) fn lazy_input_value(&self, slot: LazyInputSlot, cx: &gpui_kit::App) -> String {
+        if let Some(ent) = self.lazy_inputs.get(&slot) {
+            return ent.read(cx).value().to_string();
+        }
+        if let Some(key) = slot.backup_field_key() {
+            if let Some(b) = self.domains.get("backup") {
+                let s = b.get("settings").unwrap_or(b);
+                if let Some(v) = s.get(key).and_then(Value::as_str) {
+                    return v.to_string();
+                }
+            }
+        }
+        String::new()
+    }
+
+    /// 依据当前激活页与模态窗按需懒创建本页输入实体，并自动回收非当前页的空闲输入实体与订阅
+    fn ensure_inputs_for_active_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut needed: Vec<LazyInputSlot> = Vec::with_capacity(14);
+        match self.active_page.as_str() {
+            "general" => {
+                let is_simple = matches!(self.view_mode, SettingsViewMode::Simple);
+                let open_backup = !is_simple
+                    || self.ui_flags.get("gen_simple_open_backup").copied().unwrap_or(false);
+                let open_excl = !is_simple
+                    || self.ui_flags.get("gen_simple_open_excl").copied().unwrap_or(false);
+                if open_backup {
+                    needed.extend_from_slice(&[
+                        LazyInputSlot::BackupFolder,
+                        LazyInputSlot::BackupWebdavUrl,
+                        LazyInputSlot::BackupWebdavUser,
+                        LazyInputSlot::BackupWebdavPass,
+                        LazyInputSlot::BackupS3Endpoint,
+                        LazyInputSlot::BackupS3Region,
+                        LazyInputSlot::BackupS3Bucket,
+                        LazyInputSlot::BackupS3Prefix,
+                        LazyInputSlot::BackupS3Ak,
+                        LazyInputSlot::BackupS3Sk,
+                        LazyInputSlot::BackupPassphrase,
+                    ]);
+                }
+                if open_excl {
+                    needed.push(LazyInputSlot::GlobalExcl);
+                }
+            }
+            "hotkeys" => {
+                if self.hotkey_exclusions_open {
+                    needed.push(LazyInputSlot::GlobalExcl);
+                }
+            }
+            "workflows" => {
+                needed.extend_from_slice(&[LazyInputSlot::WfName, LazyInputSlot::WfDesc]);
+            }
+            "todo" => {
+                needed.push(LazyInputSlot::TodoQuickAdd);
+            }
+            "capture" => {
+                needed.push(LazyInputSlot::PinGroupName);
+            }
+            "history" => {
+                needed.push(LazyInputSlot::HistorySearch);
+            }
+            "hotcorner" => {
+                needed.push(LazyInputSlot::HotcornerKeystroke);
+            }
+            "text_expander" => {
+                needed.extend_from_slice(&[
+                    LazyInputSlot::TeSearch,
+                    LazyInputSlot::TeTrigger,
+                    LazyInputSlot::TeLabel,
+                ]);
+            }
+            "window_manager" => {
+                needed.push(LazyInputSlot::WorkspaceName);
+            }
+            "keyboard_remapper" => {
+                needed.extend_from_slice(&[
+                    LazyInputSlot::RmFromKey,
+                    LazyInputSlot::RmToVal,
+                    LazyInputSlot::RmExcl,
+                ]);
+            }
+            "search" => {
+                needed.push(LazyInputSlot::SearchExcl);
+            }
+            "dialog_enhancer" => {
+                needed.extend_from_slice(&[
+                    LazyInputSlot::DlgFavPath,
+                    LazyInputSlot::DlgBlacklist,
+                ]);
+            }
+            "remote_boost" => {
+                needed.push(LazyInputSlot::RemoteProc);
+            }
+            _ => {}
+        }
+        if matches!(self.active_modal, Some(ActiveModal::Feedback)) {
+            needed.extend_from_slice(&[
+                LazyInputSlot::FeedbackTitle,
+                LazyInputSlot::FeedbackContact,
+            ]);
+        }
+
+        // 先淘汰不再属于当前页/弹窗的懒输入实体及其事件订阅
+        self.lazy_inputs.retain(|slot, _| needed.contains(slot));
+        self.lazy_input_subs.retain(|slot, _| needed.contains(slot));
+        // 若离开云备份区域，下次重进可重新按最新后端域水合
+        if !needed.contains(&LazyInputSlot::BackupFolder) {
+            self.backup_hydrated = false;
+        }
+        for slot in needed {
+            let _ = self.ensure_lazy_input(slot, window, cx);
+        }
+    }
+
     pub fn release_transient_caches(&mut self, cx: &mut Context<Self>) {
         if self.active_page != "history" {
             self.domains.remove("_history");
             self.domains.remove("_capture_history");
             pages_media::clear_history_thumbnail_cache();
         }
+        if self.active_page != "window_manager" {
+            pages_wm_tabs::clear_ws_app_icon_cache();
+        }
         if self.active_page != "stats" {
             self.domains.remove("_stats_history");
         }
+        self.text_inputs.clear();
         cx.notify();
     }
 
@@ -1410,12 +1575,16 @@ impl SettingsAppView {
         let prev_page = self.active_page.clone();
         let target = if find_page_by_id(page).is_some() { page } else { "general" };
         if prev_page != target {
-            // 离开截图历史页时立即卸下 base64 缩略图载荷与 LRU 缓存，杜绝常驻堆内存膨胀
+            // 离开重型视图时立即卸下缩略图/图标缓存与上一页动态输入框，杜绝跨页常驻堆内存膨胀
             if prev_page == "history" {
                 self.domains.remove("_history");
                 self.domains.remove("_capture_history");
                 pages_media::clear_history_thumbnail_cache();
             }
+            if prev_page == "window_manager" {
+                pages_wm_tabs::clear_ws_app_icon_cache();
+            }
+            self.text_inputs.clear();
             self.page_anim_seq = self.page_anim_seq.wrapping_add(1);
         }
         self.active_page = target.to_string();
@@ -2471,7 +2640,8 @@ impl SettingsAppView {
             } else if tag == "_backup_browse_folder" {
                 if let Some(p) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     let owned = p.to_string();
-                    self.backup_folder_input.update(cx, |s, cx| s.set_value(owned, window, cx));
+                    let inp = self.ensure_lazy_input(LazyInputSlot::BackupFolder, window, cx);
+                    inp.update(cx, |s, cx| s.set_value(owned, window, cx));
                     self.toast_text = Some(("已选择同步盘备份目录，点击「保存备份配置」即可持久化".into(), false));
                 }
             } else if tag == "_feedback_submit" {
@@ -2515,7 +2685,8 @@ impl SettingsAppView {
             } else if tag == "_search_browse_excl" {
                 if let Some(p) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     let owned = p.to_string();
-                    self.search_excl_input.update(cx, |s, cx| s.set_value(owned, window, cx));
+                    let inp = self.ensure_lazy_input(LazyInputSlot::SearchExcl, window, cx);
+                    inp.update(cx, |s, cx| s.set_value(owned, window, cx));
                 }
             } else if tag == "_fm_browse_exe" {
                 if val.get("accepted").and_then(Value::as_bool).unwrap_or(false) {
@@ -2606,8 +2777,9 @@ impl SettingsAppView {
                             .entry("window_manager".to_string())
                             .or_insert_with(|| json!({}));
                         write_dotted_value(dom, "settings.workspaces.items", json!(items));
-                        self.workspace_name_input
-                            .update(cx, |s, cx| s.set_value("", window, cx));
+                        if let Some(inp) = self.try_lazy_input(LazyInputSlot::WorkspaceName).cloned() {
+                            inp.update(cx, |s, cx| s.set_value("", window, cx));
+                        }
                         self.invoke_host_action_and_refresh(
                             "windowManager.updateSettings",
                             json!({ "settings": { "workspaces": { "items": items } } }),
@@ -2677,10 +2849,9 @@ impl SettingsAppView {
                         if let Some(inp) = self.text_inputs.get("rm-new-prog-path").cloned() {
                             let pv = owned.clone();
                             inp.update(cx, |s, cx| s.set_value(pv, window, cx));
-                        } else {
+                        } else if let Some(inp) = self.try_lazy_input(LazyInputSlot::RmToVal).cloned() {
                             let pv = owned.clone();
-                            self.rm_to_val_input
-                                .update(cx, |s, cx| s.set_value(pv, window, cx));
+                            inp.update(cx, |s, cx| s.set_value(pv, window, cx));
                         }
                         self.toast_text = Some((format!("已选定程序：{owned}"), false));
                     }
@@ -2744,21 +2915,28 @@ impl SettingsAppView {
             }
         }
         if !self.backup_hydrated {
-            self.backup_hydrated = true;
-            let set_if = |input: &Entity<InputState>, key: &str, window: &mut Window, cx: &mut Context<Self>| {
-                if let Some(val) = s.get(key).and_then(Value::as_str) {
-                    let owned = val.to_string();
-                    input.update(cx, |st, cx| st.set_value(owned, window, cx));
+            let mut hydrated_any = false;
+            for slot in [
+                LazyInputSlot::BackupFolder,
+                LazyInputSlot::BackupWebdavUrl,
+                LazyInputSlot::BackupWebdavUser,
+                LazyInputSlot::BackupS3Endpoint,
+                LazyInputSlot::BackupS3Region,
+                LazyInputSlot::BackupS3Bucket,
+                LazyInputSlot::BackupS3Prefix,
+                LazyInputSlot::BackupS3Ak,
+            ] {
+                if let (Some(inp), Some(key)) = (self.try_lazy_input(slot).cloned(), slot.backup_field_key()) {
+                    hydrated_any = true;
+                    if let Some(val) = s.get(key).and_then(Value::as_str) {
+                        let owned = val.to_string();
+                        inp.update(cx, |st, cx| st.set_value(owned, window, cx));
+                    }
                 }
-            };
-            set_if(&self.backup_folder_input, "folderPath", window, cx);
-            set_if(&self.backup_webdav_url_input, "webdavUrl", window, cx);
-            set_if(&self.backup_webdav_user_input, "webdavUsername", window, cx);
-            set_if(&self.backup_s3_endpoint_input, "s3Endpoint", window, cx);
-            set_if(&self.backup_s3_region_input, "s3Region", window, cx);
-            set_if(&self.backup_s3_bucket_input, "s3Bucket", window, cx);
-            set_if(&self.backup_s3_prefix_input, "s3Prefix", window, cx);
-            set_if(&self.backup_s3_ak_input, "s3AccessKeyId", window, cx);
+            }
+            if hydrated_any {
+                self.backup_hydrated = true;
+            }
         }
     }
 
@@ -3797,7 +3975,7 @@ impl SettingsAppView {
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(crate::typography::TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
                                 .child(def.fallback_zh),
@@ -3805,7 +3983,7 @@ impl SettingsAppView {
                         .when(!def.desc_fallback_zh.is_empty(), |c| {
                             c.child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child(def.desc_fallback_zh),
                             )
@@ -3892,7 +4070,7 @@ impl SettingsAppView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(12.5))
+                            .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(if unit.is_empty() {
@@ -3961,7 +4139,7 @@ impl SettingsAppView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(12.5))
+                            .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(formatted),
@@ -4083,7 +4261,7 @@ impl SettingsAppView {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(12.4))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(if active {
                                             FontWeight::SEMIBOLD
                                         } else {
@@ -4390,7 +4568,7 @@ impl SettingsAppView {
                     .child(
                         div()
                             .pl(px(2.0))
-                            .text_size(px(12.0))
+                            .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .child(active_label),
@@ -4490,7 +4668,7 @@ impl SettingsAppView {
                                 .child(lucide_svg("circle-alert", 12.5).text_color(pal.danger))
                                 .child(
                                     div()
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.danger)
                                         .child(format!("冲突：{msg}")),
@@ -4551,7 +4729,7 @@ impl SettingsAppView {
                     .flex_wrap()
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(def.fallback_zh),
@@ -4563,7 +4741,7 @@ impl SettingsAppView {
                                 .py(px(1.0))
                                 .rounded(px(R_CHIP))
                                 .bg(pal.accent_soft)
-                                .text_size(px(11.8))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.accent_text)
                                 .child("已修改"),
@@ -4599,7 +4777,7 @@ impl SettingsAppView {
                                 .child(lucide_svg("lock", 11.5).text_color(pal.warning))
                                 .child(
                                     div()
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.warning)
                                         .child("企业策略强制锁定"),
@@ -4616,7 +4794,7 @@ impl SettingsAppView {
                                     .bg(pal.control_track)
                                     .border_1()
                                     .border_color(pal.border_hairline)
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(hint),
@@ -4627,7 +4805,7 @@ impl SettingsAppView {
             .when(!def.desc_fallback_zh.is_empty(), |col| {
                 col.child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(px(crate::typography::TYPE_CAPTION))
                         .text_color(pal.text_muted)
                         .child(def.desc_fallback_zh),
                 )
@@ -4882,7 +5060,7 @@ impl SettingsAppView {
                                     .bg(pal.surface_elevated)
                                     .border_1()
                                     .border_color(pal.border_hairline)
-                                    .text_size(px(11.8))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child("Ctrl+K"),
@@ -4919,7 +5097,7 @@ impl SettingsAppView {
                                 div()
                                     .px(px(12.0))
                                     .pb(px(4.0))
-                                    .text_size(px(12.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_muted)
                                     .child(*title),
@@ -4967,7 +5145,7 @@ impl SettingsAppView {
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(13.5))
+                                            .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(if active {
                                                 FontWeight::SEMIBOLD
                                             } else {
@@ -5014,7 +5192,7 @@ impl SettingsAppView {
                                     .child(lucide_svg("message-square-plus", 13.0).text_color(pal.text_muted))
                                     .child(
                                         div()
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .child("反馈"),
                                     ),
@@ -5038,7 +5216,7 @@ impl SettingsAppView {
                                     .child(lucide_svg("compass", 13.0).text_color(pal.text_muted))
                                     .child(
                                         div()
-                                            .text_size(px(11.8))
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .child("引导"),
                                     ),
@@ -5123,6 +5301,8 @@ impl SettingsAppView {
 
 impl Render for SettingsAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 按当前激活页面与模态窗按需懒建输入控件，并自动淘汰非活跃页的输入实体与订阅
+        self.ensure_inputs_for_active_context(window, cx);
         // 双保险同步搜索框 IME 值
         let live_search = self.search_input.read(cx).value().to_string();
         if live_search != self.search_query {
@@ -5280,7 +5460,7 @@ impl Render for SettingsAppView {
                                 .child(lucide_svg("boxes", 14.0).text_color(pal.text_secondary))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(px(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_secondary)
                                         .child("以下匹配的效率模块当前已停用"),
@@ -5300,8 +5480,8 @@ impl Render for SettingsAppView {
                                 .child(
                                     v_flex()
                                         .gap(px(1.5))
-                                        .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(p.fallback_zh))
-                                        .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(p.sub_fallback_zh)),
+                                        .child(div().text_size(px(crate::typography::TYPE_BODY)).font_weight(FontWeight::SEMIBOLD).child(p.fallback_zh))
+                                        .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child(p.sub_fallback_zh)),
                                 )
                                 .child(
                                     std_button(SharedString::from(format!("en-open-{}", p.id)), "启用并打开", BTN_H_COMPACT)
@@ -5328,13 +5508,13 @@ impl Render for SettingsAppView {
                         .child(lucide_svg("search", 22.0).text_color(pal.text_muted))
                         .child(
                             div()
-                                .text_size(px(14.0))
+                                .text_size(px(crate::typography::TYPE_SUBHEAD))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("未找到匹配的设置项或功能模块"),
                         )
                         .child(
                             div()
-                                .text_size(px(12.2))
+                                .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child("可尝试搜索拼音首字母、中文关键词（如：截图 / 热键 / 托盘 / 水波纹）"),
                         ),
@@ -5421,7 +5601,7 @@ impl Render for SettingsAppView {
                                                 .items_center()
                                                 .child(
                                                     div()
-                                                        .text_size(px(12.8))
+                                                        .text_size(px(crate::typography::TYPE_BODY))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_primary)
                                                         .child("展开更多可调选项"),
@@ -5432,7 +5612,7 @@ impl Render for SettingsAppView {
                                                         .py(px(1.0))
                                                         .rounded(px(99.0))
                                                         .bg(pal.accent_soft)
-                                                        .text_size(px(11.8))
+                                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.accent_text)
                                                         .child(format!(
@@ -5443,7 +5623,7 @@ impl Render for SettingsAppView {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.8))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_muted)
                                                 .truncate()
                                                 .child(preview_summary),
@@ -5463,7 +5643,7 @@ impl Render for SettingsAppView {
                                 .items_center()
                                 .child(
                                     div()
-                                        .text_size(px(11.8))
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child("展开"),
@@ -5557,7 +5737,7 @@ impl Render for SettingsAppView {
                                                     .gap(px(2.5))
                                                     .child(
                                                         div()
-                                                            .text_size(px(18.0))
+                                                            .text_size(px(crate::typography::TYPE_DISPLAY))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_primary)
                                                             .child(if !searching {
@@ -5568,7 +5748,7 @@ impl Render for SettingsAppView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(12.5))
+                                                            .text_size(px(crate::typography::TYPE_BODY))
                                                             .text_color(pal.text_muted)
                                                             .child(page_meta.sub_fallback_zh),
                                                     ),
@@ -5606,7 +5786,7 @@ impl Render for SettingsAppView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(px(12.2))
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .font_weight(if mod_only {
                                                                 FontWeight::SEMIBOLD
                                                             } else {
@@ -5719,7 +5899,7 @@ impl Render for SettingsAppView {
                                         .child(
                                             div()
                                                 .flex_1()
-                                                .text_size(px(12.2))
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_primary)
                                                 .child(msg),

@@ -91,8 +91,8 @@ pub enum GpuiMemoryPolicy {
 impl GpuiMemoryPolicy {
     pub fn from_id(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "auto_exit" | "exit" | "zero" => Self::AutoExit,
-            _ => Self::WarmStandby,
+            "warm_standby" | "standby" | "resident" => Self::WarmStandby,
+            _ => Self::AutoExit,
         }
     }
 
@@ -116,7 +116,7 @@ pub struct GpuiMemoryConfig {
 impl Default for GpuiMemoryConfig {
     fn default() -> Self {
         Self {
-            policy: GpuiMemoryPolicy::WarmStandby,
+            policy: GpuiMemoryPolicy::AutoExit,
             keep_search_resident: false,
             is_hdd: false,
             memory_tier: detect_host_memory_tier(),
@@ -208,16 +208,16 @@ mod tests {
 
     #[test]
     fn gpui_memory_policy_respects_ssd_hdd_tier_and_dual_mode_budgets() {
-        // 方案 A 默认策略：极速热待命（关窗销毁帧缓冲 + 空壳 15ms 瞬弹，永不误杀进程）
+        // 默认策略：智能退场归零（全窗关闭后 45s/90s/180s 内保持 15ms 热复用，超期优雅退出归 0.0 MB）
         let default_cfg = GpuiMemoryConfig {
             memory_tier: MemoryTier::Balanced,
             ..Default::default()
         };
-        assert_eq!(default_cfg.policy, GpuiMemoryPolicy::WarmStandby);
+        assert_eq!(default_cfg.policy, GpuiMemoryPolicy::AutoExit);
         assert_eq!(default_cfg.popup_idle_destroy_delay(), Duration::from_secs(45));
         assert_eq!(default_cfg.quicklook_idle_destroy_delay(), Duration::from_secs(45));
         assert_eq!(default_cfg.search_idle_destroy_delay(), Some(Duration::from_secs(180)));
-        assert_eq!(default_cfg.zero_window_exit_delay(), None);
+        assert_eq!(default_cfg.zero_window_exit_delay(), Some(Duration::from_secs(90)));
 
         // 显式选择「智能退场归零」时：按 8GB / 16GB / 32GB+ 与 HDD 精确分层
         let ssd_8g = GpuiMemoryConfig {
