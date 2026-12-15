@@ -67,6 +67,36 @@ const COMPACT_WIDTH_DIP: f32 = 368.0;
 const COMPACT_HEIGHT_DIP: f32 = 596.0;
 const COMPLETED_PAGE_STEP: usize = 60;
 const MAX_INLINE_TITLE_LINES: usize = 8;
+const CANVAS_CORNER_RADIUS: f32 = 8.0;
+const TASK_CARD_RADIUS: f32 = 5.0;
+const NARROW_DRAWER_BREAKPOINT_DIP: f32 = 720.0;
+const SIDEBAR_WIDTH_DIP: f32 = 236.0;
+const SIDEBAR_DRAWER_WIDTH_DIP: f32 = 252.0;
+const DETAIL_PANE_WIDTH_DIP: f32 = 336.0;
+
+/// 响应式导航抽屉判定（置顶微窗或窗口被拖窄至断点以下时自动收纳为左上角汉堡抽屉）
+fn should_use_drawer_nav(compact_topmost: bool, viewport_width_dip: f32) -> bool {
+    compact_topmost || (viewport_width_dip > 1.0 && viewport_width_dip < NARROW_DRAWER_BREAKPOINT_DIP)
+}
+
+/// 计算主任务画布四角独立圆角半径 (tl, tr, bl, br) — 彻底消除「上圆下尖」割裂感
+fn resolve_canvas_corner_radii(
+    use_drawer_nav: bool,
+    show_detail_docked: bool,
+) -> (f32, f32, f32, f32) {
+    if use_drawer_nav {
+        (0.0, 0.0, 0.0, 0.0)
+    } else if show_detail_docked {
+        (
+            CANVAS_CORNER_RADIUS,
+            CANVAS_CORNER_RADIUS,
+            CANVAS_CORNER_RADIUS,
+            CANVAS_CORNER_RADIUS,
+        )
+    } else {
+        (CANVAS_CORNER_RADIUS, 0.0, CANVAS_CORNER_RADIUS, 0.0)
+    }
+}
 
 /// 侧栏清单拖放载荷（支持拖入分组或拖回顶层未分组区域）
 #[derive(Debug, Clone)]
@@ -194,8 +224,9 @@ pub struct TodoAppView {
     pub(super) show_completed: bool,
     pub(super) status_notice: Option<String>,
 
-    // 保持在顶部（画中画专注微窗）状态与几何记忆
+    // 保持在顶部（画中画专注微窗）状态、覆盖式导航抽屉与几何记忆
     pub(super) compact_topmost: bool,
+    pub(super) sidebar_drawer_open: bool,
     saved_normal_rect: Arc<Mutex<Option<SavedWindowRect>>>,
 
     // 弹出面板 / 内联重命名 / 菜单状态
@@ -265,7 +296,7 @@ impl TodoAppView {
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索任务、跟进人、备注或 #标签..."));
         let new_task_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("添加新任务（Enter 创建，Shift+Enter 换行，支持 #标签）")
+                .placeholder("添加任务（Enter 创建，Shift+Enter 换行）")
                 .soft_wrap(true)
                 .auto_grow(1, 6)
         });
@@ -325,6 +356,7 @@ impl TodoAppView {
                         if let Ok(list) = this.store.create_list(&name, "blue", "list") {
                             this.active_view = list.id;
                             this.completed_visible_limit = COMPLETED_PAGE_STEP;
+                            this.sidebar_drawer_open = false;
                             this.status_notice = Some(format!("已新建列表「{name}」"));
                         }
                         state.update(cx, |s, cx| s.set_value("", window, cx));
@@ -490,6 +522,10 @@ impl TodoAppView {
                         view.renaming_group_id = None;
                         cx.notify();
                         handled = true;
+                    } else if view.sidebar_drawer_open {
+                        view.sidebar_drawer_open = false;
+                        cx.notify();
+                        handled = true;
                     } else if view.import_panel_open {
                         view.import_panel_open = false;
                         cx.notify();
@@ -592,6 +628,7 @@ impl TodoAppView {
             show_completed: false,
             status_notice: None,
             compact_topmost: false,
+            sidebar_drawer_open: false,
             saved_normal_rect: Arc::new(Mutex::new(None)),
             active_popover: ActivePopover::None,
             more_menu_sort_expanded: false,
@@ -756,10 +793,12 @@ impl TodoAppView {
     pub fn toggle_compact_topmost(&mut self, cx: &mut Context<Self>) {
         let next = !self.compact_topmost;
         self.compact_topmost = next;
+        self.sidebar_drawer_open = false;
         self.active_popover = ActivePopover::None;
         self.more_menu_delete_confirm = false;
         if next {
             self.import_panel_open = false;
+            self.selected_task_id = None;
             self.status_notice = Some("已进入置顶微窗模式（按 Alt+向上 恢复完整窗口）".into());
             let slot = self.saved_normal_rect.clone();
             cx.spawn(async move |_, _| {
@@ -787,10 +826,12 @@ impl TodoAppView {
         cx.notify();
     }
 
-    /// 供命令行预览 (`--todo-compact` / `--todo-more` / `--todo-detail` / `--todo-preview-theme`) 自动化验收使用
+    /// 供命令行预览 (`--todo-compact` / `--todo-drawer` / `--todo-more` / `--todo-detail` / `--todo-preview-theme`) 自动化验收使用
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_preview_flags(
         &mut self,
         compact: bool,
+        open_drawer: bool,
         open_more: bool,
         select_first: bool,
         open_popover: Option<&str>,
@@ -851,6 +892,9 @@ impl TodoAppView {
         }
         if compact && !self.compact_topmost {
             self.toggle_compact_topmost(cx);
+        }
+        if open_drawer {
+            self.sidebar_drawer_open = true;
         }
         cx.notify();
     }
@@ -1381,6 +1425,7 @@ impl TodoAppView {
     fn open_or_toggle_import_panel(&mut self, cx: &mut Context<Self>) {
         self.import_panel_open = !self.import_panel_open;
         if self.import_panel_open {
+            self.sidebar_drawer_open = false;
             self.rescan_ms_todo_dbs(cx);
         } else {
             cx.notify();
@@ -2036,6 +2081,10 @@ impl TodoAppView {
                 this.active_popover = ActivePopover::None;
                 this.renaming_list_id = None;
                 this.renaming_group_id = None;
+                if this.sidebar_drawer_open || this.compact_topmost {
+                    this.sidebar_drawer_open = false;
+                    this.selected_task_id = None;
+                }
                 cx.notify();
             }))
             .when(active, |row| {
@@ -2084,7 +2133,13 @@ impl TodoAppView {
             })
     }
 
-    fn render_sidebar(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(
+        &self,
+        pal: GpuiPalette,
+        as_drawer: bool,
+        drawer_w: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let counts = self.store.smart_counts();
         let smart_items: &[(&str, &str, &str, usize)] = &[
             (LIST_MY_DAY, "我的一天", "sun", counts.my_day),
@@ -2106,14 +2161,72 @@ impl TodoAppView {
             .collect();
 
         v_flex()
-            .w(px(236.0))
+            .w(px(if as_drawer {
+                drawer_w
+            } else {
+                SIDEBAR_WIDTH_DIP
+            }))
             .h_full()
             .flex_shrink_0()
-            .bg(pal.sidebar_bg)
+            .bg(if as_drawer {
+                pal.popover_bg
+            } else {
+                pal.sidebar_bg
+            })
+            .when(as_drawer, |d| {
+                d.border_r_1()
+                    .border_color(pal.overlay_border)
+                    .shadow(floating_shadows(pal.dark))
+            })
             .px(px(10.0))
-            .pt(px(6.0))
+            .pt(px(if as_drawer { 8.0 } else { 6.0 }))
             .pb(px(10.0))
             .gap(px(8.0))
+            // 覆盖式抽屉顶部对称汉堡收起按钮（1:1 对齐 Microsoft To Do 窄窗/微窗抽屉体验）
+            .when(as_drawer, |col| {
+                col.child(
+                    h_flex()
+                        .w_full()
+                        .h(px(30.0))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            h_flex()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id("todo-drawer-close-btn")
+                                        .size(px(30.0))
+                                        .rounded(px(R_CONTROL))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(pal.wash_strong))
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new("收起导航抽屉 (Esc)").build(w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.sidebar_drawer_open = false;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            lucide_svg("menu", 16.0)
+                                                .text_color(pal.text_primary),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_primary)
+                                        .child("清单与分组"),
+                                ),
+                        ),
+                )
+            })
             // 搜索框
             .child(
                 h_flex()
@@ -2171,6 +2284,10 @@ impl TodoAppView {
                                 this.renaming_list_id = None;
                                 this.renaming_group_id = None;
                                 this.status_notice = None;
+                                if this.sidebar_drawer_open || this.compact_topmost {
+                                    this.sidebar_drawer_open = false;
+                                    this.selected_task_id = None;
+                                }
                                 cx.notify();
                             }))
                             .when(active, |row| {
@@ -2652,6 +2769,7 @@ impl TodoAppView {
         &self,
         task: &TodoTask,
         show_divider: bool,
+        compact_layout: bool,
         list_theme: &ResolvedListTheme,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
@@ -2710,7 +2828,7 @@ impl TodoAppView {
         v_flex()
             .w_full()
             .when(card_rows, |c| {
-                c.px(px(if self.compact_topmost { 10.0 } else { 18.0 }))
+                c.px(px(if compact_layout { 12.0 } else { 18.0 }))
                     .py(px(1.5))
             })
             .child(
@@ -2722,7 +2840,7 @@ impl TodoAppView {
                     .px(px(if card_rows { 13.0 } else { 18.0 }))
                     .py(px(7.5))
                     .when(card_rows, |r| {
-                        r.rounded(px(6.0))
+                        r.rounded(px(TASK_CARD_RADIUS))
                             .border_1()
                             .border_color(if selected {
                                 list_theme.check_accent
@@ -2751,9 +2869,7 @@ impl TodoAppView {
                         }),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.compact_topmost {
-                            this.toggle_compact_topmost(cx);
-                        }
+                        this.sidebar_drawer_open = false;
                         this.select_task(&tid_select, window, cx);
                     }))
                     .when(selected && !card_rows, |row| {
@@ -3060,14 +3176,28 @@ impl Render for TodoAppView {
         let done_len = done_tasks.len();
         let global_counts = self.store.smart_counts();
         let (view_title, view_icon) = self.current_view_meta();
-        let selected_task = if self.compact_topmost {
-            None
+        let vw: f32 = window.viewport_size().width.into();
+        let use_drawer_nav = should_use_drawer_nav(self.compact_topmost, vw);
+        let selected_task = self
+            .selected_task_id
+            .as_deref()
+            .and_then(|id| self.store.get_task(id).cloned());
+        let show_sidebar_drawer = use_drawer_nav && self.sidebar_drawer_open;
+        let show_detail_docked = !use_drawer_nav && selected_task.is_some();
+        let show_detail_overlay = use_drawer_nav && !show_sidebar_drawer && selected_task.is_some();
+        let drawer_w = if vw > 1.0 {
+            (vw - 44.0).clamp(220.0, SIDEBAR_DRAWER_WIDTH_DIP)
         } else {
-            self.selected_task_id
-                .as_deref()
-                .and_then(|id| self.store.get_task(id).cloned())
+            SIDEBAR_DRAWER_WIDTH_DIP
         };
-        let has_detail_open = selected_task.is_some();
+        let detail_overlay_w = if vw > 1.0 {
+            (vw - 24.0).clamp(260.0, DETAIL_PANE_WIDTH_DIP)
+        } else {
+            DETAIL_PANE_WIDTH_DIP
+        };
+        let show_bottom_add_bar = self.active_view != LIST_COMPLETED;
+        let add_focused = self.new_task_input.focus_handle(cx).is_focused(window);
+        let add_has_text = !self.new_task_input.read(cx).value().trim().is_empty();
 
         let active_theme_id = self
             .preview_theme_override
@@ -3085,25 +3215,28 @@ impl Render for TodoAppView {
         let can_rename_header =
             self.is_active_view_custom_list() && self.search_query.trim().is_empty();
 
-        // 主任务纸面容器（Fluent 2 10px 原生 GPU 圆角裁切画布 + 紧凑任务卡片流，无缝衔接云母/亚克力侧栏）
-        let canvas_tl_r = if self.compact_topmost { 0.0 } else { 10.0 };
-        let canvas_tr_r = if !self.compact_topmost && has_detail_open {
-            10.0
-        } else {
-            0.0
-        };
+        // 主任务纸面容器（Fluent 2 精确 8px 四角对称 GPU 圆角裁切画布，彻底消灭「上圆下尖」割裂感）
+        let (canvas_tl_r, canvas_tr_r, canvas_bl_r, canvas_br_r) =
+            resolve_canvas_corner_radii(use_drawer_nav, show_detail_docked);
         let main_surface = div()
             .relative()
             .flex_1()
             .h_full()
             .min_w_0()
             .min_h_0()
-            .when(!self.compact_topmost, |el| {
+            .when(!use_drawer_nav, |el| {
                 el.rounded_tl(px(canvas_tl_r))
-                    .when(has_detail_open, |d| d.rounded_tr(px(canvas_tr_r)))
-                    .border_l_1()
-                    .border_t_1()
-                    .border_color(pal.border_hairline)
+                    .rounded_bl(px(canvas_bl_r))
+                    .when(show_detail_docked, |d| {
+                        d.rounded_tr(px(canvas_tr_r)).rounded_br(px(canvas_br_r))
+                    })
+                    .when(!immersive, |d| {
+                        d.border_l_1()
+                            .border_t_1()
+                            .border_b_1()
+                            .when(show_detail_docked, |d2| d2.border_r_1())
+                            .border_color(pal.border_hairline)
+                    })
             })
             .overflow_hidden()
             .child(render_list_theme_backdrop(
@@ -3111,21 +3244,62 @@ impl Render for TodoAppView {
                 self.dark,
                 canvas_tl_r,
                 canvas_tr_r,
+                canvas_bl_r,
+                canvas_br_r,
             ))
             .child(
                 v_flex()
                     .relative()
                     .size_full()
-                    // 列表页头
+                    // 列表页头（在置顶微窗或窄窗模式左上角展示 ≡ 汉堡导航按钮，点击滑出完整清单抽屉）
                     .child(
                         v_flex()
                             .w_full()
                             .flex_shrink_0()
+                            .when(use_drawer_nav, |hdr| {
+                                hdr.child(
+                                    h_flex()
+                                        .w_full()
+                                        .px(px(12.0))
+                                        .pt(px(8.0))
+                                        .pb(px(0.0))
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .id("todo-drawer-open-btn")
+                                                .size(px(30.0))
+                                                .rounded(px(R_CONTROL))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover({
+                                                    let hb = list_theme.header_btn_hover;
+                                                    move |s| s.bg(hb)
+                                                })
+                                                .tooltip(|w, cx| {
+                                                    Tooltip::new("打开导航菜单，切换清单与分组")
+                                                        .build(w, cx)
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.active_popover = ActivePopover::None;
+                                                    this.sidebar_drawer_open =
+                                                        !this.sidebar_drawer_open;
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    lucide_svg("menu", 16.5)
+                                                        .text_color(list_theme.header_text),
+                                                ),
+                                        ),
+                                )
+                            })
                             .child(
                                 h_flex()
                                     .w_full()
-                                    .px(px(if self.compact_topmost { 14.0 } else { 20.0 }))
-                                    .pt(px(if self.compact_topmost { 11.0 } else { 15.0 }))
+                                    .px(px(if use_drawer_nav { 14.0 } else { 20.0 }))
+                                    .pt(px(if use_drawer_nav { 4.0 } else { 15.0 }))
                                     .pb(px(10.0))
                                     .items_center()
                                     .justify_between()
@@ -3425,89 +3599,26 @@ impl Render for TodoAppView {
                             }),
                     )
                     // Microsoft To Do 导入内嵌面板
-                    .when(self.import_panel_open && !self.compact_topmost, |col| {
+                    .when(self.import_panel_open, |col| {
                         col.child(self.render_import_panel(pal, cx))
                     })
-                    // 多行快捷添加任务卡片（与下方任务卡统一 6px Fluent 2 精工圆角，Enter 秒创建，Shift+Enter 原生换行）
-                    .child(
-                        div()
-                            .w_full()
-                            .flex_shrink_0()
-                            .px(px(if self.compact_topmost { 10.0 } else { 18.0 }))
-                            .pt(px(8.0))
-                            .pb(px(4.0))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .px(px(13.0))
-                                    .py(px(7.0))
-                                    .gap(px(9.0))
-                                    .items_start()
-                                    .rounded(px(6.0))
-                                    .bg(list_theme.task_card_bg)
-                                    .border_1()
-                                    .border_color(list_theme.task_card_border)
-                                    .shadow(pill_shadows(pal.dark))
-                                    .child(
-                                        div()
-                                            .mt(px(4.0))
-                                            .flex_shrink_0()
-                                            .child(
-                                                lucide_svg("plus", 16.0)
-                                                    .text_color(list_theme.check_accent),
-                                            ),
-                                    )
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            Textarea::new(&self.new_task_input).appearance(false),
-                                        ),
-                                    )
-                                    .child(
-                                        Button::new("todo-quick-add")
-                                            .outline()
-                                            .h(px(BTN_H_COMPACT))
-                                            .px(px(10.0))
-                                            .label("添加")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                let raw = this
-                                                    .new_task_input
-                                                    .read(cx)
-                                                    .value()
-                                                    .replace("\r\n", "\n")
-                                                    .replace('\r', "\n");
-                                                let trimmed = raw.trim().to_string();
-                                                if trimmed.is_empty() {
-                                                    this.status_notice =
-                                                        Some("请先输入任务标题".into());
-                                                    this.new_task_input.update(cx, |s, cx| {
-                                                        s.focus(window, cx);
-                                                    });
-                                                    cx.notify();
-                                                } else {
-                                                    this.add_new_task(&trimmed);
-                                                    this.new_task_input.update(cx, |s, cx| {
-                                                        s.set_value("", window, cx);
-                                                    });
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    ),
-                            ),
-                    )
-                    // 任务列表滚动区
+                    // 任务列表滚动区（上方即聚焦任务内容，添加任务条固定停靠于画布底部，对标并超越 Microsoft To Do）
                     .child(
                         v_flex()
                             .flex_1()
                             .min_h_0()
                             .w_full()
-                            .when(card_rows, |c| c.pt(px(2.0)).pb(px(14.0)))
+                            .when(card_rows, |c| {
+                                c.pt(px(2.0))
+                                    .pb(px(if show_bottom_add_bar { 8.0 } else { 14.0 }))
+                            })
                             .when(active_len == 0 && done_len == 0, |col| {
                                 col.child(
                                     v_flex()
                                         .flex_1()
                                         .items_center()
                                         .justify_center()
-                                        .py(px(48.0))
+                                        .py(px(44.0))
                                         .gap(px(10.0))
                                         .child(
                                             div()
@@ -3543,13 +3654,24 @@ impl Render for TodoAppView {
                                             div()
                                                 .text_size(px(12.0))
                                                 .text_color(list_theme.header_subtext)
-                                                .child("输入任务按 Enter 秒创建，Shift+Enter 换行，支持 #标签"),
+                                                .child(if show_bottom_add_bar {
+                                                    "在下方输入任务按 Enter 秒创建，Shift+Enter 换行，支持 #标签"
+                                                } else {
+                                                    "已完成的待办将汇总归档在此"
+                                                }),
                                         ),
                                 )
                             })
                             .children(active_tasks.iter().enumerate().map(|(idx, t)| {
                                 let show_div = idx + 1 < active_len;
-                                self.render_task_row(t, show_div, &list_theme, pal, cx)
+                                self.render_task_row(
+                                    t,
+                                    show_div,
+                                    use_drawer_nav,
+                                    &list_theme,
+                                    pal,
+                                    cx,
+                                )
                             }))
                             .when(done_len > 0, |col| {
                                 let visible_done_count =
@@ -3559,7 +3681,7 @@ impl Render for TodoAppView {
                                     h_flex()
                                         .id("toggle-done-sec")
                                         .w_full()
-                                        .px(px(if self.compact_topmost { 10.0 } else { 18.0 }))
+                                        .px(px(if use_drawer_nav { 12.0 } else { 18.0 }))
                                         .pt(px(12.0))
                                         .pb(px(6.0))
                                         .items_center()
@@ -3569,7 +3691,7 @@ impl Render for TodoAppView {
                                                 .gap(px(6.0))
                                                 .px(px(11.0))
                                                 .py(px(4.5))
-                                                .rounded(px(7.0))
+                                                .rounded(px(TASK_CARD_RADIUS))
                                                 .cursor_pointer()
                                                 .bg(if immersive {
                                                     rgba(0x00000038)
@@ -3636,6 +3758,7 @@ impl Render for TodoAppView {
                                                 self.render_task_row(
                                                     t,
                                                     show_div,
+                                                    use_drawer_nav,
                                                     &list_theme,
                                                     pal,
                                                     cx,
@@ -3647,8 +3770,8 @@ impl Render for TodoAppView {
                                         c3.child(
                                             h_flex()
                                                 .w_full()
-                                                .px(px(if self.compact_topmost {
-                                                    10.0
+                                                .px(px(if use_drawer_nav {
+                                                    12.0
                                                 } else {
                                                     18.0
                                                 }))
@@ -3720,7 +3843,115 @@ impl Render for TodoAppView {
                                 })
                             })
                             .overflow_y_scrollbar(),
-                    ),
+                    )
+                    // 底部固定停靠「+ 添加任务」悬浮微霜卡（长列表随时可达，统一 5px Fluent 2 精工圆角）
+                    .when(show_bottom_add_bar, |col| {
+                        let add_bg = if immersive {
+                            if add_focused || add_has_text {
+                                if pal.dark {
+                                    rgba(0x232938FF).into()
+                                } else {
+                                    gpui_kit::rgb(0xFFFFFF).into()
+                                }
+                            } else if pal.dark {
+                                rgba(0x1B202CEB).into()
+                            } else {
+                                rgba(0xFFFFFFEA).into()
+                            }
+                        } else {
+                            list_theme.task_card_bg
+                        };
+                        let add_hover_bg = if immersive {
+                            if pal.dark {
+                                rgba(0x232938FA).into()
+                            } else {
+                                rgba(0xFFFFFFFA).into()
+                            }
+                        } else {
+                            list_theme.task_card_hover
+                        };
+                        let add_border = if add_focused {
+                            list_theme.check_accent
+                        } else {
+                            list_theme.task_card_border
+                        };
+                        col.child(
+                            div()
+                                .w_full()
+                                .flex_shrink_0()
+                                .px(px(if use_drawer_nav { 12.0 } else { 18.0 }))
+                                .pt(px(6.0))
+                                .pb(px(if self.compact_topmost { 12.0 } else { 14.0 }))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .px(px(13.0))
+                                        .py(px(7.0))
+                                        .gap(px(9.0))
+                                        .items_start()
+                                        .rounded(px(TASK_CARD_RADIUS))
+                                        .bg(add_bg)
+                                        .border_1()
+                                        .border_color(add_border)
+                                        .shadow(pill_shadows(pal.dark))
+                                        .hover(move |s| s.bg(add_hover_bg))
+                                        .child(
+                                            div()
+                                                .mt(px(4.0))
+                                                .flex_shrink_0()
+                                                .child(
+                                                    lucide_svg("plus", 16.0).text_color(
+                                                        if add_focused || add_has_text {
+                                                            list_theme.check_accent
+                                                        } else {
+                                                            pal.text_secondary
+                                                        },
+                                                    ),
+                                                ),
+                                        )
+                                        .child(
+                                            div().flex_1().min_w_0().child(
+                                                Textarea::new(&self.new_task_input)
+                                                    .appearance(false),
+                                            ),
+                                        )
+                                        .when(!use_drawer_nav || add_has_text, |row| {
+                                            let btn = Button::new("todo-quick-add")
+                                                .h(px(BTN_H_COMPACT))
+                                                .px(px(10.0))
+                                                .label("添加")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    let raw = this
+                                                        .new_task_input
+                                                        .read(cx)
+                                                        .value()
+                                                        .replace("\r\n", "\n")
+                                                        .replace('\r', "\n");
+                                                    let trimmed = raw.trim().to_string();
+                                                    if trimmed.is_empty() {
+                                                        this.status_notice =
+                                                            Some("请先输入任务标题".into());
+                                                        this.new_task_input.update(cx, |s, cx| {
+                                                            s.focus(window, cx);
+                                                        });
+                                                        cx.notify();
+                                                    } else {
+                                                        this.add_new_task(&trimmed);
+                                                        this.new_task_input.update(cx, |s, cx| {
+                                                            s.set_value("", window, cx);
+                                                        });
+                                                        cx.notify();
+                                                    }
+                                                }));
+                                            row.child(if add_has_text {
+                                                btn.primary()
+                                            } else {
+                                                btn.outline()
+                                            })
+                                        }),
+                                ),
+                        )
+                    }),
             );
 
         let active_popover_layer = self.render_active_popover(window, pal, cx);
@@ -3767,7 +3998,7 @@ impl Render for TodoAppView {
                                     h_flex()
                                         .gap(px(6.0))
                                         .items_center()
-                                        .when(!self.compact_topmost, |row| {
+                                        .when(!use_drawer_nav, |row| {
                                             row.child(
                                                 titlebar_clickable(
                                                     h_flex()
@@ -3879,31 +4110,127 @@ impl Render for TodoAppView {
                                 ),
                         ),
                     )
-                    // 2. 主体三栏区（置顶微窗模式自动收起左侧栏与右侧详情栏，极致专注）
+                    // 2. 主体三栏区（宽屏三栏并排；置顶微窗或手工拖窄自动切换左上角 ≡ 覆盖式导航抽屉与覆盖详情，零魔术高度硬编码）
                     .child(
-                        h_flex()
+                        div()
+                            .relative()
                             .flex_1()
                             .min_h_0()
                             .w_full()
-                            .items_stretch()
                             .overflow_hidden()
-                            .when(!self.compact_topmost, |row| {
-                                row.child(self.render_sidebar(pal, cx))
-                            })
                             .child(
                                 h_flex()
-                                    .flex_1()
-                                    .h_full()
-                                    .min_w_0()
-                                    .min_h_0()
+                                    .size_full()
                                     .items_stretch()
-                                    .child(main_surface)
-                                    .when_some(selected_task, |row, task| {
-                                        row.child(self.render_detail_pane(&task, pal, cx))
-                                    }),
+                                    .overflow_hidden()
+                                    .when(!use_drawer_nav, |row| {
+                                        row.child(self.render_sidebar(
+                                            pal,
+                                            false,
+                                            SIDEBAR_WIDTH_DIP,
+                                            cx,
+                                        ))
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .h_full()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .items_stretch()
+                                            .child(main_surface)
+                                            .when_some(
+                                                if show_detail_docked {
+                                                    selected_task.clone()
+                                                } else {
+                                                    None
+                                                },
+                                                |row, task| {
+                                                    row.child(self.render_detail_pane(
+                                                        &task,
+                                                        DETAIL_PANE_WIDTH_DIP,
+                                                        pal,
+                                                        cx,
+                                                    ))
+                                                },
+                                            ),
+                                    ),
+                            )
+                            // 缩小/置顶微窗覆盖式导航抽屉（1:1 对齐 Microsoft To Do 汉堡抽屉，暗色防穿透遮罩 + 选单即收起）
+                            .when(show_sidebar_drawer, |body| {
+                                body.child(
+                                    div()
+                                        .id("todo-sidebar-drawer-backdrop")
+                                        .absolute()
+                                        .inset_0()
+                                        .bg(rgba(0x00000072))
+                                        .occlude()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.sidebar_drawer_open = false;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("todo-sidebar-drawer-surface")
+                                                .h_full()
+                                                .w(px(drawer_w))
+                                                .occlude()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .child(self.render_sidebar(pal, true, drawer_w, cx)),
+                                        ),
+                                )
+                            })
+                            // 缩小/置顶微窗覆盖式任务详情抽屉（点击任务无需破坏置顶微窗，随时查看/改步骤与截止日期）
+                            .when_some(
+                                if show_detail_overlay {
+                                    selected_task
+                                } else {
+                                    None
+                                },
+                                |body, task| {
+                                    body.child(
+                                        div()
+                                            .id("todo-detail-overlay-backdrop")
+                                            .absolute()
+                                            .inset_0()
+                                            .bg(rgba(0x00000066))
+                                            .flex()
+                                            .justify_end()
+                                            .occlude()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.selected_task_id = None;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("todo-detail-overlay-surface")
+                                                    .h_full()
+                                                    .w(px(detail_overlay_w))
+                                                    .shadow(floating_shadows(pal.dark))
+                                                    .occlude()
+                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                    })
+                                                    .child(self.render_detail_pane(
+                                                        &task,
+                                                        detail_overlay_w,
+                                                        pal,
+                                                        cx,
+                                                    )),
+                                            ),
+                                    )
+                                },
                             ),
                     )
-                    // 3. 底部状态栏（置顶微窗隐藏以节省垂直空间）
+                    // 3. 底部状态栏（置顶微窗隐藏以节省垂直空间；窄窗自动收起右侧快捷键胶囊防挤压）
                     .when(!self.compact_topmost, |col| {
                         col.child(
                             desktop_status_bar(pal)
@@ -3937,42 +4264,44 @@ impl Render for TodoAppView {
                                                 }),
                                         ),
                                 )
-                                .child(
-                                    h_flex()
-                                        .flex_shrink_0()
-                                        .gap(px(8.0))
-                                        .items_center()
-                                        .text_size(px(11.0))
-                                        .text_color(pal.text_muted)
-                                        .child(
-                                            h_flex()
-                                                .gap(px(4.0))
-                                                .items_center()
-                                                .child(kbd_cap_compact("Enter", pal))
-                                                .child("创建"),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .gap(px(4.0))
-                                                .items_center()
-                                                .child(kbd_combo_compact("Shift+Enter", pal))
-                                                .child("换行"),
-                                        )
-                                        .child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
-                                        .child("右键更多操作")
-                                        .child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
-                                        .child(
-                                            h_flex()
-                                                .gap(px(4.0))
-                                                .items_center()
-                                                .child(kbd_combo_compact("Alt+↑", pal))
-                                                .child("置顶"),
-                                        ),
-                                ),
+                                .when(!use_drawer_nav, |bar| {
+                                    bar.child(
+                                        h_flex()
+                                            .flex_shrink_0()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .text_size(px(11.0))
+                                            .text_color(pal.text_muted)
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(4.0))
+                                                    .items_center()
+                                                    .child(kbd_cap_compact("Enter", pal))
+                                                    .child("创建"),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(4.0))
+                                                    .items_center()
+                                                    .child(kbd_combo_compact("Shift+Enter", pal))
+                                                    .child("换行"),
+                                            )
+                                            .child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
+                                            .child("右键更多操作")
+                                            .child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(4.0))
+                                                    .items_center()
+                                                    .child(kbd_combo_compact("Alt+↑", pal))
+                                                    .child("置顶"),
+                                            ),
+                                    )
+                                }),
                         )
                     }),
             )
-            // 悬浮弹出层（提醒/迷你日历/重复/跟进人/移动清单/...菜单/侧栏右键菜单）
+            // 悬浮弹出层（提醒/迷你日历/重复/跟进人/移动清单/...菜单/侧栏右键菜单 — 始终高于抽屉层）
             .when_some(active_popover_layer, |root, overlay| root.child(overlay))
     }
 }
@@ -4004,5 +4333,21 @@ mod tests {
         assert_eq!(ranges2.len(), 2);
         assert_eq!(&mixed[ranges2[0].clone()], "http://127.0.0.1:8080/docs");
         assert_eq!(&mixed[ranges2[1].clone()], "https://example.com/a?b=1");
+    }
+
+    #[test]
+    fn drawer_nav_and_canvas_corner_radii_stay_symmetrical() {
+        assert!(!should_use_drawer_nav(false, 1120.0));
+        assert!(should_use_drawer_nav(false, 620.0));
+        assert!(should_use_drawer_nav(true, 1120.0));
+        assert!(should_use_drawer_nav(true, 368.0));
+
+        // 宽屏无详情：左上与左下对称 8px 圆角，彻底告别上圆下尖
+        assert_eq!(resolve_canvas_corner_radii(false, false), (8.0, 0.0, 8.0, 0.0));
+        // 宽屏开详情：四角完整对称 8px 圆角
+        assert_eq!(resolve_canvas_corner_radii(false, true), (8.0, 8.0, 8.0, 8.0));
+        // 微窗/窄窗抽屉态：全幅零碎角贴合 Win11 硬件圆角
+        assert_eq!(resolve_canvas_corner_radii(true, false), (0.0, 0.0, 0.0, 0.0));
+        assert_eq!(resolve_canvas_corner_radii(true, true), (0.0, 0.0, 0.0, 0.0));
     }
 }

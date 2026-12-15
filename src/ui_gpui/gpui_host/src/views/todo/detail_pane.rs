@@ -85,6 +85,7 @@ impl TodoAppView {
     pub(super) fn render_detail_pane(
         &self,
         task: &TodoTask,
+        width_dip: f32,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -134,11 +135,11 @@ impl TodoAppView {
 
         v_flex()
             .id("todo-detail-drawer")
-            .w(px(336.0))
+            .w(px(width_dip))
             .h_full()
             .flex_shrink_0()
             .min_h_0()
-            .bg(pal.paper_bg)
+            .bg(pal.popover_bg)
             .border_l_1()
             .border_color(pal.border_hairline)
             .overflow_hidden()

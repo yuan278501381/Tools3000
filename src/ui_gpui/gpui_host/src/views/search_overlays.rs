@@ -1521,11 +1521,13 @@ impl SearchAppView {
                             .into_any_element()
                     } else {
                         let total_items = items.len();
+                        let list_max_h = (max_card_h - 62.0).max(140.0);
                         v_flex()
                             .id("pinned-popover-list")
-                            .max_h(px(330.0))
+                            .w_full()
+                            .max_h(px(list_max_h))
                             .gap(px(4.0))
-                            .overflow_y_scroll()
+                            .overflow_y_scrollbar()
                             .children(items.into_iter().enumerate().map(|(idx, item)| {
                                 let item_apply = item.clone();
                                 let item_edit = item.clone();
@@ -2192,7 +2194,7 @@ impl SearchAppView {
         let cur_win_size = crate::window_shell::get_own_window_dip_size("Tools3000 搜索");
         let is_max = crate::window_shell::is_own_window_maximized("Tools3000 搜索");
         let card_w = (vp_w - 24.0).clamp(360.0, 560.0);
-        let max_card_h = (vp_h - 68.0).clamp(320.0, 640.0);
+        let (max_card_h, body_max_h) = compute_prefs_popover_heights(vp_h);
         let toggle_chip = |id: &'static str, label: &'static str, active: bool| {
             h_flex()
                 .id(id)
@@ -3919,18 +3921,19 @@ impl SearchAppView {
                                     })
                             })),
                     )
-                    // 独立滚动画布 + 右侧原生可见滚动条（彻底杜绝底部内容裁切）
+                    // 独立滚动画布 + 右侧原生可见滚动条（显式确定高度 h(body_max_h)，切换 5-Tab 零高度抖动且 100% 激活滚动条与滚轮）
                     .child(
                         div()
                             .relative()
-                            .flex_1()
-                            .min_h_0()
                             .w_full()
+                            .h(px(body_max_h))
+                            .overflow_hidden()
                             .child(
                                 v_flex()
                                     .id("search-prefs-popover-body")
                                     .size_full()
-                                    .px(px(12.0))
+                                    .pl(px(12.0))
+                                    .pr(px(16.0))
                                     .pt(px(12.0))
                                     .pb(px(18.0))
                                     .overflow_y_scroll()
@@ -3943,9 +3946,27 @@ impl SearchAppView {
     }
 }
 
+/// 计算搜索设置浮窗外框与可滚动正文区的确定最大高度（扣除顶部标题 44px + 5-Tab 栏 42px + 边框余量 4px）
+fn compute_prefs_popover_heights(vp_h: f32) -> (f32, f32) {
+    const PREFS_CHROME_H: f32 = 90.0;
+    let max_card_h = (vp_h - 58.0).clamp(320.0, 740.0);
+    let body_max_h = (max_card_h - PREFS_CHROME_H).max(180.0);
+    (max_card_h, body_max_h)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefs_popover_body_max_height_is_bounded_for_scroll_activation() {
+        for vp_h in [480.0_f32, 620.0, 780.0, 1080.0] {
+            let (card_h, body_h) = compute_prefs_popover_heights(vp_h);
+            assert!(card_h >= 320.0 && card_h <= 740.0);
+            assert!(body_h >= 180.0);
+            assert!(card_h - body_h >= 88.0);
+        }
+    }
 
     #[test]
     fn category_reorder_locks_all_and_moves_system_and_other_categories_cleanly() {

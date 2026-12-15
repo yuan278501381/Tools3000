@@ -3645,7 +3645,7 @@ impl SearchAppView {
             web_engine_editor: None,
             syntax_help_open: false,
             syntax_tab: "all",
-            prefs_drawer_open: false,
+            prefs_drawer_open: std::env::args().any(|a| a == "--search-prefs"),
             prefs_active_tab: "view",
             prefs_expanded_format_cats: HashSet::new(),
             syntax_completion_idx: 0,

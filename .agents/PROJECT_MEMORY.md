@@ -6,6 +6,17 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] To Do 四角对称 8px GPU 圆角 + 底置添加栏 + 窄窗/微窗覆盖抽屉，及全站浮层左偏与搜索设置滚动腰斩根治 (`exp/ui-gpui`)
+- **1. To Do 画布四角对称 8px GPU 超采样圆角、底置添加栏与缩小/置顶覆盖式抽屉 (`views/todo/{theme.rs,mod.rs,detail_pane.rs}`, `assets_icons.rs`, `main.rs`)**：
+  - **四角独立 GPU 几何圆角 (`theme.rs`, `todo/mod.rs`)**：将 `render_list_theme_backdrop` / `render_procedural_backdrop_canvas` 升级为完整四角 `(tl, tr, bl, br)` 独立 `0.25px` 超采样圆弧裁切，新增 `clamp_corner_radii` 与 `build_rounded_rect_path`，修复艺术主题底部波浪与深色 `dim` 遮罩以直角顶点戳穿底圆角的隐患；宽屏常规 `(8, 0, 8, 0)`（彻底消灭「左上圆、左下尖」割裂）、宽屏开详情 `(8, 8, 8, 8)`、微窗/窄窗 `(0, 0, 0, 0)` 贴合 Win11 硬件圆角；任务卡与添加栏统一收敛至 Fluent 2 利落 `5px` 圆角；
+  - **底置固定停靠「+ 添加任务」悬浮微霜卡**：从任务列表上方下沉至主画布底端固定停靠（`LIST_COMPLETED` 归档视图自动隐藏），未聚焦通透微霜、聚焦/有字切换纯实高对比 + 主题焦点环，保留 `Enter` 秒创建与 `Shift+Enter` 多行自增高，窄窗无字自动隐去按钮把空间全让给输入；
+  - **1:1 对标原版缩小/置顶微窗覆盖式汉堡抽屉 + 覆盖详情 (`should_use_drawer_nav`)**：置顶微窗 (`compact_topmost`) 或手工拖窄 (`< 720 DIP`) 自动收起固定侧栏，在主画布左上角呈现官方 Lucide `menu.svg` (`≡`) 按钮（同步补齐 `assets_icons.rs` 注册与单测），点击展开覆盖式不透明侧边抽屉（全量复用搜索/智能视图/清单分组/拖拽/新建，选中清单即自动收起）；点击任务不再暴力退出置顶微窗，改为右侧覆盖式详情抽屉（`detail_pane.rs` 宽度参数化 + `pal.popover_bg` 防透字），抽屉零硬编码挂载于主体相对容器 `.inset_0()` 且严格位于 `active_popover_layer` 之下。
+- **2. GPUI 框架两大高危布局暗坑全仓根治与铁律沉淀 (`settings_topbar.rs`, `search_table.rs`, `search_overlays.rs`, `search_web_rank.rs`, `search_view.rs`)**：
+  - **暗坑 A（`.absolute()` 严禁与 `.overflow_y_scrollbar()` 链在同一元素）**：`gpui-component` 的 `.overflow_y_scrollbar()` 返回一层相对定位 `Scrollable` 包装盒，会把原本的 `.absolute().right(px(offset))` 吞到子元素中导致菜单飞向窗口最左边并截出左界！全仓静态扫描清零全部 **3 处**（设置顶栏「外观与材质」浮卡、设置顶栏「多语言」浮卡、搜索表头右键「选择与管理列」菜单），统一改为「外层绝对定位实体外壳 + 内层 `max_h(...).overflow_y_scrollbar()` 滚动画布」物理分层并补齐 `compute_topbar_popover_right_offset` 防左越界单测；
+  - **暗坑 B（Taffy `auto + max_h` 父级下内部滚动画布不可依赖 `.size_full()`）**：搜索设置浮窗 `search-prefs-popover-card` 仅设外框 `max_h`，内部 `.flex_1().min_h_0()` + `.size_full()` 在 Taffy 下退化为内容自然全高（~860px）导致 `max_offset = 0`（滚动条消失、滚轮不动、底端「检索与交互偏好」后半截、可见列与窗口位置重置被硬腰斩）；改为 `compute_prefs_popover_heights(vp_h)` 给出确定正文高度 `h(body_max_h)`（+ 右侧 `pr(16px)` 滚条通道），切 5-Tab 零高度抖动且滚轮/拖条 100% 丝滑直达底端；同步将固定搜索列表升级为动态限高 `.overflow_y_scrollbar()`，并消除 `search_web_rank.rs` 唯一编译告警（`ResultTypeSpec::desc` 接入行 Tooltip）。
+- **3. 验收与实机端到端复审**：
+  - `tools3000_gpui_host` **85/85 PASS（0 warnings）** + Release 0 warnings + DigiCert 时间戳签名 `Valid` + Defender 0 威胁 + 无缓存打包冒烟 (`6.88s`) PASS + 部署 `C:\Program Files\Tools3000\` (`SHA256_MATCH=True`，`Tools3000_Owned_WebView2_Count=0`)；完成 10+ 帧安装版实机端到端复拍与 4x 像素级放大自审（覆盖宽屏 8px 对称圆角、开详情四角圆角、置顶微窗 `≡` 按钮与展开抽屉、顶栏材质/语言浮卡精准对齐、搜索设置浮窗真实鼠标滚轮直达底端）。
+
 ### [2026-12-15] 浏览器网页搜索（13 引擎默认 Bing + 自定义 CRUD）、6 类搜索结果优先级自定义排序、亚克力防透字、To Do 画布真 GPU 圆角与窗口管理/全站溢出治理 (`exp/ui-gpui`)
 - **1. 浏览器网页搜索与可配置搜索引擎体系 (`src/ui_gpui/gpui_host/src/views/search_web_rank.rs`, `search_view.rs`, `search_overlays.rs`, `src/search/SearchPlugin.cpp`)**：
   - **独立高内聚子模块 `search_web_rank.rs` + `/search/webSearch` 持久化**：开箱内置 13 款常用搜索引擎（**默认 Bing (`bi`)**，另含百度 `bd` / Google `g` / DuckDuckGo `ddg` / GitHub `gh` / Stack Overflow `so` / MDN `mdn` / 知乎 `zh` / Bilibili `bl` / 维基百科 `wiki` / 小红书 `xhs` / 京东 `jd` / 淘宝 `tb`），C++ 与 Rust 双端严格校验仅放行 `http://`/`https://` 且含 `{query}` 或 `%s` 占位符，完整 RFC 3986 UTF-8 编码防特殊字符截断与协议注入；

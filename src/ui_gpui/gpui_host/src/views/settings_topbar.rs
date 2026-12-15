@@ -168,6 +168,12 @@ pub(super) fn resolve_language_pill_info(
     (meta.native_name.to_string(), is_auto, has_official_override)
 }
 
+/// 计算顶栏下拉浮卡距窗口右缘的安全偏移（精准贴合触发胶囊右缘，同时绝不越出窗口左边界）
+fn compute_topbar_popover_right_offset(viewport_w: f32, card_w: f32, preferred_right: f32) -> f32 {
+    let max_safe_right = (viewport_w - card_w - 14.0).max(14.0);
+    preferred_right.min(max_safe_right).max(14.0)
+}
+
 /// 顶栏材质自适应微晶浮卡色板（全站单一事实源：随 5 档材质同步色温与高阻光微晶态，零透字重影）
 struct SolidPopoverTokens {
     bg: Hsla,
@@ -773,8 +779,8 @@ impl SettingsAppView {
         }
 
         let card_w = (viewport_w - 28.0).clamp(300.0, 404.0);
-        // 精准右对齐到「语言」触发胶囊右缘（TitleBar 三键 ~108px + 间隙 + 外观胶囊），窄屏自动左收防止出界
-        let right_offset = if viewport_w >= 650.0 { 206.0 } else { 14.0 };
+        // 精准右对齐到「语言」触发胶囊右缘（TitleBar 三键 + 外观胶囊），并自动夹紧防左越界
+        let right_offset = compute_topbar_popover_right_offset(viewport_w, card_w, 224.0);
         let tile_hover = tok.tile_hover;
         let badge_bg = tok.badge_bg;
 
@@ -885,23 +891,13 @@ impl SettingsAppView {
         }
 
         let max_card_h = (viewport_h - TITLEBAR_H - 18.0).max(240.0);
-        let mut card = v_flex()
-            .id("topbar-lang-popover-card")
-            .absolute()
-            .top(px(TITLEBAR_H + 5.0))
-            .right(px(right_offset))
-            .w(px(card_w))
-            .max_h(px(max_card_h))
+        let scroll_max_h = (max_card_h - 2.0).max(200.0);
+        let mut inner = v_flex()
+            .w_full()
+            .max_h(px(scroll_max_h))
             .overflow_y_scrollbar()
             .p(px(8.0))
             .gap(px(6.0))
-            .rounded(px(12.0))
-            .bg(tok.bg)
-            .border_1()
-            .border_color(tok.border)
-            .shadow(floating_shadows(pal.dark))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // 顶部通栏：跟随系统语言
             .child(
                 h_flex()
@@ -1063,7 +1059,7 @@ impl SettingsAppView {
                 }
                 ext_rows = ext_rows.child(row);
             }
-            card = card
+            inner = inner
                 .child(div().w_full().h(px(1.0)).bg(tok.divider))
                 .child(
                     div()
@@ -1076,7 +1072,24 @@ impl SettingsAppView {
                 .child(ext_rows);
         }
 
-        card.into_any_element()
+        // 外层绝对定位外壳与内层 overflow_y_scrollbar 严格物理分层，杜绝 Scrollable 包装框劫持定位左偏
+        div()
+            .id("topbar-lang-popover-card")
+            .absolute()
+            .top(px(TITLEBAR_H + 5.0))
+            .right(px(right_offset))
+            .w(px(card_w))
+            .max_h(px(max_card_h))
+            .rounded(px(12.0))
+            .bg(tok.bg)
+            .border_1()
+            .border_color(tok.border)
+            .shadow(floating_shadows(pal.dark))
+            .overflow_hidden()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(inner)
+            .into_any_element()
     }
 
     /// 浮卡 B：「外观与材质」三合一世界级浮卡（深浅模式三段凹槽 + 5 档表面材质 + 2x3 现代宝石强调色）
@@ -1089,8 +1102,8 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let card_w = (viewport_w - 28.0).clamp(310.0, 364.0);
-        // 精准右对齐到「外观与材质」触发胶囊右缘（紧贴原生窗口三键左侧）
-        let right_offset = if viewport_w >= 540.0 { 114.0 } else { 14.0 };
+        // 精准右对齐到「外观与材质」触发胶囊右缘（紧贴原生窗口三键左侧），自动防左越界
+        let right_offset = compute_topbar_popover_right_offset(viewport_w, card_w, 114.0);
         let cap = probe_backdrop_capabilities();
         let canonical_accent = normalize_accent_id(&self.accent);
         let tile_bg = tok.tile_bg;
@@ -1350,24 +1363,31 @@ impl SettingsAppView {
         };
 
         let max_card_h = (viewport_h - TITLEBAR_H - 18.0).max(240.0);
-        v_flex()
+        let scroll_max_h = (max_card_h - 2.0).max(200.0);
+        // 外层绝对定位外壳与内层 overflow_y_scrollbar 严格物理分层，精准停靠在「跟随系统」按钮正下方
+        div()
             .id("topbar-theme-popover-card")
             .absolute()
             .top(px(TITLEBAR_H + 5.0))
             .right(px(right_offset))
             .w(px(card_w))
             .max_h(px(max_card_h))
-            .overflow_y_scrollbar()
-            .p(px(14.0))
-            .gap(px(11.0))
             .rounded(px(12.0))
             .bg(tok.bg)
             .border_1()
             .border_color(tok.border)
             .shadow(floating_shadows(pal.dark))
+            .overflow_hidden()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            // 浮卡标题栏
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_h(px(scroll_max_h))
+                    .overflow_y_scrollbar()
+                    .p(px(14.0))
+                    .gap(px(11.0))
+                    // 浮卡标题栏
             .child(
                 h_flex()
                     .w_full()
@@ -1445,6 +1465,7 @@ impl SettingsAppView {
                             .child("主题强调色"),
                     )
                     .child(accent_rows),
+            ),
             )
             .into_any_element()
     }
@@ -1453,6 +1474,15 @@ impl SettingsAppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topbar_popover_right_offset_stays_anchored_without_overflowing_left_edge() {
+        assert!((compute_topbar_popover_right_offset(1120.0, 364.0, 114.0) - 114.0).abs() < 1e-4);
+        assert!((compute_topbar_popover_right_offset(1120.0, 404.0, 224.0) - 224.0).abs() < 1e-4);
+        // 窄窗下自动收缩右偏移，确保左侧留出至少 14px 边距绝不裁切
+        let narrow_r = compute_topbar_popover_right_offset(460.0, 364.0, 224.0);
+        assert!(460.0 - 364.0 - narrow_r >= 13.99);
+    }
 
     #[test]
     fn supported_languages_cover_exact_16_official_locales_with_native_names() {

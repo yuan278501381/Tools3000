@@ -1293,7 +1293,9 @@ impl SearchAppView {
                         let tid_dn = tid.clone();
                         let tid_tg = tid.clone();
 
+                        let spec_desc = spec.desc;
                         h_flex()
+                            .id(SharedString::from(format!("rord-row-{tid}")))
                             .w_full()
                             .h(px(34.0))
                             .px(px(9.0))
@@ -1303,6 +1305,9 @@ impl SearchAppView {
                             .when(idx > 0, |r| r.border_t_1().border_color(pal.border_hairline))
                             .when(!enabled, |r| r.opacity(0.56))
                             .hover(|s| s.bg(pal.wash))
+                            .tooltip(move |w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(spec_desc).build(w, cx)
+                            })
                             .child(
                                 h_flex()
                                     .flex_1()
