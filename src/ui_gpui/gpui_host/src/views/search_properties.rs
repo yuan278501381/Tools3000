@@ -16,26 +16,32 @@ pub const PROPERTY_BATCH_MAX_FILES: usize = 36;
 #[derive(Debug, Clone, Copy)]
 pub struct PropertyCategorySpec {
     pub id: &'static str,
-    pub label_zh: &'static str,
+    pub label_key: &'static str,
+}
+
+impl PropertyCategorySpec {
+    pub fn label(&self) -> String {
+        crate::i18n::t_str(self.label_key)
+    }
 }
 
 pub const PROPERTY_CATEGORIES: &[PropertyCategorySpec] = &[
-    PropertyCategorySpec { id: "all", label_zh: "全部属性" },
-    PropertyCategorySpec { id: "file", label_zh: "文件基础" },
-    PropertyCategorySpec { id: "image", label_zh: "图片与 EXIF" },
-    PropertyCategorySpec { id: "audio", label_zh: "音频媒体" },
-    PropertyCategorySpec { id: "video", label_zh: "视频参数" },
-    PropertyCategorySpec { id: "document", label_zh: "文档元数据" },
-    PropertyCategorySpec { id: "program", label_zh: "程序与 PE" },
-    PropertyCategorySpec { id: "hash", label_zh: "哈希与索引" },
-    PropertyCategorySpec { id: "windows", label_zh: "Windows 属性" },
+    PropertyCategorySpec { id: "all", label_key: "search.propCatAll" },
+    PropertyCategorySpec { id: "file", label_key: "search.propCatFile" },
+    PropertyCategorySpec { id: "image", label_key: "search.propCatImage" },
+    PropertyCategorySpec { id: "audio", label_key: "search.propCatAudio" },
+    PropertyCategorySpec { id: "video", label_key: "search.propCatVideo" },
+    PropertyCategorySpec { id: "document", label_key: "search.propCatDocument" },
+    PropertyCategorySpec { id: "program", label_key: "search.propCatProgram" },
+    PropertyCategorySpec { id: "hash", label_key: "search.propCatHash" },
+    PropertyCategorySpec { id: "windows", label_key: "search.propCatWindows" },
 ];
 
 #[derive(Debug, Clone, Copy)]
 pub struct ExtendedPropertySpec {
     pub id: &'static str,
     pub category: &'static str,
-    pub label_zh: &'static str,
+    pub label_key: &'static str,
     pub canonical_name: &'static str,
     pub default_width: f32,
     pub min_width: f32,
@@ -46,73 +52,79 @@ pub struct ExtendedPropertySpec {
     pub default_sort_asc: bool,
 }
 
-/// 全部 37 个 Tier 2 内置扩展属性列（与 C++ `SearchPropertyExtractor` 100% 键名对齐）
+impl ExtendedPropertySpec {
+    pub fn label(&self) -> String {
+        crate::i18n::t_str(self.label_key)
+    }
+}
+
+/// 全部 47 个 Tier 2 内置扩展属性列（与 C++ `SearchPropertyExtractor` 100% 键名对齐，直连 16 语种词典）
 pub const EXTENDED_PROPERTY_SPECS: &[ExtendedPropertySpec] = &[
     // ── 文件扩展属性 (纯前端 0 I/O + 所有者后端) ──
-    ExtendedPropertySpec { id: "stem", category: "file", label_zh: "文件名主干", canonical_name: "Stem", default_width: 170.0, min_width: 96.0, max_width: 480.0, align_right: false, is_mono: false, requires_backend: false, default_sort_asc: true },
-    ExtendedPropertySpec { id: "parentName", category: "file", label_zh: "父目录名", canonical_name: "Parent Name", default_width: 150.0, min_width: 92.0, max_width: 400.0, align_right: false, is_mono: false, requires_backend: false, default_sort_asc: true },
-    ExtendedPropertySpec { id: "drive", category: "file", label_zh: "盘符", canonical_name: "Drive", default_width: 72.0, min_width: 64.0, max_width: 140.0, align_right: false, is_mono: true, requires_backend: false, default_sort_asc: true },
-    ExtendedPropertySpec { id: "fullPathLength", category: "file", label_zh: "路径长度", canonical_name: "Full Path Length", default_width: 96.0, min_width: 84.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: false, default_sort_asc: false },
-    ExtendedPropertySpec { id: "nameLength", category: "file", label_zh: "名称长度", canonical_name: "Name Length", default_width: 96.0, min_width: 84.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: false, default_sort_asc: false },
-    ExtendedPropertySpec { id: "owner", category: "file", label_zh: "所有者", canonical_name: "Owner", default_width: 160.0, min_width: 100.0, max_width: 360.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "childCount", category: "hash", label_zh: "子项数", canonical_name: "Child Count", default_width: 92.0, min_width: 80.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "stem", category: "file", label_key: "search.colStem", canonical_name: "Stem", default_width: 170.0, min_width: 96.0, max_width: 480.0, align_right: false, is_mono: false, requires_backend: false, default_sort_asc: true },
+    ExtendedPropertySpec { id: "parentName", category: "file", label_key: "search.colParentName", canonical_name: "Parent Name", default_width: 150.0, min_width: 92.0, max_width: 400.0, align_right: false, is_mono: false, requires_backend: false, default_sort_asc: true },
+    ExtendedPropertySpec { id: "drive", category: "file", label_key: "search.colDrive", canonical_name: "Drive", default_width: 72.0, min_width: 64.0, max_width: 140.0, align_right: false, is_mono: true, requires_backend: false, default_sort_asc: true },
+    ExtendedPropertySpec { id: "fullPathLength", category: "file", label_key: "search.colFullPathLength", canonical_name: "Full Path Length", default_width: 96.0, min_width: 84.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: false, default_sort_asc: false },
+    ExtendedPropertySpec { id: "nameLength", category: "file", label_key: "search.colNameLength", canonical_name: "Name Length", default_width: 96.0, min_width: 84.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: false, default_sort_asc: false },
+    ExtendedPropertySpec { id: "owner", category: "file", label_key: "search.colOwner", canonical_name: "Owner", default_width: 160.0, min_width: 100.0, max_width: 360.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "childCount", category: "hash", label_key: "search.colChildCount", canonical_name: "Child Count", default_width: 92.0, min_width: 80.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
 
     // ── 图片与 EXIF (WIC 零解码读头 + Property System) ──
-    ExtendedPropertySpec { id: "dimensions", category: "image", label_zh: "分辨率", canonical_name: "Dimensions", default_width: 124.0, min_width: 96.0, max_width: 240.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "width", category: "image", label_zh: "图片宽度", canonical_name: "Width", default_width: 92.0, min_width: 80.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "height", category: "image", label_zh: "图片高度", canonical_name: "Height", default_width: 92.0, min_width: 80.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "aspectRatio", category: "image", label_zh: "宽高比", canonical_name: "Aspect Ratio", default_width: 92.0, min_width: 80.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "bitDepth", category: "image", label_zh: "位深度", canonical_name: "Bit Depth", default_width: 88.0, min_width: 76.0, max_width: 160.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "dateTaken", category: "image", label_zh: "拍摄日期", canonical_name: "System.Photo.DateTaken", default_width: 142.0, min_width: 120.0, max_width: 260.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "cameraMaker", category: "image", label_zh: "相机制造商", canonical_name: "System.Photo.CameraManufacturer", default_width: 132.0, min_width: 100.0, max_width: 260.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "cameraModel", category: "image", label_zh: "相机型号", canonical_name: "System.Photo.CameraModel", default_width: 150.0, min_width: 104.0, max_width: 300.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "focalLength", category: "image", label_zh: "焦距", canonical_name: "System.Photo.FocalLength", default_width: 88.0, min_width: 76.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "isoSpeed", category: "image", label_zh: "ISO 感光度", canonical_name: "System.Photo.ISOSpeed", default_width: 98.0, min_width: 88.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "dimensions", category: "image", label_key: "search.colDimensions", canonical_name: "Dimensions", default_width: 124.0, min_width: 96.0, max_width: 240.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "width", category: "image", label_key: "search.colWidth", canonical_name: "Width", default_width: 92.0, min_width: 80.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "height", category: "image", label_key: "search.colHeight", canonical_name: "Height", default_width: 92.0, min_width: 80.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "aspectRatio", category: "image", label_key: "search.colAspectRatio", canonical_name: "Aspect Ratio", default_width: 92.0, min_width: 80.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "bitDepth", category: "image", label_key: "search.colBitDepth", canonical_name: "Bit Depth", default_width: 88.0, min_width: 76.0, max_width: 160.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "dateTaken", category: "image", label_key: "search.colDateTaken", canonical_name: "System.Photo.DateTaken", default_width: 142.0, min_width: 120.0, max_width: 260.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "cameraMaker", category: "image", label_key: "search.colCameraMaker", canonical_name: "System.Photo.CameraManufacturer", default_width: 132.0, min_width: 100.0, max_width: 260.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "cameraModel", category: "image", label_key: "search.colCameraModel", canonical_name: "System.Photo.CameraModel", default_width: 150.0, min_width: 104.0, max_width: 300.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "focalLength", category: "image", label_key: "search.colFocalLength", canonical_name: "System.Photo.FocalLength", default_width: 88.0, min_width: 76.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "isoSpeed", category: "image", label_key: "search.colIsoSpeed", canonical_name: "System.Photo.ISOSpeed", default_width: 98.0, min_width: 88.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
 
     // ── 音频媒体 ──
-    ExtendedPropertySpec { id: "duration", category: "audio", label_zh: "时长", canonical_name: "System.Media.Duration", default_width: 92.0, min_width: 76.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "audioBitRate", category: "audio", label_zh: "音频比特率", canonical_name: "System.Audio.EncodingBitrate", default_width: 112.0, min_width: 96.0, max_width: 200.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "audioSampleRate", category: "audio", label_zh: "音频采样率", canonical_name: "System.Audio.SampleRate", default_width: 112.0, min_width: 96.0, max_width: 200.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "audioChannels", category: "audio", label_zh: "声道数", canonical_name: "System.Audio.ChannelCount", default_width: 88.0, min_width: 76.0, max_width: 160.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "artist", category: "audio", label_zh: "艺术家", canonical_name: "System.Music.Artist", default_width: 140.0, min_width: 96.0, max_width: 320.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "album", category: "audio", label_zh: "专辑", canonical_name: "System.Music.AlbumTitle", default_width: 148.0, min_width: 96.0, max_width: 320.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "albumArtist", category: "audio", label_zh: "专辑艺术家", canonical_name: "System.Music.AlbumArtist", default_width: 144.0, min_width: 100.0, max_width: 320.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "genre", category: "audio", label_zh: "流派", canonical_name: "System.Music.Genre", default_width: 110.0, min_width: 82.0, max_width: 240.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "duration", category: "audio", label_key: "search.colDuration", canonical_name: "System.Media.Duration", default_width: 92.0, min_width: 76.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "audioBitRate", category: "audio", label_key: "search.colAudioBitRate", canonical_name: "System.Audio.EncodingBitrate", default_width: 112.0, min_width: 96.0, max_width: 200.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "audioSampleRate", category: "audio", label_key: "search.colAudioSampleRate", canonical_name: "System.Audio.SampleRate", default_width: 112.0, min_width: 96.0, max_width: 200.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "audioChannels", category: "audio", label_key: "search.colAudioChannels", canonical_name: "System.Audio.ChannelCount", default_width: 88.0, min_width: 76.0, max_width: 160.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "artist", category: "audio", label_key: "search.colArtist", canonical_name: "System.Music.Artist", default_width: 140.0, min_width: 96.0, max_width: 320.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "album", category: "audio", label_key: "search.colAlbum", canonical_name: "System.Music.AlbumTitle", default_width: 148.0, min_width: 96.0, max_width: 320.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "albumArtist", category: "audio", label_key: "search.colAlbumArtist", canonical_name: "System.Music.AlbumArtist", default_width: 144.0, min_width: 100.0, max_width: 320.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "genre", category: "audio", label_key: "search.colGenre", canonical_name: "System.Music.Genre", default_width: 110.0, min_width: 82.0, max_width: 240.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
 
     // ── 视频参数 ──
-    ExtendedPropertySpec { id: "videoDimensions", category: "video", label_zh: "视频分辨率", canonical_name: "System.Video.FrameWidth/Height", default_width: 126.0, min_width: 100.0, max_width: 240.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "frameRate", category: "video", label_zh: "帧率", canonical_name: "System.Video.FrameRate", default_width: 96.0, min_width: 82.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "videoDimensions", category: "video", label_key: "search.colVideoDimensions", canonical_name: "System.Video.FrameWidth/Height", default_width: 126.0, min_width: 100.0, max_width: 240.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "frameRate", category: "video", label_key: "search.colFrameRate", canonical_name: "System.Video.FrameRate", default_width: 96.0, min_width: 82.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
 
     // ── 文档元数据 ──
-    ExtendedPropertySpec { id: "title", category: "document", label_zh: "标题", canonical_name: "System.Title", default_width: 168.0, min_width: 100.0, max_width: 400.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "authors", category: "document", label_zh: "作者", canonical_name: "System.Author", default_width: 140.0, min_width: 92.0, max_width: 320.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "subject", category: "document", label_zh: "主题", canonical_name: "System.Subject", default_width: 150.0, min_width: 96.0, max_width: 340.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "pageCount", category: "document", label_zh: "页数", canonical_name: "System.Document.PageCount", default_width: 82.0, min_width: 72.0, max_width: 160.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "wordCount", category: "document", label_zh: "字数", canonical_name: "System.Document.WordCount", default_width: 88.0, min_width: 76.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "comment", category: "document", label_zh: "备注", canonical_name: "System.Comment", default_width: 170.0, min_width: 100.0, max_width: 400.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "rating", category: "document", label_zh: "分级", canonical_name: "System.Rating", default_width: 82.0, min_width: 72.0, max_width: 160.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "title", category: "document", label_key: "search.colDocTitle", canonical_name: "System.Title", default_width: 168.0, min_width: 100.0, max_width: 400.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "authors", category: "document", label_key: "search.colAuthors", canonical_name: "System.Author", default_width: 140.0, min_width: 92.0, max_width: 320.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "subject", category: "document", label_key: "search.colSubject", canonical_name: "System.Subject", default_width: 150.0, min_width: 96.0, max_width: 340.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "pageCount", category: "document", label_key: "search.colPageCount", canonical_name: "System.Document.PageCount", default_width: 82.0, min_width: 72.0, max_width: 160.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "wordCount", category: "document", label_key: "search.colWordCount", canonical_name: "System.Document.WordCount", default_width: 88.0, min_width: 76.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "comment", category: "document", label_key: "search.colComment", canonical_name: "System.Comment", default_width: 170.0, min_width: 100.0, max_width: 400.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "rating", category: "document", label_key: "search.colRating", canonical_name: "System.Rating", default_width: 82.0, min_width: 72.0, max_width: 160.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
 
     // ── 程序与 PE 版本信息 ──
-    ExtendedPropertySpec { id: "fileVersion", category: "program", label_zh: "文件版本", canonical_name: "File Version", default_width: 120.0, min_width: 92.0, max_width: 240.0, align_right: false, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "productVersion", category: "program", label_zh: "产品版本", canonical_name: "Product Version", default_width: 120.0, min_width: 92.0, max_width: 240.0, align_right: false, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "productName", category: "program", label_zh: "产品名称", canonical_name: "Product Name", default_width: 160.0, min_width: 100.0, max_width: 360.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "company", category: "program", label_zh: "公司", canonical_name: "Company", default_width: 148.0, min_width: 96.0, max_width: 340.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "fileDescription", category: "program", label_zh: "文件说明", canonical_name: "File Description", default_width: 196.0, min_width: 110.0, max_width: 440.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "copyright", category: "program", label_zh: "版权", canonical_name: "Copyright", default_width: 186.0, min_width: 110.0, max_width: 440.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "fileVersion", category: "program", label_key: "search.colFileVersion", canonical_name: "File Version", default_width: 120.0, min_width: 92.0, max_width: 240.0, align_right: false, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "productVersion", category: "program", label_key: "search.colProductVersion", canonical_name: "Product Version", default_width: 120.0, min_width: 92.0, max_width: 240.0, align_right: false, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "productName", category: "program", label_key: "search.colProductName", canonical_name: "Product Name", default_width: 160.0, min_width: 100.0, max_width: 360.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "company", category: "program", label_key: "search.colCompany", canonical_name: "Company", default_width: 148.0, min_width: 96.0, max_width: 340.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "fileDescription", category: "program", label_key: "search.colFileDescription", canonical_name: "File Description", default_width: 196.0, min_width: 110.0, max_width: 440.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "copyright", category: "program", label_key: "search.colCopyright", canonical_name: "Copyright", default_width: 186.0, min_width: 110.0, max_width: 440.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
 
     // ── 校验与哈希 ──
-    ExtendedPropertySpec { id: "crc32", category: "hash", label_zh: "CRC-32", canonical_name: "CRC-32", default_width: 104.0, min_width: 88.0, max_width: 180.0, align_right: false, is_mono: true, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "md5", category: "hash", label_zh: "MD5", canonical_name: "MD5", default_width: 248.0, min_width: 136.0, max_width: 360.0, align_right: false, is_mono: true, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "sha256", category: "hash", label_zh: "SHA-256", canonical_name: "SHA-256", default_width: 300.0, min_width: 156.0, max_width: 560.0, align_right: false, is_mono: true, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "crc32", category: "hash", label_key: "search.colCrc32", canonical_name: "CRC-32", default_width: 104.0, min_width: 88.0, max_width: 180.0, align_right: false, is_mono: true, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "md5", category: "hash", label_key: "search.colMd5", canonical_name: "MD5", default_width: 248.0, min_width: 136.0, max_width: 360.0, align_right: false, is_mono: true, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "sha256", category: "hash", label_key: "search.colSha256", canonical_name: "SHA-256", default_width: 300.0, min_width: 156.0, max_width: 560.0, align_right: false, is_mono: true, requires_backend: true, default_sort_asc: true },
 
     // ── Windows Property System 精选规范属性 ──
-    ExtendedPropertySpec { id: "System.Keywords", category: "windows", label_zh: "标记", canonical_name: "System.Keywords", default_width: 148.0, min_width: 92.0, max_width: 340.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "System.Photo.FNumber", category: "windows", label_zh: "光圈值", canonical_name: "System.Photo.FNumber", default_width: 92.0, min_width: 78.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "System.Photo.ExposureTime", category: "windows", label_zh: "曝光时间", canonical_name: "System.Photo.ExposureTime", default_width: 104.0, min_width: 88.0, max_width: 200.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "System.Video.TotalBitrate", category: "windows", label_zh: "总比特率", canonical_name: "System.Video.TotalBitrate", default_width: 112.0, min_width: 92.0, max_width: 220.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "System.Music.TrackNumber", category: "windows", label_zh: "曲目号", canonical_name: "System.Music.TrackNumber", default_width: 86.0, min_width: 74.0, max_width: 160.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: true },
-    ExtendedPropertySpec { id: "System.Media.Year", category: "windows", label_zh: "年份", canonical_name: "System.Media.Year", default_width: 82.0, min_width: 70.0, max_width: 160.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
-    ExtendedPropertySpec { id: "System.Media.Publisher", category: "windows", label_zh: "发行商", canonical_name: "System.Media.Publisher", default_width: 140.0, min_width: 96.0, max_width: 320.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "System.Keywords", category: "windows", label_key: "search.colWinKeywords", canonical_name: "System.Keywords", default_width: 148.0, min_width: 92.0, max_width: 340.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "System.Photo.FNumber", category: "windows", label_key: "search.colWinFNumber", canonical_name: "System.Photo.FNumber", default_width: 92.0, min_width: 78.0, max_width: 180.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "System.Photo.ExposureTime", category: "windows", label_key: "search.colWinExposureTime", canonical_name: "System.Photo.ExposureTime", default_width: 104.0, min_width: 88.0, max_width: 200.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "System.Video.TotalBitrate", category: "windows", label_key: "search.colWinTotalBitrate", canonical_name: "System.Video.TotalBitrate", default_width: 112.0, min_width: 92.0, max_width: 220.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "System.Music.TrackNumber", category: "windows", label_key: "search.colWinTrackNumber", canonical_name: "System.Music.TrackNumber", default_width: 86.0, min_width: 74.0, max_width: 160.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: true },
+    ExtendedPropertySpec { id: "System.Media.Year", category: "windows", label_key: "search.colWinMediaYear", canonical_name: "System.Media.Year", default_width: 82.0, min_width: 70.0, max_width: 160.0, align_right: true, is_mono: true, requires_backend: true, default_sort_asc: false },
+    ExtendedPropertySpec { id: "System.Media.Publisher", category: "windows", label_key: "search.colWinPublisher", canonical_name: "System.Media.Publisher", default_width: 140.0, min_width: 96.0, max_width: 320.0, align_right: false, is_mono: false, requires_backend: true, default_sort_asc: true },
 ];
 
 pub fn find_extended_property_spec(id: &str) -> Option<&'static ExtendedPropertySpec> {

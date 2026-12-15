@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -26,6 +26,7 @@ use tools3000_win32_shell::probe_backdrop_capabilities;
 
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
+use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{current_surface_material, GpuiPalette, SurfaceMaterial};
 use crate::ui_primitives::{
     animated_popup_enter, clear_search_capsule, desktop_status_bar, flat_divider, floating_shadows,
@@ -60,7 +61,7 @@ struct SuperPanelContextSummary {
 impl Default for SuperPanelContextSummary {
     fn default() -> Self {
         Self {
-            badge: "快捷动作".into(),
+            badge: i18n::tr_zh_str("快捷动作"),
             preview: String::new(),
             source_app: String::new(),
             kind: "general".into(),
@@ -162,8 +163,8 @@ fn parse_action_item(v: &Value) -> Option<SuperPanelActionItem> {
     let category = v
         .get("category")
         .and_then(Value::as_str)
-        .unwrap_or("动作流")
-        .to_string();
+        .map(String::from)
+        .unwrap_or_else(|| i18n::tr_zh_str("动作流"));
     let raw_icon = v.get("icon").and_then(Value::as_str).unwrap_or("");
     let icon = resolve_action_lucide_icon(raw_icon, &id, &category);
     Some(SuperPanelActionItem {
@@ -220,15 +221,18 @@ fn parse_context_summary(payload: &Value) -> SuperPanelContextSummary {
         .map(String::from)
         .unwrap_or_else(|| {
             if selected_file_count > 0 {
-                format!("已选 {selected_file_count} 个文件")
+                i18n::tr_zh_fmt_str(
+                    "已选 {{count}} 个文件",
+                    &[("count", &selected_file_count.to_string())],
+                )
             } else {
                 match kind.as_str() {
-                    "selected_text" => "已选中文本".into(),
-                    "url_text" => "已识别网址".into(),
-                    "code_text" => "代码片段".into(),
-                    "selected_files" => "选中文件".into(),
-                    "clipboard_image" => "剪贴板图片".into(),
-                    _ => "上下文快捷动作".into(),
+                    "selected_text" => i18n::tr_zh_str("已选中文本"),
+                    "url_text" => i18n::tr_zh_str("已识别网址"),
+                    "code_text" => i18n::tr_zh_str("代码片段"),
+                    "selected_files" => i18n::tr_zh_str("选中文件"),
+                    "clipboard_image" => i18n::tr_zh_str("剪贴板图片"),
+                    _ => i18n::tr_zh_str("上下文快捷动作"),
                 }
             }
         });
@@ -252,38 +256,38 @@ fn default_fallback_actions() -> Vec<SuperPanelActionItem> {
     vec![
         SuperPanelActionItem {
             id: "preset.clean_pdf_newlines".into(),
-            label: "清理 PDF 硬折行并复制".into(),
-            subtitle: "合并段落断行、规范空白并写入剪贴板".into(),
+            label: i18n::tr_zh_str("清理 PDF 硬折行并复制"),
+            subtitle: i18n::tr_zh_str("合并段落断行、规范空白并写入剪贴板"),
             icon: "file-text",
-            category: "文本处理".into(),
+            category: i18n::tr_zh_str("文本处理"),
         },
         SuperPanelActionItem {
             id: "preset.quick_translate".into(),
-            label: "划词即时翻译".into(),
-            subtitle: "弹出悬浮翻译卡片并自动识别语种".into(),
+            label: i18n::tr_zh_str("划词即时翻译"),
+            subtitle: i18n::tr_zh_str("弹出悬浮翻译卡片并自动识别语种"),
             icon: "globe",
-            category: "效率翻译".into(),
+            category: i18n::tr_zh_str("效率翻译"),
         },
         SuperPanelActionItem {
             id: "preset.send_to_todo".into(),
-            label: "一键收入待办清单".into(),
-            subtitle: "将当前选区或文件创建为今日待办事项".into(),
+            label: i18n::tr_zh_str("一键收入待办清单"),
+            subtitle: i18n::tr_zh_str("将当前选区或文件创建为今日待办事项"),
             icon: "square-check",
-            category: "任务协同".into(),
+            category: i18n::tr_zh_str("任务协同"),
         },
         SuperPanelActionItem {
             id: "builtin.screenshot".into(),
-            label: "区域截图与标注".into(),
-            subtitle: "立即唤起选区截图、贴图与 OCR".into(),
+            label: i18n::tr_zh_str("区域截图与标注"),
+            subtitle: i18n::tr_zh_str("立即唤起选区截图、贴图与 OCR"),
             icon: "camera",
-            category: "系统工具".into(),
+            category: i18n::tr_zh_str("系统工具"),
         },
         SuperPanelActionItem {
             id: "builtin.toggle_search".into(),
-            label: "唤起全局秒搜".into(),
-            subtitle: "全盘文件名、全文与离线计算器".into(),
+            label: i18n::tr_zh_str("唤起全局秒搜"),
+            subtitle: i18n::tr_zh_str("全盘文件名、全文与离线计算器"),
             icon: "search",
-            category: "系统工具".into(),
+            category: i18n::tr_zh_str("系统工具"),
         },
     ]
 }
@@ -327,6 +331,7 @@ pub struct SuperPanelView {
 
     pending_workflows: Arc<Mutex<Option<Vec<SuperPanelActionItem>>>>,
     filter_input: Entity<InputState>,
+    last_locale_code: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -339,7 +344,8 @@ impl SuperPanelView {
         cx: &mut Context<Self>,
     ) -> Self {
         let filter_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("输入关键词筛选动作流，回车立即执行...")
+            InputState::new(window, cx)
+                .placeholder(i18n::tr_zh("输入关键词筛选动作流，回车立即执行..."))
         });
 
         let mut subs = Vec::new();
@@ -405,6 +411,7 @@ impl SuperPanelView {
             loading_fallback: false,
             pending_workflows: Arc::new(Mutex::new(None)),
             filter_input,
+            last_locale_code: i18n::locale_code(),
             _subscriptions: subs,
         };
         view.update_payload(initial_payload, window, cx);
@@ -579,7 +586,19 @@ impl SuperPanelView {
 }
 
 impl Render for SuperPanelView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let cur_locale = i18n::locale_code();
+        if self.last_locale_code != cur_locale {
+            self.last_locale_code = cur_locale;
+            self.filter_input.update(cx, |st, cx| {
+                st.set_placeholder(
+                    i18n::tr_zh("输入关键词筛选动作流，回车立即执行..."),
+                    window,
+                    cx,
+                );
+            });
+        }
+
         let live_filter = self.filter_input.read(cx).value().to_string();
         if live_filter != self.filter_query {
             self.filter_query = live_filter;
@@ -600,6 +619,7 @@ impl Render for SuperPanelView {
         let has_preview = !self.context.preview.is_empty();
         let has_source = !self.context.source_app.is_empty();
         let ctx_icon = context_kind_icon(&self.context.kind);
+        let rtl = is_rtl();
 
         let win11_hw_chrome = probe_backdrop_capabilities().supports_win11_backdrop;
         let panel = v_flex()
@@ -625,29 +645,38 @@ impl Render for SuperPanelView {
                     .gap(px(7.0))
                     .bg(pal.titlebar_bg)
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .items_center()
                             .justify_between()
                             .gap(px(8.0))
                             .child(
-                                h_flex()
+                                h_dir()
+                                    .flex_1()
                                     .gap(px(7.0))
                                     .items_center()
                                     .min_w_0()
                                     .overflow_hidden()
-                                    .child(lucide_svg(ctx_icon, 14.0).text_color(pal.text_secondary))
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_BODY))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .truncate()
-                                            .child(self.context.badge.clone()),
+                                            .flex_shrink_0()
+                                            .child(lucide_svg(ctx_icon, 14.0).text_color(pal.text_secondary)),
+                                    )
+                                    .child(
+                                        truncated_text_with_tooltip(
+                                            "superpanel-ctx-badge",
+                                            i18n::tr_zh_str(&self.context.badge),
+                                            crate::typography::TYPE_BODY,
+                                            FontWeight::SEMIBOLD,
+                                            pal.text_primary,
+                                        )
+                                        .text_start_dir(),
                                     )
                                     .when(has_source, |row| {
                                         row.child(
                                             div()
+                                                .flex_shrink_0()
+                                                .max_w(px(120.0))
                                                 .px(px(6.5))
                                                 .py(px(1.5))
                                                 .rounded(px(4.0))
@@ -658,7 +687,7 @@ impl Render for SuperPanelView {
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .truncate()
-                                                .child(self.context.source_app.clone()),
+                                                .child(ltr_isolate(&self.context.source_app)),
                                         )
                                     }),
                             )
@@ -668,7 +697,10 @@ impl Render for SuperPanelView {
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child(format!("{} 项", filtered.len())),
+                                    .child(i18n::tr_zh_fmt(
+                                        "{{count}} 项",
+                                        &[("count", &filtered.len().to_string())],
+                                    )),
                             ),
                     )
                     // 紧凑 surface_elevated 纸面上下文预览条（1px 细线，截断时悬停显示全文 Tooltip）
@@ -676,29 +708,37 @@ impl Render for SuperPanelView {
                         let preview_line = if has_preview {
                             self.context.preview.clone()
                         } else {
-                            format!("已选中 {} 个文件对象", self.context.selected_file_count)
+                            i18n::tr_zh_fmt_str(
+                                "已选中 {{count}} 个文件对象",
+                                &[("count", &self.context.selected_file_count.to_string())],
+                            )
                         };
                         hdr.child(
                             div()
                                 .w_full()
+                                .min_w_0()
                                 .px(px(8.0))
                                 .py(px(5.0))
                                 .rounded(px(R_CONTROL))
                                 .bg(pal.surface_elevated)
                                 .border_1()
                                 .border_color(pal.border_hairline)
-                                .child(truncated_text_with_tooltip(
-                                    "superpanel-context-preview",
-                                    preview_line,
-                                    12.0,
-                                    FontWeight::MEDIUM,
-                                    pal.text_secondary,
-                                )),
+                                .child(
+                                    truncated_text_with_tooltip(
+                                        "superpanel-context-preview",
+                                        preview_line,
+                                        12.0,
+                                        FontWeight::MEDIUM,
+                                        pal.text_secondary,
+                                    )
+                                    .w_full()
+                                    .text_start_dir(),
+                                ),
                         )
                     })
                     // 实时模糊过滤输入框（纯中性细边框）
                     .child(
-                        h_flex()
+                        h_dir()
                             .h(px(32.0))
                             .items_center()
                             .gap(px(7.0))
@@ -707,11 +747,17 @@ impl Render for SuperPanelView {
                             .bg(pal.input_bg)
                             .border_1()
                             .border_color(pal.border_subtle)
-                            .child(lucide_svg("search", 14.0).text_color(pal.text_muted))
                             .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&self.filter_input).appearance(false),
-                                ),
+                                div()
+                                    .flex_shrink_0()
+                                    .child(lucide_svg("search", 14.0).text_color(pal.text_muted)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_start_dir()
+                                    .child(Input::new(&self.filter_input).appearance(false)),
                             )
                             .when(!self.filter_query.is_empty(), |row| {
                                 row.child(
@@ -729,7 +775,7 @@ impl Render for SuperPanelView {
                     ),
             )
             .child(flat_divider(pal))
-            // 2. 动作流列表区（34px 精密扁平项 + 14px 单色图标 + 左侧 2.5px 强调条）
+            // 2. 动作流列表区（34px 精密扁平项 + 14px 单色图标 + 逻辑起始侧 2.5px 强调条）
             .child(
                 v_flex()
                     .flex_1()
@@ -739,20 +785,22 @@ impl Render for SuperPanelView {
                     .gap(px(2.0))
                     .when(filtered.is_empty(), |col| {
                         let empty_msg = if self.loading_fallback {
-                            "正在加载可用动作流..."
+                            i18n::tr_zh("正在加载可用动作流...")
                         } else {
-                            "未找到匹配的动作流，试试精简关键词"
+                            i18n::tr_zh("未找到匹配的动作流，试试精简关键词")
                         };
                         col.child(
                             v_flex()
                                 .flex_1()
                                 .py(px(28.0))
+                                .px(px(12.0))
                                 .items_center()
                                 .justify_center()
                                 .gap(px(8.0))
                                 .child(lucide_svg("zap", 20.0).text_color(pal.text_muted))
                                 .child(
                                     div()
+                                        .text_center()
                                         .text_size(px(crate::typography::TYPE_BODY))
                                         .text_color(pal.text_secondary)
                                         .child(empty_msg),
@@ -764,7 +812,7 @@ impl Render for SuperPanelView {
                         let action_id = item.id.clone();
                         let has_sub = !item.subtitle.is_empty();
                         let has_cat = !item.category.is_empty();
-                        h_flex()
+                        h_dir()
                             .id(SharedString::from(format!("sp-act-{idx}")))
                             .relative()
                             .w_full()
@@ -795,7 +843,8 @@ impl Render for SuperPanelView {
                                 row.child(
                                     div()
                                         .absolute()
-                                        .left(px(0.0))
+                                        .when(!rtl, |d| d.left(px(0.0)))
+                                        .when(rtl, |d| d.right(px(0.0)))
                                         .top(px(7.0))
                                         .bottom(px(7.0))
                                         .w(px(2.5))
@@ -803,68 +852,109 @@ impl Render for SuperPanelView {
                                         .bg(pal.accent),
                                 )
                             })
-                            .child(lucide_svg(item.icon, 14.0).text_color(if selected {
-                                pal.text_primary
-                            } else {
-                                pal.text_secondary
-                            }))
+                            .child(
+                                div().flex_shrink_0().child(
+                                    lucide_svg(item.icon, 14.0).text_color(if selected {
+                                        pal.text_primary
+                                    } else {
+                                        pal.text_secondary
+                                    }),
+                                ),
+                            )
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
                                     .overflow_hidden()
+                                    .items_start_dir()
                                     .gap(px(1.5))
-                                    .child(truncated_text_with_tooltip(
-                                        SharedString::from(format!("sp-lbl-{idx}")),
-                                        item.label,
-                                        12.5,
-                                        if selected {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        },
-                                        pal.text_primary,
-                                    ))
+                                    .child(
+                                        truncated_text_with_tooltip(
+                                            SharedString::from(format!("sp-lbl-{idx}")),
+                                            i18n::tr_zh_str(&item.label),
+                                            12.5,
+                                            if selected {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            },
+                                            pal.text_primary,
+                                        )
+                                        .w_full()
+                                        .text_start_dir(),
+                                    )
                                     .when(has_sub, |c| {
-                                        c.child(truncated_text_with_tooltip(
-                                            SharedString::from(format!("sp-sub-{idx}")),
-                                            item.subtitle,
-                                            12.0,
-                                            FontWeight::MEDIUM,
-                                            pal.text_muted,
-                                        ))
+                                        c.child(
+                                            truncated_text_with_tooltip(
+                                                SharedString::from(format!("sp-sub-{idx}")),
+                                                i18n::tr_zh_str(&item.subtitle),
+                                                12.0,
+                                                FontWeight::MEDIUM,
+                                                pal.text_muted,
+                                            )
+                                            .w_full()
+                                            .text_start_dir(),
+                                        )
                                     }),
                             )
-                            .when(selected, |row| row.child(kbd_cap("Enter", pal)))
+                            .when(selected, |row| {
+                                row.child(
+                                    h_dir()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(kbd_cap("Enter", pal))
+                                        .child(
+                                            lucide_svg(icon_chevron_forward(), 12.0)
+                                                .text_color(pal.text_muted),
+                                        ),
+                                )
+                            })
                             .when(!selected && has_cat, |row| {
                                 row.child(
                                     div()
                                         .flex_shrink_0()
+                                        .max_w(px(110.0))
+                                        .truncate()
+                                        .text_end_dir()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
-                                        .child(item.category),
+                                        .child(i18n::tr_zh(&item.category)),
                                 )
                             })
                     }))
                     .overflow_y_scrollbar(),
             )
-            // 3. 底部极简 24px 键盘指引栏
+            // 3. 底部极简键盘指引栏（弹性换行防长语种重叠）
             .child(
                 desktop_status_bar(pal)
+                    .flex_row_dir()
+                    .flex_wrap()
+                    .h_auto()
+                    .min_h(px(24.0))
+                    .py(px(3.0))
+                    .gap(px(8.0))
                     .child(
                         div()
+                            .min_w_0()
+                            .text_start_dir()
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
-                            .child("↑↓ 选择 · Enter 执行"),
+                            .child(i18n::tr_zh_fmt(
+                                "{{arrows}} 选择 · {{enter}} 执行",
+                                &[("arrows", "↑↓"), ("enter", "Enter")],
+                            )),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .text_end_dir()
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
-                            .child("Esc 关闭"),
+                            .child(i18n::tr_zh_fmt("{{esc}} 关闭", &[("esc", "Esc")])),
                     ),
             );
 

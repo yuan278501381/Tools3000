@@ -25,7 +25,9 @@ use gpui_kit::{
     font, hsla, px, App, Hsla, SharedString, Window, WindowBackgroundAppearance,
 };
 pub use crate::color_management::{calibrate_srgb_hsla, calibrated_rgb, calibrated_rgba};
-use tools3000_design_tokens::find_bundled_noto_sans_sc_font;
+use tools3000_design_tokens::{
+    find_bundled_noto_sans_sc_font, preferred_font_stack_for_locale,
+};
 use tools3000_win32_shell::{
     probe_backdrop_capabilities, resolve_effective_dwm_backdrop, DwmBackdropMode,
 };
@@ -48,8 +50,6 @@ pub struct MaterialSpec {
     pub label_zh: &'static str,
     pub short_tag_zh: &'static str,
     pub desc_zh: &'static str,
-    #[allow(dead_code)]
-    pub icon: &'static str,
     pub requires_win11_dwm: bool,
 }
 
@@ -60,7 +60,6 @@ pub const MATERIAL_PRESETS: &[MaterialSpec] = &[
         label_zh: "云母轻透",
         short_tag_zh: "推荐",
         desc_zh: "Win11 原生柔和吸取壁纸色相，静谧高级",
-        icon: "sparkles",
         requires_win11_dwm: true,
     },
     MaterialSpec {
@@ -69,7 +68,6 @@ pub const MATERIAL_PRESETS: &[MaterialSpec] = &[
         label_zh: "深层云母",
         short_tag_zh: "浓郁",
         desc_zh: "更丰富的壁纸氛围层次，多窗沉浸感拉满",
-        icon: "layers",
         requires_win11_dwm: true,
     },
     MaterialSpec {
@@ -78,7 +76,6 @@ pub const MATERIAL_PRESETS: &[MaterialSpec] = &[
         label_zh: "磨砂亚克力",
         short_tag_zh: "毛玻璃",
         desc_zh: "实时透出背后窗口光影的霜面玻璃质感",
-        icon: "droplets",
         requires_win11_dwm: true,
     },
     MaterialSpec {
@@ -87,7 +84,6 @@ pub const MATERIAL_PRESETS: &[MaterialSpec] = &[
         label_zh: "纯净瓷纸",
         short_tag_zh: "锐利",
         desc_zh: "矿石白瓷与曜石炭黑实底，零干扰最高对比",
-        icon: "square",
         requires_win11_dwm: false,
     },
     MaterialSpec {
@@ -96,7 +92,6 @@ pub const MATERIAL_PRESETS: &[MaterialSpec] = &[
         label_zh: "护眼暖纸",
         short_tag_zh: "柔和",
         desc_zh: "米杏宣纸与暖炭咖啡人因色调，久看不累眼",
-        icon: "sun",
         requires_win11_dwm: false,
     },
 ];
@@ -123,16 +118,6 @@ impl SurfaceMaterial {
         }
     }
 
-    pub const fn label_zh(self) -> &'static str {
-        match self {
-            Self::Mica => "云母轻透",
-            Self::MicaAlt => "深层云母",
-            Self::Acrylic => "磨砂亚克力",
-            Self::Solid => "纯净瓷纸",
-            Self::Warm => "护眼暖纸",
-        }
-    }
-
     pub const fn dwm_mode(self) -> DwmBackdropMode {
         match self {
             Self::Mica => DwmBackdropMode::Mica,
@@ -140,11 +125,6 @@ impl SurfaceMaterial {
             Self::Acrylic => DwmBackdropMode::Acrylic,
             Self::Solid | Self::Warm => DwmBackdropMode::None,
         }
-    }
-
-    #[allow(dead_code)]
-    pub const fn is_translucent(self) -> bool {
-        matches!(self, Self::Mica | Self::MicaAlt | Self::Acrylic)
     }
 
     fn from_u8(v: u8) -> Self {
@@ -269,7 +249,6 @@ pub struct AccentSpec {
     pub dark_hex: u32,
     pub dark_hover_hex: u32,
     pub dark_text_hex: u32,
-    pub grad_end_hex: u32,
 }
 
 /// 6 款 1:1 对齐 WebView2 `index.css` 的现代宝石强调色（浅色 600 精工主色 + 深色/色珠 500 通透色阶）
@@ -284,7 +263,6 @@ pub const ACCENT_PRESETS: &[AccentSpec] = &[
         dark_hex: 0x3B82F6,
         dark_hover_hex: 0x60A5FA,
         dark_text_hex: 0x60A5FA,
-        grad_end_hex: 0x4F46E5,
     },
     AccentSpec {
         id: "cyan",
@@ -296,7 +274,6 @@ pub const ACCENT_PRESETS: &[AccentSpec] = &[
         dark_hex: 0x06B6D4,
         dark_hover_hex: 0x22D3EE,
         dark_text_hex: 0x22D3EE,
-        grad_end_hex: 0x0284C7,
     },
     AccentSpec {
         id: "amber",
@@ -308,7 +285,6 @@ pub const ACCENT_PRESETS: &[AccentSpec] = &[
         dark_hex: 0xF59E0B,
         dark_hover_hex: 0xFBBF24,
         dark_text_hex: 0xFBBF24,
-        grad_end_hex: 0xEA580C,
     },
     AccentSpec {
         id: "mint",
@@ -320,7 +296,6 @@ pub const ACCENT_PRESETS: &[AccentSpec] = &[
         dark_hex: 0x10B981,
         dark_hover_hex: 0x34D399,
         dark_text_hex: 0x34D399,
-        grad_end_hex: 0x0D9488,
     },
     AccentSpec {
         id: "coral",
@@ -332,7 +307,6 @@ pub const ACCENT_PRESETS: &[AccentSpec] = &[
         dark_hex: 0xF43F5E,
         dark_hover_hex: 0xFB7185,
         dark_text_hex: 0xFB7185,
-        grad_end_hex: 0xDB2777,
     },
     AccentSpec {
         id: "violet",
@@ -344,7 +318,6 @@ pub const ACCENT_PRESETS: &[AccentSpec] = &[
         dark_hex: 0x8B5CF6,
         dark_hover_hex: 0xA78BFA,
         dark_text_hex: 0xA78BFA,
-        grad_end_hex: 0x6366F1,
     },
 ];
 
@@ -379,7 +352,6 @@ pub fn hex_alpha(hex: u32, alpha_u8: u8) -> Hsla {
 pub struct GpuiPalette {
     pub dark: bool,
     pub material: SurfaceMaterial,
-    #[allow(dead_code)]
     pub translucent_active: bool,
     /// 外壳底色（与标题栏、侧栏无缝一体；Mica/Acrylic 下极轻薄透出系统 DWM 质感）
     pub window_bg: Hsla,
@@ -420,29 +392,19 @@ pub struct GpuiPalette {
     pub border_hairline: Hsla,
     pub border_subtle: Hsla,
     pub border_strong: Hsla,
-    #[allow(dead_code)]
-    pub highlight_top: Hsla,
     pub text_primary: Hsla,
     pub text_secondary: Hsla,
     pub text_muted: Hsla,
     pub accent_hex: u32,
-    #[allow(dead_code)]
-    pub accent_grad_end_hex: u32,
     /// 主强调色（用于 Switch、指示条、主确认按钮、选定边框）
     pub accent: Hsla,
     pub accent_hover: Hsla,
     /// 文字态强调色（深色下更高明度通透可读）
     pub accent_text: Hsla,
-    #[allow(dead_code)]
-    pub accent_grad_end: Hsla,
     pub accent_soft: Hsla,
-    #[allow(dead_code)]
-    pub accent_glow: Hsla,
     pub accent_border: Hsla,
     pub on_accent: Hsla,
     pub kbd_bg: Hsla,
-    #[allow(dead_code)]
-    pub kbd_border: Hsla,
     pub success: Hsla,
     pub warning: Hsla,
     pub danger: Hsla,
@@ -482,7 +444,6 @@ impl GpuiPalette {
         let accent = calibrated_rgb(accent_hex);
         let accent_hover = calibrated_rgb(accent_hover_hex);
         let accent_text = calibrated_rgb(accent_text_hex);
-        let accent_grad_end = calibrated_rgb(spec.grad_end_hex);
         let on_accent = calibrated_rgb(0xFFFFFF);
 
         let effective_dwm = resolve_effective_dwm_backdrop(material.dwm_mode(), supports_win11_backdrop);
@@ -631,22 +592,17 @@ impl GpuiPalette {
                 border_hairline: hsla(0.0, 0.0, 1.0, 0.072),
                 border_subtle: hsla(0.0, 0.0, 1.0, 0.095),
                 border_strong: hsla(0.0, 0.0, 1.0, 0.175),
-                highlight_top: hsla(0.0, 0.0, 1.0, 0.065),
                 text_primary,
                 text_secondary,
                 text_muted,
                 accent_hex,
-                accent_grad_end_hex: spec.grad_end_hex,
                 accent,
                 accent_hover,
                 accent_text,
-                accent_grad_end,
                 accent_soft: hex_alpha(accent_hex, 0x26),
-                accent_glow: hex_alpha(accent_hex, 0x1A),
                 accent_border: hex_alpha(accent_text_hex, 0x5C),
                 on_accent,
                 kbd_bg,
-                kbd_border: hsla(0.0, 0.0, 1.0, 0.14),
                 success: calibrated_rgb(0x34D399),
                 warning: calibrated_rgb(0xFBBF24),
                 danger: calibrated_rgb(0xF87171),
@@ -800,22 +756,17 @@ impl GpuiPalette {
                 border_hairline: hex_alpha(ink_hex, 0x10),
                 border_subtle: hex_alpha(ink_hex, 0x15),
                 border_strong: hex_alpha(ink_hex, 0x2A),
-                highlight_top: hsla(0.0, 0.0, 1.0, 0.94),
                 text_primary,
                 text_secondary,
                 text_muted,
                 accent_hex,
-                accent_grad_end_hex: spec.grad_end_hex,
                 accent,
                 accent_hover,
                 accent_text,
-                accent_grad_end,
                 accent_soft: hex_alpha(accent_hex, 0x16),
-                accent_glow: hex_alpha(accent_hex, 0x0E),
                 accent_border: hex_alpha(accent_hex, 0x36),
                 on_accent,
                 kbd_bg,
-                kbd_border: hex_alpha(ink_hex, 0x20),
                 success: calibrated_rgb(0x047857),
                 warning: calibrated_rgb(0xB45309),
                 danger: calibrated_rgb(0xDC2626),
@@ -849,7 +800,45 @@ pub fn detect_system_dark_mode() -> bool {
     if ok { data == 0 } else { false }
 }
 
-/// 后台线程无阻塞预读内置单文件字体字节（仅支持原生 TTF/OTF，绝不在主线程阻塞首帧渲染）
+/// 使用 Windows 原生 DirectWrite IDWriteFactory5::UnpackFontFile(DWRITE_CONTAINER_TYPE_WOFF2)
+/// 零第三方依赖地将内置 WOFF2 思源黑体 500 内存无损还原为 TrueType SFNT 字节流。
+fn decode_woff2_to_sfnt(woff2_bytes: &[u8]) -> Option<Vec<u8>> {
+    if woff2_bytes.len() < 4 || &woff2_bytes[0..4] != b"wOF2" {
+        return None;
+    }
+    use windows::Win32::Graphics::DirectWrite::{
+        DWriteCreateFactory, IDWriteFactory5, DWRITE_CONTAINER_TYPE_WOFF2,
+        DWRITE_FACTORY_TYPE_SHARED,
+    };
+    unsafe {
+        let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+        let stream = factory
+            .UnpackFontFile(
+                DWRITE_CONTAINER_TYPE_WOFF2,
+                woff2_bytes.as_ptr() as *const std::ffi::c_void,
+                woff2_bytes.len() as u32,
+            )
+            .ok()?;
+        let file_size = stream.GetFileSize().ok()?;
+        if file_size == 0 || file_size > 64 * 1024 * 1024 {
+            return None;
+        }
+        let mut frag_start: *mut std::ffi::c_void = std::ptr::null_mut();
+        let mut frag_ctx: *mut std::ffi::c_void = std::ptr::null_mut();
+        stream
+            .ReadFileFragment(&mut frag_start, 0, file_size, &mut frag_ctx)
+            .ok()?;
+        if frag_start.is_null() {
+            stream.ReleaseFileFragment(frag_ctx);
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(frag_start as *const u8, file_size as usize).to_vec();
+        stream.ReleaseFileFragment(frag_ctx);
+        Some(bytes)
+    }
+}
+
+/// 后台线程无阻塞预读内置单文件字体字节（支持 TTF/OTF 与 WOFF2 无损解码，绝不在主线程阻塞首帧渲染）
 pub fn read_bundled_font_bytes() -> Option<(String, Vec<u8>)> {
     let path = find_bundled_noto_sans_sc_font()?;
     let ext = path
@@ -857,16 +846,19 @@ pub fn read_bundled_font_bytes() -> Option<(String, Vec<u8>)> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    let raw = std::fs::read(&path).ok()?;
     if ext == "ttf" || ext == "otf" {
-        if let Ok(bytes) = std::fs::read(&path) {
-            return Some((path.display().to_string(), bytes));
-        }
+        return Some((path.display().to_string(), raw));
+    }
+    if ext == "woff2" {
+        let sfnt = decode_woff2_to_sfnt(&raw)?;
+        return Some((path.display().to_string(), sfnt));
     }
     None
 }
 
-/// 全局 UI 字体解析缓存（可刷新：允许在干净虚拟机后台注入内置思源黑体后热升级生效）
-static UI_FONT_CACHE: OnceLock<RwLock<Option<SharedString>>> = OnceLock::new();
+/// 全局 UI 字体解析缓存（按 `(locale_code, family)` 缓存，语种切换或后台字体加载时自动失效刷新）
+static UI_FONT_CACHE: OnceLock<RwLock<Option<(String, SharedString)>>> = OnceLock::new();
 
 /// 检查主机是否已本地安装首选现代中文无衬线字族（若已安装直接本地白嫖，0 磁盘读取与重复注册）
 pub fn has_preferred_cjk_font_installed(cx: &App) -> bool {
@@ -878,9 +870,20 @@ pub fn has_preferred_cjk_font_installed(cx: &App) -> bool {
 /// 将已预读的内置字体字节注入 GPUI DirectWrite 文本系统，并热刷新全局 UI 字体与活跃窗口
 pub fn register_bundled_font_bytes(cx: &mut App, bytes: Vec<u8>) {
     let _ = cx.text_system().add_fonts(vec![bytes.into()]);
+    invalidate_ui_font_cache();
+    sync_theme_font_for_current_locale(cx);
+}
+
+/// 清空语种字体缓存（注册内置字体或切换语种时调用）
+pub fn invalidate_ui_font_cache() {
     if let Ok(mut guard) = UI_FONT_CACHE.get_or_init(|| RwLock::new(None)).write() {
         *guard = None;
     }
+}
+
+/// 依据当前活跃 16 语种热刷新全局 GPUI 主题字族并触发全 7 窗重绘（阿语 Segoe UI / 日语 Yu Gothic UI / 韩语 Malgun Gothic / 中文 Noto Sans SC）
+pub fn sync_theme_font_for_current_locale(cx: &mut App) {
+    invalidate_ui_font_cache();
     let next_font = resolved_ui_font_family(cx);
     if cx.has_global::<Theme>() {
         Theme::update(cx, |theme| {
@@ -888,17 +891,6 @@ pub fn register_bundled_font_bytes(cx: &mut App, bytes: Vec<u8>) {
         });
         cx.refresh_windows();
     }
-}
-
-/// 向 GPUI DirectWrite 文本系统同步注册内置单文件字体（兼容独立工具与测试场景）
-#[allow(dead_code)]
-pub fn register_bundled_fonts(cx: &mut App) -> Option<String> {
-    if has_preferred_cjk_font_installed(cx) {
-        return Some(resolved_ui_font_family(cx).to_string());
-    }
-    let (display_path, bytes) = read_bundled_font_bytes()?;
-    register_bundled_font_bytes(cx, bytes);
-    Some(display_path)
 }
 
 /// O(1) DirectWrite 字体存在性探测：与不可能存在的哨兵名对比解析 ID，避免全盘枚举耗时
@@ -909,29 +901,26 @@ fn family_is_installed(cx: &App, family: &str) -> bool {
     probed != sentinel
 }
 
-/// 解析全局唯一合法 UI 字体名（严禁 CSS 逗号拼接栈导致 DirectWrite 回退失真）
+/// 按当前活跃语种解析全局唯一合法 UI 字体名（严禁 CSS 逗号拼接栈导致 DirectWrite 回退失真）
 pub fn resolved_ui_font_family(cx: &App) -> SharedString {
+    let cur_locale = crate::i18n::locale_code();
     let lock = UI_FONT_CACHE.get_or_init(|| RwLock::new(None));
     if let Ok(guard) = lock.read() {
-        if let Some(cached) = guard.as_ref() {
-            return cached.clone();
+        if let Some((cached_loc, cached_font)) = guard.as_ref() {
+            if cached_loc == &cur_locale {
+                return cached_font.clone();
+            }
         }
     }
-    let resolved = [
-        "Noto Sans SC",
-        "Source Han Sans SC",
-        "HarmonyOS Sans SC",
-        "Segoe UI Variable Text",
-        "Microsoft YaHei UI",
-        "Segoe UI",
-    ]
-    .iter()
-    .find(|&&candidate| family_is_installed(cx, candidate))
-    .map(|&s| SharedString::from(s))
-    .unwrap_or_else(|| SharedString::from(".SystemUIFont"));
+    let candidates = preferred_font_stack_for_locale(&cur_locale);
+    let resolved = candidates
+        .iter()
+        .find(|&&candidate| family_is_installed(cx, candidate))
+        .map(|&s| SharedString::from(s))
+        .unwrap_or_else(|| SharedString::from(".SystemUIFont"));
 
     if let Ok(mut guard) = lock.write() {
-        *guard = Some(resolved.clone());
+        *guard = Some((cur_locale, resolved.clone()));
     }
     resolved
 }

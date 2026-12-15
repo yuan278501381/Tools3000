@@ -28,6 +28,7 @@ use tools3000_ipc_client::call_rpc_fire_and_forget;
 
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
+use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{
     cached_mono_font_family, calibrate_srgb_hsla, hex_alpha, GpuiPalette,
 };
@@ -35,7 +36,7 @@ use crate::ui_primitives::{
     elevated_card, segmented_item, segmented_track, BTN_H_COMPACT, R_CHIP, R_CONTROL,
 };
 
-use super::{std_button, t3k_btn_icon, SettingsAppView};
+use super::{fmt_bilingual, std_button, t3k_btn_icon, SettingsAppView};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. 数据模型与键盘物理规格常量（SSOT）
@@ -741,11 +742,14 @@ impl SettingsAppView {
         let total_clicks = agg.left_clicks.saturating_add(agg.right_clicks);
         let mouse_meters = agg.mouse_distance_px * (0.0254 / 96.0);
         let mouse_px_rounded = agg.mouse_distance_px.round().max(0.0) as u64;
-        let mouse_dist_tip = format!(
-            "累计移动 {} 像素（按 96 DPI 折合 {:.2} 米 · 滚轮 {} 次）",
-            format_thousands(mouse_px_rounded),
-            mouse_meters,
-            format_thousands(agg.scrolls),
+        let mouse_dist_tip = fmt_bilingual(
+            "累计移动 {{px}} 像素（按 96 DPI 折合 {{meters}} 米 · 滚轮 {{scrolls}} 次）",
+            "Moved {{px}} px total (~{{meters}} m at 96 DPI · {{scrolls}} scrolls)",
+            &[
+                ("px", &format_thousands(mouse_px_rounded)),
+                ("meters", &format!("{mouse_meters:.2}")),
+                ("scrolls", &format_thousands(agg.scrolls)),
+            ],
         );
         let total_vk_hits: u64 = agg.vk_counts.values().copied().sum();
 
@@ -753,14 +757,14 @@ impl SettingsAppView {
         let max_top_hits = top_keys.first().map(|(_, _, c)| *c).unwrap_or(1).max(1);
         let top_key_summary = top_keys
             .first()
-            .map(|(_, name, c)| format!("{name} ({})", format_thousands(*c)))
-            .unwrap_or_else(|| "暂无记录".to_string());
+            .map(|(_, name, c)| format!("{} ({})", ltr_isolate(name), format_thousands(*c)))
+            .unwrap_or_else(|| i18n::t_or_str("", "暂无记录", "No records yet"));
 
         let period_kpi_label = match self.stats_range {
-            "7d" => "近 7 天敲击",
-            "month" => "本月敲击",
-            "year" => "本年敲击",
-            _ => "今日敲击",
+            "7d" => i18n::t_or("", "近 7 天敲击", "7-Day Keystrokes"),
+            "month" => i18n::t_or("", "本月敲击", "Monthly Keystrokes"),
+            "year" => i18n::t_or("", "本年敲击", "Yearly Keystrokes"),
+            _ => i18n::t_or("", "今日敲击", "Today's Keystrokes"),
         };
 
         let (trend_points, natural_days) =
@@ -770,9 +774,9 @@ impl SettingsAppView {
         let trend_avg: u64 = (trend_total + denom_days / 2) / denom_days;
         let trend_peak: u64 = trend_points.iter().map(|p| p.keys).max().unwrap_or(0);
         let trend_title = match self.stats_range {
-            "year" => "本年 12 个月敲击趋势",
-            "month" => "本月每日敲击趋势",
-            _ => "近 7 个自然日敲击趋势",
+            "year" => i18n::t_or("", "本年 12 个月敲击趋势", "12-Month Keystroke Trend"),
+            "month" => i18n::t_or("", "本月每日敲击趋势", "Daily Keystroke Trend This Month"),
+            _ => i18n::t_or("", "近 7 个自然日敲击趋势", "7-Day Keystroke Trend"),
         };
 
         // 实时推算卡片内容区可用宽度（严格匹配 settings_view 侧栏 + max_w(1160) + 内边距，零溢出且满宽舒展）
@@ -799,7 +803,7 @@ impl SettingsAppView {
             .gap(px(14.0))
             // 1. 顶部周期切换与数据工具栏
             .child(
-                h_flex()
+                h_dir()
                     .items_center()
                     .justify_between()
                     .flex_wrap()
@@ -807,17 +811,17 @@ impl SettingsAppView {
                     .child(
                         segmented_track(pal).children(
                             [
-                                ("today", "今日"),
-                                ("7d", "近 7 天"),
-                                ("month", "本月"),
-                                ("year", "本年"),
+                                ("today", "今日", "Today"),
+                                ("7d", "近 7 天", "7 Days"),
+                                ("month", "本月", "This Month"),
+                                ("year", "本年", "This Year"),
                             ]
                             .into_iter()
-                            .map(|(rid, lbl)| {
+                            .map(|(rid, lbl_zh, lbl_en)| {
                                 let active = self.stats_range == rid;
                                 segmented_item(
                                     SharedString::from(format!("stats-rng-{rid}")),
-                                    lbl,
+                                    i18n::t_or("", lbl_zh, lbl_en),
                                     active,
                                     26.0,
                                     pal,
@@ -834,32 +838,40 @@ impl SettingsAppView {
                         ),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .gap(px(6.0))
                             .items_center()
+                            .flex_wrap()
                             .child(
-                                std_button("stats-refresh", "刷新数据", BTN_H_COMPACT)
+                                std_button("stats-refresh", i18n::t_or("", "刷新数据", "Refresh"), BTN_H_COMPACT)
                                     .outline()
                                     .icon(t3k_btn_icon("refresh-cw"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.fetch_domain_for_page("stats", cx);
-                                        this.toast_text = Some(("已刷新按键与鼠标统计数据".into(), false));
+                                        this.toast_text = Some((
+                                            i18n::t_or_str("", "已刷新按键与鼠标统计数据", "Keyboard and mouse statistics refreshed"),
+                                            false,
+                                        ));
                                         cx.notify();
                                     })),
                             )
                             .child(
-                                std_button("stats-clear-today", "清空今日", BTN_H_COMPACT)
+                                std_button("stats-clear-today", i18n::t_or("", "清空今日", "Clear Today"), BTN_H_COMPACT)
                                     .outline()
                                     .icon(t3k_btn_icon("trash-2"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_confirm_modal(
-                                            "清空今日按键与鼠标统计",
-                                            "确认要清空今日记录的全部键盘敲击、鼠标点击、滚轮与移动距离吗？此前历史日期的统计数据不会被删除。",
-                                            "确认清空今日",
+                                            i18n::t_or_str("", "清空今日按键与鼠标统计", "Clear Today's Input Statistics"),
+                                            i18n::t_or_str(
+                                                "",
+                                                "确认要清空今日记录的全部键盘敲击、鼠标点击、滚轮与移动距离吗？此前历史日期的统计数据不会被删除。",
+                                                "Clear all keyboard hits, mouse clicks, scrolls, and pointer distance recorded today? Previous days' history will be kept.",
+                                            ),
+                                            i18n::t_or_str("", "确认清空今日", "Clear Today"),
                                             true,
                                             "stats.clearToday",
                                             json!({}),
-                                            "已清空今日敲击与鼠标统计数据",
+                                            i18n::t_or_str("", "已清空今日敲击与鼠标统计数据", "Today's input statistics cleared"),
                                             "stats",
                                             cx,
                                         );
@@ -872,14 +884,14 @@ impl SettingsAppView {
                 div()
                     .flex()
                     .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row())
+                    .when(!is_narrow, |d| d.flex_row_dir())
                     .gap(px(10.0))
                     .child(render_kpi_card(
                         "stats-kpi-all",
-                        "历史累计敲击",
+                        i18n::t_or("", "历史累计敲击", "All-Time Keystrokes"),
                         "layers",
                         format_thousands(all_time_keys),
-                        "跨日全量统计总和".into(),
+                        i18n::t_or_str("", "跨日全量统计总和", "Cumulative total across all days"),
                         true,
                         None,
                         pal,
@@ -889,20 +901,23 @@ impl SettingsAppView {
                         period_kpi_label,
                         "keyboard",
                         format_thousands(agg.period_keys),
-                        format!("最高频：{top_key_summary}"),
+                        fmt_bilingual("最高频：{{key}}", "Top key: {{key}}", &[("key", &top_key_summary)]),
                         false,
                         None,
                         pal,
                     ))
                     .child(render_kpi_card(
                         "stats-kpi-clicks",
-                        "鼠标点击次数",
+                        i18n::t_or("", "鼠标点击次数", "Mouse Clicks"),
                         "mouse-pointer-click",
                         format_thousands(total_clicks),
-                        format!(
-                            "左 {} · 右 {}",
-                            format_thousands(agg.left_clicks),
-                            format_thousands(agg.right_clicks)
+                        fmt_bilingual(
+                            "左 {{left}} · 右 {{right}}",
+                            "Left {{left}} · Right {{right}}",
+                            &[
+                                ("left", &format_thousands(agg.left_clicks)),
+                                ("right", &format_thousands(agg.right_clicks)),
+                            ],
                         ),
                         false,
                         Some(left_ratio),
@@ -918,13 +933,16 @@ impl SettingsAppView {
                             .tooltip(move |w, cx| Tooltip::new(mouse_dist_tip.clone()).build(w, cx))
                             .child(render_kpi_card(
                                 "stats-kpi-dist-inner",
-                                "鼠标移动距离",
+                                i18n::t_or("", "鼠标移动距离", "Mouse Distance"),
                                 "navigation",
                                 format!("{mouse_meters:.1} m"),
-                                format!(
-                                    "{} px · 滚轮 {} 次",
-                                    format_compact_axis(mouse_px_rounded),
-                                    format_thousands(agg.scrolls)
+                                fmt_bilingual(
+                                    "{{px}} px · 滚轮 {{scrolls}} 次",
+                                    "{{px}} px · {{scrolls}} scrolls",
+                                    &[
+                                        ("px", &format_compact_axis(mouse_px_rounded)),
+                                        ("scrolls", &format_thousands(agg.scrolls)),
+                                    ],
                                 ),
                                 false,
                                 None,
@@ -946,7 +964,7 @@ impl SettingsAppView {
                 div()
                     .flex()
                     .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row())
+                    .when(!is_narrow, |d| d.flex_row_dir())
                     .gap(px(12.0))
                     // 左栏：平滑面积趋势图
                     .child(
@@ -956,18 +974,19 @@ impl SettingsAppView {
                             .p(px(16.0))
                             .gap(px(12.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .items_center()
                                     .justify_between()
                                     .flex_wrap()
                                     .gap(px(8.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(7.0))
                                             .items_center()
                                             .child(
                                                 div()
                                                     .size(px(24.0))
+                                                    .flex_shrink_0()
                                                     .rounded(px(6.0))
                                                     .bg(pal.accent_soft)
                                                     .flex()
@@ -984,7 +1003,7 @@ impl SettingsAppView {
                                             ),
                                     )
                                     .child(if let Some(hpt) = hovered_trend_pt {
-                                        h_flex()
+                                        h_dir()
                                             .px(px(8.0))
                                             .py(px(2.5))
                                             .rounded(px(R_CHIP))
@@ -999,17 +1018,20 @@ impl SettingsAppView {
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.accent_text)
-                                                    .child(hpt.tooltip_title.clone()),
+                                                    .child(ltr_isolate(&hpt.tooltip_title)),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
-                                                    .child(format!(
-                                                        "敲击 {} · 点击 {}",
-                                                        format_thousands(hpt.keys),
-                                                        format_thousands(hpt.clicks),
+                                                    .child(fmt_bilingual(
+                                                        "敲击 {{keys}} · 点击 {{clicks}}",
+                                                        "Keys {{keys}} · Clicks {{clicks}}",
+                                                        &[
+                                                            ("keys", &format_thousands(hpt.keys)),
+                                                            ("clicks", &format_thousands(hpt.clicks)),
+                                                        ],
                                                     )),
                                             )
                                             .into_any_element()
@@ -1018,11 +1040,15 @@ impl SettingsAppView {
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
-                                            .child(format!(
-                                                "总计 {} · 日均 {} ({denom_days}天) · 峰值 {}",
-                                                format_thousands(trend_total),
-                                                format_thousands(trend_avg),
-                                                format_thousands(trend_peak),
+                                            .child(fmt_bilingual(
+                                                "总计 {{total}} · 日均 {{avg}} ({{days}}天) · 峰值 {{peak}}",
+                                                "Total {{total}} · Avg {{avg}}/d ({{days}}d) · Peak {{peak}}",
+                                                &[
+                                                    ("total", &format_thousands(trend_total)),
+                                                    ("avg", &format_thousands(trend_avg)),
+                                                    ("days", &denom_days.to_string()),
+                                                    ("peak", &format_thousands(trend_peak)),
+                                                ],
                                             ))
                                             .into_any_element()
                                     }),
@@ -1037,16 +1063,19 @@ impl SettingsAppView {
                             .p(px(16.0))
                             .gap(px(10.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .items_center()
                                     .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(8.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(7.0))
                                             .items_center()
                                             .child(
                                                 div()
                                                     .size(px(24.0))
+                                                    .flex_shrink_0()
                                                     .rounded(px(6.0))
                                                     .bg(pal.accent_soft)
                                                     .flex()
@@ -1059,7 +1088,7 @@ impl SettingsAppView {
                                                     .text_size(px(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
-                                                    .child("Top 10 高频按键排行"),
+                                                    .child(i18n::t_or("", "Top 10 高频按键排行", "Top 10 Most Used Keys")),
                                             ),
                                     )
                                     .child(
@@ -1067,9 +1096,13 @@ impl SettingsAppView {
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
-                                            .child(format!(
-                                                "{} 键有记录 · 点击定位键帽",
-                                                agg.vk_counts.values().filter(|&&c| c > 0).count()
+                                            .child(fmt_bilingual(
+                                                "{{count}} 键有记录 · 点击定位键帽",
+                                                "{{count}} keys recorded · Click to highlight",
+                                                &[(
+                                                    "count",
+                                                    &agg.vk_counts.values().filter(|&&c| c > 0).count().to_string(),
+                                                )],
                                             )),
                                     ),
                             )
@@ -1081,7 +1114,7 @@ impl SettingsAppView {
                                     .justify_center()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child("暂无按键频次明细")
+                                    .child(i18n::t_or("", "暂无按键频次明细", "No key frequency details yet"))
                                     .into_any_element()
                             } else {
                                 let top_visual_peak = compute_keycap_visual(
@@ -1128,7 +1161,7 @@ impl SettingsAppView {
                                             } else {
                                                 top_visual_low.skirt
                                             };
-                                            h_flex()
+                                            h_dir()
                                                 .id(SharedString::from(format!("stats-top-row-{rank}")))
                                                 .px(px(6.0))
                                                 .py(px(3.0))
@@ -1160,6 +1193,7 @@ impl SettingsAppView {
                                                 .child(
                                                     div()
                                                         .w(px(24.0))
+                                                        .flex_shrink_0()
                                                         .font_family(mono.clone())
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(if is_top3 {
@@ -1174,24 +1208,29 @@ impl SettingsAppView {
                                                         } else {
                                                             pal.text_muted
                                                         })
-                                                        .child(format!("#{}", rank + 1)),
+                                                        .child(ltr_isolate(&format!("#{}", rank + 1))),
                                                 )
                                                 // 统一对齐迷你 3D PBT 键帽
                                                 .child(
                                                     div()
                                                         .w(px(76.0))
+                                                        .flex_shrink_0()
                                                         .flex()
                                                         .items_center()
+                                                        .when(is_rtl(), |d| d.justify_end())
                                                         .child(render_mini_pbt_badge(name, is_selected, pal)),
                                                 )
                                                 // 细腻阶梯圆角进度条
                                                 .child(
                                                     div()
                                                         .flex_1()
+                                                        .min_w(px(36.0))
                                                         .h(px(5.5))
                                                         .rounded(px(99.0))
                                                         .bg(pal.control_track)
                                                         .overflow_hidden()
+                                                        .flex()
+                                                        .when(is_rtl(), |d| d.justify_end())
                                                         .child(
                                                             div()
                                                                 .w(gpui_kit::relative(bar_ratio))
@@ -1200,11 +1239,13 @@ impl SettingsAppView {
                                                                 .bg(bar_col),
                                                         ),
                                                 )
-                                                // 等宽统计数值与占比
+                                                // 等宽统计数值与占比（保持数字 LTR 防倒序）
                                                 .child(
                                                     h_flex()
                                                         .w(px(96.0))
-                                                        .justify_end()
+                                                        .flex_shrink_0()
+                                                        .when(is_rtl(), |d| d.justify_start())
+                                                        .when(!is_rtl(), |d| d.justify_end())
                                                         .gap(px(4.0))
                                                         .items_baseline()
                                                         .child(
@@ -1213,7 +1254,7 @@ impl SettingsAppView {
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(pal.text_primary)
-                                                                .child(format_thousands(*cnt)),
+                                                                .child(ltr_isolate(&format_thousands(*cnt))),
                                                         )
                                                         .child(
                                                             div()
@@ -1221,7 +1262,7 @@ impl SettingsAppView {
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_muted)
-                                                                .child(format!("{share_pct:.1}%")),
+                                                                .child(ltr_isolate(&format!("{share_pct:.1}%"))),
                                                         ),
                                                 )
                                         },
@@ -1363,13 +1404,26 @@ impl SettingsAppView {
                 8.8
             };
 
-            let tip = format!(
-                "{} · 敲击 {} 次 · 占比 {:.1}%{}{}",
-                spec.full_name,
-                format_thousands(count),
-                pct,
-                if is_peak { " · 周期最高频" } else { "" },
-                if is_locked_on { " · 硬件锁定开启" } else { "" },
+            let peak_suffix = if is_peak {
+                i18n::t_or_str("", " · 周期最高频", " · Period Peak")
+            } else {
+                String::new()
+            };
+            let lock_suffix = if is_locked_on {
+                i18n::t_or_str("", " · 硬件锁定开启", " · Lock Active")
+            } else {
+                String::new()
+            };
+            let tip = fmt_bilingual(
+                "{{key}} · 敲击 {{count}} 次 · 占比 {{pct}}%{{peak}}{{lock}}",
+                "{{key}} · {{count}} hits · {{pct}}%{{peak}}{{lock}}",
+                &[
+                    ("key", spec.full_name),
+                    ("count", &format_thousands(count)),
+                    ("pct", &format!("{pct:.1}")),
+                    ("peak", &peak_suffix),
+                    ("lock", &lock_suffix),
+                ],
             );
 
             // 3D PBT 物理键帽立体阴影（底壁厚影 + 高频柔光 + 选中聚焦光环）
@@ -1502,7 +1556,7 @@ impl SettingsAppView {
                                         FontWeight::SEMIBOLD
                                     })
                                     .text_color(vis.fg)
-                                    .child(spec.label)
+                                    .child(ltr_isolate(spec.label))
                                     .into_any_element()
                             }
                         })
@@ -1514,7 +1568,7 @@ impl SettingsAppView {
                                     .line_height(px(10.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(vis.sub_fg)
-                                    .child(compact_cnt),
+                                    .child(ltr_isolate(&compact_cnt)),
                             )
                         }),
                 )
@@ -1561,9 +1615,9 @@ impl SettingsAppView {
         };
 
         let layout_subtitle = match layout {
-            "87" => "87 键紧凑 TKL",
-            "60" => "60 键极简布局",
-            _ => "104 键全尺寸机械键盘",
+            "87" => i18n::t_or_str("", "87 键紧凑 TKL", "87-Key TKL"),
+            "60" => i18n::t_or_str("", "60 键极简布局", "60-Key Compact"),
+            _ => i18n::t_or_str("", "104 键全尺寸机械键盘", "104-Key Full Size"),
         };
         let tall_h = geo.key_h * 2.0 + geo.gap_px;
         let legend_swatches = compute_legend_swatches(palette_mode, pal);
@@ -1592,18 +1646,19 @@ impl SettingsAppView {
             .gap(px(14.0))
             // 卡片顶部：标题 + 配色方案 3 色点切换 + 104/87/60 规格分段器
             .child(
-                h_flex()
+                h_dir()
                     .items_center()
                     .justify_between()
                     .flex_wrap()
                     .gap(px(8.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .gap(px(8.0))
                             .items_center()
                             .child(
                                 div()
                                     .size(px(26.0))
+                                    .flex_shrink_0()
                                     .rounded(px(7.0))
                                     .bg(pal.accent_soft)
                                     .flex()
@@ -1616,11 +1671,15 @@ impl SettingsAppView {
                                     .text_size(px(crate::typography::TYPE_SUBHEAD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
-                                    .child(format!("物理机械键盘热力图 · {layout_subtitle}")),
+                                    .child(fmt_bilingual(
+                                        "物理机械键盘热力图 · {{layout}}",
+                                        "Mechanical Keyboard Heatmap · {{layout}}",
+                                        &[("layout", &layout_subtitle)],
+                                    )),
                             ),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .gap(px(8.0))
                             .items_center()
                             .flex_wrap()
@@ -1628,19 +1687,20 @@ impl SettingsAppView {
                             .child(
                                 segmented_track(pal).children(
                                     [
-                                        ("theme", "雅韵主题", pal.accent_hex),
-                                        ("nebula", "紫焰霓虹", 0x9333EA),
-                                        ("thermal", "光学热感", 0xD97706),
+                                        ("theme", "雅韵主题", "Theme", pal.accent_hex),
+                                        ("nebula", "紫焰霓虹", "Nebula", 0x9333EA),
+                                        ("thermal", "光学热感", "Thermal", 0xD97706),
                                     ]
                                     .into_iter()
-                                    .map(|(pid, plbl, dot_hex)| {
+                                    .map(|(pid, plbl_zh, plbl_en, dot_hex)| {
                                         let active = palette_mode == pid;
-                                        h_flex()
+                                        h_dir()
                                             .id(SharedString::from(format!("stats-kb-pal-{pid}")))
                                             .h(px(24.0))
                                             .px(px(8.0))
                                             .gap(px(5.0))
                                             .rounded(px(5.5))
+                                            .flex_shrink_0()
                                             .items_center()
                                             .cursor_pointer()
                                             .bg(if active {
@@ -1669,11 +1729,13 @@ impl SettingsAppView {
                                             .child(
                                                 div()
                                                     .size(px(7.0))
+                                                    .flex_shrink_0()
                                                     .rounded(px(99.0))
                                                     .bg(srgb_hex(dot_hex)),
                                             )
                                             .child(
                                                 div()
+                                                    .whitespace_nowrap()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(if active {
                                                         FontWeight::SEMIBOLD
@@ -1685,7 +1747,7 @@ impl SettingsAppView {
                                                     } else {
                                                         pal.text_secondary
                                                     })
-                                                    .child(plbl),
+                                                    .child(i18n::t_or("", plbl_zh, plbl_en)),
                                             )
                                     }),
                                 ),
@@ -1693,13 +1755,17 @@ impl SettingsAppView {
                             // 104 / 87 / 60 物理规格切换
                             .child(
                                 segmented_track(pal).children(
-                                    [("104", "104 全键盘"), ("87", "87 TKL"), ("60", "60 紧凑")]
+                                    [
+                                        ("104", "104 全键盘", "104 Full"),
+                                        ("87", "87 TKL", "87 TKL"),
+                                        ("60", "60 紧凑", "60 Compact"),
+                                    ]
                                         .into_iter()
-                                        .map(|(lid, lbl)| {
+                                        .map(|(lid, lbl_zh, lbl_en)| {
                                             let active = self.stats_layout == lid;
                                             segmented_item(
                                                 SharedString::from(format!("stats-kb-lay-{lid}")),
-                                                lbl,
+                                                i18n::t_or("", lbl_zh, lbl_en),
                                                 active,
                                                 24.0,
                                                 pal,
@@ -1961,18 +2027,23 @@ impl SettingsAppView {
             )
             // 底部图例 + 交互式单键透视仪表条
             .child(
-                h_flex()
+                h_dir()
                     .items_center()
                     .justify_between()
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .gap(px(6.0))
                             .items_center()
-                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child("低频"))
                             .child(
-                                h_flex()
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_muted)
+                                    .child(i18n::t_or("", "低频", "Low")),
+                            )
+                            .child(
+                                h_dir()
                                     .gap(px(3.0))
                                     .items_center()
                                     .children(legend_swatches.into_iter().map(|col| {
@@ -1985,7 +2056,12 @@ impl SettingsAppView {
                                             .border_color(pal.border_hairline)
                                     })),
                             )
-                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child("高频峰值")),
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_muted)
+                                    .child(i18n::t_or("", "高频峰值", "Peak")),
+                            ),
                     )
                     .child(if let Some((lbl, full_name, cnt, rank)) = selected_key_info {
                         let pct = if total_vk_hits > 0 {
@@ -1994,11 +2070,15 @@ impl SettingsAppView {
                             0.0
                         };
                         let rank_txt = if rank > 0 {
-                            format!(" · 排名 #{rank}")
+                            fmt_bilingual(
+                                " · 排名 #{{rank}}",
+                                " · Rank #{{rank}}",
+                                &[("rank", &rank.to_string())],
+                            )
                         } else {
                             String::new()
                         };
-                        h_flex()
+                        h_dir()
                             .px(px(10.0))
                             .py(px(4.0))
                             .rounded(px(R_CHIP))
@@ -2007,15 +2087,22 @@ impl SettingsAppView {
                             .border_color(pal.accent_border)
                             .gap(px(7.0))
                             .items_center()
+                            .flex_wrap()
                             .child(render_mini_pbt_badge(lbl, true, pal))
                             .child(
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
-                                    .child(format!(
-                                        "{full_name} · {} 次 · {pct:.1}%{rank_txt}",
-                                        format_thousands(cnt),
+                                    .child(fmt_bilingual(
+                                        "{{key}} · {{count}} 次 · {{pct}}%{{rank}}",
+                                        "{{key}} · {{count}} hits · {{pct}}%{{rank}}",
+                                        &[
+                                            ("key", full_name),
+                                            ("count", &format_thousands(cnt)),
+                                            ("pct", &format!("{pct:.1}")),
+                                            ("rank", &rank_txt),
+                                        ],
                                     )),
                             )
                             .child(
@@ -2032,7 +2119,7 @@ impl SettingsAppView {
                                         this.stats_selected_vk = None;
                                         cx.notify();
                                     }))
-                                    .child("取消选中"),
+                                    .child(i18n::t_or("", "取消选中", "Clear")),
                             )
                             .into_any_element()
                     } else if let Some((_, lbl, full_name, cnt)) = peak_key {
@@ -2041,7 +2128,7 @@ impl SettingsAppView {
                         } else {
                             0.0
                         };
-                        h_flex()
+                        h_dir()
                             .px(px(10.0))
                             .py(px(4.0))
                             .rounded(px(R_CHIP))
@@ -2050,9 +2137,11 @@ impl SettingsAppView {
                             .border_color(pal.border_hairline)
                             .gap(px(7.0))
                             .items_center()
+                            .flex_wrap()
                             .child(
                                 div()
                                     .size(px(7.0))
+                                    .flex_shrink_0()
                                     .rounded(px(99.0))
                                     .bg(srgb_hex(0xF59E0B)),
                             )
@@ -2062,9 +2151,14 @@ impl SettingsAppView {
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
-                                    .child(format!(
-                                        "周期最高频：{full_name} · {} 次 · {pct:.1}%（点击任意键可透视详情）",
-                                        format_thousands(cnt),
+                                    .child(fmt_bilingual(
+                                        "周期最高频：{{key}} · {{count}} 次 · {{pct}}%（点击任意键可透视详情）",
+                                        "Peak key: {{key}} · {{count}} hits · {{pct}}% (Click any key for details)",
+                                        &[
+                                            ("key", full_name),
+                                            ("count", &format_thousands(cnt)),
+                                            ("pct", &format!("{pct:.1}")),
+                                        ],
                                     )),
                             )
                             .into_any_element()
@@ -2072,7 +2166,11 @@ impl SettingsAppView {
                         div()
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
-                            .child("当前周期暂无按键记录，点击或悬停任意键帽查看详情")
+                            .child(i18n::t_or(
+                                "",
+                                "当前周期暂无按键记录，点击或悬停任意键帽查看详情",
+                                "No keystrokes recorded in this period. Click or hover any key for details.",
+                            ))
                             .into_any_element()
                     }),
             )
@@ -2094,7 +2192,11 @@ impl SettingsAppView {
                 .justify_center()
                 .text_size(px(crate::typography::TYPE_CAPTION))
                 .text_color(pal.text_muted)
-                .child("暂无历史趋势样本，日常使用后将自动按日汇总")
+                .child(i18n::t_or(
+                    "",
+                    "暂无历史趋势样本，日常使用后将自动按日汇总",
+                    "No trend history yet. Daily summaries will appear automatically as you type.",
+                ))
                 .into_any_element();
         }
 
@@ -2360,7 +2462,7 @@ impl SettingsAppView {
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child(format_compact_axis(val))
+                                    .child(ltr_isolate(&format_compact_axis(val)))
                             })),
                     )
                     // 右侧画布 + 透明无染块悬停探测列（外层容器双保险：鼠标任意速度滑出均立即清零准星）
@@ -2432,7 +2534,7 @@ impl SettingsAppView {
                                                         } else {
                                                             srgb_hex(if pal.dark { 0xFBBF24 } else { 0xB45309 })
                                                         })
-                                                        .child(format_compact_axis(pt.keys)),
+                                                        .child(ltr_isolate(&format_compact_axis(pt.keys))),
                                                 )
                                             })
                                     })),
@@ -2457,9 +2559,9 @@ impl SettingsAppView {
                             .font_weight(if is_active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                             .text_color(if is_active { pal.text_primary } else { pal.text_muted })
                             .child(if show_label {
-                                pt.axis_label.clone()
+                                ltr_isolate(&pt.axis_label)
                             } else {
-                                String::new()
+                                SharedString::default()
                             })
                     })),
             )
@@ -2540,7 +2642,7 @@ impl SettingsAppView {
 
 fn render_kpi_card(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     icon_name: &'static str,
     value: String,
     subtitle: String,
@@ -2556,19 +2658,25 @@ fn render_kpi_card(
         .p(px(14.0))
         .gap(px(8.0))
         .child(
-            h_flex()
+            h_dir()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_start_dir()
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
-                        .child(label),
+                        .child(label.into()),
                 )
                 .child(
                     div()
                         .size(px(26.0))
+                        .flex_shrink_0()
                         .rounded(px(7.0))
                         .bg(if accent_value { pal.accent_soft } else { pal.control_track })
                         .flex()
@@ -2583,18 +2691,25 @@ fn render_kpi_card(
         )
         .child(
             div()
+                .w_full()
+                .text_start_dir()
                 .font_family(mono)
                 .text_size(px(crate::typography::TYPE_DISPLAY))
                 .line_height(px(26.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(if accent_value { pal.accent_text } else { pal.text_primary })
-                .child(value),
+                .child(ltr_isolate(&value)),
         )
         .child(
             v_flex()
+                .w_full()
+                .min_w_0()
                 .gap(px(4.5))
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .text_start_dir()
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_muted)
@@ -2609,6 +2724,8 @@ fn render_kpi_card(
                             .rounded(px(99.0))
                             .bg(pal.control_track)
                             .overflow_hidden()
+                            .flex()
+                            .when(is_rtl(), |d| d.justify_end())
                             .child(
                                 div()
                                     .w(gpui_kit::relative(ratio))
@@ -2648,7 +2765,7 @@ fn render_mini_pbt_badge(label: &str, active: bool, pal: GpuiPalette) -> impl In
         .text_size(px(crate::typography::TYPE_CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
-        .child(label.to_string())
+        .child(ltr_isolate(label))
 }
 
 pub(super) fn compute_chart_slot_center_x(x0: f32, w: f32, n: usize, idx: usize) -> f32 {
@@ -2902,10 +3019,20 @@ pub(super) fn build_trend_series_calendar_filled(
             }
         }
         let mut pts = Vec::with_capacity(12);
+        let loc = i18n::locale_code();
+        const EN_MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
         for m in 1..=12u32 {
             let (k, c) = by_month.get(&m).copied().unwrap_or((0, 0));
+            let axis_label = match loc.as_str() {
+                "zh" | "zh-TW" | "ja" => format!("{m}月"),
+                "ko" => format!("{m}월"),
+                _ => EN_MONTHS[(m - 1) as usize].to_string(),
+            };
             pts.push(TrendBarPoint {
-                axis_label: format!("{m}月"),
+                axis_label,
                 tooltip_title: format!("{ay:04}-{m:02}"),
                 keys: k,
                 clicks: c,

@@ -994,25 +994,6 @@ pub fn sync_to_hwnd(hwnd: HWND) -> bool {
     apply_monitor_device(&dev)
 }
 
-/// 清空显示器缓存并重新探测（例如收到显示配置变化或用户主动重载时）
-#[allow(dead_code)]
-pub fn invalidate_and_resync_primary() -> bool {
-    if let Ok(mut st) = state_lock().write() {
-        st.per_device_cache.clear();
-        st.active_device.clear();
-    }
-    sync_to_primary_monitor()
-}
-
-/// 仅用于诊断与单测查看当前激活色彩管线原因
-#[allow(dead_code)]
-pub fn active_color_profile_reason() -> String {
-    state_lock()
-        .read()
-        .map(|s| s.active_transform.reason.clone())
-        .unwrap_or_else(|_| "unavailable".into())
-}
-
 // ── 公开零侵入色彩校准原语（全 5 窗统一单一事实源入口）────────────────────────
 
 /// 将 sRGB `0xRRGGBB` 校准为当前显示器物理帧缓冲 RGB（普通 sRGB / ACM / HDR 下 1 条分支零开销直通）

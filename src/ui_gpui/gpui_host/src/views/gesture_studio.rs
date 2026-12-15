@@ -292,8 +292,8 @@ pub fn fit_polyline_to_box_insets(
         .collect()
 }
 
-/// 对称内边距便捷封装（保留公共 API 供外部与单测复用）
-#[allow(dead_code)]
+/// 对称内边距便捷封装（供单测复用）
+#[cfg(test)]
 pub fn fit_polyline_to_box(
     pts: &[(f32, f32)],
     width: f32,
@@ -360,7 +360,7 @@ pub fn sample_polyline_progress_with_tangent(
     (out, pts[n - 1], (dx / l, dy / l))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn sample_polyline_progress(pts: &[(f32, f32)], progress: f32) -> (Vec<(f32, f32)>, (f32, f32)) {
     let (out, tip, _) = sample_polyline_progress_with_tangent(pts, progress);
     (out, tip)

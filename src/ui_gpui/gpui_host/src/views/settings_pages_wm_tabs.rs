@@ -24,9 +24,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, img, px, AnyElement, Context, Entity, FontWeight, Hsla, Image, ImageSource,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
+    div, img, px, AnyElement, Context, Div, ElementId, Entity, FontWeight, Hsla, Image,
+    ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
@@ -38,18 +39,18 @@ use super::pages_control::{
     format_unix_timestamp, friendly_snap_layout_name, normalize_exe_name, push_control_async,
 };
 use super::{
-    canonical_wm_action, flat_trash_button, icon_button, parse_hex_color,
+    canonical_wm_action, icon_button, parse_hex_color,
     selectable_chip, std_button, SettingsAppView, SnapLayoutModel,
 };
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
+use crate::i18n::{self, h_dir, icon_arrow_back, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{calibrated_rgb, GpuiPalette};
 use crate::ui_primitives::{
     aluminum_monitor_mockup, compute_monitor_mockup_size, elevated_card, flat_divider,
-    format_monitor_aspect_badge, hotkey_empty_prompt, hotkey_recorder_slot,
-    hotkey_recording_prompt, kbd_cap, kbd_combo, kbd_combo_compact, micro_tag, pill_shadows,
-    section_heading, segmented_item, segmented_track, t3k_btn_icon, truncated_text_with_tooltip,
-    BTN_H_COMPACT, BTN_H_STANDARD, R_CHIP, R_CONTROL,
+    format_monitor_aspect_badge, hotkey_recorder_slot, kbd_cap, kbd_combo, kbd_combo_compact,
+    micro_tag, pill_shadows, section_heading, segmented_item, segmented_track, t3k_btn_icon,
+    truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CHIP, R_CONTROL,
 };
 
 /// 窗口管理 14 项全局快捷键元数据（严格 1:1 对齐 WebView2 `HOTKEY_FIELDS` 顺序与归属功能键，2 列排布恰好 7 行均衡）
@@ -268,15 +269,65 @@ fn extract_leaf_name(path: &str) -> String {
         .to_string()
 }
 
+/// 支持动态多语言 Tooltip 的扁平删除按钮（不依赖 &'static str）
+fn wm_flat_trash_button(
+    id: impl Into<ElementId>,
+    tip: impl Into<SharedString>,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let tip = tip.into();
+    div()
+        .id(id)
+        .size(px(26.0))
+        .flex_shrink_0()
+        .rounded(px(R_CONTROL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(pal.text_muted)
+        .hover(move |s| s.bg(pal.wash).text_color(pal.danger))
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+        .child(lucide_svg("trash-2", 13.5).text_color(pal.text_muted))
+}
+
+/// 支持多语言与 RTL 逻辑方向的录制态提示
+fn wm_hotkey_recording_prompt(text: impl Into<SharedString>, pal: GpuiPalette) -> Div {
+    h_dir()
+        .px(px(4.5))
+        .gap(px(6.0))
+        .items_center()
+        .child(lucide_svg("keyboard", 13.5).flex_shrink_0().text_color(pal.accent_text))
+        .child(
+            div()
+                .text_size(px(crate::typography::TYPE_CAPTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.accent_text)
+                .whitespace_nowrap()
+                .child(text.into()),
+        )
+}
+
+/// 支持多语言的未绑定提示
+fn wm_hotkey_empty_prompt(text: impl Into<SharedString>, pal: GpuiPalette) -> Div {
+    div()
+        .px(px(4.5))
+        .text_size(px(crate::typography::TYPE_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(pal.text_muted)
+        .whitespace_nowrap()
+        .child(text.into())
+}
+
 /// 统一功能头卡片横幅（左图标 + 标题 + 说明，右可选快捷按钮 + 模块独立开关），1:1 对标 WebView2 `.wm-feature-head`
 fn wm_feature_header_row(
     icon_name: &'static str,
-    title: &'static str,
-    desc: &'static str,
+    title: impl Into<SharedString>,
+    desc: impl Into<SharedString>,
     right_controls: AnyElement,
     pal: GpuiPalette,
 ) -> AnyElement {
-    h_flex()
+    h_dir()
         .w_full()
         .min_w_0()
         .px(px(16.0))
@@ -288,10 +339,13 @@ fn wm_feature_header_row(
         .child(
             v_flex()
                 .flex_1()
-                .min_w(px(220.0))
+                .min_w(px(200.0))
+                .items_start_dir()
                 .gap(px(3.0))
                 .child(
-                    h_flex()
+                    h_dir()
+                        .w_full()
+                        .min_w_0()
                         .gap(px(7.0))
                         .items_center()
                         .child(
@@ -301,18 +355,24 @@ fn wm_feature_header_row(
                         )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_start_dir()
                                 .text_size(px(crate::typography::TYPE_SUBHEAD))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
-                                .child(title),
+                                .child(title.into()),
                         ),
                 )
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .text_start_dir()
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_muted)
-                        .child(desc),
+                        .child(desc.into()),
                 ),
         )
         .child(right_controls)
@@ -411,14 +471,15 @@ impl SettingsAppView {
         // 顶部功能头卡：桌面工作区 + 打开快速中枢 + 总开关
         let feature_head_card = elevated_card(pal).child(wm_feature_header_row(
             "layers",
-            "桌面工作区 (Workspaces)",
-            "一键快照当前运行的桌面应用与窗口坐标，随时一键恢复整套编码、写作或日常办公环境",
-            h_flex()
+            i18n::tr_zh("桌面工作区 (Workspaces)"),
+            i18n::tr_zh("一键快照当前运行的桌面应用与窗口坐标，随时一键恢复整套编码、写作或日常办公环境"),
+            h_dir()
                 .flex_shrink_0()
+                .flex_wrap()
                 .gap(px(10.0))
                 .items_center()
                 .child(
-                    std_button("open-ws-hub", "打开快速中枢", BTN_H_COMPACT)
+                    std_button("open-ws-hub", i18n::tr_zh("打开快速中枢"), BTN_H_COMPACT)
                         .flex_shrink_0()
                         .outline()
                         .disabled(!exe_available)
@@ -427,7 +488,7 @@ impl SettingsAppView {
                             this.invoke_host_action(
                                 "windowManager.execAction",
                                 json!({ "action": canonical_wm_action("open_workspace_hub") }),
-                                "已打开工作区快速中枢".into(),
+                                i18n::tr_zh_str("已打开工作区快速中枢"),
                                 cx,
                             );
                         })),
@@ -577,7 +638,7 @@ impl SettingsAppView {
                             .min_w_0()
                             .flex()
                             .when(is_narrow, |d| d.flex_col())
-                            .when(!is_narrow, |d| d.flex_row().items_center().justify_between())
+                            .when(!is_narrow, |d| d.flex_row_dir().items_center().justify_between().flex_wrap())
                             .gap(px(8.0))
                             .child(
                                 div()
@@ -586,32 +647,36 @@ impl SettingsAppView {
                                     .child(Input::new(wm_ws_search_inp).cleanable(true)),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .flex_shrink_0()
                                     .gap(px(6.0))
                                     .items_center()
                                     .flex_wrap()
-                                    .child(segmented_track(pal).children(
-                                        [("recent", "最近启动"), ("name", "按名称"), ("apps", "按应用数")]
-                                            .into_iter()
-                                            .map(|(sid, slbl)| {
-                                                let next_s = sid.to_string();
-                                                segmented_item(
-                                                    SharedString::from(format!("wm-ws-sort-{sid}")),
-                                                    slbl,
-                                                    ws_sort_mode == sid,
-                                                    24.0,
-                                                    pal,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.ui_strings
-                                                        .insert("wm_ws_sort".into(), next_s.clone());
-                                                    cx.notify();
-                                                }))
-                                            }),
+                                    .child(segmented_track(pal).flex_row_dir().flex_wrap().children(
+                                        [
+                                            ("recent", i18n::tr_zh_str("最近启动")),
+                                            ("name", i18n::tr_zh_str("按名称")),
+                                            ("apps", i18n::tr_zh_str("按应用数")),
+                                        ]
+                                        .into_iter()
+                                        .map(|(sid, slbl)| {
+                                            let next_s = sid.to_string();
+                                            segmented_item(
+                                                SharedString::from(format!("wm-ws-sort-{sid}")),
+                                                slbl,
+                                                ws_sort_mode == sid,
+                                                24.0,
+                                                pal,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.ui_strings
+                                                    .insert("wm_ws_sort".into(), next_s.clone());
+                                                cx.notify();
+                                            }))
+                                        }),
                                     ))
                                     .child(
-                                        std_button("ws-new-blank", "新建空白", BTN_H_COMPACT)
+                                        std_button("ws-new-blank", i18n::tr_zh("新建空白"), BTN_H_COMPACT)
                                             .flex_shrink_0()
                                             .outline()
                                             .icon(t3k_btn_icon("folder-plus"))
@@ -621,7 +686,10 @@ impl SettingsAppView {
                                                     .map(|d| d.as_millis())
                                                     .unwrap_or(0);
                                                 let new_id = format!("ws_{unix_ms}");
-                                                let new_name = format!("工作区 #{ws_next_num}");
+                                                let new_name = i18n::tr_zh_fmt_str(
+                                                    "工作区 #{{index}}",
+                                                    &[("index", &ws_next_num.to_string())],
+                                                );
                                                 let mut next_items = ws_all_for_blank.clone();
                                                 next_items.push(json!({
                                                     "id": new_id,
@@ -648,14 +716,17 @@ impl SettingsAppView {
                                                 this.invoke_host_action_and_refresh(
                                                     "windowManager.updateSettings",
                                                     json!({ "settings": { "workspaces": { "items": next_items } } }),
-                                                    format!("已创建空白工作区「{new_name}」，可继续添加应用或文件夹"),
+                                                    i18n::tr_zh_fmt_str(
+                                                        "已创建空白工作区「{{name}}」，可继续添加应用或文件夹",
+                                                        &[("name", &new_name)],
+                                                    ),
                                                     "window_manager",
                                                     cx,
                                                 );
                                             })),
                                     )
                                     .child(
-                                        std_button("ws-redframe-cap", "捕获实时工作区", BTN_H_COMPACT)
+                                        std_button("ws-redframe-cap", i18n::tr_zh("捕获实时工作区"), BTN_H_COMPACT)
                                             .flex_shrink_0()
                                             .primary()
                                             .icon(t3k_btn_icon("camera"))
@@ -663,7 +734,7 @@ impl SettingsAppView {
                                                 this.invoke_host_action(
                                                     "windowManager.startWorkspaceCapture",
                                                     json!({}),
-                                                    "已进入实时工作区捕获模式，整理好窗口后点击桌面悬浮栏「捕获」即可".into(),
+                                                    i18n::tr_zh_str("已进入实时工作区捕获模式，整理好窗口后点击桌面悬浮栏「捕获」即可"),
                                                     cx,
                                                 );
                                             })),
@@ -678,28 +749,29 @@ impl SettingsAppView {
             // Row 3: 快捷一键快照捕获条
             .child(flat_divider(pal))
             .child(
-                h_flex()
+                h_dir()
                     .w_full()
                     .min_w_0()
                     .px(px(16.0))
                     .py(px(11.0))
                     .gap(px(8.0))
+                    .flex_wrap()
                     .items_center()
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(180.0))
                             .child(Input::new(self.lazy_input(super::LazyInputSlot::WorkspaceName)).cleanable(true)),
                     )
                     .child(
-                        std_button("ws-capture-btn", "立即快照捕获", BTN_H_STANDARD)
+                        std_button("ws-capture-btn", i18n::tr_zh("立即快照捕获"), BTN_H_STANDARD)
                             .flex_shrink_0()
                             .outline()
                             .icon(t3k_btn_icon("camera"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if !is_ipc_connected() {
                                     this.toast_text = Some((
-                                        "当前为独立预览模式，请从主程序启动以捕获工作区快照".into(),
+                                        i18n::tr_zh_str("当前为独立预览模式，请从主程序启动以捕获工作区快照"),
                                         true,
                                     ));
                                     cx.notify();
@@ -710,7 +782,10 @@ impl SettingsAppView {
                                     .trim()
                                     .to_string();
                                 let final_name = if name.is_empty() {
-                                    format!("工作区 #{ws_next_num}")
+                                    i18n::tr_zh_fmt_str(
+                                        "工作区 #{{index}}",
+                                        &[("index", &ws_next_num.to_string())],
+                                    )
                                 } else {
                                     name
                                 };
@@ -748,9 +823,9 @@ impl SettingsAppView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
                         .child(if saved_workspaces.is_empty() {
-                            "暂无已保存的工作区"
+                            i18n::tr_zh("暂无已保存的工作区")
                         } else {
-                            "未找到匹配的工作区"
+                            i18n::tr_zh("未找到匹配的工作区")
                         }),
                 )
                 .child(
@@ -759,9 +834,9 @@ impl SettingsAppView {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_muted)
                         .child(if saved_workspaces.is_empty() {
-                            "点击上方「捕获实时工作区」或「新建空白」，即可一键编排并保存整套桌面布局"
+                            i18n::tr_zh("点击上方「捕获实时工作区」或「新建空白」，即可一键编排并保存整套桌面布局")
                         } else {
-                            "请尝试更换搜索词或清空上方搜索框"
+                            i18n::tr_zh("请尝试更换搜索词或清空上方搜索框")
                         }),
                 )
                 .into_any_element()
@@ -775,8 +850,8 @@ impl SettingsAppView {
                     let name = ws
                         .get("name")
                         .and_then(Value::as_str)
-                        .unwrap_or("未命名工作区")
-                        .to_string();
+                        .map(str::to_string)
+                        .unwrap_or_else(|| i18n::tr_zh_str("未命名工作区"));
                     let bound_lid = ws
                         .get("boundLayoutId")
                         .and_then(Value::as_str)
@@ -796,7 +871,7 @@ impl SettingsAppView {
                     let last_fmt = if last_ts > 0 {
                         format_unix_timestamp(last_ts)
                     } else {
-                        "尚未启动".to_string()
+                        i18n::tr_zh_str("尚未启动")
                     };
                     let apps: Vec<Value> = ws
                         .get("apps")
@@ -827,7 +902,7 @@ impl SettingsAppView {
                     elevated_card(pal)
                         .p(px(14.0))
                         .child(
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .min_w_0()
                                 .items_start()
@@ -838,10 +913,11 @@ impl SettingsAppView {
                                 .child(
                                     v_flex()
                                         .flex_1()
-                                        .min_w(px(240.0))
+                                        .min_w(px(220.0))
+                                        .items_start_dir()
                                         .gap(px(9.0))
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .w_full()
                                                 .min_w_0()
                                                 .gap(px(6.0))
@@ -866,7 +942,7 @@ impl SettingsAppView {
                                         )
                                         // 最多显示 8 枚清爽应用/目录芯片 +「+N 更多」切换 + 计数
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .w_full()
                                                 .min_w_0()
                                                 .gap(px(6.0))
@@ -901,7 +977,7 @@ impl SettingsAppView {
                                                                     .and_then(Value::as_str)
                                                                     .map(String::from)
                                                             })
-                                                            .unwrap_or_else(|| "应用".to_string());
+                                                            .unwrap_or_else(|| i18n::tr_zh_str("应用"));
                                                         let is_min = app
                                                             .get("minimized")
                                                             .and_then(Value::as_bool)
@@ -911,10 +987,10 @@ impl SettingsAppView {
                                                         let albl_run = albl.clone();
                                                         let albl_term = albl.clone();
 
-                                                        h_flex()
+                                                        h_dir()
                                                             .h(px(26.0))
-                                                            .pl(px(8.0))
-                                                            .pr(px(if has_dir { 4.0 } else { 8.0 }))
+                                                            .pl(px(if is_rtl() && has_dir { 4.0 } else { 8.0 }))
+                                                            .pr(px(if !is_rtl() && has_dir { 4.0 } else { 8.0 }))
                                                             .rounded(px(R_CONTROL))
                                                             .bg(pal.surface_elevated)
                                                             .border_1()
@@ -923,7 +999,7 @@ impl SettingsAppView {
                                                             .gap(px(5.0))
                                                             .items_center()
                                                             .child(
-                                                                h_flex()
+                                                                h_dir()
                                                                     .id(SharedString::from(format!(
                                                                         "ws-chip-{i}-{ai}"
                                                                     )))
@@ -939,7 +1015,10 @@ impl SettingsAppView {
                                                                                 "index": ai,
                                                                                 "mode": "default",
                                                                             }),
-                                                                            format!("已单项启动：{albl_run}"),
+                                                                            i18n::tr_zh_fmt_str(
+                                                                                "已单项启动：{{name}}",
+                                                                                &[("name", &albl_run)],
+                                                                            ),
                                                                             cx,
                                                                         );
                                                                     }))
@@ -969,7 +1048,7 @@ impl SettingsAppView {
                                                                             "ws-chip-term-{i}-{ai}"
                                                                         )),
                                                                         "terminal",
-                                                                        "在终端中打开此目录",
+                                                                        i18n::tr_zh("在终端中打开此目录"),
                                                                         20.0,
                                                                     )
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -981,7 +1060,10 @@ impl SettingsAppView {
                                                                                 "index": ai,
                                                                                 "mode": "terminal",
                                                                             }),
-                                                                            format!("已在终端打开目录：{albl_term}"),
+                                                                            i18n::tr_zh_fmt_str(
+                                                                                "已在终端打开目录：{{name}}",
+                                                                                &[("name", &albl_term)],
+                                                                            ),
                                                                             cx,
                                                                         );
                                                                     })),
@@ -1010,9 +1092,12 @@ impl SettingsAppView {
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.accent_text)
                                                             .child(if card_expanded {
-                                                                "收起".to_string()
+                                                                i18n::tr_zh_str("收起")
                                                             } else {
-                                                                format!("+{hidden_more} 更多")
+                                                                i18n::tr_zh_fmt_str(
+                                                                    "+{{count}} 更多",
+                                                                    &[("count", &hidden_more.to_string())],
+                                                                )
                                                             })
                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                 let cur = *this
@@ -1027,16 +1112,19 @@ impl SettingsAppView {
                                                 })
                                                 .child(
                                                     div()
-                                                        .pl(px(2.0))
+                                                        .px(px(2.0))
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
-                                                        .child(format!("共 {} 项", apps.len())),
+                                                        .child(i18n::tr_zh_fmt(
+                                                            "共 {{count}} 项",
+                                                            &[("count", &apps.len().to_string())],
+                                                        )),
                                                 ),
                                         )
                                         // 底部时间元数据
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .gap(px(5.0))
                                                 .items_center()
                                                 .child(
@@ -1049,20 +1137,24 @@ impl SettingsAppView {
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
-                                                        .child(format!("上次启动：{last_fmt}")),
+                                                        .child(i18n::tr_zh_fmt(
+                                                            "上次启动：{{time}}",
+                                                            &[("time", &last_fmt)],
+                                                        )),
                                                 ),
                                         ),
                                 )
                                 // 右侧 4 枚清爽操作按钮（主按钮「启动」+ 3 枚轻图标按钮）
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .flex_shrink_0()
+                                        .flex_wrap()
                                         .gap(px(5.0))
                                         .items_center()
                                         .child(
                                             std_button(
                                                 SharedString::from(format!("ws-launch-{i}")),
-                                                "启动",
+                                                i18n::tr_zh("启动"),
                                                 BTN_H_COMPACT,
                                             )
                                             .flex_shrink_0()
@@ -1075,7 +1167,10 @@ impl SettingsAppView {
                                                         "action": "launch_workspace",
                                                         "workspaceId": wsid_run,
                                                     }),
-                                                    format!("正在启动工作区「{name_run}」..."),
+                                                    i18n::tr_zh_fmt_str(
+                                                        "正在启动工作区「{{name}}」...",
+                                                        &[("name", &name_run)],
+                                                    ),
                                                     cx,
                                                 );
                                             })),
@@ -1084,7 +1179,7 @@ impl SettingsAppView {
                                             icon_button(
                                                 SharedString::from(format!("ws-edit-{i}")),
                                                 "pencil",
-                                                "编辑此工作区",
+                                                i18n::tr_zh("编辑此工作区"),
                                                 BTN_H_COMPACT,
                                             )
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1105,13 +1200,13 @@ impl SettingsAppView {
                                             icon_button(
                                                 SharedString::from(format!("ws-shortcut-{i}")),
                                                 "external-link",
-                                                "创建桌面快捷方式",
+                                                i18n::tr_zh("创建桌面快捷方式"),
                                                 BTN_H_COMPACT,
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if !is_ipc_connected() {
                                                     this.toast_text = Some((
-                                                        "独立预览模式无法创建桌面快捷方式".into(),
+                                                        i18n::tr_zh_str("独立预览模式无法创建桌面快捷方式"),
                                                         true,
                                                     ));
                                                     cx.notify();
@@ -1134,9 +1229,9 @@ impl SettingsAppView {
                                             })),
                                         )
                                         .child(
-                                            flat_trash_button(
+                                            wm_flat_trash_button(
                                                 SharedString::from(format!("ws-del-{i}")),
-                                                "删除此工作区",
+                                                i18n::tr_zh("删除此工作区"),
                                                 pal,
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1146,15 +1241,19 @@ impl SettingsAppView {
                                                         != Some(wsid_del.as_str())
                                                 });
                                                 this.open_confirm_modal(
-                                                    "确认删除工作区",
-                                                    format!(
-                                                        "确定要删除工作区「{name_del}」吗？此操作无法撤销。"
+                                                    i18n::tr_zh_str("确认删除工作区"),
+                                                    i18n::tr_zh_fmt_str(
+                                                        "确定要删除工作区「{{name}}」吗？此操作无法撤销。",
+                                                        &[("name", &name_del)],
                                                     ),
-                                                    "确认删除",
+                                                    i18n::tr_zh_str("确认删除"),
                                                     true,
                                                     "windowManager.updateSettings",
                                                     json!({ "settings": { "workspaces": { "items": next_items } } }),
-                                                    format!("已删除工作区「{name_del}」"),
+                                                    i18n::tr_zh_fmt_str(
+                                                        "已删除工作区「{{name}}」",
+                                                        &[("name", &name_del)],
+                                                    ),
                                                     "window_manager",
                                                     cx,
                                                 );
@@ -1195,8 +1294,8 @@ impl SettingsAppView {
         let ws_name = ws
             .get("name")
             .and_then(Value::as_str)
-            .unwrap_or("未命名工作区")
-            .to_string();
+            .map(str::to_string)
+            .unwrap_or_else(|| i18n::tr_zh_str("未命名工作区"));
         let bound_lid = ws
             .get("boundLayoutId")
             .and_then(Value::as_str)
@@ -1265,7 +1364,7 @@ impl SettingsAppView {
         let ws_name_sc = ws_name.clone();
 
         // 1. 面包屑顶栏：← 工作区 / 编辑工作区 | 重新捕获桌面 / 生成快捷方式 / 保存并返回
-        let breadcrumb_bar = h_flex()
+        let breadcrumb_bar = h_dir()
             .w_full()
             .min_w_0()
             .items_center()
@@ -1273,15 +1372,16 @@ impl SettingsAppView {
             .flex_wrap()
             .gap(px(8.0))
             .child(
-                h_flex()
+                h_dir()
                     .gap(px(6.0))
                     .items_center()
-                    .min_w_0()
+                    .flex_1()
+                    .min_w(px(180.0))
                     .child(
-                        std_button("ws-ed-back", "工作区", BTN_H_COMPACT)
+                        std_button("ws-ed-back", i18n::tr_zh("工作区"), BTN_H_COMPACT)
                             .flex_shrink_0()
                             .ghost()
-                            .icon(t3k_btn_icon("arrow-left"))
+                            .icon(t3k_btn_icon(icon_arrow_back()))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ws_hovered_app_idx = None;
                                 this.ui_strings.remove("wm_ws_editing_id");
@@ -1291,6 +1391,7 @@ impl SettingsAppView {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
@@ -1299,22 +1400,23 @@ impl SettingsAppView {
                     .child(
                         truncated_text_with_tooltip(
                             "ws-ed-breadcrumb-title",
-                            format!("编辑工作区 · {ws_name}"),
+                            i18n::tr_zh_fmt_str("编辑工作区 · {{name}}", &[("name", &ws_name)]),
                             14.0,
                             FontWeight::SEMIBOLD,
                             pal.text_primary,
                         )
-                        .max_w(px(340.0)),
+                        .flex_1()
+                        .min_w_0(),
                     ),
             )
             .child(
-                h_flex()
+                h_dir()
                     .flex_shrink_0()
                     .gap(px(6.0))
                     .items_center()
                     .flex_wrap()
                     .child(
-                        std_button("ws-ed-recapture", "重新捕获桌面", BTN_H_COMPACT)
+                        std_button("ws-ed-recapture", i18n::tr_zh("重新捕获桌面"), BTN_H_COMPACT)
                             .flex_shrink_0()
                             .outline()
                             .icon(t3k_btn_icon("camera"))
@@ -1322,20 +1424,22 @@ impl SettingsAppView {
                                 this.invoke_host_action(
                                     "windowManager.startWorkspaceCapture",
                                     json!({ "workspaceId": wsid_recap }),
-                                    "已进入实时工作区捕获模式，可重新编排后覆盖此工作区".into(),
+                                    i18n::tr_zh_str("已进入实时工作区捕获模式，可重新编排后覆盖此工作区"),
                                     cx,
                                 );
                             })),
                     )
                     .child(
-                        std_button("ws-ed-create-sc", "桌面快捷方式", BTN_H_COMPACT)
+                        std_button("ws-ed-create-sc", i18n::tr_zh("桌面快捷方式"), BTN_H_COMPACT)
                             .flex_shrink_0()
                             .outline()
                             .icon(t3k_btn_icon("external-link"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !is_ipc_connected() {
-                                    this.toast_text =
-                                        Some(("独立预览模式无法创建桌面快捷方式".into(), true));
+                                    this.toast_text = Some((
+                                        i18n::tr_zh_str("独立预览模式无法创建桌面快捷方式"),
+                                        true,
+                                    ));
                                     cx.notify();
                                     return;
                                 }
@@ -1352,7 +1456,7 @@ impl SettingsAppView {
                             })),
                     )
                     .child(
-                        std_button("ws-ed-save-done", "保存并返回", BTN_H_COMPACT)
+                        std_button("ws-ed-save-done", i18n::tr_zh("保存并返回"), BTN_H_COMPACT)
                             .flex_shrink_0()
                             .primary()
                             .icon(t3k_btn_icon("check"))
@@ -1387,7 +1491,7 @@ impl SettingsAppView {
                                 this.invoke_host_action_and_refresh(
                                     "windowManager.updateSettings",
                                     json!({ "settings": { "workspaces": { "items": next } } }),
-                                    "已保存工作区编排修改",
+                                    i18n::tr_zh_str("已保存工作区编排修改"),
                                     "window_manager",
                                     cx,
                                 );
@@ -1453,7 +1557,7 @@ impl SettingsAppView {
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_muted)
-                                .child("无打开窗口"),
+                                .child(i18n::tr_zh("无打开窗口")),
                         )
                         .into_any_element()
                 } else {
@@ -1474,8 +1578,8 @@ impl SettingsAppView {
                                 .and_then(Value::as_str)
                                 .filter(|s| !s.is_empty())
                                 .or_else(|| app.get("processName").and_then(Value::as_str))
-                                .unwrap_or("窗口")
-                                .to_string();
+                                .map(str::to_string)
+                                .unwrap_or_else(|| i18n::tr_zh_str("窗口"));
                             let win_w = (nw * mon_w).max(40.0);
                             let win_h = (nh * usable_h).max(26.0);
                             let show_label = win_w >= 86.0 && (is_hovered || hovered_idx.is_none());
@@ -1575,11 +1679,13 @@ impl SettingsAppView {
                     .child(aluminum_monitor_mockup(
                         mon_w,
                         mon_h,
-                        Some(format!(
-                            "屏幕 {} · {}×{} ({aspect})",
-                            sidx + 1,
-                            mon.width,
-                            mon.height
+                        Some(i18n::tr_zh_fmt_str(
+                            "屏幕 {{index}} · {{size}} ({{aspect}})",
+                            &[
+                                ("index", &(sidx + 1).to_string()),
+                                ("size", &format!("{}×{}", mon.width, mon.height)),
+                                ("aspect", &aspect),
+                            ],
                         )),
                         stage_body,
                         pal,
@@ -1588,7 +1694,7 @@ impl SettingsAppView {
                     .when(*sidx == 0 && !minimized_apps.is_empty(), |col| {
                         let taskbar_active = hovered_is_minimized;
                         col.child(
-                            h_flex()
+                            h_dir()
                                 .px(px(8.0))
                                 .py(px(4.0))
                                 .gap(px(5.0))
@@ -1608,7 +1714,7 @@ impl SettingsAppView {
                                 })
                                 .child(
                                     div()
-                                        .pr(px(3.0))
+                                        .px(px(3.0))
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if taskbar_active {
@@ -1616,7 +1722,10 @@ impl SettingsAppView {
                                         } else {
                                             pal.text_muted
                                         })
-                                        .child(format!("任务栏 ({})", minimized_apps.len())),
+                                        .child(i18n::tr_zh_fmt(
+                                            "任务栏 ({{count}})",
+                                            &[("count", &minimized_apps.len().to_string())],
+                                        )),
                                 )
                                 .children(minimized_apps.iter().map(|(ai, app)| {
                                     let ai = *ai;
@@ -1628,8 +1737,8 @@ impl SettingsAppView {
                                         .and_then(Value::as_str)
                                         .filter(|s| !s.is_empty())
                                         .or_else(|| app.get("processName").and_then(Value::as_str))
-                                        .unwrap_or("最小化应用")
-                                        .to_string();
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| i18n::tr_zh_str("最小化应用"));
                                     let exp_k = format!("ws_app_exp:{wsid}:{ai}");
                                     div()
                                         .id(SharedString::from(format!("ws-stage-tb-{ai}")))
@@ -1653,8 +1762,11 @@ impl SettingsAppView {
                                             d.border_1().border_color(pal.border_hairline)
                                         })
                                         .tooltip(move |w, cx| {
-                                            Tooltip::new(format!("已最小化至任务栏 · {tip}"))
-                                                .build(w, cx)
+                                            Tooltip::new(i18n::tr_zh_fmt(
+                                                "已最小化至任务栏 · {{name}}",
+                                                &[("name", &tip)],
+                                            ))
+                                            .build(w, cx)
                                         })
                                         .on_hover(cx.listener(move |this, entered, _, cx| {
                                             if *entered {
@@ -1700,47 +1812,56 @@ impl SettingsAppView {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .or_else(|| app.get("processName").and_then(Value::as_str))
-                .unwrap_or("应用")
-                .to_string();
+                .map(str::to_string)
+                .unwrap_or_else(|| i18n::tr_zh_str("应用"));
             let s_num = resolve_app_monitor_bucket(app, &stage_monitors) + 1;
             let zidx = app.get("zoneIndex").and_then(Value::as_i64);
             let detail_text = if is_min {
-                "启动后将最小化收纳在底部任务栏".to_string()
+                i18n::tr_zh_str("启动后将最小化收纳在底部任务栏")
             } else if let Some(z) = zidx {
-                format!("分屏分区 #{}", z + 1)
+                i18n::tr_zh_fmt_str("分屏分区 #{{zone}}", &[("zone", &(z + 1).to_string())])
             } else if is_max {
-                "全屏最大化显示".to_string()
+                i18n::tr_zh_str("全屏最大化显示")
             } else if let Some(r) = app.get("rect").and_then(Value::as_object) {
                 let rx = r.get("x").and_then(Value::as_i64).unwrap_or(0);
                 let ry = r.get("y").and_then(Value::as_i64).unwrap_or(0);
                 let rw = r.get("w").and_then(Value::as_i64).unwrap_or(0);
                 let rh = r.get("h").and_then(Value::as_i64).unwrap_or(0);
                 if rw > 0 && rh > 0 {
-                    format!("{rw}×{rh} · 位置 ({rx}, {ry})")
+                    i18n::tr_zh_fmt_str(
+                        "{{size}} · 位置 ({{x}}, {{y}})",
+                        &[
+                            ("size", &format!("{rw}×{rh}")),
+                            ("x", &rx.to_string()),
+                            ("y", &ry.to_string()),
+                        ],
+                    )
                 } else {
-                    "常规窗口位置".to_string()
+                    i18n::tr_zh_str("常规窗口位置")
                 }
             } else {
-                "常规窗口位置".to_string()
+                i18n::tr_zh_str("常规窗口位置")
             };
 
-            h_flex()
+            h_dir()
                 .w_full()
                 .min_w_0()
-                .h(px(28.0))
+                .min_h(px(28.0))
+                .py(px(3.0))
                 .px(px(10.0))
                 .rounded(px(7.0))
                 .bg(pal.accent_soft)
                 .border_1()
                 .border_color(pal.accent)
                 .gap(px(7.0))
+                .flex_wrap()
                 .items_center()
                 .justify_center()
                 .child(micro_tag(
                     if is_min {
-                        "底部任务栏 · 已最小化".to_string()
+                        i18n::tr_zh_str("底部任务栏 · 已最小化")
                     } else {
-                        format!("屏幕 {s_num} · 打开状态")
+                        i18n::tr_zh_fmt_str("屏幕 {{index}} · 打开状态", &[("index", &s_num.to_string())])
                     },
                     true,
                     pal,
@@ -1757,7 +1878,7 @@ impl SettingsAppView {
                 )
                 .child(
                     div()
-                        .flex_shrink_0()
+                        .min_w_0()
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
@@ -1765,10 +1886,11 @@ impl SettingsAppView {
                 )
                 .into_any_element()
         } else {
-            h_flex()
+            h_dir()
                 .w_full()
                 .min_w_0()
-                .h(px(28.0))
+                .min_h(px(28.0))
+                .py(px(4.0))
                 .px(px(10.0))
                 .rounded(px(7.0))
                 .bg(pal.surface_elevated)
@@ -1781,7 +1903,7 @@ impl SettingsAppView {
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_muted)
-                        .child("将鼠标移至下方任意应用行，上方屏幕与底部任务栏将实时高亮显示其打开位置或最小化状态"),
+                        .child(i18n::tr_zh("将鼠标移至下方任意应用行，上方屏幕与底部任务栏将实时高亮显示其打开位置或最小化状态")),
                 )
                 .into_any_element()
         };
@@ -1814,10 +1936,10 @@ impl SettingsAppView {
                     .min_w_0()
                     .flex()
                     .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row().items_center())
+                    .when(!is_narrow, |d| d.flex_row_dir().items_center().flex_wrap())
                     .gap(px(10.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .flex_1()
                             .min_w(px(180.0))
                             .gap(px(6.0))
@@ -1828,7 +1950,7 @@ impl SettingsAppView {
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_secondary)
-                                    .child("名称"),
+                                    .child(i18n::tr_zh("名称")),
                             )
                             .child(
                                 div()
@@ -1838,8 +1960,9 @@ impl SettingsAppView {
                             ),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .flex_shrink_0()
+                            .flex_wrap()
                             .gap(px(6.0))
                             .items_center()
                             .child(
@@ -1847,20 +1970,21 @@ impl SettingsAppView {
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child("无关窗口"),
+                                    .child(i18n::tr_zh("无关窗口")),
                             )
-                            .child(segmented_track(pal).children(
+                            .child(segmented_track(pal).flex_row_dir().flex_wrap().children(
                                 [
-                                    ("", "跟随全局"),
-                                    ("keep", "保留"),
-                                    ("minimize", "最小化"),
-                                    ("minimize_to_tray", "托盘"),
+                                    ("", i18n::tr_zh_str("跟随全局")),
+                                    ("keep", i18n::tr_zh_str("保留")),
+                                    ("minimize", i18n::tr_zh_str("最小化")),
+                                    ("minimize_to_tray", i18n::tr_zh_str("托盘")),
                                 ]
                                 .into_iter()
                                 .map(|(uid, ulbl)| {
                                     let all_w = saved_workspaces.to_vec();
                                     let wid_c = wsid.clone();
                                     let next_u = uid.to_string();
+                                    let ulbl_toast = ulbl.clone();
                                     segmented_item(
                                         SharedString::from(format!("ws-ed-unrel-{uid}")),
                                         ulbl,
@@ -1893,7 +2017,10 @@ impl SettingsAppView {
                                         this.invoke_host_action_and_refresh(
                                             "windowManager.updateSettings",
                                             json!({ "settings": { "workspaces": { "items": next } } }),
-                                            format!("已更新工作区无关窗口策略：{ulbl}"),
+                                            i18n::tr_zh_fmt_str(
+                                                "已更新工作区无关窗口策略：{{strategy}}",
+                                                &[("strategy", &ulbl_toast)],
+                                            ),
                                             "window_manager",
                                             cx,
                                         );
@@ -1903,7 +2030,7 @@ impl SettingsAppView {
                     ),
             )
             .child(
-                h_flex()
+                h_dir()
                     .w_full()
                     .min_w_0()
                     .items_center()
@@ -1911,7 +2038,7 @@ impl SettingsAppView {
                     .flex_wrap()
                     .gap(px(8.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .gap(px(5.0))
                             .items_center()
                             .flex_wrap()
@@ -1920,14 +2047,14 @@ impl SettingsAppView {
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child("关联布局"),
+                                    .child(i18n::tr_zh("关联布局")),
                             )
                             .child({
                                 let all_w = saved_workspaces.to_vec();
                                 let wid_c = wsid.clone();
                                 selectable_chip(
                                     "ws-ed-blay-none",
-                                    "不绑定",
+                                    i18n::tr_zh_str("不绑定"),
                                     bound_lid.is_empty(),
                                     pal,
                                 )
@@ -1952,7 +2079,7 @@ impl SettingsAppView {
                                     this.invoke_host_action_and_refresh(
                                         "windowManager.updateSettings",
                                         json!({ "settings": { "workspaces": { "items": next } } }),
-                                        "已取消工作区绑定分屏布局",
+                                        i18n::tr_zh_str("已取消工作区绑定分屏布局"),
                                         "window_manager",
                                         cx,
                                     );
@@ -1990,7 +2117,10 @@ impl SettingsAppView {
                                     this.invoke_host_action_and_refresh(
                                         "windowManager.updateSettings",
                                         json!({ "settings": { "workspaces": { "items": next } } }),
-                                        format!("已为工作区绑定布局：{lname_v}"),
+                                        i18n::tr_zh_fmt_str(
+                                            "已为工作区绑定布局：{{layout}}",
+                                            &[("layout", &lname_v)],
+                                        ),
                                         "window_manager",
                                         cx,
                                     );
@@ -1998,7 +2128,7 @@ impl SettingsAppView {
                             })),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .flex_shrink_0()
                             .gap(px(6.0))
                             .items_center()
@@ -2026,7 +2156,7 @@ impl SettingsAppView {
                                         this.invoke_host_action_and_refresh(
                                             "windowManager.updateSettings",
                                             json!({ "settings": { "workspaces": { "items": next } } }),
-                                            "已更新「复用并移动已打开的同名窗口」选项",
+                                            i18n::tr_zh_str("已更新「复用并移动已打开的同名窗口」选项"),
                                             "window_manager",
                                             cx,
                                         );
@@ -2037,13 +2167,13 @@ impl SettingsAppView {
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
-                                    .child("复用已开窗口"),
+                                    .child(i18n::tr_zh("复用已开窗口")),
                             ),
                     ),
             );
 
         // 4. 分组应用列表操作栏
-        let add_bar = h_flex()
+        let add_bar = h_dir()
             .w_full()
             .min_w_0()
             .items_center()
@@ -2051,32 +2181,40 @@ impl SettingsAppView {
             .flex_wrap()
             .gap(px(8.0))
             .child(
-                h_flex()
+                h_dir()
                     .gap(px(6.0))
                     .items_center()
+                    .flex_wrap()
                     .child(
                         div()
                             .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
-                            .child("文件夹、项目与应用"),
+                            .child(i18n::tr_zh("文件夹、项目与应用")),
                     )
-                    .child(micro_tag(format!("{} 项", apps.len()), false, pal)),
+                    .child(micro_tag(
+                        i18n::tr_zh_fmt_str("{{count}} 项", &[("count", &apps.len().to_string())]),
+                        false,
+                        pal,
+                    )),
             )
             .child(
-                h_flex()
+                h_dir()
                     .flex_shrink_0()
+                    .flex_wrap()
                     .gap(px(6.0))
                     .items_center()
                     .child(
-                        std_button("ws-ed-add-dir", "添加文件夹", BTN_H_COMPACT)
+                        std_button("ws-ed-add-dir", i18n::tr_zh("添加文件夹"), BTN_H_COMPACT)
                             .flex_shrink_0()
                             .outline()
                             .icon(t3k_btn_icon("folder-plus"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !is_ipc_connected() {
-                                    this.toast_text =
-                                        Some(("请从主程序启动以浏览添加文件夹".into(), true));
+                                    this.toast_text = Some((
+                                        i18n::tr_zh_str("请从主程序启动以浏览添加文件夹"),
+                                        true,
+                                    ));
                                     cx.notify();
                                     return;
                                 }
@@ -2094,14 +2232,16 @@ impl SettingsAppView {
                             })),
                     )
                     .child(
-                        std_button("ws-ed-add-app", "添加应用", BTN_H_COMPACT)
+                        std_button("ws-ed-add-app", i18n::tr_zh("添加应用"), BTN_H_COMPACT)
                             .flex_shrink_0()
                             .outline()
                             .icon(t3k_btn_icon("plus"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !is_ipc_connected() {
-                                    this.toast_text =
-                                        Some(("请从主程序启动以浏览添加应用程序".into(), true));
+                                    this.toast_text = Some((
+                                        i18n::tr_zh_str("请从主程序启动以浏览添加应用程序"),
+                                        true,
+                                    ));
                                     cx.notify();
                                     return;
                                 }
@@ -2135,14 +2275,14 @@ impl SettingsAppView {
                         .text_size(px(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
-                        .child("该工作区尚未添加应用或文件夹"),
+                        .child(i18n::tr_zh("该工作区尚未添加应用或文件夹")),
                 )
                 .child(
                     div()
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_muted)
-                        .child("点击上方「添加文件夹」「添加应用」手动编排，或点击「重新捕获桌面」一键抓取"),
+                        .child(i18n::tr_zh("点击上方「添加文件夹」「添加应用」手动编排，或点击「重新捕获桌面」一键抓取")),
                 )
                 .into_any_element()
         } else {
@@ -2177,9 +2317,10 @@ impl SettingsAppView {
                         .flex_shrink_0()
                         .gap(px(6.0))
                         .child(
-                            h_flex()
+                            h_dir()
                                 .gap(px(6.0))
                                 .items_center()
+                                .flex_wrap()
                                 .child(
                                     lucide_svg("monitor", 13.5)
                                         .flex_shrink_0()
@@ -2190,9 +2331,16 @@ impl SettingsAppView {
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
-                                        .child(format!("屏幕 {}（打开窗口）", sidx + 1)),
+                                        .child(i18n::tr_zh_fmt(
+                                            "屏幕 {{index}}（打开窗口）",
+                                            &[("index", &(sidx + 1).to_string())],
+                                        )),
                                 )
-                                .child(micro_tag(format!("{} 项", entries.len()), false, pal)),
+                                .child(micro_tag(
+                                    i18n::tr_zh_fmt_str("{{count}} 项", &[("count", &entries.len().to_string())]),
+                                    false,
+                                    pal,
+                                )),
                         )
                         .child(elevated_card(pal).overflow_hidden().children(rows))
                         .into_any_element(),
@@ -2226,9 +2374,10 @@ impl SettingsAppView {
                         .flex_shrink_0()
                         .gap(px(6.0))
                         .child(
-                            h_flex()
+                            h_dir()
                                 .gap(px(6.0))
                                 .items_center()
+                                .flex_wrap()
                                 .child(
                                     lucide_svg("layers", 13.5)
                                         .flex_shrink_0()
@@ -2239,9 +2388,16 @@ impl SettingsAppView {
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
-                                        .child("最小化应用（底部任务栏）"),
+                                        .child(i18n::tr_zh("最小化应用（底部任务栏）")),
                                 )
-                                .child(micro_tag(format!("{} 项", minimized_apps.len()), false, pal)),
+                                .child(micro_tag(
+                                    i18n::tr_zh_fmt_str(
+                                        "{{count}} 项",
+                                        &[("count", &minimized_apps.len().to_string())],
+                                    ),
+                                    false,
+                                    pal,
+                                )),
                         )
                         .child(elevated_card(pal).overflow_hidden().children(rows))
                         .into_any_element(),
@@ -2336,7 +2492,7 @@ impl SettingsAppView {
                 }
             })
             .or_else(|| if !proc_name.is_empty() { Some(proc_name.clone()) } else { None })
-            .unwrap_or_else(|| "应用".to_string());
+            .unwrap_or_else(|| i18n::tr_zh_str("应用"));
         let display_path = if !proj_path.is_empty() {
             proj_path.clone()
         } else {
@@ -2396,19 +2552,20 @@ impl SettingsAppView {
             }))
             // 紧凑单行摘要行（默认折叠）
             .child(
-                h_flex()
+                h_dir()
                     .w_full()
                     .min_w_0()
                     .px(px(12.0))
                     .py(px(8.5))
                     .gap(px(10.0))
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .child(
-                        h_flex()
+                        h_dir()
                             .id(SharedString::from(format!("ws-ed-row-sum-{ai}")))
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(200.0))
                             .gap(px(9.0))
                             .items_center()
                             .cursor_pointer()
@@ -2447,9 +2604,10 @@ impl SettingsAppView {
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
+                                    .items_start_dir()
                                     .gap(px(2.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .w_full()
                                             .min_w_0()
                                             .gap(px(6.0))
@@ -2470,38 +2628,46 @@ impl SettingsAppView {
                                                 .max_w(px(300.0)),
                                             )
                                             .when(is_folder, |r| {
-                                                r.child(micro_tag("文件夹", false, pal))
+                                                r.child(micro_tag(i18n::tr_zh_str("文件夹"), false, pal))
                                             })
                                             .when(run_admin, |r| {
-                                                r.child(micro_tag("管理员", true, pal))
+                                                r.child(micro_tag(i18n::tr_zh_str("管理员"), true, pal))
                                             })
                                             .when(zidx >= 0 && !is_min, |r| {
                                                 r.child(micro_tag(
-                                                    format!("分区 #{}", zidx + 1),
+                                                    i18n::tr_zh_fmt_str(
+                                                        "分区 #{{zone}}",
+                                                        &[("zone", &(zidx + 1).to_string())],
+                                                    ),
                                                     true,
                                                     pal,
                                                 ))
                                             })
-                                            .when(aot, |r| r.child(micro_tag("置顶", true, pal)))
+                                            .when(aot, |r| r.child(micro_tag(i18n::tr_zh_str("置顶"), true, pal)))
                                             .when(is_min, |r| {
-                                                r.child(micro_tag("最小化", false, pal))
+                                                r.child(micro_tag(i18n::tr_zh_str("最小化"), false, pal))
                                             })
                                             .when(is_max && !is_min, |r| {
-                                                r.child(micro_tag("最大化", false, pal))
+                                                r.child(micro_tag(i18n::tr_zh_str("最大化"), false, pal))
                                             })
                                             .when(opa_pct < 100, |r| {
-                                                r.child(micro_tag(format!("{opa_pct}%"), false, pal))
+                                                r.child(micro_tag(
+                                                    ltr_isolate(&format!("{opa_pct}%")).to_string(),
+                                                    false,
+                                                    pal,
+                                                ))
                                             }),
                                     )
                                     .when(!display_path.is_empty(), |c| {
                                         c.child(
                                             truncated_text_with_tooltip(
                                                 SharedString::from(format!("ws-ed-apath-{ai}")),
-                                                display_path.clone(),
+                                                ltr_isolate(&display_path).to_string(),
                                                 11.8,
                                                 FontWeight::MEDIUM,
                                                 pal.text_muted,
                                             )
+                                            .text_start_dir()
                                             .w_full(),
                                         )
                                     }),
@@ -2509,14 +2675,14 @@ impl SettingsAppView {
                     )
                     // 右侧动作组
                     .child(
-                        h_flex()
+                        h_dir()
                             .flex_shrink_0()
                             .gap(px(4.0))
                             .items_center()
                             .child(
                                 std_button(
                                     SharedString::from(format!("ws-ed-open-{ai}")),
-                                    "打开",
+                                    i18n::tr_zh("打开"),
                                     BTN_H_COMPACT,
                                 )
                                 .flex_shrink_0()
@@ -2531,7 +2697,10 @@ impl SettingsAppView {
                                             "index": ai,
                                             "mode": "default",
                                         }),
-                                        format!("已单项打开：{title_open}"),
+                                        i18n::tr_zh_fmt_str(
+                                            "已单项打开：{{name}}",
+                                            &[("name", &title_open)],
+                                        ),
                                         cx,
                                     );
                                 })),
@@ -2541,7 +2710,7 @@ impl SettingsAppView {
                                     icon_button(
                                         SharedString::from(format!("ws-ed-term-{ai}")),
                                         "terminal",
-                                        "在终端中打开",
+                                        i18n::tr_zh("在终端中打开"),
                                         BTN_H_COMPACT,
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2553,16 +2722,19 @@ impl SettingsAppView {
                                                 "index": ai,
                                                 "mode": "terminal",
                                             }),
-                                            format!("已在终端打开：{title_term}"),
+                                            i18n::tr_zh_fmt_str(
+                                                "已在终端打开：{{name}}",
+                                                &[("name", &title_term)],
+                                            ),
                                             cx,
                                         );
                                     })),
                                 )
                             })
                             .child(
-                                flat_trash_button(
+                                wm_flat_trash_button(
                                     SharedString::from(format!("ws-ed-rm-{ai}")),
-                                    "从工作区移除此项",
+                                    i18n::tr_zh("从工作区移除此项"),
                                     pal,
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2592,7 +2764,7 @@ impl SettingsAppView {
                                     this.invoke_host_action_and_refresh(
                                         "windowManager.updateSettings",
                                         json!({ "settings": { "workspaces": { "items": next } } }),
-                                        "已从工作区移除该条目",
+                                        i18n::tr_zh_str("已从工作区移除该条目"),
                                         "window_manager",
                                         cx,
                                     );
@@ -2602,7 +2774,11 @@ impl SettingsAppView {
                                 icon_button(
                                     SharedString::from(format!("ws-ed-chev-{ai}")),
                                     if is_expanded { "chevron-up" } else { "chevron-down" },
-                                    if is_expanded { "收起详情" } else { "展开微调参数" },
+                                    if is_expanded {
+                                        i18n::tr_zh("收起详情")
+                                    } else {
+                                        i18n::tr_zh("展开微调参数")
+                                    },
                                     BTN_H_COMPACT,
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2631,7 +2807,7 @@ impl SettingsAppView {
                 let wid_7 = wsid.to_string();
 
                 let build_coord_stepper = |coord_key: &'static str,
-                                           coord_lbl: &'static str,
+                                           coord_lbl: String,
                                            cur_v: i64,
                                            step: i64,
                                            min_v: i64,
@@ -2642,7 +2818,9 @@ impl SettingsAppView {
                     let all_inc = saved_workspaces.to_vec();
                     let wid_dec = wsid.to_string();
                     let wid_inc = wsid.to_string();
-                    h_flex()
+                    let coord_lbl_dec = coord_lbl.clone();
+                    let coord_lbl_inc = coord_lbl.clone();
+                    h_dir()
                         .gap(px(4.0))
                         .items_center()
                         .child(
@@ -2692,13 +2870,16 @@ impl SettingsAppView {
                                 this.invoke_host_action_and_refresh(
                                     "windowManager.updateSettings",
                                     json!({ "settings": { "workspaces": { "items": next } } }),
-                                    format!("已微调窗口坐标 {coord_lbl}={nv}"),
+                                    i18n::tr_zh_fmt_str(
+                                        "已微调窗口坐标 {{axis}}={{value}}",
+                                        &[("axis", &coord_lbl_dec), ("value", &nv.to_string())],
+                                    ),
                                     "window_manager",
                                     cx,
                                 );
                             })),
                         )
-                        .child(micro_tag(format!("{cur_v}"), false, pal))
+                        .child(micro_tag(ltr_isolate(&format!("{cur_v}")).to_string(), false, pal))
                         .child(
                             std_button(
                                 SharedString::from(format!("ws-ed-c-{ai}-{coord_key}-inc")),
@@ -2739,7 +2920,10 @@ impl SettingsAppView {
                                 this.invoke_host_action_and_refresh(
                                     "windowManager.updateSettings",
                                     json!({ "settings": { "workspaces": { "items": next } } }),
-                                    format!("已微调窗口坐标 {coord_lbl}={nv}"),
+                                    i18n::tr_zh_fmt_str(
+                                        "已微调窗口坐标 {{axis}}={{value}}",
+                                        &[("axis", &coord_lbl_inc), ("value", &nv.to_string())],
+                                    ),
                                     "window_manager",
                                     cx,
                                 );
@@ -2760,7 +2944,7 @@ impl SettingsAppView {
                         .gap(px(9.0))
                         // 行 1：管理员 + 置顶 + 窗口状态
                         .child(
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .min_w_0()
                                 .items_center()
@@ -2768,12 +2952,12 @@ impl SettingsAppView {
                                 .flex_wrap()
                                 .gap(px(10.0))
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .gap(px(14.0))
                                         .items_center()
                                         .flex_wrap()
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .gap(px(6.0))
                                                 .items_center()
                                                 .child(
@@ -2796,7 +2980,7 @@ impl SettingsAppView {
                                                             this.invoke_host_action_and_refresh(
                                                                 "windowManager.updateSettings",
                                                                 json!({ "settings": { "workspaces": { "items": next } } }),
-                                                                "已更新管理员启动选项",
+                                                                i18n::tr_zh_str("已更新管理员启动选项"),
                                                                 "window_manager",
                                                                 cx,
                                                             );
@@ -2807,11 +2991,11 @@ impl SettingsAppView {
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_primary)
-                                                        .child("以管理员启动"),
+                                                        .child(i18n::tr_zh("以管理员启动")),
                                                 ),
                                         )
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .gap(px(6.0))
                                                 .items_center()
                                                 .child(
@@ -2834,7 +3018,7 @@ impl SettingsAppView {
                                                             this.invoke_host_action_and_refresh(
                                                                 "windowManager.updateSettings",
                                                                 json!({ "settings": { "workspaces": { "items": next } } }),
-                                                                "已更新启动后置顶选项",
+                                                                i18n::tr_zh_str("已更新启动后置顶选项"),
                                                                 "window_manager",
                                                                 cx,
                                                             );
@@ -2845,31 +3029,33 @@ impl SettingsAppView {
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_primary)
-                                                        .child("启动后置顶"),
+                                                        .child(i18n::tr_zh("启动后置顶")),
                                                 ),
                                         ),
                                 )
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .gap(px(6.0))
                                         .items_center()
+                                        .flex_wrap()
                                         .child(
                                             div()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
-                                                .child("窗口状态"),
+                                                .child(i18n::tr_zh("窗口状态")),
                                         )
-                                        .child(segmented_track(pal).children(
+                                        .child(segmented_track(pal).flex_row_dir().flex_wrap().children(
                                             [
-                                                ("normal", "正常"),
-                                                ("maximized", "最大化"),
-                                                ("minimized", "最小化"),
+                                                ("normal", i18n::tr_zh_str("正常")),
+                                                ("maximized", i18n::tr_zh_str("最大化")),
+                                                ("minimized", i18n::tr_zh_str("最小化")),
                                             ]
                                             .into_iter()
                                             .map(|(st_id, st_lbl)| {
                                                 let all_w_st = saved_workspaces.to_vec();
                                                 let wid_st = wsid.to_string();
+                                                let st_lbl_toast = st_lbl.clone();
                                                 segmented_item(
                                                     SharedString::from(format!("ws-ed-st-{ai}-{st_id}")),
                                                     st_lbl,
@@ -2895,7 +3081,10 @@ impl SettingsAppView {
                                                     this.invoke_host_action_and_refresh(
                                                         "windowManager.updateSettings",
                                                         json!({ "settings": { "workspaces": { "items": next } } }),
-                                                        format!("已将窗口状态设为：{st_lbl}"),
+                                                        i18n::tr_zh_fmt_str(
+                                                            "已将窗口状态设为：{{state}}",
+                                                            &[("state", &st_lbl_toast)],
+                                                        ),
                                                         "window_manager",
                                                         cx,
                                                     );
@@ -2906,7 +3095,7 @@ impl SettingsAppView {
                         )
                         // 行 2：分屏分区槽位 + 启动透明度
                         .child(
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .min_w_0()
                                 .items_center()
@@ -2914,15 +3103,16 @@ impl SettingsAppView {
                                 .flex_wrap()
                                 .gap(px(12.0))
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .gap(px(6.0))
                                         .items_center()
+                                        .flex_wrap()
                                         .child(
                                             div()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
-                                                .child("分屏分区槽位"),
+                                                .child(i18n::tr_zh("分屏分区槽位")),
                                         )
                                         .child(
                                             std_button(
@@ -2954,7 +3144,7 @@ impl SettingsAppView {
                                                 this.invoke_host_action_and_refresh(
                                                     "windowManager.updateSettings",
                                                     json!({ "settings": { "workspaces": { "items": next } } }),
-                                                    "已更新应用分屏分区槽位",
+                                                    i18n::tr_zh_str("已更新应用分屏分区槽位"),
                                                     "window_manager",
                                                     cx,
                                                 );
@@ -2962,9 +3152,15 @@ impl SettingsAppView {
                                         )
                                         .child(micro_tag(
                                             if zidx < 0 {
-                                                "精确坐标".to_string()
+                                                i18n::tr_zh_str("精确坐标")
                                             } else {
-                                                format!("分区 #{}/{}", zidx + 1, bound_zone_count)
+                                                i18n::tr_zh_fmt_str(
+                                                    "分区 #{{zone}}/{{total}}",
+                                                    &[
+                                                        ("zone", &(zidx + 1).to_string()),
+                                                        ("total", &bound_zone_count.to_string()),
+                                                    ],
+                                                )
                                             },
                                             zidx >= 0,
                                             pal,
@@ -2996,7 +3192,7 @@ impl SettingsAppView {
                                                 this.invoke_host_action_and_refresh(
                                                     "windowManager.updateSettings",
                                                     json!({ "settings": { "workspaces": { "items": next } } }),
-                                                    "已更新应用分屏分区槽位",
+                                                    i18n::tr_zh_str("已更新应用分屏分区槽位"),
                                                     "window_manager",
                                                     cx,
                                                 );
@@ -3004,15 +3200,16 @@ impl SettingsAppView {
                                         ),
                                 )
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .gap(px(6.0))
                                         .items_center()
+                                        .flex_wrap()
                                         .child(
                                             div()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
-                                                .child("启动透明度"),
+                                                .child(i18n::tr_zh("启动透明度")),
                                         )
                                         .child(
                                             std_button(
@@ -3041,13 +3238,20 @@ impl SettingsAppView {
                                                 this.invoke_host_action_and_refresh(
                                                     "windowManager.updateSettings",
                                                     json!({ "settings": { "workspaces": { "items": next } } }),
-                                                    format!("已将启动透明度设为 {next_o}%"),
+                                                    i18n::tr_zh_fmt_str(
+                                                        "已将启动透明度设为 {{percent}}%",
+                                                        &[("percent", &next_o.to_string())],
+                                                    ),
                                                     "window_manager",
                                                     cx,
                                                 );
                                             })),
                                         )
-                                        .child(micro_tag(format!("{opa_pct}%"), opa_pct < 100, pal))
+                                        .child(micro_tag(
+                                            ltr_isolate(&format!("{opa_pct}%")).to_string(),
+                                            opa_pct < 100,
+                                            pal,
+                                        ))
                                         .child(
                                             std_button(
                                                 SharedString::from(format!("ws-ed-oinc-{ai}")),
@@ -3075,7 +3279,10 @@ impl SettingsAppView {
                                                 this.invoke_host_action_and_refresh(
                                                     "windowManager.updateSettings",
                                                     json!({ "settings": { "workspaces": { "items": next } } }),
-                                                    format!("已将启动透明度设为 {next_o}%"),
+                                                    i18n::tr_zh_fmt_str(
+                                                        "已将启动透明度设为 {{percent}}%",
+                                                        &[("percent", &next_o.to_string())],
+                                                    ),
                                                     "window_manager",
                                                     cx,
                                                 );
@@ -3085,7 +3292,7 @@ impl SettingsAppView {
                         )
                         // 行 3：精确窗口坐标微调 (左 / 顶 / 宽 / 高)
                         .child(
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .min_w_0()
                                 .gap(px(10.0))
@@ -3096,21 +3303,22 @@ impl SettingsAppView {
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
-                                        .child("窗口坐标"),
+                                        .child(i18n::tr_zh("窗口坐标")),
                                 )
-                                .child(build_coord_stepper("x", "左", rect_x, 20, -15360, 15360, cx))
-                                .child(build_coord_stepper("y", "顶", rect_y, 20, -8640, 8640, cx))
-                                .child(build_coord_stepper("w", "宽", rect_w, 40, 160, 15360, cx))
-                                .child(build_coord_stepper("h", "高", rect_h, 40, 120, 8640, cx)),
+                                .child(build_coord_stepper("x", i18n::tr_zh_str("左"), rect_x, 20, -15360, 15360, cx))
+                                .child(build_coord_stepper("y", i18n::tr_zh_str("顶"), rect_y, 20, -8640, 8640, cx))
+                                .child(build_coord_stepper("w", i18n::tr_zh_str("宽"), rect_w, 40, 160, 15360, cx))
+                                .child(build_coord_stepper("h", i18n::tr_zh_str("高"), rect_h, 40, 120, 8640, cx)),
                         )
                         // 行 4：启动命令行参数 + 保存
                         .when_some(arg_inp_opt, |box_col, inp| {
                             let inp_for_save = inp.clone();
                             box_col.child(
-                                h_flex()
+                                h_dir()
                                     .w_full()
                                     .min_w_0()
                                     .gap(px(8.0))
+                                    .flex_wrap()
                                     .items_center()
                                     .child(
                                         div()
@@ -3118,18 +3326,18 @@ impl SettingsAppView {
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
-                                            .child("启动参数"),
+                                            .child(i18n::tr_zh("启动参数")),
                                     )
                                     .child(
                                         div()
                                             .flex_1()
-                                            .min_w_0()
+                                            .min_w(px(160.0))
                                             .child(Input::new(&inp).cleanable(true)),
                                     )
                                     .child(
                                         std_button(
                                             SharedString::from(format!("ws-ed-arg-save-{ai}")),
-                                            "保存",
+                                            i18n::tr_zh("保存"),
                                             BTN_H_COMPACT,
                                         )
                                         .flex_shrink_0()
@@ -3152,7 +3360,7 @@ impl SettingsAppView {
                                             this.invoke_host_action_and_refresh(
                                                 "windowManager.updateSettings",
                                                 json!({ "settings": { "workspaces": { "items": next } } }),
-                                                "已保存该应用启动参数",
+                                                i18n::tr_zh_str("已保存该应用启动参数"),
                                                 "window_manager",
                                                 cx,
                                             );
@@ -3233,14 +3441,15 @@ impl SettingsAppView {
         // 1. 功能头卡
         let head_card = elevated_card(pal).child(wm_feature_header_row(
             "sparkles",
-            "Quick Switch 窗口速切中枢",
-            "自由缩放的双栏 Alt+Tab 切窗器，支持 60FPS DWM 实景预览、中文拼音首字母筛选、1-9 直达与独立同应用 Alt+` 速切",
-            h_flex()
+            i18n::tr_zh("Quick Switch 窗口速切中枢"),
+            i18n::tr_zh("自由缩放的双栏 Alt+Tab 切窗器，支持 60FPS DWM 实景预览、中文拼音首字母筛选、1-9 直达与独立同应用 Alt+` 速切"),
+            h_dir()
                 .flex_shrink_0()
+                .flex_wrap()
                 .gap(px(10.0))
                 .items_center()
                 .child(
-                    std_button("qs-try-now", "立即体验", BTN_H_COMPACT)
+                    std_button("qs-try-now", i18n::tr_zh("立即体验"), BTN_H_COMPACT)
                         .flex_shrink_0()
                         .outline()
                         .disabled(!qs_enabled || !exe_available)
@@ -3249,7 +3458,7 @@ impl SettingsAppView {
                             this.invoke_host_action(
                                 "windowManager.execAction",
                                 json!({ "action": canonical_wm_action("open_quick_switch") }),
-                                "已呼出 Quick Switch 窗口速切面板".into(),
+                                i18n::tr_zh_str("已呼出 Quick Switch 窗口速切面板"),
                                 cx,
                             );
                         })),
@@ -3271,7 +3480,7 @@ impl SettingsAppView {
             .w_full()
             .min_w_0()
             .gap(px(8.0))
-            .child(section_heading("切换模式（双独立轨道）", pal))
+            .child(section_heading(i18n::tr_zh_str("切换模式（双独立轨道）"), pal).text_start_dir())
             .child(
                 elevated_card(pal)
                     .overflow_hidden()
@@ -3279,13 +3488,14 @@ impl SettingsAppView {
                     .when_some(row_same, |c, r| c.child(r))
                     // 同应用速切快捷键紧贴在同应用开关下方，清晰成组
                     .when(qs_enabled && same_app_enabled, |card| {
+                        let rtl = is_rtl();
                         card.child(
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .min_w_0()
                                 .relative()
-                                .pl(px(26.0))
-                                .pr(px(16.0))
+                                .pl(px(if rtl { 16.0 } else { 26.0 }))
+                                .pr(px(if rtl { 26.0 } else { 16.0 }))
                                 .py(px(11.0))
                                 .border_t_1()
                                 .border_color(pal.divider)
@@ -3296,7 +3506,8 @@ impl SettingsAppView {
                                 .child(
                                     div()
                                         .absolute()
-                                        .left(px(14.0))
+                                        .when(rtl, |d| d.right(px(14.0)))
+                                        .when(!rtl, |d| d.left(px(14.0)))
                                         .top(px(8.0))
                                         .bottom(px(8.0))
                                         .w(px(2.0))
@@ -3307,24 +3518,29 @@ impl SettingsAppView {
                                     v_flex()
                                         .flex_1()
                                         .min_w(px(180.0))
+                                        .items_start_dir()
                                         .gap(px(2.0))
                                         .child(
                                             div()
+                                                .w_full()
+                                                .text_start_dir()
                                                 .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
-                                                .child("同应用窗口速切快捷键"),
+                                                .child(i18n::tr_zh("同应用窗口速切快捷键")),
                                         )
                                         .child(
                                             div()
+                                                .w_full()
+                                                .text_start_dir()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
-                                                .child("仅在当前软件的多个窗口之间极速轮换（默认 Alt+`），点击右侧键帽槽即可重录"),
+                                                .child(i18n::tr_zh("仅在当前软件的多个窗口之间极速轮换（默认 Alt+`），点击右侧键帽槽即可重录")),
                                         ),
                                 )
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .flex_shrink_0()
                                         .gap(px(6.0))
                                         .items_center()
@@ -3336,7 +3552,7 @@ impl SettingsAppView {
                                                 pal,
                                             )
                                             .tooltip(|w, cx| {
-                                                Tooltip::new("点击录制或修改同应用窗口速切快捷键 (Esc 取消)")
+                                                Tooltip::new(i18n::tr_zh("点击录制或修改同应用窗口速切快捷键 (Esc 取消)"))
                                                     .build(w, cx)
                                             })
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -3353,10 +3569,10 @@ impl SettingsAppView {
                                                 }
                                             }))
                                             .child(if same_app_rec {
-                                                hotkey_recording_prompt("请按键... (Esc)", pal)
+                                                wm_hotkey_recording_prompt(i18n::tr_zh("请按键... (Esc)"), pal)
                                                     .into_any_element()
                                             } else if same_app_combo.trim().is_empty() {
-                                                hotkey_empty_prompt("未绑定 · 点击录制", pal)
+                                                wm_hotkey_empty_prompt(i18n::tr_zh("未绑定 · 点击录制"), pal)
                                                     .into_any_element()
                                             } else {
                                                 kbd_combo(&same_app_combo, pal).into_any_element()
@@ -3367,7 +3583,7 @@ impl SettingsAppView {
                                                 icon_button(
                                                     "wm-qs-sameapp-hk-clr",
                                                     "x",
-                                                    "清空同应用速切快捷键",
+                                                    i18n::tr_zh("清空同应用速切快捷键"),
                                                     BTN_H_COMPACT,
                                                 )
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -3381,7 +3597,7 @@ impl SettingsAppView {
             );
 
         // 3. 预览、范围与窗口几何（含内联「重置位置」的记住尺寸行）
-        let remember_bounds_row = h_flex()
+        let remember_bounds_row = h_dir()
             .w_full()
             .min_w_0()
             .px(px(16.0))
@@ -3397,18 +3613,22 @@ impl SettingsAppView {
                 v_flex()
                     .flex_1()
                     .min_w(px(180.0))
+                    .items_start_dir()
                     .gap(px(2.0))
                     .child(
-                        h_flex()
+                        h_dir()
+                            .w_full()
+                            .min_w_0()
                             .gap(px(6.0))
                             .items_center()
                             .flex_wrap()
                             .child(
                                 div()
+                                    .text_start_dir()
                                     .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
-                                    .child("记住切窗面板拖拽尺寸与位置"),
+                                    .child(i18n::tr_zh("记住切窗面板拖拽尺寸与位置")),
                             )
                             .when(!qs_enabled, |r| {
                                 r.child(
@@ -3422,26 +3642,29 @@ impl SettingsAppView {
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
-                                        .child("需先启用 Quick Switch 窗口速切"),
+                                        .child(i18n::tr_zh("需先启用 Quick Switch 窗口速切")),
                                 )
                             }),
                     )
                     .child(
                         div()
+                            .w_full()
+                            .text_start_dir()
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
-                            .child("保留手动拖拽调整后的面板位置、宽高与左右预览分栏比例"),
+                            .child(i18n::tr_zh("保留手动拖拽调整后的面板位置、宽高与左右预览分栏比例")),
                     ),
             )
             .child(
-                h_flex()
+                h_dir()
                     .flex_shrink_0()
+                    .flex_wrap()
                     .gap(px(8.0))
                     .items_center()
                     .when(!qs_enabled, |r| r.opacity(0.45))
                     .child(
-                        std_button("qs-reset-bounds", "重置位置", BTN_H_COMPACT)
+                        std_button("qs-reset-bounds", i18n::tr_zh("重置位置"), BTN_H_COMPACT)
                             .flex_shrink_0()
                             .ghost()
                             .disabled(!qs_enabled)
@@ -3465,7 +3688,7 @@ impl SettingsAppView {
                                 this.invoke_host_action_and_refresh(
                                     "windowManager.updateSettings",
                                     json!({ "settings": { "quickSwitch": next_qs } }),
-                                    "已重置 Quick Switch 面板位置、尺寸与默认分栏比例",
+                                    i18n::tr_zh_str("已重置 Quick Switch 面板位置、尺寸与默认分栏比例"),
                                     "window_manager",
                                     cx,
                                 );
@@ -3485,7 +3708,7 @@ impl SettingsAppView {
             .w_full()
             .min_w_0()
             .gap(px(8.0))
-            .child(section_heading("预览、范围与窗口几何", pal))
+            .child(section_heading(i18n::tr_zh_str("预览、范围与窗口几何"), pal).text_start_dir())
             .child(
                 elevated_card(pal)
                     .overflow_hidden()
@@ -3494,39 +3717,40 @@ impl SettingsAppView {
             );
 
         // 4. 底部切窗器内高频快捷键速查表（9 枚实体键帽）
-        let qs_shortcuts: &[(&str, &str)] = &[
-            ("F4", "关闭"),
-            ("F5", "最小化"),
-            ("F6", "最大化"),
-            ("F7", "还原"),
-            ("F8", "结束进程"),
-            ("F9", "新建实例"),
-            ("P", "置顶"),
-            ("Z", "下一分区"),
-            ("T", "托盘收纳 / 弹出"),
+        let qs_shortcuts = [
+            ("F4", i18n::tr_zh("关闭")),
+            ("F5", i18n::tr_zh("最小化")),
+            ("F6", i18n::tr_zh("最大化")),
+            ("F7", i18n::tr_zh("还原")),
+            ("F8", i18n::tr_zh("结束进程")),
+            ("F9", i18n::tr_zh("新建实例")),
+            ("P", i18n::tr_zh("置顶")),
+            ("Z", i18n::tr_zh("下一分区")),
+            ("T", i18n::tr_zh("托盘收纳 / 弹出")),
         ];
         let cheatsheet_card = elevated_card(pal)
             .p(px(14.0))
             .gap(px(10.0))
             .child(
-                h_flex()
+                h_dir()
                     .gap(px(6.0))
                     .items_center()
-                    .child(lucide_svg("keyboard", 14.5).text_color(pal.accent_text))
+                    .child(lucide_svg("keyboard", 14.5).flex_shrink_0().text_color(pal.accent_text))
                     .child(
                         div()
+                            .text_start_dir()
                             .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
-                            .child("切窗面板内快捷操作速查"),
+                            .child(i18n::tr_zh("切窗面板内快捷操作速查")),
                     ),
             )
             .child(
-                h_flex()
+                h_dir()
                     .gap(px(8.0))
                     .flex_wrap()
-                    .children(qs_shortcuts.iter().map(|(k, desc)| {
-                        h_flex()
+                    .children(qs_shortcuts.into_iter().map(|(k, desc)| {
+                        h_dir()
                             .px(px(9.0))
                             .py(px(5.0))
                             .rounded(px(R_CONTROL))
@@ -3535,13 +3759,13 @@ impl SettingsAppView {
                             .border_color(pal.border_hairline)
                             .gap(px(6.0))
                             .items_center()
-                            .child(kbd_cap(*k, pal))
+                            .child(kbd_cap(k, pal))
                             .child(
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
-                                    .child(*desc),
+                                    .child(desc),
                             )
                     })),
             );
@@ -3678,14 +3902,15 @@ impl SettingsAppView {
             .overflow_hidden()
             .child(wm_feature_header_row(
                 "pin",
-                "窗口置顶 (Always on Top)",
-                "一键将任意窗口钉在最前方，支持彩色高亮识别边框清晰区分置顶态",
-                h_flex()
+                i18n::tr_zh("窗口置顶 (Always on Top)"),
+                i18n::tr_zh("一键将任意窗口钉在最前方，支持彩色高亮识别边框清晰区分置顶态"),
+                h_dir()
                     .flex_shrink_0()
+                    .flex_wrap()
                     .gap(px(8.0))
                     .items_center()
                     .child(
-                        std_button("wm-qa-aot", "切换置顶", BTN_H_COMPACT)
+                        std_button("wm-qa-aot", i18n::tr_zh("切换置顶"), BTN_H_COMPACT)
                             .flex_shrink_0()
                             .ghost()
                             .disabled(!aot_en || !exe_available)
@@ -3694,7 +3919,7 @@ impl SettingsAppView {
                                 this.invoke_host_action(
                                     "windowManager.execAction",
                                     json!({ "action": "toggle_always_on_top" }),
-                                    "已执行窗口置顶切换".into(),
+                                    i18n::tr_zh_str("已执行窗口置顶切换"),
                                     cx,
                                 );
                             })),
@@ -3713,7 +3938,7 @@ impl SettingsAppView {
             .children(aot_rows)
             .when(aot_en && aot_show_border, |card| {
                 card.child(
-                    h_flex()
+                    h_dir()
                         .w_full()
                         .min_w_0()
                         .px(px(16.0))
@@ -3726,12 +3951,15 @@ impl SettingsAppView {
                         .flex_wrap()
                         .gap(px(8.0))
                         .child(
-                            h_flex()
+                            h_dir()
                                 .gap(px(7.0))
                                 .items_center()
+                                .flex_1()
+                                .min_w(px(160.0))
                                 .child(
                                     div()
                                         .size(px(12.0))
+                                        .flex_shrink_0()
                                         .rounded(px(99.0))
                                         .bg(calibrated_rgb(aot_col_hex))
                                         .border_1()
@@ -3739,18 +3967,22 @@ impl SettingsAppView {
                                 )
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .text_start_dir()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
-                                        .child(format!(
-                                            "当前置顶边框样式：{} · {}px",
-                                            aot_col.to_uppercase(),
-                                            aot_w
+                                        .child(i18n::tr_zh_fmt(
+                                            "当前置顶边框样式：{{color}} · {{width}}px",
+                                            &[
+                                                ("color", &aot_col.to_uppercase()),
+                                                ("width", &aot_w.to_string()),
+                                            ],
                                         )),
                                 ),
                         )
                         .child(
-                            std_button("wm-prev-aot-border", "实时预览置顶边框", BTN_H_COMPACT)
+                            std_button("wm-prev-aot-border", i18n::tr_zh("实时预览置顶边框"), BTN_H_COMPACT)
                                 .flex_shrink_0()
                                 .outline()
                                 .icon(t3k_btn_icon("eye"))
@@ -3762,7 +3994,7 @@ impl SettingsAppView {
                                             "borderColor": aot_col_prev,
                                             "borderWidth": aot_w,
                                         }),
-                                        "已在当前窗口实时演示置顶边框效果".into(),
+                                        i18n::tr_zh_str("已在当前窗口实时演示置顶边框效果"),
                                         cx,
                                     );
                                 })),
@@ -3775,14 +4007,15 @@ impl SettingsAppView {
             .overflow_hidden()
             .child(wm_feature_header_row(
                 "eye",
-                "窗口透明度 (Window Opacity)",
-                "通过热键或悬停窗口标题栏滚动滚轮，实时调节半透明对比参考",
-                h_flex()
+                i18n::tr_zh("窗口透明度 (Window Opacity)"),
+                i18n::tr_zh("通过热键或悬停窗口标题栏滚动滚轮，实时调节半透明对比参考"),
+                h_dir()
                     .flex_shrink_0()
+                    .flex_wrap()
                     .gap(px(8.0))
                     .items_center()
                     .child(
-                        std_button("wm-qa-opareset", "重置透明度", BTN_H_COMPACT)
+                        std_button("wm-qa-opareset", i18n::tr_zh("重置透明度"), BTN_H_COMPACT)
                             .flex_shrink_0()
                             .ghost()
                             .disabled(!opa_en || !exe_available)
@@ -3791,7 +4024,7 @@ impl SettingsAppView {
                                 this.invoke_host_action(
                                     "windowManager.execAction",
                                     json!({ "action": "opacity_reset" }),
-                                    "已重置前台窗口不透明度为 100%".into(),
+                                    i18n::tr_zh_str("已重置前台窗口不透明度为 100%"),
                                     cx,
                                 );
                             })),
@@ -3817,8 +4050,8 @@ impl SettingsAppView {
             .overflow_hidden()
             .child(wm_feature_header_row(
                 "mouse-pointer-click",
-                "任意位置拖拽与缩放 (Alt-Drag)",
-                "按住修饰键在窗口任意位置左键拖拽移动，右键从最近边角缩放窗口尺寸",
+                i18n::tr_zh("任意位置拖拽与缩放 (Alt-Drag)"),
+                i18n::tr_zh("按住修饰键在窗口任意位置左键拖拽移动，右键从最近边角缩放窗口尺寸"),
                 Switch::new("wm-util-sw-altdrag")
                     .checked(altdrag_en)
                     .disabled(!exe_available)
@@ -3840,7 +4073,7 @@ impl SettingsAppView {
                         .border_color(pal.divider)
                         .gap(px(10.0))
                         .child(
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .min_w_0()
                                 .items_center()
@@ -3851,29 +4084,34 @@ impl SettingsAppView {
                                     v_flex()
                                         .flex_1()
                                         .min_w(px(180.0))
+                                        .items_start_dir()
                                         .gap(px(2.0))
                                         .child(
                                             div()
+                                                .w_full()
+                                                .text_start_dir()
                                                 .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
-                                                .child(format!(
-                                                    "排除应用名单 ({})",
-                                                    altdrag_excluded_apps.len()
+                                                .child(i18n::tr_zh_fmt(
+                                                    "排除应用名单 ({{count}})",
+                                                    &[("count", &altdrag_excluded_apps.len().to_string())],
                                                 )),
                                         )
                                         .child(
                                             div()
+                                                .w_full()
+                                                .text_start_dir()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
-                                                .child("在 Blender / CAD / Figma / 游戏等需要原生 Alt+拖拽 的软件中自动放行"),
+                                                .child(i18n::tr_zh("在 Blender / CAD / Figma / 游戏等需要原生 Alt+拖拽 的软件中自动放行")),
                                         ),
                                 )
                                 .child(
                                     std_button(
                                         "wm-altdrag-excl-pick",
-                                        "从屏幕抓取 / 选择应用",
+                                        i18n::tr_zh("从屏幕抓取 / 选择应用"),
                                         BTN_H_COMPACT,
                                     )
                                     .flex_shrink_0()
@@ -3882,25 +4120,26 @@ impl SettingsAppView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_window_picker_modal(
                                             "wm_altdrag_excl",
-                                            "选择 Alt 拖拽排除应用",
+                                            i18n::tr_zh_str("选择 Alt 拖拽排除应用"),
                                             cx,
                                         );
                                     })),
                                 ),
                         )
                         .child(
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .min_w_0()
+                                .flex_wrap()
                                 .gap(px(8.0))
                                 .child(
                                     div()
                                         .flex_1()
-                                        .min_w_0()
+                                        .min_w(px(180.0))
                                         .child(Input::new(wm_altdrag_excl_inp).cleanable(true)),
                                 )
                                 .child(
-                                    std_button("wm-altdrag-excl-add", "添加排除", BTN_H_STANDARD)
+                                    std_button("wm-altdrag-excl-add", i18n::tr_zh("添加排除"), BTN_H_STANDARD)
                                         .flex_shrink_0()
                                         .outline()
                                         .icon(t3k_btn_icon("plus"))
@@ -3910,7 +4149,7 @@ impl SettingsAppView {
                                             );
                                             if norm.is_empty() {
                                                 this.toast_text = Some((
-                                                    "请输入要排除的进程名（如 blender.exe）".into(),
+                                                    i18n::tr_zh_str("请输入要排除的进程名（如 blender.exe）"),
                                                     true,
                                                 ));
                                                 cx.notify();
@@ -3934,7 +4173,7 @@ impl SettingsAppView {
                                             this.invoke_host_action_and_refresh(
                                                 "windowManager.updateSettings",
                                                 json!({ "settings": { "altDrag": { "excludedApps": next } } }),
-                                                "已更新 Alt 拖拽排除应用名单",
+                                                i18n::tr_zh_str("已更新 Alt 拖拽排除应用名单"),
                                                 "window_manager",
                                                 cx,
                                             );
@@ -3943,7 +4182,7 @@ impl SettingsAppView {
                         )
                         .when(!altdrag_excluded_apps.is_empty(), |box_col| {
                             box_col.child(
-                                h_flex()
+                                h_dir()
                                     .w_full()
                                     .min_w_0()
                                     .gap(px(6.0))
@@ -3952,10 +4191,10 @@ impl SettingsAppView {
                                         |(i, app)| {
                                             let app_rm = app.clone();
                                             let list_now = alt_excl_all.clone();
-                                            h_flex()
+                                            h_dir()
                                                 .h(px(26.0))
-                                                .pl(px(8.0))
-                                                .pr(px(4.0))
+                                                .pl(px(if is_rtl() { 4.0 } else { 8.0 }))
+                                                .pr(px(if is_rtl() { 8.0 } else { 4.0 }))
                                                 .gap(px(5.0))
                                                 .items_center()
                                                 .rounded(px(R_CONTROL))
@@ -3972,7 +4211,7 @@ impl SettingsAppView {
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_primary)
-                                                        .child(app.clone()),
+                                                        .child(ltr_isolate(app)),
                                                 )
                                                 .child(
                                                     icon_button(
@@ -3980,7 +4219,7 @@ impl SettingsAppView {
                                                             "wm-altdrag-excl-del-{i}"
                                                         )),
                                                         "x",
-                                                        "移除排除应用",
+                                                        i18n::tr_zh("移除排除应用"),
                                                         20.0,
                                                     )
                                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -4000,7 +4239,7 @@ impl SettingsAppView {
                                                         this.invoke_host_action_and_refresh(
                                                             "windowManager.updateSettings",
                                                             json!({ "settings": { "altDrag": { "excludedApps": next } } }),
-                                                            "已从 Alt 拖拽排除名单移除该应用",
+                                                            i18n::tr_zh_str("已从 Alt 拖拽排除名单移除该应用"),
                                                             "window_manager",
                                                             cx,
                                                         );
@@ -4020,8 +4259,8 @@ impl SettingsAppView {
             .overflow_hidden()
             .child(wm_feature_header_row(
                 "crosshair",
-                "活动窗口焦点高亮边框 (Focus Border)",
-                "多屏密集办公时，为当前键盘焦点所在活动窗口绘制清晰克制的强调色外框",
+                i18n::tr_zh("活动窗口焦点高亮边框 (Focus Border)"),
+                i18n::tr_zh("多屏密集办公时，为当前键盘焦点所在活动窗口绘制清晰克制的强调色外框"),
                 Switch::new("wm-util-sw-focus")
                     .checked(focus_en)
                     .disabled(!exe_available)
@@ -4034,7 +4273,7 @@ impl SettingsAppView {
             .children(focus_rows)
             .when(focus_en, |card| {
                 card.child(
-                    h_flex()
+                    h_dir()
                         .w_full()
                         .min_w_0()
                         .px(px(16.0))
@@ -4047,12 +4286,15 @@ impl SettingsAppView {
                         .flex_wrap()
                         .gap(px(8.0))
                         .child(
-                            h_flex()
+                            h_dir()
                                 .gap(px(7.0))
                                 .items_center()
+                                .flex_1()
+                                .min_w(px(160.0))
                                 .child(
                                     div()
                                         .size(px(12.0))
+                                        .flex_shrink_0()
                                         .rounded(px(99.0))
                                         .bg(calibrated_rgb(focus_col_hex))
                                         .border_1()
@@ -4060,19 +4302,23 @@ impl SettingsAppView {
                                 )
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .text_start_dir()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
-                                        .child(format!(
-                                            "当前焦点边框：{} · {}px · 圆角 {}px",
-                                            focus_col.to_uppercase(),
-                                            focus_w,
-                                            focus_rad
+                                        .child(i18n::tr_zh_fmt(
+                                            "当前焦点边框：{{color}} · {{width}}px · 圆角 {{radius}}px",
+                                            &[
+                                                ("color", &focus_col.to_uppercase()),
+                                                ("width", &focus_w.to_string()),
+                                                ("radius", &focus_rad.to_string()),
+                                            ],
                                         )),
                                 ),
                         )
                         .child(
-                            std_button("wm-prev-focus-border", "实时预览焦点边框", BTN_H_COMPACT)
+                            std_button("wm-prev-focus-border", i18n::tr_zh("实时预览焦点边框"), BTN_H_COMPACT)
                                 .flex_shrink_0()
                                 .outline()
                                 .icon(t3k_btn_icon("sparkles"))
@@ -4085,7 +4331,7 @@ impl SettingsAppView {
                                             "borderWidth": focus_w,
                                             "cornerRadius": focus_rad,
                                         }),
-                                        "已在当前窗口实时演示焦点高亮边框效果".into(),
+                                        i18n::tr_zh_str("已在当前窗口实时演示焦点高亮边框效果"),
                                         cx,
                                     );
                                 })),
@@ -4098,8 +4344,8 @@ impl SettingsAppView {
             .overflow_hidden()
             .child(wm_feature_header_row(
                 "monitor",
-                "多屏协同与托盘收纳 (Multi-Monitor & Tray)",
-                "新窗口居中于鼠标所在屏、跨屏快速抛窗、任意窗口收纳至托盘以及屏外窗口一键救援",
+                i18n::tr_zh("多屏协同与托盘收纳 (Multi-Monitor & Tray)"),
+                i18n::tr_zh("新窗口居中于鼠标所在屏、跨屏快速抛窗、任意窗口收纳至托盘以及屏外窗口一键救援"),
                 Switch::new("wm-util-sw-mm")
                     .checked(mm_en)
                     .disabled(!exe_available)
@@ -4112,7 +4358,7 @@ impl SettingsAppView {
             .children(mm_rows)
             .when(mm_en, |card| {
                 card.child(
-                    h_flex()
+                    h_dir()
                         .w_full()
                         .min_w_0()
                         .px(px(16.0))
@@ -4122,7 +4368,7 @@ impl SettingsAppView {
                         .gap(px(8.0))
                         .flex_wrap()
                         .child(
-                            std_button("wm-qa-nextmon", "移至下一显示器", BTN_H_COMPACT)
+                            std_button("wm-qa-nextmon", i18n::tr_zh("移至下一显示器"), BTN_H_COMPACT)
                                 .flex_shrink_0()
                                 .outline()
                                 .icon(t3k_btn_icon("monitor"))
@@ -4130,13 +4376,13 @@ impl SettingsAppView {
                                     this.invoke_host_action(
                                         "windowManager.execAction",
                                         json!({ "action": "move_next_monitor" }),
-                                        "已将窗口移至下一台显示器".into(),
+                                        i18n::tr_zh_str("已将窗口移至下一台显示器"),
                                         cx,
                                     );
                                 })),
                         )
                         .child(
-                            std_button("wm-qa-nextzone", "移至下一分屏分区", BTN_H_COMPACT)
+                            std_button("wm-qa-nextzone", i18n::tr_zh("移至下一分屏分区"), BTN_H_COMPACT)
                                 .flex_shrink_0()
                                 .outline()
                                 .icon(t3k_btn_icon("layout-grid"))
@@ -4144,13 +4390,13 @@ impl SettingsAppView {
                                     this.invoke_host_action(
                                         "windowManager.execAction",
                                         json!({ "action": "move_next_zone" }),
-                                        "已将窗口移至下一个分屏分区".into(),
+                                        i18n::tr_zh_str("已将窗口移至下一个分屏分区"),
                                         cx,
                                     );
                                 })),
                         )
                         .child(
-                            std_button("wm-qa-rescue", "救援屏外失踪窗口", BTN_H_COMPACT)
+                            std_button("wm-qa-rescue", i18n::tr_zh("救援屏外失踪窗口"), BTN_H_COMPACT)
                                 .flex_shrink_0()
                                 .outline()
                                 .icon(t3k_btn_icon("rotate-ccw"))
@@ -4158,13 +4404,13 @@ impl SettingsAppView {
                                     this.invoke_host_action(
                                         "windowManager.execAction",
                                         json!({ "action": "rescue_offscreen" }),
-                                        "已将全部屏外窗口拉回当前可见显示器".into(),
+                                        i18n::tr_zh_str("已将全部屏外窗口拉回当前可见显示器"),
                                         cx,
                                     );
                                 })),
                         )
                         .child(
-                            std_button("wm-qa-restore-tray", "还原全部托盘窗口", BTN_H_COMPACT)
+                            std_button("wm-qa-restore-tray", i18n::tr_zh("还原全部托盘窗口"), BTN_H_COMPACT)
                                 .flex_shrink_0()
                                 .outline()
                                 .icon(t3k_btn_icon("app-window"))
@@ -4172,7 +4418,7 @@ impl SettingsAppView {
                                     this.invoke_host_action(
                                         "windowManager.execAction",
                                         json!({ "action": "restore_all_tray" }),
-                                        "已还原全部收纳到托盘的窗口".into(),
+                                        i18n::tr_zh_str("已还原全部收纳到托盘的窗口"),
                                         cx,
                                     );
                                 })),
@@ -4210,7 +4456,7 @@ impl SettingsAppView {
             let target_id = format!("wm-hk:{hk_key}");
             let is_rec = cur_rec_target == target_id;
 
-            h_flex()
+            h_dir()
                 .flex_1()
                 .min_w_0()
                 .min_h(px(42.0))
@@ -4223,19 +4469,22 @@ impl SettingsAppView {
                 .when(!feat_active && !is_rec, |el| el.opacity(0.62))
                 .items_center()
                 .justify_between()
+                .flex_wrap()
                 .gap(px(8.0))
                 .child(
                     truncated_text_with_tooltip(
                         SharedString::from(format!("wm-hk-lbl-{hi}")),
-                        hk_label,
+                        i18n::tr_zh_str(hk_label),
                         12.4,
                         FontWeight::MEDIUM,
                         pal.text_primary,
                     )
-                    .flex_1(),
+                    .text_start_dir()
+                    .flex_1()
+                    .min_w(px(110.0)),
                 )
                 .child(
-                    h_flex()
+                    h_dir()
                         .flex_shrink_0()
                         .gap(px(4.0))
                         .items_center()
@@ -4247,7 +4496,7 @@ impl SettingsAppView {
                                 pal,
                             )
                             .tooltip(|w, cx| {
-                                Tooltip::new("点击录制或修改快捷键 (Esc 取消)").build(w, cx)
+                                Tooltip::new(i18n::tr_zh("点击录制或修改快捷键 (Esc 取消)")).build(w, cx)
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let tid = format!("wm-hk:{hk_key}");
@@ -4258,9 +4507,11 @@ impl SettingsAppView {
                                 }
                             }))
                             .child(if is_rec {
-                                hotkey_recording_prompt("请按键... (Esc)", pal).into_any_element()
+                                wm_hotkey_recording_prompt(i18n::tr_zh("请按键... (Esc)"), pal)
+                                    .into_any_element()
                             } else if cur_combo.trim().is_empty() {
-                                hotkey_empty_prompt("未绑定", pal).into_any_element()
+                                wm_hotkey_empty_prompt(i18n::tr_zh("未绑定"), pal)
+                                    .into_any_element()
                             } else {
                                 kbd_combo(&cur_combo, pal).into_any_element()
                             }),
@@ -4270,7 +4521,7 @@ impl SettingsAppView {
                                 icon_button(
                                     SharedString::from(format!("wm-hk-clr-{hi}")),
                                     "x",
-                                    "清空快捷键",
+                                    i18n::tr_zh("清空快捷键"),
                                     24.0,
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -4290,7 +4541,7 @@ impl SettingsAppView {
             }
         } else {
             for (row_idx, chunk) in WM_HOTKEY_GRID_SPECS.chunks(2).enumerate() {
-                let mut row_flex = h_flex().w_full().min_w_0().gap(px(10.0));
+                let mut row_flex = h_dir().w_full().min_w_0().gap(px(10.0));
                 for (offset, &(hk_key, feat_key, hk_label, hk_dft)) in chunk.iter().enumerate() {
                     let hi = row_idx * 2 + offset;
                     row_flex = row_flex.child(build_hk_cell(
@@ -4308,7 +4559,7 @@ impl SettingsAppView {
             .w_full()
             .min_w_0()
             .gap(px(8.0))
-            .child(section_heading("窗口管理快捷键", pal))
+            .child(section_heading(i18n::tr_zh_str("窗口管理快捷键"), pal).text_start_dir())
             .child(
                 elevated_card(pal)
                     .p(px(14.0))

@@ -16,13 +16,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar, ScrollbarPlacement};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, TitleBar};
@@ -36,13 +36,14 @@ use gpui_kit::{
 use serde_json::{json, Value};
 use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
 use tools3000_settings_model::{
-    build_domain_update_rpc_with_context, count_modified_settings, default_active_plugins,
-    default_sub_tab, default_value, evaluate_dependency, find_page_by_id,
-    float_stepper_from_hundredths, float_stepper_to_hundredths, hotkey_supports_app_exclusion,
-    is_modified, is_page_visible_in_sidebar, is_setting_locked, normalize_plugin_id,
-    normalize_setting_value, plugin_id_for_master_toggle, query_settings, resolve_domain_value,
-    resolve_hotkey_display_name, write_dotted_value, ControlKind, DependencyEval, PageCategory,
-    QueryFilter, SettingDef, SettingsI18n, SettingsViewMode, PAGES, PAGE_TABS,
+    action_label_en, build_domain_update_rpc_with_context, count_modified_settings,
+    default_active_plugins, default_sub_tab, default_value, evaluate_dependency,
+    evaluate_dependency_hints, find_page_by_id, float_stepper_from_hundredths,
+    float_stepper_to_hundredths, hotkey_supports_app_exclusion, is_modified,
+    is_page_visible_in_sidebar, is_setting_locked, normalize_plugin_id, normalize_setting_value,
+    plugin_id_for_master_toggle, query_settings, resolve_domain_value,
+    resolve_hotkey_display_name_i18n, write_dotted_value, ControlKind, DependencyEval,
+    PageCategory, QueryFilter, SettingDef, SettingsViewMode, PAGES, PAGE_TABS,
 };
 use tools3000_todo_engine::{
     detect_microsoft_todo_local_dbs, import_from_file, import_from_microsoft_todo_sqlite,
@@ -51,10 +52,11 @@ use tools3000_todo_engine::{
 
 use crate::assets_icons::{lucide_svg, nav_icon_name};
 use crate::host_router::is_ipc_connected;
+use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::ipc_errors::friendly_backend_error;
 use crate::theme_bridge::{
     apply_gpui_theme, current_surface_material, detect_system_dark_mode, normalize_accent_id,
-    set_current_surface_material, GpuiPalette, SurfaceMaterial,
+    set_current_surface_material, sync_theme_font_for_current_locale, GpuiPalette, SurfaceMaterial,
 };
 use crate::ui_primitives::{
     animated_page_enter, clear_search_capsule, desktop_status_bar, elevated_card, flat_divider,
@@ -82,7 +84,7 @@ mod pages_control;
 #[path = "settings_pages_wm_tabs.rs"]
 mod pages_wm_tabs;
 
-use self::settings_topbar::TopBarPopover;
+use self::settings_topbar::{localized_material_label, TopBarPopover};
 
 /// 对标 WebView2 `--surface-sheen`：在设置主内容纸张左上角渲染极轻柔主题色径向微光（零位图开销）
 fn paper_ambient_sheen(pal: GpuiPalette) -> AnyElement {
@@ -143,6 +145,29 @@ pub(super) const COLOR_PICKER_SWATCHES: &[(&str, &str, u32)] = &[
     ("#111827", "曜石黑", 0x111827),
 ];
 
+/// 返回色板预设的当前语种名称（支持 16 语种词典 + 英文回退）
+pub(super) fn localized_color_swatch_name(hex_val: &str, name_zh: &str) -> SharedString {
+    let en = match hex_val {
+        "auto" => "Follow Theme",
+        "#3B82F6" => "Ocean Blue",
+        "#06B6D4" => "Glacier Cyan",
+        "#8B5CF6" => "Aurora Violet",
+        "#10B981" => "Emerald Green",
+        "#F59E0B" => "Amber Orange",
+        "#F43F5E" => "Crimson Rose",
+        "#FFFFFF" => "Pure White",
+        "#111827" => "Obsidian Black",
+        _ => name_zh,
+    };
+    i18n::t_or("", name_zh, en)
+}
+
+/// 统一双语插值辅助函数（先经 16 语种字典反查，再按 `{{name}}` 插值并在 RTL 下对技术令牌自动 LRI..PDI 隔离）
+pub(super) fn fmt_bilingual(zh_tmpl: &str, en_tmpl: &str, args: &[(&str, &str)]) -> String {
+    let tmpl = i18n::t_or_str("", zh_tmpl, en_tmpl);
+    tools3000_settings_model::i18n::format_interpolated(&tmpl, args, is_rtl())
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct SnapZoneRect {
     pub(super) index: usize,
@@ -156,8 +181,6 @@ pub(super) struct SnapZoneRect {
 pub(super) struct SnapLayoutModel {
     pub(super) id: String,
     pub(super) name: String,
-    #[allow(dead_code)]
-    pub(super) kind: String,
     pub(super) zones: Vec<SnapZoneRect>,
 }
 
@@ -316,18 +339,32 @@ pub(super) fn resolve_snap_layout_zones(lay: &Value) -> Vec<SnapZoneRect> {
 
 pub(super) fn default_demo_snap_layouts() -> Vec<SnapLayoutModel> {
     let raw = vec![
-        json!({"id":"template_priority_grid","name":"三列主屏（中宽聚焦）","type":"grid","rows":1,"columns":3,"rowPercents":[100],"colPercents":[25,50,25],"cellMap":[[0,1,2]]}),
-        json!({"id":"template_columns","name":"等宽三列","type":"grid","rows":1,"columns":3,"rowPercents":[100],"colPercents":[33.3,33.4,33.3],"cellMap":[[0,1,2]]}),
-        json!({"id":"template_quad","name":"四宫格 2x2","type":"grid","rows":2,"columns":2,"rowPercents":[50,50],"colPercents":[50,50],"cellMap":[[0,1],[2,3]]}),
-        json!({"id":"template_focus","name":"聚焦层叠 3 区","type":"focus"}),
-        json!({"id":"template_rows","name":"上下三行","type":"grid","rows":3,"columns":1,"rowPercents":[33.3,33.4,33.3],"colPercents":[100],"cellMap":[[0],[1],[2]]}),
+        (
+            json!({"id":"template_priority_grid","type":"grid","rows":1,"columns":3,"rowPercents":[100],"colPercents":[25,50,25],"cellMap":[[0,1,2]]}),
+            i18n::t_or_str("", "三列主屏（中宽聚焦）", "Priority Grid (3 Columns)"),
+        ),
+        (
+            json!({"id":"template_columns","type":"grid","rows":1,"columns":3,"rowPercents":[100],"colPercents":[33.3,33.4,33.3],"cellMap":[[0,1,2]]}),
+            i18n::t_or_str("", "等宽三列", "Equal 3 Columns"),
+        ),
+        (
+            json!({"id":"template_quad","type":"grid","rows":2,"columns":2,"rowPercents":[50,50],"colPercents":[50,50],"cellMap":[[0,1],[2,3]]}),
+            i18n::t_or_str("", "四宫格 2x2", "2x2 Quad Grid"),
+        ),
+        (
+            json!({"id":"template_focus","type":"focus"}),
+            i18n::t_or_str("", "聚焦层叠 3 区", "Focus Cascade (3 Zones)"),
+        ),
+        (
+            json!({"id":"template_rows","type":"grid","rows":3,"columns":1,"rowPercents":[33.3,33.4,33.3],"colPercents":[100],"cellMap":[[0],[1],[2]]}),
+            i18n::t_or_str("", "上下三行", "3 Stacked Rows"),
+        ),
     ];
-    raw.iter()
-        .map(|v| SnapLayoutModel {
+    raw.into_iter()
+        .map(|(v, name)| SnapLayoutModel {
             id: v["id"].as_str().unwrap_or("").into(),
-            name: v["name"].as_str().unwrap_or("").into(),
-            kind: v["type"].as_str().unwrap_or("grid").into(),
-            zones: resolve_snap_layout_zones(v),
+            name,
+            zones: resolve_snap_layout_zones(&v),
         })
         .collect()
 }
@@ -365,29 +402,31 @@ pub(super) fn std_button(id: impl Into<SharedString>, label: impl Into<SharedStr
         .label(label.into())
 }
 
-/// 统一构造中性幽灵图标按钮（带 tooltip，r_6 圆角）
+/// 统一构造中性幽灵图标按钮（带 tooltip，r_6 圆角，自动经多语言管线翻译中文 tooltip）
 pub(super) fn icon_button(
     id: impl Into<SharedString>,
     lucide_name: &str,
     tip: impl Into<SharedString>,
     size_px: f32,
 ) -> Button {
+    let raw_tip: SharedString = tip.into();
+    let localized_tip = i18n::tr_zh(raw_tip.as_ref());
     Button::new(id.into())
         .ghost()
         .size(px(size_px))
         .rounded(px(R_CONTROL))
         .icon(t3k_btn_icon(lucide_name))
-        .tooltip(tip.into())
+        .tooltip(localized_tip)
 }
 
-/// 多项可折行中性单选芯片（选中态白底 + 1.5px 细描边 + 勾选微图标，彻底消除实心纯蓝块）
+/// 多项可折行中性单选芯片（选中态白底 + 1.5px 细描边 + 勾选微图标，支持 RTL）
 pub(super) fn selectable_chip(
     id: impl Into<ElementId>,
     label: impl Into<String>,
     active: bool,
     pal: GpuiPalette,
 ) -> Stateful<Div> {
-    let el = h_flex()
+    let el = h_dir()
         .id(id)
         .h(px(BTN_H_COMPACT))
         .max_w_full()
@@ -416,7 +455,7 @@ pub(super) fn selectable_chip(
     }
 }
 
-/// 带单色图标的中性分段页签项（与 segmented_track / segmented_item 完全同源）
+/// 带单色图标的中性分段页签项（与 segmented_track / segmented_item 完全同源，支持 RTL 与防长语种折断）
 pub(super) fn segmented_icon_item(
     id: impl Into<ElementId>,
     icon_name: &str,
@@ -426,15 +465,17 @@ pub(super) fn segmented_icon_item(
     pal: GpuiPalette,
 ) -> Stateful<Div> {
     let fg = if active { pal.text_primary } else { pal.text_secondary };
-    let el = h_flex()
+    let el = h_dir()
         .id(id)
         .h(px(height_px))
         .px(px(11.0))
+        .flex_shrink_0()
         .rounded(px(5.0))
         .gap(px(6.0))
         .items_center()
         .justify_center()
         .cursor_pointer()
+        .whitespace_nowrap()
         .text_size(px(crate::typography::TYPE_BODY))
         .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
         .text_color(fg);
@@ -452,15 +493,18 @@ pub(super) fn segmented_icon_item(
         .child(label.into())
 }
 
-/// Arke 扁平列表行尾极轻删除按钮（常态低噪点浅灰，hover 才显语义红）
+/// Arke 扁平列表行尾极轻删除按钮（常态低噪点浅灰，hover 才显语义红，自动支持多语言 tooltip）
 pub(super) fn flat_trash_button(
     id: impl Into<ElementId>,
-    tip: &'static str,
+    tip: impl Into<SharedString>,
     pal: GpuiPalette,
 ) -> Stateful<Div> {
+    let raw_tip: SharedString = tip.into();
+    let localized_tip = i18n::tr_zh(raw_tip.as_ref());
     div()
         .id(id)
         .size(px(26.0))
+        .flex_shrink_0()
         .rounded(px(R_CONTROL))
         .flex()
         .items_center()
@@ -468,7 +512,7 @@ pub(super) fn flat_trash_button(
         .cursor_pointer()
         .text_color(pal.text_muted)
         .hover(move |s| s.bg(pal.wash).text_color(pal.danger))
-        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+        .tooltip(move |w, cx| Tooltip::new(localized_tip.clone()).build(w, cx))
         .child(lucide_svg("trash-2", 13.5).text_color(pal.text_muted))
 }
 
@@ -554,7 +598,7 @@ pub fn format_recorded_hotkey_ex(ev: &KeyDownEvent, allow_single_key: bool) -> O
     Some(parts.join("+"))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn format_recorded_hotkey(ev: &KeyDownEvent) -> Option<String> {
     format_recorded_hotkey_ex(ev, false)
 }
@@ -601,6 +645,7 @@ pub(super) fn metric_tile(
         .flex_1()
         .min_w(px(124.0))
         .overflow_hidden()
+        .items_start_dir()
         .px(px(14.0))
         .py(px(11.0))
         .rounded(px(R_CARD))
@@ -733,6 +778,44 @@ impl LazyInputSlot {
         }
     }
 
+    pub(super) fn localized_placeholder(self) -> SharedString {
+        let (zh, _) = self.spec();
+        let en = match self {
+            Self::BackupFolder => "Select local sync folder (e.g. OneDrive / Dropbox)",
+            Self::BackupWebdavUrl => "WebDAV URL (e.g. https://dav.example.com/Tools3000)",
+            Self::BackupWebdavUser => "WebDAV username / email",
+            Self::BackupWebdavPass => "App-specific password (encrypted locally)",
+            Self::BackupS3Endpoint => "S3 Endpoint (e.g. https://<id>.r2.cloudflarestorage.com)",
+            Self::BackupS3Region => "Region (e.g. auto / us-east-1)",
+            Self::BackupS3Bucket => "Bucket name",
+            Self::BackupS3Prefix => "Object prefix (default: tools3000-backups/)",
+            Self::BackupS3Ak => "Access Key ID",
+            Self::BackupS3Sk => "Secret Access Key",
+            Self::BackupPassphrase => "AES-256-GCM end-to-end encryption passphrase",
+            Self::GlobalExcl => "Enter process name (e.g. valorant.exe) and press Enter",
+            Self::TodoQuickAdd => "Quick add task to My Day, supports #tags, press Enter...",
+            Self::WfName => "Workflow name (e.g. Clean text & translate)",
+            Self::WfDesc => "Short description (optional)",
+            Self::PinGroupName => "Enter new pin group name...",
+            Self::HistorySearch => "Filter capture history by name, path, or date...",
+            Self::HotcornerKeystroke => "Custom shortcut (e.g. Win+Tab / Ctrl+Shift+S)",
+            Self::TeSearch => "Search triggers, expanded text, or tags...",
+            Self::TeTrigger => "Trigger abbreviation (e.g. ;sig or ;mail)",
+            Self::TeLabel => "Snippet label / note (optional)",
+            Self::WorkspaceName => "Enter new workspace name (e.g. Full-Stack Dev)...",
+            Self::RmFromKey => "Source key (e.g. H / CapsLock+J)",
+            Self::RmToVal => "Target output (e.g. Left / Ctrl+C / app path)",
+            Self::RmExcl => "Excluded process name (e.g. cs2.exe)",
+            Self::SearchExcl => "Enter full folder path to exclude from indexing...",
+            Self::DlgFavPath => "Enter full favorite folder path (e.g. D:\\Projects)",
+            Self::DlgBlacklist => "Enter process name to exclude (e.g. notepad.exe)",
+            Self::RemoteProc => "Add remote client process (e.g. todesk.exe / rustdesk.exe)",
+            Self::FeedbackTitle => "Summarize the issue or suggestion in one sentence...",
+            Self::FeedbackContact => "Optional email or GitHub username for follow-up",
+        };
+        i18n::t_or("", zh, en)
+    }
+
     pub(super) const fn backup_field_key(self) -> Option<&'static str> {
         match self {
             Self::BackupFolder => Some("folderPath"),
@@ -810,11 +893,9 @@ pub struct SettingsAppView {
 
     pub(super) domains: HashMap<String, Value>,
     pub(super) async_dirty: AsyncWakeFlag,
-    legacy_poll_pending: Arc<AtomicUsize>,
     pub(super) pending_domain_updates: Arc<Mutex<Vec<(String, Value)>>>,
     pub(super) pending_toasts: Arc<Mutex<Vec<(String, bool)>>>,
     pub(super) pending_action_results: Arc<Mutex<Vec<(String, Value)>>>,
-    #[allow(dead_code)]
     pub(super) open_windows: Vec<Value>,
 
     // ── 通用控件惰性输入框 & 快捷键录制态 ──
@@ -892,27 +973,16 @@ pub struct SettingsAppView {
     // ── 手势/触发角/快捷短语/窗口管理/键盘映射 ──
     pub(super) gesture_profiles: Vec<Value>,
     pub(super) gesture_scope_rules: Vec<Value>,
-    #[allow(dead_code)]
     pub(super) gesture_active_profile_name: String,
-    #[allow(dead_code)]
     pub(super) gesture_filter_cat: &'static str,
-    #[allow(dead_code)]
     pub(super) gesture_search_query: String,
-    #[allow(dead_code)]
     pub(super) gesture_editor_open: bool,
-    #[allow(dead_code)]
     pub(super) gesture_editing_idx: Option<usize>,
-    #[allow(dead_code)]
     pub(super) gesture_edit_action_type: i64,
-    #[allow(dead_code)]
     pub(super) gesture_edit_instant: bool,
-    #[allow(dead_code)]
     pub(super) gesture_edit_silent: bool,
-    #[allow(dead_code)]
     pub(super) gesture_add_scope_open: bool,
-    #[allow(dead_code)]
     pub(super) gesture_add_scope_effect: i64,
-    #[allow(dead_code)]
     pub(super) gesture_pro_apps_expanded: bool,
     pub(super) selected_hotcorner: &'static str,
     pub(super) te_rules: Vec<Value>,
@@ -924,21 +994,14 @@ pub struct SettingsAppView {
     pub(super) wm_running: bool,
     pub(super) wm_pid: i64,
     pub(super) wm_ram_mb: f64,
-    #[allow(dead_code)]
     pub(super) rm_selected_profile_idx: usize,
     pub(super) rm_new_rule_open: bool,
     pub(super) rm_new_action_type: &'static str,
-    #[allow(dead_code)]
     pub(super) rm_active_tab: &'static str,
-    #[allow(dead_code)]
     pub(super) rm_editing_rule_id: Option<String>,
-    #[allow(dead_code)]
     pub(super) rm_new_only_no_mod: bool,
-    #[allow(dead_code)]
     pub(super) rm_new_prog_hide: bool,
-    #[allow(dead_code)]
     pub(super) rm_new_prog_admin: bool,
-    #[allow(dead_code)]
     pub(super) rm_add_profile_open: bool,
 
     // ── 全局搜索/对话框助手/远控/按键回显/统计/性能/关于 ──
@@ -986,7 +1049,12 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索设置或快捷键..."));
+        let search_ph = i18n::t_or(
+            "sidebar.searchPlaceholder",
+            "搜索设置或快捷键...",
+            "Search settings or shortcuts...",
+        );
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(search_ph));
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(&search_input, window, |this, state, ev: &InputEvent, _, cx| {
@@ -1069,7 +1137,6 @@ impl SettingsAppView {
         let initial_theme = if dark { "dark".to_string() } else { "light".to_string() };
 
         let (async_dirty, async_wake_rx) = AsyncWakeFlag::new();
-        let legacy_poll_pending = Arc::new(AtomicUsize::new(0));
         let pending_domain_updates: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
         let pending_toasts: Arc<Mutex<Vec<(String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
         let pending_action_results: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1077,55 +1144,32 @@ impl SettingsAppView {
         // 零轮询事件驱动异步回包泵：
         // - 任意异步 IPC 写入队列并调用 `async_dirty.store(true, ...)` 时 <0.1ms 瞬间唤醒主线程消费，
         //   彻底消除旧版 0~45ms 首屏与交互尾延迟；
-        // - 仅当存在未迁移 legacy 计数时临时以 8ms 极短脉冲兜底检测，空队列自动切回无限阻塞休眠（0% CPU）；
-        // - 仅持有 `dirty_flag: Arc<AtomicBool>` 与 `Receiver`，绝不保活 `Sender`，关窗自动退出零泄漏。
+        // - 空队列无限阻塞休眠（0% CPU），仅持有 `dirty_flag: Arc<AtomicBool>` 与 `Receiver`，绝不保活 `Sender`，关窗自动退出零泄漏。
         {
             let pump_dirty = async_dirty.dirty_flag();
-            let pump_legacy = legacy_poll_pending.clone();
-            let pump_dom = pending_domain_updates.clone();
-            let pump_toast = pending_toasts.clone();
-            let pump_act = pending_action_results.clone();
             let pump_win_handle = window.window_handle();
             let rx_shared = Arc::new(Mutex::new(async_wake_rx));
             cx.spawn(async move |this, cx| loop {
                 let rx_bg = rx_shared.clone();
-                let has_legacy = pump_legacy.load(Ordering::Acquire) > 0;
                 let woken = cx
                     .background_executor()
                     .spawn(async move {
                         let Ok(guard) = rx_bg.lock() else {
                             return false;
                         };
-                        if has_legacy {
-                            match guard.recv_timeout(Duration::from_millis(8)) {
-                                Ok(()) => {
-                                    while guard.try_recv().is_ok() {}
-                                    true
-                                }
-                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => true,
-                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
+                        match guard.recv() {
+                            Ok(()) => {
+                                while guard.try_recv().is_ok() {}
+                                true
                             }
-                        } else {
-                            match guard.recv() {
-                                Ok(()) => {
-                                    while guard.try_recv().is_ok() {}
-                                    true
-                                }
-                                Err(_) => false,
-                            }
+                            Err(_) => false,
                         }
                     })
                     .await;
                 if !woken {
                     break;
                 }
-                let mut should_drain = pump_dirty.swap(false, Ordering::AcqRel);
-                if !should_drain && pump_legacy.load(Ordering::Acquire) > 0 {
-                    let has_act = pump_act.try_lock().map(|g| !g.is_empty()).unwrap_or(false);
-                    let has_dom = pump_dom.try_lock().map(|g| !g.is_empty()).unwrap_or(false);
-                    let has_toast = pump_toast.try_lock().map(|g| !g.is_empty()).unwrap_or(false);
-                    should_drain = has_act || has_dom || has_toast;
-                }
+                let should_drain = pump_dirty.swap(false, Ordering::AcqRel);
                 if should_drain {
                     let Some(entity) = this.upgrade() else {
                         break;
@@ -1172,7 +1216,7 @@ impl SettingsAppView {
             dark,
             theme_mode: initial_theme.clone(),
             accent: accent.clone(),
-            lang: "zh-CN".into(),
+            lang: i18n::configured_tag(),
             view_mode: SettingsViewMode::Standard,
             active_page: page.clone(),
             active_sub_tab: sub_tab,
@@ -1198,7 +1242,6 @@ impl SettingsAppView {
             }),
             domains: HashMap::new(),
             async_dirty,
-            legacy_poll_pending,
             pending_domain_updates,
             pending_toasts,
             pending_action_results,
@@ -1402,9 +1445,80 @@ impl SettingsAppView {
     }
 
     pub fn apply_language_tag(&mut self, lang_tag: &str, cx: &mut Context<Self>) {
-        if !lang_tag.trim().is_empty() && self.lang != lang_tag {
-            self.lang = lang_tag.trim().to_string();
-            cx.notify();
+        let trimmed = lang_tag.trim();
+        if !trimmed.is_empty() {
+            let changed = self.lang != trimmed;
+            self.lang = trimmed.to_string();
+            if crate::i18n::set_locale_state(trimmed, None, None, None, None) || changed {
+                sync_theme_font_for_current_locale(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 语言切换后即时刷新顶部搜索框与全部已创建懒输入框的多语言占位符
+    pub(super) fn refresh_localized_placeholders(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search_ph = i18n::t_or(
+            "sidebar.searchPlaceholder",
+            "搜索设置或快捷键...",
+            "Search settings or shortcuts...",
+        );
+        self.search_input
+            .update(cx, |st, cx| st.set_placeholder(search_ph, window, cx));
+        let slots: Vec<(LazyInputSlot, Entity<InputState>)> = self
+            .lazy_inputs
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        for (slot, ent) in slots {
+            let ph = slot.localized_placeholder();
+            ent.update(cx, |st, cx| st.set_placeholder(ph, window, cx));
+        }
+        let modal_input_placeholders: &[(&str, &str, &str)] = &[
+            (
+                "wn-search-input",
+                "搜索版本号、功能名称、快捷键或修复关键词...",
+                "Search version, feature, shortcut or fix...",
+            ),
+            (
+                "wp-filter-input",
+                "过滤窗口标题、进程名或常用软件...",
+                "Filter window title, process name, or common apps...",
+            ),
+            (
+                "wp-manual-input",
+                "或直接输入进程名（支持分号批量，如 cs2.exe;Photoshop.exe）",
+                "Or enter process names directly (semicolon-separated, e.g. cs2.exe;Photoshop.exe)",
+            ),
+            (
+                "hk-excl-add-input",
+                "输入进程名（支持逗号/分号批量，如 Photoshop.exe;Code.exe）",
+                "Enter process names (comma/semicolon-separated, e.g. Photoshop.exe;Code.exe)",
+            ),
+        ];
+        for &(key, zh, en) in modal_input_placeholders {
+            if let Some(ent) = self.text_inputs.get(key).cloned() {
+                let ph = i18n::t_or("", zh, en);
+                ent.update(cx, |st, cx| st.set_placeholder(ph, window, cx));
+            }
+        }
+        // 清理尚未填写内容的模态窗文本域，使其下次渲染自动使用新语种占位符
+        let empty_modal_areas: Vec<String> = ["fb-desc-area", "fb-steps-area"]
+            .into_iter()
+            .filter(|k| {
+                self.textarea_inputs
+                    .get(*k)
+                    .map(|ent| ent.read(cx).value().is_empty())
+                    .unwrap_or(false)
+            })
+            .map(String::from)
+            .collect();
+        for k in empty_modal_areas {
+            self.textarea_inputs.remove(&k);
         }
     }
 
@@ -1435,7 +1549,8 @@ impl SettingsAppView {
         if let Some(existing) = self.lazy_inputs.get(&slot) {
             return existing.clone();
         }
-        let (ph, masked) = slot.spec();
+        let (_, masked) = slot.spec();
+        let ph = slot.localized_placeholder();
         let initial_val = slot.backup_field_key().and_then(|key| {
             let b = self.domains.get("backup")?;
             let s = b.get("settings").unwrap_or(b);
@@ -1761,18 +1876,37 @@ impl SettingsAppView {
                 self.ui_flags.insert("gst_screen_recording".into(), false);
                 self.ui_values.insert("gst_screen_record_captured".into(), payload);
                 self.gesture_editor_open = true;
-                self.toast_text = Some(("已捕获屏幕绘制的手势轨迹，已自动填入编辑器".into(), false));
+                self.toast_text = Some((
+                    i18n::t_or_str(
+                        "",
+                        "已捕获屏幕绘制的手势轨迹，已自动填入编辑器",
+                        "Captured on-screen gesture stroke and filled it into the editor",
+                    ),
+                    false,
+                ));
                 cx.notify();
             }
             "gesture:screenRecordCancelled" | "gesture.screenRecordCancelled" => {
                 self.ui_flags.insert("gst_screen_recording".into(), false);
                 let reason = payload.get("reason").and_then(Value::as_str).unwrap_or("cancelled");
                 let msg = match reason {
-                    "escape" => "已按 Esc 退出全屏手势录制",
-                    "timeout" => "屏幕手势录制超时已自动退出",
-                    _ => "已取消屏幕手势录制",
+                    "escape" => i18n::t_or_str(
+                        "",
+                        "已按 Esc 退出全屏手势录制",
+                        "Exited fullscreen gesture recording via Esc",
+                    ),
+                    "timeout" => i18n::t_or_str(
+                        "",
+                        "屏幕手势录制超时已自动退出",
+                        "On-screen gesture recording timed out",
+                    ),
+                    _ => i18n::t_or_str(
+                        "",
+                        "已取消屏幕手势录制",
+                        "Cancelled on-screen gesture recording",
+                    ),
                 };
-                self.toast_text = Some((msg.into(), false));
+                self.toast_text = Some((msg, false));
                 cx.notify();
             }
             "window:screenPicked" | "window.screenPicked" => {
@@ -1791,14 +1925,28 @@ impl SettingsAppView {
                     .trim()
                     .to_string();
                 if proc_name.is_empty() || settings_modals::is_tools3000_suite_process(&proc_name) {
-                    self.toast_text = Some(("未选中有效外部软件窗口，请重新抓取或从列表选择".into(), true));
+                    self.toast_text = Some((
+                        i18n::t_or_str(
+                            "",
+                            "未选中有效外部软件窗口，请重新抓取或从列表选择",
+                            "No valid external window was selected. Please pick again or choose from the list.",
+                        ),
+                        true,
+                    ));
                     cx.notify();
                 } else if let Some(tag) = target_tag {
                     self.ui_values
                         .insert(format!("picked_app_meta:{tag}"), payload);
                     self.apply_window_picker_selection(&tag, &proc_name, cx);
                 } else {
-                    self.toast_text = Some((format!("已抓取目标进程：{proc_name}"), false));
+                    self.toast_text = Some((
+                        fmt_bilingual(
+                            "已抓取目标进程：{{proc}}",
+                            "Picked target process: {{proc}}",
+                            &[("proc", proc_name.as_str())],
+                        ),
+                        false,
+                    ));
                     cx.notify();
                 }
             }
@@ -1807,38 +1955,75 @@ impl SettingsAppView {
                 self.ui_strings.remove("screen_pick_target");
                 let reason = payload.get("reason").and_then(Value::as_str).unwrap_or("cancelled");
                 let msg = match reason {
-                    "escape" => "已按 Esc 取消屏幕窗口抓取",
-                    "right_click" => "已通过右键取消屏幕窗口抓取",
-                    "timeout" => "屏幕窗口抓取超时已自动退出",
-                    "no_target" => "点击位置未检测到可匹配的外部软件窗口",
-                    "hook_failed" => "无法启动系统屏幕抓窗钩子，请从运行窗口列表选择",
-                    _ => "已取消屏幕窗口抓取",
+                    "escape" => i18n::t_or_str(
+                        "",
+                        "已按 Esc 取消屏幕窗口抓取",
+                        "Cancelled screen window picker via Esc",
+                    ),
+                    "right_click" => i18n::t_or_str(
+                        "",
+                        "已通过右键取消屏幕窗口抓取",
+                        "Cancelled screen window picker via right-click",
+                    ),
+                    "timeout" => i18n::t_or_str(
+                        "",
+                        "屏幕窗口抓取超时已自动退出",
+                        "Screen window picker timed out",
+                    ),
+                    "no_target" => i18n::t_or_str(
+                        "",
+                        "点击位置未检测到可匹配的外部软件窗口",
+                        "No matchable external application window detected at that point",
+                    ),
+                    "hook_failed" => i18n::t_or_str(
+                        "",
+                        "无法启动系统屏幕抓窗钩子，请从运行窗口列表选择",
+                        "Could not start the screen picker hook. Please select from the running windows list.",
+                    ),
+                    _ => i18n::t_or_str(
+                        "",
+                        "已取消屏幕窗口抓取",
+                        "Cancelled screen window picker",
+                    ),
                 };
-                self.toast_text = Some((msg.into(), reason == "hook_failed" || reason == "no_target"));
+                self.toast_text = Some((msg, reason == "hook_failed" || reason == "no_target"));
                 cx.notify();
             }
             "windowManager:stateChanged" | "windowManager:workspaceCaptured" => {
                 if event == "windowManager:workspaceCaptured" {
                     let captured = payload.get("captured").and_then(Value::as_bool).unwrap_or(false);
                     if !captured {
-                        self.toast_text = Some(("已取消桌面工作区捕获".into(), false));
+                        self.toast_text = Some((
+                            i18n::t_or_str(
+                                "",
+                                "已取消桌面工作区捕获",
+                                "Cancelled desktop workspace capture",
+                            ),
+                            false,
+                        ));
                         cx.notify();
                     } else {
                         let ws_opt = payload.get("workspace").filter(|v| v.is_object()).cloned();
-                        let mut toast_msg = "已完成工作区桌面快照捕获".to_string();
+                        let mut toast_msg = i18n::t_or_str(
+                            "",
+                            "已完成工作区桌面快照捕获",
+                            "Workspace desktop snapshot captured",
+                        );
                         if let Some(ws) = ws_opt {
                             let ws_id = ws
                                 .get("id")
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string();
+                            let default_ws_name =
+                                i18n::t_or_str("", "新工作区", "New Workspace");
                             let ws_name = ws
                                 .get("name")
                                 .and_then(Value::as_str)
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
-                                .unwrap_or("新工作区")
-                                .to_string();
+                                .map(str::to_string)
+                                .unwrap_or(default_ws_name);
                             let app_count = ws
                                 .get("apps")
                                 .and_then(Value::as_array)
@@ -1873,10 +2058,19 @@ impl SettingsAppView {
                                 self.ui_strings.insert("wm_ws_editing_id".into(), ws_id);
                                 self.ui_strings.insert("wm_ws_pending_edit_name".into(), ws_name.clone());
                             }
+                            let app_count_s = app_count.to_string();
                             toast_msg = if app_count > 0 {
-                                format!("已捕获并保存工作区「{ws_name}」（共 {app_count} 个窗口）")
+                                fmt_bilingual(
+                                    "已捕获并保存工作区「{{name}}」（共 {{count}} 个窗口）",
+                                    "Captured and saved workspace \"{{name}}\" ({{count}} windows)",
+                                    &[("name", ws_name.as_str()), ("count", app_count_s.as_str())],
+                                )
                             } else {
-                                format!("已保存工作区「{ws_name}」（当前桌面暂无可捕获的外部应用窗口）")
+                                fmt_bilingual(
+                                    "已保存工作区「{{name}}」（当前桌面暂无可捕获的外部应用窗口）",
+                                    "Saved workspace \"{{name}}\" (no external desktop windows detected)",
+                                    &[("name", ws_name.as_str())],
+                                )
                             };
                         }
                         self.toast_text = Some((toast_msg, false));
@@ -1962,15 +2156,38 @@ impl SettingsAppView {
                 match res {
                     Ok(_) => {
                         self.refresh_todo_local_state();
-                        self.toast_text = Some((format!("已添加至「我的一天」：{trimmed}"), false));
+                        self.toast_text = Some((
+                            fmt_bilingual(
+                                "已添加至「我的一天」：{{title}}",
+                                "Added to My Day: {{title}}",
+                                &[("title", trimmed)],
+                            ),
+                            false,
+                        ));
                     }
                     Err(e) => {
-                        self.toast_text = Some((format!("写入待办失败：{e}"), true));
+                        let es = e.to_string();
+                        self.toast_text = Some((
+                            fmt_bilingual(
+                                "写入待办失败：{{err}}",
+                                "Failed to save task: {{err}}",
+                                &[("err", es.as_str())],
+                            ),
+                            true,
+                        ));
                     }
                 }
             }
             Err(e) => {
-                self.toast_text = Some((format!("无法打开待办存储：{e}"), true));
+                let es = e.to_string();
+                self.toast_text = Some((
+                    fmt_bilingual(
+                        "无法打开待办存储：{{err}}",
+                        "Failed to open To Do storage: {{err}}",
+                        &[("err", es.as_str())],
+                    ),
+                    true,
+                ));
             }
         }
         cx.notify();
@@ -1983,24 +2200,47 @@ impl SettingsAppView {
         match TodoStore::open(TodoStore::default_data_dir()) {
             Ok(mut store) => match import_from_microsoft_todo_sqlite(&mut store, &db.path) {
                 Ok(summary) => {
-                    let msg = format!(
-                        "从 {} 导入完成：新增 {} 个清单、{} 条任务、{} 个子步骤（跳过 {} 条重复）",
-                        db.account_hint,
-                        summary.lists_imported,
-                        summary.tasks_imported,
-                        summary.steps_imported,
-                        summary.skipped_duplicates
+                    let lists_s = summary.lists_imported.to_string();
+                    let tasks_s = summary.tasks_imported.to_string();
+                    let steps_s = summary.steps_imported.to_string();
+                    let skip_s = summary.skipped_duplicates.to_string();
+                    let msg = fmt_bilingual(
+                        "从 {{account}} 导入完成：新增 {{lists}} 个清单、{{tasks}} 条任务、{{steps}} 个子步骤（跳过 {{skipped}} 条重复）",
+                        "Imported from {{account}}: {{lists}} lists, {{tasks}} tasks, {{steps}} steps ({{skipped}} duplicates skipped)",
+                        &[
+                            ("account", db.account_hint.as_str()),
+                            ("lists", lists_s.as_str()),
+                            ("tasks", tasks_s.as_str()),
+                            ("steps", steps_s.as_str()),
+                            ("skipped", skip_s.as_str()),
+                        ],
                     );
                     self.todo_last_import_summary = Some(msg.clone());
                     self.toast_text = Some((msg, false));
                     self.refresh_todo_local_state();
                 }
                 Err(e) => {
-                    self.toast_text = Some((format!("导入 Microsoft To Do 本地库失败：{e}"), true));
+                    let es = e.to_string();
+                    self.toast_text = Some((
+                        fmt_bilingual(
+                            "导入 Microsoft To Do 本地库失败：{{err}}",
+                            "Failed to import Microsoft To Do database: {{err}}",
+                            &[("err", es.as_str())],
+                        ),
+                        true,
+                    ));
                 }
             },
             Err(e) => {
-                self.toast_text = Some((format!("无法打开本地待办存储：{e}"), true));
+                let es = e.to_string();
+                self.toast_text = Some((
+                    fmt_bilingual(
+                        "无法打开本地待办存储：{{err}}",
+                        "Failed to open local To Do storage: {{err}}",
+                        &[("err", es.as_str())],
+                    ),
+                    true,
+                ));
             }
         }
         cx.notify();
@@ -2009,7 +2249,11 @@ impl SettingsAppView {
     pub(super) fn browse_and_import_todo_file(&mut self, cx: &mut Context<Self>) {
         if !is_ipc_connected() {
             self.toast_text = Some((
-                "请从 Tools3000.exe 主程序打开以调用系统文件选择框导入".into(),
+                i18n::t_or_str(
+                    "",
+                    "请从 Tools3000.exe 主程序打开以调用系统文件选择框导入",
+                    "Please open from Tools3000.exe to use the system file picker for import",
+                ),
                 true,
             ));
             cx.notify();
@@ -2030,13 +2274,6 @@ impl SettingsAppView {
     // ── 异步 IPC 数据拉取与回包消费 ────────────────────────────────────────
     pub(super) fn notify_async_dirty(&self) {
         self.async_dirty.store(true, Ordering::Release);
-    }
-
-    /// 兼容已有异步调用点：激活常驻轻量事件泵的回包兜底检查（不再启动短超时轮询任务）
-    #[allow(dead_code)]
-    pub(super) fn schedule_poll_pump(&self, _ticks: usize, _step_ms: u64, _cx: &mut Context<Self>) {
-        self.legacy_poll_pending.fetch_add(1, Ordering::AcqRel);
-        self.notify_async_dirty();
     }
 
     pub(super) fn fetch_rpc_into(
@@ -2258,18 +2495,12 @@ pub(super) fn parse_stats_history_value(v: &Value) -> Vec<Value> {
 }
 
 impl SettingsAppView {
-    #[allow(dead_code)]
-    pub(super) fn drain_pending_domains(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drain_async_queues(window, cx);
-    }
-
     pub(super) fn drain_async_queues(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let updates: Vec<(String, Value)> = self
             .pending_domain_updates
             .lock()
             .map(|mut q| q.drain(..).collect())
             .unwrap_or_default();
-        let mut drained_count = updates.len();
 
         for (k, v) in updates {
             match k.as_str() {
@@ -2326,8 +2557,15 @@ impl SettingsAppView {
                                     let with = item
                                         .get("conflictWith")
                                         .and_then(Value::as_str)
-                                        .unwrap_or("其他程序快捷键冲突");
-                                    self.hotkey_conflicts.insert(name.to_string(), with.to_string());
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| {
+                                            i18n::t_or_str(
+                                                "",
+                                                "其他程序快捷键冲突",
+                                                "Conflicts with another app shortcut",
+                                            )
+                                        });
+                                    self.hotkey_conflicts.insert(name.to_string(), with);
                                 }
                             }
                         }
@@ -2623,6 +2861,13 @@ impl SettingsAppView {
                         }
                         if let Some(lg) = v.get("language").and_then(Value::as_str) {
                             self.lang = lg.to_string();
+                            let resolved = v.get("resolvedLanguage").and_then(Value::as_str);
+                            let pack_id = v.get("activeCustomPackId").and_then(Value::as_str);
+                            let is_rtl_flag = v.get("isRtl").and_then(Value::as_bool);
+                            if crate::i18n::set_locale_state(lg, resolved, is_rtl_flag, pack_id, None) {
+                                sync_theme_font_for_current_locale(cx);
+                                self.refresh_localized_placeholders(window, cx);
+                            }
                         }
                     } else if other == "window_manager" {
                         if let Some(en) = v.get("enabled").and_then(Value::as_bool) {
@@ -2658,7 +2903,6 @@ impl SettingsAppView {
             .lock()
             .map(|mut q| q.drain(..).collect())
             .unwrap_or_default();
-        drained_count += actions.len();
 
         for (tag, val) in actions {
             if tag == "_todo_import_file" {
@@ -2674,23 +2918,46 @@ impl SettingsAppView {
                     match TodoStore::open(TodoStore::default_data_dir()) {
                         Ok(mut store) => match import_from_file(&mut store, std::path::Path::new(&p)) {
                             Ok(summary) => {
-                                let msg = format!(
-                                    "文件导入成功：新增 {} 个清单、{} 条任务、{} 个子步骤（跳过 {} 条重复）",
-                                    summary.lists_imported,
-                                    summary.tasks_imported,
-                                    summary.steps_imported,
-                                    summary.skipped_duplicates
+                                let lists_s = summary.lists_imported.to_string();
+                                let tasks_s = summary.tasks_imported.to_string();
+                                let steps_s = summary.steps_imported.to_string();
+                                let skip_s = summary.skipped_duplicates.to_string();
+                                let msg = fmt_bilingual(
+                                    "文件导入成功：新增 {{lists}} 个清单、{{tasks}} 条任务、{{steps}} 个子步骤（跳过 {{skipped}} 条重复）",
+                                    "File imported: {{lists}} lists, {{tasks}} tasks, {{steps}} steps ({{skipped}} duplicates skipped)",
+                                    &[
+                                        ("lists", lists_s.as_str()),
+                                        ("tasks", tasks_s.as_str()),
+                                        ("steps", steps_s.as_str()),
+                                        ("skipped", skip_s.as_str()),
+                                    ],
                                 );
                                 self.todo_last_import_summary = Some(msg.clone());
                                 self.toast_text = Some((msg, false));
                                 self.refresh_todo_local_state();
                             }
                             Err(e) => {
-                                self.toast_text = Some((format!("解析导入文件失败：{e}"), true));
+                                let es = e.to_string();
+                                self.toast_text = Some((
+                                    fmt_bilingual(
+                                        "解析导入文件失败：{{err}}",
+                                        "Failed to parse import file: {{err}}",
+                                        &[("err", es.as_str())],
+                                    ),
+                                    true,
+                                ));
                             }
                         },
                         Err(e) => {
-                            self.toast_text = Some((format!("无法打开待办存储：{e}"), true));
+                            let es = e.to_string();
+                            self.toast_text = Some((
+                                fmt_bilingual(
+                                    "无法打开待办存储：{{err}}",
+                                    "Failed to open To Do storage: {{err}}",
+                                    &[("err", es.as_str())],
+                                ),
+                                true,
+                            ));
                         }
                     }
                 }
@@ -2699,20 +2966,35 @@ impl SettingsAppView {
                     let owned = p.to_string();
                     let inp = self.ensure_lazy_input(LazyInputSlot::BackupFolder, window, cx);
                     inp.update(cx, |s, cx| s.set_value(owned, window, cx));
-                    self.toast_text = Some(("已选择同步盘备份目录，点击「保存备份配置」即可持久化".into(), false));
+                    self.toast_text = Some((
+                        i18n::t_or_str(
+                            "",
+                            "已选择同步盘备份目录，点击「保存备份配置」即可持久化",
+                            "Selected local backup folder. Click 'Save Backup Config' to persist.",
+                        ),
+                        false,
+                    ));
                 }
             } else if tag == "_feedback_submit" {
                 self.feedback_submitting = false;
                 let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
                 if ok {
                     self.feedback_result = Some(val);
-                    self.toast_text = Some(("诊断日志与反馈报告已生成就绪".into(), false));
+                    self.toast_text = Some((
+                        i18n::t_or_str(
+                            "",
+                            "诊断日志与反馈报告已生成就绪",
+                            "Diagnostic logs and feedback report are ready",
+                        ),
+                        false,
+                    ));
                 } else {
+                    let fallback_err = i18n::t_or_str("", "提交失败", "Submission failed");
                     let err = val
                         .get("errorMessage")
                         .or_else(|| val.get("error"))
                         .and_then(Value::as_str)
-                        .unwrap_or("提交失败");
+                        .unwrap_or(fallback_err.as_str());
                     self.toast_text = Some((friendly_backend_error(err), true));
                 }
             } else if tag == "_file_locksmith_browse" {
@@ -2731,7 +3013,11 @@ impl SettingsAppView {
                     self.invoke_host_action(
                         "system.openFileLocksmith",
                         json!({ "path": p }),
-                        "已打开文件占用解锁检测器".into(),
+                        i18n::t_or_str(
+                            "",
+                            "已打开文件占用解锁检测器",
+                            "Opened File Locksmith inspector",
+                        ),
                         cx,
                     );
                 } else if !val.get("cancelled").and_then(Value::as_bool).unwrap_or(false) {
@@ -2751,7 +3037,11 @@ impl SettingsAppView {
                         self.invoke_host_action_and_refresh(
                             "general.updateFileManagerConfig",
                             json!({ "mode": "custom", "customExePath": exe }),
-                            format!("已设为自定义文件管理器：{exe}"),
+                            fmt_bilingual(
+                                "已设为自定义文件管理器：{{path}}",
+                                "Set custom file manager: {{path}}",
+                                &[("path", exe)],
+                            ),
                             "general",
                             cx,
                         );
@@ -2801,13 +3091,14 @@ impl SettingsAppView {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
+                        let unnamed_ws = i18n::t_or_str("", "未命名工作区", "Untitled Workspace");
                         let ws_name = ws
                             .get("name")
                             .and_then(Value::as_str)
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
-                            .unwrap_or("未命名工作区")
-                            .to_string();
+                            .map(str::to_string)
+                            .unwrap_or(unnamed_ws);
 
                         let mut items: Vec<Value> = self
                             .domains
@@ -2840,20 +3131,33 @@ impl SettingsAppView {
                         self.invoke_host_action_and_refresh(
                             "windowManager.updateSettings",
                             json!({ "settings": { "workspaces": { "items": items } } }),
-                            format!("已捕获并保存工作区「{ws_name}」"),
+                            fmt_bilingual(
+                                "已捕获并保存工作区「{{name}}」",
+                                "Captured and saved workspace \"{{name}}\"",
+                                &[("name", ws_name.as_str())],
+                            ),
                             "window_manager",
                             cx,
                         );
                     } else {
-                        self.toast_text = Some(("工作区捕获返回数据不完整，请重试".into(), true));
+                        self.toast_text = Some((
+                            i18n::t_or_str(
+                                "",
+                                "工作区捕获返回数据不完整，请重试",
+                                "Workspace capture returned incomplete data. Please try again.",
+                            ),
+                            true,
+                        ));
                     }
                 } else {
+                    let fallback_err =
+                        i18n::t_or_str("", "捕获当前工作区失败", "Failed to capture current workspace");
                     let err = val
                         .get("error")
                         .or_else(|| val.get("errorCode"))
                         .or_else(|| val.get("errorMessage"))
                         .and_then(Value::as_str)
-                        .unwrap_or("捕获当前工作区失败");
+                        .unwrap_or(fallback_err.as_str());
                     self.toast_text = Some((friendly_backend_error(err), true));
                 }
             } else if tag == "te_export" || tag == "_te_export" {
@@ -2869,24 +3173,39 @@ impl SettingsAppView {
                             .and_then(|_| std::fs::write(&export_path, pretty_json.as_bytes()));
                         match write_res {
                             Ok(()) => {
+                                let path_s = export_path.display().to_string();
                                 self.toast_text = Some((
-                                    format!(
-                                        "已导出短语规则至 {}（并已复制到剪贴板）",
-                                        export_path.display()
+                                    fmt_bilingual(
+                                        "已导出短语规则至 {{path}}（并已复制到剪贴板）",
+                                        "Exported Text Expander rules to {{path}} (also copied to clipboard)",
+                                        &[("path", path_s.as_str())],
                                     ),
                                     false,
                                 ));
                             }
                             Err(e) => {
+                                let es = e.to_string();
                                 self.toast_text = Some((
-                                    format!("规则 JSON 已复制到剪贴板，但写入文件失败：{e}"),
+                                    fmt_bilingual(
+                                        "规则 JSON 已复制到剪贴板，但写入文件失败：{{err}}",
+                                        "Rules JSON copied to clipboard, but writing file failed: {{err}}",
+                                        &[("err", es.as_str())],
+                                    ),
                                     true,
                                 ));
                             }
                         }
                     }
                     Err(e) => {
-                        self.toast_text = Some((format!("序列化导出规则失败：{e}"), true));
+                        let es = e.to_string();
+                        self.toast_text = Some((
+                            fmt_bilingual(
+                                "序列化导出规则失败：{{err}}",
+                                "Failed to serialize exported rules: {{err}}",
+                                &[("err", es.as_str())],
+                            ),
+                            true,
+                        ));
                     }
                 }
             } else if tag == "rm_browse_program" || tag == "_rm_browse_program" {
@@ -2910,7 +3229,14 @@ impl SettingsAppView {
                             let pv = owned.clone();
                             inp.update(cx, |s, cx| s.set_value(pv, window, cx));
                         }
-                        self.toast_text = Some((format!("已选定程序：{owned}"), false));
+                        self.toast_text = Some((
+                            fmt_bilingual(
+                                "已选定程序：{{path}}",
+                                "Selected program: {{path}}",
+                                &[("path", owned.as_str())],
+                            ),
+                            false,
+                        ));
                     }
                 }
             } else if tag == "open_windows_list" || tag == "_open_windows_list" {
@@ -2926,18 +3252,9 @@ impl SettingsAppView {
         }
 
         if let Ok(mut toasts) = self.pending_toasts.lock() {
-            drained_count += toasts.len();
             if let Some(last) = toasts.drain(..).last() {
                 self.toast_text = Some(last);
             }
-        }
-
-        if drained_count > 0 {
-            let _ = self.legacy_poll_pending.try_update(
-                Ordering::AcqRel,
-                Ordering::Acquire,
-                |cur| Some(cur.saturating_sub(drained_count)),
-            );
         }
     }
 
@@ -2968,7 +3285,11 @@ impl SettingsAppView {
             .and_then(Value::as_str)
         {
             if !last.is_empty() {
-                self.backup_last_status = Some(format!("上次成功备份：{last}"));
+                self.backup_last_status = Some(fmt_bilingual(
+                    "上次成功备份：{{time}}",
+                    "Last successful backup: {{time}}",
+                    &[("time", last)],
+                ));
             }
         }
         if !self.backup_hydrated {
@@ -3008,7 +3329,11 @@ impl SettingsAppView {
         let rpc_method = rpc_method.into();
         if !is_ipc_connected() {
             self.toast_text = Some((
-                "当前为独立预览模式，请通过 Tools3000.exe 主程序打开以执行此联机操作".into(),
+                i18n::t_or_str(
+                    "",
+                    "当前为独立预览模式，请通过 Tools3000.exe 主程序打开以执行此联机操作",
+                    "Standalone preview mode. Open via Tools3000.exe to run live host actions.",
+                ),
                 true,
             ));
             cx.notify();
@@ -3063,7 +3388,11 @@ impl SettingsAppView {
         let refresh_page = refresh_page.into();
         if !is_ipc_connected() {
             self.toast_text = Some((
-                "当前为独立预览模式，请通过 Tools3000.exe 主程序打开以执行此联机操作".into(),
+                i18n::t_or_str(
+                    "",
+                    "当前为独立预览模式，请通过 Tools3000.exe 主程序打开以执行此联机操作",
+                    "Standalone preview mode. Open via Tools3000.exe to run live host actions.",
+                ),
                 true,
             ));
             cx.notify();
@@ -3116,7 +3445,14 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) {
         if is_setting_locked(&self.domains, def) {
-            self.toast_text = Some(("该项已受企业管理员策略强制锁定，无法修改".into(), true));
+            self.toast_text = Some((
+                i18n::t_or_str(
+                    "",
+                    "该项已受企业管理员策略强制锁定，无法修改",
+                    "This setting is locked by enterprise policy and cannot be modified",
+                ),
+                true,
+            ));
             cx.notify();
             return;
         }
@@ -3132,10 +3468,15 @@ impl SettingsAppView {
             .or_insert_with(|| json!({}));
         write_dotted_value(dom, def.field_path, normalized.clone());
 
-        // 实时同步语言状态
+        // 实时同步语言、RTL 方向与字族栈
         if def.id == "gen-language" {
             if let Some(lg) = normalized.as_str() {
                 self.lang = lg.to_string();
+                let is_custom = lg.trim().starts_with("custom:");
+                let clear_ov = if is_custom { None } else { Some(HashMap::new()) };
+                i18n::set_locale_state(lg, None, None, None, clear_ov);
+                sync_theme_font_for_current_locale(cx);
+                self.text_inputs.clear();
             }
         }
 
@@ -3194,9 +3535,17 @@ impl SettingsAppView {
                             if let Ok(mut g) = q_toast.lock() {
                                 g.push((
                                     if cancelled {
-                                        "已取消管理员权限切换，已自动恢复原状态".into()
+                                        i18n::t_or_str(
+                                            "",
+                                            "已取消管理员权限切换，已自动恢复原状态",
+                                            "Cancelled administrator privilege switch; previous state restored",
+                                        )
                                     } else {
-                                        "权限切换未完成，已自动恢复原状态".into()
+                                        i18n::t_or_str(
+                                            "",
+                                            "权限切换未完成，已自动恢复原状态",
+                                            "Privilege switch did not complete; previous state restored",
+                                        )
                                     },
                                     true,
                                 ));
@@ -3213,6 +3562,7 @@ impl SettingsAppView {
             call_rpc_fire_and_forget("settings", "spotlight.trigger", json!({}));
         }
 
+        let localized_label = i18n::t_or_str(def.label_key, def.fallback_zh, def.fallback_en);
         if is_ipc_connected() {
             if let Some((method, payload)) = rpc_pair {
                 let q_toast = self.pending_toasts.clone();
@@ -3220,7 +3570,11 @@ impl SettingsAppView {
                 let dirty = self.async_dirty.clone();
                 let dom_name = def.domain.to_string();
                 let field_path = def.field_path.to_string();
-                let label_zh = def.fallback_zh.to_string();
+                let saved_toast = fmt_bilingual(
+                    "已保存：{{label}}",
+                    "Saved: {{label}}",
+                    &[("label", localized_label.as_str())],
+                );
                 let is_hotkey = def.kind == ControlKind::HotkeyRow;
                 let page_id = def.page_id;
                 call_rpc("settings", &method, payload, move |resp| {
@@ -3243,7 +3597,7 @@ impl SettingsAppView {
                         }
                     } else {
                         if let Ok(mut g) = q_toast.lock() {
-                            g.push((format!("已保存：{label_zh}"), false));
+                            g.push((saved_toast, false));
                         }
                         if is_hotkey {
                             if let Ok(mut g) = q_act.lock() {
@@ -3256,7 +3610,11 @@ impl SettingsAppView {
             }
         } else {
             self.toast_text = Some((
-                format!("已预览变更：{}（从主程序启动即可持久化）", def.fallback_zh),
+                fmt_bilingual(
+                    "已预览变更：{{label}}（从主程序启动即可持久化）",
+                    "Previewed change: {{label}} (launch via main app to persist)",
+                    &[("label", localized_label.as_str())],
+                ),
                 false,
             ));
         }
@@ -3290,13 +3648,24 @@ impl SettingsAppView {
                 }
             }
         }
+        let mod_title = find_page_by_id(&norm)
+            .map(|p| i18n::t_or_str(p.label_key, p.fallback_zh, p.fallback_en))
+            .unwrap_or_else(|| plugin_id.to_string());
         self.invoke_host_action_and_refresh(
             "plugins.setEnabled",
             json!({ "id": plugin_id, "enabled": enabled }),
             if enabled {
-                format!("已启用模块：{plugin_id}")
+                fmt_bilingual(
+                    "已启用模块：{{name}}",
+                    "Enabled module: {{name}}",
+                    &[("name", mod_title.as_str())],
+                )
             } else {
-                format!("已停用模块：{plugin_id}（侧边栏入口已自动收起）")
+                fmt_bilingual(
+                    "已停用模块：{{name}}（侧边栏入口已自动收起）",
+                    "Disabled module: {{name}} (hidden from sidebar)",
+                    &[("name", mod_title.as_str())],
+                )
             },
             "plugins",
             cx,
@@ -3316,9 +3685,13 @@ impl SettingsAppView {
                 json!({ "paused": true, "nativeCapture": true, "allowSystemCombos": true }),
             );
         }
-        let disp = resolve_hotkey_display_name(&hotkey_name, true);
+        let disp = resolve_hotkey_display_name_i18n(&hotkey_name, &i18n::current_settings_i18n());
         self.toast_text = Some((
-            format!("正在录制「{disp}」，请按下目标组合键或双击 Ctrl/Alt/Shift（Backspace 清空 · Esc 取消）"),
+            fmt_bilingual(
+                "正在录制「{{name}}」，请按下目标组合键或双击 Ctrl/Alt/Shift（Backspace 清空 · Esc 取消）",
+                "Recording \"{{name}}\": press target shortcut or double-tap Ctrl/Alt/Shift (Backspace to clear · Esc to cancel)",
+                &[("name", disp.as_str())],
+            ),
             false,
         ));
         cx.notify();
@@ -3344,7 +3717,11 @@ impl SettingsAppView {
             );
         }
         self.toast_text = Some((
-            "正在录制快捷键，请按下目标按键组合（Backspace 清空 · Esc 取消）".into(),
+            i18n::t_or_str(
+                "",
+                "正在录制快捷键，请按下目标按键组合（Backspace 清空 · Esc 取消）",
+                "Recording shortcut: press target key combo (Backspace to clear · Esc to cancel)",
+            ),
             false,
         ));
         cx.notify();
@@ -3379,11 +3756,19 @@ impl SettingsAppView {
         }
         self.toast_text = Some((
             if combo.is_empty() {
-                "已清空快捷键绑定".into()
+                i18n::t_or_str("", "已清空快捷键绑定", "Cleared shortcut binding")
             } else if combo.eq_ignore_ascii_case("Ctrl+Space") {
-                format!("已录制快捷键：{combo}（将由底层钩子接管系统默认中英文切换键）")
+                fmt_bilingual(
+                    "已录制快捷键：{{combo}}（将由底层钩子接管系统默认中英文切换键）",
+                    "Recorded shortcut: {{combo}} (system IME toggle overridden by low-level hook)",
+                    &[("combo", combo)],
+                )
             } else {
-                format!("已录制快捷键：{combo}")
+                fmt_bilingual(
+                    "已录制快捷键：{{combo}}",
+                    "Recorded shortcut: {{combo}}",
+                    &[("combo", combo)],
+                )
             },
             false,
         ));
@@ -3402,7 +3787,10 @@ impl SettingsAppView {
                     json!({ "paused": false, "nativeCapture": false }),
                 );
             }
-            self.toast_text = Some(("已取消快捷键录制".into(), false));
+            self.toast_text = Some((
+                i18n::t_or_str("", "已取消快捷键录制", "Cancelled shortcut recording"),
+                false,
+            ));
             cx.notify();
         }
     }
@@ -3424,7 +3812,7 @@ impl SettingsAppView {
                 }
             }
         }
-        let disp = resolve_hotkey_display_name(hotkey_name, true);
+        let disp = resolve_hotkey_display_name_i18n(hotkey_name, &i18n::current_settings_i18n());
         if is_ipc_connected() {
             call_rpc_fire_and_forget(
                 "settings",
@@ -3432,11 +3820,23 @@ impl SettingsAppView {
                 json!({ "paused": false, "nativeCapture": false }),
             );
             let label = if combo.is_empty() {
-                format!("已清空「{disp}」快捷键")
+                fmt_bilingual(
+                    "已清空「{{name}}」快捷键",
+                    "Cleared shortcut for \"{{name}}\"",
+                    &[("name", disp.as_str())],
+                )
             } else if combo.eq_ignore_ascii_case("Ctrl+Space") {
-                format!("已将「{disp}」绑定为 {combo}（已由底层钩子接管系统默认中英文切换键）")
+                fmt_bilingual(
+                    "已将「{{name}}」绑定为 {{combo}}（已由底层钩子接管系统默认中英文切换键）",
+                    "Bound \"{{name}}\" to {{combo}} (system IME toggle overridden by low-level hook)",
+                    &[("name", disp.as_str()), ("combo", combo)],
+                )
             } else {
-                format!("已将「{disp}」绑定为 {combo}")
+                fmt_bilingual(
+                    "已将「{{name}}」绑定为 {{combo}}",
+                    "Bound \"{{name}}\" to {{combo}}",
+                    &[("name", disp.as_str()), ("combo", combo)],
+                )
             };
             self.invoke_host_action_and_refresh(
                 "hotkey.rebind",
@@ -3448,11 +3848,23 @@ impl SettingsAppView {
         } else {
             self.toast_text = Some((
                 if combo.is_empty() {
-                    format!("预览清空「{disp}」快捷键")
+                    fmt_bilingual(
+                        "预览清空「{{name}}」快捷键",
+                        "Preview cleared shortcut for \"{{name}}\"",
+                        &[("name", disp.as_str())],
+                    )
                 } else if combo.eq_ignore_ascii_case("Ctrl+Space") {
-                    format!("预览绑定「{disp}」为 {combo}（联机后将由底层钩子接管系统默认中英文切换键）")
+                    fmt_bilingual(
+                        "预览绑定「{{name}}」为 {{combo}}（联机后将由底层钩子接管系统默认中英文切换键）",
+                        "Preview bound \"{{name}}\" to {{combo}} (low-level hook activates when connected)",
+                        &[("name", disp.as_str()), ("combo", combo)],
+                    )
                 } else {
-                    format!("预览绑定「{disp}」为 {combo}")
+                    fmt_bilingual(
+                        "预览绑定「{{name}}」为 {{combo}}",
+                        "Preview bound \"{{name}}\" to {{combo}}",
+                        &[("name", disp.as_str()), ("combo", combo)],
+                    )
                 },
                 false,
             ));
@@ -3509,7 +3921,14 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) {
         if !is_ipc_connected() {
-            self.toast_text = Some(("独立预览模式无法使用原生屏幕抓窗，请从主程序启动".into(), true));
+            self.toast_text = Some((
+                i18n::t_or_str(
+                    "",
+                    "独立预览模式无法使用原生屏幕抓窗，请从主程序启动",
+                    "Native screen window picker is unavailable in standalone preview. Launch via main app.",
+                ),
+                true,
+            ));
             cx.notify();
             return;
         }
@@ -3522,7 +3941,11 @@ impl SettingsAppView {
             json!({ "timeoutMs": 60000 }),
         );
         self.toast_text = Some((
-            "屏幕抓窗已开启：移至目标软件窗口高亮外框后左键选中（右键或 Esc 取消）".into(),
+            i18n::t_or_str(
+                "",
+                "屏幕抓窗已开启：移至目标软件窗口高亮外框后左键选中（右键或 Esc 取消）",
+                "Screen window picker active: hover a target window and left-click to pick (right-click or Esc to cancel)",
+            ),
             false,
         ));
         cx.notify();
@@ -3583,7 +4006,11 @@ impl SettingsAppView {
                 }
                 self.last_mod_tap = Some((mod_name, now));
                 self.toast_text = Some((
-                    format!("再按一次 {mod_name} 即可录制为 Double+{mod_name}，或直接配合其他键按下"),
+                    fmt_bilingual(
+                        "再按一次 {{mod}} 即可录制为 Double+{{mod}}，或直接配合其他键按下",
+                        "Press {{mod}} again to bind Double+{{mod}}, or press another key together",
+                        &[("mod", mod_name)],
+                    ),
                     false,
                 ));
                 cx.notify();
@@ -3727,7 +4154,7 @@ impl SettingsAppView {
         if let Some(existing) = self.text_inputs.get(key) {
             return existing.clone();
         }
-        let ph = SharedString::from(placeholder.to_string());
+        let ph = i18n::tr_zh(placeholder);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
         if key == "gst-search-query" {
             let sub = cx.subscribe_in(&input, window, |this, state, ev: &InputEvent, _, cx| {
@@ -3755,7 +4182,7 @@ impl SettingsAppView {
         if let Some(existing) = self.textarea_inputs.get(key) {
             return existing.clone();
         }
-        let ph = SharedString::from(placeholder.to_string());
+        let ph = i18n::tr_zh(placeholder);
         let min_r = min_rows.max(2);
         let max_r = max_rows.max(min_r + 2);
         let area = cx.new(|cx| {
@@ -3802,9 +4229,9 @@ impl SettingsAppView {
             || lower_fp.contains("password");
         let init_text = cur_val.to_string();
         let ph = if def.kind == ControlKind::PathPicker {
-            "输入或浏览文件夹路径..."
+            i18n::t_or("", "输入或浏览文件夹路径...", "Enter or browse folder path...")
         } else {
-            def.fallback_zh
+            i18n::t_or(def.label_key, def.fallback_zh, def.fallback_en)
         };
         let input = cx.new(|cx| {
             let mut st = InputState::new(window, cx)
@@ -3845,7 +4272,7 @@ impl SettingsAppView {
                 self.invoke_host_action(
                     "config.export",
                     json!({}),
-                    "配置文件导出流程已就绪".into(),
+                    i18n::t_or_str("", "配置文件导出流程已就绪", "Configuration export ready"),
                     cx,
                 );
             }
@@ -3853,7 +4280,7 @@ impl SettingsAppView {
                 self.invoke_host_action_and_refresh(
                     "config.import",
                     json!({}),
-                    "已从本地配置文件导入设置",
+                    i18n::t_or_str("", "已从本地配置文件导入设置", "Settings imported from local file"),
                     "general",
                     cx,
                 );
@@ -3862,7 +4289,7 @@ impl SettingsAppView {
                 self.invoke_host_action(
                     "app.exportLogs",
                     json!({}),
-                    "诊断日志包已导出完成".into(),
+                    i18n::t_or_str("", "诊断日志包已导出完成", "Diagnostic log bundle exported"),
                     cx,
                 );
             }
@@ -3870,7 +4297,7 @@ impl SettingsAppView {
                 self.invoke_host_action(
                     "app.openLogDir",
                     json!({}),
-                    "已打开诊断日志所在目录".into(),
+                    i18n::t_or_str("", "已打开诊断日志所在目录", "Opened diagnostic logs folder"),
                     cx,
                 );
             }
@@ -3878,7 +4305,11 @@ impl SettingsAppView {
                 if !self.reset_confirm_pending {
                     self.reset_confirm_pending = true;
                     self.toast_text = Some((
-                        "危险操作确认：请再次点击「确认重置」以还原全部出厂默认值".into(),
+                        i18n::t_or_str(
+                            "",
+                            "危险操作确认：请再次点击「确认重置」以还原全部出厂默认值",
+                            "Confirm destructive action: click 'Confirm Reset' again to restore all factory defaults",
+                        ),
                         true,
                     ));
                     cx.notify();
@@ -3887,7 +4318,11 @@ impl SettingsAppView {
                     self.invoke_host_action_and_refresh(
                         "config.reset",
                         json!({}),
-                        "已重置全部设置为出厂默认值",
+                        i18n::t_or_str(
+                            "",
+                            "已重置全部设置为出厂默认值",
+                            "All settings reset to factory defaults",
+                        ),
                         "general",
                         cx,
                     );
@@ -3897,7 +4332,11 @@ impl SettingsAppView {
                 self.invoke_host_action(
                     "capture.triggerScreenshot",
                     json!({}),
-                    "已拉起原生 Direct2D 截图选区".into(),
+                    i18n::t_or_str(
+                        "",
+                        "已拉起原生 Direct2D 截图选区",
+                        "Launched native Direct2D screenshot overlay",
+                    ),
                     cx,
                 );
             }
@@ -3905,7 +4344,11 @@ impl SettingsAppView {
                 self.invoke_host_action(
                     "capture.toggleRecording",
                     json!({}),
-                    "已启动区域屏幕录制选区".into(),
+                    i18n::t_or_str(
+                        "",
+                        "已启动区域屏幕录制选区",
+                        "Started region screen recording selection",
+                    ),
                     cx,
                 );
             }
@@ -3913,7 +4356,11 @@ impl SettingsAppView {
                 self.invoke_host_action(
                     "capture.toggleQuickFullscreenRecording",
                     json!({}),
-                    "已触发全屏极速录屏".into(),
+                    i18n::t_or_str(
+                        "",
+                        "已触发全屏极速录屏",
+                        "Triggered quick fullscreen recording",
+                    ),
                     cx,
                 );
             }
@@ -3921,7 +4368,11 @@ impl SettingsAppView {
                 self.invoke_host_action(
                     "windowManager.execAction",
                     json!({ "action": "rescue_offscreen" }),
-                    "已将屏外失踪窗口救援回主屏幕".into(),
+                    i18n::t_or_str(
+                        "",
+                        "已将屏外失踪窗口救援回主屏幕",
+                        "Rescued offscreen windows back to primary monitor",
+                    ),
                     cx,
                 );
             }
@@ -3929,16 +4380,21 @@ impl SettingsAppView {
                 self.invoke_host_action(
                     "windowManager.execAction",
                     json!({ "action": "restore_all_tray" }),
-                    "已还原全部收纳至托盘的窗口".into(),
+                    i18n::t_or_str(
+                        "",
+                        "已还原全部收纳至托盘的窗口",
+                        "Restored all tray-minimized windows",
+                    ),
                     cx,
                 );
             }
             _ => {
                 if !def.rpc_method.is_empty() {
+                    let lbl = i18n::t_or_str(def.label_key, def.fallback_zh, def.fallback_en);
                     self.invoke_host_action(
                         def.rpc_method,
                         json!({}),
-                        format!("已执行：{}", def.fallback_zh),
+                        fmt_bilingual("已执行：{{label}}", "Executed: {{label}}", &[("label", lbl.as_str())]),
                         cx,
                     );
                 }
@@ -3998,9 +4454,18 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let rtl = is_rtl();
+        let row_title = i18n::t_or(def.label_key, def.fallback_zh, def.fallback_en);
+        let row_desc = if def.desc_fallback_zh.is_empty() && def.desc_fallback_en.is_empty() {
+            SharedString::default()
+        } else {
+            i18n::t_or(def.desc_key, def.desc_fallback_zh, def.desc_fallback_en)
+        };
+
         if def.kind == ControlKind::InfoBanner {
-            return h_flex()
+            return h_dir()
                 .w_full()
+                .min_w_0()
                 .px(px(16.0))
                 .py(px(12.0))
                 .when(!is_first, |r| r.border_t_1().border_color(pal.divider))
@@ -4011,20 +4476,30 @@ impl SettingsAppView {
                 .child(
                     v_flex()
                         .flex_1()
+                        .min_w_0()
+                        .items_start_dir()
                         .gap(px(2.0))
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_start_dir()
                                 .text_size(px(crate::typography::TYPE_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
-                                .child(def.fallback_zh),
+                                .child(row_title),
                         )
-                        .when(!def.desc_fallback_zh.is_empty(), |c| {
+                        .when(!row_desc.is_empty(), |c| {
                             c.child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_start_dir()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child(def.desc_fallback_zh),
+                                    .child(row_desc),
                             )
                         }),
                 )
@@ -4035,10 +4510,16 @@ impl SettingsAppView {
         let modified = is_modified(&self.domains, def);
         let dep_eval = evaluate_dependency(&self.domains, def);
         let policy_locked = is_setting_locked(&self.domains, def);
-        let dep_disabled_hint: Option<&'static str> = match dep_eval {
-            DependencyEval::Disabled(hint) if !hint.is_empty() => Some(hint),
-            DependencyEval::Disabled(_) => Some("前置条件未开启"),
-            _ => None,
+        let dep_disabled_hint: Option<SharedString> = match evaluate_dependency_hints(&self.domains, def) {
+            Some((h_zh, h_en)) if !h_zh.is_empty() || !h_en.is_empty() => {
+                Some(i18n::t_or("", h_zh, h_en))
+            }
+            _ => match dep_eval {
+                DependencyEval::Disabled(_) => {
+                    Some(i18n::t_or("", "前置条件未开启", "Prerequisite disabled"))
+                }
+                _ => None,
+            },
         };
         let is_row_disabled = policy_locked || dep_disabled_hint.is_some();
         let is_child_row = !suppress_child_indent && def.depends_on.is_some();
@@ -4055,9 +4536,36 @@ impl SettingsAppView {
                     | "dlg-hk-inline"
                     | "rem-shortcut"
             );
+        // 按当前活跃语种的实际译文长度智能裁决分段器 vs 单选卡片，彻底防止德/俄/法/阿长词挤爆单行分段条
+        let choice_labels: Vec<SharedString> = if def.kind == ControlKind::Choice {
+            def.choices
+                .iter()
+                .map(|o| i18n::t_or(o.label_key, o.fallback_zh, o.fallback_en))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let max_choice_visual_units = choice_labels
+            .iter()
+            .map(|s| {
+                s.chars()
+                    .map(|c| if c.is_ascii() { 1usize } else { 2usize })
+                    .sum::<usize>()
+            })
+            .max()
+            .unwrap_or(0);
+        let total_choice_visual_units: usize = choice_labels
+            .iter()
+            .map(|s| {
+                s.chars()
+                    .map(|c| if c.is_ascii() { 1usize } else { 2usize })
+                    .sum::<usize>()
+            })
+            .sum();
         let choice_use_segmented = def.kind == ControlKind::Choice
-            && def.choices.len() <= 5
-            && !def.choices.iter().any(|o| o.fallback_zh.chars().count() > 8);
+            && def.choices.len() <= 4
+            && max_choice_visual_units <= 14
+            && total_choice_visual_units <= 36;
         let stacked_control = is_narrow
             || (def.kind == ControlKind::Choice && !choice_use_segmented)
             || matches!(def.kind, ControlKind::PathPicker | ControlKind::ColorPicker)
@@ -4082,9 +4590,15 @@ impl SettingsAppView {
                 let min_v = def.min_val as i64;
                 let max_v = def.max_val as i64;
                 let unit = def.unit;
+                let val_text = if unit.is_empty() {
+                    cur.to_string()
+                } else {
+                    format!("{cur} {unit}")
+                };
                 h_flex()
                     .gap(px(5.0))
                     .items_center()
+                    .flex_shrink_0()
                     .child(
                         Button::new(SharedString::from(format!("dec-{}", def.id)))
                             .outline()
@@ -4111,12 +4625,10 @@ impl SettingsAppView {
                             .justify_center()
                             .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .tabular_nums()
+                            .whitespace_nowrap()
                             .text_color(pal.text_primary)
-                            .child(if unit.is_empty() {
-                                cur.to_string()
-                            } else {
-                                format!("{cur} {unit}")
-                            }),
+                            .child(ltr_isolate(&val_text)),
                     )
                     .child(
                         Button::new(SharedString::from(format!("inc-{}", def.id)))
@@ -4153,6 +4665,7 @@ impl SettingsAppView {
                 h_flex()
                     .gap(px(5.0))
                     .items_center()
+                    .flex_shrink_0()
                     .child(
                         Button::new(SharedString::from(format!("fdec-{}", def.id)))
                             .outline()
@@ -4180,8 +4693,10 @@ impl SettingsAppView {
                             .justify_center()
                             .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .tabular_nums()
+                            .whitespace_nowrap()
                             .text_color(pal.text_primary)
-                            .child(formatted),
+                            .child(ltr_isolate(&formatted)),
                     )
                     .child(
                         Button::new(SharedString::from(format!("finc-{}", def.id)))
@@ -4199,8 +4714,8 @@ impl SettingsAppView {
                     .into_any_element()
             }
             ControlKind::Choice => {
-                // 2~5 项短选项：中性灰白分段器 (segmented_track + segmented_item)
-                // 6 项及以上或长选项：中性白底 + 1.5px 细描边可折行芯片 (selectable_chip)，零实心蓝块
+                // 短选项：中性灰白分段器 (segmented_track + flex_wrap + segmented_item)
+                // 多项或长选项：现代微晶单选卡片网格或可折行芯片，防长语种重叠裁切
                 let cur_s = val
                     .as_str()
                     .map(|s| s.to_string())
@@ -4209,15 +4724,22 @@ impl SettingsAppView {
                     .unwrap_or_default();
                 if choice_use_segmented {
                     segmented_track(pal)
+                        .flex_wrap()
                         .children(def.choices.iter().enumerate().map(|(idx, opt)| {
                             let active = cur_s.eq_ignore_ascii_case(opt.value)
                                 || (cur_s.parse::<f64>().ok().zip(opt.value.parse::<f64>().ok()))
                                     .map(|(a, b)| (a - b).abs() < 1e-6)
                                     .unwrap_or(false);
                             let next_val = opt.value;
+                            let opt_label = choice_labels
+                                .get(idx)
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| {
+                                    i18n::t_or_str(opt.label_key, opt.fallback_zh, opt.fallback_en)
+                                });
                             segmented_item(
                                 SharedString::from(format!("ch-{}-{idx}", def.id)),
-                                opt.fallback_zh,
+                                opt_label,
                                 active,
                                 24.0,
                                 pal,
@@ -4228,8 +4750,8 @@ impl SettingsAppView {
                         }))
                         .into_any_element()
                 } else if def.choices.len() >= 2 && def.choices.len() <= 4 {
-                    // 2~4 项长选项：等宽现代微晶单选卡片网格（左单选圆标 + 清晰标题 + 柔光选中态），彻底告别挤左边的扁平白框
-                    h_flex()
+                    // 2~4 项长选项：等宽现代微晶单选卡片网格（逻辑首端圆标 + 自动折行清晰标题 + 柔光选中态）
+                    h_dir()
                         .w_full()
                         .gap(px(8.0))
                         .flex_wrap()
@@ -4240,7 +4762,13 @@ impl SettingsAppView {
                                     .map(|(a, b)| (a - b).abs() < 1e-6)
                                     .unwrap_or(false);
                             let next_val = opt.value;
-                            h_flex()
+                            let opt_label = choice_labels
+                                .get(idx)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    i18n::t_or(opt.label_key, opt.fallback_zh, opt.fallback_en)
+                                });
+                            h_dir()
                                 .id(SharedString::from(format!("ch-{}-{idx}", def.id)))
                                 .flex_1()
                                 .min_w(px(176.0))
@@ -4300,6 +4828,8 @@ impl SettingsAppView {
                                     div()
                                         .flex_1()
                                         .min_w_0()
+                                        .whitespace_normal()
+                                        .text_start_dir()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(if active {
                                             FontWeight::SEMIBOLD
@@ -4311,12 +4841,12 @@ impl SettingsAppView {
                                         } else {
                                             pal.text_primary
                                         })
-                                        .child(opt.fallback_zh),
+                                        .child(opt_label),
                                 )
                         }))
                         .into_any_element()
                 } else {
-                    h_flex()
+                    h_dir()
                         .w_full()
                         .gap(px(6.0))
                         .flex_wrap()
@@ -4327,9 +4857,15 @@ impl SettingsAppView {
                                     .map(|(a, b)| (a - b).abs() < 1e-6)
                                     .unwrap_or(false);
                             let next_val = opt.value;
+                            let opt_label = choice_labels
+                                .get(idx)
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| {
+                                    i18n::t_or_str(opt.label_key, opt.fallback_zh, opt.fallback_en)
+                                });
                             selectable_chip(
                                 SharedString::from(format!("ch-{}-{idx}", def.id)),
-                                opt.fallback_zh,
+                                opt_label,
                                 active,
                                 pal,
                             )
@@ -4343,14 +4879,19 @@ impl SettingsAppView {
             ControlKind::TextInput => {
                 let cur_str = resolve_setting_display_string(&val);
                 if is_inline_hk {
-                    // 全站统一世界级实体录键槽体验：彻底淘汰笨重文本框 + 保存按钮，一键录制 + 一键清空
+                    // 全站统一世界级实体录键槽体验：一键录制 + 一键清空
                     let allow_single = def.id.starts_with("cap-sc-");
                     let target_key = format!("setting:{}", def.id);
                     let is_rec_inline =
                         self.inline_hotkey_target.as_deref() == Some(target_key.as_str());
                     let cur_preview = cur_str.trim().to_string();
                     let tk = target_key.clone();
-                    h_flex()
+                    let inline_slot_tip = i18n::t_or_str(
+                        "",
+                        "点击键帽槽直接按下快捷键录制 (Esc 取消)",
+                        "Click slot and press keys to record shortcut (Esc to cancel)",
+                    );
+                    h_dir()
                         .gap(px(6.0))
                         .items_center()
                         .flex_shrink_0()
@@ -4361,10 +4902,7 @@ impl SettingsAppView {
                                 false,
                                 pal,
                             )
-                            .tooltip(|w, cx| {
-                                Tooltip::new("点击键帽槽直接按下快捷键录制 (Esc 取消)")
-                                    .build(w, cx)
-                            })
+                            .tooltip(move |w, cx| Tooltip::new(inline_slot_tip.clone()).build(w, cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if is_rec_inline {
                                     this.cancel_hotkey_recording(cx);
@@ -4377,9 +4915,17 @@ impl SettingsAppView {
                                 }
                             }))
                             .child(if is_rec_inline {
-                                hotkey_recording_prompt("请按键... (Esc)", pal).into_any_element()
+                                hotkey_recording_prompt(
+                                    i18n::t_or("", "请按键... (Esc)", "Press keys... (Esc)"),
+                                    pal,
+                                )
+                                .into_any_element()
                             } else if cur_preview.is_empty() {
-                                hotkey_empty_prompt("未绑定 · 点击录制", pal).into_any_element()
+                                hotkey_empty_prompt(
+                                    i18n::t_or("", "未绑定 · 点击录制", "Unbound · Click to record"),
+                                    pal,
+                                )
+                                .into_any_element()
                             } else {
                                 kbd_combo(&cur_preview, pal).into_any_element()
                             }),
@@ -4389,7 +4935,7 @@ impl SettingsAppView {
                                 icon_button(
                                     SharedString::from(format!("iclr-{}", def.id)),
                                     "x",
-                                    "清空此快捷键绑定",
+                                    i18n::t_or("", "清空此快捷键绑定", "Clear this shortcut"),
                                     BTN_H_COMPACT,
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -4405,7 +4951,7 @@ impl SettingsAppView {
                         || lower_fp.contains("secret")
                         || lower_fp.contains("password");
                     let inp_for_save = inp_entity.clone();
-                    h_flex()
+                    h_dir()
                         .w_full()
                         .min_w_0()
                         .gap(px(8.0))
@@ -4420,7 +4966,7 @@ impl SettingsAppView {
                         .child(
                             std_button(
                                 SharedString::from(format!("save-txt-{}", def.id)),
-                                "保存",
+                                i18n::t_or("common.save", "保存", "Save"),
                                 BTN_H_STANDARD,
                             )
                             .outline()
@@ -4445,7 +4991,7 @@ impl SettingsAppView {
                     "window_manager" => "windowManager.browseFolder",
                     _ => "backup.browseDirectory",
                 };
-                h_flex()
+                h_dir()
                     .w_full()
                     .gap(px(6.0))
                     .items_center()
@@ -4457,39 +5003,59 @@ impl SettingsAppView {
                             .child(Input::new(&inp_entity).cleanable(true)),
                     )
                     .child(
-                        std_button(SharedString::from(format!("browse-{}", def.id)), "浏览...", BTN_H_STANDARD)
-                            .outline()
-                            .icon(t3k_btn_icon("folder-open"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !is_ipc_connected() {
-                                    this.toast_text = Some(("独立预览模式无法弹出系统文件夹选择框".into(), true));
-                                    cx.notify();
-                                    return;
+                        std_button(
+                            SharedString::from(format!("browse-{}", def.id)),
+                            i18n::t_or("common.browse", "浏览...", "Browse..."),
+                            BTN_H_STANDARD,
+                        )
+                        .outline()
+                        .icon(t3k_btn_icon("folder-open"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !is_ipc_connected() {
+                                this.toast_text = Some((
+                                    i18n::t_or_str(
+                                        "",
+                                        "独立预览模式无法弹出系统文件夹选择框",
+                                        "System folder picker is unavailable in standalone preview mode",
+                                    ),
+                                    true,
+                                ));
+                                cx.notify();
+                                return;
+                            }
+                            let q = this.pending_action_results.clone();
+                            let dirty = this.async_dirty.clone();
+                            let tag = format!("_path_pick:{}", def.id);
+                            call_rpc("settings", browse_rpc, json!({}), move |val| {
+                                if let Ok(mut g) = q.lock() {
+                                    g.push((tag, val));
                                 }
-                                let q = this.pending_action_results.clone();
-                                let dirty = this.async_dirty.clone();
-                                let tag = format!("_path_pick:{}", def.id);
-                                call_rpc("settings", browse_rpc, json!({}), move |val| {
-                                    if let Ok(mut g) = q.lock() {
-                                        g.push((tag, val));
-                                    }
-                                    dirty.store(true, Ordering::Release);
-                                });
-                            })),
+                                dirty.store(true, Ordering::Release);
+                            });
+                        })),
                     )
                     .child(
-                        std_button(SharedString::from(format!("save-path-{}", def.id)), "应用", BTN_H_STANDARD)
-                            .outline()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let next = inp_for_save.read(cx).value().trim().to_string();
-                                this.commit_setting(def, json!(next), cx);
-                            })),
+                        std_button(
+                            SharedString::from(format!("save-path-{}", def.id)),
+                            i18n::t_or("common.apply", "应用", "Apply"),
+                            BTN_H_STANDARD,
+                        )
+                        .outline()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let next = inp_for_save.read(cx).value().trim().to_string();
+                            this.commit_setting(def, json!(next), cx);
+                        })),
                     )
                     .when(!def.secondary_action.is_empty(), |row| {
+                        let sec_lbl = i18n::t_or(
+                            "",
+                            def.secondary_action,
+                            action_label_en(def.secondary_action),
+                        );
                         row.child(
                             std_button(
                                 SharedString::from(format!("open-path-{}", def.id)),
-                                def.secondary_action,
+                                sec_lbl,
                                 BTN_H_STANDARD,
                             )
                             .ghost()
@@ -4499,19 +5065,31 @@ impl SettingsAppView {
                                     "recording" => this.invoke_host_action(
                                         "capture.openSaveDirectory",
                                         json!({ "path": cur_for_open, "kind": "recording" }),
-                                        "已在文件管理器中打开录屏目录".into(),
+                                        i18n::t_or_str(
+                                            "",
+                                            "已在文件管理器中打开录屏目录",
+                                            "Opened recordings folder in File Explorer",
+                                        ),
                                         cx,
                                     ),
                                     "capture" => this.invoke_host_action(
                                         "capture.openSaveDirectory",
                                         json!({ "path": cur_for_open, "kind": "capture" }),
-                                        "已在文件管理器中打开截图目录".into(),
+                                        i18n::t_or_str(
+                                            "",
+                                            "已在文件管理器中打开截图目录",
+                                            "Opened screenshots folder in File Explorer",
+                                        ),
                                         cx,
                                     ),
                                     _ => this.invoke_host_action(
                                         "system.openFolder",
                                         json!({ "path": cur_for_open }),
-                                        "已在文件管理器中打开目录".into(),
+                                        i18n::t_or_str(
+                                            "",
+                                            "已在文件管理器中打开目录",
+                                            "Opened folder in File Explorer",
+                                        ),
                                         cx,
                                     ),
                                 }
@@ -4526,15 +5104,15 @@ impl SettingsAppView {
                 let hex_inp_apply = hex_inp.clone();
                 let is_contrast_auto = def.id == "kc-mod-txt-col";
                 let active_label = if is_contrast_auto && cur_col.eq_ignore_ascii_case("auto") {
-                    "智能高对比 (黑/白)"
+                    i18n::t_or("", "智能高对比 (黑/白)", "Auto High-Contrast (B/W)")
                 } else {
                     COLOR_PICKER_SWATCHES
                         .iter()
                         .find(|(hv, _, _)| cur_col.eq_ignore_ascii_case(hv))
-                        .map(|(_, zh, _)| *zh)
-                        .unwrap_or("自定义 HEX")
+                        .map(|(hv, zh, _)| localized_color_swatch_name(hv, zh))
+                        .unwrap_or_else(|| i18n::t_or("", "自定义 HEX", "Custom HEX"))
                 };
-                h_flex()
+                h_dir()
                     .w_full()
                     .gap(px(8.0))
                     .items_center()
@@ -4545,9 +5123,13 @@ impl SettingsAppView {
                         let swatch_hex = if is_auto { pal.accent_hex } else { *preview_hex };
                         let next_val = *hex_val;
                         let tip_lbl = if is_auto && is_contrast_auto {
-                            "自动高对比（依据底色亮度智能切换纯黑或纯白）"
+                            i18n::t_or(
+                                "",
+                                "自动高对比（依据底色亮度智能切换纯黑或纯白）",
+                                "Auto high-contrast (automatically picks black or white for background luminance)",
+                            )
                         } else {
-                            *name_zh
+                            localized_color_swatch_name(hex_val, name_zh)
                         };
                         let swatch_dot = if is_auto && is_contrast_auto {
                             h_flex()
@@ -4582,31 +5164,35 @@ impl SettingsAppView {
                                     .border_color(gpui_kit::transparent_black())
                                     .hover(move |s| s.border_color(pal.border_strong))
                             })
-                            .tooltip(move |w, cx| Tooltip::new(tip_lbl).build(w, cx))
+                            .tooltip(move |w, cx| Tooltip::new(tip_lbl.clone()).build(w, cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.commit_setting(def, json!(next_val), cx);
                             }))
                             .child(swatch_dot)
                     }))
                     .child(
-                        h_flex()
+                        h_dir()
                             .gap(px(4.0))
                             .items_center()
                             .child(div().w(px(108.0)).child(Input::new(&hex_inp)))
                             .child(
-                                std_button(SharedString::from(format!("col-apply-{}", def.id)), "应用", BTN_H_COMPACT)
-                                    .outline()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let next = hex_inp_apply.read(cx).value().trim().to_string();
-                                        if !next.is_empty() {
-                                            this.commit_setting(def, json!(next), cx);
-                                        }
-                                    })),
+                                std_button(
+                                    SharedString::from(format!("col-apply-{}", def.id)),
+                                    i18n::t_or("common.apply", "应用", "Apply"),
+                                    BTN_H_COMPACT,
+                                )
+                                .outline()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let next = hex_inp_apply.read(cx).value().trim().to_string();
+                                    if !next.is_empty() {
+                                        this.commit_setting(def, json!(next), cx);
+                                    }
+                                })),
                             ),
                     )
                     .child(
                         div()
-                            .pl(px(2.0))
+                            .px(px(2.0))
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
@@ -4632,19 +5218,31 @@ impl SettingsAppView {
                 let hk_start = hk_name.to_string();
                 let hk_clear = hk_name.to_string();
                 let hk_excl_name = hk_name.to_string();
+                let hk_slot_tip = i18n::t_or_str(
+                    "",
+                    "点击录制新的全局快捷键 (Esc 取消)",
+                    "Click to record a new global shortcut (Esc to cancel)",
+                );
 
                 v_flex()
-                    .items_end()
+                    .items_end_dir()
+                    .flex_shrink_0()
                     .gap(px(5.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .gap(px(6.0))
                             .items_center()
+                            .flex_wrap()
                             .when(supports_excl, |row| {
+                                let excl_cnt_s = excl_cnt.to_string();
                                 let lbl = if excl_cnt > 0 {
-                                    format!("避让 ({excl_cnt})")
+                                    fmt_bilingual(
+                                        "避让 ({{count}})",
+                                        "Excluded ({{count}})",
+                                        &[("count", excl_cnt_s.as_str())],
+                                    )
                                 } else {
-                                    "避让应用".to_string()
+                                    i18n::t_or_str("", "避让应用", "Exclude Apps")
                                 };
                                 row.child(
                                     std_button(
@@ -4666,9 +5264,7 @@ impl SettingsAppView {
                                     conflict.is_some(),
                                     pal,
                                 )
-                                .tooltip(|w, cx| {
-                                    Tooltip::new("点击录制新的全局快捷键 (Esc 取消)").build(w, cx)
-                                })
+                                .tooltip(move |w, cx| Tooltip::new(hk_slot_tip.clone()).build(w, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if is_rec {
                                         this.cancel_hotkey_recording(cx);
@@ -4677,10 +5273,25 @@ impl SettingsAppView {
                                     }
                                 }))
                                 .child(if is_rec {
-                                    hotkey_recording_prompt("请按下快捷键... (Esc 取消)", pal)
-                                        .into_any_element()
+                                    hotkey_recording_prompt(
+                                        i18n::t_or(
+                                            "",
+                                            "请按下快捷键... (Esc 取消)",
+                                            "Press shortcut... (Esc to cancel)",
+                                        ),
+                                        pal,
+                                    )
+                                    .into_any_element()
                                 } else if raw.is_empty() {
-                                    hotkey_empty_prompt("未绑定 · 点击录制", pal).into_any_element()
+                                    hotkey_empty_prompt(
+                                        i18n::t_or(
+                                            "",
+                                            "未绑定 · 点击录制",
+                                            "Unbound · Click to record",
+                                        ),
+                                        pal,
+                                    )
+                                    .into_any_element()
                                 } else {
                                     kbd_combo(raw, pal).into_any_element()
                                 }),
@@ -4690,7 +5301,7 @@ impl SettingsAppView {
                                     icon_button(
                                         SharedString::from(format!("hk-clr-{}", def.id)),
                                         "x",
-                                        "清空此快捷键绑定",
+                                        i18n::t_or("", "清空此快捷键绑定", "Clear this shortcut"),
                                         BTN_H_COMPACT,
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -4700,8 +5311,13 @@ impl SettingsAppView {
                             }),
                     )
                     .when_some(conflict, |col, msg| {
+                        let conflict_text = fmt_bilingual(
+                            "冲突：{{msg}}",
+                            "Conflict: {{msg}}",
+                            &[("msg", msg.as_str())],
+                        );
                         col.child(
-                            h_flex()
+                            h_dir()
                                 .gap(px(4.0))
                                 .items_center()
                                 .child(lucide_svg("circle-alert", 12.5).text_color(pal.danger))
@@ -4710,7 +5326,7 @@ impl SettingsAppView {
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.danger)
-                                        .child(format!("冲突：{msg}")),
+                                        .child(conflict_text),
                                 ),
                         )
                     })
@@ -4718,15 +5334,21 @@ impl SettingsAppView {
             }
             ControlKind::ActionRow => {
                 let primary_label = if def.id == "gen-act-reset" && self.reset_confirm_pending {
-                    "确认重置全部设置"
+                    i18n::t_or("", "确认重置全部设置", "Confirm Reset All Settings")
                 } else if !def.hotkey_or_action.is_empty() {
-                    def.hotkey_or_action
+                    i18n::t_or(
+                        "",
+                        def.hotkey_or_action,
+                        action_label_en(def.hotkey_or_action),
+                    )
                 } else {
-                    "执行"
+                    i18n::t_or("", "执行", "Run")
                 };
-                h_flex()
+                h_dir()
                     .gap(px(6.0))
                     .items_center()
+                    .flex_wrap()
+                    .flex_shrink_0()
                     .child(
                         std_button(
                             SharedString::from(format!("act1-{}", def.id)),
@@ -4740,10 +5362,15 @@ impl SettingsAppView {
                         })),
                     )
                     .when(!def.secondary_action.is_empty(), |row| {
+                        let sec_lbl = i18n::t_or(
+                            "",
+                            def.secondary_action,
+                            action_label_en(def.secondary_action),
+                        );
                         row.child(
                             std_button(
                                 SharedString::from(format!("act2-{}", def.id)),
-                                def.secondary_action,
+                                sec_lbl,
                                 BTN_H_STANDARD,
                             )
                             .outline()
@@ -4759,37 +5386,45 @@ impl SettingsAppView {
 
         let label_block = v_flex()
             .flex_1()
-            .min_w(px(180.0))
-            .gap(px(2.0))
+            .min_w_0()
+            .items_start_dir()
+            .gap(px(2.5))
             .child(
-                h_flex()
+                h_dir()
+                    .w_full()
+                    .min_w_0()
                     .gap(px(6.0))
                     .items_center()
                     .flex_wrap()
                     .child(
                         div()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_start_dir()
                             .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
-                            .child(def.fallback_zh),
+                            .child(row_title),
                     )
                     .when(modified && !policy_locked, |r| {
                         r.child(
                             div()
                                 .px(px(6.0))
                                 .py(px(1.0))
+                                .flex_shrink_0()
                                 .rounded(px(R_CHIP))
                                 .bg(pal.accent_soft)
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
+                                .whitespace_nowrap()
                                 .text_color(pal.accent_text)
-                                .child("已修改"),
+                                .child(i18n::t_or("common.modified", "已修改", "Modified")),
                         )
                         .child(
                             icon_button(
                                 SharedString::from(format!("rst-{}", def.id)),
                                 "rotate-ccw",
-                                "恢复默认设置",
+                                i18n::t_or("common.resetDefault", "恢复默认设置", "Reset to default"),
                                 24.0,
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -4804,10 +5439,11 @@ impl SettingsAppView {
                     })
                     .when(policy_locked, |r| {
                         r.child(
-                            h_flex()
+                            h_dir()
                                 .px(px(7.0))
                                 .py(px(1.5))
                                 .gap(px(4.0))
+                                .flex_shrink_0()
                                 .items_center()
                                 .rounded(px(R_CHIP))
                                 .bg(pal.control_track)
@@ -4818,8 +5454,13 @@ impl SettingsAppView {
                                     div()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
+                                        .whitespace_nowrap()
                                         .text_color(pal.warning)
-                                        .child("企业策略强制锁定"),
+                                        .child(i18n::t_or(
+                                            "",
+                                            "企业策略强制锁定",
+                                            "Locked by Enterprise Policy",
+                                        )),
                                 ),
                         )
                     })
@@ -4829,24 +5470,31 @@ impl SettingsAppView {
                                 div()
                                     .px(px(6.5))
                                     .py(px(1.0))
+                                    .max_w_full()
                                     .rounded(px(R_CHIP))
                                     .bg(pal.control_track)
                                     .border_1()
                                     .border_color(pal.border_hairline)
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
+                                    .whitespace_normal()
+                                    .text_start_dir()
                                     .text_color(pal.text_muted)
                                     .child(hint),
                             )
                         })
                     }),
             )
-            .when(!def.desc_fallback_zh.is_empty(), |col| {
+            .when(!row_desc.is_empty(), |col| {
                 col.child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_start_dir()
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .text_color(pal.text_muted)
-                        .child(def.desc_fallback_zh),
+                        .child(row_desc),
                 )
             });
 
@@ -4855,6 +5503,7 @@ impl SettingsAppView {
             div()
                 .relative()
                 .when(stacked_control, |d| d.w_full())
+                .when(!stacked_control, |d| d.flex_shrink_0())
                 .opacity(0.42)
                 .child(control_el)
                 .child(
@@ -4869,18 +5518,21 @@ impl SettingsAppView {
                         }),
                 )
                 .into_any_element()
+        } else if stacked_control {
+            div().w_full().min_w_0().child(control_el).into_any_element()
         } else {
-            control_el
+            div().flex_shrink_0().child(control_el).into_any_element()
         };
 
-        let left_pad = if is_child_row { 26.0 } else { 16.0 };
+        let start_pad = if is_child_row { 26.0 } else { 16.0 };
 
         if stacked_control {
             v_flex()
                 .w_full()
+                .min_w_0()
                 .relative()
-                .pl(px(left_pad))
-                .pr(px(16.0))
+                .when(!rtl, |row| row.pl(px(start_pad)).pr(px(16.0)))
+                .when(rtl, |row| row.pr(px(start_pad)).pl(px(16.0)))
                 .py(px(12.0))
                 .when(!is_first, |row| row.border_t_1().border_color(pal.divider))
                 .when(is_row_disabled, |row| row.bg(pal.wash))
@@ -4889,7 +5541,8 @@ impl SettingsAppView {
                     row.child(
                         div()
                             .absolute()
-                            .left(px(14.0))
+                            .when(!rtl, |d| d.left(px(14.0)))
+                            .when(rtl, |d| d.right(px(14.0)))
                             .top(px(8.0))
                             .bottom(px(8.0))
                             .w(px(2.0))
@@ -4901,11 +5554,12 @@ impl SettingsAppView {
                 .child(wrapped_control)
                 .into_any_element()
         } else {
-            h_flex()
+            h_dir()
                 .w_full()
+                .min_w_0()
                 .relative()
-                .pl(px(left_pad))
-                .pr(px(16.0))
+                .when(!rtl, |row| row.pl(px(start_pad)).pr(px(16.0)))
+                .when(rtl, |row| row.pr(px(start_pad)).pl(px(16.0)))
                 .py(px(12.0))
                 .when(!is_first, |row| row.border_t_1().border_color(pal.divider))
                 .when(is_row_disabled, |row| row.bg(pal.wash))
@@ -4916,7 +5570,8 @@ impl SettingsAppView {
                     row.child(
                         div()
                             .absolute()
-                            .left(px(14.0))
+                            .when(!rtl, |d| d.left(px(14.0)))
+                            .when(rtl, |d| d.right(px(14.0)))
                             .top(px(8.0))
                             .bottom(px(8.0))
                             .w(px(2.0))
@@ -4930,28 +5585,40 @@ impl SettingsAppView {
         }
     }
 
-    // ── Linear × macOS × Arke 静谧精致左侧导航栏（218px 展开态 / 52px 紧凑图标导轨） ──
+    // ── Linear × macOS × Arke 静谧精致导航侧栏（232px 展开态 / 52px 紧凑图标导轨，全面支持 RTL 镜像） ──
     fn render_sidebar(
         &self,
         pal: GpuiPalette,
         collapsed: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let rtl = is_rtl();
         let visible_pages: Vec<_> = PAGES
             .iter()
             .filter(|p| is_page_visible_in_sidebar(p, &self.active_plugins))
             .collect();
-        let groups: &[(PageCategory, &str)] = &[
-            (PageCategory::System, "系统"),
-            (PageCategory::CoreTools, "效率工具"),
-            (PageCategory::Insights, "洞察与关于"),
+        let groups: [(PageCategory, SharedString); 3] = [
+            (PageCategory::System, i18n::t_or("", "系统", "System")),
+            (PageCategory::CoreTools, i18n::t_or("", "效率工具", "Core Tools")),
+            (PageCategory::Insights, i18n::t_or("", "洞察与关于", "Insights & About")),
         ];
+        let feedback_tip = i18n::t_or_str(
+            "",
+            "问题反馈与诊断打包",
+            "Feedback & Diagnostic Logs",
+        );
+        let onboarding_tip = i18n::t_or_str("", "打开使用引导", "Open Getting Started Guide");
 
         if collapsed {
+            let fb_tip = feedback_tip.clone();
+            let ob_tip = onboarding_tip.clone();
             return v_flex()
                 .w(px(52.0))
                 .h_full()
+                .flex_shrink_0()
                 .bg(pal.sidebar_bg)
+                .border_end_1()
+                .border_color(pal.border_hairline)
                 .pt(px(6.0))
                 .pb(px(6.0))
                 .px(px(6.0))
@@ -4966,7 +5633,8 @@ impl SettingsAppView {
                         .children(visible_pages.into_iter().map(|page| {
                             let pid = page.id.to_string();
                             let active = self.active_page == page.id && self.search_query.trim().is_empty();
-                            let tip_text = page.fallback_zh;
+                            let tip_text =
+                                i18n::t_or(page.label_key, page.fallback_zh, page.fallback_en);
                             div()
                                 .id(SharedString::from(format!("rail-{}", page.id)))
                                 .relative()
@@ -4986,7 +5654,7 @@ impl SettingsAppView {
                                     el.bg(gpui_kit::transparent_black())
                                         .hover(move |s| s.bg(pal.wash))
                                 })
-                                .tooltip(move |w, cx| Tooltip::new(tip_text).build(w, cx))
+                                .tooltip(move |w, cx| Tooltip::new(tip_text.clone()).build(w, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.navigate(&pid, None, cx);
                                 }))
@@ -4994,7 +5662,8 @@ impl SettingsAppView {
                                     el.child(
                                         div()
                                             .absolute()
-                                            .left(px(0.0))
+                                            .when(!rtl, |d| d.left(px(0.0)))
+                                            .when(rtl, |d| d.right(px(0.0)))
                                             .top(px(9.0))
                                             .w(px(2.5))
                                             .h(px(14.0))
@@ -5022,7 +5691,7 @@ impl SettingsAppView {
                                 .justify_center()
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(pal.wash))
-                                .tooltip(|w, cx| Tooltip::new("问题反馈与诊断打包").build(w, cx))
+                                .tooltip(move |w, cx| Tooltip::new(fb_tip.clone()).build(w, cx))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.feedback_result = None;
                                     this.active_modal = Some(ActiveModal::Feedback);
@@ -5040,7 +5709,7 @@ impl SettingsAppView {
                                 .justify_center()
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(pal.wash))
-                                .tooltip(|w, cx| Tooltip::new("打开使用引导").build(w, cx))
+                                .tooltip(move |w, cx| Tooltip::new(ob_tip.clone()).build(w, cx))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_onboarding_modal(cx);
                                 }))
@@ -5050,17 +5719,22 @@ impl SettingsAppView {
                 .into_any_element();
         }
 
-        // 展开态 218px 静谧精密左侧栏（全列 10px 严格基准线 + 内嵌微灰搜索槽 + 单行透明底栏）
+        let clear_search_tip = i18n::t_or_str("common.clear", "清空搜索", "Clear search");
+
+        // 展开态 232px 静谧精密侧栏（RTL 自动镜像至右侧 + 逻辑末端 1px 细分隔线）
         v_flex()
             .w(px(232.0))
             .h_full()
+            .flex_shrink_0()
             .bg(pal.sidebar_bg)
+            .border_end_1()
+            .border_color(pal.border_hairline)
             .pt(px(6.0))
             .gap(px(8.0))
             // 1. 对标 WebView2 侧栏顶部清透搜索框（内置 Ctrl+K 柔和提示徽章）
             .child(
                 div().w_full().px(px(10.0)).child(
-                    h_flex()
+                    h_dir()
                         .h(px(32.0))
                         .w_full()
                         .items_center()
@@ -5077,9 +5751,10 @@ impl SettingsAppView {
                             ),
                         )
                         .when(!self.search_query.trim().is_empty(), |row| {
+                            let tip = clear_search_tip.clone();
                             row.child(
                                 clear_search_capsule("settings-clear-search", None, pal)
-                                    .tooltip(|w, cx| Tooltip::new("清空搜索").build(w, cx))
+                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.search_query.clear();
                                         this.search_input.update(cx, |st, cx| {
@@ -5095,30 +5770,32 @@ impl SettingsAppView {
                                 div()
                                     .px(px(5.5))
                                     .py(px(1.0))
+                                    .flex_shrink_0()
                                     .rounded(px(5.0))
                                     .bg(pal.surface_elevated)
                                     .border_1()
                                     .border_color(pal.border_hairline)
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
+                                    .whitespace_nowrap()
                                     .text_color(pal.text_muted)
-                                    .child("Ctrl+K"),
+                                    .child(ltr_isolate("Ctrl+K")),
                             )
                         }),
                 ),
             )
-            // 2. 24 页世界级黄金排版导航列表（1:1 对标 WebView2 Sidebar.css：34px 行高 + 13.5px + MEDIUM(500) 字重底线）
+            // 2. 24 页世界级黄金排版导航列表（支持全语种截断 + 悬停完整标题 Tooltip）
             .child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
                     .px(px(10.0))
                     .pb(px(10.0))
-                    .children(groups.iter().enumerate().map(|(g_idx, (grp, title))| {
+                    .children(groups.into_iter().enumerate().map(|(g_idx, (grp, title))| {
                         let items: Vec<_> = visible_pages
                             .iter()
                             .copied()
-                            .filter(|p| p.category == *grp)
+                            .filter(|p| p.category == grp)
                             .collect();
                         v_flex()
                             .gap(px(2.0))
@@ -5134,17 +5811,22 @@ impl SettingsAppView {
                             })
                             .child(
                                 div()
+                                    .w_full()
                                     .px(px(12.0))
                                     .pb(px(4.0))
+                                    .text_start_dir()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_muted)
-                                    .child(*title),
+                                    .child(title),
                             )
                             .children(items.into_iter().map(|page| {
                                 let pid = page.id.to_string();
                                 let active = self.active_page == page.id && self.search_query.trim().is_empty();
-                                h_flex()
+                                let page_title =
+                                    i18n::t_or(page.label_key, page.fallback_zh, page.fallback_en);
+                                let tip_title = page_title.clone();
+                                h_dir()
                                     .id(SharedString::from(format!("nav-{}", page.id)))
                                     .relative()
                                     .h(px(34.0))
@@ -5163,6 +5845,9 @@ impl SettingsAppView {
                                         el.bg(gpui_kit::transparent_black())
                                             .hover(move |s| s.bg(pal.wash))
                                     })
+                                    .tooltip(move |w, cx| {
+                                        Tooltip::new(tip_title.clone()).build(w, cx)
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.navigate(&pid, None, cx);
                                     }))
@@ -5170,7 +5855,8 @@ impl SettingsAppView {
                                         row.child(
                                             div()
                                                 .absolute()
-                                                .left(px(0.0))
+                                                .when(!rtl, |d| d.left(px(0.0)))
+                                                .when(rtl, |d| d.right(px(0.0)))
                                                 .top(px(9.0))
                                                 .w(px(3.0))
                                                 .h(px(16.0))
@@ -5184,6 +5870,7 @@ impl SettingsAppView {
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
+                                            .text_start_dir()
                                             .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(if active {
                                                 FontWeight::SEMIBOLD
@@ -5191,30 +5878,32 @@ impl SettingsAppView {
                                                 FontWeight::MEDIUM
                                             })
                                             .text_color(if active { pal.text_primary } else { pal.text_secondary })
-                                            .child(page.fallback_zh),
+                                            .child(page_title),
                                     )
                             }))
                     }))
                     .overflow_y_scrollbar(),
             )
-            // 3. 贴合侧栏底部的单行极简 4 按钮透明工具条（彻底告别白底硬框割裂感）
+            // 3. 贴合侧栏底部的单行极简透明工具条
             .child(
                 v_flex()
                     .w_full()
                     .flex_shrink_0()
                     .child(flat_divider(pal))
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .h(px(34.0))
                             .px(px(8.0))
                             .gap(px(4.0))
                             .items_center()
                             .child(
-                                h_flex()
+                                h_dir()
                                     .id("open-feedback-modal")
                                     .flex_1()
+                                    .min_w_0()
                                     .h(px(28.0))
+                                    .px(px(6.0))
                                     .rounded(px(R_CONTROL))
                                     .items_center()
                                     .justify_center()
@@ -5222,7 +5911,9 @@ impl SettingsAppView {
                                     .cursor_pointer()
                                     .text_color(pal.text_secondary)
                                     .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
-                                    .tooltip(|w, cx| Tooltip::new("问题反馈与诊断打包").build(w, cx))
+                                    .tooltip(move |w, cx| {
+                                        Tooltip::new(feedback_tip.clone()).build(w, cx)
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.feedback_result = None;
                                         this.active_modal = Some(ActiveModal::Feedback);
@@ -5231,16 +5922,20 @@ impl SettingsAppView {
                                     .child(lucide_svg("message-square-plus", 13.0).text_color(pal.text_muted))
                                     .child(
                                         div()
+                                            .min_w_0()
+                                            .truncate()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .child("反馈"),
+                                            .child(i18n::t_or("nav.feedback", "反馈", "Feedback")),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .id("open-onboarding-modal")
                                     .flex_1()
+                                    .min_w_0()
                                     .h(px(28.0))
+                                    .px(px(6.0))
                                     .rounded(px(R_CONTROL))
                                     .items_center()
                                     .justify_center()
@@ -5248,16 +5943,20 @@ impl SettingsAppView {
                                     .cursor_pointer()
                                     .text_color(pal.text_secondary)
                                     .hover(move |s| s.bg(pal.wash).text_color(pal.text_primary))
-                                    .tooltip(|w, cx| Tooltip::new("打开使用引导").build(w, cx))
+                                    .tooltip(move |w, cx| {
+                                        Tooltip::new(onboarding_tip.clone()).build(w, cx)
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_onboarding_modal(cx);
                                     }))
                                     .child(lucide_svg("compass", 13.0).text_color(pal.text_muted))
                                     .child(
                                         div()
+                                            .min_w_0()
+                                            .truncate()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .child("引导"),
+                                            .child(i18n::t_or("", "引导", "Guide")),
                                     ),
                             ),
                     ),
@@ -5355,9 +6054,10 @@ impl Render for SettingsAppView {
         let collapsed = self.sidebar_user_collapsed.unwrap_or(viewport_w < px(900.0));
         let is_narrow = viewport_w < px(980.0);
 
+        let rtl = is_rtl();
         let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
         let ipc_online = is_ipc_connected();
-        let i18n = SettingsI18n::from_tag(&self.lang);
+        let settings_i18n = i18n::current_settings_i18n();
         let page_meta = find_page_by_id(&self.active_page).unwrap_or(&PAGES[0]);
         let page_tabs: Vec<_> = PAGE_TABS
             .iter()
@@ -5374,7 +6074,7 @@ impl Render for SettingsAppView {
             view_mode: self.view_mode,
             page_advanced_expanded: self.advanced_expanded,
         };
-        let query_res = query_settings(&self.domains, &i18n, &filter);
+        let query_res = query_settings(&self.domains, &settings_i18n, &filter);
 
         // 全局搜索命中但所属模块已停用时，收集一键启用提示卡片
         let disabled_hit_pages: Vec<_> = if searching {
@@ -5383,9 +6083,17 @@ impl Render for SettingsAppView {
                 .iter()
                 .filter(|p| !is_page_visible_in_sidebar(p, &self.active_plugins))
                 .filter(|p| {
-                    p.fallback_zh.to_ascii_lowercase().contains(&q_low)
+                    let loc_title = i18n::t_or_str(p.label_key, p.fallback_zh, p.fallback_en)
+                        .to_ascii_lowercase();
+                    let loc_sub =
+                        i18n::t_or_str(p.subtitle_key, p.sub_fallback_zh, p.sub_fallback_en)
+                            .to_ascii_lowercase();
+                    loc_title.contains(&q_low)
+                        || loc_sub.contains(&q_low)
+                        || p.fallback_zh.to_ascii_lowercase().contains(&q_low)
                         || p.fallback_en.to_ascii_lowercase().contains(&q_low)
                         || p.sub_fallback_zh.to_ascii_lowercase().contains(&q_low)
+                        || p.sub_fallback_en.to_ascii_lowercase().contains(&q_low)
                         || query_res.primary_items.iter().any(|d| d.page_id == p.id)
                 })
                 .collect()
@@ -5393,18 +6101,24 @@ impl Render for SettingsAppView {
             Vec::new()
         };
 
-        // 按 section_zh 稳定归组（同类高级项展开时归并回已有同名分组卡片，彻底消除同名卡片分裂）
-        let mut grouped_sections: Vec<(&'static str, Vec<&'static SettingDef>)> = Vec::new();
+        // 按 (section_zh, section_en) 稳定归组（同类高级项展开时归并回已有同名分组卡片，彻底消除同名卡片分裂）
+        let mut grouped_sections: Vec<(&'static str, &'static str, Vec<&'static SettingDef>)> =
+            Vec::new();
         for def in query_res.primary_items.iter().chain(query_res.advanced_items.iter()) {
-            let sec = if def.section_zh.is_empty() {
+            let sec_zh = if def.section_zh.is_empty() {
                 "常用配置"
             } else {
                 def.section_zh
             };
-            if let Some(existing) = grouped_sections.iter_mut().find(|(name, _)| *name == sec) {
-                existing.1.push(*def);
+            let sec_en = if def.section_en.is_empty() {
+                "General Options"
             } else {
-                grouped_sections.push((sec, vec![*def]));
+                def.section_en
+            };
+            if let Some(existing) = grouped_sections.iter_mut().find(|(zh, _, _)| *zh == sec_zh) {
+                existing.2.push(*def);
+            } else {
+                grouped_sections.push((sec_zh, sec_en, vec![*def]));
             }
         }
 
@@ -5421,7 +6135,7 @@ impl Render for SettingsAppView {
         let mut rendered_section_cards = Vec::new();
         if !suppress_schema_sections {
             rendered_section_cards.reserve(grouped_sections.len());
-            for (sec_name, defs) in grouped_sections {
+            for (sec_zh, sec_en, defs) in grouped_sections {
                 let mut rows = Vec::with_capacity(defs.len());
                 for (i, def) in defs.into_iter().enumerate() {
                     rows.push(
@@ -5429,10 +6143,11 @@ impl Render for SettingsAppView {
                             .into_any_element(),
                     );
                 }
+                let sec_title = i18n::t_or_str("", sec_zh, sec_en);
                 rendered_section_cards.push(
                     v_flex()
                         .gap(px(8.0))
-                        .child(section_heading(sec_name, pal))
+                        .child(section_heading(sec_title, pal))
                         .child(elevated_card(pal).overflow_hidden().children(rows)),
                 );
             }
@@ -5484,13 +6199,13 @@ impl Render for SettingsAppView {
             .pt(px(14.0))
             .pb(px(48.0))
             .gap(px(16.0))
-            // 搜索命中已停用模块一键启用卡片（扁平无套盒）
+            // 搜索命中已停用模块一键启用卡片（扁平无套盒，全面支持 RTL）
             .when(!disabled_hit_pages.is_empty(), |col| {
                 col.child(
                     elevated_card(pal)
                         .overflow_hidden()
                         .child(
-                            h_flex()
+                            h_dir()
                                 .px(px(16.0))
                                 .py(px(10.0))
                                 .gap(px(8.0))
@@ -5499,36 +6214,72 @@ impl Render for SettingsAppView {
                                 .child(lucide_svg("boxes", 14.0).text_color(pal.text_secondary))
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_start_dir()
                                         .text_size(px(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_secondary)
-                                        .child("以下匹配的效率模块当前已停用"),
+                                        .child(i18n::t_or(
+                                            "",
+                                            "以下匹配的效率模块当前已停用",
+                                            "Matching modules currently disabled",
+                                        )),
                                 ),
                         )
                         .children(disabled_hit_pages.into_iter().map(|p| {
                             let req = p.requires_plugin.unwrap_or(p.id).to_string();
                             let pid = p.id.to_string();
-                            h_flex()
+                            let p_title = i18n::t_or(p.label_key, p.fallback_zh, p.fallback_en);
+                            let p_sub =
+                                i18n::t_or(p.subtitle_key, p.sub_fallback_zh, p.sub_fallback_en);
+                            h_dir()
                                 .px(px(16.0))
                                 .py(px(11.0))
                                 .border_t_1()
                                 .border_color(pal.divider)
                                 .items_center()
                                 .justify_between()
-                                .gap(px(10.0))
+                                .gap(px(12.0))
                                 .child(
                                     v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_start_dir()
                                         .gap(px(1.5))
-                                        .child(div().text_size(px(crate::typography::TYPE_BODY)).font_weight(FontWeight::SEMIBOLD).child(p.fallback_zh))
-                                        .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child(p.sub_fallback_zh)),
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .whitespace_normal()
+                                                .text_start_dir()
+                                                .text_size(px(crate::typography::TYPE_BODY))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(p_title),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .whitespace_normal()
+                                                .text_start_dir()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_color(pal.text_muted)
+                                                .child(p_sub),
+                                        ),
                                 )
                                 .child(
-                                    std_button(SharedString::from(format!("en-open-{}", p.id)), "启用并打开", BTN_H_COMPACT)
-                                        .outline()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_plugin_enabled(&req, true, cx);
-                                            this.navigate(&pid, None, cx);
-                                        })),
+                                    std_button(
+                                        SharedString::from(format!("en-open-{}", p.id)),
+                                        i18n::t_or("", "启用并打开", "Enable & Open"),
+                                        BTN_H_COMPACT,
+                                    )
+                                    .outline()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_plugin_enabled(&req, true, cx);
+                                        this.navigate(&pid, None, cx);
+                                    })),
                                 )
                         })),
                 )
@@ -5549,17 +6300,25 @@ impl Render for SettingsAppView {
                             div()
                                 .text_size(px(crate::typography::TYPE_SUBHEAD))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("未找到匹配的设置项或功能模块"),
+                                .child(i18n::t_or(
+                                    "",
+                                    "未找到匹配的设置项或功能模块",
+                                    "No matching settings or modules found",
+                                )),
                         )
                         .child(
                             div()
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
-                                .child("可尝试搜索拼音首字母、中文关键词（如：截图 / 热键 / 托盘 / 水波纹）"),
+                                .child(i18n::t_or(
+                                    "",
+                                    "可尝试搜索关键词、拼音首字母或英文名（如：截图 / 热键 / 托盘 / 水波纹）",
+                                    "Try searching by keywords or feature names (e.g. capture, hotkey, tray, ripple)",
+                                )),
                         ),
                 )
             })
-            // 高信息密度「更多可调选项」折叠揭示卡（附隐藏项真实中文名摘要，告别冰冷空长条）
+            // 高信息密度「更多可调选项」折叠揭示卡（附隐藏项多语言名摘要，支持 RTL）
             .when(
                 !suppress_schema_sections && query_res.hidden_advanced_count > 0 && !self.advanced_expanded,
                 |c| {
@@ -5571,25 +6330,45 @@ impl Render for SettingsAppView {
                     view_mode: self.view_mode,
                     page_advanced_expanded: true,
                 };
-                let preview_out = query_settings(&self.domains, &i18n, &preview_filter);
-                let preview_names: Vec<&str> = preview_out
+                let preview_out = query_settings(&self.domains, &settings_i18n, &preview_filter);
+                let preview_names: Vec<String> = preview_out
                     .advanced_items
                     .iter()
                     .take(4)
-                    .map(|d| d.fallback_zh)
+                    .map(|d| i18n::t_or_str(d.label_key, d.fallback_zh, d.fallback_en))
                     .collect();
-                let more_suffix = if preview_out.advanced_items.len() > 4 {
-                    format!(" 等 {} 项", preview_out.advanced_items.len())
-                } else {
-                    String::new()
-                };
+                let total_adv = preview_out.advanced_items.len();
                 let preview_summary = if preview_names.is_empty() {
-                    "点击展开查看当前页面的全部进阶与细化配置".to_string()
+                    i18n::t_or_str(
+                        "",
+                        "点击展开查看当前页面的全部进阶与细化配置",
+                        "Click to reveal all advanced options for this page",
+                    )
                 } else {
-                    format!("包含：{join}{more_suffix}", join = preview_names.join(" · "))
+                    let joined = preview_names.join(" · ");
+                    if total_adv > 4 {
+                        let count_s = total_adv.to_string();
+                        fmt_bilingual(
+                            "包含：{{items}} 等 {{count}} 项",
+                            "Includes: {{items}} ({{count}} total)",
+                            &[("items", joined.as_str()), ("count", count_s.as_str())],
+                        )
+                    } else {
+                        fmt_bilingual(
+                            "包含：{{items}}",
+                            "Includes: {{items}}",
+                            &[("items", joined.as_str())],
+                        )
+                    }
                 };
+                let hidden_cnt_s = query_res.hidden_advanced_count.to_string();
+                let count_badge = fmt_bilingual(
+                    "{{count}} 项",
+                    "{{count}} items",
+                    &[("count", hidden_cnt_s.as_str())],
+                );
                 c.child(
-                    h_flex()
+                    h_dir()
                         .id("expand-advanced")
                         .w_full()
                         .px(px(14.0))
@@ -5608,7 +6387,7 @@ impl Render for SettingsAppView {
                             cx.notify();
                         }))
                         .child(
-                            h_flex()
+                            h_dir()
                                 .flex_1()
                                 .min_w_0()
                                 .gap(px(10.0))
@@ -5633,35 +6412,43 @@ impl Render for SettingsAppView {
                                     v_flex()
                                         .flex_1()
                                         .min_w_0()
+                                        .items_start_dir()
                                         .gap(px(2.0))
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .gap(px(7.0))
                                                 .items_center()
+                                                .flex_wrap()
                                                 .child(
                                                     div()
                                                         .text_size(px(crate::typography::TYPE_BODY))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_primary)
-                                                        .child("展开更多可调选项"),
+                                                        .child(i18n::t_or(
+                                                            "",
+                                                            "展开更多可调选项",
+                                                            "Show More Options",
+                                                        )),
                                                 )
                                                 .child(
                                                     div()
                                                         .px(px(6.5))
                                                         .py(px(1.0))
+                                                        .flex_shrink_0()
                                                         .rounded(px(99.0))
                                                         .bg(pal.accent_soft)
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
+                                                        .whitespace_nowrap()
                                                         .text_color(pal.accent_text)
-                                                        .child(format!(
-                                                            "{} 项",
-                                                            query_res.hidden_advanced_count
-                                                        )),
+                                                        .child(count_badge),
                                                 ),
                                         )
                                         .child(
                                             div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .text_start_dir()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_muted)
                                                 .truncate()
@@ -5670,7 +6457,7 @@ impl Render for SettingsAppView {
                                 ),
                         )
                         .child(
-                            h_flex()
+                            h_dir()
                                 .flex_shrink_0()
                                 .h(px(26.0))
                                 .px(px(10.0))
@@ -5684,8 +6471,9 @@ impl Render for SettingsAppView {
                                     div()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
+                                        .whitespace_nowrap()
                                         .text_color(pal.text_secondary)
-                                        .child("展开"),
+                                        .child(i18n::t_or("", "展开", "Expand")),
                                 )
                                 .child(lucide_svg("chevron-down", 12.5).text_color(pal.text_muted)),
                         ),
@@ -5698,19 +6486,65 @@ impl Render for SettingsAppView {
                 |c| {
                     c.child(
                         h_flex().w_full().justify_center().pt(px(2.0)).child(
-                            std_button("collapse-advanced", "收起更多选项", BTN_H_COMPACT)
-                                .ghost()
-                                .icon(t3k_btn_icon("chevron-up"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.advanced_expanded = false;
-                                    cx.notify();
-                                })),
+                            std_button(
+                                "collapse-advanced",
+                                i18n::t_or("", "收起更多选项", "Hide Extra Options"),
+                                BTN_H_COMPACT,
+                            )
+                            .ghost()
+                            .icon(t3k_btn_icon("chevron-up"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.advanced_expanded = false;
+                                cx.notify();
+                            })),
                         ),
                     )
                 },
             );
 
         let gpui_ram_mb = current_working_set_mb();
+        let page_title_header = if !searching {
+            i18n::t_or_str(page_meta.label_key, page_meta.fallback_zh, page_meta.fallback_en)
+        } else {
+            fmt_bilingual(
+                "全局搜索：{{query}}",
+                "Global Search: {{query}}",
+                &[("query", self.search_query.trim())],
+            )
+        };
+        let page_subtitle_header = i18n::t_or(
+            page_meta.subtitle_key,
+            page_meta.sub_fallback_zh,
+            page_meta.sub_fallback_en,
+        );
+        let modified_filter_label = if modified_count > 0 {
+            let cnt_s = modified_count.to_string();
+            fmt_bilingual(
+                "仅看已修改 ({{count}})",
+                "Modified Only ({{count}})",
+                &[("count", cnt_s.as_str())],
+            )
+        } else {
+            i18n::t_or_str("sidebar.modifiedOnly", "仅看已修改", "Modified Only")
+        };
+        let ver_str = format!("Tools3000 v{}", env!("CARGO_PKG_VERSION"));
+        let status_left_text = if ipc_online {
+            ltr_isolate(&ver_str).to_string()
+        } else {
+            let preview_lbl = i18n::t_or_str("", "独立预览", "Standalone Preview");
+            format!("{} · {preview_lbl}", ltr_isolate(&ver_str))
+        };
+        let status_mat_text = format!(
+            "{} · {}",
+            ltr_isolate("GPUI 0.3"),
+            localized_material_label(self.surface_material)
+        );
+        let ram_val_s = format!("{gpui_ram_mb:.1}");
+        let status_mem_text = fmt_bilingual(
+            "物理内存 {{mb}} MB",
+            "Memory {{mb}} MB",
+            &[("mb", ram_val_s.as_str())],
+        );
 
         v_flex()
             .id("settings-root-container")
@@ -5719,25 +6553,26 @@ impl Render for SettingsAppView {
             .bg(pal.window_bg)
             .text_color(pal.text_primary)
             .on_key_down(cx.listener(Self::handle_key_down))
-            // 1. 极净 36px 外框一体顶栏（方案 B 品牌区 + 侧栏交界收起钮 + WebView2 同源微晶语言/外观材质双胶囊）
+            // 1. 极净 36px 外框一体顶栏（全面支持 RTL 逻辑镜像：品牌与快捷区随语种自动对调）
             .child(
                 TitleBar::new()
                     .h(px(TITLEBAR_H))
                     .bg(pal.titlebar_bg)
                     .border_0()
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .pr(px(8.0))
+                            .when(!rtl, |d| d.pr(px(8.0)))
+                            .when(rtl, |d| d.pl(px(8.0)))
                             .child(self.render_titlebar_brand_and_sidebar_toggle(pal, collapsed, cx))
                             .child(self.render_titlebar_quick_actions(pal, cx)),
                     ),
             )
-            // 2. 主工作区：左侧无竖线纯净导航 + 右侧 Arke 嵌入式 r_8 纸张 (paper_gap = 4px)
+            // 2. 主工作区：[Sidebar | MainContent] 按 h_dir() 自动镜像，RTL 下侧栏居右、主内容区居左
             .child(
-                h_flex()
+                h_dir()
                     .flex_1()
                     .w_full()
                     .min_h_0()
@@ -5750,17 +6585,18 @@ impl Render for SettingsAppView {
                             .min_w_0()
                             .h_full()
                             .pb(px(4.0))
-                            .pr(px(4.0))
+                            .when(!rtl, |d| d.pr(px(4.0)))
+                            .when(rtl, |d| d.pl(px(4.0)))
                             .overflow_hidden()
                             .child(
                                 paper_surface(pal)
                                     .relative()
                                     .size_full()
-                                    // 对标 WebView2 `--surface-sheen`：左上角极轻柔主题色环境光泽，消除白底发死感
+                                    // 对标 WebView2 `--surface-sheen`：顶部极轻柔主题色环境光泽，消除白底发死感
                                     .child(paper_ambient_sheen(pal))
-                                    // 极净页头区（移除占空间大图标，保留干练排版与中性已修改筛选）
+                                    // 极净页头区（支持 RTL 与长语种自动折行防重叠）
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .w_full()
                                             .max_w(px(canvas_max_w))
                                             .mx_auto()
@@ -5773,31 +6609,39 @@ impl Render for SettingsAppView {
                                             .flex_wrap()
                                             .child(
                                                 v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .items_start_dir()
                                                     .gap(px(2.5))
                                                     .child(
                                                         div()
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .whitespace_normal()
+                                                            .text_start_dir()
                                                             .text_size(px(crate::typography::TYPE_DISPLAY))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_primary)
-                                                            .child(if !searching {
-                                                                page_meta.fallback_zh.to_string()
-                                                            } else {
-                                                                format!("全局搜索：{}", self.search_query.trim())
-                                                            }),
+                                                            .child(page_title_header),
                                                     )
                                                     .child(
                                                         div()
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .whitespace_normal()
+                                                            .text_start_dir()
                                                             .text_size(px(crate::typography::TYPE_BODY))
                                                             .text_color(pal.text_muted)
-                                                            .child(page_meta.sub_fallback_zh),
+                                                            .child(page_subtitle_header),
                                                     ),
                                             )
                                             .child({
                                                 let mod_only = self.modified_only;
-                                                h_flex()
+                                                h_dir()
                                                     .id("toggle-modified-only")
                                                     .h(px(28.0))
                                                     .px(px(10.0))
+                                                    .flex_shrink_0()
                                                     .rounded(px(R_CONTROL))
                                                     .gap(px(5.5))
                                                     .items_center()
@@ -5831,20 +6675,17 @@ impl Render for SettingsAppView {
                                                             } else {
                                                                 FontWeight::MEDIUM
                                                             })
+                                                            .whitespace_nowrap()
                                                             .text_color(if mod_only {
                                                                 pal.accent_text
                                                             } else {
                                                                 pal.text_secondary
                                                             })
-                                                            .child(if modified_count > 0 {
-                                                                format!("仅看已修改 ({modified_count})")
-                                                            } else {
-                                                                "仅看已修改".to_string()
-                                                            }),
+                                                            .child(modified_filter_label),
                                                     )
                                             }),
                                     )
-                                    // 紧凑高质感自适应子分页导航栏（左对齐聚焦节奏 + 精致底线分隔，彻底告别 1000px 空旷拉伸灰条）
+                                    // 紧凑高质感自适应子分页导航栏（支持 RTL 逻辑流与多语言自动换行）
                                     .when(!searching && !page_tabs.is_empty(), |col| {
                                         col.child(
                                             v_flex()
@@ -5855,16 +6696,21 @@ impl Render for SettingsAppView {
                                                 .pb(px(4.0))
                                                 .gap(px(10.0))
                                                 .child(
-                                                    h_flex().w_full().items_center().child(
+                                                    h_dir().w_full().items_center().child(
                                                         segmented_track(pal)
                                                             .flex_wrap()
                                                             .children(page_tabs.iter().map(|tab| {
                                                                 let active = self.active_sub_tab == tab.id;
                                                                 let next_t = tab.id.to_string();
+                                                                let tab_label = i18n::t_or_str(
+                                                                    "",
+                                                                    tab.label_zh,
+                                                                    tab.label_en,
+                                                                );
                                                                 segmented_icon_item(
                                                                     SharedString::from(format!("subtab-{}", tab.id)),
                                                                     tab_icon_name(tab.icon_id),
-                                                                    tab.label_zh,
+                                                                    tab_label,
                                                                     active,
                                                                     TAB_H_STANDARD,
                                                                     pal,
@@ -5883,7 +6729,7 @@ impl Render for SettingsAppView {
                                                 .child(flat_divider(pal)),
                                         )
                                     })
-                                    // 主滚动内容画布（切页/切子分页强制回顶，滚动条贴合纸张右侧，animated_page_enter 严禁加 size_full）
+                                    // 主滚动内容画布（LTR 滚动条贴合右侧，RTL 自动翻转贴合纸张最左侧！）
                                     .child(
                                         div()
                                             .relative()
@@ -5902,10 +6748,24 @@ impl Render for SettingsAppView {
                                                         inner_canvas,
                                                     )),
                                             )
-                                            .vertical_scrollbar(&self.main_scroll_handle),
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .child(
+                                                        Scrollbar::vertical(&self.main_scroll_handle)
+                                                            .id("settings-main-scrollbar")
+                                                            .placement(if rtl {
+                                                                ScrollbarPlacement::BottomLeft
+                                                            } else {
+                                                                ScrollbarPlacement::BottomRight
+                                                            })
+                                                            .viewport_from_layout(),
+                                                    ),
+                                            ),
                                     ),
                             )
-                            // 右下角空气感悬浮 Toast（限宽 420px；模态窗打开时自动隐藏防叠层）
+                            // 悬浮 Toast（LTR 右下角 / RTL 左下角，限宽 420px；模态窗打开时自动隐藏防叠层）
                             .when_some(
                                 if self.active_modal.is_none() {
                                     self.toast_text.clone()
@@ -5914,9 +6774,10 @@ impl Render for SettingsAppView {
                                 },
                                 |overlay, (msg, is_err)| {
                                 overlay.child(
-                                    h_flex()
+                                    h_dir()
                                         .absolute()
-                                        .right(px(20.0))
+                                        .when(!rtl, |d| d.right(px(20.0)))
+                                        .when(rtl, |d| d.left(px(20.0)))
                                         .bottom(px(16.0))
                                         .max_w(px(420.0))
                                         .px(px(12.0))
@@ -5938,54 +6799,63 @@ impl Render for SettingsAppView {
                                         .child(
                                             div()
                                                 .flex_1()
+                                                .min_w_0()
+                                                .whitespace_normal()
+                                                .text_start_dir()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_primary)
                                                 .child(msg),
                                         )
                                         .child(
-                                            icon_button("dismiss-toast", "x", "关闭提示", 24.0)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.toast_text = None;
-                                                    cx.notify();
-                                                })),
+                                            icon_button(
+                                                "dismiss-toast",
+                                                "x",
+                                                i18n::t_or("common.close", "关闭提示", "Dismiss"),
+                                                24.0,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toast_text = None;
+                                                cx.notify();
+                                            })),
                                         ),
                                 )
                             }),
                     ),
             )
-            // 3. 极简底部 24px 状态栏（零内部调试术语：左显版本号，右显材质 / 内存 / 快捷操作）
+            // 3. 极简底部 26px 状态栏（支持 RTL 逻辑镜像 + 16 语种文案）
             .child(
                 desktop_status_bar(pal)
                     .child(
-                        h_flex()
+                        h_dir()
                             .gap(px(8.0))
                             .items_center()
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(pal.text_muted)
-                                    .child(if ipc_online {
-                                        format!("Tools3000 v{}", env!("CARGO_PKG_VERSION"))
-                                    } else {
-                                        format!("Tools3000 v{} · 独立预览", env!("CARGO_PKG_VERSION"))
-                                    }),
+                                    .child(status_left_text),
                             ),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .gap(px(8.0))
                             .items_center()
-                            .child(format!("GPUI 0.3 · {}", self.surface_material.label_zh()))
+                            .child(div().whitespace_nowrap().child(status_mat_text))
                             .child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
-                            .child(format!("物理内存 {gpui_ram_mb:.1} MB"))
+                            .child(div().whitespace_nowrap().tabular_nums().child(status_mem_text))
                             .when(!is_narrow, |r| {
                                 r.child(div().w(px(1.0)).h(px(10.0)).bg(pal.divider))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(5.0))
                                             .items_center()
                                             .child(kbd_combo_compact("Ctrl+B", pal))
-                                            .child("侧栏"),
+                                            .child(
+                                                div()
+                                                    .whitespace_nowrap()
+                                                    .child(i18n::t_or("", "侧栏", "Sidebar")),
+                                            ),
                                     )
                             }),
                     ),

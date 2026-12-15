@@ -1,12 +1,83 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// i18n.rs — 设置中心 16 语种编译期零 I/O 词典与离线发布日志（0「极客」字样，全改称「高级」）
+// i18n.rs — 全栈 16 语种编译期零 I/O 词典、BiDi 隔离插值、自定义包热覆盖与离线发布日志
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::collections::HashMap;
-use tools3000_design_tokens::{is_rtl_locale, normalize_locale_code};
+use std::collections::{BTreeMap, HashMap};
+use tools3000_design_tokens::{is_rtl_locale, normalize_locale_code, resolve_locale_with_hint};
 
 include!(concat!(env!("OUT_DIR"), "/generated_settings_i18n.rs"));
 include!(concat!(env!("OUT_DIR"), "/generated_changelog.rs"));
+
+/// Unicode LRI (Left-to-Right Isolate, U+2066) 与 PDI (Pop Directional Isolate, U+2069)
+/// 参考 W3C UAX #9 与 ICU 规范：在阿拉伯语等 RTL 语境下隔离文件路径、快捷键、版本号、URL 与数字令牌，
+/// 彻底杜绝 `C:\Users\...`、`Ctrl+Shift+A` 或 `v1.7.0` 出现双向算法倒序乱飞。
+const LRI: char = '\u{2066}';
+const PDI: char = '\u{2069}';
+
+/// 判断值是否属于在 RTL 语境中应强制保持 LTR 顺序的技术/数字/拉丁令牌
+pub fn should_ltr_isolate_in_rtl(val: &str) -> bool {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut has_strong_ltr_or_digit = false;
+    for ch in trimmed.chars() {
+        // 含阿拉伯/希伯来字符则保留自然 RTL 流，不强制翻转
+        if ('\u{0590}'..='\u{08FF}').contains(&ch)
+            || ('\u{FB50}'..='\u{FDFF}').contains(&ch)
+            || ('\u{FE70}'..='\u{FEFF}').contains(&ch)
+        {
+            return false;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '\\' || ch == '/' || ch == ':' || ch == '+' {
+            has_strong_ltr_or_digit = true;
+        }
+    }
+    has_strong_ltr_or_digit
+}
+
+/// 使用 UAX #9 LRI..PDI 包裹技术令牌（供 `<CodeBadge>`、快捷键、路径、版本号在阿语 RTL 中使用）
+pub fn wrap_bidi_ltr_isolate(val: &str) -> String {
+    if val.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(val.len() + 6);
+    out.push(LRI);
+    out.push_str(val);
+    out.push(PDI);
+    out
+}
+
+/// 统一模板插值器：支持 `{{name}}` 命名占位符与 `{0}`/`{}` 位置占位符；
+/// 在 `is_rtl == true` 时自动对数字/路径/快捷键/拉丁技术令牌施加 LRI..PDI BiDi 隔离。
+pub fn format_interpolated(template: &str, args: &[(&str, &str)], is_rtl: bool) -> String {
+    if args.is_empty() {
+        return template.to_string();
+    }
+    let mut out = template.to_string();
+    for (idx, &(name, raw_val)) in args.iter().enumerate() {
+        let val = if is_rtl && should_ltr_isolate_in_rtl(raw_val) {
+            wrap_bidi_ltr_isolate(raw_val)
+        } else {
+            raw_val.to_string()
+        };
+        if !name.is_empty() {
+            let named = format!("{{{{{name}}}}}");
+            if out.contains(&named) {
+                out = out.replace(&named, &val);
+            }
+            let single = format!("{{{name}}}");
+            if out.contains(&single) {
+                out = out.replace(&single, &val);
+            }
+        }
+        let pos = format!("{{{idx}}}");
+        if out.contains(&pos) {
+            out = out.replace(&pos, &val);
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone)]
 pub struct SettingsI18n {
@@ -26,13 +97,23 @@ impl SettingsI18n {
         }
     }
 
-    pub fn with_overrides(tag: &str, rtl_override: Option<bool>, overrides: HashMap<String, String>) -> Self {
-        let mut s = Self::from_tag(tag);
-        if let Some(r) = rtl_override {
-            s.rtl = r;
+    pub fn from_tag_with_hint(
+        configured: &str,
+        resolved_hint: Option<&str>,
+        rtl_override: Option<bool>,
+        overrides: HashMap<String, String>,
+    ) -> Self {
+        let norm = resolve_locale_with_hint(configured, resolved_hint);
+        let rtl = rtl_override.unwrap_or_else(|| is_rtl_locale(norm));
+        Self {
+            code: norm.to_string(),
+            rtl,
+            custom_overrides: overrides,
         }
-        s.custom_overrides = overrides;
-        s
+    }
+
+    pub fn with_overrides(tag: &str, rtl_override: Option<bool>, overrides: HashMap<String, String>) -> Self {
+        Self::from_tag_with_hint(tag, None, rtl_override, overrides)
     }
 
     pub fn is_zh(&self) -> bool {
@@ -47,6 +128,7 @@ impl SettingsI18n {
         if self.is_zh() { zh } else { en }
     }
 
+    /// 四级零分配查表（不含自定义覆盖层，适用于需要 `&'a str` 借用的热路径；优先请用 `t_owned`）
     pub fn t<'a>(&self, key: &str, fallback: &'a str) -> &'a str {
         if !key.is_empty() {
             let hit = lookup_builtin(&self.code, key);
@@ -61,6 +143,7 @@ impl SettingsI18n {
         fallback
     }
 
+    /// 完整四级查表：`custom_overrides[key] -> builtin[active_code][key] -> builtin["en"][key] -> fallback`
     pub fn t_owned(&self, key: &str, fallback: &str) -> String {
         if !key.is_empty() {
             if let Some(ov) = self.custom_overrides.get(key) {
@@ -72,8 +155,91 @@ impl SettingsI18n {
         self.t(key, fallback).to_string()
     }
 
-    /// 面向设置中心顶部栏、三档视图模式（简洁 / 标准 / 高级）、侧边栏与高频通用微文案
+    /// 带参数插值与 RTL BiDi 隔离的四级查表
+    pub fn t_fmt(&self, key: &str, fallback: &str, args: &[(&str, &str)]) -> String {
+        let tmpl = self.t_owned(key, fallback);
+        format_interpolated(&tmpl, args, self.rtl)
+    }
+
+    /// 通过唯一事实源中文反查键，再走四级覆盖链路输出目标语种译文（适用于动态/回退文案零漏译）
+    pub fn translate_zh(&self, zh: &str) -> String {
+        if let Some(key) = lookup_key_by_zh(zh) {
+            return self.t_owned(key, zh);
+        }
+        zh.to_string()
+    }
+
+    /// 按 `key` 优先查 16 语种词典，未命中时按当前语种智能回退至 `fallback_zh`（中文）或 `fallback_en`（其他语种）
+    pub fn t_or_bilingual(&self, key: &str, fallback_zh: &str, fallback_en: &str) -> String {
+        if !key.is_empty() {
+            if let Some(ov) = self.custom_overrides.get(key) {
+                if !ov.is_empty() {
+                    return ov.clone();
+                }
+            }
+            let hit = lookup_builtin(&self.code, key);
+            if !hit.is_empty() {
+                return hit.to_string();
+            }
+            let en = lookup_builtin("en", key);
+            if !en.is_empty() {
+                return en.to_string();
+            }
+        }
+        // 尝试用中文原文反查 16 语种唯一事实源（例如已在 i18n/locales/*.json 存在的相同文案）
+        if !fallback_zh.is_empty() {
+            if let Some(auto_key) = lookup_key_by_zh(fallback_zh) {
+                return self.t_owned(auto_key, fallback_en);
+            }
+        }
+        if self.code == "zh" {
+            fallback_zh.to_string()
+        } else if !fallback_en.is_empty() {
+            fallback_en.to_string()
+        } else {
+            fallback_zh.to_string()
+        }
+    }
+
+    /// 导出指定基准语种全量 UI 词条（与当前自定义覆盖合并时可用于 `.t3klang.json` 完整导出）
+    pub fn export_entries(base_locale: &str) -> BTreeMap<String, String> {
+        export_all_entries_for_locale(normalize_locale_code(base_locale))
+    }
+
+    /// 面向设置中心顶部栏、三档视图模式（简洁 / 标准 / 高级）、侧边栏与高频通用微文案（全 16 语种优先走字典）
     pub fn ui_label(&self, token: &str) -> &'static str {
+        let mapped_key = match token {
+            "search_placeholder" => "sidebar.searchPlaceholder",
+            "modified_only" => "sidebar.modifiedOnly",
+            "reset_default" => "common.resetDefault",
+            "modified_badge" => "common.modified",
+            "feedback_entry" => "nav.feedback",
+            "guide_entry" => "onboarding.title",
+            "theme_light" => "general.themeLight",
+            "theme_dark" => "general.themeDark",
+            "theme_system" => "general.themeSystem",
+            "lang_auto" => "general.languageAuto",
+            "accent_color" => "general.accentColor",
+            "hotkey_clear" => "hotkey.clear",
+            "hotkey_exclusions" => "hotkeyExclusion.title",
+            "apply_btn" => "common.save",
+            "cancel_btn" => "common.cancel",
+            "confirm_btn" => "common.confirm",
+            "close_btn" => "common.close",
+            "add_btn" => "common.add",
+            "edit_btn" => "common.edit",
+            "delete_btn" => "common.delete",
+            "browse_btn" => "common.browse",
+            "open_dir_btn" => "common.openFolder",
+            "refresh_btn" => "common.refresh",
+            _ => "",
+        };
+        if !mapped_key.is_empty() {
+            let hit = lookup_builtin(&self.code, mapped_key);
+            if !hit.is_empty() {
+                return hit;
+            }
+        }
         let zh = self.code == "zh";
         let tw = self.code == "zh-TW";
         match token {
@@ -193,6 +359,8 @@ mod tests {
     fn i18n_contains_zero_geek_wording_and_covers_all_16_locales() {
         let zh = SettingsI18n::from_tag("zh");
         let en = SettingsI18n::from_tag("en");
+        let ar = SettingsI18n::from_tag("ar");
+        let de = SettingsI18n::from_tag("de");
         for tok in [
             "view_mode_simple",
             "view_mode_standard",
@@ -208,7 +376,36 @@ mod tests {
             assert!(!z.contains("极客"), "forbidden wording '极客' found in {tok}: {z}");
         }
         assert_eq!(SUPPORTED_LANGUAGES.len(), 16);
+        assert!(ar.rtl);
+        assert!(!de.rtl);
         assert!(!zh.t("nav.settings", "").is_empty());
         assert!(!en.t("feedback.attachLogs", "").is_empty());
+        // 验证全量 51 命名空间均被自动采集（含先前漏采的 search / quicklook / performancePage / dialog / changelog）
+        assert!(all_builtin_keys().len() >= 4800, "expected >=4800 keys, got {}", all_builtin_keys().len());
+        assert!(!lookup_builtin("de", "search.placeholder").is_empty());
+        assert!(!lookup_builtin("ar", "quicklook.emptyTitle").is_empty());
+        assert!(!lookup_builtin("ja", "changelog.upgradeTitle").is_empty());
+        assert!(!lookup_builtin("ru", "performancePage.lifecycleGroup").is_empty());
+        assert!(!lookup_builtin("fr", "dialog.title").is_empty());
+    }
+
+    #[test]
+    fn custom_overrides_and_rtl_bidi_isolation_and_full_export_work() {
+        let mut ov = HashMap::new();
+        ov.insert("common.save".to_string(), "Save Custom".to_string());
+        let custom = SettingsI18n::from_tag_with_hint("custom:my_pack", Some("ar"), Some(true), ov);
+        assert_eq!(custom.code, "ar");
+        assert!(custom.rtl);
+        assert_eq!(custom.t_owned("common.save", "fallback"), "Save Custom");
+
+        // RTL 下对技术令牌 (路径/快捷键/版本号) 自动施加 LRI..PDI 隔离
+        let formatted = format_interpolated("المسار: {{path}} ({{ver}})", &[("path", "C:\\Tools3000"), ("ver", "v1.7.0")], true);
+        assert!(formatted.contains("\u{2066}C:\\Tools3000\u{2069}"));
+        assert!(formatted.contains("\u{2066}v1.7.0\u{2069}"));
+
+        // 全量导出用于 .t3klang.json
+        let exported = SettingsI18n::export_entries("en");
+        assert!(exported.len() >= 4800);
+        assert!(exported.contains_key("common.save"));
     }
 }

@@ -8,24 +8,25 @@
 
 use chrono::{Duration, Local};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, v_flex, Icon};
+use gpui_kit::component::{v_flex, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    Render, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use serde_json::Value;
-use tools3000_todo_engine::{
-    format_reminder_display, snooze_reminder_from, TodoStore,
-};
+use tools3000_todo_engine::{snooze_reminder_from, TodoStore};
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
 use crate::host_router::{push_host_command, HostUiCommand};
+use crate::i18n::{self, h_dir, RtlStyledExt};
 use crate::theme_bridge::{current_surface_material, hex_alpha, GpuiPalette, SurfaceMaterial};
 use crate::ui_primitives::{
-    floating_shadows, tools3000_brand_logo, BTN_H_COMPACT, R_CONTROL,
+    floating_shadows, tools3000_brand_logo, truncated_text_with_tooltip, BTN_H_COMPACT, R_CONTROL,
 };
 use crate::window_shell::hide_own_window_by_title;
+
+use super::format_reminder_display_i18n;
 
 pub const REMINDER_WINDOW_TITLE: &str = "Tools3000 待办提醒";
 pub const REMINDER_WIDTH_DIP: f32 = 382.0;
@@ -53,14 +54,7 @@ impl ReminderCardPayload {
         Self {
             task_id: s("taskId"),
             list_id: s("listId"),
-            title: {
-                let raw = s("title");
-                if raw.is_empty() {
-                    "待办事项到点提醒".to_string()
-                } else {
-                    raw
-                }
-            },
+            title: s("title"),
             due_date: s("dueDate"),
             reminder_at: s("reminderAt"),
             assignee: s("assignee"),
@@ -165,9 +159,14 @@ impl TodoReminderView {
 impl Render for TodoReminderView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
-        let time_label = format_reminder_display(&self.payload.reminder_at, Local::now())
+        let time_label = format_reminder_display_i18n(&self.payload.reminder_at, Local::now())
             .map(|(s, _)| s)
-            .unwrap_or_else(|| "现在".to_string());
+            .unwrap_or_else(|| i18n::tr_zh_str("现在"));
+        let display_title = if self.payload.title.trim().is_empty() {
+            i18n::tr_zh_str("待办事项到点提醒")
+        } else {
+            self.payload.title.clone()
+        };
         let shell_bg = pal.popover_bg;
         let footer_bg = pal.surface_elevated;
         let shell_border = pal.overlay_border;
@@ -192,26 +191,35 @@ impl Render for TodoReminderView {
                     .justify_between()
                     // 顶部提醒栏
                     .child(
-                        h_flex()
+                        h_dir()
                             .px(px(14.0))
                             .pt(px(12.0))
                             .pb(px(8.0))
+                            .gap(px(8.0))
                             .items_center()
                             .justify_between()
                             .child(
-                                h_flex()
+                                h_dir()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .gap(px(7.0))
                                     .items_center()
                                     .child(tools3000_brand_logo(16.0))
                                     .child(
                                         div()
+                                            .min_w_0()
+                                            .overflow_x_hidden()
+                                            .text_ellipsis()
                                             .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
-                                            .child("待办提醒"),
+                                            .text_start_dir()
+                                            .child(i18n::tr_zh("待办提醒")),
                                     )
                                     .child(
-                                        h_flex()
+                                        h_dir()
+                                            .flex_shrink_0()
                                             .px(px(7.0))
                                             .py(px(1.5))
                                             .rounded(px(99.0))
@@ -220,6 +228,7 @@ impl Render for TodoReminderView {
                                             .items_center()
                                             .child(
                                                 lucide_svg("alarm-clock", 11.0)
+                                                    .flex_shrink_0()
                                                     .text_color(pal.accent_text),
                                             )
                                             .child(
@@ -235,6 +244,7 @@ impl Render for TodoReminderView {
                                 div()
                                     .id("reminder-close-btn")
                                     .size(px(24.0))
+                                    .flex_shrink_0()
                                     .rounded(px(R_CONTROL))
                                     .flex()
                                     .items_center()
@@ -253,59 +263,77 @@ impl Render for TodoReminderView {
                             .px(px(14.0))
                             .gap(px(6.0))
                             .flex_1()
+                            .min_w_0()
+                            .items_start_dir()
                             .justify_center()
                             .child(
-                                div()
-                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_primary)
-                                    .truncate()
-                                    .child(SharedString::from(self.payload.title.clone())),
+                                truncated_text_with_tooltip(
+                                    "reminder-title-text",
+                                    display_title,
+                                    crate::typography::TYPE_SUBHEAD,
+                                    FontWeight::SEMIBOLD,
+                                    pal.text_primary,
+                                )
+                                .w_full()
+                                .text_start_dir(),
                             )
                             .when(
                                 !self.payload.due_date.is_empty()
                                     || !self.payload.assignee.is_empty(),
                                 |col| {
                                     col.child(
-                                        h_flex()
+                                        h_dir()
+                                            .w_full()
+                                            .min_w_0()
+                                            .flex_wrap()
                                             .gap(px(8.0))
                                             .items_center()
                                             .when(!self.payload.due_date.is_empty(), |r| {
                                                 r.child(
-                                                    h_flex()
+                                                    h_dir()
+                                                        .min_w_0()
                                                         .gap(px(3.5))
                                                         .items_center()
                                                         .child(
                                                             lucide_svg("calendar", 11.5)
+                                                                .flex_shrink_0()
                                                                 .text_color(pal.text_muted),
                                                         )
                                                         .child(
                                                             div()
+                                                                .min_w_0()
+                                                                .overflow_x_hidden()
+                                                                .text_ellipsis()
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_secondary)
-                                                                .child(format!(
-                                                                    "截止 {}",
-                                                                    self.payload.due_date
+                                                                .child(i18n::tr_zh_fmt(
+                                                                    "截止 {{date}}",
+                                                                    &[("date", &self.payload.due_date)],
                                                                 )),
                                                         ),
                                                 )
                                             })
                                             .when(!self.payload.assignee.is_empty(), |r| {
                                                 r.child(
-                                                    h_flex()
+                                                    h_dir()
+                                                        .min_w_0()
                                                         .gap(px(3.5))
                                                         .items_center()
                                                         .child(
                                                             lucide_svg("user-check", 11.5)
+                                                                .flex_shrink_0()
                                                                 .text_color(pal.text_muted),
                                                         )
                                                         .child(
                                                             div()
+                                                                .min_w_0()
+                                                                .overflow_x_hidden()
+                                                                .text_ellipsis()
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_secondary)
-                                                                .child(format!(
-                                                                    "跟进人: {}",
-                                                                    self.payload.assignee
+                                                                .child(i18n::tr_zh_fmt(
+                                                                    "跟进人：{{name}}",
+                                                                    &[("name", &self.payload.assignee)],
                                                                 )),
                                                         ),
                                                 )
@@ -314,12 +342,13 @@ impl Render for TodoReminderView {
                                 },
                             ),
                     )
-                    // 底部 4+1 动作条
+                    // 底部 4+1 动作条（支持长语种弹性换行防重叠）
                     .child(
-                        h_flex()
+                        h_dir()
                             .px(px(12.0))
-                            .py(px(10.0))
-                            .gap(px(6.0))
+                            .py(px(9.0))
+                            .gap(px(5.0))
+                            .flex_wrap()
                             .items_center()
                             .bg(footer_bg)
                             .border_t_1()
@@ -328,9 +357,9 @@ impl Render for TodoReminderView {
                                 Button::new("rem-done")
                                     .primary()
                                     .h(px(BTN_H_COMPACT))
-                                    .px(px(10.0))
+                                    .px(px(9.0))
                                     .icon(Icon::empty().path(t3k_icon_path("check")))
-                                    .label("完成")
+                                    .label(i18n::tr_zh("完成"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.complete_task(cx);
                                     })),
@@ -339,8 +368,8 @@ impl Render for TodoReminderView {
                                 Button::new("rem-snooze-10m")
                                     .outline()
                                     .h(px(BTN_H_COMPACT))
-                                    .px(px(8.0))
-                                    .label("+10分")
+                                    .px(px(7.0))
+                                    .label(i18n::tr_zh("+10分"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let next = snooze_reminder_from(Local::now(), 10);
                                         this.snooze_to(next, cx);
@@ -350,8 +379,8 @@ impl Render for TodoReminderView {
                                 Button::new("rem-snooze-1h")
                                     .outline()
                                     .h(px(BTN_H_COMPACT))
-                                    .px(px(8.0))
-                                    .label("+1小时")
+                                    .px(px(7.0))
+                                    .label(i18n::tr_zh("+1小时"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let next = snooze_reminder_from(Local::now(), 60);
                                         this.snooze_to(next, cx);
@@ -361,19 +390,19 @@ impl Render for TodoReminderView {
                                 Button::new("rem-snooze-tmr")
                                     .outline()
                                     .h(px(BTN_H_COMPACT))
-                                    .px(px(8.0))
-                                    .label("明早9点")
+                                    .px(px(7.0))
+                                    .label(i18n::tr_zh("明早9点"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.snooze_to(tomorrow_9am.clone(), cx);
                                     })),
                             )
-                            .child(div().flex_1())
+                            .child(div().flex_1().min_w(px(4.0)))
                             .child(
                                 Button::new("rem-open")
                                     .ghost()
                                     .h(px(BTN_H_COMPACT))
-                                    .px(px(8.0))
-                                    .label("查看")
+                                    .px(px(7.0))
+                                    .label(i18n::tr_zh("查看"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_task_in_todo(cx);
                                     })),

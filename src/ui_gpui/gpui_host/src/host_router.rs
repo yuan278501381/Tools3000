@@ -69,13 +69,15 @@ pub enum HostUiCommand {
         dark: Option<bool>,
         accent: Option<String>,
         surface_material: Option<String>,
-        #[allow(dead_code)]
         lang: Option<String>,
+        resolved_lang: Option<String>,
+        active_custom_pack_id: Option<String>,
+        is_rtl: Option<bool>,
     },
+    /// 仅刷新全局语种字体与全部 7 个已打开窗口（自定义语言包异步加载完成后触发）
+    RefreshLocale,
     /// 转发后端推送的实时状态事件（如 plugins:changed / pin:groupsChanged / update.state / hotkey:nativeKeyCaptured）
     HostEvent {
-        #[allow(dead_code)]
-        target: String,
         event: String,
         payload: Value,
     },
@@ -233,7 +235,7 @@ fn handle_envelope(env: HostEnvelope) {
         ("superpanel", "hide") | ("superpanel", "destroy") => {
             push_host_command(HostUiCommand::HideSuperPanel);
         }
-        (_, "setAppearance") | ("*", "themeChanged") => {
+        (_, "setAppearance") | ("*", "themeChanged") | ("*", "appearance:changed") => {
             let dark = env.payload.get("dark").and_then(Value::as_bool);
             let accent = env
                 .payload
@@ -251,12 +253,33 @@ fn handle_envelope(env: HostEnvelope) {
                 .or_else(|| env.payload.get("language"))
                 .and_then(Value::as_str)
                 .map(|s| s.to_string());
+            let resolved_lang = env
+                .payload
+                .get("resolvedLanguage")
+                .and_then(Value::as_str)
+                .map(|s| s.to_string());
+            let active_custom_pack_id = env
+                .payload
+                .get("activeCustomPackId")
+                .and_then(Value::as_str)
+                .map(|s| s.to_string());
+            let is_rtl = env.payload.get("isRtl").and_then(Value::as_bool);
             push_host_command(HostUiCommand::SetAppearance {
                 dark,
                 accent,
                 surface_material,
                 lang,
+                resolved_lang,
+                active_custom_pack_id,
+                is_rtl,
             });
+            // 仍向 SettingsAppView 透传一份 appearance:changed 以便刷新自定义语言包列表等附加状态
+            if env.method == "appearance:changed" {
+                push_host_command(HostUiCommand::HostEvent {
+                    event: env.method.clone(),
+                    payload: env.payload,
+                });
+            }
         }
         ("quicklook", "show") => {
             if let Some(p) = env.payload.get("path").and_then(Value::as_str) {
@@ -320,7 +343,6 @@ fn handle_envelope(env: HostEnvelope) {
         }
         (_, ev_name) if env.kind == "event" => {
             push_host_command(HostUiCommand::HostEvent {
-                target: target.to_string(),
                 event: ev_name.to_string(),
                 payload: env.payload,
             });
