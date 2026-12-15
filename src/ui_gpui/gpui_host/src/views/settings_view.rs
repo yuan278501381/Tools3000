@@ -79,6 +79,8 @@ mod stats_studio;
 mod pages_media;
 #[path = "settings_pages_control.rs"]
 mod pages_control;
+#[path = "settings_pages_wm_tabs.rs"]
+mod pages_wm_tabs;
 
 use self::settings_topbar::TopBarPopover;
 
@@ -1026,6 +1028,11 @@ impl SettingsAppView {
             }
         }));
 
+        window.on_window_should_close(cx, |_window, _cx| {
+            crate::window_shell::save_settings_window_placement("Tools3000 设置中心");
+            true
+        });
+
         let page = initial_page.unwrap_or_else(|| "general".to_string());
         let sub_tab = initial_sub_tab
             .filter(|s| !s.trim().is_empty())
@@ -1576,13 +1583,75 @@ impl SettingsAppView {
                 cx.notify();
             }
             "windowManager:stateChanged" | "windowManager:workspaceCaptured" => {
-                if self.active_page == "window_manager" || self.active_page == "performance" {
+                if event == "windowManager:workspaceCaptured" {
+                    let captured = payload.get("captured").and_then(Value::as_bool).unwrap_or(false);
+                    if !captured {
+                        self.toast_text = Some(("已取消桌面工作区捕获".into(), false));
+                        cx.notify();
+                    } else {
+                        let ws_opt = payload.get("workspace").filter(|v| v.is_object()).cloned();
+                        let mut toast_msg = "已完成工作区桌面快照捕获".to_string();
+                        if let Some(ws) = ws_opt {
+                            let ws_id = ws
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let ws_name = ws
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("新工作区")
+                                .to_string();
+                            let app_count = ws
+                                .get("apps")
+                                .and_then(Value::as_array)
+                                .map(|a| a.len())
+                                .unwrap_or(0);
+                            // 乐观立即合入内存缓存，消除等待 RPC 往返的 0 个空白闪烁
+                            let mut items: Vec<Value> = self
+                                .domains
+                                .get("window_manager")
+                                .and_then(|d| {
+                                    d.pointer("/settings/workspaces/items")
+                                        .or_else(|| d.pointer("/workspaces/items"))
+                                })
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            if !ws_id.is_empty() {
+                                if let Some(pos) = items
+                                    .iter()
+                                    .position(|it| it.get("id").and_then(Value::as_str) == Some(ws_id.as_str()))
+                                {
+                                    items[pos] = ws;
+                                } else {
+                                    items.push(ws);
+                                }
+                                let dom = self
+                                    .domains
+                                    .entry("window_manager".to_string())
+                                    .or_insert_with(|| json!({}));
+                                write_dotted_value(dom, "settings.workspaces.items", json!(items));
+                                // 自动展开刚捕获的工作区，便于用户立即核对窗口与改名
+                                self.ui_strings.insert("wm_ws_editing_id".into(), ws_id);
+                                self.ui_strings.insert("wm_ws_pending_edit_name".into(), ws_name.clone());
+                            }
+                            toast_msg = if app_count > 0 {
+                                format!("已捕获并保存工作区「{ws_name}」（共 {app_count} 个窗口）")
+                            } else {
+                                format!("已保存工作区「{ws_name}」（当前桌面暂无可捕获的外部应用窗口）")
+                            };
+                        }
+                        self.toast_text = Some((toast_msg, false));
+                        self.fetch_rpc_into("window_manager", "windowManager.getSettings", json!({}), cx);
+                        self.fetch_rpc_into("_wm_stats", "windowManager.getRuntimeStats", json!({}), cx);
+                        cx.notify();
+                    }
+                } else if self.active_page == "window_manager" || self.active_page == "performance" {
                     self.fetch_rpc_into("window_manager", "windowManager.getSettings", json!({}), cx);
                     self.fetch_rpc_into("_wm_stats", "windowManager.getRuntimeStats", json!({}), cx);
-                }
-                if event == "windowManager:workspaceCaptured" {
-                    self.toast_text = Some(("已完成新工作区桌面快照捕获".into(), false));
-                    cx.notify();
                 }
             }
             "keyboardRemapper:stateChanged" => {
@@ -3667,6 +3736,48 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.render_setting_row_impl(def, pal, is_first, is_narrow, false, window, cx)
+    }
+
+    /// 供专属结构化页签按 Schema ID 精准复用统一 SettingRow（共享修改标记、恢复默认、策略锁与依赖门禁，杜绝重复实现）
+    pub(super) fn render_setting_row_by_id(
+        &mut self,
+        setting_id: &str,
+        pal: GpuiPalette,
+        is_first: bool,
+        is_narrow: bool,
+        suppress_child_indent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let def = tools3000_settings_model::find_setting_by_id(setting_id)?;
+        if matches!(evaluate_dependency(&self.domains, def), DependencyEval::Hidden) {
+            return None;
+        }
+        Some(
+            self.render_setting_row_impl(
+                def,
+                pal,
+                is_first,
+                is_narrow,
+                suppress_child_indent,
+                window,
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn render_setting_row_impl(
+        &mut self,
+        def: &'static SettingDef,
+        pal: GpuiPalette,
+        is_first: bool,
+        is_narrow: bool,
+        suppress_child_indent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         if def.kind == ControlKind::InfoBanner {
             return h_flex()
                 .w_full()
@@ -3710,7 +3821,7 @@ impl SettingsAppView {
             _ => None,
         };
         let is_row_disabled = policy_locked || dep_disabled_hint.is_some();
-        let is_child_row = def.depends_on.is_some();
+        let is_child_row = !suppress_child_indent && def.depends_on.is_some();
         let is_inline_hk = def.kind == ControlKind::TextInput
             && matches!(
                 def.id,
@@ -5075,25 +5186,37 @@ impl Render for SettingsAppView {
             }
         }
 
+        // 窗口管理后 3 个子页签（workspaces / quick_switch / utilities）采用经用户验证的 WebView2 完整卡片编排，
+        // 直接内嵌统一 Schema 行并抑制底部重复 Schema 卡片（全局搜索与「仅看已修改」筛选时仍走通用 Schema 精确展示）
+        let is_custom_wm_tab = self.active_page == "window_manager"
+            && matches!(
+                self.active_sub_tab.as_str(),
+                "workspaces" | "quick_switch" | "utilities"
+            );
+        let suppress_schema_sections = !searching && !self.modified_only && is_custom_wm_tab;
+
         // 先构建通用设置卡片列表（需要 &mut self 惰性创建 TextInput 实体）
-        let mut rendered_section_cards = Vec::with_capacity(grouped_sections.len());
-        for (sec_name, defs) in grouped_sections {
-            let mut rows = Vec::with_capacity(defs.len());
-            for (i, def) in defs.into_iter().enumerate() {
-                rows.push(
-                    self.render_setting_row(def, pal, i == 0, is_narrow, window, cx)
-                        .into_any_element(),
+        let mut rendered_section_cards = Vec::new();
+        if !suppress_schema_sections {
+            rendered_section_cards.reserve(grouped_sections.len());
+            for (sec_name, defs) in grouped_sections {
+                let mut rows = Vec::with_capacity(defs.len());
+                for (i, def) in defs.into_iter().enumerate() {
+                    rows.push(
+                        self.render_setting_row(def, pal, i == 0, is_narrow, window, cx)
+                            .into_any_element(),
+                    );
+                }
+                rendered_section_cards.push(
+                    v_flex()
+                        .gap(px(8.0))
+                        .child(section_heading(sec_name, pal))
+                        .child(elevated_card(pal).overflow_hidden().children(rows)),
                 );
             }
-            rendered_section_cards.push(
-                v_flex()
-                    .gap(px(8.0))
-                    .child(section_heading(sec_name, pal))
-                    .child(elevated_card(pal).overflow_hidden().children(rows)),
-            );
         }
 
-        let workbench_el = if !searching {
+        let workbench_el = if !searching && !(self.modified_only && is_custom_wm_tab) {
             self.render_page_workbench(pal, is_narrow, window, cx)
         } else {
             None
@@ -5215,7 +5338,9 @@ impl Render for SettingsAppView {
                 )
             })
             // 高信息密度「更多可调选项」折叠揭示卡（附隐藏项真实中文名摘要，告别冰冷空长条）
-            .when(query_res.hidden_advanced_count > 0 && !self.advanced_expanded, |c| {
+            .when(
+                !suppress_schema_sections && query_res.hidden_advanced_count > 0 && !self.advanced_expanded,
+                |c| {
                 let preview_filter = QueryFilter {
                     page_id: &self.active_page,
                     sub_tab: if page_tabs.is_empty() { "" } else { &self.active_sub_tab },

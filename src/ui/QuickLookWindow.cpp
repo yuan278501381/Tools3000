@@ -1513,7 +1513,10 @@ void QuickLookWindow::syncGpuiWindowState(
 
 void QuickLookWindow::syncGpuiSearchState(bool visible, uintptr_t hwnd) {
     m_gpuiSearchVisible.store(visible, std::memory_order_release);
-    m_gpuiSearchHwnd.store(hwnd, std::memory_order_release);
+    // 仅在收到有效非零 HWND 时更新缓存，避免隐藏时清零导致快速连续 Alt+Space 误判非自身窗口
+    if (hwnd != 0) {
+        m_gpuiSearchHwnd.store(hwnd, std::memory_order_release);
+    }
 }
 
 bool QuickLookWindow::isGpuiSearchVisible() const noexcept {

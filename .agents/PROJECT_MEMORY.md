@@ -6,6 +6,25 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] 全站实体键帽与真实比例铝合金显示器统一、搜索位置记忆与 Alt+Space 秒关防漏、工作区捕获根治及按键回显/窗管三子页签重铸 (`exp/ui-gpui`)
+- **1. 全站实体键盘物理键帽 SSOT（GPUI + Direct2D Keycast + 3D 机械键盘热力图）(`assets_icons.rs`, `ui_primitives.rs`, `KeycastOverlay.cpp`, `stats_studio.rs`, `tray_view.rs`, `settings_pages_control.rs`)**：
+  - 统一 `resolve_keycap_visual` / `render_keycap_glyph` 与 Direct2D `KeycastOverlay` 矢量绘制：`Win` -> 四格田字格 Windows 徽标、`MediaPrev`/`MediaNext`/`MediaPlayPause`/`MediaStop` -> 媒体实体矢量图标、`Backspace`/`Bksp` -> 退格实体图标 `⌫`、`Escape` -> `Esc`、`Up`/`Down`/`Left`/`Right` -> `↑`/`↓`/`←`/`→`，彻底清除全站 `MediaPrev`/`Bksp`/`Escape` 等非物理键帽方言。
+- **2. 真实物理显示器比例阳极氧化铝合金显示器 + 按键回显 6 方位通透悬浮舞台 + 窗管多屏/虚桌常驻选择器 (`ui_primitives.rs`, `window_shell.rs`, `settings_pages_control.rs`, `WindowKitController.cpp`)**：
+  - 抽出单一事实源 `compute_monitor_mockup_size` / `format_monitor_aspect_badge` / `aluminum_monitor_mockup`，统一覆盖「屏幕触发角」「按键回显」「窗口管理 SnapZones」「工作区独立编辑页」；
+  - 彻底废除按键回显显示器内铺满屏幕的 6 个巨型灰方格，改为宽敞通透的干净桌面画布 + 6 处边缘轻盈悬浮定位锚点（选中方位直接悬浮呈现真实样式的 `⊞ + E` 胶囊）；
+  - `SnapZones` 顶部常驻全部显示器芯片（含真实物理分辨率与比例，如 `3456×2160 · 16:10`）与 Windows 虚拟桌面胶囊 + 一键「按虚拟桌面独立绑定」切换，`WindowKitController::getVirtualDesktopsJson` 自动为未命名桌面补齐 `桌面 N`。
+- **3. 窗口管理后 3 子页签严格对照经用户验证的 WebView2 架构重铸 (`settings_pages_wm_tabs.rs`, `settings_view.rs`, `settings_pages_control.rs`)**：
+  - 新建高内聚子模块 `settings_pages_wm_tabs.rs`（从 `settings_pages_control.rs` 净减 1,641 行）并在 `settings_view.rs` 导出 `render_setting_row_by_id`（共享修改态、恢复默认、依赖隐藏与策略锁），普通浏览期抑制底部重复 Schema 卡片（全局搜索与「仅看已修改」筛选仍无缝复用 Schema 索引）：
+    - **Workspaces 工作区**：严格拆分为「视图 A：清爽列表主页（工具栏 + 全局清场策略 + 快捷快照 + 每卡最多展示 8 枚应用芯片与 `+N 更多`，去「红框」更名「捕获实时工作区」）」与「视图 B：面包屑独立编辑页（真实比例不透明微缩桌面窗口预览 + 中文化关联布局芯片 + 默认全部折叠的单行手风琴应用列表，点击单行才展开微调抽屉）」，彻底终结 12 条大表单撑爆列表页；
+    - **Quick Switch 切窗**：4 段式清晰编排（顶部功能头卡含总开关与立即体验 -> 双独立轨道卡含同应用热键 -> 预览/范围/窗口几何标准行含内联「重置位置」 -> 底部 9 枚物理键帽速查）；
+    - **窗口轻工具与热键**：5 张边界清晰的独立轻工具卡（置顶 / 透明度 / Alt-Drag 内嵌排除名单 / 焦点边框 / 多屏与托盘含 4 枚快捷救援钮，关闭态自动折叠子配置）+ 底部 14 项均衡 2 列全局快捷键网格（未启用功能柔灰显示）。
+- **4. 工作区捕获持久化、全局搜索位置/尺寸 0 闪跳记忆与 `Alt+Space` 零漏空格秒关 (`WindowKitController.cpp`, `window_kit/src/{core/filter,features/workspaces,features/workspace_capture}.rs`, `HotkeyManager.cpp`, `QuickLookWindow.cpp`, `main.cpp`, `window_shell.rs`, `main.rs`, `search_view.rs`)**：
+  - `WindowKitController::handleWorkspaceCaptureResult` 直接原子入库 `m_settings["workspaces"]["items"]`（中文自动命名 `工作区 #N`）并广播至 GPUI；`WindowKit` 新增 `is_tools3000_own_process()` 杜绝自进程被误捕获或被自动居中劫持；修复 `--open-settings` 与 `Tools3000_WindowKit_OpenWorkspaceManager` 深链直达 GPUI；
+  - 搜索窗冷启 `show: false` 静默按记忆坐标尺寸建窗 + 热复显先落位再显现 + 220ms 防抖 `observe_window_bounds` + `on_window_should_close` 保存再隐藏，实测冷重启恢复 `dx=0 dy=0 dw=0 dh=0` 零漂移；
+  - `HotkeyManager` 将 `Alt+Space` 强制纳入 `WH_KEYBOARD_LL` 底层钩子原子吞噬首击/长按连击/抬起，`main.cpp`/`main.rs`/`search_view.rs` 贯通冷启/未完成检索期二次按压秒关路径，0 漏空格。
+- **5. 全量质检、部署与真机全 DPI 终审**：
+  - Rust `tools3000_gpui_host` **102/102 PASS** + `tools3000_settings_model` **17/17 PASS** + `window_kit` **106/106 PASS**（0 warnings）；C++ `Tools3000Tests_Core` 全绿；Release 编译 0 warning、Authenticode 签名 `Valid`、Defender 0 威胁、无缓存打包冒烟 (`6.95s`) PASS、热部署至 `C:\Program Files\Tools3000\` SHA-256 `MATCH=True`，完成全 DPI (`2155×1665`) 按键回显 + 窗管全子页签（含工作区列表、独立编辑页与展开手风琴）逐张像素终审确认零瑕疵。
+
 ### [2026-12-15] C++/Rust 反依赖清零、22 设置页与弹窗对标重铸、截断全文 Tooltip、三档关联联动引擎与四级双模内存治理 (`exp/ui-gpui`)
 - **1. C++ & Rust 全链路反向依赖/循环依赖彻底清零 (`src/common/search_protocol/`, `src/core/`, `ipc_errors.rs`, `color_management.rs`, `theme_bridge.rs`, `window_shell.rs`, `search_column_modals.rs`, `search_properties.rs`, `ui_primitives.rs`)**：
   - **C++ 公共协议下沉**：将 `PipeEndpoint.h`/`PipeProtocol.h`/`SearchRequestLimits.h` 抽离至独立公共层 `src/common/search_protocol/`，`src/service/` 仅留相对路径（`../common/search_protocol/...`）兼容转发头，`src/core` 到 `src/service` 反向依赖归零（静态门禁 0 命中）；同步修复 `WinUtils.h` 引用路径、`HotkeyDef::operator==` 下沉 `.cpp` 防 DLL 边界 `LNK2019`、`DeepOcrEngine.cpp` 裸 `SetProcessWorkingSetSizeEx` 改走 `WinUtils::trimWorkingSet(false, false)` 恢复 HDD 防抖，及 `main.cpp::findExistingHostWindow` 兼容 `HWND_MESSAGE` 单实例与 CLI 唤醒；

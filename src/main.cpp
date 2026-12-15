@@ -1778,8 +1778,18 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             }
             const bool autoScopeEnabled = cfg.get<bool>("/search/autoScopeActiveFolder", false);
             const bool isWebSearchSelf = (prevFg && prevFg == searchWnd.getHwnd());
+            auto& qlInst = tools3000::ui::QuickLookWindow::instance();
+            const HWND cachedGpuiSearchHwnd = qlInst.gpuiSearchHwnd();
+            const HWND liveGpuiSearchHwnd =
+                (cachedGpuiSearchHwnd && IsWindow(cachedGpuiSearchHwnd))
+                    ? cachedGpuiSearchHwnd
+                    : FindWindowW(nullptr, L"Tools3000 搜索");
+            const bool gpuiSearchVisibleNow =
+                liveGpuiSearchHwnd != nullptr && IsWindow(liveGpuiSearchHwnd) && IsWindowVisible(liveGpuiSearchHwnd);
             const bool isGpuiSearchSelf =
-                tools3000::ui::QuickLookWindow::instance().isGpuiSearchForeground();
+                qlInst.isGpuiSearchForeground() ||
+                (gpuiSearchVisibleNow && prevFg != nullptr &&
+                 (prevFg == liveGpuiSearchHwnd || IsChild(liveGpuiSearchHwnd, prevFg)));
             const bool isSearchSelf = isWebSearchSelf || isGpuiSearchSelf;
 
             // 若当前策略路由至 GPUI 0.3.0 原生宿主，直接经双向管道呼出 GPUI 全局秒搜（完整保留全屏免打扰、活动目录胶囊与 DEMAND_START 契约）
@@ -1787,10 +1797,18 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
             if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
                 gpuiAvail) {
+                static std::atomic<uint64_t> s_lastGpuiToggleDispatchMs{0};
+                const uint64_t nowMs = GetTickCount64();
+                const uint64_t prevDispatchMs = s_lastGpuiToggleDispatchMs.load(std::memory_order_acquire);
+                const bool rapidToggleWhileOpening =
+                    !forceCurrentFolderScope && prevDispatchMs != 0 &&
+                    nowMs >= prevDispatchMs && (nowMs - prevDispatchMs) <= 850;
                 searchWnd.hide();
                 auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
-                if (!forceCurrentFolderScope && isGpuiSearchSelf) {
-                    // GPUI 搜索窗已在前台：直接透传干净 toggle（不探测也不改目录作用域），保留「选中行预览 / 未选中关闭」语义
+                if (!forceCurrentFolderScope && (isGpuiSearchSelf || rapidToggleWhileOpening)) {
+                    // GPUI 搜索窗已在前台获焦或正处于冷启/首帧加载窗口期：
+                    // 零阻塞直发干净 toggle（不探测活动目录、不阻塞 search.windowShown），实现秒开秒关！
+                    s_lastGpuiToggleDispatchMs.store(0, std::memory_order_release);
                     if (gpui.ensureConnected(4000)) {
                         gpui.sendCommand("search", "toggle", {{"initialQuery", ""}});
                         return;
@@ -1800,13 +1818,9 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 if ((forceCurrentFolderScope || autoScopeEnabled) && !isSearchSelf) {
                     detectedFolder = tools3000::core::detectActiveFolderForWindow(prevFg, 80);
                 }
-                // 严格对齐 DEMAND_START 契约：仅在用户显式呼出搜索窗口时标记 windowShown 并异步唤醒索引服务
-                tools3000::core::MessageBridge::instance().handleMessage(
-                    R"({"id":0,"method":"search.windowShown","params":{}})");
-                tools3000::core::MessageBridge::instance().handleMessageAsync(
-                    R"({"id":0,"method":"search.warmup","params":{}})", [](std::string) {});
                 if (gpui.ensureConnected(4000)) {
                     gpui.grantForegroundToHost();
+                    s_lastGpuiToggleDispatchMs.store(nowMs, std::memory_order_release);
                     gpui.sendCommand(
                         "search",
                         forceCurrentFolderScope ? "show" : "toggle",
@@ -1815,6 +1829,12 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                             {"folderScope", detectedFolder},
                             {"syncFolderScope", true}
                         });
+                    // 严格对齐 DEMAND_START 契约：仅在用户显式呼出搜索窗口时标记 windowShown 并异步唤醒索引服务，
+                    // 且置后异步执行，绝不阻塞窗口呼出与快速二次关闭热键！
+                    tools3000::core::MessageBridge::instance().handleMessageAsync(
+                        R"({"id":0,"method":"search.windowShown","params":{}})", [](std::string) {});
+                    tools3000::core::MessageBridge::instance().handleMessageAsync(
+                        R"({"id":0,"method":"search.warmup","params":{}})", [](std::string) {});
                     return;
                 }
             }
@@ -5633,7 +5653,7 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
 
     if (g_wmWindowKitOpenWorkspaceManager != 0 && msg == g_wmWindowKitOpenWorkspaceManager) {
-        showSettingsWindow();
+        showSettingsWindow("window_manager", "workspaces");
         tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", {
             {"page", "window_manager"},
             {"tabId", "workspaces"}
@@ -5694,17 +5714,18 @@ LRESULT CALLBACK MessageWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         ifs.close();
         std::error_code ec;
         std::filesystem::remove(reqPath, ec);
-        showSettingsWindow();
+        std::string page;
         if (!raw.empty()) {
             const auto parsed = nlohmann::json::parse(raw, nullptr, false);
             if (parsed.is_object()) {
-                const std::string page = parsed.value("page", std::string{});
-                if (!page.empty()) {
-                    tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", {
-                        {"page", page}
-                    });
-                }
+                page = parsed.value("page", std::string{});
             }
+        }
+        showSettingsWindow(page);
+        if (!page.empty()) {
+            tools3000::core::MessageBridge::instance().pushEvent("settings:navigate", {
+                {"page", page}
+            });
         }
         return 0;
     }

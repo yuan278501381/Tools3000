@@ -313,10 +313,22 @@ pub fn should_auto_dismiss_quicklook(quicklook_title: &str, search_title: &str) 
     }
 }
 
-/// 强制显现并突破 Windows 前台锁置顶指定标题的自有 GPUI 窗口
+/// 强制显现并突破 Windows 前台锁置顶指定标题的自有 GPUI 窗口（自动保持最大化态）
 pub fn reveal_and_focus_own_window(expected_title: &str) -> bool {
     if let Some(hwnd) = find_own_window_by_title(expected_title) {
-        return force_foreground_window(hwnd, false, false);
+        let want_max = unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
+            IsWindow(hwnd).as_bool() && IsZoomed(hwnd).as_bool()
+        };
+        return force_foreground_window(hwnd, want_max, false);
+    }
+    false
+}
+
+/// 强制显现并按目标最大化标志置前聚焦指定标题的自有 GPUI 窗口
+pub fn reveal_and_focus_own_window_with_maximize(expected_title: &str, want_maximized: bool) -> bool {
+    if let Some(hwnd) = find_own_window_by_title(expected_title) {
+        return force_foreground_window(hwnd, want_maximized, false);
     }
     false
 }
@@ -811,27 +823,43 @@ pub fn compute_adaptive_search_initial_size_dip(work_w_dip: f32, work_h_dip: f32
 }
 
 /// 构造轻量悬浮搜索窗选项（支持 8 向调整尺寸 + 置顶聚焦 + 无原生绿标题栏 + 5 档材质透底）：
-/// 首次打开按当前鼠标所在显示器工作区自适应黄金尺寸，之后 100% 尊重并复用用户手动调节后持久化的宽高。
+/// - 首次打开按当前鼠标所在显示器工作区自适应黄金尺寸；
+/// - 后续直接以记忆的精准坐标与尺寸 + `show: false` 静默创建，经 `restore_search_window_placement_on_cursor_monitor`
+///   1:1 落位后再原地显现，彻底杜绝「先在屏幕正中央闪现、再跳回记忆位置」或冷启失焦覆盖记忆位置！
 pub fn build_search_window_options(title: &str, width_px: f32, height_px: f32, cx: &App) -> WindowOptions {
-    let (adaptive_w, adaptive_h) = unsafe {
+    let saved = SearchWindowPlacement::load_from_default_path();
+    let bounds = unsafe {
         use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        let (_dev, rc_work, scale) = query_monitor_work_and_scale(hmon);
-        let work_w_dip = ((rc_work.right - rc_work.left) as f64 / scale.max(1.0)) as f32;
-        let work_h_dip = ((rc_work.bottom - rc_work.top) as f64 / scale.max(1.0)) as f32;
-        if work_w_dip >= 640.0 && work_h_dip >= 440.0 {
-            compute_adaptive_search_initial_size_dip(work_w_dip, work_h_dip)
+        let (device, rc_work, scale) = query_monitor_work_and_scale(hmon);
+        let work_w = rc_work.right - rc_work.left;
+        let work_h = rc_work.bottom - rc_work.top;
+        if work_w >= 640 && work_h >= 440 {
+            let eff_scale = scale.clamp(1.0, 4.0);
+            let (x_phys, y_phys, phys_w, phys_h, _maximized) = resolve_search_target_rect_phys(
+                saved.as_ref(),
+                &device,
+                rc_work.left,
+                rc_work.top,
+                rc_work.right,
+                rc_work.bottom,
+                eff_scale,
+            );
+            let ox = (x_phys as f64 / eff_scale).round() as f32;
+            let oy = (y_phys as f64 / eff_scale).round() as f32;
+            let ow = (phys_w as f64 / eff_scale).round() as f32;
+            let oh = (phys_h as f64 / eff_scale).round() as f32;
+            WindowBounds::Windowed(Bounds::new(point(px(ox), px(oy)), size(px(ow), px(oh))))
         } else {
-            (width_px, height_px)
+            let (eff_w, eff_h) = saved
+                .as_ref()
+                .map(|p| (p.width_dip.clamp(640.0, 2400.0), p.height_dip.clamp(440.0, 1600.0)))
+                .unwrap_or((width_px, height_px));
+            WindowBounds::Windowed(Bounds::centered(None, size(px(eff_w), px(eff_h)), cx))
         }
     };
-    let (eff_w, eff_h) = SearchWindowPlacement::load_from_default_path()
-        .map(|p| (p.width_dip.clamp(640.0, 2400.0), p.height_dip.clamp(440.0, 1600.0)))
-        .unwrap_or((adaptive_w, adaptive_h));
-    let win_size = size(px(eff_w), px(eff_h));
-    let bounds = WindowBounds::Windowed(Bounds::centered(None, win_size, cx));
     let mut titlebar = TitleBar::title_bar_options();
     titlebar.title = Some(title.to_string().into());
     WindowOptions {
@@ -842,7 +870,7 @@ pub fn build_search_window_options(title: &str, width_px: f32, height_px: f32, c
         is_minimizable: true,
         is_movable: true,
         focus: true,
-        show: true,
+        show: false,
         kind: WindowKind::Normal,
         window_background: desired_gpui_background_appearance(current_surface_material()),
         ..TitleBar::window_options()
@@ -943,7 +971,15 @@ impl SearchWindowPlacement {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json.as_bytes());
+            let tmp_path = path.with_extension("json.tmp");
+            if std::fs::write(&tmp_path, json.as_bytes()).is_ok() {
+                if std::fs::rename(&tmp_path, &path).is_err() {
+                    let _ = std::fs::write(&path, json.as_bytes());
+                    let _ = std::fs::remove_file(&tmp_path);
+                }
+            } else {
+                let _ = std::fs::write(&path, json.as_bytes());
+            }
         }
     }
 
@@ -1250,7 +1286,7 @@ fn save_named_window_placement(expected_title: &str, file_name: &str, min_w: f64
         return;
     };
     unsafe {
-        if !IsWindow(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return;
         }
         let maximized = IsZoomed(hwnd).as_bool();
@@ -1277,7 +1313,12 @@ fn save_named_window_placement(expected_title: &str, file_name: &str, min_w: f64
 
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let (device, rc_work, mon_scale) = query_monitor_work_and_scale(hmon);
-        let scale = (window_dpi_scale(hwnd) as f64).max(mon_scale).max(1.0);
+        let win_scale = window_dpi_scale(hwnd) as f64;
+        let scale = if win_scale >= 1.0 {
+            win_scale
+        } else {
+            mon_scale.max(1.0)
+        };
         let width_dip = (phys_w as f64 / scale).clamp(min_w, 2400.0) as f32;
         let height_dip = (phys_h as f64 / scale).clamp(min_h, 1600.0) as f32;
 
@@ -1304,16 +1345,17 @@ fn save_named_window_placement(expected_title: &str, file_name: &str, min_w: f64
     }
 }
 
-/// 将搜索窗口精准落位到「当前鼠标所在显示器 + 当前活动虚拟桌面」，1:1 复原记忆的尺寸与位置
-pub fn restore_search_window_placement_on_cursor_monitor(expected_title: &str) -> bool {
+/// 将搜索窗口精准落位到「当前鼠标所在显示器 + 当前活动虚拟桌面」，1:1 复原记忆的尺寸与位置；
+/// 返回 `(restored, want_maximized)`，避免在隐藏态过早调用 `ShowWindowAsync(SW_SHOWMAXIMIZED)` 引发二次闪烁。
+pub fn restore_search_window_placement_and_check_maximized(expected_title: &str) -> (bool, bool) {
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
-    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE, SW_SHOWMAXIMIZED};
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE};
     let Some(hwnd) = find_own_window_by_title(expected_title) else {
-        return false;
+        return (false, false);
     };
-    unsafe {
+    let want_maximized = unsafe {
         if !IsWindow(hwnd).as_bool() {
-            return false;
+            return (false, false);
         }
         // 多虚拟桌面守护：若窗口仍挂在旧虚拟桌面上，先隐藏再显现即可自动迁移至当前活动虚拟桌面，绝不强切桌面！
         if IsWindowVisible(hwnd).as_bool() && !is_hwnd_on_current_virtual_desktop(hwnd) {
@@ -1338,12 +1380,26 @@ pub fn restore_search_window_placement_on_cursor_monitor(expected_title: &str) -
         if windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd).as_bool() && !maximized {
             let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_RESTORE);
         }
-        apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, false);
-        if maximized {
-            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindowAsync(hwnd, SW_SHOWMAXIMIZED);
+        apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, false, true);
+        maximized
+    };
+    (true, want_maximized)
+}
+
+/// 将搜索窗口精准落位到「当前鼠标所在显示器 + 当前活动虚拟桌面」，1:1 复原记忆的尺寸与位置
+pub fn restore_search_window_placement_on_cursor_monitor(expected_title: &str) -> bool {
+    let (ok, want_max) = restore_search_window_placement_and_check_maximized(expected_title);
+    if ok && want_max {
+        if let Some(hwnd) = find_own_window_by_title(expected_title) {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindowAsync(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::SW_SHOWMAXIMIZED,
+                );
+            }
         }
     }
-    true
+    ok
 }
 
 /// 切换自有窗口最大化 / 还原状态（支持 F11）：
@@ -1457,6 +1513,53 @@ pub fn is_foreground_exempt_from_search_blur() -> bool {
             }
         }
         false
+    }
+}
+
+/// 探测主显示器真实物理像素分辨率（如 `3456×2160`、`2560×1440`、`3440×1440`、`1080×1920`），
+/// 优先使用 `EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS)` 免疫高分屏 DPI 逻辑缩放，
+/// 用于按键回显、屏幕触发角等页面的虚拟显示器按真实物理纵横比渲染。
+pub fn primary_monitor_physical_resolution() -> (u32, u32) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromPoint, DEVMODEW, ENUM_CURRENT_SETTINGS,
+        MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY,
+    };
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if !hmon.0.is_null() {
+            let mut mi = MONITORINFOEXW::default();
+            mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(hmon, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
+                let mut dm = DEVMODEW {
+                    dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                    ..Default::default()
+                };
+                if EnumDisplaySettingsW(
+                    PCWSTR(mi.szDevice.as_ptr()),
+                    ENUM_CURRENT_SETTINGS,
+                    &mut dm,
+                )
+                .as_bool()
+                    && dm.dmPelsWidth > 0
+                    && dm.dmPelsHeight > 0
+                {
+                    return (dm.dmPelsWidth, dm.dmPelsHeight);
+                }
+                let rw = (mi.monitorInfo.rcMonitor.right - mi.monitorInfo.rcMonitor.left).max(0) as u32;
+                let rh = (mi.monitorInfo.rcMonitor.bottom - mi.monitorInfo.rcMonitor.top).max(0) as u32;
+                if rw > 0 && rh > 0 {
+                    return (rw, rh);
+                }
+            }
+        }
+        let sw = GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN).max(0) as u32;
+        let sh = GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CYSCREEN).max(0) as u32;
+        if sw > 0 && sh > 0 {
+            (sw, sh)
+        } else {
+            (1920, 1080)
+        }
     }
 }
 

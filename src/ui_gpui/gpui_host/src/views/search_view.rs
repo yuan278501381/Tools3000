@@ -3244,6 +3244,8 @@ pub struct SearchAppView {
     shown_at: Instant,
     hidden_at: Option<Instant>,
     warm_trimmed_after_hide: bool,
+    placement_ready: bool,
+    placement_save_epoch: u64,
     inspector_open: bool,
 
     // 浮层与抽屉状态（Esc 按栈逐层关闭）
@@ -3455,15 +3457,58 @@ impl SearchAppView {
             }
         }));
 
-        // 2. 失焦自动隐藏（遵守 hideOnBlur && !pinned，且放行 450ms 冷启/热呼聚焦过渡期防止误杀刚呼出的窗口）
+        // 2. 窗口拖拽/缩放实时记忆（220ms 防抖异步落盘，0 掉帧且绝不漏记任何拖拽与尺寸修改）
+        subs.push(cx.observe_window_bounds(window, |this, window, cx| {
+            if crate::window_shell::sync_color_profile_for_window_title(SEARCH_WINDOW_TITLE) {
+                crate::theme_bridge::apply_gpui_theme(this.dark, &this.accent, Some(window), cx);
+                cx.notify();
+            }
+            if !this.window_visible || !this.placement_ready {
+                return;
+            }
+            this.placement_save_epoch = this.placement_save_epoch.wrapping_add(1);
+            let epoch = this.placement_save_epoch;
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(220))
+                    .await;
+                let should_save = weak
+                    .read_with(cx, |this, _| {
+                        this.window_visible
+                            && this.placement_ready
+                            && this.placement_save_epoch == epoch
+                    })
+                    .unwrap_or(false);
+                if should_save {
+                    save_search_window_placement(SEARCH_WINDOW_TITLE);
+                }
+            })
+            .detach();
+        }));
+
+        // 2b. 拦截标题栏 × / Alt+F4 关闭：先持久化最新位置尺寸再温和隐藏（热复用 0ms 秒开 + 100% 保留坐标）
+        let weak_close = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            if let Some(ent) = weak_close.upgrade() {
+                ent.update(cx, |this, cx| {
+                    this.dismiss_search_window(window, cx);
+                });
+                return false;
+            }
+            true
+        });
+
+        // 2c. 失焦自动隐藏（遵守 hideOnBlur && !pinned，且放行 450ms 冷启/热呼聚焦过渡期防止误杀刚呼出的窗口）
         let weak_blur = cx.entity().downgrade();
         subs.push(cx.observe_window_activation(window, move |this, window, cx| {
             if window.is_window_active() {
                 this.window_visible = true;
                 return;
             }
-            // 失焦时持久化最新窗口尺寸与跨屏相对位置
-            save_search_window_placement(SEARCH_WINDOW_TITLE);
+            // 仅在位置已恢复落定且窗口仍可见时保存，严防冷启/隐藏过渡期覆写用户记忆坐标
+            if this.window_visible && this.placement_ready {
+                save_search_window_placement(SEARCH_WINDOW_TITLE);
+            }
             // 防卡死安全闸：窗口失焦（Alt+Tab / UAC / 系统弹窗打断 WM_CAPTURECHANGED）时
             // 必须无条件释放一切进行中的鼠标拖拽遮罩，防止切回搜索窗后界面被透明 scrim 永久锁死！
             let had_active_drag = this.vscroll_drag.is_some()
@@ -3645,6 +3690,8 @@ impl SearchAppView {
             shown_at: Instant::now(),
             hidden_at: None,
             warm_trimmed_after_hide: false,
+            placement_ready: false,
+            placement_save_epoch: 0,
             inspector_open: false,
             active_web_engine_id: None,
             web_quick_picker_open: false,
@@ -3758,10 +3805,42 @@ impl SearchAppView {
         view.fetch_system_drives(cx);
         view.start_live_watch_loop(cx);
         view.trigger_search(cx);
+        // 独立预览模式兜底：若外部宿主未显式调用 mark_placement_restored，350ms 后自动解锁位置记忆
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            let _ = weak.update(cx, |this, _| {
+                this.placement_ready = true;
+            });
+        })
+        .detach();
         view
     }
 
     // ── 对外约定公共接口（100% 兼容 main.rs）────────────────────────────────
+
+    pub fn mark_placement_restoring(&mut self) {
+        self.placement_ready = false;
+    }
+
+    pub fn mark_placement_restored(&mut self) {
+        self.placement_ready = true;
+    }
+
+    pub fn is_visible_and_active_toggle_candidate(&self) -> bool {
+        self.window_visible && self.shown_at.elapsed() <= Duration::from_millis(900)
+    }
+
+    pub fn refocus_query_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let should_select_all = !self.query.is_empty();
+        self.query_input.update(cx, |st, cx| {
+            st.focus(window, cx);
+            if should_select_all {
+                st.select_all(window, cx);
+            }
+        });
+    }
 
     /// 全局搜索热键在搜索窗口已处于当前虚拟桌面前台时二次按下的语义仲裁：
     /// - 若用户明确选中了某条结果行（`selected_idx == Some(idx)`）-> 触发 QuickLook 快速预览并返回 `true`（保持搜索窗开启）
@@ -3929,7 +4008,9 @@ impl SearchAppView {
     }
 
     fn mark_window_hidden_state(&mut self, cx: &mut Context<Self>) {
-        save_search_window_placement(SEARCH_WINDOW_TITLE);
+        if self.window_visible && self.placement_ready {
+            save_search_window_placement(SEARCH_WINDOW_TITLE);
+        }
         self.window_visible = false;
         self.hidden_at = Some(Instant::now());
         self.warm_trimmed_after_hide = false;
@@ -7811,6 +7892,12 @@ impl SearchAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // 0. 绝对兜底防御：任何 Alt+Space（连按/长按残余或独立模式直达）绝不允许作为空格字符落入搜索输入框！
+        if alt && !ctrl && !shift && !platform && (key.eq_ignore_ascii_case("space") || key == " ")
+        {
+            return true;
+        }
+
         let query_focused = self.query_input.read(cx).focus_handle(cx).is_focused(window);
 
         // 1. Escape 最高优先级逐层退栈（覆盖所有模态窗、拖拽、右键菜单、抽屉与芯片）

@@ -2272,6 +2272,9 @@ nlohmann::json WindowKitController::getVirtualDesktopsJson() const {
                     const std::string guid = formatGuidBytesLower(raw.data() + i * 16);
                     if (guid.empty()) continue;
                     std::string customName = queryVirtualDesktopCustomName(guid);
+                    if (customName.empty()) {
+                        customName = "桌面 " + std::to_string(i + 1);
+                    }
                     desktops.push_back({
                         {"id", guid},
                         {"name", customName},
@@ -2285,9 +2288,13 @@ nlohmann::json WindowKitController::getVirtualDesktopsJson() const {
     }
 
     if (desktops.empty() && !currentDesktopId.empty()) {
+        std::string curName = queryVirtualDesktopCustomName(currentDesktopId);
+        if (curName.empty()) {
+            curName = "桌面 1";
+        }
         desktops.push_back({
             {"id", currentDesktopId},
-            {"name", queryVirtualDesktopCustomName(currentDesktopId)},
+            {"name", curName},
             {"index", 1},
             {"isCurrent", true}
         });
@@ -2524,26 +2531,86 @@ bool WindowKitController::handleWorkspaceCaptureResult(bool captured) {
 
     const std::string targetWsId = parsed.value("targetWorkspaceId", std::string{});
     const std::string wsId = targetWsId.empty() ? ("ws-" + std::to_string(GetTickCount64())) : targetWsId;
+    const std::string boundLayoutId = parsed.value("boundLayoutId", std::string{});
+    const std::string desktopId = parsed.value("desktopId", std::string{});
+    const std::string desktopName = parsed.value("desktopName", std::string{});
+
+    // 单一事实源持久化：由 C++ 宿主原子落盘至 m_settings["workspaces"]["items"]，
+    // 无论由设置中心、工作区中枢还是全局热键发起捕获，均 100% 写入配置并同步至 WindowKit 运行时！
+    nlohmann::json savedWorkspace = nlohmann::json::object();
+    bool updatedExisting = false;
+    {
+        std::lock_guard lock(m_mutex);
+        if (!m_initialized) {
+            loadFromConfigLocked();
+            m_initialized = true;
+        }
+        if (!m_settings.contains("workspaces") || !m_settings["workspaces"].is_object()) {
+            m_settings["workspaces"] = buildDefaultSettingsJson()["workspaces"];
+        }
+        auto& wsSec = m_settings["workspaces"];
+        if (!wsSec.contains("items") || !wsSec["items"].is_array()) {
+            wsSec["items"] = nlohmann::json::array();
+        }
+        auto& items = wsSec["items"];
+        if (!targetWsId.empty()) {
+            for (auto& existing : items) {
+                if (existing.is_object() && existing.value("id", std::string{}) == targetWsId) {
+                    existing["apps"] = apps;
+                    if (!boundLayoutId.empty()) {
+                        existing["boundLayoutId"] = boundLayoutId;
+                    }
+                    if (!desktopId.empty()) {
+                        existing["desktopId"] = desktopId;
+                    }
+                    if (!desktopName.empty()) {
+                        existing["desktopName"] = desktopName;
+                    }
+                    savedWorkspace = existing;
+                    updatedExisting = true;
+                    break;
+                }
+            }
+        }
+        if (!updatedExisting) {
+            const std::string langTag = resolveEffectiveUiLangShort();
+            const bool isZh = (langTag.rfind("zh", 0) == 0);
+            const size_t nextNo = items.size() + 1;
+            const std::string defaultName = isZh
+                ? (std::string("\xE5\xB7\xA5\xE4\xBD\x9C\xE5\x8C\xBA #") + std::to_string(nextNo))
+                : ("Workspace #" + std::to_string(nextNo));
+            savedWorkspace = {
+                {"id", wsId},
+                {"name", defaultName},
+                {"boundLayoutId", boundLayoutId},
+                {"desktopId", desktopId},
+                {"desktopName", desktopName},
+                {"moveExistingWindows", true},
+                {"unrelatedAction", "keep"},
+                {"createDesktopShortcut", false},
+                {"apps", apps}
+            };
+            items.push_back(savedWorkspace);
+        }
+        saveToConfigLocked();
+        reconcileProcessStateLocked(false);
+    }
+
+    pushStateChangedEvents();
+
     const nlohmann::json eventPayload = {
         {"captured", true},
+        {"persisted", true},
+        {"isUpdate", updatedExisting},
+        {"appCount", apps.size()},
         {"targetWorkspaceId", targetWsId},
         {"monitors", monitors},
-        {"workspace", {
-            {"id", wsId},
-            {"name", ""},
-            {"boundLayoutId", parsed.value("boundLayoutId", std::string{})},
-            {"desktopId", parsed.value("desktopId", std::string{})},
-            {"desktopName", parsed.value("desktopName", std::string{})},
-            {"moveExistingWindows", true},
-            {"unrelatedAction", "keep"},
-            {"createDesktopShortcut", false},
-            {"apps", apps}
-        }}
+        {"workspace", savedWorkspace}
     };
     mb.pushEvent("windowManager.workspaceCaptured", eventPayload);
     mb.pushEvent("windowManager:workspaceCaptured", eventPayload);
-    LOG_INFO("[WindowKit] Delivered workspace capture snapshot (apps={}, targetWs='{}')",
-             apps.size(), targetWsId);
+    LOG_INFO("[WindowKit] Persisted and delivered workspace capture snapshot (id={}, apps={}, updated={})",
+             wsId, apps.size(), updatedExisting);
     return true;
 }
 
