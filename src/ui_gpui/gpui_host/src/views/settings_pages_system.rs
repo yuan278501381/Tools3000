@@ -6261,7 +6261,7 @@ impl SettingsAppView {
                                                         ),
                                                 )
                                                 .child(
-                                                    std_button("wf-add-step-btn", "+ 添加步骤", BTN_H_COMPACT)
+                                                    std_button("wf-add-step-btn", "添加步骤", BTN_H_COMPACT)
                                                         .outline()
                                                         .flex_shrink_0()
                                                         .disabled(steps_len >= 8)
@@ -6820,7 +6820,11 @@ impl SettingsAppView {
                                         std_button(SharedString::from(format!("wf-run-{idx}")), "运行", BTN_H_COMPACT)
                                             .outline()
                                             .flex_shrink_0()
+                                            .disabled(!enabled)
                                             .icon(t3k_btn_icon("play"))
+                                            .when(!enabled, |b| {
+                                                b.tooltip("该动作流已停用，请先开启左侧开关后再运行")
+                                            })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.invoke_host_action(
                                                     "workflow.execute",
@@ -8255,7 +8259,6 @@ impl SettingsAppView {
             _ => String::new(),
         };
 
-        let story_open = self.ui_flags.get("about_story_open").copied().unwrap_or(false);
         let stack_open = self.ui_flags.get("about_stack_open").copied().unwrap_or(false);
         let rel_url_open = release_url.clone();
         let rel_url_ready = release_url.clone();
@@ -8722,132 +8725,7 @@ impl SettingsAppView {
                         col.child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child(note))
                     }),
             )
-            // 3. 产品缘起与社区共创卡（3 横向理念支柱 + 可折叠作者自述）
-            .child(
-                elevated_card(pal)
-                    .p(px(16.0))
-                    .gap(px(12.0))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .child(
-                                v_flex()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("产品缘起与工程理念"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                            .text_color(pal.text_muted)
-                                            .child("把十余款零散的桌面小工具收敛为统一、克制、极速的原生效率底座"),
-                                    ),
-                            )
-                            .child(
-                                std_button(
-                                    "about-toggle-story",
-                                    if story_open { "收起作者自述" } else { "展开作者自述" },
-                                    BTN_H_COMPACT,
-                                )
-                                .ghost()
-                                .icon(t3k_btn_icon(if story_open {
-                                    "chevron-down"
-                                } else {
-                                    "chevron-right"
-                                }))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let cur = this.ui_flags.get("about_story_open").copied().unwrap_or(false);
-                                    this.ui_flags.insert("about_story_open".into(), !cur);
-                                    cx.notify();
-                                })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .when(is_narrow, |d| d.flex_col())
-                            .when(!is_narrow, |d| d.flex_row())
-                            .gap(px(10.0))
-                            .children(
-                                [
-                                    (
-                                        "shield",
-                                        "零侵入架构",
-                                        "不写入系统字体库、不劫持浏览器主页、所有模块均支持独立停用与一键彻底卸载。",
-                                    ),
-                                    (
-                                        "sparkles",
-                                        "开源共创演进",
-                                        "全部源码与发版流水线在 GitHub 公开透明，每一个高频痛点都来自社区真实反馈打磨。",
-                                    ),
-                                    (
-                                        "zap",
-                                        "静谧效率哲学",
-                                        "平时藏身托盘近乎零感知，抬手之间毫秒响应，把注意力 100% 归还给手头真正的工作。",
-                                    ),
-                                ]
-                                .into_iter()
-                                .map(|(ic, title, desc)| {
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w(px(180.0))
-                                        .p(px(12.0))
-                                        .rounded(px(R_CARD))
-                                        .bg(pal.surface_elevated)
-                                        .border_1()
-                                        .border_color(pal.border_hairline)
-                                        .gap(px(5.0))
-                                        .child(
-                                            h_flex()
-                                                .gap(px(6.0))
-                                                .items_center()
-                                                .child(lucide_svg(ic, 14.0).text_color(pal.accent_text))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(crate::typography::TYPE_BODY))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .child(title),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .text_color(pal.text_muted)
-                                                .child(desc),
-                                        )
-                                }),
-                            ),
-                    )
-                    .when(story_open, |card| {
-                        card.child(flat_divider(pal)).child(
-                            v_flex()
-                                .p(px(12.0))
-                                .rounded(px(R_CONTROL))
-                                .bg(pal.surface_elevated)
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text_primary)
-                                        .child("致每一位重视手感的 Windows 用户"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(crate::typography::TYPE_CAPTION))
-                                        .text_color(pal.text_secondary)
-                                        .child("最初开发 Tools3000，是因为每换一台新电脑都要折腾截图、贴图、剪贴板、手势、搜索、分屏、对话框快跳、看图器等七八个彼此打架的工具，既占满托盘又互相抢占热键。于是决定用现代 C++20 与 Rust/GPUI 从零打磨一套统一、克制、可按需启停、绝不打扰人的开源桌面工具箱。感谢每一位提交 Issue、建议和 PR 的朋友，让 Tools3000 在真实桌面场景中不断进化。"),
-                                ),
-                        )
-                    }),
-            )
-            // 4. 官网透明双卡 (compare.html & stats.html)
+            // 3. 官网透明双卡 (compare.html & stats.html)
             .child(
                 div()
                     .w_full()
@@ -9082,79 +8960,152 @@ impl SettingsAppView {
                         )
                     }),
             )
-            // 6. 法定版权声明与 SignPath.io / SignPath Foundation 免费代码签名致谢页脚
+            // 5. 底部终章微光落款「世事纷繁，托盘清净。」与居中版权/签名致谢页脚（严格复刻正式版质感）
             .child(
-                elevated_card(pal)
-                    .p(px(15.0))
-                    .gap(px(8.0))
+                v_flex()
+                    .w_full()
+                    .mt(px(14.0))
+                    .pb(px(10.0))
+                    .gap(px(14.0))
+                    .items_center()
+                    // 终章微光落款：左右 72px 主题微光线 + 居中「世事纷繁，托盘清净。」
                     .child(
                         h_flex()
+                            .w_full()
                             .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
+                            .justify_center()
+                            .gap(px(14.0))
+                            .py(px(4.0))
                             .child(
-                                h_flex()
-                                    .gap(px(7.0))
-                                    .items_center()
-                                    .child(lucide_svg("shield", 14.5).text_color(pal.success))
-                                    .child(
-                                        div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text_primary)
-                                            .child("免费开源代码签名由 SignPath.io 提供，证书由 SignPath Foundation 签发"),
-                                    ),
+                                div()
+                                    .w(px(72.0))
+                                    .h(px(1.0))
+                                    .bg(pal.accent_soft),
                             )
                             .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child("世事纷繁，托盘清净。"),
+                            )
+                            .child(
+                                div()
+                                    .w(px(72.0))
+                                    .h(px(1.0))
+                                    .bg(pal.accent_soft),
+                            ),
+                    )
+                    // 居中极简顶线版权与 SignPath.io / SignPath Foundation 开源签名致谢
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .pt(px(14.0))
+                            .border_t_1()
+                            .border_color(pal.divider)
+                            .gap(px(5.0))
+                            .items_center()
+                            .child(
                                 h_flex()
-                                    .gap(px(6.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_wrap()
+                                    .gap(px(4.0))
+                                    .text_size(px(crate::typography::TYPE_BODY))
+                                    .text_color(pal.text_secondary)
+                                    .child("Copyright © 2026")
                                     .child(
-                                        std_button("about-signpath-io", "SignPath.io", BTN_H_COMPACT)
-                                            .ghost()
-                                            .icon(t3k_btn_icon("external-link"))
+                                        div()
+                                            .id("about-footer-author")
+                                            .cursor_pointer()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .hover(move |s| s.text_color(pal.accent_text))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.invoke_host_action(
                                                     "system.openUrl",
-                                                    json!({ "url": "https://signpath.io" }),
+                                                    json!({ "url": "https://github.com/yuan278501381" }),
+                                                    "已在浏览器打开作者 GitHub 主页".into(),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("Yy1 (GitHub yuan278501381)"),
+                                    )
+                                    .child("& Tools3000 Contributors."),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_wrap()
+                                    .gap(px(4.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_muted)
+                                    .child("Licensed under the")
+                                    .child(
+                                        div()
+                                            .id("about-footer-license")
+                                            .cursor_pointer()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .hover(move |s| s.text_color(pal.accent_text))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "system.openUrl",
+                                                    json!({ "url": "https://github.com/yuan278501381/Tools3000/blob/main/LICENSE" }),
+                                                    "已在浏览器打开 GPL-3.0 开源协议".into(),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("GPL-3.0 License"),
+                                    )
+                                    .child(". Designed with passion for extreme productivity."),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_wrap()
+                                    .gap(px(4.0))
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_muted)
+                                    .child("Free code signing provided by")
+                                    .child(
+                                        div()
+                                            .id("about-signpath-io")
+                                            .cursor_pointer()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .hover(move |s| s.text_color(pal.accent_text))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "system.openUrl",
+                                                    json!({ "url": "https://signpath.io/" }),
                                                     "已在浏览器打开 SignPath.io".into(),
                                                     cx,
                                                 );
-                                            })),
+                                            }))
+                                            .child("SignPath.io"),
                                     )
+                                    .child(", certificate by")
                                     .child(
-                                        std_button("about-signpath-org", "SignPath Foundation", BTN_H_COMPACT)
-                                            .ghost()
-                                            .icon(t3k_btn_icon("external-link"))
+                                        div()
+                                            .id("about-signpath-org")
+                                            .cursor_pointer()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .hover(move |s| s.text_color(pal.accent_text))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.invoke_host_action(
                                                     "system.openUrl",
-                                                    json!({ "url": "https://signpath.org" }),
+                                                    json!({ "url": "https://signpath.org/" }),
                                                     "已在浏览器打开 SignPath Foundation".into(),
                                                     cx,
                                                 );
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .child(flat_divider(pal))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                    .text_color(pal.text_muted)
-                                    .child("Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors · GPL-3.0 License"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                    .text_color(pal.text_muted)
-                                    .child("Crafted with Quiet Precision for Windows"),
+                                            }))
+                                            .child("SignPath Foundation"),
+                                    )
+                                    .child("."),
                             ),
                     ),
             )

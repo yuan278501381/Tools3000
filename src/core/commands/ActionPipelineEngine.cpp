@@ -394,7 +394,7 @@ nlohmann::json ActionPipelineEngine::buildCatalogJson() const {
         {"items", std::move(items)},
         {"inputs", {"selected_text", "selected_files", "clipboard", "region_capture", "smart_auto"}},
         {"steps", {"trim_text", "clean_newlines", "normalize_spaces", "to_uppercase", "to_lowercase",
-                   "url_encode", "url_decode", "base64_encode", "base64_decode", "extract_urls", "translate"}},
+                   "url_encode", "url_decode", "base64_encode", "base64_decode", "extract_urls", "translate", "ocr"}},
         {"outputs", {"replace_inplace", "popup_translate", "copy_clipboard", "web_search", "pin_clipboard", "send_to_todo", "toast"}},
     };
 }
@@ -697,7 +697,11 @@ nlohmann::json ActionPipelineEngine::buildSuperPanelPayload(
     }
 
     if (previewLine.size() > 120) {
-        previewLine.resize(117);
+        size_t cut = 117;
+        while (cut > 0 && (static_cast<unsigned char>(previewLine[cut]) & 0xC0) == 0x80) {
+            --cut;
+        }
+        previewLine.resize(cut);
         previewLine += "...";
     }
 

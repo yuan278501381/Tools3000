@@ -45,6 +45,18 @@ pub fn friendly_backend_error(raw: &str) -> String {
     if lower.contains("duplicate_trigger") {
         return "已存在相同的快捷短语触发词，请更换一个缩写".into();
     }
+    if lower.contains("workflow_disabled") {
+        return "该动作流已停用，请先开启右侧开关后再运行".into();
+    }
+    if lower.contains("workflow_not_found") {
+        return "未找到该动作流配置，请刷新后重试".into();
+    }
+    if lower.contains("workflow_name_empty") {
+        return "请先填写动作流名称".into();
+    }
+    if lower.contains("ocr_requires_image") {
+        return "离线 OCR 识字需要框选截屏、图片文件或剪贴板图片作为输入".into();
+    }
     if lower.contains("timeout") {
         return "操作响应超时，请稍后重试".into();
     }

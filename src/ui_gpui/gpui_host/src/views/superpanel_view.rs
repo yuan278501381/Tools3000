@@ -561,11 +561,10 @@ impl SuperPanelView {
     fn execute_action_by_id(&mut self, id: String, cx: &mut Context<Self>) {
         Self::dismiss_window();
         if is_ipc_connected() {
-            if id.starts_with("builtin.") {
-                emit_event("superpanel", "actionInvoked", json!({ "actionId": id }));
-            } else {
-                call_rpc("superpanel", "workflow.execute", json!({ "id": id }), |_| {});
-            }
+            // 统一路由至 NativeSuperPanelHost 的 actionInvoked 事件：
+            // 无论是 builtin.*、preset.* 还是 workflow.*，全部复用呼出超级面板瞬间已捕获的
+            // m_lastContext（保留原始选中文本、选中文件与前景应用 HWND），绝不二次空采丢上下文！
+            emit_event("superpanel", "actionInvoked", json!({ "actionId": id }));
         }
         cx.notify();
     }

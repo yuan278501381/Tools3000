@@ -69,6 +69,7 @@ private:
 
     mutable std::mutex m_ctxMutex;
     tools3000::core::DetectedContextSnapshot m_lastContext;
+    HWND m_lastForegroundHwnd{nullptr};
 };
 
 }  // namespace tools3000::ui
