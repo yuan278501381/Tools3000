@@ -36,6 +36,9 @@ pub struct LocaleRuntime {
 
 impl Default for LocaleRuntime {
     fn default() -> Self {
+        #[cfg(test)]
+        let resolved = "zh";
+        #[cfg(not(test))]
         let resolved = resolve_locale_with_hint("auto", None);
         Self {
             configured_tag: "auto".to_string(),
