@@ -115,6 +115,7 @@ enum AsyncQlMsg {
 pub struct QuickLookAppView {
     dark: bool,
     accent: String,
+    surface_material: crate::theme_bridge::SurfaceMaterial,
     focus_handle: FocusHandle,
     find_input: Entity<InputState>,
 
@@ -246,6 +247,7 @@ impl QuickLookAppView {
         let mut view = Self {
             dark,
             accent,
+            surface_material: crate::theme_bridge::current_surface_material(),
             focus_handle,
             find_input,
             current_path: String::new(),
@@ -320,6 +322,7 @@ impl QuickLookAppView {
         view
     }
 
+    #[allow(dead_code)]
     pub fn set_appearance(
         &mut self,
         dark: bool,
@@ -327,12 +330,30 @@ impl QuickLookAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dark == dark && self.accent == accent {
+        let mat = crate::theme_bridge::current_surface_material();
+        if self.dark == dark && self.accent == accent && self.surface_material == mat {
             return;
         }
         self.dark = dark;
         self.accent = accent.clone();
+        self.surface_material = mat;
         apply_gpui_theme(dark, &accent, Some(window), cx);
+        cx.notify();
+    }
+
+    pub fn sync_appearance_from_host(
+        &mut self,
+        dark: bool,
+        accent: String,
+        material: crate::theme_bridge::SurfaceMaterial,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dark == dark && self.accent == accent && self.surface_material == material {
+            return;
+        }
+        self.dark = dark;
+        self.accent = accent;
+        self.surface_material = material;
         cx.notify();
     }
 

@@ -4427,7 +4427,7 @@ impl SettingsAppView {
             (1, "Lua 脚本"),
         ];
 
-        let overlay_backdrop = hex_alpha(0x000000, if pal.dark { 0x64 } else { 0x38 });
+        let overlay_backdrop = pal.modal_scrim;
 
         Some(
             div()
@@ -4465,7 +4465,7 @@ impl SettingsAppView {
                         .border_color(if is_screen_recording {
                             pal.accent
                         } else {
-                            pal.border_strong
+                            pal.overlay_border
                         })
                         .shadow(floating_shadows(pal.dark))
                         .overflow_hidden()

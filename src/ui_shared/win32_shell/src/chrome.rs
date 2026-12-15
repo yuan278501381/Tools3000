@@ -959,6 +959,45 @@ pub fn apply_dwm_surface_backdrop(
     translucent_ok
 }
 
+/// 为无标题栏悬浮弹窗（托盘右键菜单 / 超级面板）应用 Win11 硬件圆角与官方 5 档 DWM 材质
+///
+/// 相比标准窗口：
+/// - GPUI 创建 `WindowKind::PopUp` 时将 `DWMWA_BORDER_COLOR` 置为 `NONE` 且未设置硬件圆角偏好；
+/// - Win11 (Build >= 22000) 下首次接入时主动启用 `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND`，
+///   确保 Mica / MicaAlt / Acrylic 硬件玻璃与原生系统阴影被精准裁切在 8px 硬件圆角内，彻底杜绝直角玻璃溢出；
+/// - 随后复用 `apply_dwm_surface_backdrop` 享受 100% 相同的每 HWND 差分幂等缓存（零重复 Win32 调用、零闪烁）。
+pub fn apply_dwm_popup_surface_backdrop(
+    hwnd: HWND,
+    dark: bool,
+    requested: DwmBackdropMode,
+) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return false;
+    }
+
+    let cap = probe_backdrop_capabilities();
+    let raw = hwnd.0 as isize;
+    let first_seen = dwm_backdrop_cache()
+        .lock()
+        .ok()
+        .map(|map| !map.contains_key(&raw))
+        .unwrap_or(true);
+
+    if first_seen && cap.windows_build >= 22000 {
+        unsafe {
+            let pref: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+        }
+    }
+
+    apply_dwm_surface_backdrop(hwnd, dark, requested)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

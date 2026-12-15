@@ -57,7 +57,7 @@ use crate::views::tray_view::{
     TrayMenuView, TRAY_DEFAULT_HEIGHT_DIP, TRAY_DEFAULT_WIDTH_DIP, TRAY_WINDOW_TITLE,
 };
 use crate::window_shell::{
-    build_app_window_options, build_floating_popup_options, build_floating_popup_options_at,
+    build_app_window_options, build_floating_popup_options, build_material_popup_options_at,
     build_search_window_options, build_settings_window_options,
     configure_gpu_fallback_before_app_start, configure_gpu_fallback_fast_before_app_start,
     current_working_set_mb, find_own_window_hwnd_u64, hide_own_window_by_title,
@@ -65,8 +65,8 @@ use crate::window_shell::{
     place_and_focus_popup_window, place_bottom_right_toast_window, predict_popup_origin_dip,
     restore_search_window_placement_on_cursor_monitor, restore_settings_window_placement,
     reveal_and_focus_own_window, save_search_window_placement, save_settings_window_placement,
-    sync_own_window_backdrop_by_title, DEFAULT_SETTINGS_HEIGHT_DIP, DEFAULT_SETTINGS_WIDTH_DIP,
-    GpuiHostDiagnostics,
+    sync_own_popup_backdrop_by_title, sync_own_window_backdrop_by_title,
+    DEFAULT_SETTINGS_HEIGHT_DIP, DEFAULT_SETTINGS_WIDTH_DIP, GpuiHostDiagnostics,
 };
 
 const TITLE_SETTINGS: &str = "Tools3000 设置中心";
@@ -851,6 +851,11 @@ fn toggle_tray_window(
             })
             .is_ok();
         if ok {
+            let _ = sync_own_popup_backdrop_by_title(
+                TRAY_WINDOW_TITLE,
+                dark,
+                current_surface_material(),
+            );
             // 先在隐藏态精确落位到新锚点坐标，再一次性显窗获焦，杜绝跨屏/任务栏换位复弹时在旧坐标闪现 1 帧
             let _ = place_and_focus_popup_window(
                 TRAY_WINDOW_TITLE,
@@ -890,7 +895,7 @@ fn toggle_tray_window(
         anchor.scale,
         true,
     );
-    let opts = build_floating_popup_options_at(
+    let opts = build_material_popup_options_at(
         TRAY_WINDOW_TITLE,
         TRAY_WIDTH_DIP,
         TRAY_HEIGHT_DIP,
@@ -915,6 +920,11 @@ fn toggle_tray_window(
                     });
                 });
             });
+            let _ = sync_own_popup_backdrop_by_title(
+                TRAY_WINDOW_TITLE,
+                dark,
+                current_surface_material(),
+            );
             let _ = place_and_focus_popup_window(
                 TRAY_WINDOW_TITLE,
                 anchor.anchor_x,
@@ -955,6 +965,11 @@ fn show_superpanel_window(
             })
             .is_ok();
         if ok {
+            let _ = sync_own_popup_backdrop_by_title(
+                SUPERPANEL_WINDOW_TITLE,
+                dark,
+                current_surface_material(),
+            );
             // 先隐藏态落位再激活，杜绝跨屏复弹在旧坐标闪 1 帧
             let _ = place_and_focus_popup_window(
                 SUPERPANEL_WINDOW_TITLE,
@@ -993,7 +1008,7 @@ fn show_superpanel_window(
         1.0,
         false,
     );
-    let opts = build_floating_popup_options_at(
+    let opts = build_material_popup_options_at(
         SUPERPANEL_WINDOW_TITLE,
         SUPERPANEL_WIDTH_DIP,
         SUPERPANEL_HEIGHT_DIP,
@@ -1011,6 +1026,11 @@ fn show_superpanel_window(
         if let Ok(pair) = res {
             guard.superpanel = Some(pair);
             drop(guard);
+            let _ = sync_own_popup_backdrop_by_title(
+                SUPERPANEL_WINDOW_TITLE,
+                dark,
+                current_surface_material(),
+            );
             let _ = place_and_focus_popup_window(
                 SUPERPANEL_WINDOW_TITLE,
                 anchor_x,
@@ -1451,32 +1471,44 @@ fn main() {
                                     }
                                     if let Some((h, v)) = search_slot {
                                         let _ = h.update(cx, |_, _win, cx| {
-                                            v.update(cx, |view, cx| view.sync_appearance_from_host(dk, ac.clone(), cx));
+                                            v.update(cx, |view, cx| {
+                                                view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                            });
                                         });
                                     }
                                     if let Some((h, v)) = todo_slot {
                                         let _ = h.update(cx, |_, _win, cx| {
-                                            v.update(cx, |view, cx| view.sync_appearance_from_host(dk, ac.clone(), cx));
+                                            v.update(cx, |view, cx| {
+                                                view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                            });
                                         });
                                     }
                                     if let Some((h, v)) = reminder_slot {
                                         let _ = h.update(cx, |_, _win, cx| {
-                                            v.update(cx, |view, cx| view.sync_appearance_from_host(dk, ac.clone(), cx));
+                                            v.update(cx, |view, cx| {
+                                                view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                            });
                                         });
                                     }
                                     if let Some((h, v)) = tray_slot {
                                         let _ = h.update(cx, |_, _win, cx| {
-                                            v.update(cx, |view, cx| view.sync_appearance_from_host(dk, ac.clone(), cx));
+                                            v.update(cx, |view, cx| {
+                                                view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                            });
                                         });
                                     }
                                     if let Some((h, v)) = super_slot {
                                         let _ = h.update(cx, |_, _win, cx| {
-                                            v.update(cx, |view, cx| view.sync_appearance_from_host(dk, ac.clone(), cx));
+                                            v.update(cx, |view, cx| {
+                                                view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                            });
                                         });
                                     }
                                     if let Some((h, v)) = ql_slot {
-                                        let _ = h.update(cx, |_, win, cx| {
-                                            v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
+                                        let _ = h.update(cx, |_, _win, cx| {
+                                            v.update(cx, |view, cx| {
+                                                view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                            });
                                         });
                                     }
                                 });

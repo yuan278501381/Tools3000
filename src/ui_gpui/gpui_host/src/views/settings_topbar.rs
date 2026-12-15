@@ -167,7 +167,7 @@ pub(super) fn resolve_language_pill_info(
     (meta.native_name.to_string(), is_auto, has_official_override)
 }
 
-/// 顶栏实体不透明浮卡专用色板（杜绝 Win11 Mica 下底层文字透字重影）
+/// 顶栏材质自适应微晶浮卡色板（全站单一事实源：随 5 档材质同步色温与高阻光微晶态，零透字重影）
 struct SolidPopoverTokens {
     bg: Hsla,
     well_bg: Hsla,
@@ -178,27 +178,15 @@ struct SolidPopoverTokens {
     badge_bg: Hsla,
 }
 
-fn solid_popover_tokens(dark: bool) -> SolidPopoverTokens {
-    if dark {
-        SolidPopoverTokens {
-            bg: Hsla::from(rgb(0x1C1F28)),
-            well_bg: Hsla::from(rgb(0x14171F)),
-            tile_bg: Hsla::from(rgb(0x232734)),
-            tile_hover: Hsla::from(rgb(0x2B3040)),
-            border: Hsla::from(rgb(0x363D4E)),
-            divider: Hsla::from(rgb(0x2B3140)),
-            badge_bg: Hsla::from(rgb(0x2D3344)),
-        }
-    } else {
-        SolidPopoverTokens {
-            bg: Hsla::from(rgb(0xFFFFFF)),
-            well_bg: Hsla::from(rgb(0xF1F3F7)),
-            tile_bg: Hsla::from(rgb(0xF8F9FB)),
-            tile_hover: Hsla::from(rgb(0xEFF2F7)),
-            border: Hsla::from(rgb(0xD8DCE6)),
-            divider: Hsla::from(rgb(0xE8EBF2)),
-            badge_bg: Hsla::from(rgb(0xE9ECF3)),
-        }
+fn solid_popover_tokens(pal: GpuiPalette) -> SolidPopoverTokens {
+    SolidPopoverTokens {
+        bg: pal.popover_bg,
+        well_bg: pal.control_track,
+        tile_bg: pal.surface_elevated,
+        tile_hover: pal.wash_strong,
+        border: pal.overlay_border,
+        divider: pal.divider,
+        badge_bg: pal.control_track,
     }
 }
 
@@ -709,7 +697,7 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
         let kind = self.active_topbar_popover?;
-        let tok = solid_popover_tokens(pal.dark);
+        let tok = solid_popover_tokens(pal);
 
         let card_el: gpui_kit::AnyElement = match kind {
             TopBarPopover::Lang => self.render_language_popover_card(pal, &tok, viewport_w, cx),

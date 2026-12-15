@@ -187,6 +187,7 @@ pub struct TodoAppView {
     pub(super) store: TodoStore,
     pub(super) dark: bool,
     pub(super) accent: String,
+    pub(super) surface_material: crate::theme_bridge::SurfaceMaterial,
     pub(super) active_view: String,
     pub(super) search_query: String,
     pub(super) selected_task_id: Option<String>,
@@ -584,6 +585,7 @@ impl TodoAppView {
             store,
             dark,
             accent,
+            surface_material: crate::theme_bridge::current_surface_material(),
             active_view: resolved_view,
             search_query: String::new(),
             selected_task_id,
@@ -664,21 +666,30 @@ impl TodoAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dark == dark && self.accent == accent {
+        let mat = crate::theme_bridge::current_surface_material();
+        if self.dark == dark && self.accent == accent && self.surface_material == mat {
             return;
         }
         self.dark = dark;
         self.accent = accent.clone();
+        self.surface_material = mat;
         apply_gpui_theme(dark, &accent, Some(window), cx);
         cx.notify();
     }
 
-    pub fn sync_appearance_from_host(&mut self, dark: bool, accent: String, cx: &mut Context<Self>) {
-        if self.dark == dark && self.accent == accent {
+    pub fn sync_appearance_from_host(
+        &mut self,
+        dark: bool,
+        accent: String,
+        material: crate::theme_bridge::SurfaceMaterial,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dark == dark && self.accent == accent && self.surface_material == material {
             return;
         }
         self.dark = dark;
         self.accent = accent;
+        self.surface_material = material;
         cx.notify();
     }
 
@@ -2691,18 +2702,18 @@ impl TodoAppView {
             .w_full()
             .when(card_rows, |c| {
                 c.px(px(if self.compact_topmost { 10.0 } else { 18.0 }))
-                    .py(px(3.0))
+                    .py(px(1.5))
             })
             .child(
                 h_flex()
                     .id(SharedString::from(format!("task-{}", task.id)))
                     .relative()
                     .w_full()
-                    .min_h(px(46.0))
-                    .px(px(if card_rows { 14.0 } else { 18.0 }))
-                    .py(px(10.0))
+                    .min_h(px(40.0))
+                    .px(px(if card_rows { 13.0 } else { 18.0 }))
+                    .py(px(7.5))
                     .when(card_rows, |r| {
-                        r.rounded(px(9.0))
+                        r.rounded(px(6.0))
                             .border_1()
                             .border_color(if selected {
                                 list_theme.check_accent
@@ -2714,7 +2725,7 @@ impl TodoAppView {
                     .bg(row_bg)
                     .hover(move |s| s.bg(row_hover))
                     .items_start()
-                    .gap(px(11.0))
+                    .gap(px(10.0))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Right,
@@ -2752,7 +2763,7 @@ impl TodoAppView {
                     .child(
                         div()
                             .id(SharedString::from(format!("chk-{}", task.id)))
-                            .mt(px(1.5))
+                            .mt(px(1.0))
                             .size(px(18.0))
                             .flex_shrink_0()
                             .rounded(px(99.0))
@@ -3038,12 +3049,6 @@ impl Render for TodoAppView {
         let (active_tasks, done_tasks) = self.query_visible_tasks();
         let active_len = active_tasks.len();
         let done_len = done_tasks.len();
-        let total_in_view = active_len + done_len;
-        let done_ratio = if total_in_view == 0 {
-            0.0f32
-        } else {
-            (done_len as f32 / total_in_view as f32).clamp(0.0, 1.0)
-        };
         let global_counts = self.store.smart_counts();
         let (view_title, view_icon) = self.current_view_meta();
         let selected_task = if self.compact_topmost {
@@ -3053,6 +3058,7 @@ impl Render for TodoAppView {
                 .as_deref()
                 .and_then(|id| self.store.get_task(id).cloned())
         };
+        let has_detail_open = selected_task.is_some();
 
         let active_theme_id = self
             .preview_theme_override
@@ -3070,7 +3076,7 @@ impl Render for TodoAppView {
         let can_rename_header =
             self.is_active_view_custom_list() && self.search_query.trim().is_empty();
 
-        // 主任务纸面容器（承载方向 A 氛围画布 + 页头 + 排序条 + 多行快添卡 + 悬浮任务卡列表，无缝衔接左右栏）
+        // 主任务纸面容器（Fluent 2 8px 优雅内嵌上圆角 + 丝滑画布 + 紧凑任务卡片流，无缝衔接云母/亚克力侧栏）
         let main_surface = div()
             .relative()
             .flex_1()
@@ -3078,7 +3084,11 @@ impl Render for TodoAppView {
             .min_w_0()
             .min_h_0()
             .when(!self.compact_topmost, |el| {
-                el.border_l_1().border_color(pal.border_hairline)
+                el.rounded_tl(px(8.0))
+                    .when(has_detail_open, |d| d.rounded_tr(px(8.0)))
+                    .border_l_1()
+                    .border_t_1()
+                    .border_color(pal.border_hairline)
             })
             .overflow_hidden()
             .child(render_list_theme_backdrop(&list_theme, self.dark))
@@ -3390,30 +3400,7 @@ impl Render for TodoAppView {
                                         ),
                                 )
                             })
-                            // 2px 极细完成进度条
-                            .when(total_in_view > 0, |hdr| {
-                                hdr.child(
-                                    div()
-                                        .w_full()
-                                        .h(px(2.0))
-                                        .bg(if immersive {
-                                            rgba(0xFFFFFF2A).into()
-                                        } else {
-                                            pal.divider
-                                        })
-                                        .child(
-                                            div()
-                                                .h_full()
-                                                .w(gpui_kit::relative(done_ratio))
-                                                .bg(if immersive {
-                                                    rgba(0xFFFFFFCC).into()
-                                                } else {
-                                                    pal.accent
-                                                }),
-                                        ),
-                                )
-                            })
-                            .when(total_in_view == 0 && !immersive, |hdr| {
+                            .when(!immersive, |hdr| {
                                 hdr.child(flat_divider(pal))
                             }),
                     )
@@ -3421,22 +3408,22 @@ impl Render for TodoAppView {
                     .when(self.import_panel_open && !self.compact_topmost, |col| {
                         col.child(self.render_import_panel(pal, cx))
                     })
-                    // 多行快捷添加任务卡片（全主题统一为精致浮起圆角卡，Enter 秒创建，Shift+Enter 原生换行）
+                    // 多行快捷添加任务卡片（与下方任务卡统一 6px Fluent 2 精工圆角，Enter 秒创建，Shift+Enter 原生换行）
                     .child(
                         div()
                             .w_full()
                             .flex_shrink_0()
                             .px(px(if self.compact_topmost { 10.0 } else { 18.0 }))
-                            .pt(px(12.0))
-                            .pb(px(6.0))
+                            .pt(px(8.0))
+                            .pb(px(4.0))
                             .child(
                                 h_flex()
                                     .w_full()
                                     .px(px(13.0))
-                                    .py(px(8.0))
+                                    .py(px(7.0))
                                     .gap(px(9.0))
                                     .items_start()
-                                    .rounded(px(9.0))
+                                    .rounded(px(6.0))
                                     .bg(list_theme.task_card_bg)
                                     .border_1()
                                     .border_color(list_theme.task_card_border)
