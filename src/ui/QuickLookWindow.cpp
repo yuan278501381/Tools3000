@@ -16,6 +16,8 @@
 #include "core/utils/ArchivePreview.h"
 #include "core/utils/FontPreview.h"
 #include "ui/WebViewEnvironmentManager.h"
+#include "ui/NativeUiHostClient.h"
+#include "ui/UiEnginePolicy.h"
 #include "ui/WebViewDpi.h"
 #include "ui/WebViewWindowStyle.h"
 #include "ui/WebViewSecurity.h"
@@ -26,6 +28,13 @@
 #include <wrl/event.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <propsys.h>
+#include <propkey.h>
+#include <propvarutil.h>
+#include <wincodec.h>
+#include <winver.h>
 #include <wincrypt.h>
 #include <windowsx.h>
 #include "../resource.h"
@@ -1241,7 +1250,709 @@ json generateFilePreviewPayload(const std::wstring& filePath) {
     return payload;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// GPUI 0.3.0 原生 QuickLook 增强解析辅助（PE/LNK/WIC/MediaMeta/4KB Hex/2000 项文件夹）
+// ─────────────────────────────────────────────────────────────────────────────
+
+std::string queryPeMachineArch(const std::wstring& filePath) {
+    HANDLE hFile = CreateFileW(
+        filePath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return {};
+    uint8_t buf[1024]{};
+    DWORD n = 0;
+    const BOOL ok = ReadFile(hFile, buf, sizeof(buf), &n, nullptr);
+    CloseHandle(hFile);
+    if (!ok || n < 64 || buf[0] != 'M' || buf[1] != 'Z') return {};
+    uint32_t peOff = 0;
+    std::memcpy(&peOff, buf + 60, sizeof(peOff));
+    if (peOff + 6 > n || std::memcmp(buf + peOff, "PE\0\0", 4) != 0) return {};
+    uint16_t machine = 0;
+    std::memcpy(&machine, buf + peOff + 4, sizeof(machine));
+    switch (machine) {
+        case 0x8664: return "x64 (AMD64)";
+        case 0xAA64: return "ARM64";
+        case 0x014C: return "x86 (32-bit)";
+        case 0x01C4: return "ARM";
+        default: return "PE";
+    }
+}
+
+json extractPeVersionInfo(const std::wstring& filePath) {
+    json out = json::object();
+    const std::string arch = queryPeMachineArch(filePath);
+    if (!arch.empty()) out["arch"] = arch;
+
+    DWORD handle = 0;
+    const DWORD verSize = GetFileVersionInfoSizeW(filePath.c_str(), &handle);
+    if (verSize == 0 || verSize > 2u * 1024u * 1024u) {
+        return out;
+    }
+    std::vector<uint8_t> verData(verSize);
+    if (!GetFileVersionInfoW(filePath.c_str(), handle, verSize, verData.data())) {
+        return out;
+    }
+    struct LangCp { WORD lang; WORD cp; };
+    LangCp* trans = nullptr;
+    UINT transBytes = 0;
+    WORD lang = 0x0409;
+    WORD cp = 0x04B0;
+    if (VerQueryValueW(verData.data(), L"\\VarFileInfo\\Translation",
+                       reinterpret_cast<LPVOID*>(&trans), &transBytes) &&
+        trans && transBytes >= sizeof(LangCp)) {
+        lang = trans[0].lang;
+        cp = trans[0].cp;
+    }
+    auto queryField = [&](const wchar_t* fieldName) -> std::string {
+        wchar_t subBlock[128]{};
+        std::swprintf(subBlock, std::size(subBlock), L"\\StringFileInfo\\%04x%04x\\%ls", lang, cp, fieldName);
+        LPWSTR val = nullptr;
+        UINT len = 0;
+        if (VerQueryValueW(verData.data(), subBlock, reinterpret_cast<LPVOID*>(&val), &len) &&
+            val && len > 0) {
+            return tools3000::core::WinUtils::wstringToUtf8(std::wstring(val));
+        }
+        return {};
+    };
+    const std::string product = queryField(L"ProductName");
+    const std::string company = queryField(L"CompanyName");
+    const std::string version = queryField(L"FileVersion");
+    const std::string desc = queryField(L"FileDescription");
+    const std::string origName = queryField(L"OriginalFilename");
+    if (!product.empty()) out["productName"] = product;
+    if (!company.empty()) out["companyName"] = company;
+    if (!version.empty()) out["fileVersion"] = version;
+    if (!desc.empty()) out["fileDescription"] = desc;
+    if (!origName.empty()) out["originalFilename"] = origName;
+    return out;
+}
+
+json extractShellLinkInfo(const std::wstring& filePath) {
+    json out = json::object();
+    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool needUninit = SUCCEEDED(hrCo);
+    {
+        ComPtr<IShellLinkW> link;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link)))) {
+            ComPtr<IPersistFile> pf;
+            if (SUCCEEDED(link.As(&pf)) && SUCCEEDED(pf->Load(filePath.c_str(), STGM_READ))) {
+                wchar_t target[MAX_PATH * 2]{};
+                wchar_t args[1024]{};
+                wchar_t workDir[MAX_PATH * 2]{};
+                wchar_t desc[1024]{};
+                WIN32_FIND_DATAW wfd{};
+                if (SUCCEEDED(link->GetPath(target, static_cast<int>(std::size(target)), &wfd, SLGP_RAWPATH)) &&
+                    target[0] != L'\0') {
+                    out["targetPath"] = tools3000::core::WinUtils::wstringToUtf8(target);
+                }
+                if (SUCCEEDED(link->GetArguments(args, static_cast<int>(std::size(args)))) && args[0] != L'\0') {
+                    out["arguments"] = tools3000::core::WinUtils::wstringToUtf8(args);
+                }
+                if (SUCCEEDED(link->GetWorkingDirectory(workDir, static_cast<int>(std::size(workDir)))) &&
+                    workDir[0] != L'\0') {
+                    out["workingDir"] = tools3000::core::WinUtils::wstringToUtf8(workDir);
+                }
+                if (SUCCEEDED(link->GetDescription(desc, static_cast<int>(std::size(desc)))) && desc[0] != L'\0') {
+                    out["description"] = tools3000::core::WinUtils::wstringToUtf8(desc);
+                }
+            }
+        }
+    }
+    if (needUninit) CoUninitialize();
+    return out;
+}
+
+bool probeWicImageDimensions(const std::wstring& filePath, uint32_t& outW, uint32_t& outH) {
+    outW = 0;
+    outH = 0;
+    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool needUninit = SUCCEEDED(hrCo);
+    bool ok = false;
+    {
+        ComPtr<IWICImagingFactory> factory;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
+            ComPtr<IWICBitmapDecoder> decoder;
+            if (SUCCEEDED(factory->CreateDecoderFromFilename(
+                    filePath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder))) {
+                ComPtr<IWICBitmapFrameDecode> frame;
+                if (SUCCEEDED(decoder->GetFrame(0, &frame))) {
+                    UINT w = 0, h = 0;
+                    if (SUCCEEDED(frame->GetSize(&w, &h)) && w > 0 && h > 0) {
+                        outW = static_cast<uint32_t>(w);
+                        outH = static_cast<uint32_t>(h);
+                        ok = true;
+                    }
+                }
+            }
+        }
+    }
+    if (needUninit) CoUninitialize();
+    return ok;
+}
+
+json extractShellMediaMeta(const std::wstring& filePath) {
+    json out = json::object();
+    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool needUninit = SUCCEEDED(hrCo);
+    {
+        ComPtr<IPropertyStore> store;
+        if (SUCCEEDED(SHGetPropertyStoreFromParsingName(
+                filePath.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(&store))) && store) {
+            auto readStr = [&](const PROPERTYKEY& key) -> std::string {
+                PROPVARIANT pv;
+                PropVariantInit(&pv);
+                std::string res;
+                if (SUCCEEDED(store->GetValue(key, &pv))) {
+                    wchar_t buf[512]{};
+                    if (SUCCEEDED(PropVariantToString(pv, buf, static_cast<UINT>(std::size(buf)))) && buf[0] != L'\0') {
+                        res = tools3000::core::WinUtils::wstringToUtf8(buf);
+                    }
+                    PropVariantClear(&pv);
+                }
+                return res;
+            };
+            auto readU64 = [&](const PROPERTYKEY& key) -> uint64_t {
+                PROPVARIANT pv;
+                PropVariantInit(&pv);
+                uint64_t val = 0;
+                if (SUCCEEDED(store->GetValue(key, &pv))) {
+                    if (pv.vt == VT_UI8) val = pv.uhVal.QuadPart;
+                    else if (pv.vt == VT_UI4) val = pv.ulVal;
+                    else if (pv.vt == VT_I4 && pv.lVal > 0) val = static_cast<uint64_t>(pv.lVal);
+                    PropVariantClear(&pv);
+                }
+                return val;
+            };
+            const uint64_t dur100ns = readU64(PKEY_Media_Duration);
+            if (dur100ns > 0) {
+                out["durationSec"] = static_cast<double>(dur100ns) / 10000000.0;
+            }
+            const uint64_t audioBr = readU64(PKEY_Audio_EncodingBitrate);
+            if (audioBr > 0) {
+                out["bitrateKbps"] = static_cast<uint64_t>(audioBr / 1000);
+            }
+            const uint64_t vw = readU64(PKEY_Video_FrameWidth);
+            const uint64_t vh = readU64(PKEY_Video_FrameHeight);
+            if (vw > 0 && vh > 0) {
+                out["width"] = vw;
+                out["height"] = vh;
+            }
+            const std::string title = readStr(PKEY_Title);
+            const std::string artist = readStr(PKEY_Music_Artist);
+            const std::string album = readStr(PKEY_Music_AlbumTitle);
+            if (!title.empty()) out["title"] = title;
+            if (!artist.empty()) out["artist"] = artist;
+            if (!album.empty()) out["album"] = album;
+        }
+    }
+    if (needUninit) CoUninitialize();
+    return out;
+}
+
+std::string readExtendedHexDump(const std::wstring& filePath, size_t maxBytes = 4096) {
+    HANDLE hFile = CreateFileW(
+        filePath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return {};
+    std::vector<uint8_t> buf(maxBytes);
+    DWORD n = 0;
+    const BOOL ok = ReadFile(hFile, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr);
+    CloseHandle(hFile);
+    if (!ok || n == 0) return {};
+    std::ostringstream ss;
+    for (DWORD off = 0; off < n; off += 16) {
+        char line[128]{};
+        int pos = std::snprintf(line, sizeof(line), "%08X  ", static_cast<unsigned int>(off));
+        for (DWORD i = 0; i < 16; ++i) {
+            if (i == 8 && pos < static_cast<int>(sizeof(line)) - 2) line[pos++] = ' ';
+            if (off + i < n) {
+                pos += std::snprintf(line + pos, sizeof(line) - pos, "%02X ", buf[off + i]);
+            } else {
+                pos += std::snprintf(line + pos, sizeof(line) - pos, "   ");
+            }
+        }
+        pos += std::snprintf(line + pos, sizeof(line) - pos, " |");
+        for (DWORD i = 0; i < 16 && off + i < n; ++i) {
+            const uint8_t b = buf[off + i];
+            line[pos++] = (b >= 0x20 && b <= 0x7E) ? static_cast<char>(b) : '.';
+        }
+        line[pos++] = '|';
+        line[pos++] = '\n';
+        line[pos] = '\0';
+        ss << line;
+    }
+    return ss.str();
+}
+
 } // namespace
+
+bool QuickLookWindow::shouldUseGpuiQuickLook() noexcept {
+    return resolveConfiguredUiEngine(
+               NativeUiHostClient::isGpuiHostAvailable(),
+               NativeUiHostClient::isHostAvailable()) == UiEngineKind::Gpui;
+}
+
+void QuickLookWindow::syncGpuiWindowState(
+    bool visible, bool pinned, uintptr_t hwnd, const std::wstring& path, bool mediaPlaying) {
+    m_gpuiVisible.store(visible, std::memory_order_release);
+    m_gpuiPinned.store(pinned, std::memory_order_release);
+    m_gpuiHwnd.store(hwnd, std::memory_order_release);
+    m_gpuiMediaPlaying.store(mediaPlaying, std::memory_order_release);
+    {
+        std::lock_guard lock(m_gpuiPathMutex);
+        if (visible && !path.empty()) {
+            m_gpuiCurrentFilePath = normalizePreviewFilePath(path);
+        } else if (!visible) {
+            m_gpuiCurrentFilePath.clear();
+        }
+    }
+    if (!visible) {
+        stopNativePreviewHost(false);
+    }
+}
+
+void QuickLookWindow::syncGpuiSearchState(bool visible, uintptr_t hwnd) {
+    m_gpuiSearchVisible.store(visible, std::memory_order_release);
+    m_gpuiSearchHwnd.store(hwnd, std::memory_order_release);
+}
+
+bool QuickLookWindow::isGpuiSearchVisible() const noexcept {
+    if (!m_gpuiSearchVisible.load(std::memory_order_acquire)) return false;
+    const HWND h = reinterpret_cast<HWND>(m_gpuiSearchHwnd.load(std::memory_order_acquire));
+    return h && IsWindow(h) && IsWindowVisible(h);
+}
+
+bool QuickLookWindow::isGpuiSearchForeground() const noexcept {
+    if (!isGpuiSearchVisible()) return false;
+    const HWND h = reinterpret_cast<HWND>(m_gpuiSearchHwnd.load(std::memory_order_acquire));
+    const HWND fg = GetForegroundWindow();
+    return fg != nullptr && h != nullptr && (fg == h || IsChild(h, fg));
+}
+
+HWND QuickLookWindow::gpuiSearchHwnd() const noexcept {
+    return reinterpret_cast<HWND>(m_gpuiSearchHwnd.load(std::memory_order_acquire));
+}
+
+std::wstring QuickLookWindow::currentFilePath() const {
+    if (shouldUseGpuiQuickLook()) {
+        std::lock_guard lock(m_gpuiPathMutex);
+        if (!m_gpuiCurrentFilePath.empty()) return m_gpuiCurrentFilePath;
+    }
+    return m_currentFilePath;
+}
+
+HWND QuickLookWindow::getHwnd() const {
+    if (shouldUseGpuiQuickLook()) {
+        const HWND h = reinterpret_cast<HWND>(m_gpuiHwnd.load(std::memory_order_acquire));
+        if (h && IsWindow(h)) return h;
+    }
+    return m_hwnd;
+}
+
+bool QuickLookWindow::isPinned() const noexcept {
+    if (shouldUseGpuiQuickLook()) {
+        return m_gpuiPinned.load(std::memory_order_acquire);
+    }
+    return m_pinned.load(std::memory_order_acquire);
+}
+
+std::string QuickLookWindow::buildInspectPayloadJson(const std::wstring& filePath, size_t maxTextBytes) {
+    const std::wstring normalized = normalizePreviewFilePath(filePath);
+    json payload = generateFilePreviewPayload(normalized);
+    if (!payload.value("exists", false)) {
+        return payload.dump(-1, ' ', false, json::error_handler_t::replace);
+    }
+
+    const bool isDir = payload.value("isDirectory", false);
+    const std::string ext = payload.value("extension", "");
+    const std::string type = payload.value("type", "");
+    const uintmax_t sizeBytes = payload.value("size", static_cast<uintmax_t>(0));
+
+    // 1. 文件夹升级：从 50 项扩充至 2000 项 + 完整修改时间/扩展名/子目录与文件计数，支持钻取与排序
+    if (isDir) {
+        std::error_code ec;
+        std::filesystem::path p(normalized);
+        json children = json::array();
+        size_t totalDirs = 0;
+        size_t totalFiles = 0;
+        uintmax_t directBytes = 0;
+        bool truncatedDir = false;
+        constexpr size_t kGpuiFolderLimit = 2000;
+        for (const auto& entry : std::filesystem::directory_iterator(
+                 p, std::filesystem::directory_options::skip_permission_denied, ec)) {
+            const bool childIsDir = entry.is_directory(ec);
+            if (childIsDir) ++totalDirs;
+            else ++totalFiles;
+            const uintmax_t childSize = childIsDir ? 0 : entry.file_size(ec);
+            directBytes += childSize;
+            if (children.size() < kGpuiFolderLimit) {
+                const std::string childExt = extractLowerExtUtf8(entry.path(), childIsDir);
+                children.push_back({
+                    {"name", tools3000::core::WinUtils::wstringToUtf8(entry.path().filename().wstring())},
+                    {"path", tools3000::core::WinUtils::wstringToUtf8(entry.path().wstring())},
+                    {"isDirectory", childIsDir},
+                    {"extension", childExt},
+                    {"size", childSize},
+                    {"formattedSize", childIsDir ? "-" : formatFileSize(childSize)},
+                    {"modified", formatTimePoint(entry.last_write_time(ec))}
+                });
+            } else {
+                truncatedDir = true;
+            }
+        }
+        payload["folderChildren"] = std::move(children);
+        payload["folderTotalDirs"] = totalDirs;
+        payload["folderTotalFiles"] = totalFiles;
+        payload["folderDirectBytes"] = directBytes;
+        payload["folderDirectSizeLabel"] = formatFileSize(directBytes);
+        payload["truncated"] = truncatedDir;
+    }
+
+    // 2. 大文本/代码/Markdown/CSV/HTML 支持按需放宽读取上限（最高 2MB）
+    if (!isDir && maxTextBytes > kMaxTextPreviewBytes &&
+        (type == "code" || type == "markdown" || type == "csv" || type == "html")) {
+        auto decoded = tools3000::core::TextFilePreviewDecoder::readAndDecodeFile(
+            normalized, sizeBytes, maxTextBytes);
+        if (decoded.fileOpened && decoded.isReadableText) {
+            payload["encoding"] = decoded.encoding;
+            payload["truncated"] = decoded.truncated;
+            payload["content"] = std::move(decoded.utf8Text);
+        }
+    }
+
+    // 3. 图片原始宽高快速 WIC 探测（用于 GPUI 初始窗口自适应比例与底栏尺寸展示）
+    if (!isDir && type == "image" && ext != "svg") {
+        uint32_t iw = 0, ih = 0;
+        if (probeWicImageDimensions(normalized, iw, ih)) {
+            payload["imageWidth"] = iw;
+            payload["imageHeight"] = ih;
+        }
+    }
+
+    // 4. 音视频系统属性元信息（时长 / 码率 / 分辨率 / 艺术家 / 专辑 / 标题）
+    if (!isDir && (type == "audio" || type == "video")) {
+        json mm = extractShellMediaMeta(normalized);
+        if (!mm.empty()) {
+            payload["mediaMeta"] = std::move(mm);
+        }
+        // 视频同时附加高清首帧缩略图兜底（若未触发 FFmpeg 5 帧探针）
+        if (type == "video" && !payload.contains("dataUri")) {
+            auto snap = tools3000::core::DesignAndCadPreview::extractCadOr3dSnapshotPreview(normalized, ext, true);
+            if (snap.ok && !snap.dataUri.empty()) {
+                payload["posterDataUri"] = std::move(snap.dataUri);
+            }
+        }
+    }
+
+    // 5. 二进制 / 可执行文件 / 快捷方式增强（PE 版本与架构 + LNK 目标 + 4KB 带偏移/ASCII 专业 Hex）
+    if (!isDir && type == "binary") {
+        if (ext == "exe" || ext == "dll" || ext == "sys" || ext == "ocx" || ext == "scr") {
+            json pe = extractPeVersionInfo(normalized);
+            if (!pe.empty()) payload["peInfo"] = std::move(pe);
+        } else if (ext == "lnk") {
+            json lnk = extractShellLinkInfo(normalized);
+            if (!lnk.empty()) payload["lnkInfo"] = std::move(lnk);
+        }
+        const std::string extHex = readExtendedHexDump(normalized, 4096);
+        if (!extHex.empty()) {
+            payload["hexDumpFormatted"] = extHex;
+        }
+    }
+
+    // 6. 移除内部私有字段并同步缓存可贴图 dataUri
+    if (payload.contains("_nativePreviewClsid")) {
+        payload.erase("_nativePreviewClsid");
+    }
+    if (payload.contains("dataUri") && payload["dataUri"].is_string()) {
+        updateCachedPinDataUri(normalized, payload["dataUri"].get<std::string>());
+    }
+
+    return payload.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+std::string QuickLookWindow::probeVideoMediaJson(const std::wstring& filePath) {
+    std::stop_source ss;
+    json probe = runIsolatedMediaProbeWorker(normalizePreviewFilePath(filePath), ss.get_token());
+    if (!probe.is_object() || probe.empty()) {
+        return R"({"ok":false})";
+    }
+    return probe.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+std::wstring QuickLookWindow::resolveSiblingPathSync(const std::wstring& basePath, int delta) {
+    if (delta == 0 || basePath.empty()) return {};
+    const std::wstring normBase = normalizePreviewFilePath(basePath);
+    HWND sourceExplorer = nullptr;
+    std::vector<std::wstring> cachedOrdered;
+    {
+        std::lock_guard lock(m_explorerOrderMutex);
+        sourceExplorer = m_sourceExplorerHwnd;
+        if (sourceExplorer && IsWindow(sourceExplorer) &&
+            sourceExplorer == m_cachedExplorerHwnd &&
+            !m_cachedExplorerOrderedPaths.empty() &&
+            (GetTickCount64() - m_cachedExplorerTick) <= 15000ULL) {
+            cachedOrdered = m_cachedExplorerOrderedPaths;
+        }
+    }
+
+    std::wstring nextPath;
+    if (!cachedOrdered.empty()) {
+        nextPath = resolveOrderedSiblingPath(cachedOrdered, normBase, delta);
+    }
+    if (nextPath.empty() && sourceExplorer && IsWindow(sourceExplorer)) {
+        auto ordered = queryExplorerOrderedFiles(sourceExplorer, normBase);
+        if (!ordered.empty()) {
+            nextPath = resolveOrderedSiblingPath(ordered, normBase, delta);
+            std::lock_guard lock(m_explorerOrderMutex);
+            if (m_sourceExplorerHwnd == sourceExplorer) {
+                m_cachedExplorerHwnd = sourceExplorer;
+                m_cachedExplorerTick = GetTickCount64();
+                m_cachedExplorerOrderedPaths = std::move(ordered);
+            }
+        }
+    }
+    if (nextPath.empty()) {
+        nextPath = resolveSiblingPreviewPath(normBase, delta);
+    }
+    if (!nextPath.empty() && sourceExplorer && IsWindow(sourceExplorer)) {
+        (void)syncExplorerSelectionToPath(sourceExplorer, nextPath);
+    }
+    return nextPath;
+}
+
+bool QuickLookWindow::copyImageToClipboard(const std::wstring& filePath, const std::string& dataUri) {
+    std::wstring sourceFile = filePath;
+    std::wstring tempFile;
+    if (!dataUri.empty() && writeDataUriToTempImageFile(dataUri, tempFile)) {
+        sourceFile = tempFile;
+    }
+    if (sourceFile.empty()) return false;
+
+    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool needUninit = SUCCEEDED(hrCo);
+    bool copied = false;
+    {
+        ComPtr<IWICImagingFactory> factory;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
+            ComPtr<IWICBitmapDecoder> decoder;
+            if (SUCCEEDED(factory->CreateDecoderFromFilename(
+                    sourceFile.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder))) {
+                ComPtr<IWICBitmapFrameDecode> frame;
+                if (SUCCEEDED(decoder->GetFrame(0, &frame))) {
+                    ComPtr<IWICFormatConverter> conv;
+                    if (SUCCEEDED(factory->CreateFormatConverter(&conv)) &&
+                        SUCCEEDED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA,
+                                                   WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+                        UINT w = 0, h = 0;
+                        if (SUCCEEDED(conv->GetSize(&w, &h)) && w > 0 && h > 0 &&
+                            static_cast<uint64_t>(w) * h <= 64ULL * 1024ULL * 1024ULL) {
+                            const size_t stride = static_cast<size_t>(w) * 4u;
+                            const size_t imgBytes = stride * h;
+                            std::vector<uint8_t> pixels(imgBytes);
+                            if (SUCCEEDED(conv->CopyPixels(nullptr, static_cast<UINT>(stride),
+                                                           static_cast<UINT>(imgBytes), pixels.data()))) {
+                                const size_t dibBytes = sizeof(BITMAPINFOHEADER) + imgBytes;
+                                HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, dibBytes);
+                                if (hMem) {
+                                    void* ptr = GlobalLock(hMem);
+                                    if (ptr) {
+                                        auto* bmi = reinterpret_cast<BITMAPINFOHEADER*>(ptr);
+                                        std::memset(bmi, 0, sizeof(*bmi));
+                                        bmi->biSize = sizeof(BITMAPINFOHEADER);
+                                        bmi->biWidth = static_cast<LONG>(w);
+                                        bmi->biHeight = -static_cast<LONG>(h); // top-down
+                                        bmi->biPlanes = 1;
+                                        bmi->biBitCount = 32;
+                                        bmi->biCompression = BI_RGB;
+                                        bmi->biSizeImage = static_cast<DWORD>(imgBytes);
+                                        std::memcpy(reinterpret_cast<uint8_t*>(ptr) + sizeof(BITMAPINFOHEADER),
+                                                    pixels.data(), imgBytes);
+                                        GlobalUnlock(hMem);
+                                        if (OpenClipboard(nullptr)) {
+                                            EmptyClipboard();
+                                            if (SetClipboardData(CF_DIB, hMem) != nullptr) {
+                                                copied = true;
+                                                hMem = nullptr;
+                                            }
+                                            CloseClipboard();
+                                        }
+                                    }
+                                    if (hMem) GlobalFree(hMem);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (needUninit) CoUninitialize();
+    if (!tempFile.empty()) {
+        DeleteFileW(tempFile.c_str());
+    }
+    return copied;
+}
+
+bool QuickLookWindow::openWithDialog(const std::wstring& filePath) {
+    if (filePath.empty()) return false;
+    const std::wstring norm = normalizePreviewFilePath(filePath);
+    wchar_t sysDir[MAX_PATH]{};
+    if (GetSystemDirectoryW(sysDir, MAX_PATH) == 0) return false;
+    const std::wstring rundll = std::wstring(sysDir) + L"\\rundll32.exe";
+    const std::wstring args = L"shell32.dll,OpenAs_RunDLL " + norm;
+    HINSTANCE res = ShellExecuteW(nullptr, L"open", rundll.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<uintptr_t>(res) > 32u;
+}
+
+std::string QuickLookWindow::extractArchiveToTempOrFolder(
+    const std::wstring& archivePath, const std::string& entryPathUtf8) {
+    const std::wstring normArchive = normalizePreviewFilePath(archivePath);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(normArchive, ec)) {
+        return R"({"ok":false,"error":"archive_not_found"})";
+    }
+    wchar_t sysDir[MAX_PATH]{};
+    if (GetSystemDirectoryW(sysDir, MAX_PATH) == 0) {
+        return R"({"ok":false,"error":"tar_unavailable"})";
+    }
+    const std::filesystem::path tarExe = std::filesystem::path(sysDir) / L"tar.exe";
+    if (!std::filesystem::is_regular_file(tarExe, ec)) {
+        return R"({"ok":false,"error":"tar_unavailable"})";
+    }
+
+    std::filesystem::path outDir;
+    std::wstring cleanEntry;
+    if (!entryPathUtf8.empty()) {
+        // 安全校验：严格禁止路径穿越与绝对路径
+        if (entryPathUtf8.find("..") != std::string::npos ||
+            entryPathUtf8[0] == '/' || entryPathUtf8[0] == '\\' ||
+            entryPathUtf8.find(':') != std::string::npos) {
+            return R"({"ok":false,"error":"unsafe_entry_path"})";
+        }
+        cleanEntry = tools3000::core::WinUtils::utf8ToWstring(entryPathUtf8);
+        outDir = std::filesystem::temp_directory_path(ec) / L"Tools3000_QLArchive" /
+                 (L"ex_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()));
+    } else {
+        const std::filesystem::path ap(normArchive);
+        outDir = ap.parent_path() / ap.stem();
+        int idx = 1;
+        while (std::filesystem::exists(outDir, ec) && idx < 100) {
+            outDir = ap.parent_path() / (ap.stem().wstring() + L" (" + std::to_wstring(idx++) + L")");
+        }
+    }
+    std::filesystem::create_directories(outDir, ec);
+
+    std::wstring cmd = L"\"" + tarExe.wstring() + L"\" -xf \"" + normArchive + L"\" -C \"" + outDir.wstring() + L"\"";
+    if (!cleanEntry.empty()) {
+        cmd += L" -- \"" + cleanEntry + L"\"";
+    }
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(tarExe.wstring().c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr,
+                        outDir.wstring().c_str(), &si, &pi)) {
+        return R"({"ok":false,"error":"tar_spawn_failed"})";
+    }
+    const DWORD waitRes = WaitForSingleObject(pi.hProcess, 15000);
+    DWORD exitCode = 1;
+    if (waitRes == WAIT_OBJECT_0) {
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    if (exitCode != 0) {
+        return R"({"ok":false,"error":"extract_failed"})";
+    }
+
+    if (!cleanEntry.empty()) {
+        const std::filesystem::path extractedFile = outDir / std::filesystem::path(cleanEntry);
+        if (std::filesystem::is_regular_file(extractedFile, ec)) {
+            json res = {
+                {"ok", true},
+                {"extractedFile", tools3000::core::WinUtils::wstringToUtf8(extractedFile.wstring())},
+                {"outputDir", tools3000::core::WinUtils::wstringToUtf8(outDir.wstring())}
+            };
+            return res.dump();
+        }
+        return R"({"ok":false,"error":"entry_not_extracted"})";
+    }
+
+    json res = {
+        {"ok", true},
+        {"outputDir", tools3000::core::WinUtils::wstringToUtf8(outDir.wstring())}
+    };
+    return res.dump();
+}
+
+void QuickLookWindow::setOfficeNativeViewModeForHwnd(HWND hostHwnd, bool enabled, const std::wstring& filePath) {
+    m_nativeOfficeModeEnabled = enabled;
+    if (!enabled || !hostHwnd || !IsWindow(hostHwnd)) {
+        m_gpuiNativeHostHwnd = nullptr;
+        stopNativePreviewHost(false);
+        return;
+    }
+    const std::wstring norm = normalizePreviewFilePath(filePath);
+    const std::string ext = extractLowerExtUtf8(std::filesystem::path(norm), false);
+    const std::wstring clsid = queryShellPreviewHandlerClsid(L"." + tools3000::core::WinUtils::utf8ToWstring(ext));
+    if (clsid.empty()) {
+        m_gpuiNativeHostHwnd = nullptr;
+        stopNativePreviewHost(false);
+        return;
+    }
+    m_gpuiNativeHostHwnd = hostHwnd;
+    m_currentNativePreviewClsid = clsid;
+    m_nativeOfficeAvailableForCurrent = true;
+    RECT clientRc{};
+    GetClientRect(hostHwnd, &clientRc);
+    const float scale = tools3000::core::dpi::scaleForWindow(hostHwnd);
+    RECT localRc = m_hasNativeViewportRect
+        ? RECT{
+            scaleQuickLookLogicalPx(m_nativeViewportClientRect.left, scale),
+            scaleQuickLookLogicalPx(m_nativeViewportClientRect.top, scale),
+            scaleQuickLookLogicalPx(m_nativeViewportClientRect.right, scale),
+            scaleQuickLookLogicalPx(m_nativeViewportClientRect.bottom, scale)
+        }
+        : RECT{
+            clientRc.left + scaleQuickLookLogicalPx(2, scale),
+            clientRc.top + scaleQuickLookLogicalPx(56, scale),
+            clientRc.right - scaleQuickLookLogicalPx(2, scale),
+            clientRc.bottom - scaleQuickLookLogicalPx(32, scale)
+        };
+    POINT tl{localRc.left, localRc.top};
+    POINT br{localRc.right, localRc.bottom};
+    ClientToScreen(hostHwnd, &tl);
+    ClientToScreen(hostHwnd, &br);
+    const RECT screenRc{tl.x, tl.y, br.x, br.y};
+    (void)m_nativePreviewHost.startPreview(hostHwnd, norm, clsid, screenRc, isQuickLookDarkTheme());
+}
+
+void QuickLookWindow::updateNativePreviewViewportForHwnd(
+    HWND hostHwnd, int clientLeft, int clientTop, int clientRight, int clientBottom) {
+    if (clientRight <= clientLeft + 20 || clientBottom <= clientTop + 20) return;
+    m_nativeViewportClientRect = {clientLeft, clientTop, clientRight, clientBottom};
+    m_hasNativeViewportRect = true;
+    if (!m_nativePreviewHost.isActive() || !hostHwnd || !IsWindow(hostHwnd)) return;
+    const float scale = tools3000::core::dpi::scaleForWindow(hostHwnd);
+    RECT localRc{
+        scaleQuickLookLogicalPx(clientLeft, scale),
+        scaleQuickLookLogicalPx(clientTop, scale),
+        scaleQuickLookLogicalPx(clientRight, scale),
+        scaleQuickLookLogicalPx(clientBottom, scale)
+    };
+    POINT tl{localRc.left, localRc.top};
+    POINT br{localRc.right, localRc.bottom};
+    ClientToScreen(hostHwnd, &tl);
+    ClientToScreen(hostHwnd, &br);
+    const RECT screenRc{tl.x, tl.y, br.x, br.y};
+    m_nativePreviewHost.syncScreenRect(screenRc, IsWindowVisible(hostHwnd) && !IsIconic(hostHwnd));
+}
 
 QuickLookWindow& QuickLookWindow::instance() {
     static QuickLookWindow inst;
@@ -1573,6 +2284,11 @@ void QuickLookWindow::asyncWorkerLoop(std::stop_token st) {
 
 void QuickLookWindow::stepSiblingAsync(int delta) {
     if (delta == 0) return;
+    if (shouldUseGpuiQuickLook()) {
+        NativeUiHostClient::gpuiInstance().sendCommand(
+            "quicklook", "stepSibling", {{"delta", delta < 0 ? -1 : 1}});
+        return;
+    }
     const std::wstring cur = m_currentFilePath;
     if (cur.empty()) return;
 
@@ -1597,7 +2313,7 @@ void QuickLookWindow::show(const std::wstring& filePath, HINSTANCE hInstance) {
             HWND explorerRoot = nullptr;
             bool isDesktop = false;
             const HWND prevFg = GetForegroundWindow();
-            if (prevFg != m_hwnd && resolveExplorerOrDesktopRoot(prevFg, explorerRoot, isDesktop)) {
+            if (prevFg != getHwnd() && resolveExplorerOrDesktopRoot(prevFg, explorerRoot, isDesktop)) {
                 m_sourceExplorerHwnd = explorerRoot;
             } else {
                 m_sourceExplorerHwnd = nullptr;
@@ -1612,6 +2328,25 @@ void QuickLookWindow::show(const std::wstring& filePath, HINSTANCE hInstance) {
             m_cachedExplorerOrderedPaths.clear();
         }
     }
+
+    if (shouldUseGpuiQuickLook()) {
+        {
+            std::lock_guard lock(m_gpuiPathMutex);
+            m_gpuiCurrentFilePath = normalizedPath;
+        }
+        m_gpuiVisible.store(true, std::memory_order_release);
+        m_showTimeTick = GetTickCount64();
+        auto& host = NativeUiHostClient::gpuiInstance();
+        if (host.ensureConnected(4000)) {
+            host.grantForegroundToHost();
+            host.sendCommand("quicklook", "show", {
+                {"path", tools3000::core::WinUtils::wstringToUtf8(normalizedPath)}
+            });
+            return;
+        }
+        m_gpuiVisible.store(false, std::memory_order_release);
+    }
+
     m_currentFilePath = normalizedPath;
     m_pendingFilePath = normalizedPath;
     m_showTimeTick = GetTickCount64();
@@ -1987,6 +2722,21 @@ void QuickLookWindow::requestFallbackMediaAsync(const std::wstring& filePath, co
 
 void QuickLookWindow::previewFile(const std::wstring& filePath) {
     const std::wstring normalizedPath = normalizePreviewFilePath(filePath);
+    if (shouldUseGpuiQuickLook()) {
+        {
+            std::lock_guard lock(m_gpuiPathMutex);
+            m_gpuiCurrentFilePath = normalizedPath;
+        }
+        m_gpuiVisible.store(true, std::memory_order_release);
+        m_showTimeTick = GetTickCount64();
+        auto& host = NativeUiHostClient::gpuiInstance();
+        if (host.ensureConnected(4000)) {
+            host.sendCommand("quicklook", "preview", {
+                {"path", tools3000::core::WinUtils::wstringToUtf8(normalizedPath)}
+            });
+            return;
+        }
+    }
     m_currentFilePath = normalizedPath;
     m_pendingFilePath = normalizedPath;
     m_showTimeTick = GetTickCount64();
@@ -2206,6 +2956,39 @@ void QuickLookWindow::startNativePreviewHostForCurrentFile() {
 }
 
 void QuickLookWindow::hide() {
+    if (shouldUseGpuiQuickLook()) {
+        stopNativePreviewHost(false);
+        m_gpuiNativeHostHwnd = nullptr;
+        const bool wasGpuiVisible = m_gpuiVisible.exchange(false, std::memory_order_acq_rel);
+        m_gpuiPinned.store(false, std::memory_order_release);
+        m_gpuiMediaPlaying.store(false, std::memory_order_release);
+        {
+            std::lock_guard lock(m_gpuiPathMutex);
+            m_gpuiCurrentFilePath.clear();
+        }
+        {
+            std::lock_guard lock(m_explorerOrderMutex);
+            m_sourceExplorerHwnd = nullptr;
+            m_cachedExplorerHwnd = nullptr;
+            m_cachedExplorerTick = 0;
+            m_cachedExplorerOrderedPaths.clear();
+        }
+        clearCachedPinDataUri();
+        if (wasGpuiVisible || NativeUiHostClient::gpuiInstance().isConnected()) {
+            NativeUiHostClient::gpuiInstance().sendCommand("quicklook", "hide", json::object());
+        }
+        // 若 GPUI 搜索窗或 WebView2 搜索窗仍可见，隐藏预览后归还焦点
+        if (isGpuiSearchVisible()) {
+            NativeUiHostClient::gpuiInstance().grantForegroundToHost();
+            const HWND sh = gpuiSearchHwnd();
+            if (sh && IsWindow(sh)) {
+                SetForegroundWindow(sh);
+            }
+        }
+        if (!m_hwnd) {
+            return;
+        }
+    }
     ++m_previewRequestId;
     stopNativePreviewHost(false);
     m_currentNativePreviewClsid.clear();
@@ -2247,10 +3030,28 @@ void QuickLookWindow::hide() {
 }
 
 bool QuickLookWindow::isVisible() const {
+    if (shouldUseGpuiQuickLook()) {
+        if (!m_gpuiVisible.load(std::memory_order_acquire)) {
+            return false;
+        }
+        const HWND gh = reinterpret_cast<HWND>(m_gpuiHwnd.load(std::memory_order_acquire));
+        // 若 GPUI 句柄已回传且句柄有效，校验真实窗口可见态；句柄尚未回传的冷启瞬间以原子可见位为准
+        if (gh != nullptr && IsWindow(gh)) {
+            return IsWindowVisible(gh) != FALSE;
+        }
+        return true;
+    }
     return m_visible.load() && m_hwnd && IsWindowVisible(m_hwnd);
 }
 
 bool QuickLookWindow::isForegroundActive() const noexcept {
+    if (shouldUseGpuiQuickLook()) {
+        if (!m_gpuiVisible.load(std::memory_order_acquire)) return false;
+        const HWND gh = reinterpret_cast<HWND>(m_gpuiHwnd.load(std::memory_order_acquire));
+        if (!gh || !IsWindow(gh) || !IsWindowVisible(gh)) return false;
+        const HWND fg = GetForegroundWindow();
+        return fg == gh || (fg != nullptr && IsChild(gh, fg));
+    }
     if (!m_visible.load(std::memory_order_acquire) || !m_hwnd || !IsWindowVisible(m_hwnd)) {
         return false;
     }
@@ -2297,6 +3098,14 @@ void QuickLookWindow::destroy() {
     m_webView = nullptr;
     m_environment = nullptr;
     m_envLease.reset();
+
+    // GPUI 模式下仅 QuickLook 偶发按需借用 WebView2；销毁归零时若无其他 WebView2 表面，立即释放共享环境以清零全部子进程。
+    const bool gpuiActive =
+        NativeUiHostClient::isGpuiHostAvailable() &&
+        resolveConfiguredUiEngine(true, NativeUiHostClient::isHostAvailable()) == UiEngineKind::Gpui;
+    if (gpuiActive) {
+        (void)WebViewEnvironmentManager::instance().releaseEnvironmentIfIdle(0);
+    }
 
     const HWND hwnd = std::exchange(m_hwnd, nullptr);
     if (hwnd && IsWindow(hwnd)) {
@@ -2463,6 +3272,14 @@ void QuickLookWindow::resetZombieWebView(
     m_webView = nullptr;
     m_environment = nullptr;
     m_envLease.reset();
+
+    // GPUI 模式下仅 QuickLook 偶发按需借用 WebView2；销毁归零时若无其他 WebView2 表面，立即释放共享环境以清零全部子进程。
+    const bool gpuiActive =
+        NativeUiHostClient::isGpuiHostAvailable() &&
+        resolveConfiguredUiEngine(true, NativeUiHostClient::isHostAvailable()) == UiEngineKind::Gpui;
+    if (gpuiActive) {
+        (void)WebViewEnvironmentManager::instance().releaseEnvironmentIfIdle(0);
+    }
 
     if (invalidateSharedEnv) {
         (void)WebViewEnvironmentManager::instance().invalidateEnvironment(

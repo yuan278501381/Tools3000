@@ -198,10 +198,14 @@ public:
         return hexStream.str();
     }
 
-    static DecodedTextPreview decodeBuffer(const uint8_t* rawData, size_t rawLen, uintmax_t totalFileSize = 0) {
+    static DecodedTextPreview decodeBuffer(
+        const uint8_t* rawData,
+        size_t rawLen,
+        uintmax_t totalFileSize = 0,
+        size_t maxPreviewBytes = kMaxTextPreviewBytes) {
         DecodedTextPreview res;
         res.fileOpened = true;
-        res.truncated = (totalFileSize > rawLen && rawLen >= kMaxTextPreviewBytes);
+        res.truncated = (totalFileSize > rawLen && rawLen >= maxPreviewBytes);
 
         if (rawLen == 0 || !rawData) {
             res.isReadableText = true;
@@ -297,13 +301,20 @@ public:
         }
 
         if (res.truncated) {
-            res.utf8Text += "\n\n// ... [Preview truncated at 256 KB, press Enter to open full file] ...";
+            const size_t kb = (std::max)(static_cast<size_t>(1), maxPreviewBytes / 1024);
+            res.utf8Text += "\n\n// ... [Preview truncated at " + std::to_string(kb) +
+                " KB, press Enter to open full file] ...";
         }
         return res;
     }
 
-    static DecodedTextPreview readAndDecodeFile(const std::wstring& filePath, uintmax_t totalFileSize) {
+    static DecodedTextPreview readAndDecodeFile(
+        const std::wstring& filePath,
+        uintmax_t totalFileSize,
+        size_t maxPreviewBytes = kMaxTextPreviewBytes) {
         DecodedTextPreview res;
+        const size_t clampedMax = (std::clamp)(
+            maxPreviewBytes, static_cast<size_t>(4 * 1024), static_cast<size_t>(2 * 1024 * 1024));
         HANDLE hFile = CreateFileW(
             filePath.c_str(),
             GENERIC_READ,
@@ -316,7 +327,7 @@ public:
             return res;
         }
 
-        const size_t bytesToRead = static_cast<size_t>((std::min)(totalFileSize, static_cast<uintmax_t>(kMaxTextPreviewBytes)));
+        const size_t bytesToRead = static_cast<size_t>((std::min)(totalFileSize, static_cast<uintmax_t>(clampedMax)));
         if (bytesToRead == 0) {
             CloseHandle(hFile);
             res.fileOpened = true;
@@ -333,7 +344,7 @@ public:
             return res;
         }
         raw.resize(bytesRead);
-        return decodeBuffer(raw.data(), raw.size(), totalFileSize);
+        return decodeBuffer(raw.data(), raw.size(), totalFileSize, clampedMax);
     }
 };
 

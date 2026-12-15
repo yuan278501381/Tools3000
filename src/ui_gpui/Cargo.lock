@@ -6406,13 +6406,17 @@ version = "1.6.45"
 dependencies = [
  "chrono",
  "gpui-kit",
+ "image",
+ "resvg",
  "serde",
  "serde_json",
+ "tiny-skia",
  "tools3000_design_tokens",
  "tools3000_ipc_client",
  "tools3000_settings_model",
  "tools3000_todo_engine",
  "tools3000_win32_shell",
+ "usvg",
  "windows 0.58.0",
 ]
 

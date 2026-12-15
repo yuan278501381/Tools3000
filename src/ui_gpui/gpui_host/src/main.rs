@@ -44,6 +44,7 @@ use crate::theme_bridge::{
     read_bundled_font_bytes, register_bundled_font_bytes, set_current_surface_material,
     SurfaceMaterial,
 };
+use crate::views::quicklook::{QuickLookAppView, QUICKLOOK_WINDOW_TITLE};
 use crate::views::search_view::SearchAppView;
 use crate::views::settings_view::SettingsAppView;
 use crate::views::superpanel_view::{SuperPanelView, SUPERPANEL_WINDOW_TITLE};
@@ -59,9 +60,9 @@ use crate::window_shell::{
     build_app_window_options, build_floating_popup_options, build_floating_popup_options_at,
     build_search_window_options, build_settings_window_options,
     configure_gpu_fallback_before_app_start, configure_gpu_fallback_fast_before_app_start,
-    current_working_set_mb, hide_own_window_by_title, is_own_window_visible,
-    is_search_window_foreground_on_current_desktop, place_and_focus_popup_window,
-    place_bottom_right_toast_window, predict_popup_origin_dip,
+    current_working_set_mb, find_own_window_hwnd_u64, hide_own_window_by_title,
+    is_own_window_visible, is_search_window_foreground_on_current_desktop,
+    place_and_focus_popup_window, place_bottom_right_toast_window, predict_popup_origin_dip,
     restore_search_window_placement_on_cursor_monitor, restore_settings_window_placement,
     reveal_and_focus_own_window, save_search_window_placement, save_settings_window_placement,
     sync_own_window_backdrop_by_title, DEFAULT_SETTINGS_HEIGHT_DIP, DEFAULT_SETTINGS_WIDTH_DIP,
@@ -107,17 +108,20 @@ struct OpenWindows {
     reminder: Option<(AnyWindowHandle, Entity<TodoReminderView>)>,
     tray: Option<(AnyWindowHandle, Entity<TrayMenuView>)>,
     superpanel: Option<(AnyWindowHandle, Entity<SuperPanelView>)>,
+    quicklook: Option<(AnyWindowHandle, Entity<QuickLookAppView>)>,
     opening_settings: bool,
     opening_search: bool,
     opening_todo: bool,
     opening_reminder: bool,
     opening_tray: bool,
     opening_superpanel: bool,
+    opening_quicklook: bool,
     // L1/L2 内存治理时间追踪（纯内存计时，零额外 OS 句柄）
     search_hidden_since: Option<Instant>,
     tray_hidden_since: Option<Instant>,
     superpanel_hidden_since: Option<Instant>,
     reminder_hidden_since: Option<Instant>,
+    quicklook_hidden_since: Option<Instant>,
     all_windows_gone_since: Option<Instant>,
     standby_trimmed_once: bool,
     pending_close_trim_at: Option<Instant>,
@@ -133,6 +137,13 @@ impl OpenWindows {
         if self.search.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.search = None;
             self.search_hidden_since = None;
+            if crate::host_router::is_ipc_connected() {
+                tools3000_ipc_client::call_rpc_fire_and_forget(
+                    "quicklook",
+                    "quicklook.syncSearchState",
+                    serde_json::json!({ "visible": false, "hwnd": 0 }),
+                );
+            }
             any_closed = true;
         }
         if self.todo.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
@@ -154,6 +165,24 @@ impl OpenWindows {
             self.superpanel_hidden_since = None;
             any_closed = true;
         }
+        if self.quicklook.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
+            self.quicklook = None;
+            self.quicklook_hidden_since = None;
+            if crate::host_router::is_ipc_connected() {
+                tools3000_ipc_client::call_rpc_fire_and_forget(
+                    "quicklook",
+                    "quicklook.stateSync",
+                    serde_json::json!({
+                        "visible": false,
+                        "pinned": false,
+                        "mediaPlaying": false,
+                        "hwnd": 0,
+                        "path": ""
+                    }),
+                );
+            }
+            any_closed = true;
+        }
         if any_closed {
             // 关窗 850ms 后的冷路径触发一次温和工作集修剪（避开动画/输入热路径）
             self.pending_close_trim_at = Some(Instant::now() + Duration::from_millis(850));
@@ -167,12 +196,14 @@ impl OpenWindows {
             || self.reminder.is_some()
             || self.tray.is_some()
             || self.superpanel.is_some()
+            || self.quicklook.is_some()
             || self.opening_settings
             || self.opening_search
             || self.opening_todo
             || self.opening_reminder
             || self.opening_tray
             || self.opening_superpanel
+            || self.opening_quicklook
     }
 
     fn mark_active(&mut self) {
@@ -227,6 +258,12 @@ fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cx: &mut App) {
         if g.search.is_some() && !is_own_window_visible(TITLE_SEARCH) {
             if let Some((h, _)) = g.search.take() {
                 g.search_hidden_since = None;
+                handles_to_destroy.push(h);
+            }
+        }
+        if g.quicklook.is_some() && !is_own_window_visible(QUICKLOOK_WINDOW_TITLE) {
+            if let Some((h, _)) = g.quicklook.take() {
+                g.quicklook_hidden_since = None;
                 handles_to_destroy.push(h);
             }
         }
@@ -295,6 +332,21 @@ fn run_memory_governance_tick(
                 if now.duration_since(since) >= reminder_delay {
                     if let Some((h, _)) = g.reminder.take() {
                         g.reminder_hidden_since = None;
+                        handles_to_destroy.push(h);
+                    }
+                }
+            }
+        }
+
+        // 3.5 检测并回收已隐藏的 GPUI QuickLook 预览窗（保留 45s 连按空格 0ms 瞬开热态，超期彻底销毁释放图片/PDF纹理）
+        if g.quicklook.is_some() {
+            if is_own_window_visible(QUICKLOOK_WINDOW_TITLE) {
+                g.quicklook_hidden_since = None;
+            } else {
+                let since = *g.quicklook_hidden_since.get_or_insert(now);
+                if now.duration_since(since) >= Duration::from_secs(45) {
+                    if let Some((h, _)) = g.quicklook.take() {
+                        g.quicklook_hidden_since = None;
                         handles_to_destroy.push(h);
                     }
                 }
@@ -474,19 +526,14 @@ fn open_or_focus_search(
                 view.update(cx, |v, cx| v.on_hidden_by_toggle(window, cx));
             });
             hide_own_window_by_title(TITLE_SEARCH);
+            sync_gpui_search_state_to_cpp(false);
             return;
         }
-        // 多显示器 / 多虚拟桌面精准落位：在当前鼠标所在显示器与当前活动虚拟桌面还原上次尺寸与位置
-        let _ = restore_search_window_placement_on_cursor_monitor(TITLE_SEARCH);
-        let color_changed = color_management::sync_to_window_title(TITLE_SEARCH);
         let q_clone = initial_query.clone();
         let scope_clone = folder_scope.clone();
         let accent_sync = accent.clone();
         if handle
             .update(cx, |_, window, cx| {
-                if color_changed {
-                    apply_gpui_theme(dark, &accent_sync, Some(window), cx);
-                }
                 view.update(cx, |v, cx| {
                     if let Some(scope) = scope_clone {
                         v.apply_folder_scope(Some(scope), window, cx);
@@ -497,7 +544,23 @@ fn open_or_focus_search(
             })
             .is_ok()
         {
-            reveal_and_focus_own_window(TITLE_SEARCH);
+            // 严格脱离 &mut App (AppCell) 借用栈后再执行跨屏定位与窗口几何还原，
+            // 严防同步 SetWindowPos / ShowWindow 重入 WndProc(WM_SIZE) 被吞导致 SwapChain 变形！
+            let h_async = handle;
+            cx.spawn(async move |cx| {
+                let _ = restore_search_window_placement_on_cursor_monitor(TITLE_SEARCH);
+                let color_changed = color_management::sync_to_window_title(TITLE_SEARCH);
+                if color_changed {
+                    let _ = cx.update(|cx| {
+                        let _ = h_async.update(cx, |_, window, cx| {
+                            apply_gpui_theme(dark, &accent_sync, Some(window), cx);
+                        });
+                    });
+                }
+                reveal_and_focus_own_window(TITLE_SEARCH);
+                sync_gpui_search_state_to_cpp(true);
+            })
+            .detach();
             return;
         }
         wins.borrow_mut().search = None;
@@ -522,9 +585,115 @@ fn open_or_focus_search(
             let _ = restore_search_window_placement_on_cursor_monitor(TITLE_SEARCH);
             reveal_and_focus_own_window(TITLE_SEARCH);
             sync_own_window_backdrop_by_title(TITLE_SEARCH, dark, current_surface_material());
+            sync_gpui_search_state_to_cpp(true);
         }
     })
     .detach();
+}
+
+fn sync_gpui_search_state_to_cpp(visible: bool) {
+    if !crate::host_router::is_ipc_connected() {
+        return;
+    }
+    let hwnd = find_own_window_hwnd_u64(TITLE_SEARCH);
+    tools3000_ipc_client::call_rpc_fire_and_forget(
+        "quicklook",
+        "quicklook.syncSearchState",
+        json!({ "visible": visible, "hwnd": hwnd }),
+    );
+}
+
+fn open_or_focus_quicklook(
+    wins: Rc<RefCell<OpenWindows>>,
+    path: String,
+    preview_only: bool,
+    dark: bool,
+    accent: String,
+    cx: &mut App,
+) {
+    let existing = wins.borrow().quicklook.clone();
+    if let Some((handle, view)) = existing {
+        let already_visible = is_own_window_visible(QUICKLOOK_WINDOW_TITLE);
+        let p_clone = path.clone();
+        let accent_sync = accent.clone();
+        if handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.show_file(p_clone, already_visible || preview_only, window, cx));
+                if !preview_only {
+                    window.activate_window();
+                }
+            })
+            .is_ok()
+        {
+            let h_async = handle;
+            cx.spawn(async move |cx| {
+                if !preview_only || !already_visible {
+                    reveal_and_focus_own_window(QUICKLOOK_WINDOW_TITLE);
+                }
+                if color_management::sync_to_window_title(QUICKLOOK_WINDOW_TITLE) {
+                    let _ = cx.update(|cx| {
+                        let _ = h_async.update(cx, |_, window, cx| {
+                            apply_gpui_theme(dark, &accent_sync, Some(window), cx);
+                        });
+                    });
+                }
+                sync_own_window_backdrop_by_title(
+                    QUICKLOOK_WINDOW_TITLE,
+                    dark,
+                    current_surface_material(),
+                );
+            })
+            .detach();
+            return;
+        }
+        wins.borrow_mut().quicklook = None;
+    }
+    if wins.borrow().opening_quicklook {
+        return;
+    }
+    wins.borrow_mut().opening_quicklook = true;
+
+    let opts = build_app_window_options(QUICKLOOK_WINDOW_TITLE, 940.0, 660.0, 520.0, 360.0, cx);
+    let accent_after = accent.clone();
+    let task = gpui_kit::open_window(opts, cx, move |window, cx| {
+        apply_gpui_theme(dark, &accent, Some(window), cx);
+        cx.new(|cx| QuickLookAppView::new(path, dark, accent, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let res = task.await;
+        let mut guard = wins.borrow_mut();
+        guard.opening_quicklook = false;
+        if let Ok(pair) = res {
+            let handle = pair.0;
+            guard.quicklook = Some(pair);
+            drop(guard);
+            reveal_and_focus_own_window(QUICKLOOK_WINDOW_TITLE);
+            if color_management::sync_to_window_title(QUICKLOOK_WINDOW_TITLE) {
+                let _ = cx.update(|cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        apply_gpui_theme(dark, &accent_after, Some(window), cx);
+                    });
+                });
+            }
+            sync_own_window_backdrop_by_title(
+                QUICKLOOK_WINDOW_TITLE,
+                dark,
+                current_surface_material(),
+            );
+        }
+    })
+    .detach();
+}
+
+fn hide_quicklook_window(wins: Rc<RefCell<OpenWindows>>, cx: &mut App) {
+    let slot = wins.borrow().quicklook.clone();
+    if let Some((handle, view)) = slot {
+        let _ = handle.update(cx, |_, _, cx| {
+            view.update(cx, |v, cx| v.hide_self(cx));
+        });
+    } else {
+        let _ = hide_own_window_by_title(QUICKLOOK_WINDOW_TITLE);
+    }
 }
 
 fn open_or_focus_todo(
@@ -1015,6 +1184,19 @@ fn main() {
                         cx,
                     );
                 }
+                "quicklook" => {
+                    let ql_path = parse_flag_value("--quicklook")
+                        .or_else(|| parse_flag_value("--file"))
+                        .unwrap_or_default();
+                    open_or_focus_quicklook(
+                        wins.clone(),
+                        ql_path,
+                        false,
+                        initial_dark,
+                        initial_accent.clone(),
+                        cx,
+                    );
+                }
                 "all" => {
                     open_or_focus_settings(
                         wins.clone(),
@@ -1171,6 +1353,32 @@ fn main() {
                             HostUiCommand::HideSuperPanel => {
                                 hide_superpanel_window();
                             }
+                            HostUiCommand::ShowQuickLook { path, preview_only } => {
+                                let w = wins.clone();
+                                w.borrow_mut().mark_active();
+                                let a = cur_accent.clone();
+                                let dk = cur_dark;
+                                let _ = cx.update(|cx| {
+                                    open_or_focus_quicklook(w, path, preview_only, dk, a, cx);
+                                });
+                            }
+                            HostUiCommand::HideQuickLook => {
+                                let w = wins.clone();
+                                let _ = cx.update(|cx| {
+                                    hide_quicklook_window(w, cx);
+                                });
+                            }
+                            HostUiCommand::StepQuickLookSibling { delta } => {
+                                let w = wins.clone();
+                                let _ = cx.update(|cx| {
+                                    let slot = w.borrow().quicklook.clone();
+                                    if let Some((h, v)) = slot {
+                                        let _ = h.update(cx, |_, _, cx| {
+                                            v.update(cx, |view, cx| view.step_sibling(delta, cx));
+                                        });
+                                    }
+                                });
+                            }
                             HostUiCommand::HostEvent { target: _, event, payload } => {
                                 let w = wins.clone();
                                 let _ = cx.update(|cx| {
@@ -1230,6 +1438,7 @@ fn main() {
                                     let reminder_slot = w.borrow().reminder.clone();
                                     let tray_slot = w.borrow().tray.clone();
                                     let super_slot = w.borrow().superpanel.clone();
+                                    let ql_slot = w.borrow().quicklook.clone();
                                     if let Some((h, v)) = settings_slot {
                                         let _ = h.update(cx, |_, _win, cx| {
                                             v.update(cx, |view, cx| {
@@ -1263,6 +1472,11 @@ fn main() {
                                     if let Some((h, v)) = super_slot {
                                         let _ = h.update(cx, |_, _win, cx| {
                                             v.update(cx, |view, cx| view.sync_appearance_from_host(dk, ac.clone(), cx));
+                                        });
+                                    }
+                                    if let Some((h, v)) = ql_slot {
+                                        let _ = h.update(cx, |_, win, cx| {
+                                            v.update(cx, |view, cx| view.set_appearance(dk, ac.clone(), win, cx));
                                         });
                                     }
                                 });

@@ -1887,6 +1887,90 @@ PdfPreviewResult rasterizePdfBufferOnMta(
     return res;
 }
 
+PdfSinglePageResult rasterizePdfSinglePageOnMta(
+    const std::vector<uint8_t>& rawPdfBytes,
+    uint32_t pageIndex,
+    uint32_t targetWidthPx) {
+    PdfSinglePageResult res;
+    res.pageIndex = pageIndex;
+    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool needUninit = SUCCEEDED(hrCo);
+
+    try {
+        winrt::Windows::Storage::Streams::InMemoryRandomAccessStream pdfStream;
+        {
+            winrt::Windows::Storage::Streams::DataWriter writer(pdfStream);
+            writer.WriteBytes(winrt::array_view<const uint8_t>(
+                rawPdfBytes.data(), rawPdfBytes.data() + rawPdfBytes.size()));
+            writer.StoreAsync().get();
+            writer.FlushAsync().get();
+            (void)writer.DetachStream();
+        }
+        pdfStream.Seek(0);
+
+        auto pdfDoc = winrt::Windows::Data::Pdf::PdfDocument::LoadFromStreamAsync(pdfStream).get();
+        if (!pdfDoc) {
+            winrt::clear_factory_cache();
+            if (needUninit) CoUninitialize();
+            return res;
+        }
+        if (pdfDoc.IsPasswordProtected()) {
+            res.passwordProtected = true;
+            winrt::clear_factory_cache();
+            if (needUninit) CoUninitialize();
+            return res;
+        }
+
+        const uint32_t pageCount = pdfDoc.PageCount();
+        res.totalPageCount = pageCount;
+        if (pageIndex < pageCount) {
+            auto page = pdfDoc.GetPage(pageIndex);
+            const auto sz = page.Size();
+            winrt::Windows::Data::Pdf::PdfPageRenderOptions opts;
+            const uint32_t destW = (sz.Width > 1.0f)
+                ? (std::clamp)(targetWidthPx, 640u, 2400u)
+                : 1440u;
+            opts.DestinationWidth(destW);
+            opts.BackgroundColor(winrt::Windows::UI::Color{255, 255, 255, 255});
+
+            winrt::Windows::Storage::Streams::InMemoryRandomAccessStream pngStream;
+            page.RenderToStreamAsync(pngStream, opts).get();
+
+            const uint64_t pngSize64 = pngStream.Size();
+            if (pngSize64 > 0 && pngSize64 <= 24ULL * 1024ULL * 1024ULL) {
+                pngStream.Seek(0);
+                const uint32_t pngSize = static_cast<uint32_t>(pngSize64);
+                std::vector<uint8_t> pngBytes(pngSize);
+                winrt::Windows::Storage::Streams::DataReader reader(pngStream);
+                reader.LoadAsync(pngSize).get();
+                reader.ReadBytes(winrt::array_view<uint8_t>(pngBytes.data(), pngBytes.data() + pngBytes.size()));
+                (void)reader.DetachStream();
+
+                std::string uri = encodePngBase64DataUri(pngBytes.data(), pngBytes.size());
+                if (!uri.empty()) {
+                    res.pageDataUri = std::move(uri);
+                    res.ok = true;
+                }
+            }
+        }
+    } catch (const winrt::hresult_error& ex) {
+        const uint32_t code = static_cast<uint32_t>(ex.code().value);
+        if (code == 0x8007052Bu /* ERROR_WRONG_PASSWORD */ || rawPdfContainsEncryptDictionary(rawPdfBytes)) {
+            res.passwordProtected = true;
+        }
+    } catch (...) {
+        if (rawPdfContainsEncryptDictionary(rawPdfBytes)) {
+            res.passwordProtected = true;
+        }
+    }
+
+    winrt::clear_factory_cache();
+    if (needUninit) {
+        CoUninitialize();
+    }
+    return res;
+}
+
 } // namespace
 
 namespace {
@@ -2948,6 +3032,30 @@ PdfPreviewResult OfficeAndPdfPreview::renderPdfPreviewPages(
         return res;
     }
     return renderPdfPreviewPagesFromMemory(rawPdf.data(), rawPdf.size(), maxPages, targetWidthPx);
+}
+
+PdfSinglePageResult OfficeAndPdfPreview::renderPdfSinglePage(
+    const std::wstring& filePath,
+    uint32_t pageIndex,
+    uint32_t targetWidthPx) {
+    PdfSinglePageResult res;
+    res.pageIndex = pageIndex;
+    std::vector<uint8_t> rawPdf;
+    if (!readFileBytesZeroLock(filePath, kMaxPreviewArchiveBytes, rawPdf) || rawPdf.size() < 8) {
+        return res;
+    }
+    if (isCurrentThreadStaApartment()) {
+        auto sharedRes = std::make_shared<PdfSinglePageResult>();
+        auto sharedBuf = std::make_shared<std::vector<uint8_t>>(std::move(rawPdf));
+        std::thread mtaWorker([sharedRes, sharedBuf, pageIndex, targetWidthPx]() {
+            *sharedRes = rasterizePdfSinglePageOnMta(*sharedBuf, pageIndex, targetWidthPx);
+        });
+        if (joinWorkerWhilePumpingSentMessages(mtaWorker, 8000)) {
+            return std::move(*sharedRes);
+        }
+        return res;
+    }
+    return rasterizePdfSinglePageOnMta(rawPdf, pageIndex, targetWidthPx);
 }
 
 PdfPreviewResult OfficeAndPdfPreview::renderPdfPreviewPagesFromMemory(

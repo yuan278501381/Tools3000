@@ -1008,6 +1008,47 @@ pub fn pipeline_flow_chips(steps: &[(&'static str, u32)], pal: GpuiPalette) -> i
     row
 }
 
+/// 全局统一高辨识度「快速清空微晶胶囊」：彻底告别 Input 默认隐身细弱小叉
+/// - `label = Some("清空")`：主搜索栏圆角胶囊（饱满 x 图标 + 清空标签，悬停柔和警示高亮）；
+/// - `label = None`：侧栏/浮层搜索框紧凑圆形微晶胶囊（22×22px 清晰底色 + 1px 描边）。
+pub fn clear_search_capsule(
+    id: impl Into<ElementId>,
+    label: Option<&'static str>,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let hover_bg = hex_alpha(0xEF4444, if pal.dark { 0x2A } else { 0x18 });
+    let hover_border = hex_alpha(0xEF4444, if pal.dark { 0x66 } else { 0x52 });
+    let icon_col = pal.text_primary;
+    let base = h_flex()
+        .id(id)
+        .flex_shrink_0()
+        .rounded(px(99.0))
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .bg(pal.surface_elevated)
+        .border_1()
+        .border_color(pal.border_strong)
+        .text_color(pal.text_primary)
+        .hover(move |s| s.bg(hover_bg).border_color(hover_border).text_color(pal.danger));
+
+    if let Some(txt) = label {
+        base.h(px(26.0))
+            .px(px(10.0))
+            .gap(px(4.5))
+            .child(lucide_svg("x", 12.5).text_color(icon_col))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(icon_col)
+                    .child(txt),
+            )
+    } else {
+        base.size(px(22.0)).child(lucide_svg("x", 12.0).text_color(icon_col))
+    }
+}
+
 /// 极净扁平信息卡底座（告别大面积彩色渐变轰炸，改为纯净纸面 + 1px 细线）
 pub fn gradient_hero_card(pal: GpuiPalette) -> Div {
     div()

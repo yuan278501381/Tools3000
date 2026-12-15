@@ -39,11 +39,36 @@ public:
     bool isForegroundActive() const noexcept;
     void destroy();
 
-    std::wstring currentFilePath() const { return m_currentFilePath; }
-    HWND getHwnd() const { return m_hwnd; }
+    // ── GPUI 0.3.0 原生 QuickLook 零 WebView2 路由与数据服务接口 ────────────
+    static bool shouldUseGpuiQuickLook() noexcept;
+    void syncGpuiWindowState(bool visible, bool pinned, uintptr_t hwnd, const std::wstring& path, bool mediaPlaying);
+    void syncGpuiSearchState(bool visible, uintptr_t hwnd);
+    bool isGpuiSearchVisible() const noexcept;
+    bool isGpuiSearchForeground() const noexcept;
+    HWND gpuiSearchHwnd() const noexcept;
+    bool isGpuiMediaPlaying() const noexcept { return m_gpuiMediaPlaying.load(std::memory_order_acquire); }
+
+    /// 后台线程池安全的完整 21 类文件深度解析 JSON（专供 GPUI 原生 QuickLook 零 WebView2 渲染）
+    static std::string buildInspectPayloadJson(const std::wstring& filePath, size_t maxTextBytes = 256 * 1024);
+    /// 后台调用短命 FFmpeg 探针提取视频元数据与 5 帧关键帧 JSON
+    static std::string probeVideoMediaJson(const std::wstring& filePath);
+    /// 复用 Explorer 真实排序与自然序步进相邻文件，并静默双向同步 Explorer 选中高亮
+    std::wstring resolveSiblingPathSync(const std::wstring& basePath, int delta);
+    /// 将本地图片文件或 dataUri 解码为 CF_DIB 写入系统剪贴板
+    static bool copyImageToClipboard(const std::wstring& filePath, const std::string& dataUri = {});
+    /// 呼出 Windows 原生「打开方式」系统对话框
+    static bool openWithDialog(const std::wstring& filePath);
+    /// 解压压缩包至同名目录，或提取单条目至临时目录供二级预览（返回 JSON 结果）
+    static std::string extractArchiveToTempOrFolder(const std::wstring& archivePath, const std::string& entryPathUtf8 = {});
+    /// 供 GPUI QuickLook 窗口复用独立隔离 STA Office/WPS COM 原生预览宿主
+    void setOfficeNativeViewModeForHwnd(HWND hostHwnd, bool enabled, const std::wstring& filePath);
+    void updateNativePreviewViewportForHwnd(HWND hostHwnd, int clientLeft, int clientTop, int clientRight, int clientBottom);
+
+    std::wstring currentFilePath() const;
+    HWND getHwnd() const;
     bool isWebViewReady() const noexcept { return m_webViewReady.load(std::memory_order_acquire); }
     bool isPdfPreviewActive() const noexcept { return m_currentIsPdfPreview.load(std::memory_order_acquire); }
-    bool isPinned() const noexcept { return m_pinned.load(std::memory_order_acquire); }
+    bool isPinned() const noexcept;
 
 private:
     QuickLookWindow() = default;
@@ -95,6 +120,15 @@ private:
 
     std::atomic<bool> m_visible{false};
     std::atomic<bool> m_pinned{false};
+    std::atomic<bool> m_gpuiVisible{false};
+    std::atomic<bool> m_gpuiPinned{false};
+    std::atomic<bool> m_gpuiMediaPlaying{false};
+    std::atomic<uintptr_t> m_gpuiHwnd{0};
+    std::atomic<bool> m_gpuiSearchVisible{false};
+    std::atomic<uintptr_t> m_gpuiSearchHwnd{0};
+    mutable std::mutex m_gpuiPathMutex;
+    std::wstring m_gpuiCurrentFilePath;
+    HWND m_gpuiNativeHostHwnd = nullptr;
     std::atomic<bool> m_currentIsPdfPreview{false};
     std::atomic<bool> m_webViewReady{false};
     bool m_webViewInitializing = false;

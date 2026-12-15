@@ -6,6 +6,29 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] GPUI 0.3.0 V19 & V20 原生全功能 QuickLook（全软件零 WebView2 达成）、Win11 零叠涂真材质体系、鼠标手势深海蓝同步与搜索 V19 全面升级 (`exp/ui-gpui`)
+- **1. GPUI 0.3.0 原生全功能 QuickLook 重构（彻底拔除 GPUI 模式下最后 6 个 `msedgewebview2.exe` 子进程）**：
+  - **C++ 后端增强 (`src/ui/QuickLookWindow.{h,cpp}`, `src/core/utils/OfficeAndPdfPreview.{h,cpp}`, `TextFilePreviewDecoder.h`, `src/main.cpp`, `CMakeLists.txt`)**：
+    - `QuickLookWindow` 接入 `shouldUseGpuiQuickLook()`（GPUI 模式 100% 路由至 `NativeUiHostClient::gpuiInstance()`，绝不创建 WebView2 窗口，WebView2 模式仍 100% 原路回退）；`main.cpp` 禁止在 GPUI 模式下预热 WebView2 设置/搜索窗，并打通 GPUI 搜索窗与 GPUI QuickLook 的 `Alt+P` / 裸 `Space` / 裸 `Esc` / `Alt|Ctrl+Up|Down` 与 35ms 方向键跟随联动闭环；
+    - 突破原版 WinRT PDF 6 页硬上限，新增 `OfficeAndPdfPreview::renderPdfSinglePage(path, pageIdx, targetWidthPx)` 按需最高 `2400px` 无限页渲染；`TextFilePreviewDecoder` 支持按需扩容至 `2MB`；强化 `buildInspectPayloadJson`（文件夹扩容至 2,000 项、PE `.exe/.dll` 架构/版本/原始文件名、`.lnk` 目标解析与二级预览、WIC 图片极速宽高、音视频 `IPropertyStore` 元数据 + 首帧缩略图、4KB 偏移+Hex+ASCII 三栏检视），并注册 12 个新增异步 RPC（含 `tar.exe` 防路径穿越安全解压/单条目二级预览、WIC `CF_DIB` 图片复制、离线 OCR 直通与隔离 STA Office/WPS COM 原生视图复用）；
+  - **Rust GPUI 8 模块原生实现 (`src/ui_gpui/gpui_host/src/views/quicklook/{mod,types,audio_player,image_canvas,code_markdown,cad_3d_canvas,office_pdf,structured_views}.rs`, `assets_icons.rs`, `host_router.rs`, `main.rs`)**：
+    - 离线启用 `image` + `resvg`/`usvg`/`tiny-skia` 与 23 枚 Lucide SVG 图标；完整覆盖全部 21 类格式并在 14 项核心能力上全面超越原版：SVG 矢量高清光栅化/旋转翻转/单 DrawCall 棋盘格、18+ 语言词法高亮 + `Ctrl+F` 页内搜索、GFM Markdown 清洗排版/源码双视图（过滤 `<div align="center">`/`<br />`/冗长徽章 URL）、Excel 多 Sheet + RFC4180 CSV 搜索与点击复制、PPTX 缩略导航+备注、无限页按需高清 PDF、GPU `PathBuilder` DXF 图层 CAD 看图、双光源金属着色+线框 3D STL/OBJ 轨道检视、压缩包搜索/解压/单条目免整包预览、文件夹 2,000 项排序与点击钻取返回栈、Win32 `winmm.dll` 零依赖原生音频播放+Seek/音量、FFmpeg 5 帧视频胶片条、PE/LNK/三栏 Hex + 文件占用解锁；
+    - 复用 `gpui-component` `TitleBar` 内置原生最小化/最大化/关闭三键（消除重复自定义窗口控制按钮），接入 `OpenWindows::clear_closed` 原生关窗状态同步与 45s 闲置 SwapChain 自动回收。
+- **2. Win11 DWM 表面材质「零重复叠涂」革命与 5 档光学标定 (`theme_bridge.rs`, `views/search_view.rs`, `views/quicklook/mod.rs`)**：
+  - **双重底层暗坑实证**：实机红蓝/深色 IDE 像素对比证实：① 在 GPUI `WS_EX_NOREDIRECTIONBITMAP` DirectComposition 窗口上，`chrome.rs` 的 `MARGINS {0,0,0,0}` 即可 100% 激活 `DWMWA_SYSTEMBACKDROP_TYPE (2/3/4)` 且绝不召回顶部绿色系统强调色标题栏条（设 `-1` 反而会召回系统强调色条）；② 此前磨砂亚克力“切换无感”的真实罪魁祸首是 `gpui-component` `Root` (`root.rs:890`) + 窗口根容器 + `TitleBar/Sidebar/StatusBar` **三层重复叠涂 `pal.window_bg`**，叠加浅色 Acrylic `window_bg` 错写为 `0x6E` (43.1%) 导致三层叠涂高达 81.6%（右侧纸张 94.3%、卡片 99.4%），彻底糊死硬件毛玻璃；此外 `search_view.rs` 此前硬编码 `alpha = 1.0` 的 `canvas_bg` 导致搜索窗完全不响应 5 档材质；
+  - **单层零叠涂架构**：半透材质下令 `theme.colors.background`、`pal.titlebar_bg`、`pal.sidebar_bg`、`pal.status_bar_bg` 全部为 `hsla(0,0,0,0)`，仅由窗口根容器绘制唯一 1 层 `pal.window_bg`；标定 5 档鲜明光学阶梯（浅色 `window_bg`：`Mica 0x16` > `Acrylic 0x08` > `MicaAlt 0x04`，`paper_bg`：`Mica 0xDB` > `MicaAlt 0xBD` > `Acrylic 0x8A`，并加固浅色亚克力文字深灰对比度与 `Warm` 温润米杏宣纸色温），同步接入搜索窗与 QuickLook 并以单测永久锁死透光度阶梯与零叠涂铁律。
+- **3. 搜索 V19 全面优化与全站高辨识度「清空微晶胶囊」 (`window_shell.rs`, `search_view.rs`, `search_overlays.rs`, `ui_primitives.rs`, `settings_view.rs`, `superpanel_view.rs`)**：
+  - 移除搜索设置中的「窗口尺寸」5 预设按钮（改为首次打开按显示器自适应居中舒适尺寸，后续完全记忆用户调节）；修复 `F11` 全工作区同步 `SetWindowPos` 重入引发的 SwapChain 画面缩左上角变形（改 `ShowWindowAsync` / 异步落位）及窄窗右上角按钮与设置弹窗裁切；
+  - 对齐原版 WebView2 搜索设置项（按用户拍板**不加**结果数量上限，保留全量虚拟视口），全文格式由 56 种扩充至 153 种（4 分类手风琴 + 滚动底部防裁切）；空态首页的「固定常用搜索」与「最近搜索历史」改为**默认隐藏**（提供「视图」开关与极简浮卡入口，单测守卫）；
+  - 在 `ui_primitives.rs` 抽出单一事实源 `clear_search_capsule`（主搜索框带饱满 `x` 图标 +「清空」标签的圆角微晶胶囊，悬停柔和警示红并保持聚焦；设置中心侧栏与超级面板过滤框为 `22×22` 圆形微晶胶囊），彻底取代 `Input::cleanable(true)` 隐身细弱小叉（且显式绑定 `lucide_svg(...).text_color(...)` 防止 GPUI SVG 不继承父级颜色导致图标隐形）。
+- **4. 鼠标手势深海蓝主题色同步、全站 ICC 扫尾与构建锁竞态修复 (`gesture_studio.rs`, `settings_pages_{control,media}.rs`, `settings_view.rs`, `scripts/sync-delayed-dlls.ps1`)**：
+  - 移除 `gesture_studio.rs:749` 将深海蓝 (`0x3B82F6`/`0x2563EB`) 强行改为青绿 (`0x0891B2`/`0x22D3EE`) 的硬编码特判，改为 `resolve_gesture_preview_primary` 100% 实时跟随 `pal.accent`（新增 6 强调色 × 深浅双态单测守护）；
+  - 修复手势「实时手势轨迹视觉预览画布」硬编码旧蓝 `0x0067C0`/`0x60B5FF`、按键回显预览误把强调色 ID 传给 `parse_hex_color` 永远回退 `0x0066FF`，以及全站选色盘/贴图分组色点使用裸 `rgb()` 绕过 Per-Monitor ICC 校色的问题；
+  - 修复 `scripts/sync-delayed-dlls.ps1` 在 MSBuild 并行链接阶段扫描 `Tools3000Tests_*.exe` 触发文件锁竞态（跳过测试 exe + `FileShare.ReadWrite | FileShare.Delete` 共享只读）。
+- **5. 全链路验收铁证**：
+  - C++ 7 域 1,213 用例 + Rust 全仓 73/73 单测（0 warnings）+ 6 重日志国际化门禁 (756 条) + `trimWorkingSet` 门禁 (40 处) + 5/5 操作系统级 E2E + Authenticode 签名 `Valid` + Defender 0 威胁 + 无缓存打包冒烟 (`6.84s`) 全部通过；
+  - 本机安装版实测：`Tools3000.exe` / `Tools3000Core.dll` / `Tools3000_GpuiHost.exe` SHA-256 100% 匹配，运行期归属 `Tools3000.exe` 的 **`msedgewebview2.exe` 进程数 = 0**，`tools3000.log` 与 `window_kit.log` 最近记录 **0 ERROR / 0 CRITICAL / 0 PANIC**。
+
 ### [2026-12-15] GPUI 0.3.0 V18 按键统计工作台与 CNC 3D 机械键盘热力图全面重铸 (`exp/ui-gpui`)
 - **1. 架构抽离与高内聚模块化 (`src/ui_gpui/gpui_host/src/views/stats_studio.rs`, `settings_view.rs`, `settings_pages_system.rs`, `assets_icons.rs`)**：
   - 将「按键统计」全页从臃肿的 `settings_pages_system.rs`（净减 1,780 行）独立抽离至专属模块 `stats_studio.rs`，并补齐 3 枚官方 Lucide 24x24 矢量图标（`mouse-pointer-click.svg`、`navigation.svg`、`trophy.svg`）且纳入嵌入图标单测守卫。

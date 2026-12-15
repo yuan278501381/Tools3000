@@ -729,6 +729,20 @@ fn paint_studio_dot_grid(window: &mut Window, x0: f32, y0: f32, w: f32, h: f32, 
     }
 }
 
+/// 鼠标手势预览画布主色单一事实源：100% 实时跟随当前主题强调色（经 ICC 校色），禁用态柔化为低饱和石板灰蓝。
+#[inline]
+pub(super) fn resolve_gesture_preview_primary(dimmed: bool, pal: GpuiPalette) -> Hsla {
+    if dimmed {
+        if pal.dark {
+            hsla(215.0 / 360.0, 0.14, 0.58, 0.72)
+        } else {
+            hsla(215.0 / 360.0, 0.16, 0.52, 0.76)
+        }
+    } else {
+        pal.accent
+    }
+}
+
 fn paint_gesture_canvas_frame(
     spec: GestureVisualSpec,
     delta: f32,
@@ -737,24 +751,7 @@ fn paint_gesture_canvas_frame(
     pal: GpuiPalette,
 ) -> impl IntoElement {
     let is_large = opts.width >= 120.0;
-    // 仪器级双色光学层次（对标 WebView2 GestureStrokePreview.css）：
-    // 默认深海蓝主题下轨迹使用清透冰川青 (#06B6D4 / #22D3EE) 与右侧开关错开色相，杜绝左中右连片刺眼死蓝；
-    // 其它主题直接取清透 500 宝石主色，禁用态自动柔化为静谧石板灰蓝。
-    let primary = if opts.dimmed {
-        if pal.dark {
-            hsla(215.0 / 360.0, 0.14, 0.58, 0.72)
-        } else {
-            hsla(215.0 / 360.0, 0.16, 0.52, 0.76)
-        }
-    } else if pal.accent_hex == 0x3B82F6 || pal.accent_hex == 0x2563EB {
-        if pal.dark {
-            crate::theme_bridge::calibrated_rgb(0x22D3EE)
-        } else {
-            crate::theme_bridge::calibrated_rgb(0x0891B2)
-        }
-    } else {
-        pal.accent
-    };
+    let primary = resolve_gesture_preview_primary(opts.dimmed, pal);
     let anchor_core_bg = if pal.dark {
         Hsla::from(rgb(0x161B26))
     } else {
@@ -1244,5 +1241,21 @@ mod tests {
         assert!(mid_pts.len() >= 2);
         assert!((tip.0 - fitted[1].0).abs() < 0.2);
         assert!((tip.1 - fitted[1].1).abs() < 0.2);
+    }
+
+    #[test]
+    fn gesture_preview_primary_always_follows_theme_accent_including_blue() {
+        for accent in ["blue", "cyan", "amber", "mint", "coral", "violet"] {
+            for dark in [false, true] {
+                let pal = GpuiPalette::from_tokens(dark, accent);
+                let primary = resolve_gesture_preview_primary(false, pal);
+                assert!(
+                    (primary.h - pal.accent.h).abs() < 1e-4
+                        && (primary.s - pal.accent.s).abs() < 1e-4
+                        && (primary.l - pal.accent.l).abs() < 1e-4,
+                    "gesture preview color for accent={accent} dark={dark} must match pal.accent"
+                );
+            }
+        }
     }
 }
