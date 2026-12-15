@@ -17,14 +17,18 @@
 #include "core/utils/WinUtils.h"
 
 #include <psapi.h>
+#include <shellscalingapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cwctype>
 #include <fstream>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace {
@@ -32,6 +36,183 @@ namespace {
 constexpr DWORD kGracefulShutdownTimeoutMs = 1500;
 constexpr int kCrashWindowSeconds = 30;
 constexpr size_t kMaxCrashesInWindow = 2;
+
+std::filesystem::path makeUniqueOneShotTempPath(const wchar_t* prefix) {
+    static std::atomic<uint64_t> s_seq{0};
+    const uint64_t seq = s_seq.fetch_add(1, std::memory_order_relaxed);
+    return tools3000::core::WinUtils::getConfigDirectory() /
+        (std::wstring(prefix) +
+         std::to_wstring(GetTickCount64()) + L"_" +
+         std::to_wstring(GetCurrentThreadId()) + L"_" +
+         std::to_wstring(seq) + L".json");
+}
+
+std::string toUpperAsciiCopyLocal(std::string s) {
+    for (char& ch : s) {
+        if (ch >= 'a' && ch <= 'z') {
+            ch = static_cast<char>(ch - 'a' + 'A');
+        }
+    }
+    return s;
+}
+
+bool isHardwareMonitorId(const std::string& lowerId) {
+    return lowerId.rfind("display#", 0) == 0 || lowerId.rfind("edid_", 0) == 0;
+}
+
+// 进程内零子进程、零临时文件 CCD 硬件显示器枚举（与 WindowKit Rust enumerate_monitors 100% 同源同构）
+nlohmann::json enumerateMonitorsInProcess() {
+    std::unordered_map<std::string, std::pair<std::string, std::string>> ccdMap;
+
+    UINT32 pathCount = 0;
+    UINT32 modeCount = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) == ERROR_SUCCESS &&
+        pathCount > 0) {
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+        if (QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &pathCount,
+                paths.data(),
+                &modeCount,
+                modes.data(),
+                nullptr) == ERROR_SUCCESS) {
+            for (UINT32 i = 0; i < pathCount; ++i) {
+                DISPLAYCONFIG_SOURCE_DEVICE_NAME srcName{};
+                srcName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+                srcName.header.size = sizeof(srcName);
+                srcName.header.adapterId = paths[i].sourceInfo.adapterId;
+                srcName.header.id = paths[i].sourceInfo.id;
+                if (DisplayConfigGetDeviceInfo(&srcName.header) != ERROR_SUCCESS) {
+                    continue;
+                }
+                const std::string gdiName = tools3000::core::WinUtils::wstringToUtf8(srcName.viewGdiDeviceName);
+                if (gdiName.empty()) {
+                    continue;
+                }
+
+                DISPLAYCONFIG_TARGET_DEVICE_NAME targetName{};
+                targetName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+                targetName.header.size = sizeof(targetName);
+                targetName.header.adapterId = paths[i].targetInfo.adapterId;
+                targetName.header.id = paths[i].targetInfo.id;
+                if (DisplayConfigGetDeviceInfo(&targetName.header) != ERROR_SUCCESS) {
+                    continue;
+                }
+
+                const std::string friendly =
+                    tools3000::core::WinUtils::wstringToUtf8(targetName.monitorFriendlyDeviceName);
+                std::string devPath =
+                    tools3000::core::WinUtils::wstringToUtf8(targetName.monitorDevicePath);
+
+                std::string stableId;
+                if (!devPath.empty()) {
+                    if (devPath.rfind("\\\\?\\", 0) == 0) {
+                        devPath.erase(0, 4);
+                    }
+                    stableId = toUpperAsciiCopyLocal(devPath);
+                } else if (targetName.edidManufactureId != 0 || targetName.edidProductCodeId != 0) {
+                    char buf[64]{};
+                    std::snprintf(
+                        buf,
+                        sizeof(buf),
+                        "EDID_%04X_%04X_%u",
+                        static_cast<unsigned>(targetName.edidManufactureId),
+                        static_cast<unsigned>(targetName.edidProductCodeId),
+                        static_cast<unsigned>(paths[i].targetInfo.id));
+                    stableId = buf;
+                } else {
+                    stableId = gdiName;
+                }
+                const std::string label = friendly.empty() ? gdiName : friendly;
+                ccdMap[toUpperAsciiCopyLocal(gdiName)] = {stableId, label};
+            }
+        }
+    }
+
+    struct RawMon {
+        std::string id;
+        std::string deviceName;
+        std::string name;
+        RECT rcMonitor{};
+        RECT rcWork{};
+        UINT dpi = 96;
+        bool isPrimary = false;
+    };
+    struct EnumCtx {
+        const std::unordered_map<std::string, std::pair<std::string, std::string>>* ccdMap = nullptr;
+        std::vector<RawMon> items;
+    };
+    EnumCtx ctx{&ccdMap, {}};
+
+    EnumDisplayMonitors(
+        nullptr,
+        nullptr,
+        [](HMONITOR hMon, HDC, LPRECT, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<EnumCtx*>(lp);
+            MONITORINFOEXW mi{};
+            mi.cbSize = sizeof(mi);
+            if (!GetMonitorInfoW(hMon, &mi)) {
+                return TRUE;
+            }
+            const std::string devName = tools3000::core::WinUtils::wstringToUtf8(mi.szDevice);
+            const std::string upperDev = toUpperAsciiCopyLocal(devName);
+            std::string stableId = devName;
+            std::string label = devName;
+            if (auto it = c->ccdMap->find(upperDev); it != c->ccdMap->end()) {
+                stableId = it->second.first;
+                label = it->second.second;
+            }
+            UINT dpiX = 96;
+            UINT dpiY = 96;
+            if (FAILED(GetDpiForMonitor(hMon, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) || dpiX == 0) {
+                dpiX = 96;
+            }
+            RawMon item;
+            item.id = std::move(stableId);
+            item.deviceName = devName;
+            item.name = std::move(label);
+            item.rcMonitor = mi.rcMonitor;
+            item.rcWork = mi.rcWork;
+            item.dpi = dpiX;
+            item.isPrimary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            c->items.push_back(std::move(item));
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+
+    std::sort(ctx.items.begin(), ctx.items.end(), [](const RawMon& a, const RawMon& b) {
+        if (a.isPrimary != b.isPrimary) return a.isPrimary > b.isPrimary;
+        if (a.rcMonitor.left != b.rcMonitor.left) return a.rcMonitor.left < b.rcMonitor.left;
+        return a.rcMonitor.top < b.rcMonitor.top;
+    });
+
+    nlohmann::json normalized = nlohmann::json::array();
+    int idx = 1;
+    for (const auto& m : ctx.items) {
+        std::string displayName = m.name;
+        if (displayName.empty() || displayName.rfind("\\\\.\\", 0) == 0) {
+            displayName = "Display " + std::to_string(idx);
+        }
+        const int w = std::max(0, static_cast<int>(m.rcMonitor.right - m.rcMonitor.left));
+        const int h = std::max(0, static_cast<int>(m.rcMonitor.bottom - m.rcMonitor.top));
+        const int ww = std::max(0, static_cast<int>(m.rcWork.right - m.rcWork.left));
+        const int wh = std::max(0, static_cast<int>(m.rcWork.bottom - m.rcWork.top));
+        normalized.push_back({
+            {"id", m.id},
+            {"deviceName", m.deviceName},
+            {"name", displayName},
+            {"width", w},
+            {"height", h},
+            {"dpi", static_cast<int>(m.dpi)},
+            {"isPrimary", m.isPrimary},
+            {"rect", {{"x", m.rcMonitor.left}, {"y", m.rcMonitor.top}, {"w", w}, {"h", h}}},
+            {"workArea", {{"x", m.rcWork.left}, {"y", m.rcWork.top}, {"w", ww}, {"h", wh}}}
+        });
+        ++idx;
+    }
+    return normalized;
+}
 
 const char* const kWindowKitHotkeyNames[] = {
     "WindowKit: Toggle Always on Top",
@@ -2169,45 +2350,50 @@ nlohmann::json WindowKitController::runBoundedOneShotCli(
 }
 
 nlohmann::json WindowKitController::getMonitorsJson() {
-    const auto outFile = WinUtils::getConfigDirectory() /
-        (L"wk_monitors_" + std::to_wstring(GetTickCount64()) + L".json");
-    const auto res = runBoundedOneShotCli(L"--dump-monitors \"" + outFile.wstring() + L"\"", outFile, 4000);
-    if (!res.value("success", false)) {
-        return res;
-    }
-    nlohmann::json rawMonitors = nlohmann::json::array();
-    if (res["data"].is_object() && res["data"].contains("monitors") && res["data"]["monitors"].is_array()) {
-        rawMonitors = res["data"]["monitors"];
-    } else if (res["data"].is_array()) {
-        rawMonitors = res["data"];
+    // 优先使用进程内毫秒级 Win32 CCD 硬件显示器枚举（与 WindowKit 100% 同源，彻底根治并发临时文件竞态）
+    nlohmann::json normalized = enumerateMonitorsInProcess();
+
+    if (normalized.empty()) {
+        const auto outFile = makeUniqueOneShotTempPath(L"wk_monitors_");
+        const auto res = runBoundedOneShotCli(L"--dump-monitors \"" + outFile.wstring() + L"\"", outFile, 4000);
+        if (!res.value("success", false)) {
+            return res;
+        }
+        nlohmann::json rawMonitors = nlohmann::json::array();
+        if (res["data"].is_object() && res["data"].contains("monitors") && res["data"]["monitors"].is_array()) {
+            rawMonitors = res["data"]["monitors"];
+        } else if (res["data"].is_array()) {
+            rawMonitors = res["data"];
+        }
+
+        int idx = 1;
+        for (const auto& m : rawMonitors) {
+            if (!m.is_object()) continue;
+            int w = m.value("width", 0);
+            int h = m.value("height", 0);
+            if ((w <= 0 || h <= 0) && m.contains("rect") && m["rect"].is_object()) {
+                const auto& r = m["rect"];
+                w = r.value("right", 0) - r.value("left", 0);
+                h = r.value("bottom", 0) - r.value("top", 0);
+            }
+            const std::string id = m.value("id", "MONITOR-" + std::to_string(idx));
+            std::string name = m.value("name", m.value("deviceName", "Display " + std::to_string(idx)));
+            if (name.empty() || name.rfind("\\\\.\\", 0) == 0) {
+                name = "Display " + std::to_string(idx);
+            }
+            normalized.push_back({
+                {"id", id},
+                {"deviceName", m.value("deviceName", std::string{})},
+                {"name", name},
+                {"width", std::max(0, w)},
+                {"height", std::max(0, h)},
+                {"dpi", m.value("dpi", 96)},
+                {"isPrimary", m.value("isPrimary", idx == 1)}
+            });
+            ++idx;
+        }
     }
 
-    nlohmann::json normalized = nlohmann::json::array();
-    int idx = 1;
-    for (const auto& m : rawMonitors) {
-        if (!m.is_object()) continue;
-        int w = m.value("width", 0);
-        int h = m.value("height", 0);
-        if ((w <= 0 || h <= 0) && m.contains("rect") && m["rect"].is_object()) {
-            const auto& r = m["rect"];
-            w = r.value("right", 0) - r.value("left", 0);
-            h = r.value("bottom", 0) - r.value("top", 0);
-        }
-        const std::string id = m.value("id", "MONITOR-" + std::to_string(idx));
-        std::string name = m.value("name", m.value("deviceName", "Display " + std::to_string(idx)));
-        if (name.empty() || name.rfind("\\\\.\\", 0) == 0) {
-            name = "Display " + std::to_string(idx);
-        }
-        normalized.push_back({
-            {"id", id},
-            {"name", name},
-            {"width", std::max(0, w)},
-            {"height", std::max(0, h)},
-            {"dpi", m.value("dpi", 96)},
-            {"isPrimary", m.value("isPrimary", idx == 1)}
-        });
-        ++idx;
-    }
     const auto vd = getVirtualDesktopsJson();
     return {
         {"success", true},
@@ -2999,29 +3185,24 @@ nlohmann::json WindowKitController::createWorkspaceShortcutJson(
 
 nlohmann::json WindowKitController::auditBindingsJson() {
     std::unordered_set<std::string> liveMonitors;
+    bool hasHardwareMonitorId = false;
     const auto monRes = getMonitorsJson();
     if (monRes.value("success", false) && monRes.contains("monitors") && monRes["monitors"].is_array()) {
         for (const auto& m : monRes["monitors"]) {
             if (m.is_object()) {
-                const std::string id = m.value("id", std::string{});
-                if (!id.empty()) liveMonitors.insert(toLowerAsciiCopy(id));
+                const std::string id = toLowerAsciiCopy(m.value("id", std::string{}));
+                if (!id.empty()) {
+                    if (isHardwareMonitorId(id)) {
+                        hasHardwareMonitorId = true;
+                    }
+                    liveMonitors.insert(id);
+                }
+                const std::string devName = toLowerAsciiCopy(m.value("deviceName", std::string{}));
+                if (!devName.empty()) {
+                    liveMonitors.insert(devName);
+                }
             }
         }
-    }
-    // 单元测试或离线环境无子进程时，退回 Win32 EnumDisplayMonitors 获取当前屏幕设备名
-    if (liveMonitors.empty()) {
-        EnumDisplayMonitors(
-            nullptr, nullptr,
-            [](HMONITOR hMon, HDC, LPRECT, LPARAM lp) -> BOOL {
-                auto* set = reinterpret_cast<std::unordered_set<std::string>*>(lp);
-                MONITORINFOEXW mi{};
-                mi.cbSize = sizeof(mi);
-                if (GetMonitorInfoW(hMon, &mi)) {
-                    set->insert(toLowerAsciiCopy(WinUtils::wstringToUtf8(mi.szDevice)));
-                }
-                return TRUE;
-            },
-            reinterpret_cast<LPARAM>(&liveMonitors));
     }
 
     std::unordered_set<std::string> liveDesktops;
@@ -3058,7 +3239,13 @@ nlohmann::json WindowKitController::auditBindingsJson() {
                     monId = rawKey.substr(0, atPos);
                     deskId = rawKey.substr(atPos + 1);
                 }
-                if (!liveMonitors.empty() && !liveMonitors.contains(toLowerAsciiCopy(monId))) {
+                const std::string lowerMonId = toLowerAsciiCopy(monId);
+                // Fail-Closed 护栏：若当前会话（如精简 RDP）无法读到 CCD 硬件 ID，绝不将合法硬件 PnP 绑定误判为离线显示器
+                const bool hardwareAuditUnavailable =
+                    isHardwareMonitorId(lowerMonId) && !hasHardwareMonitorId;
+                if (!liveMonitors.empty() &&
+                    !hardwareAuditUnavailable &&
+                    !liveMonitors.contains(lowerMonId)) {
                     offlineMonitors.push_back({
                         {"key", rawKey},
                         {"monitorId", monId},
@@ -3169,8 +3356,7 @@ nlohmann::json WindowKitController::launchWorkspaceById(const std::string& works
 }
 
 nlohmann::json WindowKitController::captureWorkspaceJson(const std::string& name) {
-    const auto outFile = WinUtils::getConfigDirectory() /
-        (L"wk_capture_" + std::to_wstring(GetTickCount64()) + L".json");
+    const auto outFile = makeUniqueOneShotTempPath(L"wk_capture_");
     const auto res = runBoundedOneShotCli(L"--capture-workspace \"" + outFile.wstring() + L"\"", outFile, 4500);
     if (!res.value("success", false)) {
         return res;
@@ -3208,8 +3394,7 @@ nlohmann::json WindowKitController::captureWorkspaceJson(const std::string& name
 }
 
 nlohmann::json WindowKitController::importPowerToysLayoutsJson(const std::string& sourcePath) {
-    const auto outFile = WinUtils::getConfigDirectory() /
-        (L"wk_pt_import_" + std::to_wstring(GetTickCount64()) + L".json");
+    const auto outFile = makeUniqueOneShotTempPath(L"wk_pt_import_");
     std::wstring args = L"--import-powertoys \"" + outFile.wstring() + L"\"";
     if (!sourcePath.empty()) {
         args += L" --source \"";

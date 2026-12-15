@@ -9349,6 +9349,57 @@ TEST(WindowKitControllerTest, SchemaV3TemplatesHubSyncBoundsAndActionCodes) {
     }
 }
 
+TEST(WindowKitControllerTest, ConcurrentMonitorAuditMatchesLiveHardwareIdWithoutFalseStale) {
+    auto& cfg = ConfigManager::instance();
+    auto& ctrl = WindowKitController::instance();
+
+    const bool hadWm = cfg.has("/windowManager");
+    const nlohmann::json prevWm = cfg.get<nlohmann::json>("/windowManager", nlohmann::json::object());
+    const nlohmann::json prevCtrlSettings = ctrl.getSettingsJson();
+
+    // 1. 并发 4 线程调用 getMonitorsJson，验证零临时文件竞态且能稳定返回真实显示器列表
+    std::vector<nlohmann::json> results(4);
+    std::vector<std::thread> workers;
+    for (size_t i = 0; i < 4; ++i) {
+        workers.emplace_back([&, i]() {
+            results[i] = ctrl.getMonitorsJson();
+        });
+    }
+    for (auto& t : workers) t.join();
+    for (const auto& r : results) {
+        EXPECT_TRUE(r.value("success", false));
+        EXPECT_TRUE(r.contains("monitors") && r["monitors"].is_array());
+    }
+
+    // 2. 为当前真实主屏写入绑定并混入 1 条真实离线绑定，验证 auditBindingsJson 绝不误报当前活屏
+    if (!results[0]["monitors"].empty()) {
+        const std::string liveId = results[0]["monitors"][0].value("id", std::string{});
+        ASSERT_FALSE(liveId.empty());
+        ctrl.updateSettings({
+            {"settings", {
+                {"snapZones", {
+                    {"monitorBindings", {
+                        {liveId, "template_focus"},
+                        {"OFFLINE-MON-REGRESSION", "template_grid"}
+                    }}
+                }}
+            }}
+        });
+        const auto audit = ctrl.auditBindingsJson();
+        EXPECT_TRUE(audit.value("success", false));
+        EXPECT_EQ(audit.value("offlineMonitorCount", 0u), 1u);
+        ASSERT_EQ(audit["offlineMonitorBindings"].size(), 1u);
+        EXPECT_EQ(audit["offlineMonitorBindings"][0].value("monitorId", ""), "OFFLINE-MON-REGRESSION");
+    }
+
+    if (prevCtrlSettings.contains("settings") && prevCtrlSettings["settings"].is_object()) {
+        ctrl.updateSettings({{"settings", prevCtrlSettings["settings"]}});
+    }
+    if (hadWm) {
+        cfg.set<nlohmann::json>("/windowManager", prevWm);
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 全球双栈自适应离线模型下载引擎与翻译阶段名称回归测试
 // ─────────────────────────────────────────────────────────────────────────────
