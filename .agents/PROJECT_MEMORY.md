@@ -6,6 +6,16 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] 搜索 10 项偏好全链路审计、活动目录胶囊协议打通、去重单一事实源与零竞态透传 (`exp/ui-gpui`)
+- **1. 「自动限定当前活动文件夹」GPUI 全链路 3 重缺陷根治 (`src/main.cpp`, `host_router.rs`, `main.rs`, `search_view.rs`)**：
+  - *根因*：① `src/main.cpp::openSearchWithScope` GPUI 分支未发 `folderScope` 胶囊协议而错塞 `initialQuery = detectedFolder + " "`；② `main.cpp` `isSearchSelf` 仅比对旧 WebView2 句柄漏判 `QuickLookWindow::instance().isGpuiSearchForeground()`，造成双次 80ms UIA 探测并干扰前台 `Alt+Space` 关闭/预览；③ Rust 侧未区分「保持作用域 / 锁定目录 / 显式清空」，切回普通软件会滞留上次目录胶囊。
+  - *修复*：`main.cpp` 前置识别 GPUI 自身前台（直接透传干净 `toggle`），其余场景单次探测并通过 `{"initialQuery":"","folderScope":detectedFolder,"syncFolderScope":true}` 下发；Rust `HostUiCommand::ShowSearch::folder_scope` 升级为三态 `Option<Option<String>>`，`apply_folder_scope` 返回是否变更避免同帧双次触发查询。
+- **2. 去除底部重复开关 + 消灭 `saveSettings` 与 `trigger_search` 异步竞态 (`SearchPlugin.cpp`, `search_overlays.rs`, `search_web_rank.rs`, `search_view.rs`)**：
+  - 按项目负责人拍板从「检索与交互偏好」移除重复的「混排已装应用与系统命令」，统一收敛至上方 6 类「搜索结果排序顺序」作为单一事实源（兼容老用户已关闭的 `enableAppsAndCommands`/`includeBookmarks` 自动映射并双向写回）；
+  - `build_viewport_open_payload` / `build_query_payload` / `search.queryLocalInstant` 全链路透传实时 `resultTypeOrder`、`disabledResultTypes`、`enableAppsAndCommands`、`includeBookmarks`、`rankingProfile` 快照，C++ `SearchPlugin.cpp::buildLocalFusedResultsShared` 与 `openViewport` 的 `folderFileOrder` 优先消费请求级覆写，彻底杜绝并发读写竞态；
+  - 为「空态页显示固定搜索 / 搜索历史」在开启「空输入显示全盘文件」时补充柔和从属态 (`opacity(0.66)`)、悬停说明与标题区动态提示。
+- **3. 验证与部署**：C++ `Tools3000Tests_Search` **130/130 PASS** + Rust `tools3000_gpui_host` **86/86 PASS (0 warnings)**；3 枚核心 Release 二进制（`Tools3000.exe`、`plugins\Plugin_Search.dll`、`Tools3000_GpuiHost.exe`）完成 DigiCert 时间戳签名 `Valid`、Defender 0 威胁、无缓存打包冒烟 (`6.89s`) PASS 并部署 `C:\Program Files\Tools3000\`（3/3 SHA-256 `MATCH=True`，`Tools3000_Owned_WebView2_Count=0`）且完成实机复拍验收。
+
 ### [2026-12-15] To Do 四角对称 8px GPU 圆角 + 底置添加栏 + 窄窗/微窗覆盖抽屉，及全站浮层左偏与搜索设置滚动腰斩根治 (`exp/ui-gpui`)
 - **1. To Do 画布四角对称 8px GPU 超采样圆角、底置添加栏与缩小/置顶覆盖式抽屉 (`views/todo/{theme.rs,mod.rs,detail_pane.rs}`, `assets_icons.rs`, `main.rs`)**：
   - **四角独立 GPU 几何圆角 (`theme.rs`, `todo/mod.rs`)**：将 `render_list_theme_backdrop` / `render_procedural_backdrop_canvas` 升级为完整四角 `(tl, tr, bl, br)` 独立 `0.25px` 超采样圆弧裁切，新增 `clamp_corner_radii` 与 `build_rounded_rect_path`，修复艺术主题底部波浪与深色 `dim` 遮罩以直角顶点戳穿底圆角的隐患；宽屏常规 `(8, 0, 8, 0)`（彻底消灭「左上圆、左下尖」割裂）、宽屏开详情 `(8, 8, 8, 8)`、微窗/窄窗 `(0, 0, 0, 0)` 贴合 Win11 硬件圆角；任务卡与添加栏统一收敛至 Fluent 2 利落 `5px` 圆角；

@@ -496,7 +496,7 @@ fn open_or_focus_settings(
 fn open_or_focus_search(
     wins: Rc<RefCell<OpenWindows>>,
     initial_query: Option<String>,
-    folder_scope: Option<String>,
+    folder_scope: Option<Option<String>>,
     is_toggle: bool,
     dark: bool,
     accent: String,
@@ -507,9 +507,10 @@ fn open_or_focus_search(
         // 世界级热键语义（仅在当前活动虚拟桌面的前台获焦态生效，避免误杀后台或跨桌面窗口）：
         //   - 若用户已显式选中结果行 -> 再次按搜索快捷键直接触发 QuickLook 快速预览；
         //   - 若未选中任何结果行 -> 再次按搜索快捷键优雅保存位置并关闭隐藏搜索窗。
+        let has_non_empty_scope = matches!(folder_scope, Some(Some(_)));
         if is_toggle
             && initial_query.as_deref().map_or(true, |s| s.trim().is_empty())
-            && folder_scope.is_none()
+            && !has_non_empty_scope
             && is_search_window_foreground_on_current_desktop(TITLE_SEARCH)
         {
             let mut handled_as_preview = false;
@@ -535,10 +536,12 @@ fn open_or_focus_search(
         if handle
             .update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| {
-                    if let Some(scope) = scope_clone {
-                        v.apply_folder_scope(Some(scope), window, cx);
-                    }
-                    v.focus_and_apply_query(q_clone, window, cx);
+                    let scope_triggered = if let Some(next_scope) = scope_clone {
+                        v.apply_folder_scope(next_scope, window, cx)
+                    } else {
+                        false
+                    };
+                    v.focus_and_apply_query(q_clone, scope_triggered, window, cx);
                 });
                 window.activate_window();
             })
@@ -570,10 +573,11 @@ fn open_or_focus_search(
     }
     wins.borrow_mut().opening_search = true;
 
+    let init_folder_scope = folder_scope.flatten();
     let opts = build_search_window_options(TITLE_SEARCH, 980.0, 640.0, cx);
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         apply_gpui_theme(dark, &accent, Some(window), cx);
-        cx.new(|cx| SearchAppView::new(initial_query, folder_scope, dark, accent, window, cx))
+        cx.new(|cx| SearchAppView::new(initial_query, init_folder_scope, dark, accent, window, cx))
     });
     cx.spawn(async move |_| {
         let res = task.await;

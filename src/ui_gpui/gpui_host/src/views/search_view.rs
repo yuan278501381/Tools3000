@@ -3776,6 +3776,7 @@ impl SearchAppView {
     pub fn focus_and_apply_query(
         &mut self,
         initial_query: Option<String>,
+        scope_already_triggered: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3810,16 +3811,18 @@ impl SearchAppView {
                 st.set_value(String::new(), window, cx);
             });
             self.trigger_search(cx);
-        } else if !self.has_any_rows()
+        } else if !scope_already_triggered
+            && !self.has_any_rows()
             && (self.settings.empty_query_show_all
                 || !self.query.trim().is_empty()
                 || self.folder_scope.is_some())
         {
             // 隐藏释放会话缓冲后，再次呼出搜索无缝恢复全量/当前检索视图
             self.trigger_search(cx);
-        } else if !self.query.trim().is_empty()
-            || self.folder_scope.is_some()
-            || self.settings.empty_query_show_all
+        } else if !scope_already_triggered
+            && (!self.query.trim().is_empty()
+                || self.folder_scope.is_some()
+                || self.settings.empty_query_show_all)
         {
             // 温和同步增量变动
             if is_ipc_connected() {
@@ -3837,15 +3840,19 @@ impl SearchAppView {
         cx.notify();
     }
 
+    /// 同步活动目录作用域胶囊（仅当目标目录与当前不同时刷新重搜，返回是否已触发重搜）
     pub fn apply_folder_scope(
         &mut self,
         folder_scope: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let normalized = folder_scope
             .as_deref()
             .and_then(normalize_folder_scope_path);
+        if self.folder_scope == normalized {
+            return false;
+        }
         self.folder_scope = normalized;
         if self.folder_scope.is_some()
             && (self.category == "app" || self.category == "bookmark" || self.category == "system")
@@ -3855,6 +3862,7 @@ impl SearchAppView {
         self.sync_input_placeholder(window, cx);
         self.trigger_search(cx);
         cx.notify();
+        true
     }
 
     pub fn release_transient_caches(&mut self, cx: &mut Context<Self>) {
@@ -4099,7 +4107,7 @@ impl SearchAppView {
                 self.apply_folder_scope(raw, window, cx);
             }
             "tools3000:focusSearch" => {
-                self.focus_and_apply_query(None, window, cx);
+                self.focus_and_apply_query(None, false, window, cx);
             }
             "tools3000:searchWindowHidden" => {
                 self.on_hidden_by_toggle(window, cx);
@@ -5040,6 +5048,19 @@ impl SearchAppView {
             }
         }
 
+        // 单一事实源向下兼容：若历史配置关闭了 enableAppsAndCommands 或 includeBookmarks，
+        // 自动同步映射到 disabled_result_types，确保上方 6 类排序开关真实反映实际生效态
+        if !s.enable_apps_and_commands {
+            for tid in ["app", "command"] {
+                if !s.disabled_result_types.iter().any(|x| x == tid) {
+                    s.disabled_result_types.push(tid.to_string());
+                }
+            }
+        }
+        if !s.include_bookmarks && !s.disabled_result_types.iter().any(|x| x == "bookmark") {
+            s.disabled_result_types.push("bookmark".to_string());
+        }
+
         if is_initial {
             self.search_mode = canonical_backend_search_mode(&self.settings.default_search_mode);
             if let Some(spec) = SEARCH_CATEGORIES
@@ -5524,6 +5545,11 @@ impl SearchAppView {
             "caseSensitive": self.settings.case_sensitive,
             "excludeHidden": self.settings.exclude_hidden,
             "excludeSystem": self.settings.exclude_system || self.settings.exclude_hidden,
+            "rankingProfile": self.settings.ranking_profile,
+            "resultTypeOrder": self.settings.result_type_order,
+            "disabledResultTypes": self.settings.disabled_result_types,
+            "enableAppsAndCommands": self.settings.enable_apps_and_commands,
+            "includeBookmarks": self.settings.include_bookmarks,
             "limit": limit,
         });
         if !self.settings.enabled_drives.is_empty() {
@@ -5671,6 +5697,11 @@ impl SearchAppView {
             "caseSensitive": self.settings.case_sensitive,
             "excludeHidden": self.settings.exclude_hidden,
             "excludeSystem": self.settings.exclude_system || self.settings.exclude_hidden,
+            "rankingProfile": self.settings.ranking_profile,
+            "resultTypeOrder": self.settings.result_type_order,
+            "disabledResultTypes": self.settings.disabled_result_types,
+            "enableAppsAndCommands": self.settings.enable_apps_and_commands,
+            "includeBookmarks": self.settings.include_bookmarks,
             "sortField": self.settings.sort_field,
             "sortDirection": self.settings.sort_direction,
             "pageSize": VIEWPORT_PAGE_SIZE,
@@ -5804,7 +5835,14 @@ impl SearchAppView {
                 call_rpc(
                     "search",
                     "search.queryLocalInstant",
-                    json!({ "query": raw_q }),
+                    json!({
+                        "query": raw_q,
+                        "rankingProfile": self.settings.ranking_profile,
+                        "resultTypeOrder": self.settings.result_type_order,
+                        "disabledResultTypes": self.settings.disabled_result_types,
+                        "enableAppsAndCommands": self.settings.enable_apps_and_commands,
+                        "includeBookmarks": self.settings.include_bookmarks,
+                    }),
                     move |val| {
                         let elapsed_ms = parse_u64_field(&val, "elapsedMs");
                         let hits: Vec<SearchHit> = val

@@ -3419,16 +3419,36 @@ impl SearchAppView {
                             ),
                     )
                     .child(flat_divider(pal))
-                    // 3. 完整核心检索与交互开关（8 项全量对齐后端真实能力）
-                    .child(
+                    // 3. 核心检索与交互开关（9 项无重复单一事实源；应用/命令/书签启停统一收敛至上方 6 类排序表）
+                    .child({
+                        let empty_all_on = self.settings.empty_query_show_all;
+                        let empty_cards_deferred = empty_all_on
+                            && (self.settings.show_pinned_on_empty
+                                || self.settings.show_history_on_empty);
                         v_flex()
                             .gap(px(6.0))
                             .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_secondary)
-                                    .child("检索与交互偏好"),
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_secondary)
+                                            .child("检索与交互偏好"),
+                                    )
+                                    .when(empty_cards_deferred, |row| {
+                                        row.child(
+                                            div()
+                                                .text_size(px(11.8))
+                                                .text_color(pal.text_muted)
+                                                .truncate()
+                                                .child("空态区需关闭「空输入显示全盘文件」后生效"),
+                                        )
+                                    }),
                             )
                             .child(
                                 h_flex()
@@ -3438,7 +3458,7 @@ impl SearchAppView {
                                         toggle_chip(
                                             "prefs-toggle-empty-all",
                                             "空输入显示全盘文件",
-                                            self.settings.empty_query_show_all,
+                                            empty_all_on,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.settings.empty_query_show_all = !this.settings.empty_query_show_all;
@@ -3453,6 +3473,15 @@ impl SearchAppView {
                                             "空态页显示固定搜索",
                                             self.settings.show_pinned_on_empty,
                                         )
+                                        .when(empty_all_on, |el| el.opacity(0.66))
+                                        .tooltip(move |w, cx| {
+                                            let tip = if empty_all_on {
+                                                "当前已开启「空输入显示全盘文件」，关闭它后将在空态页展开固定搜索（顶栏星标随时可用）"
+                                            } else {
+                                                "清空搜索框时在空态引导页直接展示固定常用搜索"
+                                            };
+                                            gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)
+                                        })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.settings.show_pinned_on_empty = !this.settings.show_pinned_on_empty;
                                             let v = this.settings.show_pinned_on_empty;
@@ -3466,6 +3495,15 @@ impl SearchAppView {
                                             "空态页显示搜索历史",
                                             self.settings.show_history_on_empty,
                                         )
+                                        .when(empty_all_on, |el| el.opacity(0.66))
+                                        .tooltip(move |w, cx| {
+                                            let tip = if empty_all_on {
+                                                "当前已开启「空输入显示全盘文件」，关闭它后将在空态页展开最近搜索历史（顶栏时钟随时可用）"
+                                            } else {
+                                                "清空搜索框时在空态引导页直接展示最近搜索历史"
+                                            };
+                                            gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)
+                                        })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.settings.show_history_on_empty = !this.settings.show_history_on_empty;
                                             let v = this.settings.show_history_on_empty;
@@ -3519,6 +3557,12 @@ impl SearchAppView {
                                             "自动限定当前活动文件夹",
                                             self.settings.auto_scope_active_folder,
                                         )
+                                        .tooltip(|w, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "在资源管理器或第三方文件管理器前台呼出搜索时，自动挂载当前文件夹作用域胶囊",
+                                            )
+                                            .build(w, cx)
+                                        })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.settings.auto_scope_active_folder = !this.settings.auto_scope_active_folder;
                                             let v = this.settings.auto_scope_active_folder;
@@ -3538,22 +3582,9 @@ impl SearchAppView {
                                             this.save_settings_patch(json!({ "hideOnOpen": v }));
                                             cx.notify();
                                         })),
-                                    )
-                                    .child(
-                                        toggle_chip(
-                                            "prefs-toggle-apps-cmd",
-                                            "混排已装应用与系统命令",
-                                            self.settings.enable_apps_and_commands,
-                                        )
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.settings.enable_apps_and_commands = !this.settings.enable_apps_and_commands;
-                                            let v = this.settings.enable_apps_and_commands;
-                                            this.save_settings_patch(json!({ "enableAppsAndCommands": v }));
-                                            this.trigger_search(cx);
-                                        })),
                                     ),
-                            ),
-                    )
+                            )
+                    })
                     .child(flat_divider(pal))
                     // 4. 快捷可见列勾选 + 名称:路径列宽比例（1:1 复刻原版最常用能力）
                     .child(

@@ -34,7 +34,8 @@ pub enum HostUiCommand {
     ShowSettings { page: Option<String>, sub_tab: Option<String> },
     ShowSearch {
         initial_query: Option<String>,
-        folder_scope: Option<String>,
+        /// `None`: 保持现有目录作用域；`Some(Some(path))`: 锁定为指定目录胶囊；`Some(None)`: 显式清空目录作用域
+        folder_scope: Option<Option<String>>,
         is_toggle: bool,
     },
     ShowTodo {
@@ -139,7 +140,7 @@ fn handle_envelope(env: HostEnvelope) {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string());
-            let folder_scope = env
+            let explicit_scope = env
                 .payload
                 .get("folderScope")
                 .or_else(|| env.payload.get("folderPath"))
@@ -147,6 +148,20 @@ fn handle_envelope(env: HostEnvelope) {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string());
+            let sync_scope = env
+                .payload
+                .get("syncFolderScope")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || env.payload.get("folderScope").is_some()
+                || env.payload.get("folderPath").is_some();
+            let folder_scope = if let Some(path) = explicit_scope {
+                Some(Some(path))
+            } else if sync_scope {
+                Some(None)
+            } else {
+                None
+            };
             push_host_command(HostUiCommand::ShowSearch {
                 initial_query: q,
                 folder_scope,
@@ -348,8 +363,11 @@ pub fn is_ipc_connected() -> bool {
 mod tests {
     use super::*;
 
+    static TEST_CHAN_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn search_toggle_with_empty_initial_query_normalizes_to_none() {
+        let _guard = TEST_CHAN_LOCK.lock().unwrap();
         let rx = init_command_channel();
         while rx.try_recv().is_ok() {}
         handle_envelope(HostEnvelope {
@@ -371,6 +389,49 @@ mod tests {
                 assert_eq!(folder_scope, None);
             }
             other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn search_folder_scope_sync_distinguishes_set_clear_and_preserve() {
+        let _guard = TEST_CHAN_LOCK.lock().unwrap();
+        let rx = init_command_channel();
+        while rx.try_recv().is_ok() {}
+        // 1. 探测到活动文件夹 -> Some(Some(path))
+        handle_envelope(HostEnvelope {
+            id: 0,
+            kind: "cmd".into(),
+            target: "search".into(),
+            method: "toggle".into(),
+            payload: json!({
+                "initialQuery": "",
+                "folderScope": "C:\\repo\\Tools3000",
+                "syncFolderScope": true
+            }),
+        });
+        match rx.try_recv().expect("expected set scope") {
+            HostUiCommand::ShowSearch { folder_scope, .. } => {
+                assert_eq!(folder_scope, Some(Some("C:\\repo\\Tools3000".to_string())));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        // 2. 切回普通软件 -> Some(None) 显式清零旧目录胶囊
+        handle_envelope(HostEnvelope {
+            id: 0,
+            kind: "cmd".into(),
+            target: "search".into(),
+            method: "toggle".into(),
+            payload: json!({
+                "initialQuery": "",
+                "folderScope": "",
+                "syncFolderScope": true
+            }),
+        });
+        match rx.try_recv().expect("expected clear scope") {
+            HostUiCommand::ShowSearch { folder_scope, .. } => {
+                assert_eq!(folder_scope, Some(None));
+            }
+            other => panic!("unexpected: {other:?}"),
         }
     }
 }

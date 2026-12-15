@@ -1771,7 +1771,48 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
                 }
             }
             const bool autoScopeEnabled = cfg.get<bool>("/search/autoScopeActiveFolder", false);
-            const bool isSearchSelf = (prevFg && prevFg == searchWnd.getHwnd());
+            const bool isWebSearchSelf = (prevFg && prevFg == searchWnd.getHwnd());
+            const bool isGpuiSearchSelf =
+                tools3000::ui::QuickLookWindow::instance().isGpuiSearchForeground();
+            const bool isSearchSelf = isWebSearchSelf || isGpuiSearchSelf;
+
+            // 若当前策略路由至 GPUI 0.3.0 原生宿主，直接经双向管道呼出 GPUI 全局秒搜（完整保留全屏免打扰、活动目录胶囊与 DEMAND_START 契约）
+            const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
+            const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
+            if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
+                gpuiAvail) {
+                searchWnd.hide();
+                auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+                if (!forceCurrentFolderScope && isGpuiSearchSelf) {
+                    // GPUI 搜索窗已在前台：直接透传干净 toggle（不探测也不改目录作用域），保留「选中行预览 / 未选中关闭」语义
+                    if (gpui.ensureConnected(4000)) {
+                        gpui.sendCommand("search", "toggle", {{"initialQuery", ""}});
+                        return;
+                    }
+                }
+                std::string detectedFolder;
+                if ((forceCurrentFolderScope || autoScopeEnabled) && !isSearchSelf) {
+                    detectedFolder = tools3000::core::detectActiveFolderForWindow(prevFg, 80);
+                }
+                // 严格对齐 DEMAND_START 契约：仅在用户显式呼出搜索窗口时标记 windowShown 并异步唤醒索引服务
+                tools3000::core::MessageBridge::instance().handleMessage(
+                    R"({"id":0,"method":"search.windowShown","params":{}})");
+                tools3000::core::MessageBridge::instance().handleMessageAsync(
+                    R"({"id":0,"method":"search.warmup","params":{}})", [](std::string) {});
+                if (gpui.ensureConnected(4000)) {
+                    gpui.grantForegroundToHost();
+                    gpui.sendCommand(
+                        "search",
+                        forceCurrentFolderScope ? "show" : "toggle",
+                        {
+                            {"initialQuery", ""},
+                            {"folderScope", detectedFolder},
+                            {"syncFolderScope", true}
+                        });
+                    return;
+                }
+            }
+
             if (forceCurrentFolderScope || autoScopeEnabled) {
                 if (!isSearchSelf) {
                     const std::string detectedFolder =
@@ -1781,35 +1822,6 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             } else if (!isSearchSelf) {
                 // 普通全局呼出且未开启自动限定：主动清零上次可能由专属热键注入的文件夹作用域，确保纯净全盘秒搜
                 searchWnd.applyFolderScope("");
-            }
-            // 若当前策略路由至 GPUI 0.3.0 原生宿主，直接经双向管道呼出 GPUI 全局秒搜（完整保留全屏免打扰与 DEMAND_START 契约）
-            const bool gpuiAvail = tools3000::ui::NativeUiHostClient::isGpuiHostAvailable();
-            const bool slintAvail = tools3000::ui::NativeUiHostClient::isHostAvailable();
-            if (tools3000::ui::resolveConfiguredUiEngine(gpuiAvail, slintAvail) == tools3000::ui::UiEngineKind::Gpui &&
-                gpuiAvail) {
-                std::string initialQuery;
-                if (forceCurrentFolderScope || autoScopeEnabled) {
-                    const std::string detectedFolder =
-                        tools3000::core::detectActiveFolderForWindow(prevFg, 80);
-                    if (!detectedFolder.empty()) {
-                        initialQuery = detectedFolder + " ";
-                    }
-                }
-                searchWnd.hide();
-                // 严格对齐 DEMAND_START 契约：仅在用户显式呼出搜索窗口时标记 windowShown 并异步唤醒索引服务
-                tools3000::core::MessageBridge::instance().handleMessage(
-                    R"({"id":0,"method":"search.windowShown","params":{}})");
-                tools3000::core::MessageBridge::instance().handleMessageAsync(
-                    R"({"id":0,"method":"search.warmup","params":{}})", [](std::string) {});
-                auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
-                if (gpui.ensureConnected(4000)) {
-                    gpui.grantForegroundToHost();
-                    gpui.sendCommand(
-                        "search",
-                        forceCurrentFolderScope ? "show" : "toggle",
-                        {{"initialQuery", initialQuery}});
-                    return;
-                }
             }
             // 无论窗口处于隐藏、最小化在任务栏还是被其他应用遮挡，一律毫秒还原并置前聚焦搜索框
             searchWnd.show(GetModuleHandleW(nullptr));

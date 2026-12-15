@@ -1361,22 +1361,35 @@ static nlohmann::json readWebSearchConfigFromConfig() {
 }
 
 /// 既供 `search.query` 正式融合，也供 `search.queryLocalInstant` 实现 0ms 本地瞬出（严守 DEMAND_START）。
+/// 支持可选请求级开关/排序快照 `reqOverrides`，彻底消除「保存设置异步落盘 vs 立即重搜」的并发竞态。
 static nlohmann::json buildLocalFusedResultsShared(
     const std::string& query,
     const nlohmann::json& baseFilesJson,
     bool launcherFirstFallback,
     uint64_t requestedLimit,
-    bool pinnedOnly = false) {
+    bool pinnedOnly = false,
+    const nlohmann::json* reqOverrides = nullptr) {
     auto& cfg = tools3000::core::ConfigManager::instance();
-    const bool includeBookmarks = cfg.get<bool>("/search/includeBookmarks", true);
-    const bool enableAppsAndCommands = cfg.get<bool>("/search/enableAppsAndCommands", true);
+    const bool hasReqObj = (reqOverrides != nullptr && reqOverrides->is_object());
+    const bool includeBookmarks = (hasReqObj && reqOverrides->contains("includeBookmarks") && (*reqOverrides)["includeBookmarks"].is_boolean())
+        ? (*reqOverrides)["includeBookmarks"].get<bool>()
+        : cfg.get<bool>("/search/includeBookmarks", true);
+    const bool enableAppsAndCommands = (hasReqObj && reqOverrides->contains("enableAppsAndCommands") && (*reqOverrides)["enableAppsAndCommands"].is_boolean())
+        ? (*reqOverrides)["enableAppsAndCommands"].get<bool>()
+        : cfg.get<bool>("/search/enableAppsAndCommands", true);
     const auto bmFilter = readBookmarkFilterFromConfig();
     const auto rankingProfile = launcherFirstFallback
         ? tools3000::search::RankingProfile::LauncherFirst
         : tools3000::search::parseRankingProfile(
-              cfg.get<std::string>("/search/rankingProfile", "balanced_frecency"));
-    const auto resultTypeOrder = readResultTypeOrderFromConfig();
-    const auto disabledList = readDisabledResultTypesFromConfig();
+              (hasReqObj && reqOverrides->contains("rankingProfile") && (*reqOverrides)["rankingProfile"].is_string())
+                  ? (*reqOverrides)["rankingProfile"].get<std::string>()
+                  : cfg.get<std::string>("/search/rankingProfile", "balanced_frecency"));
+    const auto resultTypeOrder = (hasReqObj && reqOverrides->contains("resultTypeOrder") && (*reqOverrides)["resultTypeOrder"].is_array())
+        ? tools3000::search::normalizeResultTypeOrder((*reqOverrides)["resultTypeOrder"])
+        : readResultTypeOrderFromConfig();
+    const auto disabledList = (hasReqObj && reqOverrides->contains("disabledResultTypes") && (*reqOverrides)["disabledResultTypes"].is_array())
+        ? tools3000::search::normalizeDisabledResultTypes((*reqOverrides)["disabledResultTypes"])
+        : readDisabledResultTypesFromConfig();
     std::unordered_set<std::string> disabledSet(disabledList.begin(), disabledList.end());
     const bool allowBookmarksType = includeBookmarks && (disabledSet.find("bookmark") == disabledSet.end());
     const bool allowAppsType = enableAppsAndCommands && (disabledSet.find("app") == disabledSet.end());
@@ -1954,7 +1967,7 @@ public:
                     ? normalized["limit"].get<uint64_t>()
                     : 100u;
                 return buildLocalFusedResultsShared(
-                    query, baseFilesJson, launcherFirstFallback, requestedLimit, /*pinnedOnly=*/false);
+                    query, baseFilesJson, launcherFirstFallback, requestedLimit, /*pinnedOnly=*/false, &normalized);
             };
 
             DWORD pipeError = ERROR_SUCCESS;
@@ -2204,7 +2217,9 @@ public:
                     req["excludeSystem"] = cfg.get<bool>("/search/excludeSystem", fbHidden);
                 }
                 if (!req.contains("folderFileOrder") || !req["folderFileOrder"].is_string()) {
-                    const auto typeOrder = readResultTypeOrderFromConfig();
+                    const auto typeOrder = (req.contains("resultTypeOrder") && req["resultTypeOrder"].is_array())
+                        ? tools3000::search::normalizeResultTypeOrder(req["resultTypeOrder"])
+                        : readResultTypeOrderFromConfig();
                     req["folderFileOrder"] = computeFolderFileOrderFromTypeOrder(typeOrder);
                 }
             }
@@ -2232,10 +2247,10 @@ public:
                     if (!query.empty() && !result.value("cancelled", false)) {
                         if (isInit) {
                             pinnedArr = buildLocalFusedResultsShared(
-                                query, nlohmann::json::array(), true, 24u, /*pinnedOnly=*/false);
+                                query, nlohmann::json::array(), true, 24u, /*pinnedOnly=*/false, &params);
                         } else {
                             pinnedArr = buildLocalFusedResultsShared(
-                                query, nlohmann::json::array(), false, 16u, /*pinnedOnly=*/true);
+                                query, nlohmann::json::array(), false, 16u, /*pinnedOnly=*/true, &params);
                         }
                     }
                     result["pinnedResults"] = std::move(pinnedArr);
@@ -2265,7 +2280,7 @@ public:
             nlohmann::json fallbackPinned = nlohmann::json::array();
             if (isStarting && !query.empty()) {
                 fallbackPinned = buildLocalFusedResultsShared(
-                    query, nlohmann::json::array(), true, 24u, /*pinnedOnly=*/false);
+                    query, nlohmann::json::array(), true, 24u, /*pinnedOnly=*/false, &params);
             }
             return {
                 {"success", false},
@@ -2336,7 +2351,7 @@ public:
             }
             const auto t0 = std::chrono::steady_clock::now();
             auto pinned = buildLocalFusedResultsShared(
-                query, nlohmann::json::array(), /*launcherFirstFallback=*/false, 20u, /*pinnedOnly=*/true);
+                query, nlohmann::json::array(), /*launcherFirstFallback=*/false, 20u, /*pinnedOnly=*/true, &params);
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - t0).count();
             return {
