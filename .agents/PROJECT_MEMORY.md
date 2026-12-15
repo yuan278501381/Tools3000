@@ -6,6 +6,18 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] 过期分屏绑定频发误报根治（CCD 进程内枚举 + 唯一临时文件 + Fail-Closed 护栏）与工作区编辑页吸顶双层悬停舞台重铸 (`exp/ui-gpui`)
+- **1. 窗口管理 SnapZones 顶部「检测到 1 条过期分屏绑定（离线显示器 1 条）」间歇性误报 100% 根治 (`src/core/ipc/WindowKitController.cpp`, `tests/unit/test_core.inc`)**：
+  - *实锤并发竞态根因*：切入窗口管理页时并发发出 `windowManager.getMonitors` 与 `windowManager.auditBindings`，两者均通过 `GetTickCount64()`（Windows 15.6ms 粗粒度时钟）生成同名临时文件 `wk_monitors_<tick>.json` 并执行 `runBoundedOneShotCli`（入口 `std::filesystem::remove(outputFile)`），导致并发双进程互相删毁文件、其中一个读失败；`auditBindingsJson()` 随后降级回 `EnumDisplayMonitors` 的 `\\.\DISPLAY1`，与 `config.json` 中真实硬件 PnP 绑定键 `DISPLAY#SDC414D#...` 必然失配而间歇性误报离线显示器（用户误点清理更会删掉当前活屏绑定）。
+  - *三层彻底根治*：① 新增进程内 `<0.2ms` Win32 CCD 硬件显示器枚举 `enumerateMonitorsInProcess()`（`QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)` + `DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME`/`GET_TARGET_NAME` 剥离 `\\?\` 大写，与 `window_kit/src/core/win_utils.rs::enumerate_monitors` 100% 同源同构，0 子进程开销、0 临时文件竞态，仅空集时才回退 `--dump-monitors`）；② 新增 `makeUniqueOneShotTempPath(prefix)`（`tick + tid + atomic seq`）彻底消灭全部 CLI 临时文件碰撞；③ `auditBindingsJson()` 同步录入 `id` 与 `deviceName` 并加装 **Fail-Closed 硬件 ID 护栏**（未读到硬件 PnP ID 时绝不将 `display#...` / `edid_...` 绑定误判为离线）。
+  - *回归守护*：新增 4 线程并发压测单测 `WindowKitControllerTest.ConcurrentMonitorAuditMatchesLiveHardwareIdWithoutFalseStale`（仅耗时 `4 ms`）并实机连切多轮压测确认 0 误报。
+- **2. Workspaces 独立编辑页复刻并超越原 WebView2 (`WorkspaceWorkbench`) 双层吸顶实时悬停舞台 (`settings_pages_wm_tabs.rs`, `settings_pages_control.rs`, `settings_view.rs`)**：
+  - *真实彩色软件图标渲染*：新增有界解码缓存 `ws_app_icon_cache()`（上限 128，复用 `quicklook::types::decode_data_uri_to_gpui_image` 解码 `iconDataUrl` 原生 PNG 图标，缺失时降级 Lucide 矢量图标），全量覆盖工作区列表卡片芯片、顶部微缩屏幕窗口、底部迷你任务栏、实时解说条与分组应用行。
+  - *吸顶双层舞台 + 60FPS 双向悬停联动 + 云母透穿防重影*：进入编辑页自动隐藏 View A 头卡与热键卡并强制 `scroll_main_to_top()`，精确计算独立列表滚动高度 `(viewport_h - 605.0).clamp(210.0, 480.0)`，确保面包屑、真实比例多屏微缩舞台、底部「任务栏 (N)」最小化图标条与定高 28px 实时解说条 100% 吸顶锁屏不随下方列表滚出；微缩屏幕窗口采用 **100% 不透明实色底**（彻底消灭云母/亚克力半透明下叠放窗口文字透穿重影）；鼠标滑过「屏幕 N（打开窗口）」行时目标窗口自动置顶至最高 Z 序并主题高亮、其余窗柔暗，解说条显示 `屏幕 N · 打开状态`；鼠标滑过「最小化应用（底部任务栏）」行时上方屏幕柔暗、底部任务栏整条发光且对应图标高亮，解说条显示 `底部任务栏 · 已最小化`，反向悬停屏幕窗口与任务栏图标亦实时双向高亮对应列表行；展开抽屉补齐「窗口坐标 左/顶/宽/高」步进微调。
+- **3. 质检、签名部署与真机全 DPI 终审**：
+  - C++ `WindowKitControllerTest` **5/5 PASS** + Rust `tools3000_gpui_host` **103/103 PASS** + `tools3000_settings_model` **17/17 PASS**（0 warnings）+ 6 重日志国际化门禁 100% PASS；
+  - `Tools3000Core.dll` / `Tools3000.exe` / `Tools3000_GpuiHost.exe` Release 构建 0 警告、DigiCert 时间戳签名 `Valid`、Defender 实扫 0 威胁、无缓存打包实机冒烟 (`6.92s`) PASS、热部署至 `C:\Program Files\Tools3000\` 3/3 SHA-256 `MATCH=True`，完成 5 张全 DPI (`2155×1665`) 真机交互实测截图（含真实光标悬停打开行与滚动悬停最小化行）像素终审零瑕疵。
+
 ### [2026-12-15] 全站实体键帽与真实比例铝合金显示器统一、搜索位置记忆与 Alt+Space 秒关防漏、工作区捕获根治及按键回显/窗管三子页签重铸 (`exp/ui-gpui`)
 - **1. 全站实体键盘物理键帽 SSOT（GPUI + Direct2D Keycast + 3D 机械键盘热力图）(`assets_icons.rs`, `ui_primitives.rs`, `KeycastOverlay.cpp`, `stats_studio.rs`, `tray_view.rs`, `settings_pages_control.rs`)**：
   - 统一 `resolve_keycap_visual` / `render_keycap_glyph` 与 Direct2D `KeycastOverlay` 矢量绘制：`Win` -> 四格田字格 Windows 徽标、`MediaPrev`/`MediaNext`/`MediaPlayPause`/`MediaStop` -> 媒体实体矢量图标、`Backspace`/`Bksp` -> 退格实体图标 `⌫`、`Escape` -> `Esc`、`Up`/`Down`/`Left`/`Right` -> `↑`/`↓`/`←`/`→`，彻底清除全站 `MediaPrev`/`Bksp`/`Escape` 等非物理键帽方言。

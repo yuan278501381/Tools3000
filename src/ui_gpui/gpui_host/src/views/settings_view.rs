@@ -835,6 +835,7 @@ pub struct SettingsAppView {
     pub(super) stats_heatmap_palette: &'static str,
     pub(super) stats_selected_vk: Option<u32>,
     pub(super) stats_trend_hover_idx: Option<usize>,
+    pub(super) ws_hovered_app_idx: Option<usize>,
     pub(super) stats_today: Value,
     pub(super) stats_history: Vec<Value>,
     pub(super) stats_total: Value,
@@ -1247,6 +1248,7 @@ impl SettingsAppView {
             stats_heatmap_palette: "theme",
             stats_selected_vk: None,
             stats_trend_hover_idx: None,
+            ws_hovered_app_idx: None,
             stats_today: json!({}),
             stats_history: Vec::new(),
             stats_total: json!({}),
@@ -1424,6 +1426,7 @@ impl SettingsAppView {
         self.reset_confirm_pending = false;
         self.stats_clear_confirm = false;
         self.stats_trend_hover_idx = None;
+        self.ws_hovered_app_idx = None;
         self.active_topbar_popover = None;
         if target == "todo" {
             self.refresh_todo_local_state();

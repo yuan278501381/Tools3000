@@ -10363,6 +10363,7 @@ impl SettingsAppView {
             "workspaces" => Some(self.render_wm_workspaces_tab(
                 &wm_dom_snap,
                 &saved_workspaces,
+                &monitors,
                 &layouts,
                 active_layout.as_ref(),
                 &editing_ws_id,
