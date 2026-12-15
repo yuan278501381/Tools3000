@@ -4,12 +4,11 @@
 //   2. FeedbackModal      — 4 态反馈、Textarea 多行复现步骤、剪贴板截图、脱敏预览与双轨提交结果
 //   3. OnboardingModal    — 5 步全景向导、实时热键矩阵、场景三联展厅、外观即时预览与实战秘籍
 //   4. ConfirmModal       — 通用危险/普通二次确认弹窗
-//   5. WindowPickerModal  — 3 秒抓前台窗、运行中窗口扫描与 22 款常用软件预设拾取器
+//   5. WindowPickerModal  — 原生屏幕准星抓窗、运行中窗口扫描与 22 款常用软件预设拾取器
 //   6. HotkeyExclusion    — 单条全局热键按应用自动避让管理器
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, Textarea};
@@ -3590,9 +3589,9 @@ impl SettingsAppView {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // 4. WindowPickerModal — 3 秒抓前台窗 + 运行中窗口 + 22 款 4 分类软件预设
+    // 4. WindowPickerModal — 原生屏幕准星抓窗 + 运行中窗口 + 22 款 4 分类软件预设
     // ═════════════════════════════════════════════════════════════════════════
-    fn apply_window_picker_selection(
+    pub(super) fn apply_window_picker_selection(
         &mut self,
         target_tag: &str,
         raw_proc: &str,
@@ -3658,28 +3657,11 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // 消费 3 秒抓前台窗结果
-        if let Some(fg) = self.domains.remove("__wp_fg_info") {
-            self.ui_strings.remove("wp_countdown");
-            let ok = fg.get("success").and_then(Value::as_bool).unwrap_or(false);
-            let proc_name = fg
-                .get("processName")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if ok && !proc_name.is_empty() {
-                self.ui_strings.insert("wp_last_picked".into(), proc_name.clone());
-                self.apply_window_picker_selection(&target_tag, &proc_name, cx);
-            } else {
-                self.toast_text = Some(("未检测到有效前台窗口，请重试或从下方列表点选".into(), true));
-            }
-        }
-
-        let countdown = self
-            .ui_strings
-            .get("wp_countdown")
-            .and_then(|s| s.parse::<u8>().ok());
+        let is_screen_picking = self
+            .ui_flags
+            .get("screen_picking")
+            .copied()
+            .unwrap_or(false);
         let active_tab = self
             .ui_strings
             .get("wp_tab")
@@ -3705,7 +3687,7 @@ impl SettingsAppView {
         );
         let q_lower = filter_inp.read(cx).value().trim().to_ascii_lowercase();
 
-        // 去重并过滤当前运行窗口
+        // 去重并过滤当前运行窗口（双保险过滤 Tools3000 自身套件进程）
         let mut seen_proc = std::collections::HashSet::new();
         let running_windows: Vec<(String, String, String)> = self
             .open_windows
@@ -3714,7 +3696,7 @@ impl SettingsAppView {
                 let proc_n = w.get("processName").and_then(Value::as_str).unwrap_or("").trim();
                 let title_s = w.get("title").and_then(Value::as_str).unwrap_or("").trim();
                 let cls_s = w.get("windowClass").and_then(Value::as_str).unwrap_or("").trim();
-                if proc_n.is_empty() {
+                if proc_n.is_empty() || is_tools3000_suite_process(proc_n) {
                     return None;
                 }
                 if !q_lower.is_empty()
@@ -3754,6 +3736,7 @@ impl SettingsAppView {
             })
             .collect();
 
+        let tag_for_pick = target_tag.clone();
         let tag_for_manual = target_tag.clone();
         let manual_for_btn = manual_inp.clone();
 
@@ -3766,6 +3749,7 @@ impl SettingsAppView {
             // 顶部栏
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .items_center()
                     .justify_between()
                     .gap(px(10.0))
@@ -3783,52 +3767,84 @@ impl SettingsAppView {
                                 div()
                                     .text_size(px(12.0))
                                     .text_color(pal.text_muted)
-                                    .child("支持 3 秒倒计时抓取前台窗口、点选运行中进程或 22 款常用软件预设"),
+                                    .child("支持直接从屏幕点击抓取任意窗口，或从运行中窗口与常见软件预设中快速选择"),
                             ),
                     )
                     .child(
                         icon_button("close-wp", "x", "关闭 (Esc)", BTN_H_COMPACT)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.ui_strings.remove("wp_countdown");
+                                this.cancel_native_screen_window_pick(cx);
                                 this.active_modal = None;
                                 cx.notify();
                             })),
                     ),
             )
-            // 3 秒倒计时抓前台窗控制条
+            // 原生屏幕准星吸管抓窗主控条（指哪抓哪，彻底告别 3 秒倒计时）
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .p(px(11.0))
                     .rounded(px(R_CARD))
-                    .bg(if countdown.is_some() { pal.accent_soft } else { pal.surface_elevated })
+                    .bg(if is_screen_picking { pal.accent_soft } else { pal.surface_elevated })
                     .border_1()
-                    .border_color(if countdown.is_some() { pal.accent_border } else { pal.border_hairline })
+                    .border_color(if is_screen_picking { pal.accent_border } else { pal.border_hairline })
                     .items_center()
                     .justify_between()
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(
                         h_flex()
-                            .gap(px(8.0))
+                            .flex_1()
+                            .min_w(px(220.0))
+                            .gap(px(9.0))
                             .items_center()
-                            .child(lucide_svg("compass", 15.0).text_color(pal.accent_text))
                             .child(
                                 div()
-                                    .text_size(px(12.4))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_primary)
-                                    .child(if let Some(sec) = countdown {
-                                        format!("请在 {sec} 秒内切换到目标软件窗口，倒计时结束自动识别...")
+                                    .size(px(30.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(8.0))
+                                    .bg(if is_screen_picking { pal.accent } else { pal.accent_soft })
+                                    .border_1()
+                                    .border_color(pal.accent_border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(lucide_svg("crosshair", 15.0).text_color(if is_screen_picking {
+                                        pal.on_accent
                                     } else {
-                                        "不清楚目标软件的进程名？点击右侧按钮后切到目标窗口即可自动抓取".to_string()
-                                    }),
+                                        pal.accent_text
+                                    })),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(1.5))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.6))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(if is_screen_picking {
+                                                "屏幕抓窗已就绪：请移至目标窗口并左键点击"
+                                            } else {
+                                                "从屏幕直接抓取窗口（指哪抓哪）"
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.8))
+                                            .text_color(pal.text_muted)
+                                            .child("自动暂隐设置窗并高亮鼠标下方的目标窗口外框，左键锁定，右键或 Esc 取消"),
+                                    ),
                             ),
                     )
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .gap(px(6.0))
                             .child(
-                                std_button("wp-refresh-wins", "刷新运行窗口", BTN_H_COMPACT)
+                                std_button("wp-refresh-wins", "刷新窗口", BTN_H_COMPACT)
                                     .outline()
                                     .icon(t3k_btn_icon("refresh-cw"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -3837,69 +3853,27 @@ impl SettingsAppView {
                                         cx.notify();
                                     })),
                             )
-                            .child(
-                                std_button(
-                                    "wp-grab-fg",
-                                    if let Some(sec) = countdown {
-                                        format!("{sec}s 识别中...")
-                                    } else {
-                                        "3 秒抓取前台窗口".to_string()
-                                    },
-                                    BTN_H_COMPACT,
-                                )
-                                .primary()
-                                .disabled(countdown.is_some())
-                                .icon(t3k_btn_icon("compass"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if !is_ipc_connected() {
-                                        this.toast_text = Some(("独立预览模式无法抓取前台窗口".into(), true));
-                                        cx.notify();
-                                        return;
-                                    }
-                                    this.ui_strings.insert("wp_countdown".into(), "3".into());
-                                    this.toast_text = Some(("3 秒窗口抓取已启动，请立即切到目标软件窗口...".into(), false));
-                                    cx.notify();
-                                    let q_dom = this.pending_domain_updates.clone();
-                                    let dirty = this.async_dirty.clone();
-                                    cx.spawn(async move |weak, cx| {
-                                        for next_sec in [2u8, 1u8] {
-                                            cx.background_executor().timer(Duration::from_secs(1)).await;
-                                            let alive = weak
-                                                .update(cx, |view, cx| {
-                                                    if view.ui_strings.contains_key("wp_countdown") {
-                                                        view.ui_strings.insert("wp_countdown".into(), next_sec.to_string());
-                                                        cx.notify();
-                                                        true
-                                                    } else {
-                                                        false
-                                                    }
-                                                })
-                                                .unwrap_or(false);
-                                            if !alive {
-                                                return;
-                                            }
-                                        }
-                                        cx.background_executor().timer(Duration::from_secs(1)).await;
-                                        let still_waiting = weak
-                                            .update(cx, |view, _| view.ui_strings.contains_key("wp_countdown"))
-                                            .unwrap_or(false);
-                                        if still_waiting {
-                                            call_rpc("settings", "window.getForegroundInfo", json!({}), move |val| {
-                                                if let Ok(mut g) = q_dom.lock() {
-                                                    g.push(("__wp_fg_info".to_string(), val));
-                                                }
-                                                dirty.store(true, Ordering::Release);
-                                            });
-                                        }
-                                    })
-                                    .detach();
-                                })),
-                            ),
+                            .child(if is_screen_picking {
+                                std_button("wp-cancel-screen-pick", "取消抓取 (Esc)", BTN_H_COMPACT)
+                                    .outline()
+                                    .icon(t3k_btn_icon("x"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_native_screen_window_pick(cx);
+                                    }))
+                            } else {
+                                std_button("wp-start-screen-pick", "从屏幕直接抓取", BTN_H_COMPACT)
+                                    .primary()
+                                    .icon(t3k_btn_icon("crosshair"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.start_native_screen_window_pick(tag_for_pick.clone(), cx);
+                                    }))
+                            }),
                     ),
             )
             // 切页与过滤栏
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .gap(px(8.0))
                     .items_center()
                     .flex_wrap()
@@ -3935,178 +3909,205 @@ impl SettingsAppView {
                     )
                     .child(div().flex_1().min_w(px(180.0)).child(Input::new(&filter_inp).cleanable(true))),
             )
-            // 主列表区（可滚动）
+            // 主列表区（定高外壳 + 内部独立滚动轴，杜绝 Taffy 压缩截断）
             .child(
                 div()
-                    .id("wp-list-scroll")
-                    .flex_1()
-                    .min_h(px(220.0))
-                    .max_h(px(330.0))
-                    .overflow_y_scrollbar()
-                    .child(if active_tab == "running" {
-                        if running_windows.is_empty() {
-                            v_flex()
-                                .w_full()
-                                .py(px(36.0))
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(lucide_svg("app-window", 22.0).text_color(pal.text_muted))
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(pal.text_muted)
-                                        .child("暂未扫描到匹配的运行中窗口，可切换至「常用软件预设」或点上方刷新"),
-                                )
-                                .into_any_element()
-                        } else {
-                            let rows_cnt = running_windows.len().div_ceil(2);
-                            v_flex()
-                                .pr(px(6.0))
-                                .gap(px(6.0))
-                                .children((0..rows_cnt).map(|ri| {
-                                    let left = &running_windows[ri * 2];
-                                    let right = running_windows.get(ri * 2 + 1);
-                                    let mk_item = |idx_k: usize, (wtitle, wproc, wcls): &(String, String, String)| {
-                                        let p_sel = wproc.clone();
-                                        let t_sel = target_tag.clone();
-                                        let tip = format!("窗口：{wtitle}\n进程：{wproc}\n类名：{wcls}");
-                                        h_flex()
-                                            .id(SharedString::from(format!("wp-win-{idx_k}")))
-                                            .flex_1()
-                                            .min_w_0()
-                                            .p(px(9.0))
-                                            .rounded(px(R_CONTROL))
-                                            .bg(pal.paper_bg)
-                                            .border_1()
-                                            .border_color(pal.border_hairline)
-                                            .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
-                                            .cursor_pointer()
-                                            .gap(px(8.0))
-                                            .items_center()
-                                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.apply_window_picker_selection(&t_sel, &p_sel, cx);
-                                            }))
-                                            .child(
-                                                div()
-                                                    .size(px(26.0))
-                                                    .rounded(px(R_CHIP))
-                                                    .bg(pal.surface_elevated)
-                                                    .flex_shrink_0()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .child(lucide_svg(app_icon_for_process(wproc), 13.5).text_color(pal.text_secondary)),
-                                            )
-                                            .child(
-                                                v_flex()
+                    .w_full()
+                    .h(px(280.0))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("wp-list-scroll")
+                            .size_full()
+                            .overflow_y_scrollbar()
+                            .pr(px(10.0))
+                            .child(if active_tab == "running" {
+                                if running_windows.is_empty() {
+                                    v_flex()
+                                        .w_full()
+                                        .py(px(36.0))
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(lucide_svg("app-window", 22.0).text_color(pal.text_muted))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .text_color(pal.text_muted)
+                                                .child("暂未扫描到匹配的运行中窗口，可点击上方「从屏幕直接抓取」或切换至「常用软件预设」"),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    let rows_cnt = running_windows.len().div_ceil(2);
+                                    v_flex()
+                                        .gap(px(6.0))
+                                        .children((0..rows_cnt).map(|ri| {
+                                            let left = &running_windows[ri * 2];
+                                            let right = running_windows.get(ri * 2 + 1);
+                                            let mk_item = |idx_k: usize, (wtitle, wproc, wcls): &(String, String, String)| {
+                                                let p_sel = wproc.clone();
+                                                let t_sel = target_tag.clone();
+                                                let meta_title = wtitle.clone();
+                                                let meta_cls = wcls.clone();
+                                                let tip = format!("窗口：{wtitle}\n进程：{wproc}\n类名：{wcls}");
+                                                h_flex()
+                                                    .id(SharedString::from(format!("wp-win-{idx_k}")))
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .overflow_hidden()
-                                                    .gap(px(1.0))
+                                                    .p(px(9.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .bg(pal.paper_bg)
+                                                    .border_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
+                                                    .cursor_pointer()
+                                                    .gap(px(8.0))
+                                                    .items_center()
+                                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.ui_values.insert(
+                                                            format!("picked_app_meta:{t_sel}"),
+                                                            json!({
+                                                                "processName": p_sel,
+                                                                "title": meta_title,
+                                                                "windowClass": meta_cls,
+                                                            }),
+                                                        );
+                                                        this.apply_window_picker_selection(&t_sel, &p_sel, cx);
+                                                    }))
                                                     .child(
                                                         div()
-                                                            .w_full()
-                                                            .min_w_0()
-                                                            .text_size(px(12.4))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(pal.text_primary)
-                                                            .truncate()
-                                                            .child(wtitle.clone()),
+                                                            .size(px(26.0))
+                                                            .rounded(px(R_CHIP))
+                                                            .bg(pal.surface_elevated)
+                                                            .flex_shrink_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .child(lucide_svg(app_icon_for_process(wproc), 13.5).text_color(pal.text_secondary)),
                                                     )
                                                     .child(
-                                                        div()
-                                                            .w_full()
+                                                        v_flex()
+                                                            .flex_1()
                                                             .min_w_0()
-                                                            .text_size(px(11.8))
-                                                            .text_color(pal.text_muted)
-                                                            .truncate()
-                                                            .child(wproc.clone()),
-                                                    ),
-                                            )
-                                    };
-                                    h_flex()
-                                        .gap(px(6.0))
-                                        .child(mk_item(ri * 2, left))
-                                        .when_some(right, |r, it| r.child(mk_item(ri * 2 + 1, it)))
-                                        .when(right.is_none(), |r| r.child(div().flex_1()))
-                                }))
-                                .into_any_element()
-                        }
-                    } else {
-                        v_flex()
-                            .pr(px(6.0))
-                            .gap(px(10.0))
-                            .child(
-                                h_flex()
-                                    .gap(px(5.0))
-                                    .flex_wrap()
-                                    .children(preset_cats.into_iter().map(|cat| {
-                                        let active = preset_cat == cat;
-                                        let lbl = if cat == "all" { "全部分类" } else { cat };
-                                        let nc = cat.to_string();
-                                        selectable_chip(
-                                            SharedString::from(format!("wp-pcat-{cat}")),
-                                            lbl,
-                                            active,
-                                            pal,
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.ui_strings.insert("wp_preset_cat".into(), nc.clone());
-                                            cx.notify();
+                                                            .overflow_hidden()
+                                                            .gap(px(1.0))
+                                                            .child(
+                                                                div()
+                                                                    .w_full()
+                                                                    .min_w_0()
+                                                                    .text_size(px(12.4))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_primary)
+                                                                    .truncate()
+                                                                    .child(wtitle.clone()),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .w_full()
+                                                                    .min_w_0()
+                                                                    .text_size(px(11.8))
+                                                                    .text_color(pal.text_muted)
+                                                                    .truncate()
+                                                                    .child(wproc.clone()),
+                                                            ),
+                                                    )
+                                            };
+                                            h_flex()
+                                                .flex_shrink_0()
+                                                .gap(px(6.0))
+                                                .child(mk_item(ri * 2, left))
+                                                .when_some(right, |r, it| r.child(mk_item(ri * 2 + 1, it)))
+                                                .when(right.is_none(), |r| r.child(div().flex_1()))
                                         }))
-                                    })),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(6.0))
-                                    .flex_wrap()
-                                    .children(filtered_presets.into_iter().enumerate().map(|(pi, preset)| {
-                                        let proc_s = preset.process.to_string();
-                                        let t_sel = target_tag.clone();
-                                        let tip = format!("{} ({})", preset.label, preset.process);
+                                        .into_any_element()
+                                }
+                            } else {
+                                v_flex()
+                                    .gap(px(10.0))
+                                    .child(
                                         h_flex()
-                                            .id(SharedString::from(format!("wp-preset-{pi}")))
-                                            .px(px(10.0))
-                                            .py(px(7.0))
-                                            .rounded(px(R_CONTROL))
-                                            .bg(pal.paper_bg)
-                                            .border_1()
-                                            .border_color(pal.border_hairline)
-                                            .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
-                                            .cursor_pointer()
-                                            .gap(px(7.0))
-                                            .items_center()
-                                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.apply_window_picker_selection(&t_sel, &proc_s, cx);
-                                            }))
-                                            .child(lucide_svg(app_icon_for_process(preset.process), 13.5).text_color(pal.accent_text))
-                                            .child(
-                                                v_flex()
-                                                    .gap(px(1.0))
+                                            .flex_shrink_0()
+                                            .gap(px(5.0))
+                                            .flex_wrap()
+                                            .children(preset_cats.into_iter().map(|cat| {
+                                                let active = preset_cat == cat;
+                                                let lbl = if cat == "all" { "全部分类" } else { cat };
+                                                let nc = cat.to_string();
+                                                selectable_chip(
+                                                    SharedString::from(format!("wp-pcat-{cat}")),
+                                                    lbl,
+                                                    active,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.ui_strings.insert("wp_preset_cat".into(), nc.clone());
+                                                    cx.notify();
+                                                }))
+                                            })),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .flex_shrink_0()
+                                            .gap(px(6.0))
+                                            .flex_wrap()
+                                            .children(filtered_presets.into_iter().enumerate().map(|(pi, preset)| {
+                                                let proc_s = preset.process.to_string();
+                                                let lbl_s = preset.label.to_string();
+                                                let t_sel = target_tag.clone();
+                                                let tip = format!("{} ({})", preset.label, preset.process);
+                                                h_flex()
+                                                    .id(SharedString::from(format!("wp-preset-{pi}")))
+                                                    .px(px(10.0))
+                                                    .py(px(7.0))
+                                                    .rounded(px(R_CONTROL))
+                                                    .bg(pal.paper_bg)
+                                                    .border_1()
+                                                    .border_color(pal.border_hairline)
+                                                    .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
+                                                    .cursor_pointer()
+                                                    .gap(px(7.0))
+                                                    .items_center()
+                                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.ui_values.insert(
+                                                            format!("picked_app_meta:{t_sel}"),
+                                                            json!({
+                                                                "processName": proc_s,
+                                                                "title": lbl_s,
+                                                                "windowClass": "",
+                                                            }),
+                                                        );
+                                                        this.apply_window_picker_selection(&t_sel, &proc_s, cx);
+                                                    }))
+                                                    .child(lucide_svg(app_icon_for_process(preset.process), 13.5).text_color(pal.accent_text))
                                                     .child(
-                                                        div()
-                                                            .text_size(px(12.3))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(pal.text_primary)
-                                                            .child(preset.label),
+                                                        v_flex()
+                                                            .gap(px(1.0))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(12.3))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(pal.text_primary)
+                                                                    .child(preset.label),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(11.8))
+                                                                    .text_color(pal.text_muted)
+                                                                    .child(preset.process),
+                                                            ),
                                                     )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.8))
-                                                            .text_color(pal.text_muted)
-                                                            .child(preset.process),
-                                                    ),
-                                            )
-                                    })),
-                            )
-                            .into_any_element()
-                    }),
+                                            })),
+                                    )
+                                    .into_any_element()
+                            }),
+                    ),
             )
             // 底部手动补录进程栏
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .pt(px(10.0))
                     .border_t_1()
                     .border_color(pal.divider)
@@ -4294,9 +4295,9 @@ impl SettingsAppView {
                             })),
                     )
                     .child(
-                        std_button("hk-excl-pick-win", "从运行窗口/预设拾取", BTN_H_STANDARD)
+                        std_button("hk-excl-pick-win", "从屏幕抓取 / 选择应用", BTN_H_STANDARD)
                             .outline()
-                            .icon(t3k_btn_icon("compass"))
+                            .icon(t3k_btn_icon("crosshair"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_window_picker_modal(
                                     format!("hotkey_excl:{hk_for_pick}"),
@@ -4492,4 +4493,117 @@ impl SettingsAppView {
 
 fn this_view_mode_str(vm: SettingsViewMode) -> &'static str {
     vm.as_str()
+}
+
+/// 判定进程名是否属于 Tools3000 自身套件（与 C++ ScreenWindowPicker::isTools3000SuiteProcess 100% 同构）
+pub(super) fn is_tools3000_suite_process(proc_name: &str) -> bool {
+    let base = proc_name
+        .trim()
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "tools3000.exe"
+            | "tools3000_gpuihost.exe"
+            | "tools3000_windowkit.exe"
+            | "tools3000_todo.exe"
+            | "tools3000_viewer.exe"
+            | "tools3000_service.exe"
+            | "tools3000_searchservice.exe"
+    )
+}
+
+/// 为抓取或扫描到的窗口生成人类可读的友好软件名称（优先预设中文名 -> 常见软件名 -> 标题尾段 -> 进程名）
+pub(super) fn friendly_app_label_for_window(proc_name: &str, window_title: &str) -> String {
+    let proc_trim = proc_name.trim();
+    let lower = proc_trim
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(proc_trim)
+        .to_ascii_lowercase();
+
+    // 1. 优先精确命中单进程预设名
+    for preset in COMMON_APP_PRESETS {
+        let entries: Vec<&str> = preset
+            .process
+            .split([';', ','])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if entries.len() == 1 && entries[0].eq_ignore_ascii_case(&lower) {
+            return preset.label.to_string();
+        }
+    }
+
+    // 2. 常见主流软件映射
+    let known = match lower.as_str() {
+        "chrome.exe" => Some("Google Chrome"),
+        "msedge.exe" => Some("Microsoft Edge"),
+        "firefox.exe" => Some("Firefox"),
+        "brave.exe" => Some("Brave"),
+        "arc.exe" => Some("Arc 浏览器"),
+        "explorer.exe" => Some("文件资源管理器"),
+        "windowsterminal.exe" | "wt.exe" => Some("Windows Terminal"),
+        "notepad.exe" => Some("记事本"),
+        "notepad++.exe" => Some("Notepad++"),
+        "vmware.exe" => Some("VMware Workstation"),
+        "wechat.exe" | "weixin.exe" => Some("微信"),
+        "qq.exe" => Some("QQ"),
+        "dingtalk.exe" => Some("钉钉"),
+        "feishu.exe" | "lark.exe" => Some("飞书"),
+        "tg.exe" | "telegram.exe" => Some("Telegram"),
+        "discord.exe" => Some("Discord"),
+        "spotify.exe" => Some("Spotify"),
+        "cloudmusic.exe" => Some("网易云音乐"),
+        "qqmusic.exe" => Some("QQ 音乐"),
+        "obs64.exe" | "obs32.exe" => Some("OBS Studio"),
+        "blender.exe" => Some("Blender"),
+        "photoshop.exe" => Some("Photoshop"),
+        "code.exe" => Some("VS Code"),
+        "cursor.exe" => Some("Cursor"),
+        "devenv.exe" => Some("Visual Studio"),
+        "idea64.exe" => Some("IntelliJ IDEA"),
+        "pycharm64.exe" => Some("PyCharm"),
+        "webstorm64.exe" => Some("WebStorm"),
+        "clion64.exe" => Some("CLion"),
+        "rustrover64.exe" => Some("RustRover"),
+        "winword.exe" => Some("Word"),
+        "excel.exe" => Some("Excel"),
+        "powerpnt.exe" => Some("PowerPoint"),
+        "wps.exe" => Some("WPS Office"),
+        "antigravity.exe" => Some("Antigravity"),
+        _ => None,
+    };
+    if let Some(name) = known {
+        return name.to_string();
+    }
+
+    // 3. 从窗口标题末尾（如 "README.md - Typora"）或简洁标题提取人类可读名称
+    let t = window_title.trim();
+    if !t.is_empty() {
+        for sep in [" - ", " — ", " – ", " | "] {
+            if let Some((_, tail)) = t.rsplit_once(sep) {
+                let tail = tail.trim();
+                let chars = tail.chars().count();
+                if (2..=24).contains(&chars) && !tail.contains('\\') && !tail.contains('/') {
+                    return tail.to_string();
+                }
+            }
+        }
+        let chars: Vec<char> = t.chars().collect();
+        if chars.len() <= 22 {
+            return t.to_string();
+        }
+        return format!("{}...", chars.into_iter().take(20).collect::<String>());
+    }
+
+    // 4. 兜底：去除 .exe 后缀并首字母大写
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    let mut chs = stem.chars();
+    match chs.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chs.as_str()),
+        None => proc_trim.to_string(),
+    }
 }

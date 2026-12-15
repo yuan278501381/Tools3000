@@ -6,6 +6,19 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] 手势编辑弹窗 5 卡可视化重构 + 49 项内置功能 3 列分组网格 + 全系统 C++ 原生屏幕准星吸管抓窗器 (`exp/ui-gpui`)
+- **1. 手势编辑弹窗 UX 重塑与全站内置功能选择器根治截断 (`settings_pages_control.rs`, `assets_icons.rs`)**：
+  - **根治「显示 51 项实际只能看 10 项且滚不动」**：`BUILTIN_COMMANDS` 含 2 个已废弃占位，真实可用为 **49 项**，通过 `SettingsAppView::active_builtin_command_count()` 动态对账消除虚标；重构 `render_builtin_command_picker` 为 **3 列分组语义卡片网格**（`全部 (49)` 按 5 大分类带分组小标题呈现；`>12` 项采用定高外壳 `h(px(256.0)).overflow_hidden()` + 内层 `.size_full().overflow_y_scrollbar().pr(px(12.0))` + 每行 `.flex_shrink_0()` 彻底根治 Taffy 压缩截断），并新增 `auto_clear_desc_input` 在切换新内置功能时自动清除残留旧备注；
+  - **消除固定紫色闪电与底层编号**：新增覆盖 0..=50 的真实语义 Lucide 图标映射 `builtin_command_icon`（如锁定屏幕 `lock`、区域截图 `camera`、最大化 `maximize-2`、静音 `volume-x`）与分类名副标，彻底去除 `#8`/`#19` 等机器编号；
+  - **可视化 5 动作卡片与符合人类心智的 3 步动线**：将纯文字分段条升级为 5 张带 Lucide 图标 + 白话副标的可视化动作卡（`内置功能` / `模拟快捷键` / `启动应用` / `终端命令` / `Lua 脚本`），阅读动线重排为「1. 录制手势轨迹 → 2. 选择要执行的动作 → 3. 显示名称与备注 → 高级执行选项」；同步在 `open_new_gesture_editor` / `open_edit_gesture_editor` 补齐 `ensure_gesture_editor_inputs` 防止首次冷开编辑漏回填，新建默认选中「内置功能」并直接展开 3 列分组网格。
+- **2. 全系统 C++ 原生「屏幕准星吸管抓窗器」(`ScreenWindowPicker`) 与全站 7 处无缝赋能 (`ScreenWindowPicker.{h,cpp}`, `MessageBridge.cpp`, `settings_view.rs`, `settings_modals.rs`, `settings_pages_{control,system}.rs`)**：
+  - **独立高内聚 C++ 模块 `src/core/utils/ScreenWindowPicker.{h,cpp}`**：注册 `window.startScreenPick` / `window.cancelScreenPick` 并通过 `window:screenPicked` / `window:screenPickCancelled` 推送至 GPUI；启动时自动平滑暂隐 Tools3000 宿主窗口（RAII 守卫确保 100% 恢复并前置），安装经 `WinCallbackGuard` 保护的低级键鼠钩子（60Hz 定时刷新探测，不阻塞钩子回调），在目标窗口 DWM 真实边界渲染主题色发光外框、在光标旁渲染随 DPI 缩放避让边缘的微晶信息胶囊（严格局部 `WS_EX_LAYERED | WS_EX_TRANSPARENT` 浮层，绝不创建全屏窗防触发 Focus Assist），左键点击即刻消费锁定并吞没配对抬起（绝不误点穿透到目标软件），右键/Esc/60s 超时优雅取消；
+  - **全套件自身进程免疫 + UWP 穿透 SSOT**：抽象 `ScreenWindowPicker::isTools3000SuiteProcess`（覆盖 7 个 Tools3000 套件进程，与 Rust `is_tools3000_suite_process` 100% 同构）、`isIgnoredShellWindow`（放行资源管理器 `CabinetWClass` 仅跳过纯桌面与任务栏壳）与 `resolveRealWindowProcess`（对 `ApplicationFrameHost.exe` 自动下钻枚举子进程还原真实 UWP 应用名），同步修复 `window.getOpenWindows` / `window.getForegroundInfo` 彻底杜绝 `tools3000_gpuihost.exe` 污染；全文件 0 高危进程内存 API；
+  - **全站 `WindowPickerModal` 与鼠标手势加应用流彻底精简**：全站 7 处共用的 `WindowPickerModal` 告别旧 WebView2 时代的「3 秒倒计时抓前台窗」，顶部全面升级为原生 `crosshair`「从屏幕直接抓取窗口（指哪抓哪）」主控条并补齐定高滚动防截断；鼠标手势左侧树彻底移除重复的孤立「拾取运行中窗口 / 22 预设」按钮，空免打扰升级为可点 `+ 添加免打扰应用`，右侧表单重构为「原生屏幕准星抓窗 + 22 款软件预设 + 人类可读友好名称运行中软件胶囊 (`friendly_app_label_for_window`) + 精简双输入 + 折叠高级窗口类名」。
+- **3. 质量验证、部署与像素级验收**：
+  - C++ `Tools3000Tests_Core` **228/228 PASS**（含新增 2 项 `ScreenWindowPickerTest.*`）、Rust `tools3000_settings_model` **16/16 PASS** + `tools3000_gpui_host` **91/91 PASS（0 warnings）**（含新增 3 项内置功能语义图标/49 项对账、自身进程过滤与友好软件名防回退单测）；
+  - 双端 Release 0 告警构建，8 枚签名产物（`Tools3000Core.dll` / `Tools3000.exe` / `Tools3000_GpuiHost.exe` + 5 插件）DigiCert 时间戳签名 `Valid` + Defender 0 威胁 + 无缓存打包实机冒烟 (`6.84s`) PASS；已覆盖部署至 `C:\Program Files\Tools3000\`（3/3 SHA-256 `MATCH=True`，`Tools3000_Owned_WebView2_Count=0`）并完成全 DPI 8 帧真机交互与滚动终审截图验收。
+
 ### [2026-12-15] 窗口管理与 Picasa 顶部去主控卡、性能页遥测归位及鼠标手势 Master-Detail 融合重铸 (`exp/ui-gpui`)
 - **1. 窗口管理与 Picasa 看图器顶部去冗余总开关与主控大卡片 (`settings_pages_control.rs`, `settings_pages_media.rs`, `settings_pages_system.rs`, `settings_view.rs`)**：
   - 按项目负责人拍板执行方案 B + 去除页头状态胶囊：模块总启停统一收归「功能模块」单一事实源（避免页内关闭总开关后广播 `plugins:changed` 自毁左侧边栏入口）；
