@@ -8,6 +8,7 @@
 #define TOOLS3000_CAPTURE_TEXTREPLACEENGINE_H
 
 #include "core/network/ResilientModelDownloader.h"
+#include <nlohmann/json.hpp>
 #include <opencv2/core.hpp>
 #include <array>
 #include <atomic>
@@ -129,6 +130,9 @@ public:
     static AiInpaintEngine& instance();
 
     AiInpaintModelStatus getModelStatus() const;
+    nlohmann::json buildOfflineDownloadManifestJson() const;
+    bool importOfflineFiles(const std::vector<std::wstring>& sourcePaths, std::string& outError);
+    void rescanModel();
     bool isModelInstalled() const;
     bool startModelDownload();
     void cancelModelDownload();

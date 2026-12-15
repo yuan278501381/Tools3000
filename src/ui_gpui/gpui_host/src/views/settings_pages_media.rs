@@ -15,6 +15,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -26,9 +27,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, img, px, relative, AppContext as _, Context, Div, FontWeight, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
+    div, img, px, relative, AppContext as _, ClipboardItem, Context, Div, FontWeight, Image,
+    ImageFormat, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
@@ -47,10 +48,11 @@ use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
 use crate::ipc_errors::friendly_backend_error;
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
-    elevated_card, flat_divider, gradient_hero_card, kbd_cap, kbd_combo, micro_tag, notice_banner,
-    pill_shadows, pulsing_status_pill, section_heading, segmented_item, segmented_track,
-    status_pill, t3k_btn_icon, truncated_text_with_tooltip, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD,
-    R_CHIP, R_CONTROL,
+    elevated_card, find_offline_pack_spec, flat_divider, gradient_hero_card, kbd_cap, kbd_combo,
+    micro_tag, notice_banner, offline_model_manifest_panel, pill_shadows, pulsing_status_pill,
+    section_heading, segmented_item, segmented_track, status_pill, t3k_btn_icon,
+    truncated_text_with_tooltip, OfflineModelPackSpec, OfflineModelPanelActions, BTN_H_COMPACT,
+    BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
 };
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -794,48 +796,311 @@ impl SettingsAppView {
             cx.notify();
             return;
         }
-        let slot: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
-        let slot_w = slot.clone();
-        let dirty = self.async_dirty.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<Value>();
         call_rpc("settings", rpc_method, payload, move |val| {
-            if let Ok(mut g) = slot_w.lock() {
-                *g = Some(val);
-            }
-            dirty.store(true, Ordering::Release);
+            let _ = tx.send(val);
         });
 
         let win_handle = window.window_handle();
-        let max_ticks = (max_wait_ms / 40).max(25);
+        let timeout = Duration::from_millis(max_wait_ms.max(1000));
         cx.spawn(async move |this, cx| {
-            let mut cb = Some(on_done);
-            for _ in 0..max_ticks {
-                cx.background_executor()
-                    .timer(Duration::from_millis(40))
-                    .await;
-                let received = slot.lock().ok().and_then(|mut g| g.take());
-                if let Some(val) = received {
-                    let Some(entity) = this.upgrade() else {
-                        break;
-                    };
-                    let Some(handler) = cb.take() else {
-                        break;
-                    };
-                    let _ = cx.update(|app| {
-                        let _ = win_handle.update(app, |_, window, app| {
-                            entity.update(app, |view, cx| {
-                                handler(view, val, window, cx);
-                                cx.notify();
-                            });
-                        });
+            let received = cx
+                .background_executor()
+                .spawn(async move { rx.recv_timeout(timeout).ok() })
+                .await;
+            let Some(val) = received else {
+                return;
+            };
+            let Some(entity) = this.upgrade() else {
+                return;
+            };
+            let _ = cx.update(|app| {
+                let _ = win_handle.update(app, |_, window, app| {
+                    entity.update(app, |view, cx| {
+                        on_done(view, val, window, cx);
+                        cx.notify();
                     });
-                    break;
-                }
-                if this.upgrade().is_none() {
-                    break;
-                }
-            }
+                });
+            });
         })
         .detach();
+    }
+
+    /// 判断指定离线模型包的直链/导入抽屉是否应展开（用户显式切换优先，否则下载报错时自动默认展开）
+    fn is_offline_manifest_open(&self, pack_id: &str, auto_expand_on_error: bool) -> bool {
+        match self
+            .ui_strings
+            .get(&format!("offline_manifest_open:{pack_id}"))
+            .map(String::as_str)
+        {
+            Some("open") => true,
+            Some("closed") => false,
+            _ => auto_expand_on_error,
+        }
+    }
+
+    fn toggle_offline_manifest_open(
+        &mut self,
+        pack_id: &str,
+        currently_open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.ui_strings.insert(
+            format!("offline_manifest_open:{pack_id}"),
+            if currently_open { "closed" } else { "open" }.to_string(),
+        );
+        cx.notify();
+    }
+
+    /// 构造并绑定离线模型手动下载直链 + 本地导入校验热重载面板（复用 ui_primitives 统一原语）
+    fn render_offline_pack_drawer(
+        &self,
+        id_prefix: &str,
+        is_ai_inpaint: bool,
+        pack: &OfflineModelPackSpec,
+        is_narrow: bool,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let weak_copy = cx.entity().downgrade();
+        let weak_open_url = cx.entity().downgrade();
+        let weak_copy_all = cx.entity().downgrade();
+        let weak_import_files = cx.entity().downgrade();
+        let weak_import_folder = cx.entity().downgrade();
+        let weak_rescan = cx.entity().downgrade();
+        let weak_open_dir = cx.entity().downgrade();
+
+        let actions = OfflineModelPanelActions {
+            on_copy_url: Rc::new(move |url, _window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(url));
+                let _ = weak_copy.update(cx, |this, cx| {
+                    this.toast_text = Some(("已复制离线镜像直链至剪贴板".into(), false));
+                    cx.notify();
+                });
+            }),
+            on_open_url: Rc::new(move |url, _window, cx| {
+                let _ = weak_open_url.update(cx, |this, cx| {
+                    this.invoke_host_action(
+                        "system.openUrl",
+                        json!({ "url": url }),
+                        "已在默认浏览器打开模型直链".into(),
+                        cx,
+                    );
+                });
+            }),
+            on_copy_all_urls: Rc::new(move |text, _window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                let _ = weak_copy_all.update(cx, |this, cx| {
+                    this.toast_text = Some(("已复制该模型包全部镜像直链至剪贴板".into(), false));
+                    cx.notify();
+                });
+            }),
+            on_import_files: Rc::new(move |window, cx| {
+                let _ = weak_import_files.update(cx, |this, cx| {
+                    this.run_offline_model_import(is_ai_inpaint, false, window, cx);
+                });
+            }),
+            on_import_folder: Rc::new(move |window, cx| {
+                let _ = weak_import_folder.update(cx, |this, cx| {
+                    this.run_offline_model_import(is_ai_inpaint, true, window, cx);
+                });
+            }),
+            on_rescan: Rc::new(move |window, cx| {
+                let _ = weak_rescan.update(cx, |this, cx| {
+                    this.run_offline_model_rescan(is_ai_inpaint, window, cx);
+                });
+            }),
+            on_open_dir: Rc::new(move |dir, _window, cx| {
+                let _ = weak_open_dir.update(cx, |this, cx| {
+                    this.invoke_host_action(
+                        "system.openFolder",
+                        json!({ "path": dir }),
+                        "已打开离线模型存储目录".into(),
+                        cx,
+                    );
+                });
+            }),
+        };
+
+        offline_model_manifest_panel(id_prefix, pack, is_narrow, pal, actions)
+    }
+
+    fn run_offline_model_import(
+        &mut self,
+        is_ai_inpaint: bool,
+        pick_folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let method = if is_ai_inpaint {
+            "capture.importAiInpaintModel"
+        } else {
+            "ocr.importOfflinePack"
+        };
+        let payload = if pick_folder {
+            json!({ "pickFolder": true })
+        } else {
+            json!({})
+        };
+        self.call_rpc_media_cb(method, payload, 300_000, window, cx, move |view, resp, _, cx| {
+            let cancelled = resp
+                .get("cancelled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if let Some(st) = resp
+                .get("modelStatus")
+                .or_else(|| resp.get("status"))
+                .cloned()
+            {
+                if is_ai_inpaint {
+                    view.inpaint_status = st;
+                } else if let Some(obj) = view.ocr_status.as_object_mut() {
+                    obj.insert("modelStatus".into(), st);
+                } else {
+                    view.ocr_status = json!({ "modelStatus": st });
+                }
+            }
+            if cancelled {
+                return;
+            }
+            let ok = resp.get("success").and_then(Value::as_bool).unwrap_or(false);
+            if ok {
+                let summary = resp
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let count = resp
+                    .get("importedCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let msg = if is_ai_inpaint {
+                    "已校验并导入 MI-GAN AI 局部修补模型，热重载已就绪".to_string()
+                } else if !summary.is_empty() {
+                    format!("离线模型导入成功：{summary}")
+                } else if count > 0 {
+                    format!("已校验并导入 {count} 个离线 OCR 模型文件并热重载就绪")
+                } else {
+                    "已校验并导入离线 OCR 模型包并热重载就绪".to_string()
+                };
+                view.toast_text = Some((msg, false));
+                if is_ai_inpaint {
+                    view.fetch_rpc_into("_inpaint_status", "capture.getAiInpaintStatus", json!({}), cx);
+                } else {
+                    view.fetch_rpc_into("_ocr_status", "ocr.getStatus", json!({}), cx);
+                }
+            } else {
+                let err = resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("未找到有效的模型文件，请确认所选 .onnx 或 .zip 完整无损坏");
+                view.toast_text = Some((friendly_backend_error(err), true));
+            }
+        });
+    }
+
+    fn run_offline_model_rescan(
+        &mut self,
+        is_ai_inpaint: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let method = if is_ai_inpaint {
+            "capture.rescanAiInpaintModel"
+        } else {
+            "ocr.rescanModels"
+        };
+        self.call_rpc_media_cb(method, json!({}), 15_000, window, cx, move |view, resp, _, cx| {
+            if let Some(st) = resp
+                .get("modelStatus")
+                .or_else(|| resp.get("status"))
+                .cloned()
+            {
+                if is_ai_inpaint {
+                    view.inpaint_status = st;
+                } else if let Some(obj) = view.ocr_status.as_object_mut() {
+                    obj.insert("modelStatus".into(), st);
+                } else {
+                    view.ocr_status = json!({ "modelStatus": st });
+                }
+            }
+            if is_ai_inpaint {
+                view.fetch_rpc_into("_inpaint_status", "capture.getAiInpaintStatus", json!({}), cx);
+                view.toast_text = Some(("已重新扫描 AI 修补模型目录并刷新就绪状态".into(), false));
+            } else {
+                view.fetch_rpc_into("_ocr_status", "ocr.getStatus", json!({}), cx);
+                view.toast_text = Some(("已重新扫描离线 OCR 模型目录并刷新就绪状态".into(), false));
+            }
+        });
+    }
+
+    /// #250 OCR GPU 自愈状态条：处于安全 CPU 保护模式时展示冷却倒计时与一键恢复 GPU 按钮
+    fn render_ocr_safe_cpu_banner(
+        &self,
+        id_suffix: &str,
+        ms: &Value,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let safe_cpu = ms
+            .get("safeCpuMode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !safe_cpu {
+            return None;
+        }
+        let cooldown_sec = ms
+            .get("safeCpuCooldownRemainingSec")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cooldown_txt = format_safe_cpu_cooldown_text(cooldown_sec);
+        Some(
+            notice_banner(
+                "cpu",
+                pal.warning,
+                format!("当前因推理超时/驱动保护处于安全 CPU 模式（{cooldown_txt}）"),
+                "OCR 已自动切至稳态 CPU 推理保障识字不断流；排除显卡驱动或显存紧张问题后，可随时手动提前恢复 GPU 加速。",
+                pal,
+            )
+            .items_center()
+            .child(
+                std_button(
+                    SharedString::from(format!("ocr-reset-safe-cpu-{id_suffix}")),
+                    "立即恢复 GPU 加速",
+                    BTN_H_COMPACT,
+                )
+                .primary()
+                .flex_shrink_0()
+                .icon(t3k_btn_icon("zap"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.call_rpc_media_cb(
+                        "ocr.resetSafeCpuMode",
+                        json!({}),
+                        8000,
+                        window,
+                        cx,
+                        |view, resp, _, cx| {
+                            if let Some(st) = resp
+                                .get("modelStatus")
+                                .or_else(|| resp.get("status"))
+                                .cloned()
+                            {
+                                if let Some(obj) = view.ocr_status.as_object_mut() {
+                                    obj.insert("modelStatus".into(), st);
+                                } else {
+                                    view.ocr_status = json!({ "modelStatus": st });
+                                }
+                            }
+                            view.fetch_rpc_into("_ocr_status", "ocr.getStatus", json!({}), cx);
+                            view.toast_text = Some((
+                                "已解除安全 CPU 保护模式，下次识字将重新启用 GPU 加速".into(),
+                                false,
+                            ));
+                        },
+                    );
+                })),
+            ),
+        )
     }
 
     /// 380ms 轻量 OCR 模型下载进度轮询（仅在下载期间存活，结束或取消即刻退出）
@@ -1551,7 +1816,23 @@ impl SettingsAppView {
                             })
                             .when(!any_custom, |r| {
                                 r.child(status_pill(pal.success, "选区内 5 项动作键为默认方案", pal))
-                            }),
+                            })
+                            .child(
+                                std_button(
+                                    "cap-goto-ai-inpaint",
+                                    "AI 擦除模型",
+                                    BTN_H_COMPACT,
+                                )
+                                .ghost()
+                                .flex_shrink_0()
+                                .icon(t3k_btn_icon("sparkles"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.active_page = "ocr".to_string();
+                                    this.active_sub_tab = "models".to_string();
+                                    this.fetch_domain_for_page("ocr", cx);
+                                    cx.notify();
+                                })),
+                            ),
                     ),
             )
     }
@@ -5242,171 +5523,180 @@ impl SettingsAppView {
             &["零额外体积", "系统原生离线", "可升级 PP-OCRv6 精修"]
         };
 
-        gradient_hero_card(pal)
-            .p(px(18.0))
-            .gap(px(12.0))
+        let safe_cpu_banner = self.render_ocr_safe_cpu_banner("rec", &ms, pal, cx);
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(10.0))
+            .when_some(safe_cpu_banner, |col, b| col.child(b))
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(14.0))
+                gradient_hero_card(pal)
+                    .p(px(18.0))
+                    .gap(px(12.0))
                     .child(
                         h_flex()
-                            .flex_1()
-                            .min_w(px(260.0))
-                            .gap(px(13.0))
-                            .items_start()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(14.0))
                             .child(
-                                div()
-                                    .size(px(42.0))
-                                    .flex_shrink_0()
-                                    .rounded(px(11.0))
-                                    .bg(pal.accent_soft)
-                                    .border_1()
-                                    .border_color(pal.accent_border)
-                                    .shadow(pill_shadows(pal.dark))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(lucide_svg("scan-text", 20.0).text_color(pal.accent_text)),
-                            )
-                            .child(
-                                v_flex()
+                                h_flex()
                                     .flex_1()
-                                    .min_w_0()
-                                    .gap(px(5.0))
-                                    .child(
-                                        h_flex()
-                                            .gap(px(8.0))
-                                            .items_center()
-                                            .flex_wrap()
-                                            .child(
-                                                div()
-                                                    .text_size(px(crate::typography::TYPE_SUBHEAD))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.text_primary)
-                                                    .child(effective_label),
-                                            )
-                                            .child(status_pill(
-                                                if available {
-                                                    pal.success
-                                                } else {
-                                                    pal.warning
-                                                },
-                                                if available { "引擎就绪" } else { "引擎不可用" },
-                                                pal,
-                                            )),
-                                    )
+                                    .min_w(px(260.0))
+                                    .gap(px(13.0))
+                                    .items_start()
                                     .child(
                                         div()
-                                            .text_size(px(crate::typography::TYPE_CAPTION))
-                                            .line_height(px(18.0))
-                                            .text_color(pal.text_secondary)
-                                            .child(if deep_installed {
-                                                format!(
-                                                    "本地离线 PP-OCRv6 已就绪（50 种常见语言 + 已装 {installed_packs}/4 个小语种扩展包），全程本地推理零隐私外传"
-                                                )
-                                            } else {
-                                                "下载 ~30 MB 离线 PP-OCRv6 模型，显著提升照片、海报、复杂表格与小字代码识别精度".to_string()
-                                            }),
+                                            .size(px(42.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(11.0))
+                                            .bg(pal.accent_soft)
+                                            .border_1()
+                                            .border_color(pal.accent_border)
+                                            .shadow(pill_shadows(pal.dark))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(lucide_svg("scan-text", 20.0).text_color(pal.accent_text)),
                                     )
                                     .child(
-                                        h_flex()
-                                            .pt(px(2.0))
-                                            .gap(px(6.0))
-                                            .flex_wrap()
-                                            .children(capability_tags.iter().map(|tag| {
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(5.0))
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(8.0))
+                                                    .items_center()
+                                                    .flex_wrap()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(crate::typography::TYPE_SUBHEAD))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(pal.text_primary)
+                                                            .child(effective_label),
+                                                    )
+                                                    .child(status_pill(
+                                                        if available {
+                                                            pal.success
+                                                        } else {
+                                                            pal.warning
+                                                        },
+                                                        if available { "引擎就绪" } else { "引擎不可用" },
+                                                        pal,
+                                                    )),
+                                            )
+                                            .child(
                                                 div()
-                                                    .px(px(8.0))
-                                                    .py(px(2.0))
-                                                    .rounded(px(99.0))
-                                                    .bg(pal.surface_bg)
-                                                    .border_1()
-                                                    .border_color(pal.border_hairline)
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_muted)
-                                                    .child(*tag)
-                                            })),
+                                                    .line_height(px(18.0))
+                                                    .text_color(pal.text_secondary)
+                                                    .child(if deep_installed {
+                                                        format!(
+                                                            "本地离线 PP-OCRv6 已就绪（50 种常见语言 + 已装 {installed_packs}/4 个小语种扩展包），全程本地推理零隐私外传"
+                                                        )
+                                                    } else {
+                                                        "下载 ~30 MB 离线 PP-OCRv6 模型，显著提升照片、海报、复杂表格与小字代码识别精度".to_string()
+                                                    }),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .pt(px(2.0))
+                                                    .gap(px(6.0))
+                                                    .flex_wrap()
+                                                    .children(capability_tags.iter().map(|tag| {
+                                                        div()
+                                                            .px(px(8.0))
+                                                            .py(px(2.0))
+                                                            .rounded(px(99.0))
+                                                            .bg(pal.surface_bg)
+                                                            .border_1()
+                                                            .border_color(pal.border_hairline)
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.text_muted)
+                                                            .child(*tag)
+                                                    })),
+                                            ),
                                     ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(8.0))
-                            .items_center()
-                            .flex_wrap()
-                            .child(
-                                std_button("ocr-rec-try-now", "立即截屏识字", BTN_H_STANDARD)
-                                    .outline()
-                                    .icon(t3k_btn_icon("scan-text"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.invoke_host_action(
-                                            "capture.startOcr",
-                                            json!({}),
-                                            "已启动截屏文字识别".to_string(),
-                                            cx,
-                                        );
-                                    })),
                             )
-                            .child(if !deep_installed {
-                                std_button(
-                                    "ocr-rec-dl-v6",
-                                    if downloading {
-                                        "正在下载 PP-OCRv6..."
-                                    } else {
-                                        "下载离线 PP-OCRv6 (~30 MB)"
-                                    },
-                                    BTN_H_STANDARD,
-                                )
-                                .primary()
-                                .icon(t3k_btn_icon("download"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.active_sub_tab = "models".to_string();
-                                    let already_dl = this
-                                        .ocr_status
-                                        .get("modelStatus")
-                                        .unwrap_or(&this.ocr_status)
-                                        .get("downloading")
-                                        .and_then(Value::as_bool)
-                                        .unwrap_or(false);
-                                    if !already_dl {
-                                        this.call_rpc_media_cb(
-                                            "ocr.downloadModel",
-                                            json!({ "tier": "mobile" }),
-                                            5000,
-                                            window,
-                                            cx,
-                                            |view, resp, _, cx| {
-                                                if let Some(ms) = resp.get("modelStatus").cloned() {
-                                                    if let Some(obj) = view.ocr_status.as_object_mut() {
-                                                        obj.insert("modelStatus".into(), ms);
-                                                    }
-                                                }
-                                                view.toast_text = Some((
-                                                    "已启动 PP-OCRv6 离线模型下载".into(),
-                                                    false,
-                                                ));
-                                                view.ensure_ocr_model_poll_running(cx);
+                            .child(
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .flex_wrap()
+                                    .child(
+                                        std_button("ocr-rec-try-now", "立即截屏识字", BTN_H_STANDARD)
+                                            .outline()
+                                            .icon(t3k_btn_icon("scan-text"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.invoke_host_action(
+                                                    "capture.startOcr",
+                                                    json!({}),
+                                                    "已启动截屏文字识别".to_string(),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(if !deep_installed {
+                                        std_button(
+                                            "ocr-rec-dl-v6",
+                                            if downloading {
+                                                "正在下载 PP-OCRv6..."
+                                            } else {
+                                                "下载离线 PP-OCRv6 (~30 MB)"
                                             },
-                                        );
+                                            BTN_H_STANDARD,
+                                        )
+                                        .primary()
+                                        .icon(t3k_btn_icon("download"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.active_sub_tab = "models".to_string();
+                                            let already_dl = this
+                                                .ocr_status
+                                                .get("modelStatus")
+                                                .unwrap_or(&this.ocr_status)
+                                                .get("downloading")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(false);
+                                            if !already_dl {
+                                                this.call_rpc_media_cb(
+                                                    "ocr.downloadModel",
+                                                    json!({ "tier": "mobile" }),
+                                                    5000,
+                                                    window,
+                                                    cx,
+                                                    |view, resp, _, cx| {
+                                                        if let Some(ms) = resp.get("modelStatus").cloned() {
+                                                            if let Some(obj) = view.ocr_status.as_object_mut() {
+                                                                obj.insert("modelStatus".into(), ms);
+                                                            }
+                                                        }
+                                                        view.toast_text = Some((
+                                                            "已启动 PP-OCRv6 离线模型下载".into(),
+                                                            false,
+                                                        ));
+                                                        view.ensure_ocr_model_poll_running(cx);
+                                                    },
+                                                );
+                                            } else {
+                                                this.ensure_ocr_model_poll_running(cx);
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .into_any_element()
                                     } else {
-                                        this.ensure_ocr_model_poll_running(cx);
-                                    }
-                                    cx.notify();
-                                }))
-                                .into_any_element()
-                            } else {
-                                std_button("ocr-rec-goto-models", "模型与语种包", BTN_H_STANDARD)
-                                    .outline()
-                                    .icon(t3k_btn_icon("sliders-horizontal"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.active_sub_tab = "models".to_string();
-                                        cx.notify();
-                                    }))
-                                    .into_any_element()
-                            }),
+                                        std_button("ocr-rec-goto-models", "模型与语种包", BTN_H_STANDARD)
+                                            .outline()
+                                            .icon(t3k_btn_icon("sliders-horizontal"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.active_sub_tab = "models".to_string();
+                                                cx.notify();
+                                            }))
+                                            .into_any_element()
+                                    }),
+                            ),
                     ),
             )
     }
@@ -6951,6 +7241,14 @@ impl SettingsAppView {
             .get("progressPercent")
             .and_then(Value::as_i64)
             .unwrap_or(0);
+        let ocr_state = ms.get("state").and_then(Value::as_str).unwrap_or("");
+        let ocr_error_msg = ms
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let ocr_is_err = ocr_state.eq_ignore_ascii_case("error");
 
         let inpaint_ok = inpaint
             .get("installed")
@@ -6973,6 +7271,115 @@ impl SettingsAppView {
             .get("progressPercent")
             .and_then(Value::as_i64)
             .unwrap_or(0);
+        let inpaint_state = inpaint.get("state").and_then(Value::as_str).unwrap_or("");
+        let inpaint_error_msg = inpaint
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let inpaint_is_err = inpaint_state.eq_ignore_ascii_case("error");
+
+        let ocr_manifest = ms.get("downloadManifest").unwrap_or(&Value::Null);
+        let inpaint_manifest = inpaint.get("downloadManifest").unwrap_or(&Value::Null);
+        let fallback_pack = |pid: &str, title: &str, dir: &str, ok: bool| OfflineModelPackSpec {
+            pack_id: pid.to_string(),
+            pack_title: title.to_string(),
+            target_dir: dir.to_string(),
+            installed: ok,
+            files: Vec::new(),
+        };
+        let mobile_pack = find_offline_pack_spec(ocr_manifest, "mobile_base")
+            .unwrap_or_else(|| fallback_pack("mobile_base", "PP-OCRv6 Mobile", &ocr_model_dir, mobile_ok));
+        let server_pack = find_offline_pack_spec(ocr_manifest, "server_enhance")
+            .unwrap_or_else(|| fallback_pack("server_enhance", "PP-OCRv6 Server", &ocr_model_dir, server_ok));
+        let inpaint_pack = find_offline_pack_spec(inpaint_manifest, "ai_inpaint_migan_512")
+            .unwrap_or_else(|| fallback_pack("ai_inpaint_migan_512", "MI-GAN 512 AI Inpaint", &inpaint_dir, inpaint_ok));
+
+        let mobile_err_auto = ocr_is_err && !dl_server_flag && dl_script_id.is_empty();
+        let server_err_auto = ocr_is_err
+            && (dl_server_flag || (mobile_ok && !server_ok && dl_script_id.is_empty()));
+        let script_err_auto = ocr_is_err && !dl_script_id.is_empty();
+        let inpaint_err_auto = inpaint_is_err;
+
+        let mobile_manifest_open = self.is_offline_manifest_open("mobile_base", mobile_err_auto);
+        let server_manifest_open = self.is_offline_manifest_open("server_enhance", server_err_auto);
+        let inpaint_manifest_open =
+            self.is_offline_manifest_open("ai_inpaint_migan_512", inpaint_err_auto);
+        let script_manifest_open = self.is_offline_manifest_open("script_packs", script_err_auto);
+        let active_script_manifest_lang = self
+            .ui_strings
+            .get("offline_manifest_script_lang")
+            .cloned()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if !dl_script_id.is_empty() && dl_script_id != "all" {
+                    Some(dl_script_id.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| "korean".to_string());
+        let active_script_pack_id = format!("script_{active_script_manifest_lang}");
+        let active_script_pack = find_offline_pack_spec(ocr_manifest, &active_script_pack_id)
+            .unwrap_or_else(|| {
+                fallback_pack(
+                    &active_script_pack_id,
+                    &active_script_manifest_lang,
+                    &ocr_model_dir,
+                    false,
+                )
+            });
+
+        let mobile_drawer = if mobile_manifest_open {
+            Some(self.render_offline_pack_drawer(
+                "ocr-off-mobile",
+                false,
+                &mobile_pack,
+                is_narrow,
+                pal,
+                cx,
+            ))
+        } else {
+            None
+        };
+        let server_drawer = if server_manifest_open {
+            Some(self.render_offline_pack_drawer(
+                "ocr-off-server",
+                false,
+                &server_pack,
+                is_narrow,
+                pal,
+                cx,
+            ))
+        } else {
+            None
+        };
+        let inpaint_drawer = if inpaint_manifest_open {
+            Some(self.render_offline_pack_drawer(
+                "ocr-off-inpaint",
+                true,
+                &inpaint_pack,
+                is_narrow,
+                pal,
+                cx,
+            ))
+        } else {
+            None
+        };
+        let script_drawer = if script_manifest_open {
+            Some(self.render_offline_pack_drawer(
+                &format!("ocr-off-script-{active_script_manifest_lang}"),
+                false,
+                &active_script_pack,
+                is_narrow,
+                pal,
+                cx,
+            ))
+        } else {
+            None
+        };
+        let safe_cpu_banner = self.render_ocr_safe_cpu_banner("models", &ms, pal, cx);
 
         // 若切回页面时后端仍在下载，自动拉起 380ms 进度轮询
         if any_ocr_dl {
@@ -7035,6 +7442,8 @@ impl SettingsAppView {
 
         v_flex()
             .gap(px(14.0))
+            // ── #250 OCR GPU 自愈状态卡（安全 CPU 模式提示 + 一键恢复 GPU） ──
+            .when_some(safe_cpu_banner, |col, banner| col.child(banner))
             // ── 联动高亮预警 1：已选离线 PP-OCRv6 但基础模型未下载 ────────
             .when(offline_core_missing, |col| {
                 col.child(
@@ -7320,9 +7729,43 @@ impl SettingsAppView {
                                                                 },
                                                             )),
                                                         )
-                                                    }),
+                                                    })
+                                                    .child(
+                                                        std_button(
+                                                            "ocr-mobile-offline-toggle",
+                                                            if mobile_manifest_open {
+                                                                "收起离线直链"
+                                                            } else {
+                                                                "离线下载链接 / 本地导入"
+                                                            },
+                                                            BTN_H_COMPACT,
+                                                        )
+                                                        .outline()
+                                                        .flex_shrink_0()
+                                                        .icon(t3k_btn_icon(if mobile_manifest_open {
+                                                            "chevron-up"
+                                                        } else {
+                                                            "link"
+                                                        }))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.toggle_offline_manifest_open(
+                                                                "mobile_base",
+                                                                mobile_manifest_open,
+                                                                cx,
+                                                            );
+                                                        })),
+                                                    ),
                                             ),
                                     )
+                                    .when(mobile_err_auto && !ocr_error_msg.is_empty(), |col| {
+                                        col.child(notice_banner(
+                                            "circle-alert",
+                                            pal.danger,
+                                            "在线下载未完成，已自动展开离线直链与本地导入",
+                                            friendly_backend_error(&ocr_error_msg),
+                                            pal,
+                                        ))
+                                    })
                                     .when(dl_mobile, |col| {
                                         col.child(self.render_model_download_progress(
                                             "mobile",
@@ -7330,7 +7773,8 @@ impl SettingsAppView {
                                             "PP-OCRv6 Mobile",
                                             pal,
                                         ))
-                                    }),
+                                    })
+                                    .when_some(mobile_drawer, |col, drawer| col.child(drawer)),
                             )
                             // 2. PP-OCRv6 Server (~73 MB)
                             .child(
@@ -7478,9 +7922,43 @@ impl SettingsAppView {
                                                                 );
                                                             })),
                                                         )
-                                                    }),
+                                                    })
+                                                    .child(
+                                                        std_button(
+                                                            "ocr-server-offline-toggle",
+                                                            if server_manifest_open {
+                                                                "收起离线直链"
+                                                            } else {
+                                                                "离线下载链接 / 本地导入"
+                                                            },
+                                                            BTN_H_COMPACT,
+                                                        )
+                                                        .outline()
+                                                        .flex_shrink_0()
+                                                        .icon(t3k_btn_icon(if server_manifest_open {
+                                                            "chevron-up"
+                                                        } else {
+                                                            "link"
+                                                        }))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.toggle_offline_manifest_open(
+                                                                "server_enhance",
+                                                                server_manifest_open,
+                                                                cx,
+                                                            );
+                                                        })),
+                                                    ),
                                             ),
                                     )
+                                    .when(server_err_auto && !ocr_error_msg.is_empty(), |col| {
+                                        col.child(notice_banner(
+                                            "circle-alert",
+                                            pal.danger,
+                                            "Server 精修模型在线下载未完成，已自动展开离线直链与本地导入",
+                                            friendly_backend_error(&ocr_error_msg),
+                                            pal,
+                                        ))
+                                    })
                                     .when(dl_server, |col| {
                                         col.child(self.render_model_download_progress(
                                             "server",
@@ -7488,7 +7966,8 @@ impl SettingsAppView {
                                             "PP-OCRv6 Server",
                                             pal,
                                         ))
-                                    }),
+                                    })
+                                    .when_some(server_drawer, |col, drawer| col.child(drawer)),
                             )
                             // 3. AI 局部修补模型 (MI-GAN v2 · ~27 MB)
                             .child(
@@ -7667,9 +8146,43 @@ impl SettingsAppView {
                                                                 );
                                                             })),
                                                         )
-                                                    }),
+                                                    })
+                                                    .child(
+                                                        std_button(
+                                                            "ocr-inpaint-offline-toggle",
+                                                            if inpaint_manifest_open {
+                                                                "收起离线直链"
+                                                            } else {
+                                                                "离线下载链接 / 本地导入"
+                                                            },
+                                                            BTN_H_COMPACT,
+                                                        )
+                                                        .outline()
+                                                        .flex_shrink_0()
+                                                        .icon(t3k_btn_icon(if inpaint_manifest_open {
+                                                            "chevron-up"
+                                                        } else {
+                                                            "link"
+                                                        }))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.toggle_offline_manifest_open(
+                                                                "ai_inpaint_migan_512",
+                                                                inpaint_manifest_open,
+                                                                cx,
+                                                            );
+                                                        })),
+                                                    ),
                                             ),
                                     )
+                                    .when(inpaint_err_auto && !inpaint_error_msg.is_empty(), |col| {
+                                        col.child(notice_banner(
+                                            "circle-alert",
+                                            pal.danger,
+                                            "AI 修补模型在线下载未完成，已自动展开离线直链与本地导入",
+                                            friendly_backend_error(&inpaint_error_msg),
+                                            pal,
+                                        ))
+                                    })
                                     .when(dl_inpaint, |col| {
                                         col.child(self.render_model_download_progress(
                                             "inpaint",
@@ -7678,6 +8191,7 @@ impl SettingsAppView {
                                             pal,
                                         ))
                                     })
+                                    .when_some(inpaint_drawer, |col, drawer| col.child(drawer))
                                     .child(
                                         h_flex()
                                             .px(px(10.0))
@@ -7755,59 +8269,100 @@ impl SettingsAppView {
                                             .child("默认核心包已覆盖中英日与常见欧文；按需单选安装下列扩展包即可解锁小语种离线高精度识别"),
                                     ),
                             )
-                            .child(if dl_script {
-                                std_button("ocr-cancel-script", "取消下载", BTN_H_COMPACT)
-                                    .outline()
+                            .child(
+                                h_flex()
                                     .flex_shrink_0()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.invoke_host_action_and_refresh(
-                                            "ocr.cancelModelDownload",
-                                            json!({}),
-                                            "已取消小语种包下载",
-                                            "ocr",
-                                            cx,
-                                        );
-                                    }))
-                                    .into_any_element()
-                            } else if installed_pack_cnt < OCR_SCRIPT_PACK_CATALOG.len() {
-                                std_button(
-                                    "ocr-dl-all-scripts",
-                                    format!(
-                                        "一键下载全部缺失包 ({})",
-                                        format_pack_mb(missing_pack_bytes)
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .flex_wrap()
+                                    .child(if dl_script {
+                                        std_button("ocr-cancel-script", "取消下载", BTN_H_COMPACT)
+                                            .outline()
+                                            .flex_shrink_0()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.invoke_host_action_and_refresh(
+                                                    "ocr.cancelModelDownload",
+                                                    json!({}),
+                                                    "已取消小语种包下载",
+                                                    "ocr",
+                                                    cx,
+                                                );
+                                            }))
+                                            .into_any_element()
+                                    } else if installed_pack_cnt < OCR_SCRIPT_PACK_CATALOG.len() {
+                                        std_button(
+                                            "ocr-dl-all-scripts",
+                                            format!(
+                                                "一键下载全部缺失包 ({})",
+                                                format_pack_mb(missing_pack_bytes)
+                                            ),
+                                            BTN_H_COMPACT,
+                                        )
+                                        .outline()
+                                        .flex_shrink_0()
+                                        .disabled(any_ocr_dl)
+                                        .icon(t3k_btn_icon("download"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.call_rpc_media_cb(
+                                                "ocr.downloadScriptPack",
+                                                json!({ "packId": "all" }),
+                                                5000,
+                                                window,
+                                                cx,
+                                                |view, resp, _, cx| {
+                                                    if let Some(m) = resp.get("modelStatus").cloned() {
+                                                        if let Some(obj) = view.ocr_status.as_object_mut() {
+                                                            obj.insert("modelStatus".into(), m);
+                                                        }
+                                                    }
+                                                    view.toast_text = Some((
+                                                        "已启动全部缺失小语种包后台下载".into(),
+                                                        false,
+                                                    ));
+                                                    view.ensure_ocr_model_poll_running(cx);
+                                                },
+                                            );
+                                        }))
+                                        .into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    })
+                                    .child(
+                                        std_button(
+                                            "ocr-scripts-offline-toggle",
+                                            if script_manifest_open {
+                                                "收起离线直链"
+                                            } else {
+                                                "离线下载链接 / 本地导入"
+                                            },
+                                            BTN_H_COMPACT,
+                                        )
+                                        .outline()
+                                        .flex_shrink_0()
+                                        .icon(t3k_btn_icon(if script_manifest_open {
+                                            "chevron-up"
+                                        } else {
+                                            "link"
+                                        }))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_offline_manifest_open(
+                                                "script_packs",
+                                                script_manifest_open,
+                                                cx,
+                                            );
+                                        })),
                                     ),
-                                    BTN_H_COMPACT,
-                                )
-                                .outline()
-                                .flex_shrink_0()
-                                .disabled(any_ocr_dl)
-                                .icon(t3k_btn_icon("download"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.call_rpc_media_cb(
-                                        "ocr.downloadScriptPack",
-                                        json!({ "packId": "all" }),
-                                        5000,
-                                        window,
-                                        cx,
-                                        |view, resp, _, cx| {
-                                            if let Some(m) = resp.get("modelStatus").cloned() {
-                                                if let Some(obj) = view.ocr_status.as_object_mut() {
-                                                    obj.insert("modelStatus".into(), m);
-                                                }
-                                            }
-                                            view.toast_text = Some((
-                                                "已启动全部缺失小语种包后台下载".into(),
-                                                false,
-                                            ));
-                                            view.ensure_ocr_model_poll_running(cx);
-                                        },
-                                    );
-                                }))
-                                .into_any_element()
-                            } else {
-                                div().into_any_element()
-                            }),
+                            ),
                     )
+                    .when(script_err_auto && !ocr_error_msg.is_empty(), |col| {
+                        col.child(notice_banner(
+                            "circle-alert",
+                            pal.danger,
+                            "小语种扩展包在线下载未完成，已自动展开离线直链与本地导入",
+                            friendly_backend_error(&ocr_error_msg),
+                            pal,
+                        ))
+                    })
                     .when(dl_script, |col| {
                         col.child(self.render_model_download_progress(
                             "script",
@@ -7878,101 +8433,183 @@ impl SettingsAppView {
                                                                 .child(meta.desc),
                                                         ),
                                                 )
-                                                .child(if this_dl {
-                                                    pulsing_status_pill(
-                                                        SharedString::from(format!("sp-dl-{pid}")),
-                                                        pal.accent,
-                                                        format!("{pct_ocr}%"),
-                                                        pal,
-                                                    )
-                                                    .flex_shrink_0()
-                                                    .into_any_element()
-                                                } else if inst {
+                                                .child(
                                                     h_flex()
                                                         .flex_shrink_0()
                                                         .gap(px(5.0))
                                                         .items_center()
-                                                        .child(status_pill(
-                                                            pal.success,
-                                                            "已安装",
-                                                            pal,
-                                                        ))
                                                         .child(
                                                             icon_button(
-                                                                SharedString::from(format!(
-                                                                    "sp-del-{pid}"
-                                                                )),
-                                                                "trash-2",
-                                                                "卸载此小语种包",
+                                                                SharedString::from(format!("sp-off-{pid}")),
+                                                                "link",
+                                                                "查看离线下载直链 / 本地导入",
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .flex_shrink_0()
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                let was_same = this
+                                                                    .ui_strings
+                                                                    .get("offline_manifest_script_lang")
+                                                                    .map(|s| s == pid)
+                                                                    .unwrap_or(false);
+                                                                if script_manifest_open && was_same {
+                                                                    this.ui_strings.insert(
+                                                                        "offline_manifest_open:script_packs".into(),
+                                                                        "closed".into(),
+                                                                    );
+                                                                } else {
+                                                                    this.ui_strings.insert(
+                                                                        "offline_manifest_script_lang".into(),
+                                                                        pid.to_string(),
+                                                                    );
+                                                                    this.ui_strings.insert(
+                                                                        "offline_manifest_open:script_packs".into(),
+                                                                        "open".into(),
+                                                                    );
+                                                                }
+                                                                cx.notify();
+                                                            })),
+                                                        )
+                                                        .child(if this_dl {
+                                                            pulsing_status_pill(
+                                                                SharedString::from(format!("sp-dl-{pid}")),
+                                                                pal.accent,
+                                                                format!("{pct_ocr}%"),
+                                                                pal,
+                                                            )
+                                                            .flex_shrink_0()
+                                                            .into_any_element()
+                                                        } else if inst {
+                                                            h_flex()
+                                                                .flex_shrink_0()
+                                                                .gap(px(5.0))
+                                                                .items_center()
+                                                                .child(status_pill(
+                                                                    pal.success,
+                                                                    "已安装",
+                                                                    pal,
+                                                                ))
+                                                                .child(
+                                                                    icon_button(
+                                                                        SharedString::from(format!(
+                                                                            "sp-del-{pid}"
+                                                                        )),
+                                                                        "trash-2",
+                                                                        "卸载此小语种包",
+                                                                        BTN_H_COMPACT,
+                                                                    )
+                                                                    .flex_shrink_0()
+                                                                    .disabled(any_ocr_dl)
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            this.invoke_host_action_and_refresh(
+                                                                                "ocr.deleteScriptPack",
+                                                                                json!({ "packId": pid }),
+                                                                                format!("已卸载 {pname}"),
+                                                                                "ocr",
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    )),
+                                                                )
+                                                                .into_any_element()
+                                                        } else {
+                                                            std_button(
+                                                                SharedString::from(format!("sp-ins-{pid}")),
+                                                                "安装",
+                                                                BTN_H_COMPACT,
+                                                            )
+                                                            .outline()
+                                                            .flex_shrink_0()
                                                             .disabled(any_ocr_dl)
+                                                            .icon(t3k_btn_icon("download"))
                                                             .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    this.invoke_host_action_and_refresh(
-                                                                        "ocr.deleteScriptPack",
+                                                                move |this, _, window, cx| {
+                                                                    this.call_rpc_media_cb(
+                                                                        "ocr.downloadScriptPack",
                                                                         json!({ "packId": pid }),
-                                                                        format!("已卸载 {pname}"),
-                                                                        "ocr",
+                                                                        5000,
+                                                                        window,
                                                                         cx,
+                                                                        move |view, resp, _, cx| {
+                                                                            if let Some(m) = resp
+                                                                                .get("modelStatus")
+                                                                                .cloned()
+                                                                            {
+                                                                                if let Some(obj) = view
+                                                                                    .ocr_status
+                                                                                    .as_object_mut()
+                                                                                {
+                                                                                    obj.insert(
+                                                                                        "modelStatus"
+                                                                                            .into(),
+                                                                                        m,
+                                                                                    );
+                                                                                }
+                                                                            }
+                                                                            view.toast_text = Some((
+                                                                                format!(
+                                                                                    "已启动 {pname} 后台下载"
+                                                                                ),
+                                                                                false,
+                                                                            ));
+                                                                            view.ensure_ocr_model_poll_running(cx);
+                                                                        },
                                                                     );
                                                                 },
-                                                            )),
-                                                        )
-                                                        .into_any_element()
-                                                } else {
-                                                    std_button(
-                                                        SharedString::from(format!("sp-ins-{pid}")),
-                                                        "安装",
-                                                        BTN_H_COMPACT,
-                                                    )
-                                                    .outline()
-                                                    .flex_shrink_0()
-                                                    .disabled(any_ocr_dl)
-                                                    .icon(t3k_btn_icon("download"))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.call_rpc_media_cb(
-                                                                "ocr.downloadScriptPack",
-                                                                json!({ "packId": pid }),
-                                                                5000,
-                                                                window,
-                                                                cx,
-                                                                move |view, resp, _, cx| {
-                                                                    if let Some(m) = resp
-                                                                        .get("modelStatus")
-                                                                        .cloned()
-                                                                    {
-                                                                        if let Some(obj) = view
-                                                                            .ocr_status
-                                                                            .as_object_mut()
-                                                                        {
-                                                                            obj.insert(
-                                                                                "modelStatus"
-                                                                                    .into(),
-                                                                                m,
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                    view.toast_text = Some((
-                                                                        format!(
-                                                                            "已启动 {pname} 后台下载"
-                                                                        ),
-                                                                        false,
-                                                                    ));
-                                                                    view.ensure_ocr_model_poll_running(cx);
-                                                                },
-                                                            );
-                                                        },
-                                                    ))
-                                                    .into_any_element()
-                                                })
+                                                            ))
+                                                            .into_any_element()
+                                                        }),
+                                                )
                                         },
                                     ))
                                 }),
                         ),
-                    ),
+                    )
+                    .when_some(script_drawer, |col, drawer| {
+                        let cur_lang = active_script_manifest_lang.clone();
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(8.0))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .flex_wrap()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_secondary)
+                                                .child("选择要查看离线直链的小语种包："),
+                                        )
+                                        .child(segmented_track(pal).children(
+                                            OCR_SCRIPT_PACK_CATALOG.iter().map(|meta| {
+                                                let pid = meta.id;
+                                                segmented_item(
+                                                    SharedString::from(format!("sp-off-tab-{pid}")),
+                                                    meta.name,
+                                                    cur_lang == pid,
+                                                    24.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.ui_strings.insert(
+                                                        "offline_manifest_script_lang".into(),
+                                                        pid.to_string(),
+                                                    );
+                                                    cx.notify();
+                                                }))
+                                            }),
+                                        )),
+                                )
+                                .child(drawer),
+                        )
+                    }),
             )
     }
 
@@ -10469,5 +11106,31 @@ impl SettingsAppView {
                             ),
                     ),
             )
+    }
+}
+
+/// 格式化 #250 OCR 安全 CPU 模式冷却剩余时间
+fn format_safe_cpu_cooldown_text(remaining_sec: u64) -> String {
+    if remaining_sec >= 60 {
+        let mins = remaining_sec.div_ceil(60);
+        format!("约 {mins} 分后自动恢复 GPU")
+    } else if remaining_sec > 0 {
+        format!("约 {remaining_sec} 秒后自动恢复 GPU")
+    } else {
+        "冷却已就绪，可立即恢复 GPU".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_cpu_cooldown_text_formats_minutes_seconds_and_ready_cleanly() {
+        assert_eq!(format_safe_cpu_cooldown_text(0), "冷却已就绪，可立即恢复 GPU");
+        assert_eq!(format_safe_cpu_cooldown_text(42), "约 42 秒后自动恢复 GPU");
+        assert_eq!(format_safe_cpu_cooldown_text(60), "约 1 分后自动恢复 GPU");
+        assert_eq!(format_safe_cpu_cooldown_text(61), "约 2 分后自动恢复 GPU");
+        assert_eq!(format_safe_cpu_cooldown_text(1800), "约 30 分后自动恢复 GPU");
     }
 }

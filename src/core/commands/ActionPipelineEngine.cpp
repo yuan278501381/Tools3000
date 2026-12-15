@@ -133,15 +133,14 @@ void ActionPipelineEngine::registerDefaultSteps() {
         auto& svc = translate::TranslationService::instance();
         const auto settings = svc.loadSettings();
         const std::string uiLang = ConfigManager::instance().get<std::string>("/general/language", "zh");
-        const std::string configuredTarget =
-            (!wf.targetLang.empty() && wf.targetLang != "auto") ? wf.targetLang : settings.targetLang;
-        const std::string effectiveTarget = translate::TranslationService::resolveEffectiveTargetLanguage(
-            {trimmed}, configuredTarget, settings.secondaryTargetLang, uiLang);
+        const bool hasExplicitWorkflowTarget = (!wf.targetLang.empty() && wf.targetLang != "auto");
 
         translate::TranslationBatchRequest req;
         req.texts = {trimmed};
         req.sourceLangOverride = "auto";
-        req.targetLangOverride = effectiveTarget;
+        // 由 TranslationService::translateBatchWithSettings 作为单一事实源执行一次语种解析，消除双重翻转
+        req.targetLangOverride = hasExplicitWorkflowTarget ? wf.targetLang : std::string{};
+        req.lockTargetLanguage = hasExplicitWorkflowTarget;
         req.uiLanguageCode = uiLang;
 
         const auto res = svc.translateBatchWithSettings(req, settings, nullptr);

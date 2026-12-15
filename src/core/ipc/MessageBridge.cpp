@@ -3223,7 +3223,7 @@ void MessageBridge::registerBuiltinHandlers() {
                 {"idleTotalWsWatermarkMB", b.idleTotalWsWatermarkBytes / kMiB},
                 {"statsSaveIntervalSec", b.statsSaveIntervalMs / 1000u},
                 {"hddPagefileGuardActive", snap.hddPagefileGuardActive},
-                {"gpuiMemoryPolicy", ConfigManager::instance().get<std::string>("/general/gpuiMemoryPolicy", "auto_exit")},
+                {"gpuiMemoryPolicy", ConfigManager::instance().get<std::string>("/general/gpuiMemoryPolicy", defaultGpuiMemoryPolicyId(snap.budgets.memoryTier))},
                 {"gpuiIdleExitSsdSec", snap.gpuiIdleExitSsdSec},
                 {"gpuiIdleExitHddSec", C::kGpuiIdleExitHddSec},
                 {"gpuiPopupIdleDestroySsdSec", C::kGpuiPopupIdleDestroySsdSec},
@@ -3660,7 +3660,7 @@ void MessageBridge::registerBuiltinHandlers() {
             {"anonymousUpdatePing", config.get<bool>("/general/anonymousUpdatePing", true)},
             {"showChangelogOnUpdate", config.get<bool>("/general/showChangelogOnUpdate", true)},
             {"autoReleaseSettingsMemory", config.get<bool>("/general/autoReleaseSettingsMemory", true)},
-            {"gpuiMemoryPolicy", config.get<std::string>("/general/gpuiMemoryPolicy", "auto_exit")},
+            {"gpuiMemoryPolicy", config.get<std::string>("/general/gpuiMemoryPolicy", currentDefaultGpuiMemoryPolicyId())},
             {"fullscreenMode", WinUtils::fullscreenPolicyModeToString(parsedFullscreenMode)},
             {"keycastEnabled", config.get<bool>("/general/keycastEnabled", true)},
             {"showOnboarding", config.get<bool>("/general/showOnboarding", false)},
@@ -4601,6 +4601,26 @@ void MessageBridge::registerBuiltinHandlers() {
         if (!state.is_object()) state = json::object();
         state["success"] = true;
         return state;
+    });
+    registerHostHandler("tray.getSnapshot", [this](const json&) -> json {
+        auto safeCall = [this](const std::string& method, const json& params = json::object()) -> json {
+            if (!hasHandler(method)) return json::object();
+            try {
+                return invokeHandler(method, params);
+            } catch (...) {
+                return json::object();
+            }
+        };
+        return {
+            {"success", true},
+            {"general", safeCall("general.getSettings")},
+            {"plugins", safeCall("plugins.getAll")},
+            {"hotkeys", safeCall("hotkey.getAll")},
+            {"updateState", safeCall("app.getUpdateState")},
+            {"gestureState", safeCall("gesture.getState")},
+            {"pinGroups", safeCall("capture.pinGroupControl", {{"action", "status"}})},
+            {"remoteSettings", safeCall("remote.getSettings")},
+        };
     });
     registerHostHandler("app.downloadUpdate", [](const json&) -> json {
         const bool started = UpdateChecker::instance().downloadUpdateAsync();

@@ -36,6 +36,7 @@ enum class ManagerFamily : uint8_t {
     Xyplorer,
     QDir,
     ModernThirdParty,
+    WinRar,
 };
 
 struct ScopedStaCom {
@@ -160,6 +161,70 @@ bool isDirectoryValidFast(const std::wstring& path) noexcept {
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+bool isArchiveExtensionFast(std::wstring_view path) noexcept {
+    const size_t sep = path.find_last_of(L"\\/");
+    const std::wstring_view name = (sep == std::wstring_view::npos) ? path : path.substr(sep + 1);
+    const size_t dot = name.rfind(L'.');
+    if (dot == std::wstring_view::npos || dot == 0 || dot + 1 >= name.size()) return false;
+    std::wstring ext(name.substr(dot));
+    for (auto& ch : ext) ch = static_cast<wchar_t>(std::towlower(ch));
+    static constexpr std::wstring_view kExts[] = {
+        L".rar", L".zip", L".7z", L".tar", L".gz", L".bz2", L".xz",
+        L".tgz", L".tbz2", L".txz", L".zst", L".iso", L".cab", L".jar",
+        L".arj", L".lzh", L".ace", L".uue", L".zipx", L".rev", L".001"
+    };
+    for (const auto& candidate : kExts) {
+        if (ext == candidate) return true;
+    }
+    return false;
+}
+
+std::wstring parentDirectoryOfPath(std::wstring path) {
+    while (path.size() > 3 && (path.back() == L'\\' || path.back() == L'/')) {
+        path.pop_back();
+    }
+    const size_t sep = path.find_last_of(L"\\/");
+    if (sep == std::wstring::npos || sep == 0) return {};
+    if (sep == 2 && std::iswalpha(path[0]) && path[1] == L':') {
+        return path.substr(0, 3);
+    }
+    return path.substr(0, sep);
+}
+
+std::wstring resolveValidDirectoryOrArchiveParent(const std::wstring& candidate) {
+    if (candidate.empty()) return {};
+    if (isDirectoryValidFast(candidate)) {
+        return candidate;
+    }
+    const bool isUnc = candidate.size() >= 4 && candidate[0] == L'\\' && candidate[1] == L'\\';
+    bool shouldDowngradeToParent = isArchiveExtensionFast(candidate);
+    if (!shouldDowngradeToParent && !isUnc) {
+        const DWORD attrs = GetFileAttributesW(candidate.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            shouldDowngradeToParent = true;
+        }
+    }
+    if (shouldDowngradeToParent) {
+        const std::wstring parent = parentDirectoryOfPath(candidate);
+        if (!parent.empty() && isDirectoryValidFast(parent)) {
+            return parent;
+        }
+    }
+    return {};
+}
+
+bool hasComboBoxAncestor(HWND hwnd) noexcept {
+    HWND cur = GetParent(hwnd);
+    for (int depth = 0; depth < 3 && cur; ++depth, cur = GetParent(cur)) {
+        wchar_t cls[32]{};
+        if (GetClassNameW(cur, cls, static_cast<int>(std::size(cls))) > 0 &&
+            (wcscmp(cls, L"ComboBox") == 0 || wcscmp(cls, L"ComboBoxEx32") == 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::wstring readWindowTextFast(HWND hwnd, size_t maxChars = MAX_PATH * 2) {
     if (!hwnd || !IsWindow(hwnd) || maxChars < 2) return {};
     std::wstring buf(maxChars, L'\0');
@@ -188,11 +253,15 @@ ManagerFamily classifyWindowFamily(HWND hwnd) noexcept {
     if (clsView == L"dopus.lister") {
         return ManagerFamily::DirectoryOpus;
     }
+    if (clsView == L"WinRarWindow") {
+        return ManagerFamily::WinRar;
+    }
     try {
         std::string proc = WinUtils::getProcessNameFromWindow(hwnd);
         if (proc.empty()) return ManagerFamily::None;
         std::transform(proc.begin(), proc.end(), proc.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (proc == "winrar.exe" && clsView != L"#32770") return ManagerFamily::WinRar;
         if (proc == "totalcmd.exe" || proc == "totalcmd64.exe") return ManagerFamily::TotalCommander;
         if (proc == "dopus.exe") return ManagerFamily::DirectoryOpus;
         if (proc == "xyplorer.exe") return ManagerFamily::Xyplorer;
@@ -318,6 +387,10 @@ std::string queryThirdPartyManagerFolder(HWND topHwnd, ManagerFamily family) {
                 isPreferred = (clsView == L"Edit");
                 isCandidate = isPreferred || clsView == L"ComboBox";
                 break;
+            case ManagerFamily::WinRar:
+                isPreferred = (clsView == L"Edit" && hasComboBoxAncestor(child));
+                isCandidate = isPreferred || clsView == L"Edit" || clsView == L"ComboBox" || clsView == L"ComboBoxEx32";
+                break;
             default:
                 break;
         }
@@ -325,13 +398,16 @@ std::string queryThirdPartyManagerFolder(HWND topHwnd, ManagerFamily family) {
 
         const std::wstring raw = readWindowTextFast(child);
         const std::wstring extracted = extractDirectoryPathFromText(raw);
-        if (!extracted.empty() && isDirectoryValidFast(extracted)) {
+        const std::wstring resolvedDir = (c->family == ManagerFamily::WinRar)
+            ? resolveValidDirectoryOrArchiveParent(extracted)
+            : (isDirectoryValidFast(extracted) ? extracted : std::wstring{});
+        if (!resolvedDir.empty()) {
             if (isPreferred && c->preferred.empty()) {
-                c->preferred = extracted;
+                c->preferred = resolvedDir;
                 return FALSE;
             }
             if (c->fallback.empty()) {
-                c->fallback = extracted;
+                c->fallback = resolvedDir;
             }
         }
         return TRUE;
@@ -344,8 +420,11 @@ std::string queryThirdPartyManagerFolder(HWND topHwnd, ManagerFamily family) {
 
     const std::wstring title = readWindowTextFast(topHwnd);
     const std::wstring fromTitle = extractDirectoryPathFromText(title);
-    if (!fromTitle.empty() && isDirectoryValidFast(fromTitle)) {
-        return normalizeFolderScopePath(fromTitle);
+    const std::wstring resolvedTitleDir = (family == ManagerFamily::WinRar)
+        ? resolveValidDirectoryOrArchiveParent(fromTitle)
+        : (isDirectoryValidFast(fromTitle) ? fromTitle : std::wstring{});
+    if (!resolvedTitleDir.empty()) {
+        return normalizeFolderScopePath(resolvedTitleDir);
     }
     return {};
 }

@@ -22,7 +22,8 @@ inline constexpr uint32_t kProtocolVersion = 4u;
 inline constexpr uint32_t kMaxOcrLines     = 100000u;
 inline constexpr uint32_t kMaxCharBoxes    = 100000u;
 inline constexpr uint32_t kStatusOk         = 0u;
-inline constexpr uint32_t kStatusStageEvent = 100u; // 可选前导慢路径阶段通知帧（常规快识别不发送）
+inline constexpr uint32_t kStatusStageEvent = 100u; // 可选前导慢路径阶段通知帧 / 心跳续期帧
+inline constexpr uint32_t kStageHeartbeat   = 0u;   // 纯续期心跳事件（不触发 UI 提示，仅重置单阶段等待超时）
 
 struct WireStageEvent {
     uint32_t stage = 0;
@@ -105,6 +106,13 @@ inline bool writeStageEvent(
     return worker::writeString(pipe, detail, overlappedHandle);
 }
 
+inline bool writeStageHeartbeat(
+    HANDLE pipe,
+    const std::string& detail,
+    bool overlappedHandle = false) {
+    return writeStageEvent(pipe, static_cast<OcrRecognitionStage>(kStageHeartbeat), 0u, detail, overlappedHandle);
+}
+
 inline bool writeOcrResults(
     HANDLE pipe,
     const std::vector<OcrResult>& lines,
@@ -173,25 +181,51 @@ inline bool readOcrResults(
     bool overlappedHandle = false,
     DWORD timeoutMs = INFINITE,
     HANDLE abortEvent = nullptr,
-    const OcrStageCallback& onStage = {}) {
+    const OcrStageCallback& onStage = {},
+    DWORD coldStartTimeoutMs = 0,
+    worker::PipeReadStatus* outReadStatus = nullptr) {
     outLines.clear();
     outStats = {};
     outActiveTier.clear();
+    if (outReadStatus) {
+        *outReadStatus = worker::PipeReadStatus::Ok;
+    }
+
+    auto setFailStatus = [&](worker::PipeReadStatus st) noexcept -> bool {
+        if (outReadStatus) {
+            *outReadStatus = st;
+        }
+        return false;
+    };
 
     ResponseHeader hdr{};
+    bool receivedAnyStage = false;
     while (true) {
-        if (!worker::readPod(pipe, hdr, overlappedHandle, timeoutMs, abortEvent)) return false;
+        DWORD waitMs = timeoutMs;
+        if (!receivedAnyStage && coldStartTimeoutMs > 0 && timeoutMs != INFINITE) {
+            waitMs = (std::max)(timeoutMs, coldStartTimeoutMs);
+        }
+        const worker::PipeReadStatus hdrSt = worker::readPodWithStatus(
+            pipe, hdr, overlappedHandle, waitMs, abortEvent);
+        if (hdrSt != worker::PipeReadStatus::Ok) {
+            return setFailStatus(hdrSt);
+        }
         if (hdr.magic != kProtocolMagic || hdr.version != kProtocolVersion) {
-            return false;
+            return setFailStatus(worker::PipeReadStatus::ErrorOrEof);
         }
         if (hdr.status == kStatusStageEvent) {
+            receivedAnyStage = true;
             WireStageEvent ev{};
             std::string detail;
-            if (!worker::readPod(pipe, ev, overlappedHandle, timeoutMs, abortEvent) ||
-                !worker::readString(pipe, detail, overlappedHandle, timeoutMs, abortEvent)) {
-                return false;
+            const worker::PipeReadStatus evSt = worker::readPodWithStatus(
+                pipe, ev, overlappedHandle, timeoutMs, abortEvent);
+            if (evSt != worker::PipeReadStatus::Ok) {
+                return setFailStatus(evSt);
             }
-            if (onStage) {
+            if (!worker::readString(pipe, detail, overlappedHandle, timeoutMs, abortEvent)) {
+                return setFailStatus(worker::PipeReadStatus::ErrorOrEof);
+            }
+            if (onStage && ev.stage != kStageHeartbeat) {
                 onStage(static_cast<OcrRecognitionStage>(ev.stage), ev.count, detail);
             }
             continue;
@@ -199,11 +233,13 @@ inline bool readOcrResults(
         break;
     }
     if (hdr.status != kStatusOk || hdr.lineCount > kMaxOcrLines) {
-        return false;
+        return setFailStatus(worker::PipeReadStatus::ErrorOrEof);
     }
 
     WireRunStats wireStats{};
-    if (!worker::readPod(pipe, wireStats, overlappedHandle, timeoutMs, abortEvent)) return false;
+    const worker::PipeReadStatus statsSt = worker::readPodWithStatus(
+        pipe, wireStats, overlappedHandle, timeoutMs, abortEvent);
+    if (statsSt != worker::PipeReadStatus::Ok) return setFailStatus(statsSt);
     outStats.totalMs = wireStats.totalMs;
     outStats.loadMs = wireStats.loadMs;
     outStats.detMs = wireStats.detMs;

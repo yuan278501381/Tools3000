@@ -55,12 +55,16 @@ namespace Constants {
     inline constexpr DWORD kPipeBufferBytes             = 256 * 1024;
     inline constexpr DWORD kPipeConnectTimeoutMs        = 15000;
     inline constexpr DWORD kWorkerGracefulExitWaitMs    = 4000;
-    inline constexpr int   kDefaultOcrWorkerSoftTrimSeconds = 45;   // 阶段 1: 闲置 45s 执行软修剪 (DXGI Trim + 工作集收缩)，保留已编译 DirectML Session
-    inline constexpr int   kDefaultOcrWorkerIdleSeconds     = 180;  // 阶段 2: 32GB+ 桌面机默认闲置 3 分钟优雅退出，物理+虚拟内存 100% 归零
-    inline constexpr int   kLowRamOrRdpOcrWorkerIdleSeconds = 60;   // <=16GB 物理内存或远程桌面会话缩减至 60s，1 分钟内彻底释放 DirectML 内存
-    inline constexpr uint64_t kLowRamOcrIdleThresholdBytes  = 16ULL * 1024ULL * 1024ULL * 1024ULL;
-    inline constexpr size_t kMaxDirectMlDetBuckets          = 1;    // DirectML GPU 检测画布桶严格单活互斥
-    inline constexpr size_t kMaxDirectMlRecBuckets          = 2;    // DirectML GPU 识别微批桶最多保留 2 个 LRU 热桶
+    inline constexpr int   kLowRamOcrWorkerSoftTrimSeconds  = 45;   // 低内存(<16GB)或 RDP 阶段 1 软修剪周期 45s
+    inline constexpr int   kDefaultOcrWorkerSoftTrimSeconds = 180;  // 阶段 1: >=16GB 物理机闲置 180s 后才执行软修剪 (DXGI Trim + 工作集收缩)，避免频繁换页
+    inline constexpr int   kDefaultOcrWorkerIdleSeconds     = 600;  // 阶段 2: 16GB 级桌面机默认闲置 10 分钟优雅退出，减少重复冷启与着色器重编
+    inline constexpr int   kHighRamOcrWorkerIdleSeconds     = 900;  // 阶段 2: 32GB+ 高配桌面机默认闲置 15 分钟优雅退出
+    inline constexpr int   kLowRamOrRdpOcrWorkerIdleSeconds = 120;  // <=10GB 物理内存或远程桌面会话缩减至 120s
+    inline constexpr uint64_t kLowRamOcrIdleThresholdBytes  = 10ULL * 1024ULL * 1024ULL * 1024ULL;
+    inline constexpr uint64_t kSoftTrimHighRamThresholdBytes = 14ULL * 1024ULL * 1024ULL * 1024ULL; // 16GB 物理机扣除硬件保留后约 15.x GiB
+    inline constexpr uint64_t kHighRamOcrIdleThresholdBytes = 28ULL * 1024ULL * 1024ULL * 1024ULL; // 32GB 物理机扣除硬件保留后约 31.x GiB
+    inline constexpr size_t kMaxDirectMlDetBuckets          = 2;    // DirectML GPU 检测画布桶保留 2 个 LRU 热桶，避免 960x640 与横屏 1280x1024 互踢抖动
+    inline constexpr size_t kMaxDirectMlRecBuckets          = 4;    // DirectML GPU 识别微批桶最多保留 4 个全部甜点桶，彻底消除多尺寸截图驱逐重编
     inline constexpr uint32_t kMaxIpcStringBytes        = 16u * 1024u * 1024u;
 } // namespace Constants
 
@@ -76,7 +80,21 @@ namespace Constants {
         (totalPhysMemoryBytes > 0 && totalPhysMemoryBytes <= Constants::kLowRamOcrIdleThresholdBytes)) {
         return Constants::kLowRamOrRdpOcrWorkerIdleSeconds;
     }
+    if (totalPhysMemoryBytes >= Constants::kHighRamOcrIdleThresholdBytes) {
+        return Constants::kHighRamOcrWorkerIdleSeconds;
+    }
     return Constants::kDefaultOcrWorkerIdleSeconds;
+}
+
+/// 根据硬件物理内存总量与远程桌面会话环境自适应解析阶段 1 软修剪延迟（>=16GB 机器延后至 180s）
+[[nodiscard]] inline constexpr int resolveAdaptiveOcrWorkerSoftTrimSeconds(
+    uint64_t totalPhysMemoryBytes,
+    bool isRemoteSession) noexcept {
+    if (isRemoteSession ||
+        (totalPhysMemoryBytes > 0 && totalPhysMemoryBytes < Constants::kSoftTrimHighRamThresholdBytes)) {
+        return Constants::kLowRamOcrWorkerSoftTrimSeconds;
+    }
+    return Constants::kDefaultOcrWorkerSoftTrimSeconds;
 }
 
 struct OcrWorkerIdleSchedule {

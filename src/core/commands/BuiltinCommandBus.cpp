@@ -8,6 +8,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/display/MonitorBrightnessController.h"
 #include "core/events/EventBus.h"
+#include "core/hotkey/KeyboardHook.h"
 #include "core/i18n/UiI18n.h"
 #include "core/ipc/WindowKitController.h"
 #include "core/logger/Logger.h"
@@ -75,6 +76,7 @@ INPUT makeCoreKeyInput(uint16_t vk, bool isUp) noexcept {
     in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
     in.ki.dwFlags = (isUp ? KEYEVENTF_KEYUP : 0u) |
                     (isExtendedVkCore(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
+    in.ki.dwExtraInfo = KeyboardHook::kInternalKeyboardExtraInfoTag;
     return in;
 }
 

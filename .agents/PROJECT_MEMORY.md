@@ -6,6 +6,36 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-16] 20 项社区高优 Issues 批量终局清零（截图/HDR/OCR离线直链导入/翻译/热键/oink/索引缓存/剪贴板去重/WinRAR/酷呆桌面/PPTX/在线更新原子事务/手势禁用/GPUI冷启与竞态）(`exp/ui-gpui`)
+- **1. 截图稳态、HDR 色调映射、历史持久化、贴图层级与独立阴影 (`#248`, `#221`, `#230`, `#240`, `#247`)**：
+  - `#248` Excel 按 F1 截图崩溃：`WindowElementDetector` 废除无上限 `FindAllBuildCache` 改用 `IUIAutomationTreeWalker`（限 160 节点 / 15ms 预算）并对 `excel.exe`/`et.exe`/`soffice.bin`（`XLMAIN`/`XLDESK`/`EXCEL7`）降级为客户区+视觉边缘探测；后台线程全包 `try/catch(...)` + 纯 C 风格 SEH `__try/__except`；`CaptureOverlay` 冻屏 DIB 封装为自定义 `cv::MatAllocator` 引用计数 `FrozenSurfaceLease` 彻底消灭并发 UAF；`OverlayUiaProvider` 全部 `noexcept` 包裹异常吞并；
+  - `#221` 截取 HDR/视频发白：`CaptureBackend` 新增按屏 `IDXGIOutput6` HDR 探测与 `DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL` 读取，SDR 屏零开销，HDR 屏经 `IDXGIOutput5::DuplicateOutput1` 采集 `R16G16B16A16_FLOAT` 表面执行 Filmic 色调映射转 sRGB，支持 HDR+SDR 混合多屏；
+  - `#230` 退出重启截图历史清空：`CaptureHistory` 落地 `<AppDataDir>/cache/capture_history/index.json` + 未另存快照原子缓存（120MB LRU 上限 + 线程池安全写盘 + 惰性加载自愈），配套设置项 `/capture/persistHistory`；
+  - `#240` + `#247` 贴图层级错乱与阴影独立开关：解耦悬停聚焦与 Z-Order 提升（`focusWindowPreserveZOrder` + `SWP_NOZORDER`），建立 `[悬浮工具栏] > [全部贴图本体] > [全部外扩投影/光环]` 双层池不变量，`PinZoomStage` 锚定原相对 Z 序；独立配置 `/capture/pinShowShadow`（与边框正交）并在贴图右键「旋转翻转与滤镜」子菜单补齐单张「显示阴影」勾选开关。
+- **2. OCR 提速自愈、全仓离线下载直链与本地导入、静默复制与划词翻译 (`#250`, `#228`, `#245`, `#220`)**：
+  - `#250` OCR 慢与 `0x103` 锁死 CPU：拆分冷启 90s 预算与单阶段 `kStageHeartbeat` 心跳续期；将永久 `m_safeCpuModeLatched` 升级为连续 2 次超时或真实崩溃才触发的 10 分钟自愈冷却期（UI 展示剩余冷却并支持一键 `ocr.resetSafeCpuMode`）；显式屏蔽 WARP (`0x1414`)/虚拟显卡/RDP，放宽 16GB+ 缓存桶（`det=2, rec=4`）与保活周期（10/15 分钟、软修剪 180s）；
+  - `#228` 全仓统一离线下载直链与本地导入：`DeepOcrEngineModel`（6 组 OCR 模型）与 `AiInpaintEngine`（MI-GAN v2）单一事实源暴露 `downloadManifest` 与 `importOfflineFiles`（支持 `.onnx`/目录/`.zip` 自动规范匹配、ONNX Protobuf/词典校验、IR 钳位原子归位热重载）；`ui_primitives.rs` 沉淀全域可复用原语 `offline_model_manifest_panel`，在「文本识别与翻译 -> 离线模型管理」全部下载卡挂载直链复制/打开/本地导入（报错时自动展开）；
+  - `#245` 静默复制完善：`SilentCopy` 强制写剪贴板忽略旧 `copyResult=false`、补齐空结果判空提示、动作流预设透传 `silent_copy` 覆盖、截图工具栏支持 `Shift+左键` 单次临时静默识字复制；
+  - `#220` 浏览器划词翻译与英译中：`EdgeFreeProvider` 持久化会话 Cookie，`AutoFree <-> Index-Translate` 打通双向免 Key 容灾闭环；修正 `textAlreadyInTargetLanguage` 汉字占比主导判定与消除双重目标语种解析；浮窗切语种/点 `⇄` 改为当次会话生效并自动解锁历史锁死的 `/translate/quickTargetLang`；`WinUtils::captureSelectedText` 升级为 UIA `TextPattern::GetSelection()` 优先 + 分阶段间隔 25ms 释键与剪贴板还原回退；`InPlaceTextReplacer` 正确识别浏览器只读 `UIA_DocumentControlTypeId` 自动降级浮窗。
+- **3. 热键 `Ctrl+Space`、跨机键鼠注入与搜索索引缓存持久化 (`#249`, `#234`, `#227`)**：
+  - `#249` `Ctrl+Space` 搜索热键：`HotkeyPolicy::shouldNativeCaptureHotkeyDown` 截获 `Ctrl+Space`/`Alt+Space` 早于 Windows IME，`settings_view.rs` 录制态消费按键强制 `cx.stop_propagation()`，`HotkeyManager` 强制交由 `WH_KEYBOARD_LL` 接管；
+  - `#234` oink 跨机键鼠双击 Ctrl：统一全仓内部 `SendInput` 魔术标签 `KeyboardHook::kInternalKeyboardExtraInfoTag = 0x54334B42u` (`"T3KB"`) 入口免疫自回环，热键与双击层默认放行外部非自身 `LLKHF_INJECTED`，打字/短语/统计层保持保守过滤；
+  - `#227` 搜索索引缓存 5 缺口：非 SCM 便携服务进程补齐 `WM_QUERYENDSESSION`/`WM_ENDSESSION` + `SetConsoleCtrlHandler` 停机落盘；支持 `--db-dir=` 与便携目录探测并用 `GetFinalPathNameByHandleW` 规范化真实物理路径（兼容 Scoop/OneDrive 重解析点）及补齐写盘失败日志；利用 `DbVolumeDirectoryV3::reserved2` 持久化 `UsnJournalID`；支持已完成卷子集先行落盘与全内存模式运行期定期游标压实。
+- **4. 剪贴板去重、WinRAR 路径同步、空格预览 PPTX + 酷呆桌面、手势禁用与便携标记在线更新 (`#246`, `#244`, `#236`, `#243`, `#229`, `#218`)**：
+  - `#246` 剪贴板去重置顶：`rust_clipboard` 彻底移除 `html_rel_path`/`rtf_rel_path` 参与文本哈希并归一化 `\r\n -> \n`，启动幂等合重存量重复项并清理孤儿 blob，新增 `t3k_clip_touch_item` 与设置项 `/clipboard/dedupEnabled`、`/clipboard/promoteOnPaste`；
+  - `#244` WinRAR 同步：新增 `DialogArchitecture::CustomExtractPathDialog`（豁免 `SysTabControl32` 误杀，强制安全非提交写入绝不发 `IDOK`），开放 `BrowseForFolder` 切窗同步，并将 `WinRarWindow` 纳入来源窗口追踪（压缩包路径自动取父目录）；
+  - `#236` 修正 `QuickLookPreviewHost.cpp:24` `kPreviewHandlerIidStr` 末两位 `f6 -> 6f` 恢复全套原生 Office 排版预览；
+  - `#243` 酷呆桌面兼容：补齐 `coodesker-x64.exe` / `_cls_desk_` / `_cls_shellbrowser_` 识别并前置 `CoodeskerQuickLookProvider` 防 `SWC_DESKTOP` 串台；新增 `QuickLookCompatPipeServer`（Medium 完整性 SDDL `S:(ML;;NW;;;ME)`，原版 `QuickLook.exe` 存在时礼貌退让）并在 `main.cpp` `WH_KEYBOARD_LL` 对酷呆接管桌面放行 `VK_SPACE`；
+  - `#229` 手势禁用/无动作：`ActionType::None = 5` 作为有效命中项遮蔽全局默认同编码手势并防形状容错误兜底，统一 `GestureEngine.cpp` 4 处查表正交语义，松手静默淡出不误弹右键菜单，GPUI 编辑器新增第 6 张可视化动作卡「禁用 / 无动作」；
+  - `#218` `.tools3000` 在线更新砖机：`UpdateChecker::isPortableDirectory()` 优先判定 Inno Setup 安装痕迹（正式安装目录含 `.tools3000` 仍走提权 `Setup.exe`）；真正便携版更新脚本升级为按需 UAC 提权 + 全套同目录进程/服务清场 + 两阶段 `.update_backup` 原子替换与异常自动回滚。
+- **5. GPUI 搜索竞态、冷启加速与终章渐隐修饰线 (`#232`, `#233`)**：
+  - `#232` 引入 `SearchVisibilityGate`（`search_desired_visible` + `search_toggle_epoch` + `coalesce_search_toggle_batch` 同帧双 toggle 折叠 + `window.on_next_frame` 首帧就绪揭幕）彻底封死极速连按 `Alt+Space` 竞态；
+  - `#233` 按内存档位差异化默认 GPUI 策略（`<=10GB: auto_exit`，`>=16GB: warm_standby` 永久 15ms 瞬弹），新增 `MessageBridge` 合并批量接口 `tray.getSnapshot`（7 RPC -> 1 次 `<1ms` 往返），`settings_view.rs` 升级为 `AsyncWakeFlag` 事件驱动唤醒，并缓存磁盘旋转属性消除重连 IOCTL；
+  - 沉淀 `closing_motto_banner` 左右对称 90° 同色相渐隐微光修饰线原语，完美还原关于页「世事纷繁，托盘清净。」落款美感。
+- **6. 全量门禁、实机端到端与虚拟机安装包验收**：
+  - C++ 7 大领域原生单测 **1,216 项全绿**（`Core` 229、`Gesture` 273、`Search` 130、`Dialog` 42、`Ui` 123、`Capture` 361、`Ocr` 51）+ Rust 全绿（`settings_model` 17/17、`gpui_host` 117/117、`rust_clipboard` 11/11，全 0 warnings）；
+  - `deploy_dist\` 全 13 枚产物 DigiCert TSA 2026 签名 13/13 `Valid`、无缓存打包实机冒烟 (`6.86s`) PASS、本机热部署 9/9 SHA-256 `MATCH=True`（运行日志 0 ERROR，`DEMAND_START` 契约守护）、5 张全 DPI (`2155×1665`) 终审截图零瑕疵；刷新带签名虚拟机安装包 `release_assets\Tools3000-v1.6.45-gpui-Setup.exe` (`45.21 MB`, SHA-256 `B88DDA92484BA332117426E4B6649B6999EDE0F2C8EEAD0E03E2107B7FA7DBE9`, Defender `%TEMP%` 实扫 `found no threats`) 与便携包 `release_assets\Tools3000-v1.6.45-gpui-win-x64-portable.zip` (`62.75 MB`)。
+
 ### [2026-12-16] 全仓 6 枚 Slint 窗零蓝条全覆盖、动作流与超级面板全链路修通、托盘单一事实源与关于页终章复刻 (`exp/ui-gpui`)
 - **1. 全仓 2 Crate / 6 枚 Slint 窗口 Win10 / Server 2019 / RDP 顶部蓝条全覆盖根治 (`src/clipboard_ui/src/{win32_host,ui_runtime}.rs`, `src/window_kit/src/{core/topology,ui_slint/mod}.rs`)**：
   - *全仓实证清单*：`ClipboardPopupWindow`（`clipboard_ui`）+ `QuickSwitchWindow`、`LayoutHubWindow`、`WorkspaceCaptureWindow`、`WorkspaceProgressWindow`、`WorkspaceHubWindow`（`window_kit`），总计 6 窗。

@@ -78,6 +78,10 @@ public:
 
     std::wstring getDbPath() const;
 
+    // 将目标快照路径的父目录经 GetFinalPathNameByHandleW 规范化为无符号链接/重解析点的真实物理路径
+    // （兼容 Scoop / OneDrive 目录重定向 / 企业漫游目录，同时阻断指向 %SystemRoot% 的不安全跳转）
+    static std::wstring canonicalizeSnapshotPath(const std::wstring& rawDbPath);
+
 private:
     mutable std::mutex m_pathMutex;
     std::mutex m_ioMutex;

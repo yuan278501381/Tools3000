@@ -92,7 +92,7 @@ private:
     cv::Mat m_editPinnedOriginalCleanBase;
     cv::Rect m_editPinnedInitialRect{};
     std::function<void(const cv::Mat& finalImage, ScrollFinishAction action, int frameCount)> m_editLongImageCallback;
-    HBITMAP m_frozenBitmap = nullptr;
+    std::shared_ptr<FrozenSurfaceLease> m_frozenSurface;
     std::shared_ptr<std::atomic<bool>> m_overlayAlive = std::make_shared<std::atomic<bool>>(true);
     bool m_inputIsolationActive = false;
 

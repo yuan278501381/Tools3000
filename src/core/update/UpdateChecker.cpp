@@ -2278,24 +2278,67 @@ void UpdateChecker::onSettingsChanged(bool checkUpdatesEnabled, bool autoDownloa
     }
 }
 
+bool UpdateChecker::isInnoInstalledDirectory(const std::filesystem::path& exeDir) noexcept {
+    try {
+        if (exeDir.empty()) return false;
+        std::error_code ec;
+        if (std::filesystem::exists(exeDir / L"unins000.exe", ec) ||
+            std::filesystem::exists(exeDir / L"unins000.dat", ec)) {
+            return true;
+        }
+        if (hasInnoInstallerMarkerInRegistry(exeDir)) {
+            return true;
+        }
+    } catch (...) {
+    }
+    return false;
+}
+
+bool UpdateChecker::canWriteToDirectory(const std::filesystem::path& dir) noexcept {
+    try {
+        if (dir.empty()) return false;
+        std::error_code ec;
+        if (!std::filesystem::is_directory(dir, ec)) return false;
+        const std::wstring probeName =
+            L".t3k_write_probe_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+            std::to_wstring(GetTickCount64()) + L".tmp";
+        const std::filesystem::path probePath = dir / probeName;
+        HANDLE hFile = CreateFileW(
+            probePath.c_str(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,
+            nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        CloseHandle(hFile);
+        return true;
+    } catch (...) {
+    }
+    return false;
+}
+
 bool UpdateChecker::isPortableDirectory(const std::filesystem::path& exeDir) noexcept {
     try {
         if (exeDir.empty()) return false;
         std::error_code ec;
-        // 1. 显式便携标记或便携数据目录（与 WinUtils::isPortableMode 单一事实源完全对齐）
+
+        // 1. 最高优先级正交解耦：Inno Setup 正式安装目录必然包含 unins000.exe/unins000.dat
+        //    或在卸载注册表中精确匹配 InstallLocation。即使安装目录内新建了 .tools3000 / data
+        //    作为本地便携数据目录，在线更新通道仍必须坚定走 Setup.exe（提权安装 + SCM 停服 +
+        //    [InstallDelete] 清理旧文件，同时天然保留 .tools3000 用户数据），彻底根绝砖机风险！
+        if (isInnoInstalledDirectory(exeDir)) {
+            return false;
+        }
+
+        // 2. 显式便携标记或便携数据目录（非 Inno 安装目录）
         if (std::filesystem::exists(exeDir / L"portable.flag", ec)) return true;
         if (std::filesystem::is_directory(exeDir / L".tools3000", ec)) return true;
         if (std::filesystem::is_directory(exeDir / L"data", ec)) return true;
         if (std::filesystem::is_directory(exeDir / L"portable_data", ec)) return true;
-
-        // 2. Inno Setup 正式安装目录必然包含 unins000.exe/unins000.dat 或在卸载注册表中精确匹配 InstallLocation
-        if (std::filesystem::exists(exeDir / L"unins000.exe", ec) ||
-            std::filesystem::exists(exeDir / L"unins000.dat", ec)) {
-            return false;
-        }
-        if (hasInnoInstallerMarkerInRegistry(exeDir)) {
-            return false;
-        }
 
         // 3. 既非 Inno Setup 安装目录也无卸载器：判定为绿色解压便携版，杜绝自动更新误走 Setup.exe 安装出重复副本
         return true;
@@ -2344,7 +2387,7 @@ std::wstring UpdateChecker::buildPortableUpdaterScript(
     const std::wstring relaunchLit = relaunchAfterUpdate ? L"$true" : L"$false";
 
     std::wstring script;
-    script.reserve(4096);
+    script.reserve(9216);
     script += L"$ErrorActionPreference = 'Stop'\r\n";
     script += L"$zipPath = '" + zipEsc + L"'\r\n";
     script += L"$targetDir = '" + targetEsc + L"'\r\n";
@@ -2364,9 +2407,58 @@ function Write-UpdLog([string]$msg) {
     } catch {}
 }
 
+$protectedTopDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($d in @('.tools3000', 'data', 'portable_data', 'config', 'logs', 'screenshots', 'recordings', 'clipboard', 'updates')) {
+    [void]$protectedTopDirs.Add($d)
+}
+
+$protectedTopFiles = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($pf in @('portable.flag', 'unins000.exe', 'unins000.dat')) {
+    [void]$protectedTopFiles.Add($pf)
+}
+
+function Test-IsProtectedTopEntry([string]$entryName, [bool]$isDir) {
+    if ([string]::IsNullOrWhiteSpace($entryName)) { return $true }
+    if ($entryName.StartsWith('.update_backup_', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($isDir) { return $protectedTopDirs.Contains($entryName) }
+    return $protectedTopFiles.Contains($entryName)
+}
+
+function Get-ProcessesInTargetDir([string]$normTarget, [string[]]$names) {
+    $matched = @{}
+    foreach ($name in $names) {
+        foreach ($p in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
+            try {
+                $modPath = $p.MainModule.FileName
+                if ($modPath -and $modPath.StartsWith($normTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $matched[$p.Id] = $p
+                }
+            } catch {}
+        }
+    }
+    try {
+        $cimProcs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.ExecutablePath -and $_.ExecutablePath.StartsWith($normTarget, [System.StringComparison]::OrdinalIgnoreCase)
+        })
+        foreach ($cp in $cimProcs) {
+            $procId = [int]$cp.ProcessId
+            if ($procId -gt 0 -and $procId -ne $PID -and -not $matched.ContainsKey($procId)) {
+                $pObj = Get-Process -Id $procId -ErrorAction SilentlyContinue
+                if ($pObj) { $matched[$procId] = $pObj }
+            }
+        }
+    } catch {}
+    return @($matched.Values)
+}
+
 $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ("Tools3000_PortableStage_" + $PID + "_" + [DateTime]::UtcNow.Ticks)
+$backupName = ".update_backup_" + [DateTime]::UtcNow.ToString("yyyyMMddHHmmss") + "_" + $PID
+$backupDir = Join-Path $targetDir $backupName
+$backupCreated = $false
+$committed = $false
+
 try {
-    Write-UpdLog "[INFO] Portable in-place update started: zip=$zipPath target=$targetDir parentPid=$parentPid"
+    Write-UpdLog "[INFO] Portable transactional update started: zip=$zipPath target=$targetDir parentPid=$parentPid"
     if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
         throw "Portable ZIP not found: $zipPath"
     }
@@ -2374,31 +2466,83 @@ try {
         throw "Target directory not found: $targetDir"
     }
 
-    # 1. Wait gracefully for parent Tools3000.exe process to exit
+    $normTarget = [System.IO.Path]::GetFullPath($targetDir).TrimEnd('\') + '\'
+
+    # 1. Wait gracefully for parent Tools3000.exe process to exit (force stop on timeout)
     if ($parentPid -gt 0) {
-        $deadline = [DateTime]::UtcNow.AddSeconds(20)
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
         while ([DateTime]::UtcNow -lt $deadline) {
             $proc = Get-Process -Id $parentPid -ErrorAction SilentlyContinue
             if (-not $proc) { break }
             Start-Sleep -Milliseconds 150
         }
-        Write-UpdLog "[INFO] Parent process exited or wait finished."
+        $stillParent = Get-Process -Id $parentPid -ErrorAction SilentlyContinue
+        if ($stillParent) {
+            Write-UpdLog "[WARN] Parent process $parentPid did not exit within 15s, terminating..."
+            try { [void]$stillParent.CloseMainWindow() } catch {}
+            Start-Sleep -Milliseconds 500
+            Stop-Process -Id $parentPid -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 300
+        } else {
+            Write-UpdLog "[INFO] Parent process exited cleanly."
+        }
     }
 
-    # 2. Stop portable isolated service running strictly inside targetDir (never touch SCM service elsewhere)
-    $normTarget = [System.IO.Path]::GetFullPath($targetDir).TrimEnd('\') + '\'
-    foreach ($svcProc in @(Get-Process -Name 'Tools3000_Service' -ErrorAction SilentlyContinue)) {
-        try {
-            $svcPath = $svcProc.MainModule.FileName
-            if ($svcPath -and $svcPath.StartsWith($normTarget, [System.StringComparison]::OrdinalIgnoreCase)) {
-                Write-UpdLog "[INFO] Stopping portable service inside targetDir: pid=$($svcProc.Id)"
-                Stop-Process -Id $svcProc.Id -Force -ErrorAction SilentlyContinue
-                Start-Sleep -Milliseconds 200
+    # 2. Stop Tools3000_SearchService SCM service if it points to targetDir
+    try {
+        $svc = Get-Service -Name 'Tools3000_SearchService' -ErrorAction SilentlyContinue
+        if ($svc -and $svc.Status -ne 'Stopped') {
+            $svcQc = (& sc.exe qc Tools3000_SearchService 2>$null) -join "`n"
+            if ($svcQc -and $svcQc.IndexOf($targetDir.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                Write-UpdLog "[INFO] Stopping SCM service Tools3000_SearchService pointing to targetDir..."
+                & sc.exe stop Tools3000_SearchService | Out-Null
+                $svcDeadline = [DateTime]::UtcNow.AddSeconds(8)
+                while ([DateTime]::UtcNow -lt $svcDeadline) {
+                    $curSvc = Get-Service -Name 'Tools3000_SearchService' -ErrorAction SilentlyContinue
+                    if (-not $curSvc -or $curSvc.Status -eq 'Stopped') { break }
+                    Start-Sleep -Milliseconds 200
+                }
             }
-        } catch {}
+        }
+    } catch {
+        Write-UpdLog "[WARN] SCM service check/stop warning: $($_.Exception.Message)"
     }
 
-    # 3. Extract verified portable ZIP to isolated staging folder and validate payload
+    # 3. Stop all Tools3000 companion processes strictly inside targetDir (graceful then force)
+    $companionNames = @(
+        'Tools3000',
+        'Tools3000_GpuiHost',
+        'Tools3000_UiHost',
+        'Tools3000_Service',
+        'Tools3000_WindowKit',
+        'Tools3000_Picasa_Viewer'
+    )
+    $inDirProcs = Get-ProcessesInTargetDir $normTarget $companionNames
+    if ($inDirProcs.Count -gt 0) {
+        foreach ($p in $inDirProcs) {
+            Write-UpdLog "[INFO] Requesting graceful close for targetDir process: $($p.ProcessName) (pid=$($p.Id))"
+            try { [void]$p.CloseMainWindow() } catch {}
+        }
+        $graceDeadline = [DateTime]::UtcNow.AddMilliseconds(2500)
+        while ([DateTime]::UtcNow -lt $graceDeadline) {
+            $alive = Get-ProcessesInTargetDir $normTarget $companionNames
+            if ($alive.Count -eq 0) { break }
+            Start-Sleep -Milliseconds 150
+        }
+        $remaining = Get-ProcessesInTargetDir $normTarget $companionNames
+        foreach ($p in $remaining) {
+            Write-UpdLog "[WARN] Force stopping remaining targetDir process: $($p.ProcessName) (pid=$($p.Id))"
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        }
+        $killDeadline = [DateTime]::UtcNow.AddSeconds(3)
+        while ([DateTime]::UtcNow -lt $killDeadline) {
+            $aliveAfter = Get-ProcessesInTargetDir $normTarget $companionNames
+            if ($aliveAfter.Count -eq 0) { break }
+            Start-Sleep -Milliseconds 150
+        }
+    }
+
+    # 4. Extract verified portable ZIP to isolated staging folder and validate payload
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $stageDir)
     $payloadRoot = $stageDir
@@ -2408,25 +2552,59 @@ try {
             $payloadRoot = $subDirs[0].FullName
         }
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $payloadRoot 'Tools3000.exe') -PathType Leaf)) {
-        throw "Invalid portable package: Tools3000.exe missing in extracted archive"
+    $stagedExePath = Join-Path $payloadRoot 'Tools3000.exe'
+    if (-not (Test-Path -LiteralPath $stagedExePath -PathType Leaf) -or (Get-Item -LiteralPath $stagedExePath).Length -le 0) {
+        throw "Invalid portable package: Tools3000.exe missing or empty in extracted archive"
     }
-
-    # 4. In-place atomic-style copy while strictly preserving all user portable data directories
-    $protectedTopDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($d in @('.tools3000', 'data', 'portable_data', 'config', 'logs', 'screenshots', 'recordings', 'clipboard', 'updates')) {
-        [void]$protectedTopDirs.Add($d)
-    }
+    $stagedCorePath = Join-Path $payloadRoot 'Tools3000Core.dll'
+    $payloadHasCoreDll = Test-Path -LiteralPath $stagedCorePath -PathType Leaf
 
     $rootFull = [System.IO.Path]::GetFullPath($payloadRoot).TrimEnd('\') + '\'
-    $allFiles = @(Get-ChildItem -LiteralPath $payloadRoot -Recurse -File)
-    $copiedCount = 0
-    foreach ($f in $allFiles) {
+    $payloadFiles = @()
+    $payloadRelSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($f in @(Get-ChildItem -LiteralPath $payloadRoot -Recurse -File)) {
         $rel = $f.FullName.Substring($rootFull.Length)
         $firstSeg = ($rel -split '[\\/]')[0]
-        if ($protectedTopDirs.Contains($firstSeg)) {
+        if (Test-IsProtectedTopEntry $firstSeg $true) {
             continue
         }
+        if ($firstSeg.Equals('unins000.exe', [System.StringComparison]::OrdinalIgnoreCase) -or
+            $firstSeg.Equals('unins000.dat', [System.StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+        $payloadFiles += $f
+        [void]$payloadRelSet.Add(($rel -replace '/', '\'))
+    }
+    if ($payloadFiles.Count -eq 0) {
+        throw "Invalid portable package: no deployable files found in extracted archive"
+    }
+
+    # 5. Phase 1 (Transactional Backup): move existing app binaries/resources into .update_backup_<ts>
+    #    Strictly never touches .tools3000 / data / portable_data or other protected user directories.
+    New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+    $backupCreated = $true
+    $existingTopItems = @(Get-ChildItem -LiteralPath $targetDir -Force)
+    foreach ($item in $existingTopItems) {
+        if (Test-IsProtectedTopEntry $item.Name $item.PSIsContainer) {
+            continue
+        }
+        $backupDest = Join-Path $backupDir $item.Name
+        for ($attempt = 1; $attempt -le 8; $attempt++) {
+            try {
+                Move-Item -LiteralPath $item.FullName -Destination $backupDest -Force
+                break
+            } catch {
+                if ($attempt -eq 8) { throw }
+                Start-Sleep -Milliseconds 300
+            }
+        }
+    }
+    Write-UpdLog "[INFO] Phase 1 backup completed into $backupDir"
+
+    # 6. Phase 2 (Transactional Write + Verification): copy new payload and verify core binaries
+    $copiedCount = 0
+    foreach ($f in $payloadFiles) {
+        $rel = $f.FullName.Substring($rootFull.Length)
         $destFile = Join-Path $targetDir $rel
         $destParent = Split-Path -Parent $destFile
         if ($destParent -and -not (Test-Path -LiteralPath $destParent)) {
@@ -2446,23 +2624,83 @@ try {
         if ($copied) { $copiedCount++ }
     }
 
-    # 5. Guarantee portable.flag stays present so subsequent updates always stay in portable mode
+    # Verify core executables/DLLs landed intact before committing transaction
+    $destExePath = Join-Path $targetDir 'Tools3000.exe'
+    $srcExeLen = (Get-Item -LiteralPath $stagedExePath).Length
+    if (-not (Test-Path -LiteralPath $destExePath -PathType Leaf) -or (Get-Item -LiteralPath $destExePath).Length -ne $srcExeLen) {
+        throw "Integrity check failed: Tools3000.exe missing or truncated after copy"
+    }
+    if ($payloadHasCoreDll) {
+        $destCorePath = Join-Path $targetDir 'Tools3000Core.dll'
+        $srcCoreLen = (Get-Item -LiteralPath $stagedCorePath).Length
+        if (-not (Test-Path -LiteralPath $destCorePath -PathType Leaf) -or (Get-Item -LiteralPath $destCorePath).Length -ne $srcCoreLen) {
+            throw "Integrity check failed: Tools3000Core.dll missing or truncated after copy"
+        }
+    }
+
+    # Guarantee portable.flag stays present so subsequent updates stay in portable mode
     $flagPath = Join-Path $targetDir 'portable.flag'
     if (-not (Test-Path -LiteralPath $flagPath -PathType Leaf)) {
         [System.IO.File]::WriteAllText($flagPath, "Tools3000 Portable Edition", (New-Object System.Text.UTF8Encoding($false)))
     }
-    Write-UpdLog "[OK] Portable update copied $copiedCount files into $targetDir"
 
-    # 6. Relaunch updated Tools3000.exe from the exact original portable path
+    # 7. Commit transaction: mark committed, clean backup and any legacy obsolete binaries not in new payload
+    $committed = $true
+    Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+
+    foreach ($obsoleteRel in @('Tools3000_UiHost.exe', 'Tools3000_NativeUi.dll')) {
+        if (-not $payloadRelSet.Contains($obsoleteRel)) {
+            $obsPath = Join-Path $targetDir $obsoleteRel
+            if (Test-Path -LiteralPath $obsPath -PathType Leaf) {
+                Remove-Item -LiteralPath $obsPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    foreach ($pluginDir in @($targetDir, (Join-Path $targetDir 'plugins'))) {
+        if (Test-Path -LiteralPath $pluginDir -PathType Container) {
+            foreach ($pf in @(Get-ChildItem -LiteralPath $pluginDir -Filter 'Plugin_*.dll' -File -ErrorAction SilentlyContinue)) {
+                $relCheck = $pf.FullName.Substring($normTarget.Length)
+                if (-not $payloadRelSet.Contains($relCheck)) {
+                    Remove-Item -LiteralPath $pf.FullName -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    }
+
+    Write-UpdLog "[OK] Portable transactional update committed ($copiedCount files) into $targetDir"
+
+    # 8. Relaunch updated Tools3000.exe from the exact original portable path
     if ($relaunch) {
-        $exePath = Join-Path $targetDir 'Tools3000.exe'
-        if (Test-Path -LiteralPath $exePath -PathType Leaf) {
-            Start-Process -FilePath $exePath -WorkingDirectory $targetDir
-            Write-UpdLog "[OK] Relaunched updated portable binary: $exePath"
+        if (Test-Path -LiteralPath $destExePath -PathType Leaf) {
+            Start-Process -FilePath $destExePath -WorkingDirectory $targetDir
+            Write-UpdLog "[OK] Relaunched updated portable binary: $destExePath"
         }
     }
 } catch {
     Write-UpdLog "[ERROR] Portable update failed: $($_.Exception.Message)"
+    if ($backupCreated -and -not $committed -and (Test-Path -LiteralPath $backupDir -PathType Container)) {
+        Write-UpdLog "[WARN] Rolling back targetDir from backup: $backupDir"
+        try {
+            foreach ($partial in @(Get-ChildItem -LiteralPath $targetDir -Force -ErrorAction SilentlyContinue)) {
+                if (Test-IsProtectedTopEntry $partial.Name $partial.PSIsContainer) {
+                    continue
+                }
+                Remove-Item -LiteralPath $partial.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            foreach ($orig in @(Get-ChildItem -LiteralPath $backupDir -Force -ErrorAction SilentlyContinue)) {
+                $restoreDest = Join-Path $targetDir $orig.Name
+                try {
+                    Move-Item -LiteralPath $orig.FullName -Destination $restoreDest -Force
+                } catch {
+                    Copy-Item -LiteralPath $orig.FullName -Destination $restoreDest -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+            Write-UpdLog "[OK] Rollback completed; previous working installation restored."
+        } catch {
+            Write-UpdLog "[ERROR] Rollback encountered an error (backup preserved at $backupDir): $($_.Exception.Message)"
+        }
+    }
     if ($relaunch -and (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
         try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"' + $zipPath + '"') } catch {}
     }
@@ -2519,9 +2757,41 @@ bool UpdateChecker::launchPortableInPlaceUpdater(
     }
 
     const std::wstring psExe = resolvePowerShellExecutable();
-    std::wstring cmdLine =
-        L"\"" + psExe + L"\" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" +
+    const std::wstring psArgs =
+        L"-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" +
         scriptPath.wstring() + L"\"";
+
+    // 若目标目录当前无直接写入权限且未提权（如便携版放置于 Program Files），自动经 UAC runas 提权运行更新脚本
+    const bool needElevation = !WinUtils::isCurrentProcessElevated() && !canWriteToDirectory(targetDir);
+    if (needElevation) {
+        LOG_INFO("UpdateChecker: portable target directory requires elevation, launching updater via runas");
+        const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        const bool needUninit = SUCCEEDED(comHr);
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+        sei.lpVerb = L"runas";
+        sei.lpFile = psExe.c_str();
+        sei.lpParameters = psArgs.c_str();
+        sei.lpDirectory = scriptDir.wstring().c_str();
+        sei.nShow = SW_HIDE;
+        const BOOL elevatedOk = ShellExecuteExW(&sei);
+        const DWORD elevErr = elevatedOk ? ERROR_SUCCESS : GetLastError();
+        if (sei.hProcess) {
+            CloseHandle(sei.hProcess);
+        }
+        if (needUninit) {
+            CoUninitialize();
+        }
+        if (!elevatedOk) {
+            outError = (elevErr == ERROR_CANCELLED) ? "elevation_cancelled" : "launch_failed";
+            std::filesystem::remove(scriptPath, ec);
+            return false;
+        }
+        return true;
+    }
+
+    std::wstring cmdLine = L"\"" + psExe + L"\" " + psArgs;
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -2608,7 +2878,11 @@ bool UpdateChecker::installDownloadedUpdate(std::string& outError) {
     const std::wstring extW = canonTarget.extension().wstring();
     const bool isZipExt = (_wcsicmp(extW.c_str(), L".zip") == 0);
     const bool isExeExt = (_wcsicmp(extW.c_str(), L".exe") == 0);
-    if (portableMode || isZipExt) {
+    // 严格按下载资产真实扩展名路由执行路径，彻底杜绝把 .exe 误喂给 ZIP 解压器或把 .zip 误当安装器执行
+    if (isZipExt) {
+        if (!portableMode) {
+            LOG_WARN("UpdateChecker: downloaded asset is .zip while portableMode=false; routing strictly by .zip extension");
+        }
         const auto currentExeDir = WinUtils::getExeDirectory();
         if (!launchPortableInPlaceUpdater(
                 canonTarget, currentExeDir, static_cast<uint32_t>(GetCurrentProcessId()),
@@ -2627,6 +2901,9 @@ bool UpdateChecker::installDownloadedUpdate(std::string& outError) {
     if (!isExeExt) {
         outError = "unsupported_asset";
         return false;
+    }
+    if (portableMode) {
+        LOG_WARN("UpdateChecker: downloaded asset is .exe while portableMode=true; routing strictly to installer");
     }
 
     const std::wstring installerParams = buildInstallerParametersForDir(WinUtils::getExeDirectory());

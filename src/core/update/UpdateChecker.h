@@ -227,6 +227,8 @@ public:
     static std::string buildStandardReleaseAssetName(std::string_view version, bool portableMode, bool arm64);
     static std::string extractExpectedSha256ForAsset(std::string_view sha256SumsBody, std::string_view assetName);
     static std::string formatReleaseNotesSummary(std::string_view rawNotes, size_t maxBytes = 600);
+    static bool isInnoInstalledDirectory(const std::filesystem::path& exeDir) noexcept;
+    static bool canWriteToDirectory(const std::filesystem::path& dir) noexcept;
     static bool isPortableDirectory(const std::filesystem::path& exeDir) noexcept;
     static std::wstring buildInstallerParameters();
     static std::wstring buildInstallerParametersForDir(const std::filesystem::path& installDir);

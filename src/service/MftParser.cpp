@@ -170,9 +170,50 @@ struct ScopedScanPhaseGuard {
     ScopedScanPhaseGuard& operator=(const ScopedScanPhaseGuard&) = delete;
 };
 
+// 线程安全的每解析器 UsnJournalID 侧表（避免改动 MftParser.h 布局，同时精准持久化与核验 Journal 重建）
+struct ParserJournalIdEntry {
+    uint64_t liveJournalId = 0;
+    uint64_t snapshotJournalId = 0;
+};
+std::mutex g_ParserJournalIdMutex;
+std::unordered_map<const MftParser*, ParserJournalIdEntry> g_ParserJournalIds;
+
+void setParserLiveJournalId(const MftParser* parser, uint64_t journalId) noexcept {
+    if (!parser) return;
+    std::lock_guard<std::mutex> lock(g_ParserJournalIdMutex);
+    g_ParserJournalIds[parser].liveJournalId = journalId;
+}
+
+void setParserSnapshotJournalId(const MftParser* parser, uint64_t journalId) noexcept {
+    if (!parser) return;
+    std::lock_guard<std::mutex> lock(g_ParserJournalIdMutex);
+    g_ParserJournalIds[parser].snapshotJournalId = journalId;
+}
+
+uint64_t getParserSnapshotJournalId(const MftParser* parser) noexcept {
+    if (!parser) return 0ULL;
+    std::lock_guard<std::mutex> lock(g_ParserJournalIdMutex);
+    const auto it = g_ParserJournalIds.find(parser);
+    return (it != g_ParserJournalIds.end()) ? it->second.snapshotJournalId : 0ULL;
+}
+
+void resetParserJournalIdState(const MftParser* parser) noexcept {
+    if (!parser) return;
+    std::lock_guard<std::mutex> lock(g_ParserJournalIdMutex);
+    g_ParserJournalIds.erase(parser);
+}
+
 }  // namespace
 
 namespace tools3000::service {
+
+uint64_t getMftParserUsnJournalId(const MftParser* parser) noexcept {
+    if (!parser) return 0ULL;
+    std::lock_guard<std::mutex> lock(g_ParserJournalIdMutex);
+    const auto it = g_ParserJournalIds.find(parser);
+    if (it == g_ParserJournalIds.end()) return 0ULL;
+    return (it->second.liveJournalId != 0ULL) ? it->second.liveJournalId : it->second.snapshotJournalId;
+}
 
 bool parseUsnRecord(const BYTE* pBytes, DWORD remainingBytes, ParsedUsnRecord& out) noexcept {
     if (!pBytes || remainingBytes < sizeof(USN_RECORD_COMMON_HEADER)) {
@@ -428,6 +469,7 @@ MftParser::~MftParser() {
     if (m_hVolume != INVALID_HANDLE_VALUE) {
         CloseHandle(m_hVolume);
     }
+    resetParserJournalIdState(this);
 }
 
 size_t MftParser::getFileCount() const {
@@ -1084,6 +1126,7 @@ bool MftParser::isDriveRotationalDisk(char driveLetter) noexcept {
 
 bool MftParser::Initialize(char driveLetter) {
     resetStopRequest();
+    resetParserJournalIdState(this);
     m_InitialScanDone.store(false, std::memory_order_release);
     m_DriveLetter = driveLetter;
     m_Store.setDriveLetter(driveLetter);
@@ -1167,6 +1210,7 @@ bool MftParser::QueryUsnJournal() {
     }
     std::lock_guard<std::mutex> usnLock(m_UsnMutex);
     m_UsnJournalData = localData;
+    setParserLiveJournalId(this, static_cast<uint64_t>(localData.UsnJournalID));
     return true;
 }
 
@@ -1339,9 +1383,11 @@ void MftParser::EnumerateFiles() {
     }
     QueryUsnJournal();
     USN enumHighUsn = 0;
+    uint64_t enumJournalId = 0;
     {
         std::lock_guard<std::mutex> usnLock(m_UsnMutex);
         enumHighUsn = m_UsnJournalData.NextUsn;
+        enumJournalId = static_cast<uint64_t>(m_UsnJournalData.UsnJournalID);
     }
     MFT_ENUM_DATA_V0 med;
     med.StartFileReferenceNumber = 0;
@@ -1416,6 +1462,7 @@ void MftParser::EnumerateFiles() {
     }
     if (completedFullScan) {
         m_CurrentUsn.store(static_cast<uint64_t>(enumHighUsn), std::memory_order_release);
+        setParserSnapshotJournalId(this, enumJournalId);
     }
     m_IndexGeneration.fetch_add(1, std::memory_order_release);
     spdlog::info("Drive {}: MFT enumeration completed. Indexed {} files ({} MB records+names, {} B/file)",
@@ -1564,6 +1611,7 @@ bool MftParser::importSnapshot(const SnapshotProducer& next, size_t expectedReco
         std::lock_guard<std::mutex> usnLock(m_UsnMutex);
         m_UsnJournalData.NextUsn = static_cast<USN>(lastUsn);
     }
+    setParserSnapshotJournalId(this, 0ULL);
     m_CurrentUsn.store(lastUsn, std::memory_order_release);
     m_IndexGeneration.fetch_add(1, std::memory_order_release);
     return true;
@@ -1595,6 +1643,7 @@ bool MftParser::attachMappedBaseline(tools3000::service::MappedVolumeBaseline ba
     }
 
     ScopedScanPhaseGuard phaseGuard(m_ScanPhase, ScanPhase::LoadingSnapshot);
+    const uint64_t savedJournalId = baseline.usnJournalId();
     const uint64_t expectedCount = baseline.recordCount;
     m_ScannedRecords.store(expectedCount, std::memory_order_release);
     m_EstimatedRecords.store(expectedCount, std::memory_order_release);
@@ -1620,6 +1669,7 @@ bool MftParser::attachMappedBaseline(tools3000::service::MappedVolumeBaseline ba
         std::lock_guard<std::mutex> usnLock(m_UsnMutex);
         m_UsnJournalData.NextUsn = static_cast<USN>(lastUsn);
     }
+    setParserSnapshotJournalId(this, savedJournalId);
     m_CurrentUsn.store(lastUsn, std::memory_order_release);
     m_IndexGeneration.fetch_add(1, std::memory_order_release);
     return true;
@@ -1644,9 +1694,13 @@ bool MftParser::trySwapMappedBaselineAfterSave(tools3000::service::MappedVolumeB
         outNeedsUsnCatchUp = true;
     }
 
+    const uint64_t swappedJournalId = baseline.usnJournalId();
     if (!m_Store.attachMappedBaseline(std::move(baseline))) {
         outNeedsUsnCatchUp = false;
         return false;
+    }
+    if (swappedJournalId != 0ULL) {
+        setParserSnapshotJournalId(this, swappedJournalId);
     }
     m_Store.setDriveLetter(m_DriveLetter ? m_DriveLetter : m_Store.driveLetter());
     m_FileCount.store(m_Store.size(), std::memory_order_release);
@@ -1702,6 +1756,17 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
         lowestValidUsn = m_UsnJournalData.LowestValidUsn;
         nextUsn = m_UsnJournalData.NextUsn;
         usnJournalId = m_UsnJournalData.UsnJournalID;
+    }
+
+    const uint64_t savedJournalId = getParserSnapshotJournalId(this);
+    const uint64_t currentJournalId = static_cast<uint64_t>(usnJournalId);
+    if (tools3000::service::shouldRebuildForUsnJournalIdMismatch(savedJournalId, currentJournalId)) {
+        spdlog::warn(
+            "USN journal ID mismatch on drive {}: (saved=0x{:X}, current=0x{:X}), triggering full rebuild",
+            m_DriveLetter, savedJournalId, currentJournalId);
+        EnumerateFiles();
+        m_RescannedDuringCatchUp.store(true, std::memory_order_release);
+        return true;
     }
 
     const auto startUsn = static_cast<USN>(fromUsn);
@@ -1947,5 +2012,6 @@ bool MftParser::catchUpUsnJournal(uint64_t fromUsn) {
         m_CachedExcludePatterns.clear();
     }
 
+    setParserSnapshotJournalId(this, currentJournalId);
     return true;
 }

@@ -2,6 +2,7 @@
 // model.rs — 剪贴板历史条目/收藏分组模型、颜色识别与零依赖安全 JSON 序列化
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::borrow::Cow;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_PREVIEW_CHARS: usize = 320;
@@ -189,6 +190,35 @@ pub fn fnv1a_128_hex(data: &[u8]) -> String {
         hash = hash.wrapping_mul(PRIME);
     }
     format!("{:032x}", hash)
+}
+
+/// 统一归一化文本换行符（\r\n / \r -> \n），无 \r 时零拷贝借用
+pub fn normalize_text_newlines(text: &str) -> Cow<'_, str> {
+    if !text.as_bytes().contains(&b'\r') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if matches!(chars.peek(), Some('\n')) {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(ch);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// 计算纯内容指纹（仅依赖类型与换行归一化后的纯文本，彻底排除 HTML/RTF 富文本路径干扰）
+pub fn compute_text_content_hash(kind: ClipKind, text: &str) -> String {
+    let normalized = normalize_text_newlines(text);
+    let mut key_bytes = Vec::with_capacity(normalized.len() + 1);
+    key_bytes.push(kind as u8);
+    key_bytes.extend_from_slice(normalized.as_bytes());
+    fnv1a_128_hex(&key_bytes)
 }
 
 /// 检测文本是否为标准颜色色值（支持 #RGB / #RRGGBB / #RRGGBBAA / rgb(r,g,b)），返回规范化 #RRGGBB(AA)

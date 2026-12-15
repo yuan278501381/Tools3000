@@ -89,6 +89,17 @@ public:
     /// 纯 Z-Order 锚定策略：外扩边框永远紧锚在 ownerHwnd 紧下方且绝不高于活动菜单根窗
     static HWND resolveInsertAfter(HWND ownerHwnd, HWND activeMenuRootHwnd) noexcept;
 
+    /// 双层 Z-Order 池锚定策略：所有贴图外扩投影/光环统一锚定在「所有可见贴图本体最底那一张
+    /// (lowestPinHwnd)」与 ownerHwnd 中更靠下者的正下方（且绝不高于活动菜单根窗），
+    /// 数学保证贴图 A 的外扩阴影永不压在贴图 B 的画面像素上。
+    static HWND resolveInsertAfterInPinPool(
+        HWND ownerHwnd,
+        HWND lowestPinHwnd,
+        HWND activeMenuRootHwnd) noexcept;
+
+    void setLowestPinAnchor(HWND lowestPinHwnd) noexcept;
+    void syncAllChromeZOrder(HWND lowestPinHwnd) noexcept;
+
     void showOrUpdate(const PinBorderChromeRequest& req);
     void syncOwnerPosition(HWND ownerHwnd, const RECT& pinScreenRect);
     void hideIfOwnedBy(HWND ownerHwnd) noexcept;
@@ -174,6 +185,7 @@ private:
                           float dpiScale, bool isDarkTheme,
                           const D2D1_COLOR_F& col) noexcept;
     void presentSlot(LayerSlot& slot, HWND ownerHwnd, const RECT& screenRect) noexcept;
+    HWND resolveEffectivePoolAnchor(HWND ownerHwnd) const noexcept;
     void pruneDeadOwners() noexcept;
 
     static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -181,6 +193,7 @@ private:
 
     std::unordered_map<HWND, PinChromeEntry> m_entries;
     HWND m_lastOwnerHwnd = nullptr;
+    HWND m_lowestPinAnchorHwnd = nullptr;
     bool m_captureExcluded = false;
     bool m_suspendedForCapture = false;
 };

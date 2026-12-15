@@ -3367,6 +3367,7 @@ pub struct SearchAppView {
     web_eng_url_input: Entity<InputState>,
     list_scroll_handle: ScrollHandle,
     prefs_scroll_handle: ScrollHandle,
+    on_hidden_callback: Option<Arc<dyn Fn() + Send + Sync>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -3793,6 +3794,7 @@ impl SearchAppView {
             web_eng_url_input,
             list_scroll_handle: ScrollHandle::new(),
             prefs_scroll_handle: ScrollHandle::new(),
+            on_hidden_callback: None,
             _subscriptions: subs,
         };
 
@@ -4007,7 +4009,15 @@ impl SearchAppView {
         cx.notify();
     }
 
+    /// 注入宿主窗口隐藏状态同步回调（失焦、ESC、标题栏 × 或 toggle 隐藏时同步更新宿主权威逻辑态与 epoch）
+    pub fn set_on_hidden_callback(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
+        self.on_hidden_callback = Some(cb);
+    }
+
     fn mark_window_hidden_state(&mut self, cx: &mut Context<Self>) {
+        if let Some(cb) = &self.on_hidden_callback {
+            cb();
+        }
         if self.window_visible && self.placement_ready {
             save_search_window_placement(SEARCH_WINDOW_TITLE);
         }

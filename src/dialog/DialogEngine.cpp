@@ -316,7 +316,9 @@ bool DialogEngine::handleDirectTypeKey(const KBDLLHOOKSTRUCT& data, WPARAM wPara
             std::lock_guard lock(m_mutex);
             auto it = m_sessions.find(fgRoot);
             if (it == m_sessions.end() || !it->second.initialized || it->second.closeRequested ||
-                it->second.isInstaller || it->second.architecture == DialogArchitecture::BrowseForFolder) {
+                it->second.isInstaller ||
+                it->second.architecture == DialogArchitecture::BrowseForFolder ||
+                it->second.architecture == DialogArchitecture::CustomExtractPathDialog) {
                 return false;
             }
             dlgProcessName = it->second.processName;
@@ -390,6 +392,7 @@ void DialogEngine::triggerAutoSwitchForDialog(HWND targetDialog, HWND sourceFile
 
     std::string currentFolder;
     std::string processName;
+    DialogArchitecture targetArch = DialogArchitecture::Unknown;
     bool eligible = false;
     {
         std::lock_guard lock(m_mutex);
@@ -397,17 +400,17 @@ void DialogEngine::triggerAutoSwitchForDialog(HWND targetDialog, HWND sourceFile
         if (it != m_sessions.end() &&
             it->second.initialized &&
             !it->second.closeRequested &&
-            !it->second.isInstaller &&
-            it->second.architecture != DialogArchitecture::BrowseForFolder) {
+            !it->second.isInstaller) {
             eligible = true;
             currentFolder = it->second.currentFolder;
             processName = it->second.processName;
+            targetArch = it->second.architecture;
         }
     }
     if (!eligible) return;
 
     DialogNavigator::instance().postAsyncTask(
-        [this, targetDialog, sourceFileManager, currentFolder, processName]() {
+        [this, targetDialog, sourceFileManager, currentFolder, processName, targetArch]() {
             if (!m_running.load(std::memory_order_acquire) || !IsWindow(targetDialog)) return;
             const HWND fgRoot = rootWindow(GetForegroundWindow());
             if (fgRoot != targetDialog && !DialogRibbonOverlay::instance().isOwnOverlayWindow(fgRoot)) {
@@ -440,7 +443,15 @@ void DialogEngine::triggerAutoSwitchForDialog(HWND targetDialog, HWND sourceFile
                 }
             }
 
-            if (targetDir.empty() || equalsIgnoreCase(targetDir, currentFolder)) {
+            std::string effectiveCurrentFolder = currentFolder;
+            if (targetArch == DialogArchitecture::BrowseForFolder ||
+                targetArch == DialogArchitecture::CustomExtractPathDialog) {
+                const std::string liveFolder = DialogNavigator::getCurrentDialogFolder(targetDialog);
+                if (!liveFolder.empty()) {
+                    effectiveCurrentFolder = liveFolder;
+                }
+            }
+            if (targetDir.empty() || equalsIgnoreCase(targetDir, effectiveCurrentFolder)) {
                 return;
             }
 
@@ -1210,15 +1221,20 @@ void DialogEngine::handleForegroundChange(HWND hwnd) {
         bool isOwnerOfActive = false;
         if (isTrackedDialog) {
             role = ForegroundWindowRole::TrackedDialog;
-        } else if (isFileManager) {
-            role = ForegroundWindowRole::SupportedFileManager;
-        } else if (hwnd != nullptr) {
-            const HWND activeDlg = m_autoSwitch.activeDialog();
-            if (activeDlg && IsWindow(activeDlg)) {
-                const HWND owner = GetWindow(activeDlg, GW_OWNER);
-                if (owner && rootWindow(owner) == hwnd) {
-                    isOwnerOfActive = true;
+        } else {
+            // 若当前三明治状态机已就绪待同步且新焦点是活跃对话框的模态宿主（例如点击任务栏 WinRAR 图标回到解压弹窗，
+            // 系统先激活 WinRarWindow 再转发至子 #32770），优先按宿主重定向宽容处理，绝不让宿主覆盖刚访问的外部文件管理器！
+            if (hwnd != nullptr && m_autoSwitch.isReadyToSync()) {
+                const HWND activeDlg = m_autoSwitch.activeDialog();
+                if (activeDlg && IsWindow(activeDlg)) {
+                    const HWND owner = GetWindow(activeDlg, GW_OWNER);
+                    if (owner && rootWindow(owner) == hwnd) {
+                        isOwnerOfActive = true;
+                    }
                 }
+            }
+            if (!isOwnerOfActive && isFileManager) {
+                role = ForegroundWindowRole::SupportedFileManager;
             }
         }
         autoSwitchDecision = m_autoSwitch.onForegroundChanged(hwnd, role, GetTickCount64(), isOwnerOfActive);
@@ -1339,13 +1355,18 @@ void DialogEngine::monitorThreadMain() {
                         ctrlSnap.architecture != DialogArchitecture::Unknown;
 
                     if (!isValidFileDialog) {
+                        const bool customExtractPendingInit =
+                            ctrlSnap.signals.isCustomExtractPathHost &&
+                            !ctrlSnap.isProgressOrTransfer &&
+                            !ctrlSnap.signals.hasBackButton &&
+                            !ctrlSnap.signals.hasApplyButton;
                         const bool definitelyNotFileDialog =
                             ctrlSnap.isProgressOrTransfer ||
-                            ctrlSnap.isPropertySheet ||
+                            (!customExtractPendingInit && ctrlSnap.isPropertySheet) ||
                             ctrlSnap.signals.hasBackButton ||
-                            ctrlSnap.signals.hasTabControl ||
+                            (!customExtractPendingInit && ctrlSnap.signals.hasTabControl) ||
                             ctrlSnap.signals.hasApplyButton ||
-                            ctrlSnap.signals.totalControls >= 3;
+                            (!customExtractPendingInit && ctrlSnap.signals.totalControls >= 3);
 
                         bool removeSession = false;
                         bool sessionsEmptyAfter = false;
@@ -1439,7 +1460,9 @@ void DialogEngine::monitorThreadMain() {
                         it->second.restoreAttempted = true;
                     }
 
-                    const bool isFolderPicker = (snapshot.architecture == DialogArchitecture::BrowseForFolder);
+                    const bool isFolderPicker =
+                        (snapshot.architecture == DialogArchitecture::BrowseForFolder ||
+                         snapshot.architecture == DialogArchitecture::CustomExtractPathDialog);
                     if (snapshot.isInstaller || isFolderPicker) {
                         LOG_INFO("DialogEngine: installer or folder picker detected, safely skipped auto-restore: exe={}",
                                  snapshot.processName);
@@ -1475,7 +1498,9 @@ void DialogEngine::monitorThreadMain() {
                 // 绝不跑全树 UIA FindAll / uiaGetSelectedShellChild！
                 stage = "poll-current-folder-fast";
                 HWND cachedTb = snapshot.addressToolbarHwnd;
-                const bool isBrowseFolder = (snapshot.architecture == DialogArchitecture::BrowseForFolder);
+                const bool isBrowseFolder =
+                    (snapshot.architecture == DialogArchitecture::BrowseForFolder ||
+                     snapshot.architecture == DialogArchitecture::CustomExtractPathDialog);
                 const std::string currentFolder = isBrowseFolder
                     ? std::string{}
                     : DialogNavigator::getCurrentDialogFolderFast(hwnd, cachedTb);

@@ -23,12 +23,25 @@ namespace tools3000::gesture {
 
 /// 动作类型
 enum class ActionType {
-    SendKeys,       // 发送按键组合 (如 Ctrl+C)
-    LuaScript,      // 执行 Lua 脚本
-    BuiltinCommand, // 内置命令
-    RunProgram,     // 运行外部程序
-    ShellCommand    // 执行 CMD / PowerShell 命令行（支持跟随窗口上下文工作路径）
+    SendKeys = 0,       // 发送按键组合 (如 Ctrl+C)
+    LuaScript = 1,      // 执行 Lua 脚本
+    BuiltinCommand = 2, // 内置命令
+    RunProgram = 3,     // 运行外部程序
+    ShellCommand = 4,   // 执行 CMD / PowerShell 命令行（支持跟随窗口上下文工作路径）
+    None = 5            // 无动作 / 禁用此手势（显式屏蔽全局同编码手势并静默消费轨迹）
 };
+
+/// 动作类型枚举最大值（单一事实源，供边界校验与序列化复用）
+inline constexpr ActionType kMaxActionType = ActionType::None;
+
+inline constexpr bool isValidActionTypeIndex(int rawType) noexcept {
+    return rawType >= static_cast<int>(ActionType::SendKeys) &&
+           rawType <= static_cast<int>(kMaxActionType);
+}
+
+inline constexpr bool isValidActionTypeValue(ActionType type) noexcept {
+    return isValidActionTypeIndex(static_cast<int>(type));
+}
 
 /// 内置命令枚举（单一事实源下沉至 Tools3000Core.dll，此处通过类型别名 100% 源码兼容导出）
 using BuiltinCommand = tools3000::core::BuiltinCommand;
@@ -59,8 +72,25 @@ void* resolveGestureKeyTarget(void* candidate, void* gestureStart, void* previou
 /// 光标下的顶层窗口，穿透手势轨迹 / toast（它们是 TOPMOST，松手时正压在笔尖上）。
 void* windowFromPointSkippingGestureOverlay(int x, int y) noexcept;
 
-/// 动作类型是否必须在收到用户输入的 UI 线程上执行（SendKeys / 内置窗口命令）。
+/// 动作类型是否必须在收到用户输入的 UI 线程上执行（SendKeys / 内置窗口命令；ActionType::None 返回 false）。
 bool gestureActionNeedsInputThread(ActionType type) noexcept;
+
+struct GestureAction;
+
+/// 校验手势动作配置是否合法（ActionType::None 无需快捷键、脚本或程序路径，恒返回 true）
+bool gestureActionIsValid(const GestureAction& action) noexcept;
+
+/// 返回指定动作类型的本地化默认名称（ActionType::None 为 "禁用此手势" / "Disable Gesture"）
+std::string gestureActionDefaultName(ActionType type);
+
+/// 返回指定动作类型的本地化默认描述（ActionType::None 返回禁用/静默消费说明）
+std::string gestureActionDefaultDescription(ActionType type);
+
+/// 解析动作显示名称：若 action.name 含非空白字符则返回原名，否则回退默认名称
+std::string gestureActionDisplayName(const GestureAction& action);
+
+/// 解析绘制期实时 HUD 预览标签：优先使用非空规则名称，ActionType::None 名称为空时默认显示 "已禁用" / "Disabled"
+std::string gestureActionHudPreviewLabel(const GestureAction& action);
 
 /// 强制确保系统全局修饰键（Win, Ctrl, Alt, Shift）完全释放，杜绝修饰键粘滞导致鼠标无法点击
 /// forceAll = false 时仅释放通过 GetAsyncKeyState 处于逻辑按下态的修饰键；forceAll = true 时无条件补发全部 KEYUP
@@ -79,7 +109,7 @@ void clearLastInjectedModifiers() noexcept;
 
 /// 手势动作定义
 struct GestureAction {
-    ActionType type;
+    ActionType type = ActionType::SendKeys;
     std::string name;                // 人类可读名称 (如 "复制", "粘贴")
     std::string description;         // 描述
 
@@ -87,7 +117,7 @@ struct GestureAction {
     KeyStroke keyStroke;             // type == SendKeys
     std::string luaScript;           // type == LuaScript (Lua 代码或脚本文件路径)
     std::vector<std::string> requestedPermissions; // type == LuaScript (声明的细粒度权限列表)
-    BuiltinCommand builtinCmd;       // type == BuiltinCommand
+    BuiltinCommand builtinCmd = BuiltinCommand::CloseWindow; // type == BuiltinCommand
     std::string builtinParam;        // type == BuiltinCommand (可选参数，如 layoutId / workspaceId)
     std::string programPath;         // type == RunProgram
     std::string programArgs;         // type == RunProgram
@@ -102,8 +132,11 @@ struct GestureAction {
     bool shellRunAsAdmin = false;                   // type == ShellCommand (默认降权执行，显式开启才提权)
     bool shellUseWindowsTerminal = false;           // type == ShellCommand (可见模式可选优先使用 Windows Terminal)
 
-    /// 执行动作 (可传入鼠标下方的目标窗口句柄 HWND)
-    void execute(void* targetWindow = nullptr) const;
+    /// 校验当前动作配置是否合法
+    bool isValid() const noexcept;
+
+    /// 执行动作 (可传入鼠标下方的目标窗口句柄 HWND；ActionType::None 为安全空操作直接返回 true)
+    bool execute(void* targetWindow = nullptr) const;
 
     /// 序列化/反序列化
     nlohmann::json toJson() const;

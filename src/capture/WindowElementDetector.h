@@ -84,6 +84,36 @@ bool detectVisualCardRegionAtPoint(
 /// 纯函数：计算两个矩形的交并比 (Intersection over Union, 0.0 ~ 1.0)
 double computeRectIoU(const RECT& a, const RECT& b) noexcept;
 
+/// 冻屏 DIB 像素表面引用计数租约（确保后台探测线程读取像素期间底层 DIB 内存页绝对有效，0 UAF）
+struct FrozenSurfaceLease {
+    HBITMAP bmp = nullptr;
+    void* pixels = nullptr;
+    int width = 0;
+    int height = 0;
+    int stride = 0;
+
+    FrozenSurfaceLease() = default;
+    FrozenSurfaceLease(HBITMAP hBmp, void* pPixels, int w, int h, int s) noexcept
+        : bmp(hBmp), pixels(pPixels), width(w), height(h), stride(s) {}
+    ~FrozenSurfaceLease() {
+        if (bmp) {
+            DeleteObject(bmp);
+            bmp = nullptr;
+        }
+        pixels = nullptr;
+    }
+
+    FrozenSurfaceLease(const FrozenSurfaceLease&) = delete;
+    FrozenSurfaceLease& operator=(const FrozenSurfaceLease&) = delete;
+
+    /// 创建绑定本租约生命周期的零拷贝 BGRA cv::Mat 视图（任意浅拷贝与 ROI 切片均自动共享租约）
+    static cv::Mat wrapAsManagedMat(std::shared_ptr<FrozenSurfaceLease> lease);
+};
+
+/// 纯函数：判断指定窗口是否属于巨型虚拟网格电子表格（如 Excel / WPS 表格 / LibreOffice Calc），
+/// 此类窗口应跳过深层 UIA 网格遍历并降级为顶层窗口/客户区 + 轻量视觉边缘探测。
+bool isGiantVirtualGridWindow(HWND hwnd, const std::wstring& className = {});
+
 /// 会话级窗口与现代控件自动捕捉引擎
 class WindowElementDetector {
 public:
@@ -100,7 +130,8 @@ public:
         int virtualOriginY,
         int screenWidth,
         int screenHeight,
-        const cv::Mat* frozenScreen);
+        const cv::Mat* frozenScreen,
+        std::shared_ptr<const FrozenSurfaceLease> frozenLease = nullptr);
 
     /// 结束当前会话：立即递增代际作废在途异步任务，并在后台线程释放全部 UIA COM 缓存
     void endSession();
@@ -145,6 +176,7 @@ private:
         std::wstring clientDescription;
         float frameCornerRadius = 0.0f;
         bool isTaskbar = false;
+        bool skipDeepUia = false;
         bool childrenScanned = false;
         std::vector<CachedChildHwnd> children;
     };
@@ -155,6 +187,7 @@ private:
         HWND topHwnd = nullptr;
         POINT screenPt{};
         RECT topLocalBounds{};
+        bool skipDeepUia = false;
         std::vector<DetectedElementCandidate> baseSyncCandidates;
     };
 
@@ -175,9 +208,10 @@ private:
     int m_screenH = 0;
     std::vector<WindowSnapshot> m_windows;
 
-    // 冻结画布浅拷贝引用（供后台视觉卡片兜底只读访问，随会话重置释放）
+    // 冻结画布引用计数视图与租约（供后台视觉卡片与跨边检测只读访问，彻底杜绝并发 UAF）
     std::mutex m_frozenMutex;
     cv::Mat m_frozenCopy;
+    std::shared_ptr<const FrozenSurfaceLease> m_frozenLease;
 
     // 异步后台探测管线（版本防撕裂 + 线程安全队列）
     std::atomic<uint64_t> m_generation{0};

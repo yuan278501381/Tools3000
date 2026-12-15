@@ -110,6 +110,13 @@ inline TranslateCapturePresentation loadTranslateCapturePresentation(const tools
     return TranslateCapturePresentation::Ephemeral;
 }
 
+/// 判断本次 OCR 识别结果是否应写入剪贴板（SilentCopy 模式下强制写入，忽略历史 /ocr/copyResult == false，杜绝既不弹窗又不复制的黑洞）
+inline constexpr bool shouldCopyOcrResultToClipboard(
+    OcrCapturePresentation presentation,
+    bool configuredCopyResult) noexcept {
+    return presentation == OcrCapturePresentation::SilentCopy || configuredCopyResult;
+}
+
 } // namespace tools3000::capture
 
 #endif // TOOLS3000_CAPTURE_OCRPRESENTATIONPOLICY_H
