@@ -9,7 +9,8 @@
  *   4. 动态插值占位符 {{param}} 100% 双向对齐；
  *   5. C++ PluginManager 内置模块 ID 在全 16 语种均有 plugins.items.<id>.{name,description}；
  *   6. 根目录 VERSION 存在且符合 SemVer 规范；
- *   7. Rust GPUI / settings_model 显式字典键引用存在性校验（随多语言迁移自动生效）。
+ *   7. Rust GPUI / settings_model 显式字典键引用存在性校验 + GPUI `tr_zh*` 100% 词典收录防回退门禁；
+ *   8. 翻译锚点残留（ZXQ）与索引占位符（{0}/{1}）完整性防损坏门禁。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -166,6 +167,18 @@ function checkLocaleMatrix(targetFile, targetData) {
           hasError = true;
         }
 
+        if (/ZXQ\d+XZ/.test(targetVal)) {
+          console.error(`[ERROR] [Translation Anchor Leak Gate] ${targetFile} 含残留翻译占位锚点: [${fullKey}] -> "${targetVal}"`);
+          hasError = true;
+        }
+
+        const enIdxVars = (baseVal.match(/\{\d+\}/g) || []).sort();
+        const targetIdxVars = (targetVal.match(/\{\d+\}/g) || []).sort();
+        if (enIdxVars.join(',') !== targetIdxVars.join(',')) {
+          console.error(`[ERROR] [Indexed Placeholder Gate] ${targetFile} 索引占位符不一致: [${fullKey}]`);
+          hasError = true;
+        }
+
         const enVars = (baseVal.match(/\{\{([^}]+)\}\}/g) || []).sort();
         const targetVars = (targetVal.match(/\{\{([^}]+)\}\}/g) || []).sort();
         if (enVars.join(',') !== targetVars.join(',')) {
@@ -258,12 +271,36 @@ function getRustFiles(dir, out = []) {
   return out;
 }
 
+function collectAllStringValues(obj, out = new Set()) {
+  if (!obj || typeof obj !== 'object') return out;
+  for (const v of Object.values(obj)) {
+    if (typeof v === 'string') out.add(v);
+    else if (v && typeof v === 'object') collectAllStringValues(v, out);
+  }
+  return out;
+}
+
+function unescapeRustLiteral(s) {
+  return s.replace(/\\(\\|"|n|r|t|0|u\{([0-9a-fA-F]+)\})/g, (_, seq, hex) => {
+    if (hex) return String.fromCodePoint(parseInt(hex, 16));
+    if (seq === 'n') return '\n';
+    if (seq === 'r') return '\r';
+    if (seq === 't') return '\t';
+    if (seq === '0') return '\0';
+    return seq;
+  });
+}
+
 function checkRustKeyReferences() {
   const dirs = [
     path.join(REPO_ROOT, 'src', 'ui_gpui', 'gpui_host', 'src'),
     path.join(REPO_ROOT, 'src', 'ui_shared', 'settings_model', 'src'),
   ];
   const keyCallRe = /\b(?:i18n::t|i18n::t_fmt|i18n::tr|tr_key|label_key:|desc_key:|subtitle_key:)\s*\(?\s*"([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_-]+)+)"/g;
+  const trZhRe = /\b(?:i18n::)?tr_zh(?:_str|_fmt|_fmt_str)?\s*\(\s*"((?:[^"\\]|\\.)*)"/g;
+  const zhData = allLocalesData.get('zh.json');
+  const zhValueSet = zhData ? collectAllStringValues(zhData) : new Set();
+  const missingTrZh = new Map();
 
   for (const dir of dirs) {
     for (const file of getRustFiles(dir)) {
@@ -277,7 +314,20 @@ function checkRustKeyReferences() {
           hasError = true;
         }
       }
+      if (zhValueSet.size > 0 && dir.includes('gpui_host')) {
+        while ((m = trZhRe.exec(prodOnly)) !== null) {
+          const lit = unescapeRustLiteral(m[1]);
+          if (!zhValueSet.has(lit) && !missingTrZh.has(lit)) {
+            missingTrZh.set(lit, path.relative(REPO_ROOT, file));
+          }
+        }
+      }
     }
+  }
+
+  for (const [lit, relFile] of missingTrZh.entries()) {
+    console.error(`[ERROR] [GPUI tr_zh Coverage Gate] ${relFile} 中的 tr_zh 文案未收录于 i18n/locales/zh.json: "${lit}"`);
+    hasError = true;
   }
 }
 
@@ -300,5 +350,6 @@ if (hasError) {
   console.log('   3. 中文包 0 未翻译英文泄漏');
   console.log('   4. 动态变量插值 {{param}} 100% 双向对齐');
   console.log('   5. 根目录 VERSION 与 C++ 内置模块多语言契约 100% 完整');
-  console.log('   6. Rust/GPUI 静态字典键引用 100% 存在于单一事实源词典');
+  console.log('   6. Rust/GPUI 静态字典键引用与全部 tr_zh* 文案 100% 收录于单一事实源词典');
+  console.log('   7. 全量 16 语种 0 翻译锚点残留、索引占位符 100% 完整对齐');
 }

@@ -16,7 +16,7 @@ use std::time::Duration;
 use gpui_kit::component::animation::ease_out_cubic;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, Icon, IconName};
+use gpui_kit::component::{h_flex, v_flex, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, hsla, linear_color_stop, linear_gradient, point, pulsating_between, px, rgb,
@@ -26,33 +26,25 @@ use gpui_kit::{
 };
 
 use crate::assets_icons::{lucide_svg, t3k_icon_path};
+use crate::i18n::{self, h_dir, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette, SurfaceMaterial};
 #[allow(unused_imports)]
 pub use crate::typography::{
-    quantize_type_size, tabular_num_features, TypographyExt, LH_BODY, LH_CAPTION, LH_DISPLAY,
-    LH_SUBHEAD, LH_TITLE, TYPE_BODY, TYPE_CAPTION, TYPE_DISPLAY, TYPE_HARDWARE_SILKSCREEN,
-    TYPE_SUBHEAD, TYPE_TITLE, WEIGHT_BODY, WEIGHT_DISPLAY, WEIGHT_STRONG,
+    quantize_type_size, tabular_num_features, TypographyExt, LH_CAPTION, TYPE_BODY, TYPE_CAPTION,
+    TYPE_DISPLAY, TYPE_HARDWARE_SILKSCREEN, TYPE_SUBHEAD, TYPE_TITLE, WEIGHT_BODY, WEIGHT_STRONG,
 };
 
 /// 精密桌面控件高度令牌（对齐 Arke / Argus / Windows 11 原生桌面尺度）
 pub const BTN_H_COMPACT: f32 = 26.0;
 pub const BTN_H_STANDARD: f32 = 30.0;
-#[allow(dead_code)]
-pub const BTN_H_COMFORT: f32 = 32.0;
 pub const TAB_H_STANDARD: f32 = 28.0;
-#[allow(dead_code)]
 pub const TITLEBAR_H: f32 = 36.0;
-#[allow(dead_code)]
 pub const STATUSBAR_H: f32 = 26.0;
 
 /// 同心圆圆角阶梯（r_5 芯片键帽 / r_7 常规控件 / r_10 纸张卡片 / r_14 浮窗）
-#[allow(dead_code)]
 pub const R_CHIP: f32 = 5.0;
-#[allow(dead_code)]
 pub const R_CONTROL: f32 = 7.0;
-#[allow(dead_code)]
 pub const R_CARD: f32 = 10.0;
-#[allow(dead_code)]
 pub const R_OVERLAY: f32 = 14.0;
 
 /// 正文卡片轻盈空气阴影（对齐 WebView2 Studio Alabaster / Obsidian Atelier `--shadow-sm`，
@@ -233,24 +225,6 @@ pub fn mono_nav_icon(lucide_name: &str, active: bool, pal: GpuiPalette, size_px:
         )
 }
 
-/// 克制单色页头轻量图标（告别刺眼蓝方框大徽章，与精密标题和谐共融）
-#[allow(dead_code)]
-pub fn header_icon_badge(lucide_name: &str, pal: GpuiPalette, box_px: f32, icon_px: f32) -> Div {
-    let compact_box = box_px.min(30.0);
-    let compact_icon = icon_px.min(16.0);
-    div()
-        .size(px(compact_box))
-        .rounded(px(R_CONTROL))
-        .bg(pal.surface_elevated)
-        .border_1()
-        .border_color(pal.border_hairline)
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(lucide_svg(lucide_name, compact_icon).text_color(pal.text_secondary))
-}
-
 /// 语义态微晶 SVG 图标（用于搜索结果文件类型分流，自动接入 Per-Monitor Windows ICC 色彩校准）
 pub fn svg_squircle(lucide_name: &str, tint_hex: u32, dark: bool, box_px: f32, icon_px: f32) -> Div {
     let bg = hex_alpha(tint_hex, if dark { 0x1E } else { 0x10 });
@@ -267,25 +241,6 @@ pub fn svg_squircle(lucide_name: &str, tint_hex: u32, dark: bool, box_px: f32, i
         .items_center()
         .justify_center()
         .child(lucide_svg(lucide_name, icon_px).text_color(fg))
-}
-
-/// 保留向后兼容的 gpui-kit IconName 图标容器
-#[allow(dead_code)]
-pub fn icon_squircle(icon: IconName, tint_hex: u32, dark: bool, box_px: f32, icon_px: f32) -> Div {
-    let bg = hex_alpha(tint_hex, if dark { 0x1E } else { 0x10 });
-    let border = hex_alpha(tint_hex, if dark { 0x34 } else { 0x20 });
-    let fg = crate::theme_bridge::calibrated_rgb(tint_hex);
-    div()
-        .size(px(box_px))
-        .rounded(px(R_CONTROL))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Icon::new(icon).size(px(icon_px)).text_color(fg))
 }
 
 /// 3D PBT 实体键帽单一事实源（SSOT）材质色彩令牌，自动适配深浅色与护眼暖纸表面材质
@@ -441,7 +396,7 @@ pub fn resolve_keycap_visual(raw_token: &str) -> KeycapVisual {
 }
 
 /// 纯文本场景下的实体按键符号规范化（用于提示文案、搜索或测试输出）
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn format_keycap_text_token(raw_token: &str) -> String {
     let trimmed = raw_token.trim();
     match resolve_keycap_visual(trimmed) {
@@ -455,16 +410,17 @@ pub fn format_keycap_text_token(raw_token: &str) -> String {
         KeycapVisual::Icon("skip-forward") => "⏭".to_string(),
         KeycapVisual::Icon("key-play-pause") => "⏯".to_string(),
         KeycapVisual::Icon("key-stop") => "⏹".to_string(),
-        KeycapVisual::Icon("volume-x") => "静音".to_string(),
-        KeycapVisual::Icon("volume-1") => "音量-".to_string(),
-        KeycapVisual::Icon("volume-2") => "音量+".to_string(),
+        KeycapVisual::Icon("volume-x") => i18n::t_or_str("", "静音", "Mute"),
+        KeycapVisual::Icon("volume-1") => i18n::t_or_str("", "音量-", "Vol-"),
+        KeycapVisual::Icon("volume-2") => i18n::t_or_str("", "音量+", "Vol+"),
         KeycapVisual::Icon(_) => trimmed.to_string(),
+        KeycapVisual::Text("双击") => i18n::t_or_str("", "双击", "Double"),
         KeycapVisual::Text(lbl) => lbl.to_string(),
         KeycapVisual::Verbatim => trimmed.to_string(),
     }
 }
 
-/// 按统一实体键盘规范渲染单颗键帽内部字形或矢量图标（供所有键帽/菜单提示复用）
+/// 按统一实体键盘规范渲染单颗键帽内部字形或矢量图标（供所有键帽/菜单提示复用；RTL 下对拉丁/符号键名自动 BiDi 隔离）
 fn render_keycap_glyph(
     raw_token: &str,
     icon_px: f32,
@@ -484,23 +440,50 @@ fn render_keycap_glyph(
                 .text_color(color)
                 .into_any_element()
         }
-        KeycapVisual::Text(lbl) => div()
-            .font_family(mono_font)
-            .text_size(px(text_px))
-            .font_weight(weight)
-            .text_color(color)
-            .whitespace_nowrap()
-            .child(lbl)
-            .into_any_element(),
+        KeycapVisual::Text(lbl) => {
+            let rendered = if lbl == "双击" {
+                i18n::tr_zh("双击")
+            } else {
+                ltr_isolate(lbl)
+            };
+            div()
+                .font_family(mono_font)
+                .text_size(px(text_px))
+                .font_weight(weight)
+                .text_color(color)
+                .whitespace_nowrap()
+                .child(rendered)
+                .into_any_element()
+        }
         KeycapVisual::Verbatim => div()
             .font_family(mono_font)
             .text_size(px(text_px))
             .font_weight(weight)
             .text_color(color)
             .whitespace_nowrap()
-            .child(raw_token.trim().to_string())
+            .child(ltr_isolate(raw_token.trim()))
             .into_any_element(),
     }
+}
+
+/// 统一微晶等宽代码胶囊 (`<CodeBadge />`)：
+/// 专用于路径、进程名、类名、命令参数与快捷键标记，强制使用等宽字体 + UAX #9 LRI..PDI 隔离，
+/// 确保阿拉伯语等 RTL 环境下 `C:\Users\...`、`explorer.exe`、`Ctrl+Shift+A` 绝不倒序乱排。
+pub fn code_badge(text: impl AsRef<str>, pal: GpuiPalette) -> Div {
+    div()
+        .px(px(7.0))
+        .py(px(2.0))
+        .flex_shrink_0()
+        .rounded(px(R_CHIP))
+        .bg(pal.control_track)
+        .border_1()
+        .border_color(pal.border_hairline)
+        .font_family(cached_mono_font_family())
+        .text_size(px(TYPE_CAPTION))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(pal.text_primary)
+        .whitespace_nowrap()
+        .child(ltr_isolate(text.as_ref()))
 }
 
 /// 全局标准 3D PBT 实体单键帽（瓷白/曜石键面 + 2.5px 立体厚底键壁 + 顶缘内高光 + 贴地柔影 + 实体键盘矢量/印字）
@@ -618,7 +601,7 @@ pub fn kbd_cap_compact(text: impl Into<String>, pal: GpuiPalette) -> Div {
         ))
 }
 
-/// 全局标准 3D PBT 组合键帽组（自动拆分为独立实体键帽并以轻盈等宽 `+` 串联，如 `[Alt] + [Shift] + [Space]`）
+/// 全局标准 3D PBT 组合键帽组（自动拆分为独立实体键帽并以轻盈等宽 `+` 串联，严格保持物理 LTR 顺序）
 pub fn kbd_combo(combo: &str, pal: GpuiPalette) -> Div {
     let parts = split_hotkey_tokens(combo);
     if parts.is_empty() {
@@ -627,7 +610,7 @@ pub fn kbd_combo(combo: &str, pal: GpuiPalette) -> Div {
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_muted)
             .whitespace_nowrap()
-            .child("未绑定");
+            .child(i18n::t_or("hotkey.unbound", "未绑定", "Unbound"));
     }
     let mut row = h_flex().gap(px(4.0)).items_center().flex_shrink_0();
     for (idx, part) in parts.into_iter().enumerate() {
@@ -678,7 +661,8 @@ pub fn menu_shortcut_hint(combo: &str, pal: GpuiPalette) -> Div {
     let mono = cached_mono_font_family();
     let mut row = h_flex()
         .flex_shrink_0()
-        .pl(px(10.0))
+        .when(!is_rtl(), |d| d.pl(px(10.0)))
+        .when(is_rtl(), |d| d.pr(px(10.0)))
         .gap(px(2.5))
         .items_center();
     for (idx, part) in parts.into_iter().enumerate() {
@@ -774,9 +758,11 @@ pub fn hotkey_recorder_slot(
         .hover(move |s| s.bg(hover_bg).border_color(pal.accent))
 }
 
-/// 录制槽内统一等待按键提示（键盘矢量图标 + 主色加粗提示文案 + 自适应水平内边距）
-pub fn hotkey_recording_prompt(text: &'static str, pal: GpuiPalette) -> Div {
-    h_flex()
+/// 录制槽内统一等待按键提示（键盘矢量图标 + 主色加粗提示文案 + 自适应水平内边距，自动接入多语言与 RTL）
+pub fn hotkey_recording_prompt(text: impl Into<SharedString>, pal: GpuiPalette) -> Div {
+    let raw: SharedString = text.into();
+    let localized = i18n::tr_zh(raw.as_ref());
+    h_dir()
         .px(px(4.5))
         .gap(px(6.0))
         .items_center()
@@ -787,23 +773,25 @@ pub fn hotkey_recording_prompt(text: &'static str, pal: GpuiPalette) -> Div {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.accent_text)
                 .whitespace_nowrap()
-                .child(text),
+                .child(localized),
         )
 }
 
-/// 录制槽内统一未绑定占位提示（自适应水平内边距，紧贴文案无多余留白）
-pub fn hotkey_empty_prompt(text: &'static str, pal: GpuiPalette) -> Div {
+/// 录制槽内统一未绑定占位提示（自适应水平内边距，紧贴文案无多余留白，自动接入多语言）
+pub fn hotkey_empty_prompt(text: impl Into<SharedString>, pal: GpuiPalette) -> Div {
+    let raw: SharedString = text.into();
+    let localized = i18n::tr_zh(raw.as_ref());
     div()
         .px(px(4.5))
         .text_size(px(crate::typography::TYPE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(pal.text_muted)
         .whitespace_nowrap()
-        .child(text)
+        .child(localized)
 }
 
 /// 将快捷键字符串统一规范为宽敞舒展的物理键帽文本（如 `"Ctrl+Shift+Escape"` -> `"Ctrl + Shift + Esc"`）
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn format_display_keycap_combo(raw: &str) -> String {
     let parts = split_hotkey_tokens(raw);
     if parts.is_empty() {
@@ -831,7 +819,8 @@ pub fn physical_keycap(combo: &str, mono_font: SharedString, pal: GpuiPalette) -
             .text_size(px(crate::typography::TYPE_CAPTION))
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_muted)
-            .child("未绑定");
+            .whitespace_nowrap()
+            .child(i18n::t_or("hotkey.unbound", "未绑定", "Unbound"));
     }
 
     let tok = pbt_keycap_tokens(pal);
@@ -960,7 +949,7 @@ pub fn physical_syntax_keycap(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text_col)
                 .whitespace_nowrap()
-                .child(token.to_string()),
+                .child(ltr_isolate(token)),
         )
 }
 
@@ -978,7 +967,6 @@ pub fn elevated_card(pal: GpuiPalette) -> Div {
 }
 
 /// 嵌入式纸张画布（嵌于云母 / 亚克力 / 白瓷 / 曜石外框内的 r_10 浮起主画布）
-#[allow(dead_code)]
 pub fn paper_surface(pal: GpuiPalette) -> Div {
     v_flex()
         .flex_1()
@@ -994,14 +982,13 @@ pub fn paper_surface(pal: GpuiPalette) -> Div {
 }
 
 /// 组内极细 1px 扁平分隔线（取代「盒中套盒」）
-#[allow(dead_code)]
 pub fn flat_divider(pal: GpuiPalette) -> Div {
     div().w_full().h(px(1.0)).bg(pal.divider)
 }
 
-/// Arke / Argus / OneAsr 同款中性灰分段选择器底槽
+/// Arke / Argus / OneAsr 同款中性灰分段选择器底槽（自动遵循 LTR/RTL 逻辑流）
 pub fn segmented_track(pal: GpuiPalette) -> Div {
-    h_flex()
+    h_dir()
         .p(px(2.0))
         .gap(px(2.0))
         .rounded(px(7.0))
@@ -1035,11 +1022,13 @@ pub fn segmented_item(
             .id(id)
             .h(px(height_px))
             .px(px(11.0))
+            .flex_shrink_0()
             .rounded(px(5.0))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
+            .whitespace_nowrap()
             .text_size(px(crate::typography::TYPE_BODY))
             .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .text_color(if active { pal.text_primary } else { pal.text_secondary }),
@@ -1057,10 +1046,9 @@ pub fn segmented_item(
     }
 }
 
-/// Argus 标杆底部 24px 极细状态栏容器（低噪点展示在线态、权限、引擎与内存）
-#[allow(dead_code)]
+/// Argus 标杆底部 24px 极细状态栏容器（低噪点展示在线态、权限、引擎与内存，支持 RTL 逻辑镜像）
 pub fn desktop_status_bar(pal: GpuiPalette) -> Div {
-    h_flex()
+    h_dir()
         .w_full()
         .h(px(STATUSBAR_H))
         .flex_shrink_0()
@@ -1074,47 +1062,51 @@ pub fn desktop_status_bar(pal: GpuiPalette) -> Div {
         .text_color(pal.text_muted)
 }
 
-/// 分组眉标（大卡片上方简洁克制的区块标题）
+/// 分组眉标（大卡片上方简洁克制的区块标题，自动按语言方向逻辑起始对齐）
 pub fn section_heading(title: impl Into<String>, pal: GpuiPalette) -> Div {
     div()
+        .w_full()
         .px(px(2.0))
         .type_caption_strong()
+        .text_start_dir()
         .text_color(pal.text_muted)
         .child(title.into())
 }
 
-/// 克制静谧状态胶囊（用于卡片内联状态指示，零过度饱和）
+/// 克制静谧状态胶囊（用于卡片内联状态指示，零过度饱和，支持 RTL）
 pub fn status_pill(dot_color: Hsla, text: impl Into<String>, pal: GpuiPalette) -> Div {
-    h_flex()
+    h_dir()
         .px(px(8.0))
         .py(px(2.5))
+        .flex_shrink_0()
         .rounded(px(99.0))
         .bg(pal.control_track)
         .border_1()
         .border_color(pal.border_hairline)
         .gap(px(5.5))
         .items_center()
-        .child(div().size(px(6.0)).rounded(px(99.0)).bg(dot_color))
+        .child(div().size(px(6.0)).flex_shrink_0().rounded(px(99.0)).bg(dot_color))
         .child(
             div()
                 .type_caption()
                 .tabular_nums()
+                .whitespace_nowrap()
                 .text_color(pal.text_secondary)
                 .child(text.into()),
         )
 }
 
-/// 带 30fps 呼吸脉动光点的轻量状态胶囊
-#[allow(dead_code)]
+/// 带 30fps 呼吸脉动光点的轻量状态胶囊（支持 RTL）
 pub fn pulsing_status_pill(
     anim_id: impl Into<ElementId>,
     dot_color: Hsla,
     text: impl Into<String>,
     pal: GpuiPalette,
 ) -> Div {
-    h_flex()
+    h_dir()
         .px(px(8.0))
         .py(px(2.5))
+        .flex_shrink_0()
         .rounded(px(99.0))
         .bg(pal.control_track)
         .border_1()
@@ -1122,7 +1114,7 @@ pub fn pulsing_status_pill(
         .gap(px(5.5))
         .items_center()
         .child(
-            div().size(px(6.5)).rounded(px(99.0)).bg(dot_color).with_animation(
+            div().size(px(6.5)).flex_shrink_0().rounded(px(99.0)).bg(dot_color).with_animation(
                 anim_id,
                 Animation::new(Duration::from_millis(1800))
                     .repeat()
@@ -1135,6 +1127,7 @@ pub fn pulsing_status_pill(
             div()
                 .text_size(px(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
+                .whitespace_nowrap()
                 .text_color(pal.text_secondary)
                 .child(text.into()),
         )
@@ -1158,43 +1151,18 @@ pub fn animated_popup_enter(anim_id: impl Into<ElementId>, content: impl IntoEle
     )
 }
 
-/// 动作流极简中性节点流水线（输入 -> 清洗/处理 -> 输出）
-pub fn pipeline_flow_chips(steps: &[(&'static str, u32)], pal: GpuiPalette) -> impl IntoElement {
-    let mut row = h_flex().gap(px(5.0)).items_center().flex_wrap();
-    for (idx, (label, _tint)) in steps.iter().enumerate() {
-        if idx > 0 {
-            row = row.child(lucide_svg("chevron-right", 12.0).text_color(pal.text_muted));
-        }
-        let is_last = idx + 1 == steps.len();
-        row = row.child(
-            div()
-                .px(px(8.0))
-                .py(px(2.5))
-                .rounded(px(R_CHIP))
-                .bg(if is_last { pal.wash_strong } else { pal.control_track })
-                .border_1()
-                .border_color(if is_last { pal.border_subtle } else { pal.border_hairline })
-                .text_size(px(crate::typography::TYPE_CAPTION))
-                .font_weight(if is_last { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                .text_color(if is_last { pal.text_primary } else { pal.text_secondary })
-                .child(*label),
-        );
-    }
-    row
-}
-
-/// 全局统一高辨识度「快速清空微晶胶囊」：彻底告别 Input 默认隐身细弱小叉
+/// 全局统一高辨识度「快速清空微晶胶囊」：彻底告别 Input 默认隐身细弱小叉（支持多语言与 RTL）
 /// - `label = Some("清空")`：主搜索栏圆角胶囊（饱满 x 图标 + 清空标签，悬停柔和警示高亮）；
 /// - `label = None`：侧栏/浮层搜索框紧凑圆形微晶胶囊（22×22px 清晰底色 + 1px 描边）。
 pub fn clear_search_capsule(
     id: impl Into<ElementId>,
-    label: Option<&'static str>,
+    label: Option<&str>,
     pal: GpuiPalette,
 ) -> Stateful<Div> {
     let hover_bg = hex_alpha(0xEF4444, if pal.dark { 0x2A } else { 0x18 });
     let hover_border = hex_alpha(0xEF4444, if pal.dark { 0x66 } else { 0x52 });
     let icon_col = pal.text_primary;
-    let base = h_flex()
+    let base = h_dir()
         .id(id)
         .flex_shrink_0()
         .rounded(px(99.0))
@@ -1208,6 +1176,11 @@ pub fn clear_search_capsule(
         .hover(move |s| s.bg(hover_bg).border_color(hover_border).text_color(pal.danger));
 
     if let Some(txt) = label {
+        let localized = if txt == "清空" {
+            i18n::t_or("common.clear", "清空", "Clear")
+        } else {
+            i18n::tr_zh(txt)
+        };
         base.h(px(26.0))
             .px(px(10.0))
             .gap(px(4.5))
@@ -1216,8 +1189,9 @@ pub fn clear_search_capsule(
                 div()
                     .text_size(px(crate::typography::TYPE_CAPTION))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .whitespace_nowrap()
                     .text_color(icon_col)
-                    .child(txt),
+                    .child(localized),
             )
     } else {
         base.size(px(22.0)).child(lucide_svg("x", 12.0).text_color(icon_col))
@@ -1239,9 +1213,9 @@ pub fn t3k_btn_icon(name: &str) -> Icon {
     Icon::empty().path(t3k_icon_path(name))
 }
 
-/// Calm Technology 瑞士 5.5px 语义微点胶囊（1:1 对标旧版 WebView2 `.uikit-badge`）
+/// Calm Technology 瑞士 5.5px 语义微点胶囊（1:1 对标旧版 WebView2 `.uikit-badge`，支持 RTL）
 pub fn calm_dot_badge(text: impl Into<String>, dot_color: Hsla, pal: GpuiPalette) -> Div {
-    h_flex()
+    h_dir()
         .px(px(7.0))
         .py(px(1.5))
         .gap(px(5.0))
@@ -1256,6 +1230,7 @@ pub fn calm_dot_badge(text: impl Into<String>, dot_color: Hsla, pal: GpuiPalette
             div()
                 .text_size(px(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
+                .whitespace_nowrap()
                 .text_color(pal.text_secondary)
                 .child(text.into()),
         )
@@ -1282,7 +1257,7 @@ pub fn micro_tag(text: impl Into<String>, accent: bool, pal: GpuiPalette) -> Div
     }
 }
 
-/// 柔和语义告警/提示横幅（info / warning / danger）
+/// 柔和语义告警/提示横幅（info / warning / danger，支持 RTL 与长语种自动折行）
 pub fn notice_banner(
     icon_name: &str,
     tone: Hsla,
@@ -1292,7 +1267,7 @@ pub fn notice_banner(
 ) -> Div {
     let title_s = title.into();
     let desc_s = desc.into();
-    h_flex()
+    h_dir()
         .w_full()
         .min_w_0()
         .px(px(12.0))
@@ -1313,9 +1288,14 @@ pub fn notice_banner(
             v_flex()
                 .flex_1()
                 .min_w_0()
+                .items_start_dir()
                 .gap(px(2.0))
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_start_dir()
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
@@ -1324,6 +1304,10 @@ pub fn notice_banner(
                 .when(!desc_s.is_empty(), |c| {
                     c.child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_start_dir()
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .line_height(px(17.0))
                             .text_color(pal.text_secondary)
@@ -1401,6 +1385,7 @@ pub fn truncated_text_with_tooltip(
         .id(id)
         .min_w_0()
         .truncate()
+        .text_start_dir()
         .text_size(px(sz))
         .font_weight(safe_weight)
         .text_color(color)
@@ -1435,6 +1420,7 @@ pub fn auto_tooltip_cell_text(
         .w_full()
         .min_w_0()
         .truncate()
+        .text_start_dir()
         .text_size(px(sz))
         .font_weight(safe_weight)
         .text_color(color)
@@ -1525,17 +1511,19 @@ pub fn format_monitor_aspect_badge(phys_w: u32, phys_h: u32) -> String {
         "5:4"
     } else {
         return if is_portrait {
-            format!("1:{norm:.2} 竖屏")
+            let portrait = i18n::t_or_str("", "竖屏", "Portrait");
+            format!("1:{norm:.2} {portrait}")
         } else {
             format!("{norm:.2}:1")
         };
     };
     if is_portrait {
+        let portrait = i18n::t_or_str("", "竖屏", "Portrait");
         let mut parts = base.split(':');
         if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
-            return format!("{b}:{a} 竖屏");
+            return format!("{b}:{a} {portrait}");
         }
-        format!("{base} 竖屏")
+        format!("{base} {portrait}")
     } else {
         base.to_string()
     }
@@ -1784,7 +1772,7 @@ pub struct OfflineModelPanelActions {
 /// 将预期文件字节数格式化为清晰的约略体积字符串（如 `~73.1 MB`、`~512 KB`）
 pub fn format_expected_model_size(bytes: u64) -> String {
     if bytes == 0 {
-        return "体积未知".to_string();
+        return i18n::t_or_str("", "体积未知", "Unknown size");
     }
     const MIB: f64 = 1024.0 * 1024.0;
     const KIB: f64 = 1024.0;
@@ -1891,7 +1879,7 @@ pub fn parse_offline_model_manifest(manifest: &serde_json::Value) -> Vec<Offline
                                                 if !host.is_empty() {
                                                     host.clone()
                                                 } else {
-                                                    "镜像直链".to_string()
+                                                    i18n::t_or_str("", "镜像直链", "Mirror Link")
                                                 }
                                             });
                                         Some(OfflineModelMirrorLink { label, host, url })
@@ -1978,6 +1966,30 @@ pub fn offline_model_manifest_panel(
     let rescan_cb = actions.on_rescan.clone();
     let open_dir_cb = actions.on_open_dir.clone();
 
+    let ready_pill_text = {
+        let tmpl = i18n::t_or_str(
+            "",
+            "{{ready}}/{{total}} 文件已就绪",
+            "{{ready}}/{{total}} files ready",
+        );
+        tools3000_settings_model::i18n::format_interpolated(
+            &tmpl,
+            &[
+                ("ready", &ready_files.to_string()),
+                ("total", &total_files.to_string()),
+            ],
+            is_rtl(),
+        )
+    };
+    let target_dir_label = {
+        let tmpl = i18n::t_or_str("", "目标目录：{{dir}}", "Target directory: {{dir}}");
+        tools3000_settings_model::i18n::format_interpolated(
+            &tmpl,
+            &[("dir", target_dir.as_str())],
+            is_rtl(),
+        )
+    };
+
     v_flex()
         .w_full()
         .min_w_0()
@@ -1989,7 +2001,7 @@ pub fn offline_model_manifest_panel(
         .gap(px(10.0))
         // ── 顶部标题栏：说明 + 文件就绪计数 ──
         .child(
-            h_flex()
+            h_dir()
                 .w_full()
                 .min_w_0()
                 .items_center()
@@ -1997,17 +2009,24 @@ pub fn offline_model_manifest_panel(
                 .flex_wrap()
                 .gap(px(8.0))
                 .child(
-                    h_flex()
+                    h_dir()
                         .gap(px(6.0))
                         .items_center()
                         .min_w_0()
                         .child(lucide_svg("link", 13.5).text_color(pal.accent_text))
                         .child(
                             div()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_start_dir()
                                 .text_size(px(TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
-                                .child("离线手动下载直链与本地导入"),
+                                .child(i18n::t_or(
+                                    "",
+                                    "离线手动下载直链与本地导入",
+                                    "Offline Direct Download Links & Local Import",
+                                )),
                         ),
                 )
                 .child(status_pill(
@@ -2018,14 +2037,14 @@ pub fn offline_model_manifest_panel(
                     } else {
                         pal.warning
                     },
-                    format!("{ready_files}/{total_files} 文件已就绪"),
+                    ready_pill_text,
                     pal,
                 )),
         )
         // ── 目标存放目录（截断防溢出 + 悬停全文） ──
         .when(!target_dir.is_empty(), |col| {
             col.child(
-                h_flex()
+                h_dir()
                     .w_full()
                     .min_w_0()
                     .gap(px(5.0))
@@ -2034,7 +2053,7 @@ pub fn offline_model_manifest_panel(
                     .child(
                         truncated_text_with_tooltip(
                             SharedString::from(format!("{prefix}-target-dir")),
-                            format!("目标目录：{target_dir}"),
+                            target_dir_label,
                             TYPE_CAPTION,
                             FontWeight::MEDIUM,
                             pal.text_muted,
@@ -2056,8 +2075,14 @@ pub fn offline_model_manifest_panel(
                 .border_color(pal.border_hairline)
                 .text_size(px(TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
+                .whitespace_normal()
+                .text_start_dir()
                 .text_color(pal.text_muted)
-                .child("联机状态就绪后将自动展示官方镜像直链；您也可直接点击下方按钮导入已下载的 .onnx / .zip 模型包。")
+                .child(i18n::t_or(
+                    "",
+                    "联机状态就绪后将自动展示官方镜像直链；您也可直接点击下方按钮导入已下载的 .onnx / .zip 模型包。",
+                    "Official mirror links will appear automatically once connected; you can also import downloaded .onnx / .zip model packs below.",
+                ))
                 .into_any_element()
         } else {
             v_flex()
@@ -2065,7 +2090,7 @@ pub fn offline_model_manifest_panel(
                 .min_w_0()
                 .gap(px(8.0))
                 .children(pack.files.iter().enumerate().map(|(fi, file)| {
-                    let size_lbl = format_expected_model_size(file.expected_bytes);
+                    let size_lbl = ltr_isolate(&format_expected_model_size(file.expected_bytes));
                     v_flex()
                         .w_full()
                         .min_w_0()
@@ -2081,7 +2106,7 @@ pub fn offline_model_manifest_panel(
                         .gap(px(7.0))
                         // 文件名 + 预计体积 + 就绪状态
                         .child(
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .min_w_0()
                                 .items_center()
@@ -2089,39 +2114,35 @@ pub fn offline_model_manifest_panel(
                                 .flex_wrap()
                                 .gap(px(8.0))
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .flex_1()
                                         .min_w_0()
                                         .items_center()
                                         .flex_wrap()
                                         .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .px(px(7.0))
-                                                .py(px(2.0))
-                                                .rounded(px(R_CHIP))
-                                                .bg(pal.control_track)
-                                                .border_1()
-                                                .border_color(pal.border_hairline)
-                                                .font_family(cached_mono_font_family())
-                                                .text_size(px(TYPE_CAPTION))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_primary)
-                                                .child(file.file_name.clone()),
-                                        )
+                                        .child(code_badge(&file.file_name, pal))
                                         .child(
                                             div()
                                                 .text_size(px(TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .tabular_nums()
+                                                .whitespace_nowrap()
                                                 .text_color(pal.text_muted)
                                                 .child(size_lbl),
                                         ),
                                 )
                                 .child(if file.installed {
-                                    status_pill(pal.success, "已就绪", pal)
+                                    status_pill(
+                                        pal.success,
+                                        i18n::t_or_str("", "已就绪", "Ready"),
+                                        pal,
+                                    )
                                 } else {
-                                    status_pill(pal.warning, "待下载", pal)
+                                    status_pill(
+                                        pal.warning,
+                                        i18n::t_or_str("", "待下载", "Pending"),
+                                        pal,
+                                    )
                                 }),
                         )
                         // 全部真实镜像直链列表
@@ -2135,7 +2156,7 @@ pub fn offline_model_manifest_panel(
                                 .min_w_0()
                                 .flex()
                                 .when(is_narrow, |d| d.flex_col().items_stretch())
-                                .when(!is_narrow, |d| d.flex_row().items_center())
+                                .when(!is_narrow, |d| d.flex_row_dir().items_center())
                                 .gap(px(6.0))
                                 .px(px(8.0))
                                 .py(px(5.0))
@@ -2144,18 +2165,22 @@ pub fn offline_model_manifest_panel(
                                 .border_1()
                                 .border_color(pal.border_hairline)
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .flex_1()
                                         .min_w_0()
                                         .items_center()
                                         .gap(px(6.0))
-                                        .child(micro_tag(mirror.label.clone(), ui == 0, pal))
+                                        .child(micro_tag(
+                                            ltr_isolate(&mirror.label).to_string(),
+                                            ui == 0,
+                                            pal,
+                                        ))
                                         .child(
                                             truncated_text_with_tooltip(
                                                 SharedString::from(format!(
                                                     "{prefix}-f{fi}-u{ui}-txt"
                                                 )),
-                                                mirror.url.clone(),
+                                                ltr_isolate(&mirror.url).to_string(),
                                                 TYPE_CAPTION,
                                                 FontWeight::MEDIUM,
                                                 pal.text_secondary,
@@ -2165,8 +2190,9 @@ pub fn offline_model_manifest_panel(
                                         ),
                                 )
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .flex_shrink_0()
+                                        .flex_wrap()
                                         .items_center()
                                         .gap(px(4.0))
                                         .child(
@@ -2178,7 +2204,7 @@ pub fn offline_model_manifest_panel(
                                             .px(px(8.0))
                                             .rounded(px(R_CONTROL))
                                             .icon(t3k_btn_icon("copy"))
-                                            .label("复制链接")
+                                            .label(i18n::t_or("", "复制链接", "Copy Link"))
                                             .on_click(move |_, window, cx| {
                                                 on_copy(url_copy.clone(), window, cx);
                                             }),
@@ -2192,7 +2218,7 @@ pub fn offline_model_manifest_panel(
                                             .px(px(8.0))
                                             .rounded(px(R_CONTROL))
                                             .icon(t3k_btn_icon("external-link"))
-                                            .label("浏览器打开")
+                                            .label(i18n::t_or("", "浏览器打开", "Open in Browser"))
                                             .on_click(move |_, window, cx| {
                                                 on_open(url_open.clone(), window, cx);
                                             }),
@@ -2205,7 +2231,7 @@ pub fn offline_model_manifest_panel(
         })
         // ── 底部统一离线导入工具栏 ──
         .child(
-            h_flex()
+            h_dir()
                 .w_full()
                 .min_w_0()
                 .pt(px(2.0))
@@ -2221,7 +2247,7 @@ pub fn offline_model_manifest_panel(
                             .px(px(9.0))
                             .rounded(px(R_CONTROL))
                             .icon(t3k_btn_icon("copy"))
-                            .label("复制全部链接")
+                            .label(i18n::t_or("", "复制全部链接", "Copy All Links"))
                             .on_click(move |_, window, cx| {
                                 copy_all_cb(payload_all.clone(), window, cx);
                             }),
@@ -2234,7 +2260,11 @@ pub fn offline_model_manifest_panel(
                         .px(px(10.0))
                         .rounded(px(R_CONTROL))
                         .icon(t3k_btn_icon("upload"))
-                        .label("导入本地文件 / 压缩包 (.onnx/.zip)")
+                        .label(i18n::t_or(
+                            "",
+                            "导入本地文件 / 压缩包 (.onnx/.zip)",
+                            "Import Files / Archive (.onnx/.zip)",
+                        ))
                         .on_click(move |_, window, cx| {
                             import_files_cb(window, cx);
                         }),
@@ -2246,7 +2276,7 @@ pub fn offline_model_manifest_panel(
                         .px(px(9.0))
                         .rounded(px(R_CONTROL))
                         .icon(t3k_btn_icon("folder-input"))
-                        .label("导入文件夹")
+                        .label(i18n::t_or("", "导入文件夹", "Import Folder"))
                         .on_click(move |_, window, cx| {
                             import_folder_cb(window, cx);
                         }),
@@ -2258,7 +2288,7 @@ pub fn offline_model_manifest_panel(
                         .px(px(9.0))
                         .rounded(px(R_CONTROL))
                         .icon(t3k_btn_icon("refresh-cw"))
-                        .label("重新扫描目录")
+                        .label(i18n::t_or("", "重新扫描目录", "Rescan Directory"))
                         .on_click(move |_, window, cx| {
                             rescan_cb(window, cx);
                         }),
@@ -2272,7 +2302,7 @@ pub fn offline_model_manifest_panel(
                             .px(px(9.0))
                             .rounded(px(R_CONTROL))
                             .icon(t3k_btn_icon("folder-open"))
-                            .label("打开模型目录")
+                            .label(i18n::t_or("", "打开模型目录", "Open Model Folder"))
                             .on_click(move |_, window, cx| {
                                 open_dir_cb(dir_arg.clone(), window, cx);
                             }),

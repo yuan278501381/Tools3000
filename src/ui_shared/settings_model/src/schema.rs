@@ -138,6 +138,7 @@ pub struct SettingDependency {
     pub condition: DepCondition,
     pub on_unmet: DepUnmetBehavior,
     pub hint_zh: &'static str,
+    pub hint_en: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +201,7 @@ impl SettingDef {
         condition: DepCondition,
         on_unmet: DepUnmetBehavior,
         hint_zh: &'static str,
+        hint_en: &'static str,
     ) -> Self {
         self.depends_on = Some(SettingDependency {
             parent_id,
@@ -208,6 +210,7 @@ impl SettingDef {
             condition,
             on_unmet,
             hint_zh,
+            hint_en,
         });
         self
     }
@@ -219,6 +222,7 @@ impl SettingDef {
         condition: DepCondition,
         on_unmet: DepUnmetBehavior,
         hint_zh: &'static str,
+        hint_en: &'static str,
     ) -> Self {
         self.depends_on = Some(SettingDependency {
             parent_id: "",
@@ -227,6 +231,7 @@ impl SettingDef {
             condition,
             on_unmet,
             hint_zh,
+            hint_en,
         });
         self
     }
@@ -234,6 +239,22 @@ impl SettingDef {
     pub const fn with_lock(mut self, flag_field: &'static str) -> Self {
         self.locked_by_flag = Some(flag_field);
         self
+    }
+}
+
+/// 将 Schema 中 `ActionRow` / `PathPicker` 按钮的中文默认文案映射为对应英文（供多语言回退零中文泄漏）
+pub fn action_label_en(zh: &str) -> &str {
+    match zh {
+        "导出配置" => "Export Config",
+        "导入配置" => "Import Config",
+        "导出诊断日志" => "Export Diagnostic Logs",
+        "打开日志目录" => "Open Log Folder",
+        "重置所有设置" => "Reset All Settings",
+        "立即体验截图" => "Try Screenshot Now",
+        "打开目录" => "Open Folder",
+        "救援屏外失踪窗口" => "Rescue Offscreen Windows",
+        "还原全部托盘窗口" => "Restore All Tray Windows",
+        other => other,
     }
 }
 
@@ -889,11 +910,11 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("gen-tray-theme", "general", "", "界面与托盘行为", "UI & Tray Behavior", SettingLevel::Standard, "general", "trayIconTheme", "general.updateSettings", "\"system\"", TRAY_THEME_CHOICES, "托盘图标风格", "Tray Icon Style", "自定义系统托盘区图标的明暗与配色形态", "Customize tray icon appearance", "tray icon theme tuopan tubiao"),
     def_choice!("gen-tray-click", "general", "", "界面与托盘行为", "UI & Tray Behavior", SettingLevel::Standard, "general", "trayLeftClickAction", "general.updateSettings", "\"double_click\"", TRAY_CLICK_CHOICES, "左键点击托盘图标行为", "Tray Left-Click Action", "单击或双击系统托盘图标时触发的动作", "Action performed when left-clicking tray icon", "tray left click zuojian"),
     def_choice!("gen-tray-feature", "general", "", "界面与托盘行为", "UI & Tray Behavior", SettingLevel::Standard, "general", "trayLeftClickFeature", "general.updateSettings", "\"screenshot\"", TRAY_FEATURE_CHOICES, "左键直达快捷功能", "Tray Left-Click Feature", "当左键行为设为“直达快捷功能”时执行的具体工具", "Feature launched on left-click", "tray feature shortcut")
-        .with_dep("gen-tray-click", DepCondition::Equals("launch_feature"), DepUnmetBehavior::Hide, "仅当托盘左键行为设为「直达快捷功能」时生效"),
+        .with_dep("gen-tray-click", DepCondition::Equals("launch_feature"), DepUnmetBehavior::Hide, "仅当托盘左键行为设为「直达快捷功能」时生效", "Only active when tray left-click is set to 'Trigger Feature'"),
 
     def_toggle!("gen-check-updates", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "checkUpdates", "general.updateSettings", "true", "自动检查新版本更新", "Check for Updates Automatically", "定期向官方通道查询新版本并温和提醒", "Check official release channel automatically", "update version check gengxin"),
     def_toggle!("gen-auto-dl", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "autoDownloadUpdates", "general.updateSettings", "true", "检测到新版本后后台自动下载", "Auto-Download Updates", "闲时静默拉取签名安装包，就绪后一键安装", "Download signed installer in background", "auto download update")
-        .with_dep("gen-check-updates", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先开启「自动检查新版本更新」"),
+        .with_dep("gen-check-updates", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先开启「自动检查新版本更新」", "Enable 'Auto Check for Updates' first"),
     def_toggle!("gen-changelog-upd", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "showChangelogOnUpdate", "general.updateSettings", "true", "更新后弹出版本更新日志", "Show Release Notes After Update", "升级后首次启动展示本版新特性摘要", "Show What's New dialog after upgrade", "changelog whatsnew"),
     def_toggle!("gen-privacy-ping", "general", "", "版本更新与隐私透明", "Updates & Privacy", SettingLevel::Standard, "general", "anonymousUpdatePing", "general.updateSettings", "true", "匿名版本统计心跳（零设备 ID）", "Anonymous Version Ping", "仅统计大版本号与架构，不含任何设备标识或个人隐私", "Aggregate version stats only with zero personal IDs", "privacy ping telemetry yinsi"),
 
@@ -924,16 +945,16 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("cap-persist-history", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "persistHistory", "capture.updateSettings", "true", "重启后保留截图历史", "Persist Capture History Across Restarts", "本地缓存近期截图历史索引，退出软件或重启电脑后仍可找回并一键重新贴图", "Cache recent screenshot history locally so items survive restarts and can be re-pinned in one click", "persistHistory history capture restart chongqi jietulishi"),
     def_choice!("cap-format", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Essential, "capture", "format", "capture.updateSettings", "\"png\"", CAP_FORMAT_CHOICES, "默认图片格式", "Image Format", "无损 PNG 或高压缩 JPG / WebP", "Image encoding format", "format png jpg webp bmp"),
     def_int!("cap-quality", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "quality", "capture.updateSettings", "90", 70, 100, 5, "%", "JPG / WebP 压缩质量", "Compression Quality", "数值越高画质越清晰，体积略增（仅 JPG / WebP 生效）", "Lossy compression quality", "quality jpg webp")
-        .with_dep("cap-format", DepCondition::OneOf(&["jpg", "webp"]), DepUnmetBehavior::Hide, "仅在默认格式为 JPG / WebP 时生效"),
+        .with_dep("cap-format", DepCondition::OneOf(&["jpg", "webp"]), DepUnmetBehavior::Hide, "仅在默认格式为 JPG / WebP 时生效", "Only active when default format is JPG / WebP"),
     def_toggle!("cap-sound", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Standard, "capture", "feedbackSoundEnabled", "capture.updateSettings", "false", "截图快门与操作音效总开关", "Capture Shutter Sound", "复制、保存或贴图完成时播放轻柔机械提示音", "Play subtle shutter feedback sound", "sound shutter feedback yinxiao"),
     def_toggle!("cap-sound-copy", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Advanced, "capture", "feedbackSoundCopy", "capture.updateSettings", "true", "复制成功提示音", "Sound on Copy", "复制到剪贴板时播放提示音", "Play sound when copying", "sound copy")
-        .with_dep("cap-sound", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启快门音效总开关"),
+        .with_dep("cap-sound", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启快门音效总开关", "Enable shutter sound first"),
     def_toggle!("cap-sound-save", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Advanced, "capture", "feedbackSoundSave", "capture.updateSettings", "true", "保存文件提示音", "Sound on Save", "保存文件到本地时播放提示音", "Play sound when saving", "sound save")
-        .with_dep("cap-sound", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启快门音效总开关"),
+        .with_dep("cap-sound", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启快门音效总开关", "Enable shutter sound first"),
     def_toggle!("cap-sound-qsave", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Advanced, "capture", "feedbackSoundQuickSave", "capture.updateSettings", "true", "快捷静默保存提示音", "Sound on Quick Save", "按 Ctrl+Shift+S 一键静默落盘时播放轻快提示音", "Play sound when quick-saving screenshot", "sound quick save")
-        .with_dep("cap-sound", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启快门音效总开关"),
+        .with_dep("cap-sound", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启快门音效总开关", "Enable shutter sound first"),
     def_toggle!("cap-sound-paste", "capture", "screenshot", "保存与输出策略", "Output & Save Policy", SettingLevel::Advanced, "capture", "feedbackSoundPaste", "capture.updateSettings", "true", "贴图生成提示音", "Sound on Pin", "生成桌面贴图时播放提示音", "Play sound when pinning", "sound pin")
-        .with_dep("cap-sound", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启快门音效总开关"),
+        .with_dep("cap-sound", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启快门音效总开关", "Enable shutter sound first"),
 
     def_toggle!("cap-detect-win", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "autoDetectWindow", "capture.updateSettings", "true", "智能窗口与 UI 控件自动吸附", "Auto-Detect Windows & Controls", "鼠标滑过自动高精度识别窗口边框与子元素", "Highlight windows and UI elements on hover", "autoDetectWindow window snap"),
     def_toggle!("cap-crosshair", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "showCrosshair", "capture.updateSettings", "false", "显示像素放大镜与十字准星", "Show Magnifier & Crosshair", "辅助逐像素对齐与 HEX/RGB 取色", "Show pixel loupe and crosshair", "crosshair magnifier color picker"),
@@ -942,15 +963,15 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
 
     def_toggle!("cap-beauty-en", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellEnabled", "capture.updateSettings", "false", "启用截图美化分享外壳", "Enable Beauty Shell", "为分享截图自动添加圆角阴影、渐变背景或 macOS 窗框", "Wrap screenshots with rounded shadow & gradient background", "beauty shell macos share meihua"),
     def_choice!("cap-beauty-style", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellStyle", "capture.updateSettings", "\"canvas\"", BEAUTY_STYLE_CHOICES, "美化外壳样式", "Shell Style", "纯渐变画布或拟真窗口标题栏外壳", "Canvas or macOS window frame", "beauty style")
-        .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳"),
+        .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳", "Enable Screenshot Beauty Shell first"),
     def_choice!("cap-beauty-mactheme", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellMacTheme", "capture.updateSettings", "\"auto\"", BEAUTY_MAC_THEME_CHOICES, "macOS 标题栏明暗主题", "macOS Titlebar Theme", "自动适配截图亮度或固定浅色/深色红绿灯标题栏", "Auto, light, or dark macOS window chrome", "beauty macos theme")
-        .with_dep("cap-beauty-style", DepCondition::Equals("macos_window"), DepUnmetBehavior::Hide, "仅在 macOS 窗框样式下生效"),
+        .with_dep("cap-beauty-style", DepCondition::Equals("macos_window"), DepUnmetBehavior::Hide, "仅在 macOS 窗框样式下生效", "Only active with macOS Window style"),
     def_choice!("cap-beauty-theme", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellTheme", "capture.updateSettings", "\"sunrise_coral\"", BEAUTY_THEME_CHOICES, "默认渐变背景预设", "Default Backdrop Preset", "8 套精调渐变画布背景质感", "Choose from 8 curated gradient backdrops", "beauty theme backdrop gradient")
-        .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳"),
+        .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳", "Enable Screenshot Beauty Shell first"),
     def_choice!("cap-beauty-pad", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellPadding", "capture.updateSettings", "-1", BEAUTY_PAD_CHOICES, "外边距留白", "Outer Padding", "智能自动按截图尺寸留白，或固定 12~64 px 画布外边距", "Auto or fixed canvas outer padding", "beauty padding")
-        .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳"),
+        .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳", "Enable Screenshot Beauty Shell first"),
     def_int!("cap-beauty-rad", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellRadius", "capture.updateSettings", "12", 0, 32, 4, "px", "内容圆角半径", "Corner Radius", "内嵌截图内容的圆角弧度", "Screenshot corner radius", "beauty radius")
-        .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳"),
+        .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳", "Enable Screenshot Beauty Shell first"),
 
     // Tab 2: pin_region
     def_hotkey!("cap-hk-pin-paste", "capture", "pin_region", "贴图全局快捷键", "Pin Global Shortcuts", SettingLevel::Essential, "Pin Paste", "剪贴板直接贴图", "Pin Clipboard", "将剪贴板中的图片或文字直接贴在屏幕最前方", "Pin clipboard image or text onto screen", "pin paste f3 tietu"),
@@ -961,7 +982,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("cap-pin-mode", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Standard, "capture", "pinInteractionMode", "capture.updateSettings", "\"text_first\"", PIN_INTERACT_CHOICES, "贴图左键交互优先模式", "Pin Interaction Mode", "选字优先（边缘拖拽移动）或整图拖动优先", "Choose text selection first or window drag first", "pin interaction mode"),
     def_toggle!("cap-pin-border", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Standard, "capture", "pinShowBorder", "capture.updateSettings", "true", "显示贴图分组流光边框", "Show Pin Group Border", "按所属分组配色在贴图边缘渲染识别边框", "Render subtle color border by pin group", "pin border"),
     def_choice!("cap-pin-bstyle", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Advanced, "capture", "pinBorderStyle", "capture.updateSettings", "\"soft_glow\"", PIN_BORDER_CHOICES, "贴图边框视觉风格", "Pin Border Style", "柔和流光、鲜亮边框或纯立体投影", "Border rendering style", "pin border style")
-        .with_dep("cap-pin-border", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启贴图分组流光边框"),
+        .with_dep("cap-pin-border", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启贴图分组流光边框", "Enable Pin Group Glow Border first"),
     def_toggle!("cap-pin-shadow", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Standard, "capture", "pinShowShadow", "capture.updateSettings", "true", "贴图显示悬浮阴影", "Show Pin Drop Shadow", "为桌面贴图绘制柔和悬浮阴影；关闭后可纯平面无影并排对比（亦可在单张贴图右键切换）", "Draw a soft drop shadow for desktop pins; disable for flat shadowless side-by-side comparison (also toggleable via pin right-click menu)", "pinShowShadow shadow pin tietu yinying"),
     def_choice!("cap-pin-dbl", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Standard, "capture", "pinDoubleClickAction", "capture.updateSettings", "\"edit\"", PIN_DBLCLICK_CHOICES, "双击贴图动作", "Double-Click Pin Action", "双击贴图时进入标注编辑、折叠缩略或直接关闭", "Action on double-clicking a pin", "pin double click"),
     def_choice!("cap-pin-mid", "capture", "pin_region", "贴图选字与交互", "Pin Live Text & Behavior", SettingLevel::Advanced, "capture", "pinMiddleClickAction", "capture.updateSettings", "\"reset_scale\"", PIN_MIDCLICK_CHOICES, "中键点击贴图动作", "Middle-Click Pin Action", "鼠标中键点击贴图时的快捷动作", "Action on middle-clicking a pin", "pin middle click"),
@@ -981,22 +1002,22 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("rec-format", "capture", "recording", "录屏快捷键与编码", "Recording Shortcuts & Encoding", SettingLevel::Essential, "recording", "format", "recording.updateSettings", "\"mp4_h264\"", REC_FORMAT_CHOICES, "录像编码格式", "Video Format", "H.264 兼容性最佳，H.265 体积更小，GIF 适合短演示", "Container and codec format", "recording format mp4 gif webm"),
     def_int!("rec-fps", "capture", "recording", "录屏快捷键与编码", "Recording Shortcuts & Encoding", SettingLevel::Standard, "recording", "fps", "recording.updateSettings", "30", 15, 60, 15, "FPS", "目标录制帧率", "Target Frame Rate", "演示推荐 30 FPS，流畅动效推荐 60 FPS", "Video frame rate", "recording fps"),
     def_int!("rec-bitrate", "capture", "recording", "录屏快捷键与编码", "Recording Shortcuts & Encoding", SettingLevel::Advanced, "recording", "bitrate", "recording.updateSettings", "8", 4, 32, 4, "Mbps", "视频编码码率", "Video Bitrate", "高分辨率屏幕建议 8~16 Mbps", "Video encoding bitrate", "recording bitrate")
-        .with_dep("rec-format", DepCondition::NotEquals("gif"), DepUnmetBehavior::Hide, "GIF 动图格式无需设置视频码率"),
+        .with_dep("rec-format", DepCondition::NotEquals("gif"), DepUnmetBehavior::Hide, "GIF 动图格式无需设置视频码率", "GIF format does not use video bitrate"),
     def_choice!("rec-countdown", "capture", "recording", "录屏快捷键与编码", "Recording Shortcuts & Encoding", SettingLevel::Standard, "recording", "countdownSeconds", "recording.updateSettings", "3", REC_COUNTDOWN_CHOICES, "开录前倒计时", "Countdown Seconds", "0 表示立刻开始录制（可选 0 / 3 / 5 / 10 秒）", "Pre-recording countdown (0, 3, 5, or 10 seconds)", "countdown"),
     def_choice!("rec-gif-loop", "capture", "recording", "GIF 动图选项", "GIF Options", SettingLevel::Standard, "recording", "gifLoopCount", "recording.updateSettings", "0", GIF_LOOP_CHOICES, "GIF 循环播放策略", "GIF Loop Behavior", "默认无限循环播放，或设为仅播一次", "Loop GIF forever or play once", "gif loop count")
-        .with_dep("rec-format", DepCondition::Equals("gif"), DepUnmetBehavior::Hide, "仅在录像编码格式设为 GIF 时生效"),
+        .with_dep("rec-format", DepCondition::Equals("gif"), DepUnmetBehavior::Hide, "仅在录像编码格式设为 GIF 时生效", "Only active when recording format is GIF"),
     def_toggle!("rec-gif-prog", "capture", "recording", "GIF 动图选项", "GIF Options", SettingLevel::Standard, "recording", "gifShowProgressBar", "recording.updateSettings", "false", "GIF 底部嵌入播放进度条", "Show GIF Progress Bar", "在录制的 GIF 底部叠加纤细进度条方便观众掌握演示节奏", "Render sleek progress bar at bottom of GIF", "gif progress bar")
-        .with_dep("rec-format", DepCondition::Equals("gif"), DepUnmetBehavior::Hide, "仅在录像编码格式设为 GIF 时生效"),
+        .with_dep("rec-format", DepCondition::Equals("gif"), DepUnmetBehavior::Hide, "仅在录像编码格式设为 GIF 时生效", "Only active when recording format is GIF"),
     def_toggle!("rec-sys-audio", "capture", "recording", "双路音频与纯净桌面", "Audio & Clean Desktop", SettingLevel::Essential, "recording", "captureSystemAudio", "recording.updateSettings", "true", "录制电脑系统声音 (WASAPI Loopback)", "Capture System Audio", "同步录下扬声器播放的声音", "Record desktop system audio", "system audio")
-        .with_dep("rec-format", DepCondition::NotEquals("gif"), DepUnmetBehavior::Disable, "GIF 动图格式不包含音轨"),
+        .with_dep("rec-format", DepCondition::NotEquals("gif"), DepUnmetBehavior::Disable, "GIF 动图格式不包含音轨", "GIF format does not support audio tracks"),
     def_toggle!("rec-mic-audio", "capture", "recording", "双路音频与纯净桌面", "Audio & Clean Desktop", SettingLevel::Essential, "recording", "captureMicrophone", "recording.updateSettings", "false", "录制麦克风人声", "Capture Microphone", "同步录下麦克风讲解人声", "Record microphone input", "microphone audio")
-        .with_dep("rec-format", DepCondition::NotEquals("gif"), DepUnmetBehavior::Disable, "GIF 动图格式不包含音轨"),
+        .with_dep("rec-format", DepCondition::NotEquals("gif"), DepUnmetBehavior::Disable, "GIF 动图格式不包含音轨", "GIF format does not support audio tracks"),
     def_toggle!("rec-voice-enh", "capture", "recording", "双路音频与纯净桌面", "Audio & Clean Desktop", SettingLevel::Advanced, "recording", "voiceEnhance", "recording.updateSettings", "true", "麦克风人声降噪增强", "Microphone Voice Enhancement", "抑制底噪与风扇环境音", "Suppress background noise", "voice enhance")
-        .with_dep("rec-mic-audio", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启录制麦克风人声"),
+        .with_dep("rec-mic-audio", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启录制麦克风人声", "Enable microphone recording first"),
     def_toggle!("rec-cursor", "capture", "recording", "双路音频与纯净桌面", "Audio & Clean Desktop", SettingLevel::Standard, "recording", "includeCursor", "recording.updateSettings", "true", "录屏包含鼠标指针", "Include Cursor", "在录像中显示鼠标指针", "Show mouse cursor in video", "recording cursor"),
     def_toggle!("rec-clicks", "capture", "recording", "双路音频与纯净桌面", "Audio & Clean Desktop", SettingLevel::Standard, "recording", "showClickEffects", "recording.updateSettings", "false", "录制鼠标点击波纹高亮", "Show Click Effects", "讲解操作时突出展示每次点击位置", "Highlight mouse clicks in video", "recording clicks"),
     def_toggle!("rec-click-zoom", "capture", "recording", "双路音频与纯净桌面", "Audio & Clean Desktop", SettingLevel::Standard, "recording", "showClickZoom", "recording.updateSettings", "true", "点击时轻微脉冲缩放指针", "Click Cursor Pulse", "鼠标按下时给指针微幅弹性反馈增强视觉焦点", "Subtle cursor pulse feedback on click", "showClickZoom click pulse")
-        .with_dep("rec-clicks", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启鼠标点击波纹高亮"),
+        .with_dep("rec-clicks", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启鼠标点击波纹高亮", "Enable click ripple highlight first"),
     def_toggle!("rec-keycast", "capture", "recording", "双路音频与纯净桌面", "Audio & Clean Desktop", SettingLevel::Standard, "recording", "includeKeycast", "recording.updateSettings", "true", "录制时自动联动开启按键回显", "Auto-Enable Keycast", "开录自动展示快捷键 HUD，停录自动恢复", "Automatically show Keycast during recording", "recording keycast"),
     def_toggle!("rec-hide-ind", "capture", "recording", "双路音频与纯净桌面", "Audio & Clean Desktop", SettingLevel::Advanced, "recording", "hideIndicatorInCapture", "recording.updateSettings", "true", "录屏画面自动隐身控制浮条", "Hide Indicator From Video", "录屏计时悬浮条仅你自己可见，不进入最终视频", "Exclude recording toolbar from video", "hide indicator"),
     def_toggle!("rec-hide-desk", "capture", "recording", "双路音频与纯净桌面", "Audio & Clean Desktop", SettingLevel::Advanced, "recording", "hideDesktopIcons", "recording.updateSettings", "false", "录屏期间临时隐藏桌面图标", "Hide Desktop Icons", "呈现纯净演示桌面，停录自动还原", "Hide desktop icons while recording", "hide desktop icons"),
@@ -1005,47 +1026,47 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // Tab 4: studio
     def_toggle!("stu-mode", "capture", "studio", "演播室与自动电影运镜", "Studio & Auto Cinema Zoom", SettingLevel::Standard, "recording", "studioMode", "recording.updateSettings", "true", "启用演播室模式 (Studio Mode)", "Enable Studio Mode", "录制结束后进入美化画布、智能运镜与品牌水印工作流", "Enable auto-zoom, smooth cursor & canvas framing", "studio mode zoom"),
     def_toggle!("stu-zoom", "capture", "studio", "演播室与自动电影运镜", "Studio & Auto Cinema Zoom", SettingLevel::Standard, "recording", "studioAutoZoom", "recording.updateSettings", "true", "鼠标点击自动平滑推近镜头", "Auto-Zoom on Clicks", "根据操作焦点智能推近与拉远镜头", "Automatically zoom smoothly around clicks", "studio auto zoom")
-        .with_dep("stu-mode", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用演播室模式"),
+        .with_dep("stu-mode", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用演播室模式", "Enable Studio Mode first"),
     def_toggle!("stu-typing-zoom", "capture", "studio", "演播室与自动电影运镜", "Studio & Auto Cinema Zoom", SettingLevel::Advanced, "recording", "typingAutoZoom", "recording.updateSettings", "false", "键盘打字输入时自动运镜聚焦", "Auto-Zoom on Typing", "在代码编辑器或表单连续输入时平滑推近光标输入区", "Automatically follow typing focus in Studio recordings", "typing auto zoom")
-        .with_dep("stu-mode", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用演播室模式"),
+        .with_dep("stu-mode", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用演播室模式", "Enable Studio Mode first"),
     def_choice!("stu-zmode", "capture", "studio", "演播室与自动电影运镜", "Studio & Auto Cinema Zoom", SettingLevel::Advanced, "recording", "studioZoomMode", "recording.updateSettings", "1", STUDIO_ZOOM_MODE_CHOICES, "自动运镜模式", "Zoom Mode", "经典 2D 平滑缩放或 3D 透视景深", "2D smooth zoom or 3D perspective depth", "studio zoom mode")
-        .with_dep("stu-mode", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用演播室模式"),
+        .with_dep("stu-mode", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用演播室模式", "Enable Studio Mode first"),
     def_toggle!("stu-smooth", "capture", "studio", "演播室与自动电影运镜", "Studio & Auto Cinema Zoom", SettingLevel::Advanced, "recording", "studioSmoothCursor", "recording.updateSettings", "true", "丝滑防抖光标轨迹重绘", "Smooth Cursor Motion", "消除鼠标移动抖动，呈现电影级顺滑光标", "Smooth out cursor jitter", "smooth cursor")
-        .with_dep("stu-mode", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用演播室模式"),
+        .with_dep("stu-mode", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用演播室模式", "Enable Studio Mode first"),
     def_toggle!("stu-frame", "capture", "studio", "演播室与自动电影运镜", "Studio & Auto Cinema Zoom", SettingLevel::Advanced, "recording", "studioAutoFrame", "recording.updateSettings", "true", "自动圆角渐变画布包装", "Auto Canvas Framing", "为录屏自动套用高质感圆角与背景阴影", "Wrap recording in studio frame", "auto frame")
-        .with_dep("stu-mode", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用演播室模式"),
+        .with_dep("stu-mode", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用演播室模式", "Enable Studio Mode first"),
     def_toggle!("stu-captions", "capture", "studio", "演播室与自动电影运镜", "Studio & Auto Cinema Zoom", SettingLevel::Advanced, "recording", "studioAutoCaptions", "recording.updateSettings", "false", "启用演播室自动字幕轨", "Enable Studio Auto-Captions", "为带麦克风讲解的演播室录屏生成字幕轨", "Generate caption tracks for Studio videos", "studio auto captions subtitle")
-        .with_dep("stu-mode", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用演播室模式"),
+        .with_dep("stu-mode", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用演播室模式", "Enable Studio Mode first"),
 
     def_toggle!("stu-wm-cap", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkEnabled", "capture.updateSettings", "false", "启用截图水印", "Enable Screenshot Watermark", "在保存或复制的截图中嵌入品牌文字、图片徽标或平铺溯源水印", "Apply watermark to screenshots", "watermark capture shuiyin")
         .with_lock("watermarkPolicyForced"),
     def_choice!("stu-wm-mode", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkMode", "capture.updateSettings", "2", WATERMARK_MODE_CHOICES, "截图水印形态", "Watermark Mode", "图片徽标 (0)、角落文字 (1) 或全图斜向平铺 (2)", "Logo image, corner text, or tiled", "watermark mode")
-        .with_dep("stu-wm-cap", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图水印")
+        .with_dep("stu-wm-cap", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图水印", "Enable Screenshot Watermark first")
         .with_lock("watermarkPolicyForced"),
     def_choice!("stu-wm-anchor", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkAnchor", "capture.updateSettings", "3", WATERMARK_CAP_ANCHOR_CHOICES, "截图水印锚点位置", "Watermark Anchor", "选择单点图片或文字角标的停靠角落或正中", "Anchor corner for single-badge watermark", "watermark anchor")
-        .with_dep("stu-wm-cap", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图水印")
+        .with_dep("stu-wm-cap", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图水印", "Enable Screenshot Watermark first")
         .with_lock("watermarkPolicyForced"),
     def_text!("stu-wm-text", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkText", "capture.updateSettings", "\"{user} · {host} · {date} {time}\"", "截图水印文字模板", "Watermark Text Template", "支持动态变量：{user} {host} {ip} {date} {time}", "Supports {user} {host} {ip} {date} {time}", "watermark text template")
-        .with_dep("stu-wm-cap", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图水印")
+        .with_dep("stu-wm-cap", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图水印", "Enable Screenshot Watermark first")
         .with_lock("watermarkPolicyForced"),
     def_float!("stu-wm-scale", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkScale", "capture.updateSettings", "1.0", 35, 280, 10, "%", "截图水印缩放比例", "Watermark Scale", "按基准比例调节水印大小（0.35x ~ 2.80x）", "Scale multiplier for screenshot watermark", "watermark scale")
-        .with_dep("stu-wm-cap", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图水印")
+        .with_dep("stu-wm-cap", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图水印", "Enable Screenshot Watermark first")
         .with_lock("watermarkPolicyForced"),
     def_float!("stu-wm-opa", "capture", "studio", "截图企业溯源与品牌水印", "Screenshot Watermark Policy", SettingLevel::Standard, "capture", "watermarkOpacity", "capture.updateSettings", "0.16", 3, 100, 4, "%", "截图水印不透明度", "Watermark Opacity", "调节水印醒目程度（0.03 ~ 1.00，建议 12%~32%）", "Watermark opacity (0.03 to 1.00)", "watermark opacity")
-        .with_dep("stu-wm-cap", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图水印")
+        .with_dep("stu-wm-cap", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图水印", "Enable Screenshot Watermark first")
         .with_lock("watermarkPolicyForced"),
 
     def_toggle!("stu-wm-rec", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Standard, "recording", "studioWatermarkEnabled", "recording.updateSettings", "false", "启用演播室视频水印", "Enable Video Watermark", "为录制的演播室视频叠加品牌图片或文字水印", "Apply watermark to studio recordings", "studio watermark"),
     def_choice!("stu-wm-rec-mode", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Standard, "recording", "studioWatermarkMode", "recording.updateSettings", "0", WATERMARK_MODE_CHOICES, "视频水印形态", "Video Watermark Mode", "图片徽标 (0)、角落文字 (1) 或全图斜向平铺 (2)", "Logo image, corner text, or tiled", "studio watermark mode")
-        .with_dep("stu-wm-rec", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用演播室视频水印"),
+        .with_dep("stu-wm-rec", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用演播室视频水印", "Enable Studio Video Watermark first"),
     def_choice!("stu-wm-rec-anchor", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Standard, "recording", "studioWatermarkAnchor", "recording.updateSettings", "3", WATERMARK_ANCHOR_CHOICES, "视频水印锚点位置", "Video Watermark Anchor", "选择演播室单点水印停靠位置或舞台自由定位", "Anchor corner for studio video watermark", "studio watermark anchor")
-        .with_dep("stu-wm-rec", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用演播室视频水印"),
+        .with_dep("stu-wm-rec", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用演播室视频水印", "Enable Studio Video Watermark first"),
     def_text!("stu-wm-rec-text", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Standard, "recording", "studioWatermarkText", "recording.updateSettings", "\"{user} · {date}\"", "视频水印文字模板", "Video Watermark Text Template", "支持动态变量：{user} {host} {ip} {date} {time}", "Supports {user} {host} {ip} {date} {time}", "studio watermark text")
-        .with_dep("stu-wm-rec", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用演播室视频水印"),
+        .with_dep("stu-wm-rec", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用演播室视频水印", "Enable Studio Video Watermark first"),
     def_float!("stu-wm-rec-scale", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Standard, "recording", "studioWatermarkScale", "recording.updateSettings", "1.0", 35, 280, 10, "%", "视频水印缩放比例", "Video Watermark Scale", "按基准比例调节视频水印大小（0.35x ~ 2.80x）", "Scale multiplier for video watermark", "studio watermark scale")
-        .with_dep("stu-wm-rec", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用演播室视频水印"),
+        .with_dep("stu-wm-rec", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用演播室视频水印", "Enable Studio Video Watermark first"),
     def_float!("stu-wm-rec-opa", "capture", "studio", "演播室视频品牌水印", "Studio Video Watermark", SettingLevel::Standard, "recording", "studioWatermarkOpacity", "recording.updateSettings", "0.88", 3, 100, 4, "%", "视频水印不透明度", "Video Watermark Opacity", "调节视频水印透明度（0.03 ~ 1.00，默认 88%）", "Opacity for studio video watermark", "studio watermark opacity")
-        .with_dep("stu-wm-rec", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用演播室视频水印"),
+        .with_dep("stu-wm-rec", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用演播室视频水印", "Enable Studio Video Watermark first"),
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 3. 文本识别与翻译 (ocr) — 3 页签全量真实 RPC (ocr.* + translate.*)
@@ -1053,10 +1074,10 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_hotkey!("ocr-hk-main", "ocr", "recognize", "文字识别 (OCR) 核心设置", "OCR Core Settings", SettingLevel::Essential, "OCR", "截屏文字识别快捷键", "OCR Capture Shortcut", "框选屏幕任意区域毫秒识别中英文、代码与表格", "Capture screen area for instant OCR", "ocr shortcut shibie"),
     def_choice!("ocr-engine", "ocr", "recognize", "文字识别 (OCR) 核心设置", "OCR Core Settings", SettingLevel::Essential, "ocr", "engine", "ocr.updateSettings", "\"auto\"", OCR_ENGINE_CHOICES, "OCR 识别引擎", "OCR Engine", "自动优先使用离线高精度 PP-OCRv6，未下载时自动降级系统 OCR", "Prefer offline PP-OCRv6 with Windows OCR fallback", "ocr engine ppocr windows"),
     def_choice!("ocr-win-lang", "ocr", "recognize", "文字识别 (OCR) 核心设置", "OCR Core Settings", SettingLevel::Standard, "ocr", "language", "ocr.updateSettings", "\"auto\"", OCR_WIN_LANG_CHOICES, "Windows 内置 OCR 识别语种", "Windows OCR Language", "使用 Windows 系统 OCR 引擎时优先匹配的语言包", "Preferred language pack for Windows built-in OCR", "ocr language windows")
-        .with_dep("ocr-engine", DepCondition::NotEquals("paddle"), DepUnmetBehavior::Hide, "仅在使用 Windows 系统 OCR 时生效"),
+        .with_dep("ocr-engine", DepCondition::NotEquals("paddle"), DepUnmetBehavior::Hide, "仅在使用 Windows 系统 OCR 时生效", "Only active when using Windows built-in OCR"),
     def_choice!("ocr-pres", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Standard, "ocr", "capturePresentation", "ocr.updateSettings", "\"workbench\"", OCR_PRES_CHOICES, "识别结果展示形态", "OCR Result Presentation", "选择工作台窗口、轻悬浮窗、贴图选字或静默直写剪贴板（截图工具栏中按住 Shift 点击 OCR 按钮亦可单次静默识字复制）", "How OCR results are displayed (hold Shift and click OCR on the capture toolbar for one-shot silent copy)", "ocr presentation workbench silent shift"),
     def_choice!("ocr-inplace-style", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Advanced, "ocr", "inPlaceCanvasStyle", "ocr.updateSettings", "\"overlay\"", OCR_INPLACE_STYLE_CHOICES, "原位视图画布风格", "In-Place Canvas Style", "保留原图底色叠层或切换纯净白底清晰排版", "Overlay on original screenshot or clean canvas", "inPlaceCanvasStyle overlay clean")
-        .with_dep("ocr-pres", DepCondition::NotEquals("silent_copy"), DepUnmetBehavior::Hide, "静默直写剪贴板模式不展示画布"),
+        .with_dep("ocr-pres", DepCondition::NotEquals("silent_copy"), DepUnmetBehavior::Hide, "静默直写剪贴板模式不展示画布", "Silent copy mode does not display a canvas"),
     def_toggle!("ocr-copy", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Essential, "ocr", "copyResult", "ocr.updateSettings", "true", "识别完成后自动复制全文", "Auto-Copy OCR Result", "识别结果立刻写入系统剪贴板随时粘贴", "Automatically copy recognized text", "ocr copy result"),
     def_toggle!("ocr-livetext", "ocr", "recognize", "识文后行为与贴图选字", "Post-OCR Output", SettingLevel::Standard, "ocr", "liveTextOnPin", "ocr.updateSettings", "true", "贴图支持原位划词选字", "Live Text on Pins", "贴图后无需二次操作即可直接划选图片内文字", "Select text directly on pinned images", "liveText pin"),
 
@@ -1094,11 +1115,11 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("clip-focus-search", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "autoFocusSearchOnShow", "clipboard.updateSettings", "false", "呼出时自动聚焦顶部搜索框", "Auto-Focus Search on Open", "打开面板瞬间直接打字筛选（100% 兼容中文输入法）", "Focus search input on open", "autoFocusSearchOnShow"),
     def_toggle!("clip-hide-pin-other", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Advanced, "clipboard", "hidePinnedInOtherCategories", "clipboard.updateSettings", "false", "在非「置顶」分类中隐藏已置顶条目", "Hide Pinned in Other Categories", "保持文本/图片等常规分类列表更清爽不重复", "Avoid repeating pinned entries inside other tabs", "hidePinnedInOtherCategories"),
     def_toggle!("clip-preview-pane", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "showPreviewPane", "clipboard.updateSettings", "true", "显示右侧完整内容预览栏", "Show Preview Pane", "查看长代码片段、高清图片与文件元数据详情", "Display side preview pane for selected item", "showPreviewPane")
-        .with_dep("clip-minimal", DepCondition::Falsy, DepUnmetBehavior::Disable, "极简单列紧凑模式会收起右侧预览栏"),
+        .with_dep("clip-minimal", DepCondition::Falsy, DepUnmetBehavior::Disable, "极简单列紧凑模式会收起右侧预览栏", "Minimal single-column mode collapses the side preview pane"),
     def_toggle!("clip-minimal", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Advanced, "clipboard", "minimalMode", "clipboard.updateSettings", "false", "极简单列紧凑模式", "Minimal Single-Column Mode", "收起冗余装饰与预览区，适合小屏极速单手选贴", "Compact single-column list mode", "minimalMode"),
     def_toggle!("clip-cap-img", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "captureImages", "clipboard.updateSettings", "true", "捕获并缩略保存剪贴板图片", "Capture Images", "支持图片快速预览与一键贴图", "Save copied images into history", "captureImages"),
     def_int!("clip-max-img", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "maxImageMb", "clipboard.updateSettings", "16", 1, 64, 1, "MB", "单张图片捕获体积上限", "Max Image Size", "超过上限的超大图将跳过落盘以保护磁盘空间", "Skip images larger than limit", "maxImageMb")
-        .with_dep("clip-cap-img", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启捕获剪贴板图片"),
+        .with_dep("clip-cap-img", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启捕获剪贴板图片", "Enable image capture first"),
     def_toggle!("clip-cap-files", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "captureFiles", "clipboard.updateSettings", "true", "捕获复制的文件路径列表", "Capture Copied Files", "记录从文件管理器 Ctrl+C 的文件列表", "Track copied file paths", "captureFiles"),
     def_choice!("clip-density", "clipboard", "", "粘贴与捕获行为", "Paste & Capture Behavior", SettingLevel::Standard, "clipboard", "listDensity", "clipboard.updateSettings", "\"comfortable\"", CLIP_DENSITY_CHOICES, "列表排版密度", "List Density", "紧凑模式同屏展示更多条目，宽松模式更易浏览", "Adjust row padding density", "listDensity"),
 
@@ -1106,9 +1127,9 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_int!("clip-win-w", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Advanced, "clipboard", "windowWidthDip", "clipboard.updateSettings", "760", 380, 2400, 20, "dp", "面板默认宽度", "Window Width", "按逻辑像素设定历史剪贴板弹窗宽度（380~2400）", "Clipboard window width in DIP", "windowWidthDip"),
     def_int!("clip-win-h", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Advanced, "clipboard", "windowHeightDip", "clipboard.updateSettings", "560", 360, 1600, 20, "dp", "面板默认高度", "Window Height", "按逻辑像素设定历史剪贴板弹窗高度（360~1600）", "Clipboard window height in DIP", "windowHeightDip"),
     def_int!("clip-fixed-x", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Standard, "clipboard", "fixedX", "clipboard.updateSettings", "0", -16000, 16000, 10, "px", "固定模式水平坐标 X", "Fixed X Coordinate", "选择「固定坐标」定位模式时的屏幕绝对 X 坐标", "Absolute screen X coordinate in fixed placement mode", "fixedX clipboard anchor")
-        .with_dep("clip-pos-mode", DepCondition::Equals("fixed"), DepUnmetBehavior::Hide, "仅在「固定坐标」定位模式下生效"),
+        .with_dep("clip-pos-mode", DepCondition::Equals("fixed"), DepUnmetBehavior::Hide, "仅在「固定坐标」定位模式下生效", "Only active in 'Fixed' placement mode"),
     def_int!("clip-fixed-y", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Standard, "clipboard", "fixedY", "clipboard.updateSettings", "0", -16000, 16000, 10, "px", "固定模式垂直坐标 Y", "Fixed Y Coordinate", "选择「固定坐标」定位模式时的屏幕绝对 Y 坐标", "Absolute screen Y coordinate in fixed placement mode", "fixedY clipboard anchor")
-        .with_dep("clip-pos-mode", DepCondition::Equals("fixed"), DepUnmetBehavior::Hide, "仅在「固定坐标」定位模式下生效"),
+        .with_dep("clip-pos-mode", DepCondition::Equals("fixed"), DepUnmetBehavior::Hide, "仅在「固定坐标」定位模式下生效", "Only active in 'Fixed' placement mode"),
     def_toggle!("clip-lock-bounds", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Standard, "clipboard", "lockWindowBounds", "clipboard.updateSettings", "false", "锁定窗口位置与尺寸", "Lock Window Bounds", "防止无意拖歪或改变固定窗口大小", "Prevent accidental move/resize", "lockWindowBounds"),
     def_int!("clip-max-items", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Essential, "clipboard", "maxItems", "clipboard.updateSettings", "5000", 20, 5000, 50, "", "历史记录保留最大条数", "Max History Items", "原生本地存储引擎支持 20~5000 条丝滑零卡顿", "Maximum non-pinned items retained (20-5000)", "maxItems 5000"),
     def_int!("clip-max-days", "clipboard", "", "窗口定位与保留策略", "Placement & Retention", SettingLevel::Standard, "clipboard", "maxDays", "clipboard.updateSettings", "30", 0, 3650, 5, "d", "自动过期天数（0 为永久）", "Retention Days (0=Forever)", "超期未置顶记录将自动清理（默认 30 天）", "Auto-expire items older than N days", "maxDays"),
@@ -1122,17 +1143,17 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // ═══════════════════════════════════════════════════════════════════════════
     def_toggle!("gst-trail-vis", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Essential, "gesture", "trailVisible", "gesture.updateSettings", "true", "绘制手势轨迹线条", "Show Gesture Trail", "拖动鼠标时在屏幕上实时渲染平滑抗锯齿霓虹轨迹", "Render smooth anti-aliased gesture stroke", "trailVisible"),
     def_choice!("gst-trail-cmode", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Standard, "gesture", "trailColorMode", "gesture.updateSettings", "\"auto\"", GESTURE_TRAIL_COLOR_MODE_CHOICES, "轨迹配色模式", "Trail Color Mode", "智能适应当前深浅背景高对比度，或使用下方自定义颜色", "Auto contrast or custom stroke color", "trailColorMode auto custom")
-        .with_dep("gst-trail-vis", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启绘制手势轨迹线条"),
+        .with_dep("gst-trail-vis", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启绘制手势轨迹线条", "Enable Show Gesture Trail first"),
     def_color!("gst-trail-col", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Standard, "gesture", "trailColor", "gesture.updateSettings", "\"#3B82F6\"", "自定义轨迹颜色", "Trail Color", "选择轨迹主色调（支持一键色盘或 HEX）", "Custom gesture trail color", "trailColor")
-        .with_dep("gst-trail-cmode", DepCondition::Equals("custom"), DepUnmetBehavior::Hide, "仅在自定义轨迹配色模式下生效"),
+        .with_dep("gst-trail-cmode", DepCondition::Equals("custom"), DepUnmetBehavior::Hide, "仅在自定义轨迹配色模式下生效", "Only active in Custom Color mode"),
     def_float!("gst-trail-w", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Standard, "gesture", "trailWidth", "gesture.updateSettings", "2.5", 100, 1200, 50, "px", "轨迹线条粗细", "Trail Width", "控制轨迹线条的物理宽度（1.0 ~ 12.0 px）", "Stroke thickness (1.0 - 12.0 px)", "trailWidth")
-        .with_dep("gst-trail-vis", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启绘制手势轨迹线条"),
+        .with_dep("gst-trail-vis", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启绘制手势轨迹线条", "Enable Show Gesture Trail first"),
     def_choice!("gst-trail-outline", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Advanced, "gesture", "trailOutlineWidth", "gesture.updateSettings", "1.5", GESTURE_OUTLINE_CHOICES, "轨迹外描边宽度", "Trail Outline Width", "在浅色或复杂背景上增强手势轨迹轮廓辨识度", "Outline thickness around gesture trail", "trailOutlineWidth")
-        .with_dep("gst-trail-vis", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启绘制手势轨迹线条"),
+        .with_dep("gst-trail-vis", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启绘制手势轨迹线条", "Enable Show Gesture Trail first"),
     def_toggle!("gst-hint", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Essential, "gesture", "showActionHint", "gesture.updateSettings", "true", "实时显示当前识别动作浮标", "Show Live Action HUD", "划动过程中实时预览即将执行的动作名称", "Show matched action label while gesturing", "showActionHint"),
     def_toggle!("gst-vol-snd", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Advanced, "gesture", "volumeFeedbackSound", "gesture.updateSettings", "false", "边缘滚轮调音量提示音", "Volume Feedback Sound", "使用屏幕边缘滚轮调节系统音量时播放轻柔提示音", "Play sound when adjusting volume via edge wheel", "volume sound"),
     def_toggle!("gst-fade", "gesture", "appearance", "轨迹视觉外观与反馈", "Trail Appearance & Feedback", SettingLevel::Advanced, "gesture", "trailFadeEnabled", "gesture.updateSettings", "true", "松键后轨迹渐隐消散动效", "Trail Fade-Out Effect", "释放鼠标键后轨迹平滑淡出", "Smoothly fade stroke on release", "trailFadeEnabled")
-        .with_dep("gst-trail-vis", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启绘制手势轨迹线条"),
+        .with_dep("gst-trail-vis", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启绘制手势轨迹线条", "Enable Show Gesture Trail first"),
 
     def_toggle!("gst-bypass-fs", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Essential, "gesture", "autoBypassFullscreen", "gesture.updateSettings", "true", "全屏应用自动避让手势", "Auto-Bypass Fullscreen", "游戏与全屏视频中自动放行原始鼠标操作", "Disable gestures in fullscreen apps", "gesture fullscreen"),
     def_toggle!("gst-pro-cad", "gesture", "algorithm", "全局避让与兼容护栏", "Global Bypass & Compatibility", SettingLevel::Essential, "gesture", "autoBypassProRightClickApps", "gesture.updateSettings", "true", "CAD / 3D 专业软件自动让位右键", "Auto-Bypass CAD/3D Right-Click", "在 AutoCAD / SolidWorks / Blender / KiCad 等中自动放行原生右键视角旋转", "Yield right-click orbit in pro CAD/3D apps", "cad 3d blender solidworks"),
@@ -1144,7 +1165,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("gst-scribble", "gesture", "algorithm", "防误触与中途反悔机制", "Anti-Mistouch & Cancel", SettingLevel::Standard, "gesture", "enableScribbleCancel", "gesture.updateSettings", "true", "乱画来回涂抹立即取消手势", "Scribble to Cancel", "划错方向时来回晃动鼠标即刻作废本次手势", "Cancel gesture by scribbling back and forth", "scribble cancel"),
     def_toggle!("gst-pause-cancel", "gesture", "algorithm", "防误触与中途反悔机制", "Anti-Mistouch & Cancel", SettingLevel::Standard, "gesture", "pauseCancelEnabled", "gesture.updateSettings", "true", "停顿静止超时自动取消", "Pause-to-Cancel", "按住不动超过阈值即自动放弃本次手势", "Cancel gesture if cursor stays still", "pause cancel"),
     def_int!("gst-pause-ms", "gesture", "algorithm", "防误触与中途反悔机制", "Anti-Mistouch & Cancel", SettingLevel::Standard, "gesture", "pauseCancelMs", "gesture.updateSettings", "700", 400, 2000, 50, "ms", "静止反悔超时阈值", "Pause Cancel Threshold", "停顿超过该毫秒数自动取消（默认 700 ms）", "Milliseconds before pause cancel", "pauseCancelMs")
-        .with_dep("gst-pause-cancel", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启停顿静止超时自动取消"),
+        .with_dep("gst-pause-cancel", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启停顿静止超时自动取消", "Enable Pause-to-Cancel first"),
     def_choice!("gst-init-timeout", "gesture", "algorithm", "防误触与中途反悔机制", "Anti-Mistouch & Cancel", SettingLevel::Advanced, "gesture", "initialTimeoutMs", "gesture.updateSettings", "0", GESTURE_INIT_TIMEOUT_CHOICES, "按下后初始静止超时放行", "Initial Hold Timeout", "按下触发键后若在此时间内未移动则还原为原生拖动", "Fallback to native drag if still during initial window", "initialTimeoutMs"),
     def_choice!("gst-target-mode", "gesture", "algorithm", "几何识别引擎参数", "Recognition Engine", SettingLevel::Advanced, "gesture", "targetMode", "gesture.updateSettings", "\"underPointer\"", GESTURE_TARGET_CHOICES, "手势目标窗口判定模式", "Target Window Mode", "以光标下方窗口为准或以当前焦点窗口为准", "Target window under cursor or foreground", "targetMode"),
     def_int!("gst-min-seg", "gesture", "algorithm", "几何识别引擎参数", "Recognition Engine", SettingLevel::Advanced, "gesture", "minSegmentDistance", "gesture.updateSettings", "24", 12, 48, 4, "px", "最小有效识别距离", "Minimum Segment Distance", "移动低于此像素值不视为有效手势（防点击抖动误触）", "Minimum drag distance to register stroke", "minSegmentDistance"),
@@ -1158,9 +1179,9 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // ═══════════════════════════════════════════════════════════════════════════
     def_toggle!("hc-enabled", "hotcorner", "", "触发角总控与避让", "Hot Corners Control", SettingLevel::Essential, "hotcorner", "enabled", "hotcorner.updateSettings", "false", "启用屏幕四角触发", "Enable Hot Corners", "光标轻推屏幕四角毫秒级呼出高频功能", "Trigger actions by pushing cursor into screen corners", "hotcorner enable chufajiao"),
     def_toggle!("hc-bypass-fs", "hotcorner", "", "触发角总控与避让", "Hot Corners Control", SettingLevel::Standard, "hotcorner", "autoBypassFullscreen", "hotcorner.updateSettings", "true", "全屏应用自动避让", "Auto-Bypass Fullscreen", "玩全屏游戏或观影时自动静默屏幕四角", "Pause corners in fullscreen apps", "hotcorner fullscreen")
-        .with_dep("hc-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用屏幕四角触发"),
+        .with_dep("hc-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用屏幕四角触发", "Enable Hot Corners first"),
     def_int!("hc-delay", "hotcorner", "", "触发时机", "Trigger Timing", SettingLevel::Standard, "hotcorner", "delay", "hotcorner.updateSettings", "300", 100, 1000, 50, "ms", "角落停留触发延迟", "Corner Dwell Delay", "调大可减少滑过屏幕边缘时的意外误触（100~1000 ms，默认 300 ms）", "Hold time before corner triggers (100-1000 ms)", "hotcorner delay")
-        .with_dep("hc-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用屏幕四角触发"),
+        .with_dep("hc-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用屏幕四角触发", "Enable Hot Corners first"),
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 7. 快捷短语 (text_expander) — textExpander.updateSettings
@@ -1178,94 +1199,94 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // Tab 1: snap_zones
     def_toggle!("wm-snap-en", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Essential, "window_manager", "settings.features.snapZones", "windowManager.updateSettings", "false", "启用 SnapZones 磁吸分屏", "Enable SnapZones", "拖窗即可按自定义网格或画布分区丝滑吸附", "Snap windows into custom layouts on drag", "snapZones enable fenping"),
     def_choice!("wm-snap-trig", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Essential, "window_manager", "settings.snapZones.triggerMode", "windowManager.updateSettings", "\"shift\"", SNAP_TRIGGER_CHOICES, "拖窗激活磁吸方式", "Snap Trigger Mode", "按住 Shift、拖窗点右键或贴边自动激活分屏叠层", "How drag-to-snap overlay activates", "snap trigger shift")
-        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏"),
+        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏", "Enable SnapZones first"),
     def_int!("wm-snap-edge", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Standard, "window_manager", "settings.snapZones.edgeThresholdPx", "windowManager.updateSettings", "20", 4, 64, 4, "px", "边缘自动唤醒阈值", "Edge Trigger Threshold", "采用边缘唤醒模式时距离屏幕边界的触发像素距离（4~64 px）", "Pixel margin from screen edge to trigger overlay", "edgeThresholdPx")
-        .with_dep("wm-snap-trig", DepCondition::Equals("edge"), DepUnmetBehavior::Hide, "仅在边缘自动唤醒模式下生效"),
+        .with_dep("wm-snap-trig", DepCondition::Equals("edge"), DepUnmetBehavior::Hide, "仅在边缘自动唤醒模式下生效", "Only active in Screen Edge trigger mode"),
     def_toggle!("wm-snap-span", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Standard, "window_manager", "settings.snapZones.spanMultipleZones", "windowManager.updateSettings", "true", "允许单窗口跨多个相邻分区合并吸附", "Span Multiple Zones", "拖到分区交界处即可同时占据多个格子", "Allow spanning adjacent zones", "spanMultipleZones")
-        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏"),
+        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏", "Enable SnapZones first"),
     def_int!("wm-snap-gap", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Standard, "window_manager", "settings.snapZones.zoneGap", "windowManager.updateSettings", "16", 0, 48, 2, "px", "相邻分区窗口间距", "Zone Spacing Gap", "分屏窗口之间的美学呼吸留白", "Gap between snapped windows", "zoneGap")
-        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏"),
+        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏", "Enable SnapZones first"),
     def_int!("wm-snap-opa", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Advanced, "window_manager", "settings.snapZones.overlayOpacity", "windowManager.updateSettings", "70", 15, 95, 5, "%", "分屏引导叠层透明度", "Overlay Opacity", "拖拽时半透明分区预览遮罩的不透明度", "Zone overlay opacity", "overlayOpacity")
-        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏"),
+        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏", "Enable SnapZones first"),
     def_toggle!("wm-snap-num", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Standard, "window_manager", "settings.snapZones.showZoneNumbers", "windowManager.updateSettings", "true", "显示分区编号", "Show Zone Numbers", "在每个分屏格子中央醒目标注数字编号", "Display zone numbers on overlay", "showZoneNumbers")
-        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏"),
+        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏", "Enable SnapZones first"),
     def_toggle!("wm-snap-allmon", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Advanced, "window_manager", "settings.snapZones.showOnAllMonitors", "windowManager.updateSettings", "false", "拖窗时在所有显示器同步显示分屏叠层", "Show Overlay on All Monitors", "多屏拖拽窗口时所有屏幕同时亮起分屏热区", "Render snap overlays across all connected monitors", "showOnAllMonitors")
-        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏"),
+        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏", "Enable SnapZones first"),
     def_toggle!("wm-snap-rem", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Advanced, "window_manager", "settings.snapZones.rememberLastZone", "windowManager.updateSettings", "true", "新打开同应用自动归位上次分区", "Remember Last Zone", "自动将重启的应用贴靠回之前的分屏格子", "Move reopened apps to last known zone", "rememberLastZone")
-        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏"),
+        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏", "Enable SnapZones first"),
     def_toggle!("wm-snap-rest", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Advanced, "window_manager", "settings.snapZones.restoreOriginalSize", "windowManager.updateSettings", "true", "拖离分区自动恢复原始窗口尺寸", "Restore Original Size on Unsnap", "把窗口从分屏格子拉出时还原原本宽高", "Restore pre-snap dimensions when dragging away", "restoreOriginalSize")
-        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏"),
+        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏", "Enable SnapZones first"),
     def_toggle!("wm-snap-vd", "window_manager", "snap_zones", "SnapZones 磁吸吸附行为", "SnapZones Behavior", SettingLevel::Advanced, "window_manager", "settings.snapZones.perVirtualDesktop", "windowManager.updateSettings", "false", "按虚拟桌面独立绑定不同分屏布局", "Per-Virtual-Desktop Layouts", "让办公桌面与编码桌面拥有各自专属的分屏结构", "Assign distinct layouts per virtual desktop", "perVirtualDesktop")
-        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏"),
+        .with_dep("wm-snap-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 SnapZones 磁吸分屏", "Enable SnapZones first"),
 
     // Tab 2: workspaces
     def_toggle!("wm-ws-en", "window_manager", "workspaces", "工作区快照配置", "Workspaces Settings", SettingLevel::Essential, "window_manager", "settings.features.workspaces", "windowManager.updateSettings", "false", "启用 Workspaces 一键工作区", "Enable Workspaces", "一键启动整组项目应用并自动摆放到指定屏幕与分屏位", "Launch and arrange app groups in one click", "workspaces enable gongzuoqu"),
     def_hotkey!("wm-hk-ws-hub", "window_manager", "workspaces", "工作区快照配置", "Workspaces Settings", SettingLevel::Essential, "WindowKit: Open Workspace Hub", "呼出工作区快捷中枢快捷键", "Workspace Hub Shortcut", "随时一键切换不同工作场景快照", "Open quick Workspace Hub launcher", "workspace hub hotkey")
-        .with_dep("wm-ws-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Workspaces 一键工作区"),
+        .with_dep("wm-ws-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Workspaces 一键工作区", "Enable Workspaces first"),
     def_choice!("wm-ws-unrel", "window_manager", "workspaces", "工作区快照配置", "Workspaces Settings", SettingLevel::Standard, "window_manager", "settings.workspaces.unrelatedAction", "windowManager.updateSettings", "\"keep\"", WS_UNRELATED_CHOICES, "启动工作区时对无关窗口的处理", "Unrelated Windows Policy", "选择保留原状、最小化到任务栏或收纳到系统托盘", "How to handle apps not in the launched workspace", "unrelatedAction workspaces policy")
-        .with_dep("wm-ws-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Workspaces 一键工作区"),
+        .with_dep("wm-ws-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Workspaces 一键工作区", "Enable Workspaces first"),
 
     // Tab 3: quick_switch
     def_toggle!("wm-qs-en", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Essential, "window_manager", "settings.features.quickSwitch", "windowManager.updateSettings", "false", "启用 Quick Switch 窗口速切", "Enable Quick Switch", "支持拼音搜窗、数字 1-9 直达与 60FPS DWM 实景预览", "Pinyin window filter, 1-9 jump & live DWM preview", "quickSwitch alttab"),
     def_toggle!("wm-qs-alttab", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Essential, "window_manager", "settings.quickSwitch.replaceAltTab", "windowManager.updateSettings", "true", "接管系统 Alt+Tab 切窗体验", "Replace System Alt+Tab", "用更清晰高效的纯原生切窗面板取代默认 Alt+Tab", "Use Quick Switch for Alt+Tab", "replaceAltTab")
-        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切"),
+        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切", "Enable Quick Switch first"),
     def_toggle!("wm-qs-same", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Standard, "window_manager", "settings.quickSwitch.sameAppEnabled", "windowManager.updateSettings", "false", "启用同应用窗口速切 (Alt+`)", "Same-App Switch (Alt+`)", "像 macOS Command+` 一样仅在当前软件多窗口间切换", "Cycle windows of current app only", "sameAppEnabled")
-        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切"),
+        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切", "Enable Quick Switch first"),
     def_toggle!("wm-qs-prev", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Standard, "window_manager", "settings.quickSwitch.showPreview", "windowManager.updateSettings", "true", "显示右侧 60FPS DWM 实时窗口预览", "Show Live DWM Preview", "悬停或键盘选中即刻呈现真实动态画面", "Live thumbnail preview of hovered window", "showPreview")
-        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切"),
+        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切", "Enable Quick Switch first"),
     def_toggle!("wm-qs-prev-desk", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Standard, "window_manager", "settings.quickSwitch.previewInDesktopPosition", "windowManager.updateSettings", "false", "预览画布按真实桌面屏幕位置排版", "Preview in Desktop Position", "按目标窗口在屏幕上的真实相对位置呈现缩略布局", "Render preview thumbnail in its real desktop layout position", "previewInDesktopPosition")
-        .with_dep("wm-qs-prev", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启右侧实时窗口预览"),
+        .with_dep("wm-qs-prev", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启右侧实时窗口预览", "Enable Live DWM Preview first"),
     def_toggle!("wm-qs-curmon", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Advanced, "window_manager", "settings.quickSwitch.currentMonitorOnly", "windowManager.updateSettings", "false", "仅列出当前显示器窗口", "Current Monitor Only", "多屏办公时只筛选鼠标所在屏幕上的窗口", "List windows on active monitor only", "currentMonitorOnly")
-        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切"),
+        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切", "Enable Quick Switch first"),
     def_toggle!("wm-qs-curd", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Advanced, "window_manager", "settings.quickSwitch.currentDesktopOnly", "windowManager.updateSettings", "true", "仅列出当前虚拟桌面窗口", "Current Virtual Desktop Only", "屏蔽其他虚拟桌面的窗口干扰", "Show windows on current desktop only", "currentDesktopOnly")
-        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切"),
+        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切", "Enable Quick Switch first"),
     def_toggle!("wm-qs-nums", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Standard, "window_manager", "settings.quickSwitch.showNumbers", "windowManager.updateSettings", "true", "显示 1-9 快捷直达角标", "Show 1-9 Jump Numbers", "按数字键 1-9 一键直达对应窗口", "Show numeric shortcuts on rows", "showNumbers")
-        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切"),
+        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切", "Enable Quick Switch first"),
     def_toggle!("wm-qs-appnames", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Advanced, "window_manager", "settings.quickSwitch.showAppNames", "windowManager.updateSettings", "false", "标题右侧附加所属进程名称", "Show App Process Names", "同时展示窗口标题与可执行程序名称便于区分", "Append process name beside window title", "showAppNames")
-        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切"),
+        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切", "Enable Quick Switch first"),
     def_toggle!("wm-qs-lgicons", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Advanced, "window_manager", "settings.quickSwitch.largeIcons", "windowManager.updateSettings", "true", "列表项显示大号高清应用图标", "Large Application Icons", "高分屏下更直观识别应用图标", "Use large crisp app icons in list", "largeIcons")
-        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切"),
+        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切", "Enable Quick Switch first"),
     def_toggle!("wm-qs-borders", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Advanced, "window_manager", "settings.quickSwitch.visibleBorders", "windowManager.updateSettings", "true", "为预览卡片绘制微晶描边", "Visible Card Borders", "勾勒窗口预览卡与列表项的清晰边界", "Draw hairline borders around preview cards", "visibleBorders")
-        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切"),
+        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切", "Enable Quick Switch first"),
     def_choice!("wm-qs-dens", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Advanced, "window_manager", "settings.quickSwitch.density", "windowManager.updateSettings", "\"comfortable\"", QS_DENSITY_CHOICES, "切窗列表行高密度", "Switcher Row Density", "紧凑或舒展列表布局", "List row density", "density")
-        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切"),
+        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切", "Enable Quick Switch first"),
     def_toggle!("wm-qs-pinyin", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Standard, "window_manager", "settings.quickSwitch.enablePinyinSearch", "windowManager.updateSettings", "true", "开启中文拼音与首字母搜窗", "Enable Pinyin Window Search", "切窗面板内直接打拼音首字母秒定位窗口", "Filter open windows via Pinyin", "enablePinyinSearch")
-        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切"),
+        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切", "Enable Quick Switch first"),
     def_toggle!("wm-qs-rembounds", "window_manager", "quick_switch", "Quick Switch 切窗引擎", "Quick Switch Engine", SettingLevel::Advanced, "window_manager", "settings.quickSwitch.rememberBounds", "windowManager.updateSettings", "true", "记住切窗面板拖拽尺寸与比例", "Remember Panel Bounds", "保留手动调整后的切窗面板宽高与预览分栏比例", "Persist resized Quick Switch window dimensions", "rememberBounds")
-        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切"),
+        .with_dep("wm-qs-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用 Quick Switch 窗口速切", "Enable Quick Switch first"),
 
     // Tab 4: utilities
     def_toggle!("wm-aot-en", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Essential, "window_manager", "settings.features.alwaysOnTop", "windowManager.updateSettings", "false", "启用窗口置顶 (Always on Top)", "Enable Always on Top", "一键将任意窗口钉在最前方并绘制醒目边框", "Pin any window above others", "alwaysOnTop zhiding"),
     def_toggle!("wm-aot-brd", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.alwaysOnTop.showBorder", "windowManager.updateSettings", "true", "置顶窗口显示彩色识别边框", "Show Pinned Border", "清晰区分当前哪些窗口处于置顶态", "Draw colored border around pinned window", "alwaysOnTop border")
-        .with_dep("wm-aot-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用窗口置顶"),
+        .with_dep("wm-aot-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用窗口置顶", "Enable Always on Top first"),
     def_int!("wm-aot-thick", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.alwaysOnTop.borderThickness", "windowManager.updateSettings", "2", 1, 12, 1, "px", "置顶边框线宽", "Pinned Border Thickness", "调整置顶窗口高亮描边的粗细（1~12 px）", "Border thickness for pinned windows", "alwaysOnTop borderThickness")
-        .with_dep("wm-aot-brd", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启彩色识别边框"),
+        .with_dep("wm-aot-brd", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启彩色识别边框", "Enable colored indicator border first"),
     def_color!("wm-aot-col", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.alwaysOnTop.borderColor", "windowManager.updateSettings", "\"#0ea5e9\"", "置顶边框颜色", "Pinned Border Color", "自定义置顶窗口边框颜色", "Color of always-on-top frame", "alwaysOnTop color")
-        .with_dep("wm-aot-brd", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启彩色识别边框"),
+        .with_dep("wm-aot-brd", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启彩色识别边框", "Enable colored indicator border first"),
     def_toggle!("wm-opa-en", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.features.opacity", "windowManager.updateSettings", "false", "启用窗口透明度调节", "Enable Window Opacity", "支持热键或标题栏滚轮微调半透明对比参考", "Adjust window transparency", "opacity touming"),
     def_toggle!("wm-opa-whl", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.opacity.wheelOnTitlebar", "windowManager.updateSettings", "true", "标题栏滚轮直接调节透明度", "Titlebar Scroll Opacity", "光标悬停窗口标题栏滚动滚轮即时调透", "Scroll on titlebar to change opacity", "wheelOnTitlebar")
-        .with_dep("wm-opa-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用窗口透明度调节"),
+        .with_dep("wm-opa-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用窗口透明度调节", "Enable Window Opacity first"),
     def_int!("wm-opa-step", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.opacity.stepPercent", "windowManager.updateSettings", "10", 5, 25, 5, "%", "单步透明度调节幅度", "Opacity Step Percent", "每次按热键或滚动标题栏变化的百分比步长（5~25%）", "Step increment when adjusting window opacity", "opacity stepPercent")
-        .with_dep("wm-opa-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用窗口透明度调节"),
+        .with_dep("wm-opa-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用窗口透明度调节", "Enable Window Opacity first"),
     def_int!("wm-opa-min", "window_manager", "utilities", "窗口置顶与透明度", "Always on Top & Opacity", SettingLevel::Standard, "window_manager", "settings.opacity.minPercent", "windowManager.updateSettings", "25", 10, 80, 5, "%", "最低透明度安全下限", "Minimum Opacity Floor", "防止窗口调成完全透明后难以找回（10~80%）", "Lowest opacity allowed to keep windows visible", "opacity minPercent")
-        .with_dep("wm-opa-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用窗口透明度调节"),
+        .with_dep("wm-opa-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用窗口透明度调节", "Enable Window Opacity first"),
     def_toggle!("wm-altdrag-en", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.features.altDrag", "windowManager.updateSettings", "false", "启用 Alt+任意位置拖移与缩放窗口", "Enable Alt-Drag Move/Resize", "按住修饰键在窗口任意位置左键拖拽移动、右键拖拽缩放", "Move/resize windows from anywhere", "altDrag"),
     def_choice!("wm-altdrag-mod", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.altDrag.modifier", "windowManager.updateSettings", "\"alt\"", ALTDRAG_MOD_CHOICES, "任意拖拽触发修饰键", "Alt-Drag Modifier", "若与设计软件 Alt 冲突可切换为 Ctrl+Alt", "Modifier key for Alt-Drag", "altDrag modifier")
-        .with_dep("wm-altdrag-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用任意拖拽"),
+        .with_dep("wm-altdrag-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用任意拖拽", "Enable Alt+Drag Window first"),
     def_toggle!("wm-altdrag-snap", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.altDrag.snapToZones", "windowManager.updateSettings", "true", "Alt 任意拖拽联动 SnapZones 磁吸", "Alt-Drag Snaps to Zones", "使用 Alt 拖移窗口时无缝衔接分屏热区吸附", "Snap windows to zones during Alt-Drag", "altDrag snapToZones")
-        .with_dep("wm-altdrag-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用任意拖拽"),
+        .with_dep("wm-altdrag-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用任意拖拽", "Enable Alt+Drag Window first"),
     def_toggle!("wm-focus-en", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.features.focusBorder", "windowManager.updateSettings", "false", "启用当前活动窗口焦点高亮边框", "Enable Active Focus Border", "多屏办公时一眼锁定键盘焦点所在窗口", "Highlight active window border", "focusBorder"),
     def_int!("wm-focus-thick", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.focusBorder.thickness", "windowManager.updateSettings", "2", 1, 10, 1, "px", "焦点边框线宽", "Focus Border Thickness", "调整当前活动窗口高亮边框的像素粗细（1~10 px）", "Active focus border width", "focusBorder thickness")
-        .with_dep("wm-focus-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用焦点高亮边框"),
+        .with_dep("wm-focus-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用焦点高亮边框", "Enable Focus Highlight Border first"),
     def_color!("wm-focus-col", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Standard, "window_manager", "settings.focusBorder.color", "windowManager.updateSettings", "\"#8b5cf6\"", "焦点高亮边框颜色", "Focus Border Color", "自定义活动窗口高亮外框颜色", "Color of active focus border", "focusBorder color")
-        .with_dep("wm-focus-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用焦点高亮边框"),
+        .with_dep("wm-focus-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用焦点高亮边框", "Enable Focus Highlight Border first"),
     def_int!("wm-focus-rad", "window_manager", "utilities", "任意拖拽与焦点高亮", "Alt-Drag & Focus Border", SettingLevel::Advanced, "window_manager", "settings.focusBorder.cornerRadius", "windowManager.updateSettings", "10", 0, 24, 2, "px", "焦点边框圆角半径", "Focus Border Corner Radius", "匹配 Windows 11 圆角或经典直角窗口外观", "Corner radius of focus border", "focusBorder cornerRadius")
-        .with_dep("wm-focus-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用焦点高亮边框"),
+        .with_dep("wm-focus-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用焦点高亮边框", "Enable Focus Highlight Border first"),
     def_toggle!("wm-mm-en", "window_manager", "utilities", "多屏协同与托盘收纳", "Multi-Monitor & Tray Minimize", SettingLevel::Standard, "window_manager", "settings.features.multiMonitor", "windowManager.updateSettings", "false", "启用多屏协同与托盘收纳模块", "Enable Multi-Monitor & Tray Tools", "统一开启新窗居屏、跨屏救援与任意窗口收纳到托盘", "Enable multi-monitor placement and tray minimize tools", "multiMonitor enable"),
     def_toggle!("wm-mm-center", "window_manager", "utilities", "多屏协同与托盘收纳", "Multi-Monitor & Tray Minimize", SettingLevel::Standard, "window_manager", "settings.multiMonitor.centerNewWindows", "windowManager.updateSettings", "false", "新打开窗口自动居中于鼠标所在屏幕", "Center New Windows on Cursor Monitor", "彻底告别多屏时弹窗跑偏到副屏角落", "Place newly opened windows on active monitor", "centerNewWindows")
-        .with_dep("wm-mm-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用多屏协同模块"),
+        .with_dep("wm-mm-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用多屏协同模块", "Enable Multi-Monitor Tools first"),
     def_toggle!("wm-mm-tray", "window_manager", "utilities", "多屏协同与托盘收纳", "Multi-Monitor & Tray Minimize", SettingLevel::Standard, "window_manager", "settings.multiMonitor.enableTrayMinimize", "windowManager.updateSettings", "true", "允许将任意窗口收纳至系统托盘", "Enable Minimize to Tray", "给任务栏减负，一键收纳不常用但需保活的窗口", "Minimize any window to system tray", "enableTrayMinimize")
-        .with_dep("wm-mm-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用多屏协同模块"),
+        .with_dep("wm-mm-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用多屏协同模块", "Enable Multi-Monitor Tools first"),
     def_action!("wm-act-rescue", "window_manager", "utilities", "多屏协同与托盘收纳", "Multi-Monitor & Tray Minimize", SettingLevel::Standard, "救援屏外失踪窗口", "还原全部托盘窗口", false, "一键窗口急救工具", "Window Rescue Tools", "拔掉外接显示器后快速拉回卡在屏外的窗口，或还原全部托盘窗口", "Recover off-screen or tray-minimized windows", "rescue restore tray"),
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -1294,7 +1315,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("srch-path", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Advanced, "search", "matchPath", "search.saveSettings", "false", "默认同时匹配完整父目录路径", "Match Full Path", "关闭则优先精准匹配文件名，结果更干净", "Match directory path in addition to filename", "matchPath"),
     def_toggle!("srch-case", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Advanced, "search", "caseSensitive", "search.saveSettings", "false", "默认区分大小写", "Case Sensitive", "开启后严格区分英文大小写", "Case-sensitive filename matching", "caseSensitive"),
     def_choice!("srch-def-cat", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Standard, "search", "defaultCategory", "search.saveSettings", "\"all\"", SEARCH_CAT_CHOICES, "呼出默认搜索分类", "Default Category", "打开搜索窗时默认选中的标签页", "Default tab on open", "defaultCategory")
-        .with_dep("srch-def-mode", DepCondition::NotEquals("content"), DepUnmetBehavior::Hide, "仅搜正文内容模式不区分默认分类"),
+        .with_dep("srch-def-mode", DepCondition::NotEquals("content"), DepUnmetBehavior::Hide, "仅搜正文内容模式不区分默认分类", "Content-only search mode ignores default category"),
     def_choice!("srch-icon", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Advanced, "search", "iconStyle", "search.saveSettings", "\"native\"", SEARCH_ICON_CHOICES, "结果列表图标风格", "Result Icon Style", "使用原生 Shell 缩略图标或极致轻量矢量图标", "Native Shell or vector icons", "iconStyle"),
     def_int!("srch-max", "search", "general", "检索匹配与展示", "Matching & Display", SettingLevel::Standard, "search", "maxResults", "search.saveSettings", "0", 0, 10000, 50, "", "单次展示结果上限（0 为不限）", "Max Results (0=All)", "设为 0 展示全量命中（默认不限，虚拟列表最高支持 10,000 条秒显），或设定自定义上限", "Max results displayed per query (0 = unlimited, up to 10,000)", "maxResults"),
 
@@ -1302,9 +1323,9 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("srch-mem-mode", "search", "service", "索引服务内存治理", "Index Service Memory Governance", SettingLevel::Standard, "search", "memoryMode", "search.saveSettings", "\"idle_trim\"", SEARCH_MEM_CHOICES, "索引服务内存驻留策略", "Index Service Memory Mode", "选择全量常驻、闲置自动收缩工作集或闲置自动停服", "Service RAM retention profile", "memoryMode full_resident idle_trim idle_stop"),
     def_toggle!("srch-keep-win", "search", "service", "索引服务内存治理", "Index Service Memory Governance", SettingLevel::Advanced, "search", "keepWindowResident", "search.saveSettings", "false", "搜索窗口隐藏后保持常驻内存", "Keep Search Window Resident", "牺牲少量常驻内存换取二次呼出 0ms 渲染唤醒", "Keep search UI window alive when hidden", "keepWindowResident"),
     def_int!("srch-trim-min", "search", "service", "索引服务内存治理", "Index Service Memory Governance", SettingLevel::Standard, "search", "idleTrimMinutes", "search.saveSettings", "2", 1, 240, 5, "min", "闲置自动收缩工作集时长", "Idle Trim Minutes", "超过设定分钟无查询后自动向系统归还闲置物理内存（1~240 分钟）", "Trim service RAM after idle minutes", "idleTrimMinutes")
-        .with_dep("srch-mem-mode", DepCondition::Equals("idle_trim"), DepUnmetBehavior::Hide, "仅在「闲置自动收缩」模式下生效"),
+        .with_dep("srch-mem-mode", DepCondition::Equals("idle_trim"), DepUnmetBehavior::Hide, "仅在「闲置自动收缩」模式下生效", "Only active in 'Idle Auto-Trim' mode"),
     def_int!("srch-stop-min", "search", "service", "索引服务内存治理", "Index Service Memory Governance", SettingLevel::Standard, "search", "idleStopMinutes", "search.saveSettings", "30", 5, 1440, 15, "min", "闲置自动停止服务时长", "Idle Stop Minutes", "闲置停服模式下超过设定分钟自动释放全部索引服务内存（5~1440 分钟）", "Stop index service after idle minutes in idle_stop mode", "idleStopMinutes")
-        .with_dep("srch-mem-mode", DepCondition::Equals("idle_stop"), DepUnmetBehavior::Hide, "仅在「闲置自动停服」模式下生效"),
+        .with_dep("srch-mem-mode", DepCondition::Equals("idle_stop"), DepUnmetBehavior::Hide, "仅在「闲置自动停服」模式下生效", "Only active in 'Idle Auto-Stop' mode"),
     def_toggle!("srch-ext-api", "search", "integration", "外部 CLI 与 AI MCP 管道", "External CLI & MCP Pipe", SettingLevel::Standard, "search", "externalApiEnabled", "search.saveSettings", "false", "开启外部 CLI 与 MCP AI 工具本地管道", "Enable External CLI / MCP Pipe", "允许 tools3000-cli 与 AI 编程助手毫秒查询本机文件索引", "Expose local secure named pipe for CLI & MCP", "externalApiEnabled cli mcp"),
     def_toggle!("srch-ev-compat", "search", "integration", "外部 CLI 与 AI MCP 管道", "External CLI & MCP Pipe", SettingLevel::Advanced, "search", "everythingIpcCompat", "search.saveSettings", "false", "兼容 Everything 1.4 IPC 查询桥", "Everything 1.4 IPC Bridge", "允许依赖 Everything IPC 的第三方工具透明接入 Tools3000 索引", "Respond to legacy Everything 1.4 IPC clients", "everythingIpcCompat"),
 
@@ -1313,34 +1334,34 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     // ═══════════════════════════════════════════════════════════════════════════
     def_toggle!("dlg-enabled", "dialog_enhancer", "", "文件对话框核心增强", "File Dialog Acceleration", SettingLevel::Essential, "dialog", "enabled", "dialog.updateConfig", "true", "启用文件对话框增强助手", "Enable Dialog Enhancer", "在系统的打开/保存文件对话框中启用极速目录跳转、内嵌搜索与收藏导航条", "Accelerate Windows Open/Save file dialogs", "dialog enable duihuakuang"),
     def_toggle!("dlg-per-app", "dialog_enhancer", "", "文件对话框核心增强", "File Dialog Acceleration", SettingLevel::Essential, "dialog", "perAppMemory", "dialog.updateConfig", "true", "分应用自动记忆上次打开/保存目录", "Per-App Path Memory", "不同软件各自记住上次访问的工作目录", "Remember last folder per application", "perAppMemory")
-        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手"),
+        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手", "Enable File Dialog Enhancer first"),
     def_toggle!("dlg-qswitch", "dialog_enhancer", "", "文件对话框核心增强", "File Dialog Acceleration", SettingLevel::Essential, "dialog", "quickSwitch", "dialog.updateConfig", "true", "对话框中键弹出快捷跳转菜单", "Middle-Click Quick Jump", "在文件框空白处按中键或热键直达收藏夹与打开中的资源管理器目录", "Middle-click inside file dialog to jump fast", "quickSwitch middle click")
-        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手"),
+        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手", "Enable File Dialog Enhancer first"),
     def_text!("dlg-hk-jump", "dialog_enhancer", "", "文件对话框核心增强", "File Dialog Acceleration", SettingLevel::Standard, "dialog", "quickJumpHotkey", "dialog.updateConfig", "\"Ctrl+G\"", "对话框快捷跳转菜单热键", "Quick Jump Hotkey", "仅在文件对话框前台时生效（默认 Ctrl+G），清空即禁用", "Scoped shortcut inside file dialogs (default Ctrl+G)", "quickJumpHotkey ctrl+g")
-        .with_dep("dlg-qswitch", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启对话框快捷跳转菜单"),
+        .with_dep("dlg-qswitch", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启对话框快捷跳转菜单", "Enable Dialog Quick Jump first"),
     def_toggle!("dlg-autosw", "dialog_enhancer", "", "文件对话框核心增强", "File Dialog Acceleration", SettingLevel::Standard, "dialog", "autoSwitch", "dialog.updateConfig", "true", "自动跟随当前激活的资源管理器路径", "Auto-Follow Active Explorer", "文件对话框弹出瞬间自动跳转至最近激活的文件夹", "Auto-navigate dialog to active Explorer folder", "autoSwitch follow explorer")
-        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手"),
+        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手", "Enable File Dialog Enhancer first"),
     def_toggle!("dlg-ribbon", "dialog_enhancer", "", "文件对话框核心增强", "File Dialog Acceleration", SettingLevel::Essential, "dialog", "ribbonEnabled", "dialog.updateConfig", "true", "在对话框边缘挂载快捷收藏导航条 (Ribbon)", "Show Quick Ribbon Bar", "贴边展示常用目录与打开中的文件夹一键直达", "Attach quick-jump ribbon bar to dialogs", "ribbonEnabled")
-        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手"),
+        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手", "Enable File Dialog Enhancer first"),
     def_choice!("dlg-rib-pos", "dialog_enhancer", "", "文件对话框核心增强", "File Dialog Acceleration", SettingLevel::Standard, "dialog", "ribbonPosition", "dialog.updateConfig", "\"top-right\"", DIALOG_RIBBON_POS_CHOICES, "导航条停靠位置", "Ribbon Dock Position", "贴在对话框顶部靠右/居中或底部靠右/居中外缘", "Dock ribbon at top/bottom right or center", "ribbonPosition")
-        .with_dep("dlg-ribbon", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用快捷收藏导航条"),
+        .with_dep("dlg-ribbon", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用快捷收藏导航条", "Enable Favorites Ribbon first"),
     def_toggle!("dlg-inline", "dialog_enhancer", "", "内嵌即打即搜与系统集成", "Inline Search & System Recent", SettingLevel::Standard, "dialog", "inlineSearchEnabled", "dialog.updateConfig", "true", "对话框内嵌极速路径搜索浮窗", "Inline Path Search", "直接在文件框里打字搜全盘目录毫秒跳转", "Search folders inline inside dialogs", "inlineSearchEnabled")
-        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手"),
+        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手", "Enable File Dialog Enhancer first"),
     def_text!("dlg-hk-inline", "dialog_enhancer", "", "内嵌即打即搜与系统集成", "Inline Search & System Recent", SettingLevel::Standard, "dialog", "inlineSearchHotkey", "dialog.updateConfig", "\"Ctrl+Shift+G\"", "内嵌路径搜索热键", "Inline Search Hotkey", "仅在文件对话框前台生效（默认 Ctrl+Shift+G），清空即禁用", "Scoped inline search shortcut inside dialogs", "inlineSearchHotkey ctrl+shift+g")
-        .with_dep("dlg-inline", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用对话框内嵌路径搜索"),
+        .with_dep("dlg-inline", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用对话框内嵌路径搜索", "Enable Inline Path Search first"),
     def_toggle!("dlg-type-dlg", "dialog_enhancer", "", "内嵌即打即搜与系统集成", "Inline Search & System Recent", SettingLevel::Advanced, "dialog", "directTypeInDialog", "dialog.updateConfig", "true", "文件对话框空白处直接打字呼出搜索", "Direct Type-to-Search in Dialog", "无需快捷键，直接敲字母即可即搜即跳", "Start typing directly inside file dialogs", "directTypeInDialog")
-        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手"),
+        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手", "Enable File Dialog Enhancer first"),
     def_toggle!("dlg-type-exp", "dialog_enhancer", "", "内嵌即打即搜与系统集成", "Inline Search & System Recent", SettingLevel::Advanced, "dialog", "directTypeInExplorer", "dialog.updateConfig", "false", "资源管理器内直接打字呼出极速搜索", "Direct Type-to-Search in Explorer", "类似 Listary，在文件管理器直接敲拼音/英文定位文件", "Start typing directly inside Explorer", "directTypeInExplorer")
-        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手"),
+        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手", "Enable File Dialog Enhancer first"),
     def_toggle!("dlg-sys-rec", "dialog_enhancer", "", "内嵌即打即搜与系统集成", "Inline Search & System Recent", SettingLevel::Standard, "dialog", "includeSystemRecent", "dialog.updateConfig", "true", "「最近」菜单融合 Windows 系统最近位置", "Merge Windows Recent Locations", "合并系统历史打开过的文件夹记录", "Include Windows Recent folders", "includeSystemRecent")
-        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手"),
+        .with_dep("dlg-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用文件对话框增强助手", "Enable File Dialog Enhancer first"),
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 12. 文件占用解锁 (file_locksmith) — system.updateShellMenuConfig
     // ═══════════════════════════════════════════════════════════════════════════
     def_toggle!("fl-ctx-en", "file_locksmith", "", "资源管理器右键集成", "Explorer Context Menu", SettingLevel::Essential, "file_locksmith", "enabled", "system.updateShellMenuConfig", "false", "在系统右键菜单添加「用 Tools3000 解锁占用」", "Add Explorer Context Menu", "右键任意无法删除/重命名的文件或文件夹一键查杀占用进程", "Add Unlock with Tools3000 to right-click menu", "fileLocksmith context menu jiesuo"),
     def_toggle!("fl-shift", "file_locksmith", "", "资源管理器右键集成", "Explorer Context Menu", SettingLevel::Standard, "file_locksmith", "shiftOnly", "system.updateShellMenuConfig", "true", "仅在按住 Shift 右键时显示（保持右键菜单清爽）", "Show Only on Shift+Right-Click", "减少日常右键菜单项数量，按住 Shift 即现", "Require holding Shift to display menu item", "shiftOnly")
-        .with_dep("fl-ctx-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用系统右键菜单集成"),
+        .with_dep("fl-ctx-en", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用系统右键菜单集成", "Enable Context Menu Integration first"),
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 13. Picasa 看图器 (picasa_viewer) — domain 统一 "picasa", picasaViewer.updateSettings
@@ -1355,12 +1376,12 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_hotkey!("kc-hk-toggle", "keycast", "", "按键回显核心设置", "Keycast Core", SettingLevel::Essential, "Toggle Keycast", "快速开关按键回显快捷键", "Toggle Keycast Shortcut", "演示途中一键开启或关闭按键可视化", "Quickly toggle keycast on/off", "keycast hotkey"),
     def_choice!("kc-filter", "keycast", "", "按键回显核心设置", "Keycast Core", SettingLevel::Essential, "keycast", "filterMode", "keycast.updateSettings", "\"smart_shortcuts\"", KEYCAST_FILTER_CHOICES, "按键过滤模式", "Keystroke Filter Mode", "智能仅显组合快捷键（打字不刷屏）或显示全部按键", "Filter which keystrokes appear", "keycast filterMode"),
     def_toggle!("kc-fn", "keycast", "", "按键回显核心设置", "Keycast Core", SettingLevel::Standard, "keycast", "includeFunctionKeys", "keycast.updateSettings", "false", "包含功能键 (F1~F12 / Esc / Enter)", "Include Function Keys", "单独按下功能键时也展示回显", "Show standalone F1-F12/Esc/Enter keys", "includeFunctionKeys")
-        .with_dep("kc-filter", DepCondition::NotEquals("all_keys"), DepUnmetBehavior::Hide, "全部按键模式已自动包含所有功能键"),
+        .with_dep("kc-filter", DepCondition::NotEquals("all_keys"), DepUnmetBehavior::Hide, "全部按键模式已自动包含所有功能键", "All Keys mode already includes all function keys"),
     def_toggle!("kc-bypass-fs", "keycast", "", "按键回显核心设置", "Keycast Core", SettingLevel::Standard, "keycast", "autoBypassFullscreen", "keycast.updateSettings", "true", "全屏游戏自动静默（PPT 演示保留）", "Auto-Bypass Fullscreen Games", "防游戏画面遮挡干扰", "Hide in fullscreen games", "keycast fullscreen"),
 
     def_toggle!("kc-merge", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "mergeRecentKeys", "keycast.updateSettings", "true", "连击相同按键自动合并计数 (x2 / x3)", "Merge Repeated Keys", "连续敲击同一按键时以角标计数更清爽", "Combine repeated presses with counter", "mergeRecentKeys"),
     def_int!("kc-merge-ms", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Advanced, "keycast", "mergeTimeoutMs", "keycast.updateSettings", "1200", 300, 5000, 100, "ms", "连击合并时间窗口", "Merge Timeout Window", "在此间隔内连续按键将同行合并展示（300~5000 ms）", "Time window for merging consecutive keystrokes", "mergeTimeoutMs")
-        .with_dep("kc-merge", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启连击相同按键自动合并"),
+        .with_dep("kc-merge", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启连击相同按键自动合并", "Enable Repeat Key Merging first"),
     def_int!("kc-duration", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "displayDurationMs", "keycast.updateSettings", "2500", 500, 10000, 500, "ms", "按键胶囊停留时长", "Display Duration", "松开按键后停留在屏幕上的毫秒数（500~10000 ms）", "How long HUD remains visible", "displayDurationMs"),
     def_int!("kc-fontsize", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "fontSize", "keycast.updateSettings", "36", 12, 64, 2, "px", "键帽字体大小", "Font Size", "大屏投屏演示时可适当调大字号（12~64 px）", "Keycap font size (12-64 px)", "keycast fontSize"),
     def_int!("kc-opacity", "keycast", "", "时序与视觉样式", "Timing & Appearance", SettingLevel::Standard, "keycast", "opacity", "keycast.updateSettings", "80", 20, 100, 5, "%", "浮层整体不透明度", "HUD Opacity", "调节背景胶囊透光程度（20~100%）", "HUD opacity percent", "keycast opacity"),
@@ -1386,40 +1407,40 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_choice!("spot-hold-ms", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "holdDurationMs", "spotlight.updateSettings", "0", SPOT_HOLD_CHOICES, "自动保持停留时长（0 为常亮）", "Auto-Hold Duration (0=Manual)", "设为常亮或 0.8s/1.5s/3s/5s 自动退出", "Auto dismiss delay; 0 keeps active until dismissed", "holdDurationMs"),
     def_toggle!("spot-shake", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "triggerShakeMouse", "spotlight.updateSettings", "false", "快速晃动鼠标自动定位光标", "Shake Mouse to Locate Cursor", "多屏找不到鼠标时快速摇晃一下立即聚焦高亮", "Quickly shake mouse to highlight cursor", "triggerShakeMouse"),
     def_int!("spot-shake-th", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Advanced, "spotlight", "shakeThreshold", "spotlight.updateSettings", "4", 3, 20, 1, "", "晃动定位折返次数阈值", "Shake Reversal Threshold", "数值越大越不容易在快速画图或游戏中误触发（3~20）", "Direction reversals required to trigger shake locate", "shakeThreshold")
-        .with_dep("spot-shake", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启晃动鼠标定位光标"),
+        .with_dep("spot-shake", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启晃动鼠标定位光标", "Enable Shake Mouse to Find Cursor first"),
     def_int!("spot-shake-dist", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Advanced, "spotlight", "shakeMinDistance", "spotlight.updateSettings", "400", 100, 2000, 50, "px", "晃动定位最小累计行程", "Shake Min Distance", "触发光标定位所需的最小累计移动距离（100~2000）", "Minimum cursor travel distance to trigger shake locate", "shakeMinDistance")
-        .with_dep("spot-shake", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启晃动鼠标定位光标"),
+        .with_dep("spot-shake", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启晃动鼠标定位光标", "Enable Shake Mouse to Find Cursor first"),
     def_toggle!("spot-bypass-fs", "spotlight", "", "聚光灯与平滑放大引擎", "Spotlight & Smooth Zoom", SettingLevel::Standard, "spotlight", "autoBypassFullscreen", "spotlight.updateSettings", "true", "全屏游戏自动静默特效", "Auto-Bypass Fullscreen Games", "防全屏游戏内误触（PPT 演示保留）", "Pause FX in fullscreen games", "spotlight fullscreen"),
     def_float!("spot-zoom-lvl", "spotlight", "", "平滑放大镜参数", "Cinema Zoom Tuning", SettingLevel::Standard, "spotlight", "zoomLevel", "spotlight.updateSettings", "2.0", 125, 400, 25, "x", "平滑放大镜默认倍率", "Zoom Magnification", "放大模式下支持滚轮无级微调（1.25x ~ 4.00x）", "Default cinema zoom magnification (1.25x - 4.00x)", "zoomLevel")
-        .with_domain_dep("spotlight", "doubleCtrlMode", DepCondition::OneOf(&["cinema_zoom", "cinema_zoom_ring"]), DepUnmetBehavior::Hide, "仅在电影级平滑放大模式下生效"),
+        .with_domain_dep("spotlight", "doubleCtrlMode", DepCondition::OneOf(&["cinema_zoom", "cinema_zoom_ring"]), DepUnmetBehavior::Hide, "仅在电影级平滑放大模式下生效", "Only active in Smooth Zoom mode"),
     def_toggle!("spot-zoom-follow", "spotlight", "", "平滑放大镜参数", "Cinema Zoom Tuning", SettingLevel::Standard, "spotlight", "zoomFollowCursor", "spotlight.updateSettings", "true", "放大镜画面实时跟随光标平移", "Zoom Follows Cursor", "移动鼠标平滑跟拍局部细节", "Pan magnified viewport with cursor", "zoomFollowCursor")
-        .with_domain_dep("spotlight", "doubleCtrlMode", DepCondition::OneOf(&["cinema_zoom", "cinema_zoom_ring"]), DepUnmetBehavior::Hide, "仅在电影级平滑放大模式下生效"),
+        .with_domain_dep("spotlight", "doubleCtrlMode", DepCondition::OneOf(&["cinema_zoom", "cinema_zoom_ring"]), DepUnmetBehavior::Hide, "仅在电影级平滑放大模式下生效", "Only active in Smooth Zoom mode"),
     def_toggle!("spot-zoom-wheel", "spotlight", "", "平滑放大镜参数", "Cinema Zoom Tuning", SettingLevel::Standard, "spotlight", "zoomWheelAdjust", "spotlight.updateSettings", "true", "放大期间支持滚轮实时调节倍率", "Scroll Wheel Adjusts Zoom", "处于电影级放大态时滚动鼠标滚轮无级缩放", "Adjust magnification live with mouse wheel", "zoomWheelAdjust")
-        .with_domain_dep("spotlight", "doubleCtrlMode", DepCondition::OneOf(&["cinema_zoom", "cinema_zoom_ring"]), DepUnmetBehavior::Hide, "仅在电影级平滑放大模式下生效"),
+        .with_domain_dep("spotlight", "doubleCtrlMode", DepCondition::OneOf(&["cinema_zoom", "cinema_zoom_ring"]), DepUnmetBehavior::Hide, "仅在电影级平滑放大模式下生效", "Only active in Smooth Zoom mode"),
 
     def_color!("spot-l-col", "spotlight", "", "点击水波纹与流光轨迹配色", "Click Ripple & Trail Colors", SettingLevel::Standard, "spotlight", "leftClickColor", "spotlight.updateSettings", "\"auto\"", "左键点击波纹颜色", "Left-Click Color", "区分左键点击动作（auto 跟随强调色）", "Left click ripple color", "leftClickColor")
-        .with_domain_dep("spotlight", "clickRippleEnabled", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启鼠标点击水波纹"),
+        .with_domain_dep("spotlight", "clickRippleEnabled", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启鼠标点击水波纹", "Enable Click Ripple Effect first"),
     def_color!("spot-r-col", "spotlight", "", "点击水波纹与流光轨迹配色", "Click Ripple & Trail Colors", SettingLevel::Standard, "spotlight", "rightClickColor", "spotlight.updateSettings", "\"#fb7185\"", "右键点击波纹颜色", "Right-Click Color", "区分右键点击动作", "Right click ripple color", "rightClickColor")
-        .with_domain_dep("spotlight", "clickRippleEnabled", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启鼠标点击水波纹"),
+        .with_domain_dep("spotlight", "clickRippleEnabled", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启鼠标点击水波纹", "Enable Click Ripple Effect first"),
     def_color!("spot-m-col", "spotlight", "", "点击水波纹与流光轨迹配色", "Click Ripple & Trail Colors", SettingLevel::Standard, "spotlight", "middleClickColor", "spotlight.updateSettings", "\"#fbbf24\"", "中键点击波纹颜色", "Middle-Click Color", "区分中键点击动作", "Middle click ripple color", "middleClickColor")
-        .with_domain_dep("spotlight", "clickRippleEnabled", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启鼠标点击水波纹"),
+        .with_domain_dep("spotlight", "clickRippleEnabled", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启鼠标点击水波纹", "Enable Click Ripple Effect first"),
     def_choice!("spot-trail-cmode", "spotlight", "", "点击水波纹与流光轨迹配色", "Click Ripple & Trail Colors", SettingLevel::Standard, "spotlight", "mouseTrailColorMode", "spotlight.updateSettings", "\"rainbow\"", SPOT_TRAIL_COLOR_MODE_CHOICES, "流光轨迹色彩模式", "Trail Color Scheme", "幻彩光谱自动渐变或统一跟随应用主题强调色", "Rainbow spectrum or brand accent tint", "mouseTrailColorMode")
-        .with_domain_dep("spotlight", "mouseTrailEnabled", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启鼠标移动流光轨迹"),
+        .with_domain_dep("spotlight", "mouseTrailEnabled", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先开启鼠标移动流光轨迹", "Enable Cursor Trail Effect first"),
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 16. 远程控制增强 (remote_boost) — remote.updateSettings
     // ═══════════════════════════════════════════════════════════════════════════
     def_toggle!("rem-enabled", "remote_boost", "", "远程桌面核心增强", "Remote Boost Core", SettingLevel::Essential, "remote", "enabled", "remote.updateSettings", "false", "启用远程控制增强引擎", "Enable Remote Boost", "在 ToDesk / 向日葵 / RDP / AnyDesk 等远控会话中自动护航", "Optimize hotkeys and modifier state in remote sessions", "remote enable yuankong"),
     def_toggle!("rem-tunnel", "remote_boost", "", "远程桌面核心增强", "Remote Boost Core", SettingLevel::Essential, "remote", "hotkeyTunnelEnabled", "remote.updateSettings", "true", "远控热键直通隧道", "Hotkey Passthrough Tunnel", "远程桌面在前台时自动放行组合键直达远端主机", "Pass hotkeys directly into remote desktop", "hotkeyTunnelEnabled")
-        .with_dep("rem-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用远程控制增强引擎"),
+        .with_dep("rem-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用远程控制增强引擎", "Enable Remote Boost first"),
     def_toggle!("rem-flush-en", "remote_boost", "", "远程桌面核心增强", "Remote Boost Core", SettingLevel::Standard, "remote", "emergencyFlushEnabled", "remote.updateSettings", "true", "启用防卡键急救冲刷", "Enable Stuck-Key Flush", "远控切回本地后 Ctrl/Alt/Win 卡死时一键释放全部修饰键", "Unstick Ctrl/Alt/Shift/Win modifiers instantly", "emergencyFlushEnabled")
-        .with_dep("rem-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用远程控制增强引擎"),
+        .with_dep("rem-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用远程控制增强引擎", "Enable Remote Boost first"),
     def_toggle!("rem-dbl-rctrl", "remote_boost", "", "远程桌面核心增强", "Remote Boost Core", SettingLevel::Standard, "remote", "doubleRightCtrlTrigger", "remote.updateSettings", "false", "双击右侧 Ctrl 瞬间释放卡住按键", "Double Right-Ctrl Emergency Flush", "单手快速双击右 Ctrl 即可解救卡键", "Tap Right-Ctrl twice to flush stuck keys", "doubleRightCtrlTrigger")
-        .with_dep("rem-flush-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用防卡键急救冲刷"),
+        .with_dep("rem-flush-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用防卡键急救冲刷", "Enable Stuck-Key Flush first"),
     def_text!("rem-shortcut", "remote_boost", "", "远程桌面核心增强", "Remote Boost Core", SettingLevel::Standard, "remote", "emergencyShortcut", "remote.updateSettings", "\"Ctrl+Alt+Backspace\"", "一键急救冲刷快捷键", "Emergency Flush Shortcut", "默认 Ctrl+Alt+Backspace，点击键帽可直接重录", "Shortcut to flush stuck modifier keys", "emergencyShortcut")
-        .with_dep("rem-flush-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用防卡键急救冲刷"),
+        .with_dep("rem-flush-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用防卡键急救冲刷", "Enable Stuck-Key Flush first"),
     def_toggle!("rem-ime", "remote_boost", "", "远程桌面核心增强", "Remote Boost Core", SettingLevel::Standard, "remote", "imeSanitizerEnabled", "remote.updateSettings", "true", "远控切回自动净化本地输入法状态", "IME State Sanitizer", "防止从远端切回本机时中文输入法错乱失灵", "Sanitize local IME state when leaving remote window", "imeSanitizerEnabled")
-        .with_dep("rem-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用远程控制增强引擎"),
+        .with_dep("rem-enabled", DepCondition::Truthy, DepUnmetBehavior::Disable, "需先启用远程控制增强引擎", "Enable Remote Boost first"),
 
     // ═══════════════════════════════════════════════════════════════════════════
     // 17. 待办清单 (todo) — 真实全局快捷键 SSOT
@@ -1817,38 +1838,38 @@ fn check_dep_condition(val: &Value, cond: DepCondition) -> bool {
     }
 }
 
-fn eval_dependency_depth(
+fn eval_dependency_bilingual_depth(
     domains: &HashMap<String, Value>,
     def: &SettingDef,
     depth: usize,
-) -> DependencyEval {
+) -> Result<(), Option<(&'static str, &'static str)>> {
     if depth >= 8 {
-        return DependencyEval::Met;
+        return Ok(());
     }
     let Some(dep) = def.depends_on else {
-        return DependencyEval::Met;
+        return Ok(());
     };
 
     if !dep.parent_id.is_empty() {
         if let Some(parent) = find_setting_by_id(dep.parent_id) {
-            match eval_dependency_depth(domains, parent, depth + 1) {
-                DependencyEval::Hidden => return DependencyEval::Hidden,
-                DependencyEval::Disabled(parent_hint) => {
+            match eval_dependency_bilingual_depth(domains, parent, depth + 1) {
+                Err(None) => return Err(None),
+                Err(Some(parent_hints)) => {
                     return match dep.on_unmet {
-                        DepUnmetBehavior::Hide => DependencyEval::Hidden,
-                        DepUnmetBehavior::Disable => DependencyEval::Disabled(parent_hint),
+                        DepUnmetBehavior::Hide => Err(None),
+                        DepUnmetBehavior::Disable => Err(Some(parent_hints)),
                     };
                 }
-                DependencyEval::Met => {}
+                Ok(()) => {}
             }
             let parent_val = resolve_domain_value(domains, parent);
             if !check_dep_condition(&parent_val, dep.condition) {
                 return match dep.on_unmet {
-                    DepUnmetBehavior::Hide => DependencyEval::Hidden,
-                    DepUnmetBehavior::Disable => DependencyEval::Disabled(dep.hint_zh),
+                    DepUnmetBehavior::Hide => Err(None),
+                    DepUnmetBehavior::Disable => Err(Some((dep.hint_zh, dep.hint_en))),
                 };
             }
-            return DependencyEval::Met;
+            return Ok(());
         }
     }
 
@@ -1865,18 +1886,33 @@ fn eval_dependency_depth(
         };
         if !met {
             return match dep.on_unmet {
-                DepUnmetBehavior::Hide => DependencyEval::Hidden,
-                DepUnmetBehavior::Disable => DependencyEval::Disabled(dep.hint_zh),
+                DepUnmetBehavior::Hide => Err(None),
+                DepUnmetBehavior::Disable => Err(Some((dep.hint_zh, dep.hint_en))),
             };
         }
     }
 
-    DependencyEval::Met
+    Ok(())
 }
 
 /// 评估某条设置项的前置依赖状态（支持沿父链最多 8 层递归传播，彻底杜绝半截孤儿控件）
 pub fn evaluate_dependency(domains: &HashMap<String, Value>, def: &SettingDef) -> DependencyEval {
-    eval_dependency_depth(domains, def, 0)
+    match eval_dependency_bilingual_depth(domains, def, 0) {
+        Ok(()) => DependencyEval::Met,
+        Err(None) => DependencyEval::Hidden,
+        Err(Some((hint_zh, _))) => DependencyEval::Disabled(hint_zh),
+    }
+}
+
+/// 评估前置依赖并返回双语禁用提示 `(hint_zh, hint_en)`（供多语言 UI 直接送入 `i18n::t_or`）
+pub fn evaluate_dependency_hints(
+    domains: &HashMap<String, Value>,
+    def: &SettingDef,
+) -> Option<(&'static str, &'static str)> {
+    match eval_dependency_bilingual_depth(domains, def, 0) {
+        Err(Some(hints)) => Some(hints),
+        _ => None,
+    }
 }
 
 /// 检查某条设置项是否被企业管理员策略只读锁定（例如 `watermarkPolicyForced`）
@@ -1925,18 +1961,23 @@ pub fn query_settings(
         }
         if is_global_search {
             let label = i18n
-                .t(def.label_key, i18n.pick(def.fallback_zh, def.fallback_en))
+                .t_or_bilingual(def.label_key, def.fallback_zh, def.fallback_en)
                 .to_ascii_lowercase();
             let desc = i18n
-                .t(def.desc_key, i18n.pick(def.desc_fallback_zh, def.desc_fallback_en))
+                .t_or_bilingual(def.desc_key, def.desc_fallback_zh, def.desc_fallback_en)
+                .to_ascii_lowercase();
+            let section = i18n
+                .t_or_bilingual("", def.section_zh, def.section_en)
                 .to_ascii_lowercase();
             let hay = format!(
-                "{} {} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {} {} {}",
                 label,
                 desc,
+                section,
                 def.fallback_zh.to_ascii_lowercase(),
                 def.fallback_en.to_ascii_lowercase(),
                 def.section_zh.to_ascii_lowercase(),
+                def.section_en.to_ascii_lowercase(),
                 def.keywords.to_ascii_lowercase(),
                 def.page_id,
                 def.id
@@ -2075,6 +2116,11 @@ mod tests {
                 );
             }
             if let Some(dep) = def.depends_on {
+                assert!(
+                    !dep.hint_zh.is_empty() && !dep.hint_en.is_empty(),
+                    "setting {} dependency must provide both hint_zh and hint_en",
+                    def.id
+                );
                 if !dep.parent_id.is_empty() {
                     assert!(
                         find_setting_by_id(dep.parent_id).is_some(),

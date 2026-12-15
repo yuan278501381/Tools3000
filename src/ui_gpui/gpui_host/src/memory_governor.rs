@@ -107,11 +107,6 @@ impl GpuiMemoryPolicy {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn from_id(raw: &str) -> Self {
-        Self::from_id_or_default(raw, detect_host_memory_tier())
-    }
-
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AutoExit => "auto_exit",

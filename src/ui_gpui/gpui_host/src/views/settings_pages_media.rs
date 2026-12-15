@@ -24,12 +24,12 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputState, Textarea};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, Disableable as _};
+use gpui_kit::component::{v_flex, Disableable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, img, px, relative, AppContext as _, ClipboardItem, Context, Div, FontWeight, Image,
-    ImageFormat, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
+    div, img, px, relative, AppContext as _, ClipboardItem, Context, Div, ElementId, FontWeight,
+    Image, ImageFormat, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window,
 };
 use serde_json::{json, Value};
 use tools3000_ipc_client::call_rpc;
@@ -40,11 +40,12 @@ use tools3000_todo_engine::{LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PL
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
 use super::{
-    flat_trash_button, format_bytes_human, icon_button, metric_tile, parse_hex_color,
+    format_bytes_human, icon_button, metric_tile, parse_hex_color,
     selectable_chip, std_button, SettingsAppView,
 };
 use crate::assets_icons::lucide_svg;
 use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
+use crate::i18n::{self, h_dir, ltr_isolate, RtlStyledExt};
 use crate::ipc_errors::friendly_backend_error;
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
@@ -54,6 +55,28 @@ use crate::ui_primitives::{
     truncated_text_with_tooltip, OfflineModelPackSpec, OfflineModelPanelActions, BTN_H_COMPACT,
     BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL,
 };
+
+/// 支持动态多语言 Tooltip 的扁平删除按钮
+fn media_flat_trash_button(
+    id: impl Into<ElementId>,
+    tip: impl Into<SharedString>,
+    pal: GpuiPalette,
+) -> Stateful<Div> {
+    let tip = tip.into();
+    div()
+        .id(id)
+        .size(px(26.0))
+        .flex_shrink_0()
+        .rounded(px(R_CONTROL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(pal.text_muted)
+        .hover(move |s| s.bg(pal.wash).text_color(pal.danger))
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+        .child(lucide_svg("trash-2", 13.5).text_color(pal.text_muted))
+}
 
 // ═════════════════════════════════════════════════════════════════════════════
 // 静态权威常量表（100% 对齐 C++ 后端与权威配置）
@@ -467,14 +490,14 @@ fn expand_text_expander_preview(template: &str) -> (String, bool, String) {
     let time_hms = format!("{:02}:{:02}:{:02}", st.hour, st.minute, st.second);
     let datetime = format!("{date_std} {time_hm}");
     let weekday = match st.day_of_week {
-        0 => "星期日",
-        1 => "星期一",
-        2 => "星期二",
-        3 => "星期三",
-        4 => "星期四",
-        5 => "星期五",
-        6 => "星期六",
-        _ => "星期一",
+        0 => i18n::tr_zh_str("星期日"),
+        1 => i18n::tr_zh_str("星期一"),
+        2 => i18n::tr_zh_str("星期二"),
+        3 => i18n::tr_zh_str("星期三"),
+        4 => i18n::tr_zh_str("星期四"),
+        5 => i18n::tr_zh_str("星期五"),
+        6 => i18n::tr_zh_str("星期六"),
+        _ => i18n::tr_zh_str("星期一"),
     };
     let unix_ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -502,9 +525,9 @@ fn expand_text_expander_preview(template: &str) -> (String, bool, String) {
                         "time" => target.push_str(&time_hm),
                         "time_sec" => target.push_str(&time_hms),
                         "datetime" => target.push_str(&datetime),
-                        "weekday" => target.push_str(weekday),
-                        "clipboard" => target.push_str("[剪贴板文本]"),
-                        "clipboard_trim" => target.push_str("[去空格剪贴板]"),
+                        "weekday" => target.push_str(&weekday),
+                        "clipboard" => target.push_str(&i18n::tr_zh_str("[剪贴板文本]")),
+                        "clipboard_trim" => target.push_str(&i18n::tr_zh_str("[去空格剪贴板]")),
                         "uuid" => target.push_str("550e8400-e29b-41d4-a716-446655440000"),
                         "timestamp" => target.push_str(&unix_ts),
                         "user" => target.push_str(&win_user),
@@ -728,18 +751,24 @@ fn friendly_translate_provider_label(raw: &str) -> String {
     let norm = raw.trim().to_ascii_lowercase();
     match norm.as_str() {
         "" => String::new(),
-        "free_auto" | "free" => "当前通道：免费聚合（自动兜底）".to_string(),
-        "edge" | "free_edge" | "microsoft_edge" => "当前通道：Microsoft Edge 免费源".to_string(),
-        "google" | "free_google" => "当前通道：Google 免费源".to_string(),
-        "openai" => "当前通道：OpenAI 兼容接口".to_string(),
-        "deepl" => "当前通道：DeepL 专业接口".to_string(),
-        "index_translate" | "bilibili" => "当前通道：免费 AI 翻译 (Index-Translate)".to_string(),
-        _ => format!("当前通道：{}", raw.trim()),
+        "free_auto" | "free" => i18n::tr_zh_str("当前通道：免费聚合（自动兜底）"),
+        "edge" | "free_edge" | "microsoft_edge" => i18n::tr_zh_str("当前通道：Microsoft Edge 免费源"),
+        "google" | "free_google" => i18n::tr_zh_str("当前通道：Google 免费源"),
+        "openai" => i18n::tr_zh_str("当前通道：OpenAI 兼容接口"),
+        "deepl" => i18n::tr_zh_str("当前通道：DeepL 专业接口"),
+        "index_translate" | "bilibili" => i18n::tr_zh_str("当前通道：免费 AI 翻译 (Index-Translate)"),
+        _ => i18n::tr_zh_fmt_str("当前通道：{{v1}}", &[("v1", &format!("{}", raw.trim()))]),
     }
 }
 
 /// 精工微晶代码胶囊（用于坐标、文件名、掩码密钥、进程名）
 fn inline_code_pill(text: impl Into<String>, pal: GpuiPalette) -> Div {
+    let raw = text.into();
+    let display = if raw.is_ascii() {
+        ltr_isolate(&raw)
+    } else {
+        SharedString::from(raw)
+    };
     div()
         .px(px(6.5))
         .py(px(1.5))
@@ -751,7 +780,7 @@ fn inline_code_pill(text: impl Into<String>, pal: GpuiPalette) -> Div {
         .text_size(px(crate::typography::TYPE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(pal.text_secondary)
-        .child(text.into())
+        .child(display)
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -790,7 +819,7 @@ impl SettingsAppView {
     {
         if !is_ipc_connected() {
             self.toast_text = Some((
-                "当前为独立预览模式，请通过 Tools3000.exe 主程序打开以执行此联机操作".into(),
+                i18n::tr_zh_str("当前为独立预览模式，请通过 Tools3000.exe 主程序打开以执行此联机操作"),
                 true,
             ));
             cx.notify();
@@ -874,7 +903,7 @@ impl SettingsAppView {
             on_copy_url: Rc::new(move |url, _window, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
                 let _ = weak_copy.update(cx, |this, cx| {
-                    this.toast_text = Some(("已复制离线镜像直链至剪贴板".into(), false));
+                    this.toast_text = Some((i18n::tr_zh_str("已复制离线镜像直链至剪贴板"), false));
                     cx.notify();
                 });
             }),
@@ -883,7 +912,7 @@ impl SettingsAppView {
                     this.invoke_host_action(
                         "system.openUrl",
                         json!({ "url": url }),
-                        "已在默认浏览器打开模型直链".into(),
+                        i18n::tr_zh_str("已在默认浏览器打开模型直链"),
                         cx,
                     );
                 });
@@ -891,7 +920,7 @@ impl SettingsAppView {
             on_copy_all_urls: Rc::new(move |text, _window, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 let _ = weak_copy_all.update(cx, |this, cx| {
-                    this.toast_text = Some(("已复制该模型包全部镜像直链至剪贴板".into(), false));
+                    this.toast_text = Some((i18n::tr_zh_str("已复制该模型包全部镜像直链至剪贴板"), false));
                     cx.notify();
                 });
             }),
@@ -915,7 +944,7 @@ impl SettingsAppView {
                     this.invoke_host_action(
                         "system.openFolder",
                         json!({ "path": dir }),
-                        "已打开离线模型存储目录".into(),
+                        i18n::tr_zh_str("已打开离线模型存储目录"),
                         cx,
                     );
                 });
@@ -975,13 +1004,13 @@ impl SettingsAppView {
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
                 let msg = if is_ai_inpaint {
-                    "已校验并导入 MI-GAN AI 局部修补模型，热重载已就绪".to_string()
+                    i18n::tr_zh_str("已校验并导入 MI-GAN AI 局部修补模型，热重载已就绪")
                 } else if !summary.is_empty() {
-                    format!("离线模型导入成功：{summary}")
+                    i18n::tr_zh_fmt_str("离线模型导入成功：{{summary}}", &[("summary", &format!("{}", summary))])
                 } else if count > 0 {
-                    format!("已校验并导入 {count} 个离线 OCR 模型文件并热重载就绪")
+                    i18n::tr_zh_fmt_str("已校验并导入 {{count}} 个离线 OCR 模型文件并热重载就绪", &[("count", &format!("{}", count))])
                 } else {
-                    "已校验并导入离线 OCR 模型包并热重载就绪".to_string()
+                    i18n::tr_zh_str("已校验并导入离线 OCR 模型包并热重载就绪")
                 };
                 view.toast_text = Some((msg, false));
                 if is_ai_inpaint {
@@ -993,8 +1022,9 @@ impl SettingsAppView {
                 let err = resp
                     .get("error")
                     .and_then(Value::as_str)
-                    .unwrap_or("未找到有效的模型文件，请确认所选 .onnx 或 .zip 完整无损坏");
-                view.toast_text = Some((friendly_backend_error(err), true));
+                    .map(friendly_backend_error)
+                    .unwrap_or_else(|| i18n::tr_zh_str("未找到有效的模型文件，请确认所选 .onnx 或 .zip 完整无损坏"));
+                view.toast_text = Some((err, true));
             }
         });
     }
@@ -1026,10 +1056,10 @@ impl SettingsAppView {
             }
             if is_ai_inpaint {
                 view.fetch_rpc_into("_inpaint_status", "capture.getAiInpaintStatus", json!({}), cx);
-                view.toast_text = Some(("已重新扫描 AI 修补模型目录并刷新就绪状态".into(), false));
+                view.toast_text = Some((i18n::tr_zh_str("已重新扫描 AI 修补模型目录并刷新就绪状态"), false));
             } else {
                 view.fetch_rpc_into("_ocr_status", "ocr.getStatus", json!({}), cx);
-                view.toast_text = Some(("已重新扫描离线 OCR 模型目录并刷新就绪状态".into(), false));
+                view.toast_text = Some((i18n::tr_zh_str("已重新扫描离线 OCR 模型目录并刷新就绪状态"), false));
             }
         });
     }
@@ -1058,15 +1088,15 @@ impl SettingsAppView {
             notice_banner(
                 "cpu",
                 pal.warning,
-                format!("当前因推理超时/驱动保护处于安全 CPU 模式（{cooldown_txt}）"),
-                "OCR 已自动切至稳态 CPU 推理保障识字不断流；排除显卡驱动或显存紧张问题后，可随时手动提前恢复 GPU 加速。",
+                i18n::tr_zh_fmt_str("当前因推理超时/驱动保护处于安全 CPU 模式（{{cooldown_txt}}）", &[("cooldown_txt", &format!("{}", cooldown_txt))]),
+                i18n::tr_zh_str("OCR 已自动切至稳态 CPU 推理保障识字不断流；排除显卡驱动或显存紧张问题后，可随时手动提前恢复 GPU 加速。"),
                 pal,
             )
             .items_center()
             .child(
                 std_button(
                     SharedString::from(format!("ocr-reset-safe-cpu-{id_suffix}")),
-                    "立即恢复 GPU 加速",
+                    i18n::tr_zh_str("立即恢复 GPU 加速"),
                     BTN_H_COMPACT,
                 )
                 .primary()
@@ -1093,7 +1123,7 @@ impl SettingsAppView {
                             }
                             view.fetch_rpc_into("_ocr_status", "ocr.getStatus", json!({}), cx);
                             view.toast_text = Some((
-                                "已解除安全 CPU 保护模式，下次识字将重新启用 GPU 加速".into(),
+                                i18n::tr_zh_str("已解除安全 CPU 保护模式，下次识字将重新启用 GPU 加速"),
                                 false,
                             ));
                         },
@@ -1180,20 +1210,20 @@ impl SettingsAppView {
                             if !err.is_empty() {
                                 view.toast_text = Some((friendly_backend_error(err), true));
                             } else if !was_script.is_empty() {
-                                view.toast_text = Some(("小语种识别扩展包下载完成并已生效".into(), false));
+                                view.toast_text = Some((i18n::tr_zh_str("小语种识别扩展包下载完成并已生效"), false));
                             } else if was_server
                                 && next_ms
                                     .get("serverInstalled")
                                     .and_then(Value::as_bool)
                                     .unwrap_or(false)
                             {
-                                view.toast_text = Some(("PP-OCRv6 Server 精修模型下载完成".into(), false));
+                                view.toast_text = Some((i18n::tr_zh_str("PP-OCRv6 Server 精修模型下载完成"), false));
                             } else if next_ms
                                 .get("installed")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false)
                             {
-                                view.toast_text = Some(("PP-OCRv6 离线识别模型下载完成并已就绪".into(), false));
+                                view.toast_text = Some((i18n::tr_zh_str("PP-OCRv6 离线识别模型下载完成并已就绪"), false));
                             }
                             view.fetch_rpc_into("_ocr_status", "ocr.getStatus", json!({}), cx);
                             view.fetch_rpc_into("ocr", "ocr.getSettings", json!({}), cx);
@@ -1279,7 +1309,7 @@ impl SettingsAppView {
                             let err = next.get("error").and_then(Value::as_str).unwrap_or("");
                             if installed {
                                 view.toast_text =
-                                    Some(("AI 局部修补模型 (migan_pipeline_v2.onnx) 已下载就绪".into(), false));
+                                    Some((i18n::tr_zh_str("AI 局部修补模型 (migan_pipeline_v2.onnx) 已下载就绪"), false));
                             } else if !err.is_empty() {
                                 view.toast_text = Some((friendly_backend_error(err), true));
                             }
@@ -1314,7 +1344,7 @@ impl SettingsAppView {
             .gap(px(14.0))
             .child(
                 gradient_hero_card(pal).child(
-                    h_flex()
+                    h_dir()
                         .w_full()
                         .min_w_0()
                         .items_center()
@@ -1330,22 +1360,22 @@ impl SettingsAppView {
                                     div()
                                         .text_size(px(crate::typography::TYPE_SUBHEAD))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Tools3000 原生待办清单 (To Do)"),
+                                        .child(i18n::tr_zh_str("Tools3000 原生待办清单 (To Do)")),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_muted)
-                                        .child("本地独立数据库、秒启零丢数据，支持固定到 Windows 任务栏与多清单高效管理"),
+                                        .child(i18n::tr_zh_str("本地独立数据库、秒启零丢数据，支持固定到 Windows 任务栏与多清单高效管理")),
                                 ),
                         )
                         .child(
-                            h_flex()
+                            h_dir()
                                 .flex_shrink_0()
                                 .gap(px(6.0))
                                 .child(
-                                    std_button("todo-refresh-local", "刷新统计", BTN_H_STANDARD)
+                                    std_button("todo-refresh-local", i18n::tr_zh_str("刷新统计"), BTN_H_STANDARD)
                                         .outline()
                                         .flex_shrink_0()
                                         .icon(t3k_btn_icon("refresh-cw"))
@@ -1357,7 +1387,7 @@ impl SettingsAppView {
                                 .child(
                                     std_button(
                                         "todo-open-standalone",
-                                        "打开独立待办窗口",
+                                        i18n::tr_zh_str("打开独立待办窗口"),
                                         BTN_H_STANDARD,
                                     )
                                     .primary()
@@ -1377,14 +1407,14 @@ impl SettingsAppView {
                 div()
                     .flex()
                     .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row())
+                    .when(!is_narrow, |d| d.flex_row_dir())
                     .gap(px(10.0))
                     .children(
                         [
-                            ("我的一天", my_day, LIST_MY_DAY, "sun", true),
-                            ("重要任务", important, LIST_IMPORTANT, "star", false),
-                            ("已计划日程", planned, LIST_PLANNED, "calendar", false),
-                            ("已完成归档", completed, LIST_COMPLETED, "square-check", false),
+                            (i18n::tr_zh_str("我的一天"), my_day, LIST_MY_DAY, "sun", true),
+                            (i18n::tr_zh_str("重要任务"), important, LIST_IMPORTANT, "star", false),
+                            (i18n::tr_zh_str("已计划日程"), planned, LIST_PLANNED, "calendar", false),
+                            (i18n::tr_zh_str("已完成归档"), completed, LIST_COMPLETED, "square-check", false),
                         ]
                         .into_iter()
                         .map(|(lbl, count, view_id, ic, accent)| {
@@ -1407,7 +1437,7 @@ impl SettingsAppView {
                                     });
                                 })
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .items_center()
                                         .justify_between()
                                         .child(lucide_svg(ic, 14.5).text_color(if accent {
@@ -1449,10 +1479,10 @@ impl SettingsAppView {
                         div()
                             .text_size(px(crate::typography::TYPE_SUBHEAD))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("快速录入待办至「我的一天」"),
+                            .child(i18n::tr_zh_str("快速录入待办至「我的一天」")),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .min_w_0()
                             .gap(px(8.0))
@@ -1463,7 +1493,7 @@ impl SettingsAppView {
                                     .child(Input::new(self.lazy_input(super::LazyInputSlot::TodoQuickAdd)).cleanable(true)),
                             )
                             .child(
-                                std_button("todo-quick-add-btn", "添加", BTN_H_STANDARD)
+                                std_button("todo-quick-add-btn", i18n::tr_zh_str("添加"), BTN_H_STANDARD)
                                     .outline()
                                     .flex_shrink_0()
                                     .icon(t3k_btn_icon("plus"))
@@ -1476,7 +1506,7 @@ impl SettingsAppView {
                                             .to_string();
                                         if raw.is_empty() {
                                             this.toast_text = Some((
-                                                "请输入待办事项标题后再点击添加".into(),
+                                                i18n::tr_zh_str("请输入待办事项标题后再点击添加"),
                                                 true,
                                             ));
                                             cx.notify();
@@ -1494,7 +1524,7 @@ impl SettingsAppView {
                     .p(px(16.0))
                     .gap(px(12.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .min_w_0()
                             .items_center()
@@ -1510,23 +1540,23 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("从 Microsoft To Do 一键无损导入"),
+                                            .child(i18n::tr_zh_str("从 Microsoft To Do 一键无损导入")),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
-                                            .child("支持直接读取本机 Microsoft To Do 客户端数据，或导入 JSON / Outlook CSV / Markdown 文件（自动去重、不重复覆盖）"),
+                                            .child(i18n::tr_zh_str("支持直接读取本机 Microsoft To Do 客户端数据，或导入 JSON / Outlook CSV / Markdown 文件（自动去重、不重复覆盖）")),
                                     ),
                             )
                             .child(
                                 std_button(
                                     "todo-browse-import",
                                     if self.todo_importing {
-                                        "正在选择文件..."
+                                        i18n::tr_zh_str("正在选择文件...")
                                     } else {
-                                        "选择文件导入"
+                                        i18n::tr_zh_str("选择文件导入")
                                     },
                                     BTN_H_STANDARD,
                                 )
@@ -1544,7 +1574,7 @@ impl SettingsAppView {
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
-                            .child("未在当前系统检测到本地 Microsoft To Do 客户端数据，您仍可通过右上角按钮手动选择导出的 JSON / CSV / Markdown 或本地备份文件完成迁移。")
+                            .child(i18n::tr_zh_str("未在当前系统检测到本地 Microsoft To Do 客户端数据，您仍可通过右上角按钮手动选择导出的 JSON / CSV / Markdown 或本地备份文件完成迁移。"))
                             .into_any_element()
                     } else {
                         v_flex()
@@ -1557,10 +1587,7 @@ impl SettingsAppView {
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child(format!(
-                                        "已自动探测到 {} 个本机 Microsoft To Do 客户端数据文件",
-                                        self.todo_detected_ms_dbs.len()
-                                    )),
+                                    .child(i18n::tr_zh_fmt_str("已自动探测到 {{count}} 个本机 Microsoft To Do 客户端数据文件", &[("count", &format!("{}", self.todo_detected_ms_dbs.len()))])),
                             )
                             .children(self.todo_detected_ms_dbs.iter().enumerate().map(|(idx, db)| {
                                 let db_path_label = format!(
@@ -1568,7 +1595,7 @@ impl SettingsAppView {
                                     format_bytes_human(db.size_bytes),
                                     db.path.display()
                                 );
-                                h_flex()
+                                h_dir()
                                     .w_full()
                                     .min_w_0()
                                     .px(px(6.0))
@@ -1609,7 +1636,7 @@ impl SettingsAppView {
                                     .child(
                                         std_button(
                                             SharedString::from(format!("todo-imp-ms-{idx}")),
-                                            "一键导入",
+                                            i18n::tr_zh_str("一键导入"),
                                             BTN_H_COMPACT,
                                         )
                                         .outline()
@@ -1624,7 +1651,7 @@ impl SettingsAppView {
                     })
                     .when_some(self.todo_last_import_summary.clone(), |col, msg| {
                         col.child(
-                            h_flex()
+                            h_dir()
                                 .px(px(10.0))
                                 .py(px(8.0))
                                 .rounded(px(R_CONTROL))
@@ -1717,7 +1744,7 @@ impl SettingsAppView {
         elevated_card(pal)
             .p(px(14.0))
             .child(
-                h_flex()
+                h_dir()
                     .w_full()
                     .min_w_0()
                     .items_center()
@@ -1725,7 +1752,7 @@ impl SettingsAppView {
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .flex_1()
                             .min_w_0()
                             .gap(px(8.0))
@@ -1737,19 +1764,19 @@ impl SettingsAppView {
                                     .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
-                                    .child("区域截图快览"),
+                                    .child(i18n::tr_zh_str("区域截图快览")),
                             )
                             .child(kbd_combo(&shot_hk, pal))
                             .child(micro_tag(
-                                if copy_to_clip { "自动复制" } else { "不自动复制" },
+                                if copy_to_clip { i18n::tr_zh_str("自动复制") } else { i18n::tr_zh_str("不自动复制") },
                                 copy_to_clip,
                                 pal,
                             ))
                             .child(micro_tag(
                                 if save_to_file {
-                                    format!("自动落盘 {fmt}")
+                                    i18n::tr_zh_fmt_str("自动落盘 {{fmt}}", &[("fmt", &format!("{}", fmt))])
                                 } else {
-                                    "仅内存暂存".to_string()
+                                    i18n::tr_zh_str("仅内存暂存")
                                 },
                                 save_to_file,
                                 pal,
@@ -1757,13 +1784,13 @@ impl SettingsAppView {
                             .when(any_custom, |r| {
                                 r.child(status_pill(
                                     pal.accent,
-                                    format!("已自定义 {custom_count} 项选区内动作键"),
+                                    i18n::tr_zh_fmt_str("已自定义 {{custom_count}} 项选区内动作键", &[("custom_count", &format!("{}", custom_count))]),
                                     pal,
                                 ))
                             }),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .flex_shrink_0()
                             .gap(px(6.0))
                             .items_center()
@@ -1771,7 +1798,7 @@ impl SettingsAppView {
                                 r.child(
                                     std_button(
                                         "cap-reset-5-sc",
-                                        "恢复 5 项默认动作键",
+                                        i18n::tr_zh_str("恢复 5 项默认动作键"),
                                         BTN_H_COMPACT,
                                     )
                                     .outline()
@@ -1807,7 +1834,7 @@ impl SettingsAppView {
                                         this.invoke_host_action_and_refresh(
                                             "capture.updateSettings",
                                             payload,
-                                            "已将截图界面内 5 项动作快捷键恢复为出厂默认值",
+                                            i18n::tr_zh_str("已将截图界面内 5 项动作快捷键恢复为出厂默认值"),
                                             "capture",
                                             cx,
                                         );
@@ -1815,12 +1842,12 @@ impl SettingsAppView {
                                 )
                             })
                             .when(!any_custom, |r| {
-                                r.child(status_pill(pal.success, "选区内 5 项动作键为默认方案", pal))
+                                r.child(status_pill(pal.success, i18n::tr_zh_str("选区内 5 项动作键为默认方案"), pal))
                             })
                             .child(
                                 std_button(
                                     "cap-goto-ai-inpaint",
-                                    "AI 擦除模型",
+                                    i18n::tr_zh_str("AI 擦除模型"),
                                     BTN_H_COMPACT,
                                 )
                                 .ghost()
@@ -1863,11 +1890,11 @@ impl SettingsAppView {
             .unwrap_or(true);
 
         let reg_name_inp =
-            self.get_or_create_input("cap-reg-name", "选区名称（选填，如 16:9 录屏框）", window, cx);
+            self.get_or_create_input("cap-reg-name", &i18n::tr_zh_str("选区名称（选填，如 16:9 录屏框）"), window, cx);
         let reg_x_inp = self.get_or_create_input("cap-reg-x", "X", window, cx);
         let reg_y_inp = self.get_or_create_input("cap-reg-y", "Y", window, cx);
-        let reg_w_inp = self.get_or_create_input("cap-reg-w", "宽 >=4", window, cx);
-        let reg_h_inp = self.get_or_create_input("cap-reg-h", "高 >=4", window, cx);
+        let reg_w_inp = self.get_or_create_input("cap-reg-w", &i18n::tr_zh_str("宽 >=4"), window, cx);
+        let reg_h_inp = self.get_or_create_input("cap-reg-h", &i18n::tr_zh_str("高 >=4"), window, cx);
 
         let total_regions = self.saved_regions.len();
         let pinned_regions = self
@@ -1922,7 +1949,10 @@ impl SettingsAppView {
                             "id": id,
                             "count": 0,
                             "shortLabel": format!("G{id}"),
-                            "fullLabel": format!("分组 {id} ({col_zh})"),
+                            "fullLabel": i18n::tr_zh_fmt_str(
+                                "分组 {{id}} ({{color}})",
+                                &[("id", &id.to_string()), ("color", &i18n::tr_zh_str(col_zh))],
+                            ),
                             "customName": "",
                             "customColorHex": "",
                             "defaultColorHex": hex,
@@ -1966,7 +1996,7 @@ impl SettingsAppView {
 
         let pin_hex_inp = self.get_or_create_input(
             "pin-grp-hex-input",
-            "自定义 HEX（如 #0EA5E9）",
+            &i18n::tr_zh_str("自定义 HEX（如 #0EA5E9）"),
             window,
             cx,
         );
@@ -1989,7 +2019,7 @@ impl SettingsAppView {
                     .p(px(16.0))
                     .gap(px(12.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .min_w_0()
                             .items_center()
@@ -2002,7 +2032,7 @@ impl SettingsAppView {
                                     .min_w_0()
                                     .gap(px(2.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(8.0))
                                             .items_center()
                                             .child(
@@ -2013,7 +2043,7 @@ impl SettingsAppView {
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child("固定选区与历史选区工作台"),
+                                                    .child(i18n::tr_zh_str("固定选区与历史选区工作台")),
                                             ),
                                     )
                                     .child(
@@ -2021,19 +2051,17 @@ impl SettingsAppView {
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_muted)
-                                            .child(format!(
-                                                "共 {total_regions} 个选区 · 已置顶 {pinned_regions} 个 · 截图时按 {region_history_key} 键可一键轮换复用"
-                                            )),
+                                            .child(i18n::tr_zh_fmt_str("共 {{total_regions}} 个选区 · 已置顶 {{pinned_regions}} 个 · 截图时按 {{region_history_key}} 键可一键轮换复用", &[("total_regions", &format!("{}", total_regions)), ("pinned_regions", &format!("{}", pinned_regions)), ("region_history_key", &format!("{}", region_history_key))])),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(6.0))
                                     .flex_wrap()
                                     .child(
                                         std_button(
                                             "reg-add-fixed-btn",
-                                            "新增固定选区",
+                                            i18n::tr_zh_str("新增固定选区"),
                                             BTN_H_COMPACT,
                                         )
                                         .primary()
@@ -2073,7 +2101,7 @@ impl SettingsAppView {
                                     .child(
                                         std_button(
                                             "reg-clear-unpinned",
-                                            "清空未置顶",
+                                            i18n::tr_zh_str("清空未置顶"),
                                             BTN_H_COMPACT,
                                         )
                                         .outline()
@@ -2083,7 +2111,7 @@ impl SettingsAppView {
                                             this.invoke_host_action_and_refresh(
                                                 "capture.clearRegionHistory",
                                                 json!({ "includePinned": false }),
-                                                "已清理所有未置顶的历史截图选区",
+                                                i18n::tr_zh_str("已清理所有未置顶的历史截图选区"),
                                                 "capture",
                                                 cx,
                                             );
@@ -2108,7 +2136,7 @@ impl SettingsAppView {
                                 .border_color(pal.border_subtle)
                                 .gap(px(10.0))
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .items_center()
                                         .justify_between()
                                         .flex_wrap()
@@ -2118,20 +2146,20 @@ impl SettingsAppView {
                                                 .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child(if is_edit {
-                                                    "编辑固定选区像素坐标"
+                                                    i18n::tr_zh_str("编辑固定选区像素坐标")
                                                 } else {
-                                                    "新建固定截图选区"
+                                                    i18n::tr_zh_str("新建固定截图选区")
                                                 }),
                                         )
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .gap(px(6.0))
                                                 .items_center()
                                                 .child(
                                                     div()
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .text_color(pal.text_secondary)
-                                                        .child("置顶固定"),
+                                                        .child(i18n::tr_zh_str("置顶固定")),
                                                 )
                                                 .child(
                                                     Switch::new("cap-reg-pin-sw")
@@ -2150,7 +2178,7 @@ impl SettingsAppView {
                                 )
                                 // 4 档自动居中分辨率预设
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .gap(px(6.0))
                                         .flex_wrap()
                                         .items_center()
@@ -2158,7 +2186,7 @@ impl SettingsAppView {
                                             div()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_muted)
-                                                .child("自动居中预设："),
+                                                .child(i18n::tr_zh_str("自动居中预设：")),
                                         )
                                         .children(REGION_QUICK_PRESETS.iter().enumerate().map(
                                             |(pi, (lbl, pw, ph))| {
@@ -2204,7 +2232,7 @@ impl SettingsAppView {
                                             ),
                                         )
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .gap(px(8.0))
                                                 .flex_wrap()
                                                 .child(
@@ -2216,7 +2244,7 @@ impl SettingsAppView {
                                                             div()
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
-                                                                .child("左上 X (px)"),
+                                                                .child(i18n::tr_zh_str("左上 X (px)")),
                                                         )
                                                         .child(Input::new(&reg_x_inp)),
                                                 )
@@ -2229,7 +2257,7 @@ impl SettingsAppView {
                                                             div()
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
-                                                                .child("左上 Y (px)"),
+                                                                .child(i18n::tr_zh_str("左上 Y (px)")),
                                                         )
                                                         .child(Input::new(&reg_y_inp)),
                                                 )
@@ -2242,7 +2270,7 @@ impl SettingsAppView {
                                                             div()
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
-                                                                .child("宽度 W (>=4)"),
+                                                                .child(i18n::tr_zh_str("宽度 W (>=4)")),
                                                         )
                                                         .child(Input::new(&reg_w_inp)),
                                                 )
@@ -2255,18 +2283,18 @@ impl SettingsAppView {
                                                             div()
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
-                                                                .child("高度 H (>=4)"),
+                                                                .child(i18n::tr_zh_str("高度 H (>=4)")),
                                                         )
                                                         .child(Input::new(&reg_h_inp)),
                                                 ),
                                         ),
                                 )
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .justify_end()
                                         .gap(px(6.0))
                                         .child(
-                                            std_button("reg-form-cancel", "取消", BTN_H_COMPACT)
+                                            std_button("reg-form-cancel", i18n::tr_zh_str("取消"), BTN_H_COMPACT)
                                                 .ghost()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.ui_flags
@@ -2275,7 +2303,7 @@ impl SettingsAppView {
                                                 })),
                                         )
                                         .child(
-                                            std_button("reg-form-save", "保存选区", BTN_H_COMPACT)
+                                            std_button("reg-form-save", i18n::tr_zh_str("保存选区"), BTN_H_COMPACT)
                                                 .primary()
                                                 .icon(t3k_btn_icon("check"))
                                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -2293,8 +2321,7 @@ impl SettingsAppView {
                                                         (x_v, y_v, w_v, h_v)
                                                     else {
                                                         this.toast_text = Some((
-                                                            "请输入有效的整数坐标与宽高（W、H 需 >= 4）"
-                                                                .into(),
+                                                            i18n::tr_zh_str("请输入有效的整数坐标与宽高（W、H 需 >= 4）"),
                                                             true,
                                                         ));
                                                         cx.notify();
@@ -2302,7 +2329,7 @@ impl SettingsAppView {
                                                     };
                                                     if w < 4 || h < 4 {
                                                         this.toast_text = Some((
-                                                            "选区宽度与高度不得小于 4 像素".into(),
+                                                            i18n::tr_zh_str("选区宽度与高度不得小于 4 像素"),
                                                             true,
                                                         ));
                                                         cx.notify();
@@ -2342,11 +2369,9 @@ impl SettingsAppView {
                                                                 let err = resp
                                                                     .get("error")
                                                                     .and_then(Value::as_str)
-                                                                    .unwrap_or("保存选区失败");
-                                                                view.toast_text = Some((
-                                                                    friendly_backend_error(err),
-                                                                    true,
-                                                                ));
+                                                                    .map(friendly_backend_error)
+                                                                    .unwrap_or_else(|| i18n::tr_zh_str("保存选区失败"));
+                                                                view.toast_text = Some((err, true));
                                                                 return;
                                                             }
                                                             if let Some(arr) = resp
@@ -2361,7 +2386,7 @@ impl SettingsAppView {
                                                                 false,
                                                             );
                                                             view.toast_text = Some((
-                                                                "已保存固定截图选区".into(),
+                                                                i18n::tr_zh_str("已保存固定截图选区"),
                                                                 false,
                                                             ));
                                                             view.fetch_domain_for_page("capture", cx);
@@ -2377,7 +2402,7 @@ impl SettingsAppView {
                         div()
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
-                            .child("暂无已记忆选区；点击右上角「新增固定选区」手动创建，或完成区域截图后自动记录")
+                            .child(i18n::tr_zh_str("暂无已记忆选区；点击右上角「新增固定选区」手动创建，或完成区域截图后自动记录"))
                             .into_any_element()
                     } else {
                         v_flex()
@@ -2395,7 +2420,7 @@ impl SettingsAppView {
                                     .trim()
                                     .to_string();
                                 let display_name = if raw_name.is_empty() {
-                                    format!("历史选区 #{}", idx + 1)
+                                    i18n::tr_zh_fmt_str("历史选区 #{{index}}", &[("index", &format!("{}", idx + 1))])
                                 } else {
                                     raw_name.clone()
                                 };
@@ -2425,7 +2450,7 @@ impl SettingsAppView {
                                 let dim_text = format!("{w} × {h} px");
                                 let pos_text = format!("({l}, {t})");
 
-                                h_flex()
+                                h_dir()
                                     .w_full()
                                     .min_w_0()
                                     .min_h(px(38.0))
@@ -2439,7 +2464,7 @@ impl SettingsAppView {
                                     .flex_wrap()
                                     .gap(px(8.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .flex_1()
                                             .min_w_0()
                                             .gap(px(6.0))
@@ -2460,7 +2485,7 @@ impl SettingsAppView {
                                             )
                                             .when(pinned, |r| {
                                                 r.child(
-                                                    h_flex()
+                                                    h_dir()
                                                         .flex_shrink_0()
                                                         .px(px(6.0))
                                                         .py(px(1.5))
@@ -2479,7 +2504,7 @@ impl SettingsAppView {
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.accent_text)
-                                                                .child("已置顶"),
+                                                                .child(i18n::tr_zh_str("已置顶")),
                                                         ),
                                                 )
                                             })
@@ -2531,7 +2556,7 @@ impl SettingsAppView {
                                             ),
                                     )
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .flex_shrink_0()
                                             .gap(px(5.0))
                                             .items_center()
@@ -2540,7 +2565,7 @@ impl SettingsAppView {
                                             .child(
                                                 std_button(
                                                     SharedString::from(format!("reg-run-{idx}")),
-                                                    "复截",
+                                                    i18n::tr_zh_str("复截"),
                                                     BTN_H_COMPACT,
                                                 )
                                                 .outline()
@@ -2549,7 +2574,7 @@ impl SettingsAppView {
                                                     this.invoke_host_action(
                                                         "capture.triggerWithRegion",
                                                         json!({ "id": rid_run }),
-                                                        "已按该选区拉起截图".into(),
+                                                        i18n::tr_zh_str("已按该选区拉起截图"),
                                                         cx,
                                                     );
                                                 })),
@@ -2557,7 +2582,7 @@ impl SettingsAppView {
                                             .child(
                                                 std_button(
                                                     SharedString::from(format!("reg-pin-{idx}")),
-                                                    if pinned { "取消置顶" } else { "置顶" },
+                                                    if pinned { i18n::tr_zh_str("取消置顶") } else { i18n::tr_zh_str("置顶") },
                                                     BTN_H_COMPACT,
                                                 )
                                                 .outline()
@@ -2566,9 +2591,9 @@ impl SettingsAppView {
                                                         "capture.setRegionPinned",
                                                         json!({ "id": rid_pin, "pinned": !pinned }),
                                                         if !pinned {
-                                                            "已将该选区置顶固定"
+                                                            i18n::tr_zh_str("已将该选区置顶固定")
                                                         } else {
-                                                            "已取消选区置顶"
+                                                            i18n::tr_zh_str("已取消选区置顶")
                                                         },
                                                         "capture",
                                                         cx,
@@ -2579,7 +2604,7 @@ impl SettingsAppView {
                                                 icon_button(
                                                     SharedString::from(format!("reg-ed-{idx}")),
                                                     "pencil",
-                                                    "编辑选区名称与像素坐标",
+                                                    i18n::tr_zh_str("编辑选区名称与像素坐标"),
                                                     BTN_H_COMPACT,
                                                 )
                                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -2614,16 +2639,16 @@ impl SettingsAppView {
                                                 })),
                                             )
                                             .child(
-                                                flat_trash_button(
+                                                media_flat_trash_button(
                                                     SharedString::from(format!("reg-del-{idx}")),
-                                                    "删除选区",
+                                                    i18n::tr_zh_str("删除选区"),
                                                     pal,
                                                 )
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.invoke_host_action_and_refresh(
                                                         "capture.deleteRegion",
                                                         json!({ "id": rid_del }),
-                                                        "已删除该历史选区",
+                                                        i18n::tr_zh_str("已删除该历史选区"),
                                                         "capture",
                                                         cx,
                                                     );
@@ -2640,7 +2665,7 @@ impl SettingsAppView {
                     .p(px(16.0))
                     .gap(px(12.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
@@ -2649,7 +2674,7 @@ impl SettingsAppView {
                                 v_flex()
                                     .gap(px(3.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(7.0))
                                             .items_center()
                                             .child(
@@ -2660,15 +2685,11 @@ impl SettingsAppView {
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(format!(
-                                                        "贴图分组与调色盘工作台 ({}/{})",
-                                                        catalog_entries.len(),
-                                                        max_group_id
-                                                    )),
+                                                    .child(i18n::tr_zh_fmt_str("贴图分组与调色盘工作台 ({{count}}/{{max_group_id}})", &[("count", &format!("{}", catalog_entries.len())), ("max_group_id", &format!("{}", max_group_id))])),
                                             ),
                                     )
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(5.0))
                                             .flex_wrap()
                                             .items_center()
@@ -2676,34 +2697,32 @@ impl SettingsAppView {
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
-                                                    .child(format!(
-                                                        "当前屏幕贴图 {total_pins} 张（未分组 {ungrouped}）·"
-                                                    )),
+                                                    .child(i18n::tr_zh_fmt_str("当前屏幕贴图 {{total_pins}} 张（未分组 {{ungrouped}}）·", &[("total_pins", &format!("{}", total_pins)), ("ungrouped", &format!("{}", ungrouped))])),
                                             )
                                             .child(kbd_cap("Ctrl+1~9", pal))
                                             .child(
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
-                                                    .child("分配分组 ·"),
+                                                    .child(i18n::tr_zh_str("分配分组 ·")),
                                             )
                                             .child(kbd_cap("Alt+1~9", pal))
                                             .child(
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
-                                                    .child("筛选分组"),
+                                                    .child(i18n::tr_zh_str("筛选分组")),
                                             ),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(6.0))
                                     .flex_wrap()
                                     .child(
                                         std_button(
                                             "pin-grp-add-slot",
-                                            format!("添加分组 (上限 {max_group_id})"),
+                                            i18n::tr_zh_fmt_str("添加分组 (上限 {{max_group_id}})", &[("max_group_id", &format!("{}", max_group_id))]),
                                             BTN_H_COMPACT,
                                         )
                                         .primary()
@@ -2716,7 +2735,7 @@ impl SettingsAppView {
                                             let (hex, _, _) = PIN_GROUP_PRESET_COLORS
                                                 [((next_id - 1) as usize)
                                                     % PIN_GROUP_PRESET_COLORS.len()];
-                                            let name = format!("分组 {next_id}");
+                                            let name = i18n::tr_zh_fmt_str("分组 {{next_id}}", &[("next_id", &format!("{}", next_id))]);
                                             this.call_rpc_media_cb(
                                                 "capture.pinGroupControl",
                                                 json!({
@@ -2735,7 +2754,7 @@ impl SettingsAppView {
                                                         view.pin_group_state = resp;
                                                     }
                                                     view.toast_text = Some((
-                                                        format!("已添加贴图分组 #{next_id}"),
+                                                        i18n::tr_zh_fmt_str("已添加贴图分组 #{{next_id}}", &[("next_id", &format!("{}", next_id))]),
                                                         false,
                                                     ));
                                                     view.fetch_domain_for_page("capture", cx);
@@ -2744,14 +2763,14 @@ impl SettingsAppView {
                                         })),
                                     )
                                     .child(
-                                        std_button("pin-grp-arrange", "整理贴图", BTN_H_COMPACT)
+                                        std_button("pin-grp-arrange", i18n::tr_zh_str("整理贴图"), BTN_H_COMPACT)
                                             .outline()
                                             .icon(t3k_btn_icon("layout-grid"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.invoke_host_action_and_refresh(
                                                     "capture.pinGroupControl",
                                                     json!({ "arrangeAll": true }),
-                                                    "已按网格整齐排列全部贴图",
+                                                    i18n::tr_zh_str("已按网格整齐排列全部贴图"),
                                                     "capture",
                                                     cx,
                                                 );
@@ -2760,7 +2779,7 @@ impl SettingsAppView {
                                     .child(
                                         std_button(
                                             "pin-grp-hide",
-                                            if all_hidden { "恢复显示" } else { "隐藏全部" },
+                                            if all_hidden { i18n::tr_zh_str("恢复显示") } else { i18n::tr_zh_str("隐藏全部") },
                                             BTN_H_COMPACT,
                                         )
                                         .outline()
@@ -2768,14 +2787,14 @@ impl SettingsAppView {
                                             this.invoke_host_action_and_refresh(
                                                 "capture.pinGroupControl",
                                                 json!({ "toggleHideAll": true }),
-                                                "已切换全部贴图显隐状态",
+                                                i18n::tr_zh_str("已切换全部贴图显隐状态"),
                                                 "capture",
                                                 cx,
                                             );
                                         })),
                                     )
                                     .child(
-                                        std_button("pin-grp-reset-all", "全部重置", BTN_H_COMPACT)
+                                        std_button("pin-grp-reset-all", i18n::tr_zh_str("全部重置"), BTN_H_COMPACT)
                                             .outline()
                                             .disabled(!any_group_customized)
                                             .icon(t3k_btn_icon("rotate-ccw"))
@@ -2792,8 +2811,7 @@ impl SettingsAppView {
                                                             view.pin_group_state = resp;
                                                         }
                                                         view.toast_text = Some((
-                                                            "已将全部贴图分组名称与配色重置为默认"
-                                                                .into(),
+                                                            i18n::tr_zh_str("已将全部贴图分组名称与配色重置为默认"),
                                                             false,
                                                         ));
                                                         view.fetch_domain_for_page("capture", cx);
@@ -2815,7 +2833,7 @@ impl SettingsAppView {
                                 .border_color(pal.accent_border)
                                 .gap(px(8.0))
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .items_center()
                                         .justify_between()
                                         .child(
@@ -2823,12 +2841,10 @@ impl SettingsAppView {
                                                 .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.accent_text)
-                                                .child(format!(
-                                                    "正在编辑分组 #{gid}（自定义名称与任意 HEX 色值）"
-                                                )),
+                                                .child(i18n::tr_zh_fmt_str("正在编辑分组 #{{gid}}（自定义名称与任意 HEX 色值）", &[("gid", &format!("{}", gid))])),
                                         )
                                         .child(
-                                            std_button("pin-grp-ed-close", "收起", BTN_H_COMPACT)
+                                            std_button("pin-grp-ed-close", i18n::tr_zh_str("收起"), BTN_H_COMPACT)
                                                 .ghost()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.editing_pin_group_id = None;
@@ -2840,10 +2856,10 @@ impl SettingsAppView {
                                     div()
                                         .flex()
                                         .when(is_narrow, |d| d.flex_col())
-                                        .when(!is_narrow, |d| d.flex_row().items_center())
+                                        .when(!is_narrow, |d| d.flex_row_dir().items_center())
                                         .gap(px(8.0))
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .flex_1()
                                                 .gap(px(6.0))
                                                 .items_center()
@@ -2856,7 +2872,7 @@ impl SettingsAppView {
                                                 .child(
                                                     std_button(
                                                         "pin-grp-save-name",
-                                                        "保存名称",
+                                                        i18n::tr_zh_str("保存名称"),
                                                         BTN_H_STANDARD,
                                                     )
                                                     .primary()
@@ -2887,9 +2903,7 @@ impl SettingsAppView {
                                                                     }
                                                                     view.editing_pin_group_id = None;
                                                                     view.toast_text = Some((
-                                                                        format!(
-                                                                            "已更新贴图分组 #{gid} 名称"
-                                                                        ),
+                                                                        i18n::tr_zh_fmt_str("已更新贴图分组 #{{gid}} 名称", &[("gid", &format!("{}", gid))]),
                                                                         false,
                                                                     ));
                                                                     view.fetch_domain_for_page(
@@ -2902,18 +2916,18 @@ impl SettingsAppView {
                                                 ),
                                         )
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .gap(px(6.0))
                                                 .items_center()
                                                 .child(
                                                     div()
-                                                        .w(px(142.0))
+                                                        .min_w(px(142.0))
                                                         .child(Input::new(&pin_hex_inp)),
                                                 )
                                                 .child(
                                                     std_button(
                                                         "pin-grp-apply-hex",
-                                                        "应用 HEX 色值",
+                                                        i18n::tr_zh_str("应用 HEX 色值"),
                                                         BTN_H_STANDARD,
                                                     )
                                                     .outline()
@@ -2928,8 +2942,7 @@ impl SettingsAppView {
                                                                 parse_hex_color(&raw_hex)
                                                             else {
                                                                 this.toast_text = Some((
-                                                                    "请输入合法的 6 位 HEX 色值（例如 #0EA5E9）"
-                                                                        .into(),
+                                                                    i18n::tr_zh_str("请输入合法的 6 位 HEX 色值（例如 #0EA5E9）"),
                                                                     true,
                                                                 ));
                                                                 cx.notify();
@@ -2952,9 +2965,7 @@ impl SettingsAppView {
                                                                         view.pin_group_state = resp;
                                                                     }
                                                                     view.toast_text = Some((
-                                                                        format!(
-                                                                            "已将分组 #{gid} 配色设为 {norm}"
-                                                                        ),
+                                                                        i18n::tr_zh_fmt_str("已将分组 #{{gid}} 配色设为 {{norm}}", &[("gid", &format!("{}", gid)), ("norm", &format!("{}", norm))]),
                                                                         false,
                                                                     ));
                                                                     view.fetch_domain_for_page(
@@ -3019,7 +3030,7 @@ impl SettingsAppView {
                                 let hex_for_ed = color_hex_str.clone();
                                 let hex_inp_row = pin_hex_inp.clone();
 
-                                h_flex()
+                                h_dir()
                                     .w_full()
                                     .min_w_0()
                                     .px(px(6.0))
@@ -3040,13 +3051,13 @@ impl SettingsAppView {
                                     .gap(px(8.0))
                                     // 左侧：颜色预览胶囊 + 贴图数 + Ctrl+N 徽标
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .flex_1()
                                             .min_w_0()
                                             .gap(px(6.0))
                                             .items_center()
                                             .child(
-                                                h_flex()
+                                                h_dir()
                                                     .min_w_0()
                                                     .max_w(px(220.0))
                                                     .h(px(26.0))
@@ -3088,7 +3099,7 @@ impl SettingsAppView {
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(pal.text_primary)
-                                                                .child(format!("{cnt} 张")),
+                                                                .child(i18n::tr_zh_fmt_str("{{cnt}} 张", &[("cnt", &format!("{}", cnt))])),
                                                         )
                                                     }),
                                             )
@@ -3099,19 +3110,19 @@ impl SettingsAppView {
                                     )
                                     // 右侧：12 色预设圆点 + 改名/自定义 HEX + 单组重置 + 解散
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .flex_shrink_0()
                                             .gap(px(5.0))
                                             .items_center()
                                             .flex_wrap()
                                             .child(
-                                                h_flex().gap(px(3.5)).items_center().children(
+                                                h_dir().gap(px(3.5)).items_center().children(
                                                     PIN_GROUP_PRESET_COLORS.iter().enumerate().map(
                                                         |(ci, (phex, pname, pu32))| {
                                                             let active = color_hex_str
                                                                 .eq_ignore_ascii_case(phex);
                                                             let phex_s = (*phex).to_string();
-                                                            let tip = format!("{pname} ({phex})");
+                                                            let tip = format!("{} ({})", i18n::tr_zh_str(pname), ltr_isolate(phex));
                                                             div()
                                                                 .id(SharedString::from(format!(
                                                                     "pg-sw-{gid}-{ci}"
@@ -3172,7 +3183,7 @@ impl SettingsAppView {
                                                 icon_button(
                                                     SharedString::from(format!("pg-ren-{gid}")),
                                                     "pencil",
-                                                    "改名与自定义 HEX 色值",
+                                                    i18n::tr_zh_str("改名与自定义 HEX 色值"),
                                                     24.0,
                                                 )
                                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -3197,7 +3208,7 @@ impl SettingsAppView {
                                                 icon_button(
                                                     SharedString::from(format!("pg-rst-{gid}")),
                                                     "rotate-ccw",
-                                                    "重置此分组名称与配色",
+                                                    i18n::tr_zh_str("重置此分组名称与配色"),
                                                     24.0,
                                                 )
                                                 .disabled(!is_custom)
@@ -3213,9 +3224,7 @@ impl SettingsAppView {
                                                                 view.pin_group_state = resp;
                                                             }
                                                             view.toast_text = Some((
-                                                                format!(
-                                                                    "已重置贴图分组 #{gid} 为默认名称与配色"
-                                                                ),
+                                                                i18n::tr_zh_fmt_str("已重置贴图分组 #{{gid}} 为默认名称与配色", &[("gid", &format!("{}", gid))]),
                                                                 false,
                                                             ));
                                                             view.fetch_domain_for_page(
@@ -3230,7 +3239,7 @@ impl SettingsAppView {
                                                     icon_button(
                                                         SharedString::from(format!("pg-dis-{gid}")),
                                                         "x",
-                                                        "解散此组内贴图归属",
+                                                        i18n::tr_zh_str("解散此组内贴图归属"),
                                                         24.0,
                                                     )
                                                     .on_click(cx.listener(
@@ -3238,7 +3247,7 @@ impl SettingsAppView {
                                                             this.invoke_host_action_and_refresh(
                                                                 "capture.pinGroupControl",
                                                                 json!({ "dissolveGroup": gid }),
-                                                                format!("已解散贴图分组 #{gid}"),
+                                                                i18n::tr_zh_fmt_str("已解散贴图分组 #{{gid}}", &[("gid", &format!("{}", gid))]),
                                                                 "capture",
                                                                 cx,
                                                             );
@@ -3318,17 +3327,17 @@ impl SettingsAppView {
                 .iter()
                 .any(|b| b.get("accelerated").and_then(Value::as_bool).unwrap_or(false));
             (
-                format!("{best} ({} 可用)", avail.len()),
+                i18n::tr_zh_fmt_str("{{best}} ({{count}} 可用)", &[("best", &format!("{}", best)), ("count", &format!("{}", avail.len()))]),
                 Some(if accel {
-                    format!("共探测 {} 个采集通道 · 支持 GPU 加速", arr.len())
+                    i18n::tr_zh_fmt_str("共探测 {{count}} 个采集通道 · 支持 GPU 加速", &[("count", &format!("{}", arr.len()))])
                 } else {
-                    format!("共探测 {} 个采集通道", arr.len())
+                    i18n::tr_zh_fmt_str("共探测 {{count}} 个采集通道", &[("count", &format!("{}", arr.len()))])
                 }),
             )
         } else {
             (
-                "自动探测 (WGC / DXGI)".to_string(),
-                Some("联机后自动识别本机采集后端".to_string()),
+                i18n::tr_zh_str("自动探测 (WGC / DXGI)"),
+                Some(i18n::tr_zh_str("联机后自动识别本机采集后端")),
             )
         };
 
@@ -3345,24 +3354,25 @@ impl SettingsAppView {
                 .collect();
             if !hw_list.is_empty() {
                 (
-                    format!("{} ({} 个硬件)", hw_list[0], hw_list.len()),
-                    Some(format!("共 {} 个可用视频编码器", arr.len())),
+                    i18n::tr_zh_fmt_str("{{v1}} ({{count}} 个硬件)", &[("v1", &format!("{}", hw_list[0])), ("count", &format!("{}", hw_list.len()))]),
+                    Some(i18n::tr_zh_fmt_str("共 {{count}} 个可用视频编码器", &[("count", &format!("{}", arr.len()))])),
                 )
             } else {
                 let first = arr[0]
                     .get("name")
                     .or_else(|| arr[0].get("format"))
                     .and_then(Value::as_str)
-                    .unwrap_or("软件编码");
+                    .map(str::to_string)
+                    .unwrap_or_else(|| i18n::tr_zh_str("软件编码"));
                 (
-                    format!("{first} ({} 个可用)", arr.len()),
-                    Some("当前环境使用 CPU 编码回退".to_string()),
+                    i18n::tr_zh_fmt_str("{{first}} ({{count}} 个可用)", &[("first", &format!("{}", first)), ("count", &format!("{}", arr.len()))]),
+                    Some(i18n::tr_zh_str("当前环境使用 CPU 编码回退")),
                 )
             }
         } else {
             (
-                "自动探测 (Media Foundation)".to_string(),
-                Some("支持 H.264 / H.265 / WebM / GIF".to_string()),
+                i18n::tr_zh_str("自动探测 (Media Foundation)"),
+                Some(i18n::tr_zh_str("支持 H.264 / H.265 / WebM / GIF")),
             )
         };
 
@@ -3399,45 +3409,41 @@ impl SettingsAppView {
         let total_aud = sys_devices.len() + mic_devices.len();
         let (aud_val, aud_sub) = if total_aud > 0 {
             (
-                format!("共 {total_aud} 台设备"),
-                Some(format!(
-                    "系统输出 {} 台 · 麦克风 {} 台",
-                    sys_devices.len(),
-                    mic_devices.len()
-                )),
+                i18n::tr_zh_fmt_str("共 {{total_aud}} 台设备", &[("total_aud", &format!("{}", total_aud))]),
+                Some(i18n::tr_zh_fmt_str("系统输出 {{count}} 台 · 麦克风 {{count_2}} 台", &[("count", &format!("{}", sys_devices.len())), ("count_2", &format!("{}", mic_devices.len()))])),
             )
         } else {
             (
-                "0 台设备".to_string(),
-                Some("点击右上角重新探测音频设备".to_string()),
+                i18n::tr_zh_str("0 台设备"),
+                Some(i18n::tr_zh_str("点击右上角重新探测音频设备")),
             )
         };
 
         // 组装设备选项芯片（含默认设备 + 实测设备 + 已断开兜底）
-        let mut sys_opts: Vec<(String, String)> = vec![(String::new(), "默认输出设备".into())];
+        let mut sys_opts: Vec<(String, String)> = vec![(String::new(), i18n::tr_zh_str("默认输出设备"))];
         for (id, name, is_def) in &sys_devices {
             let lbl = if *is_def {
-                format!("{name} · 当前默认")
+                i18n::tr_zh_fmt_str("{{name}} · 当前默认", &[("name", &format!("{}", name))])
             } else {
                 name.clone()
             };
             sys_opts.push((id.clone(), lbl));
         }
         if !sys_dev_id.is_empty() && !sys_devices.iter().any(|(id, _, _)| id == &sys_dev_id) {
-            sys_opts.push((sys_dev_id.clone(), "已断开设备（原选定）".into()));
+            sys_opts.push((sys_dev_id.clone(), i18n::tr_zh_str("已断开设备（原选定）")));
         }
 
-        let mut mic_opts: Vec<(String, String)> = vec![(String::new(), "默认麦克风".into())];
+        let mut mic_opts: Vec<(String, String)> = vec![(String::new(), i18n::tr_zh_str("默认麦克风"))];
         for (id, name, is_def) in &mic_devices {
             let lbl = if *is_def {
-                format!("{name} · 当前默认")
+                i18n::tr_zh_fmt_str("{{name}} · 当前默认", &[("name", &format!("{}", name))])
             } else {
                 name.clone()
             };
             mic_opts.push((id.clone(), lbl));
         }
         if !mic_dev_id.is_empty() && !mic_devices.iter().any(|(id, _, _)| id == &mic_dev_id) {
-            mic_opts.push((mic_dev_id.clone(), "已断开麦克风（原选定）".into()));
+            mic_opts.push((mic_dev_id.clone(), i18n::tr_zh_str("已断开麦克风（原选定）")));
         }
 
         v_flex()
@@ -3451,7 +3457,7 @@ impl SettingsAppView {
                         v_flex()
                             .gap(px(2.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(7.0))
                                     .items_center()
                                     .child(lucide_svg("video", 15.0).text_color(pal.accent_text))
@@ -3459,48 +3465,49 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("3 模式硬件加速快速录屏"),
+                                            .child(i18n::tr_zh_str("3 模式硬件加速快速录屏")),
                                     ),
                             )
                             .child(
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child("支持自由区域、WGC 防遮挡单窗锁定或全屏录制，点击立即进入录屏准备态"),
+                                    .child(i18n::tr_zh_str("支持自由区域、WGC 防遮挡单窗锁定或全屏录制，点击立即进入录屏准备态")),
                             ),
                     )
                     .child(
                         div()
                             .flex()
                             .when(is_narrow, |d| d.flex_col())
-                            .when(!is_narrow, |d| d.flex_row())
+                            .when(!is_narrow, |d| d.flex_row_dir())
                             .gap(px(10.0))
                             .children(
                                 [
                                     (
                                         "region",
-                                        "区域录屏",
-                                        "自由框选任意屏幕区域与比例",
+                                        i18n::tr_zh_str("区域录屏"),
+                                        i18n::tr_zh_str("自由框选任意屏幕区域与比例"),
                                         "scissors",
                                         true,
                                     ),
                                     (
                                         "window",
-                                        "窗口录屏 (WGC 防遮挡)",
-                                        "仅录制目标窗口，其他弹窗遮挡不入镜",
+                                        i18n::tr_zh_str("窗口录屏 (WGC 防遮挡)"),
+                                        i18n::tr_zh_str("仅录制目标窗口，其他弹窗遮挡不入镜"),
                                         "app-window",
                                         false,
                                     ),
                                     (
                                         "fullscreen",
-                                        "全屏录屏",
-                                        "高帧率硬件编码录制整块显示器",
+                                        i18n::tr_zh_str("全屏录屏"),
+                                        i18n::tr_zh_str("高帧率硬件编码录制整块显示器"),
                                         "monitor",
                                         false,
                                     ),
                                 ]
                                 .into_iter()
                                 .map(|(mode, title, desc, icon_name, is_accent)| {
+                                    let title_toast = title.clone();
                                     v_flex()
                                         .id(SharedString::from(format!("rec-mode-{mode}")))
                                         .flex_1()
@@ -3523,6 +3530,7 @@ impl SettingsAppView {
                                         .cursor_pointer()
                                         .gap(px(5.0))
                                         .on_click(cx.listener(move |this, _, window, cx| {
+                                            let title_cb = title_toast.clone();
                                             this.call_rpc_media_cb(
                                                 "recording.startOverlay",
                                                 json!({ "mode": mode }),
@@ -3541,7 +3549,7 @@ impl SettingsAppView {
                                                     if !ok {
                                                         if err == "recording_already_active" {
                                                             view.toast_text = Some((
-                                                                "当前已有录屏正在进行中，请先停止后再发起新录制".into(),
+                                                                i18n::tr_zh_str("当前已有录屏正在进行中，请先停止后再发起新录制"),
                                                                 false,
                                                             ));
                                                         } else {
@@ -3552,7 +3560,10 @@ impl SettingsAppView {
                                                         }
                                                     } else {
                                                         view.toast_text = Some((
-                                                            format!("已启动「{title}」录制浮层"),
+                                                            i18n::tr_zh_fmt_str(
+                                                                "已启动「{{name}}」录制浮层",
+                                                                &[("name", &title_cb)],
+                                                            ),
                                                             false,
                                                         ));
                                                     }
@@ -3560,11 +3571,11 @@ impl SettingsAppView {
                                             );
                                         }))
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .items_center()
                                                 .justify_between()
                                                 .child(
-                                                    h_flex()
+                                                    h_dir()
                                                         .gap(px(7.0))
                                                         .items_center()
                                                         .child(
@@ -3604,14 +3615,14 @@ impl SettingsAppView {
                 v_flex()
                     .gap(px(8.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
-                            .child(section_heading("录屏硬件能力与采集设备状态", pal))
+                            .child(section_heading(i18n::tr_zh_str("录屏硬件能力与采集设备状态"), pal))
                             .child(
-                                std_button("rec-refresh-caps", "重新探测硬件", BTN_H_COMPACT)
+                                std_button("rec-refresh-caps", i18n::tr_zh_str("重新探测硬件"), BTN_H_COMPACT)
                                     .outline()
-                                    .icon(t3k_btn_icon("refresh-cw"))
+                                    .icon(t3k_btn_icon("refresh-cw").text_start_dir())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.fetch_rpc_into(
                                             "_rec_caps",
@@ -3626,11 +3637,11 @@ impl SettingsAppView {
                         div()
                             .flex()
                             .when(is_narrow, |d| d.flex_col())
-                            .when(!is_narrow, |d| d.flex_row())
+                            .when(!is_narrow, |d| d.flex_row_dir())
                             .gap(px(10.0))
-                            .child(metric_tile("画面采集后端", backend_val, backend_sub, true, pal))
-                            .child(metric_tile("硬件视频编码器", enc_val, enc_sub, false, pal))
-                            .child(metric_tile("音频采集设备", aud_val, aud_sub, false, pal)),
+                            .child(metric_tile(i18n::tr_zh_str("画面采集后端"), backend_val, backend_sub, true, pal))
+                            .child(metric_tile(i18n::tr_zh_str("硬件视频编码器"), enc_val, enc_sub, false, pal))
+                            .child(metric_tile(i18n::tr_zh_str("音频采集设备"), aud_val, aud_sub, false, pal)),
                     ),
             )
             // ── 卡片 3：双路音频设备选择与音量增益工作台 ─────────────────────
@@ -3639,7 +3650,7 @@ impl SettingsAppView {
                     .p(px(16.0))
                     .gap(px(12.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .min_w_0()
                             .items_center()
@@ -3647,7 +3658,7 @@ impl SettingsAppView {
                             .flex_wrap()
                             .gap(px(8.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(7.0))
                                     .items_center()
                                     .child(lucide_svg("music", 15.0).text_color(pal.accent_text))
@@ -3655,7 +3666,7 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("双路音频设备选择与音量增益"),
+                                            .child(i18n::tr_zh_str("双路音频设备选择与音量增益")),
                                     ),
                             )
                             .child(status_pill(
@@ -3667,15 +3678,15 @@ impl SettingsAppView {
                                     pal.text_muted
                                 },
                                 if is_gif {
-                                    "GIF 模式不含音轨"
+                                    i18n::tr_zh_str("GIF 模式不含音轨")
                                 } else if cap_sys_audio && cap_mic_audio {
-                                    "系统声音 + 麦克风已开启"
+                                    i18n::tr_zh_str("系统声音 + 麦克风已开启")
                                 } else if cap_sys_audio {
-                                    "系统声音已开启 · 麦克风未启用"
+                                    i18n::tr_zh_str("系统声音已开启 · 麦克风未启用")
                                 } else if cap_mic_audio {
-                                    "麦克风已开启 · 系统声音未启用"
+                                    i18n::tr_zh_str("麦克风已开启 · 系统声音未启用")
                                 } else {
-                                    "双路音频均未启用"
+                                    i18n::tr_zh_str("双路音频均未启用")
                                 },
                                 pal,
                             )),
@@ -3684,8 +3695,8 @@ impl SettingsAppView {
                         col.child(notice_banner(
                             "info",
                             pal.warning,
-                            "当前选择 GIF 动图格式，不含音轨",
-                            "当前选择 GIF 动图格式，不含音轨；切换至 MP4 / WebM 后可启用系统声音与麦克风。",
+                            i18n::tr_zh_str("当前选择 GIF 动图格式，不含音轨"),
+                            i18n::tr_zh_str("当前选择 GIF 动图格式，不含音轨；切换至 MP4 / WebM 后可启用系统声音与麦克风。"),
                             pal,
                         ))
                     })
@@ -3703,7 +3714,7 @@ impl SettingsAppView {
                                     .gap(px(7.0))
                                     .when(!is_gif && !cap_sys_audio, |v| v.opacity(0.58))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .w_full()
                                             .min_w_0()
                                             .items_center()
@@ -3715,22 +3726,22 @@ impl SettingsAppView {
                                                     .text_size(px(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
-                                                    .child("系统声音输出设备 (WASAPI Loopback)"),
+                                                    .child(i18n::tr_zh_str("系统声音输出设备 (WASAPI Loopback)")),
                                             )
                                             .child(micro_tag(
                                                 if is_gif {
-                                                    "GIF 已跳过"
+                                                    i18n::tr_zh_str("GIF 已跳过")
                                                 } else if cap_sys_audio {
-                                                    "已启用"
+                                                    i18n::tr_zh_str("已启用")
                                                 } else {
-                                                    "未启用"
+                                                    i18n::tr_zh_str("未启用")
                                                 },
                                                 !is_gif && cap_sys_audio,
                                                 pal,
                                             )),
                                     )
                                     .child(
-                                        h_flex().w_full().min_w_0().gap(px(6.0)).flex_wrap().children(
+                                        h_dir().w_full().min_w_0().gap(px(6.0)).flex_wrap().children(
                                             sys_opts.into_iter().enumerate().map(|(i, (id, lbl))| {
                                                 let active = sys_dev_id == id;
                                                 let next_id = id.clone();
@@ -3755,7 +3766,7 @@ impl SettingsAppView {
                                                             this.invoke_host_action_and_refresh(
                                                                 "recording.updateSettings",
                                                                 json!({ "systemAudioDeviceId": next_id }),
-                                                                "已更新系统声音录制设备",
+                                                                i18n::tr_zh_str("已更新系统声音录制设备"),
                                                                 "capture",
                                                                 cx,
                                                             );
@@ -3766,7 +3777,7 @@ impl SettingsAppView {
                                         ),
                                     )
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(6.0))
                                             .flex_wrap()
                                             .items_center()
@@ -3775,7 +3786,7 @@ impl SettingsAppView {
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
-                                                    .child("系统声音增益："),
+                                                    .child(i18n::tr_zh_str("系统声音增益：")),
                                             )
                                             .children(AUDIO_VOLUME_STEPS.iter().map(|&vol| {
                                                 let active = sys_vol == vol;
@@ -3800,7 +3811,7 @@ impl SettingsAppView {
                                                             this.invoke_host_action_and_refresh(
                                                                 "recording.updateSettings",
                                                                 json!({ "systemAudioVolume": vol }),
-                                                                format!("系统声音增益已设为 {vol}%"),
+                                                                i18n::tr_zh_fmt_str("系统声音增益已设为 {{vol}}%", &[("vol", &format!("{}", vol))]),
                                                                 "capture",
                                                                 cx,
                                                             );
@@ -3819,7 +3830,7 @@ impl SettingsAppView {
                                     .gap(px(7.0))
                                     .when(!is_gif && !cap_mic_audio, |v| v.opacity(0.58))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .w_full()
                                             .min_w_0()
                                             .items_center()
@@ -3831,22 +3842,22 @@ impl SettingsAppView {
                                                     .text_size(px(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
-                                                    .child("麦克风输入设备"),
+                                                    .child(i18n::tr_zh_str("麦克风输入设备")),
                                             )
                                             .child(micro_tag(
                                                 if is_gif {
-                                                    "GIF 已跳过"
+                                                    i18n::tr_zh_str("GIF 已跳过")
                                                 } else if cap_mic_audio {
-                                                    "已启用"
+                                                    i18n::tr_zh_str("已启用")
                                                 } else {
-                                                    "未启用"
+                                                    i18n::tr_zh_str("未启用")
                                                 },
                                                 !is_gif && cap_mic_audio,
                                                 pal,
                                             )),
                                     )
                                     .child(
-                                        h_flex().w_full().min_w_0().gap(px(6.0)).flex_wrap().children(
+                                        h_dir().w_full().min_w_0().gap(px(6.0)).flex_wrap().children(
                                             mic_opts.into_iter().enumerate().map(|(i, (id, lbl))| {
                                                 let active = mic_dev_id == id;
                                                 let next_id = id.clone();
@@ -3871,7 +3882,7 @@ impl SettingsAppView {
                                                             this.invoke_host_action_and_refresh(
                                                                 "recording.updateSettings",
                                                                 json!({ "microphoneDeviceId": next_id }),
-                                                                "已更新麦克风录制设备",
+                                                                i18n::tr_zh_str("已更新麦克风录制设备"),
                                                                 "capture",
                                                                 cx,
                                                             );
@@ -3882,7 +3893,7 @@ impl SettingsAppView {
                                         ),
                                     )
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(6.0))
                                             .flex_wrap()
                                             .items_center()
@@ -3891,7 +3902,7 @@ impl SettingsAppView {
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_muted)
-                                                    .child("麦克风增益："),
+                                                    .child(i18n::tr_zh_str("麦克风增益：")),
                                             )
                                             .children(AUDIO_VOLUME_STEPS.iter().map(|&vol| {
                                                 let active = mic_vol == vol;
@@ -3916,7 +3927,7 @@ impl SettingsAppView {
                                                             this.invoke_host_action_and_refresh(
                                                                 "recording.updateSettings",
                                                                 json!({ "microphoneVolume": vol }),
-                                                                format!("麦克风增益已设为 {vol}%"),
+                                                                i18n::tr_zh_fmt_str("麦克风增益已设为 {{vol}}%", &[("vol", &format!("{}", vol))]),
                                                                 "capture",
                                                                 cx,
                                                             );
@@ -4003,7 +4014,7 @@ impl SettingsAppView {
                         v_flex()
                             .gap(px(2.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(7.0))
                                     .items_center()
                                     .child(lucide_svg("sparkles", 15.0).text_color(pal.accent_text))
@@ -4011,21 +4022,21 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("演播室自动运镜强度预设（5 参数一键联动）"),
+                                            .child(i18n::tr_zh_str("演播室自动运镜强度预设（5 参数一键联动）")),
                                     ),
                             )
                             .child(
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child("一次性同步调节放大倍率、推进节奏、触发灵敏度、聚光暗角与稳态锁镜策略"),
+                                    .child(i18n::tr_zh_str("一次性同步调节放大倍率、推进节奏、触发灵敏度、聚光暗角与稳态锁镜策略")),
                             ),
                     )
                     .child(
                         div()
                             .flex()
                             .when(is_narrow, |d| d.flex_col())
-                            .when(!is_narrow, |d| d.flex_row())
+                            .when(!is_narrow, |d| d.flex_row_dir())
                             .gap(px(10.0))
                             .children(STUDIO_ZOOM_PRESETS.iter().map(|preset| {
                                 let active = (cur_zoom - preset.factor).abs() <= 0.045
@@ -4087,13 +4098,16 @@ impl SettingsAppView {
                                         this.invoke_host_action_and_refresh(
                                             "recording.updateSettings",
                                             patch,
-                                            format!("已应用演播室运镜预设：{}", p.title),
+                                            i18n::tr_zh_fmt_str(
+                                                "已应用演播室运镜预设：{{name}}",
+                                                &[("name", &i18n::tr_zh_str(p.title))],
+                                            ),
                                             "capture",
                                             cx,
                                         );
                                     }))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .items_center()
                                             .justify_between()
                                             .child(
@@ -4105,7 +4119,7 @@ impl SettingsAppView {
                                                     } else {
                                                         pal.text_primary
                                                     })
-                                                    .child(p.title),
+                                                    .child(i18n::tr_zh(p.title)),
                                             )
                                             .when(active, |r| {
                                                 r.child(
@@ -4118,7 +4132,7 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
-                                            .child(p.subtitle),
+                                            .child(i18n::tr_zh(p.subtitle)),
                                     )
                             })),
                     ),
@@ -4129,13 +4143,13 @@ impl SettingsAppView {
                     .p(px(16.0))
                     .gap(px(10.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
                             .gap(px(8.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(7.0))
                                     .items_center()
                                     .child(lucide_svg("shield", 15.0).text_color(pal.accent_text))
@@ -4143,19 +4157,19 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("截图水印图片与变量模板快捷工具"),
+                                            .child(i18n::tr_zh_str("截图水印图片与变量模板快捷工具")),
                                     ),
                             )
                             .when(cap_wm_forced, |r| {
-                                r.child(status_pill(pal.warning, "企业策略强制锁定", pal))
+                                r.child(status_pill(pal.warning, i18n::tr_zh_str("企业策略强制锁定"), pal))
                             }),
                     )
                     .when(cap_wm_forced, |col| {
                         col.child(notice_banner(
                             "lock",
                             pal.warning,
-                            "企业管理员水印策略已强制锁定",
-                            "截图水印的图片、模板、样式预览与合规参数已由企业管理员策略强制锁定，无法手动修改或清空。",
+                            i18n::tr_zh_str("企业管理员水印策略已强制锁定"),
+                            i18n::tr_zh_str("截图水印的图片、模板、样式预览与合规参数已由企业管理员策略强制锁定，无法手动修改或清空。"),
                             pal,
                         ))
                     })
@@ -4167,7 +4181,7 @@ impl SettingsAppView {
                             .gap(px(10.0))
                             .when(cap_wm_forced, |v| v.opacity(0.56))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .w_full()
                                     .min_w_0()
                                     .items_center()
@@ -4175,7 +4189,7 @@ impl SettingsAppView {
                                     .flex_wrap()
                                     .gap(px(8.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .flex_1()
                                             .min_w_0()
                                             .gap(px(7.0))
@@ -4185,10 +4199,9 @@ impl SettingsAppView {
                                                 truncated_text_with_tooltip(
                                                     "cap-wm-img-path",
                                                     if cap_wm_img.is_empty() {
-                                                        "水印图片：尚未选择（图片水印模式下使用）"
-                                                            .to_string()
+                                                        i18n::tr_zh_str("水印图片：尚未选择（图片水印模式下使用）")
                                                     } else {
-                                                        format!("水印图片：{cap_wm_img}")
+                                                        i18n::tr_zh_fmt_str("水印图片：{{cap_wm_img}}", &[("cap_wm_img", &format!("{}", cap_wm_img))])
                                                     },
                                                     12.2,
                                                     FontWeight::MEDIUM,
@@ -4198,13 +4211,13 @@ impl SettingsAppView {
                                             ),
                                     )
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .flex_shrink_0()
                                             .gap(px(6.0))
                                             .child(
                                                 std_button(
                                                     "cap-wm-pick-img",
-                                                    "选择水印图片",
+                                                    i18n::tr_zh_str("选择水印图片"),
                                                     BTN_H_COMPACT,
                                                 )
                                                 .outline()
@@ -4246,11 +4259,9 @@ impl SettingsAppView {
                                                                 let err = resp
                                                                     .get("error")
                                                                     .and_then(Value::as_str)
-                                                                    .unwrap_or("未选择有效水印图片");
-                                                                view.toast_text = Some((
-                                                                    friendly_backend_error(err),
-                                                                    true,
-                                                                ));
+                                                                    .map(friendly_backend_error)
+                                                                    .unwrap_or_else(|| i18n::tr_zh_str("未选择有效水印图片"));
+                                                                view.toast_text = Some((err, true));
                                                                 return;
                                                             }
                                                             let dom = view
@@ -4265,7 +4276,7 @@ impl SettingsAppView {
                                                             view.invoke_host_action_and_refresh(
                                                                 "capture.updateSettings",
                                                                 json!({ "watermarkImagePath": path }),
-                                                                "已更新截图水印图片路径",
+                                                                i18n::tr_zh_str("已更新截图水印图片路径"),
                                                                 "capture",
                                                                 cx,
                                                             );
@@ -4277,7 +4288,7 @@ impl SettingsAppView {
                                                 r.child(
                                                     std_button(
                                                         "cap-wm-clr-img",
-                                                        "清除",
+                                                        i18n::tr_zh_str("清除"),
                                                         BTN_H_COMPACT,
                                                     )
                                                     .ghost()
@@ -4307,7 +4318,7 @@ impl SettingsAppView {
                                                         this.invoke_host_action_and_refresh(
                                                             "capture.updateSettings",
                                                             json!({ "watermarkImagePath": "" }),
-                                                            "已清除截图水印图片",
+                                                            i18n::tr_zh_str("已清除截图水印图片"),
                                                             "capture",
                                                             cx,
                                                         );
@@ -4326,7 +4337,7 @@ impl SettingsAppView {
                                     .child(
                                         truncated_text_with_tooltip(
                                             "cap-wm-tpl-preview",
-                                            format!("当前模板：{cap_wm_text}"),
+                                            i18n::tr_zh_fmt_str("当前模板：{{cap_wm_text}}", &[("cap_wm_text", &format!("{}", cap_wm_text))]),
                                             12.0,
                                             FontWeight::MEDIUM,
                                             pal.text_muted,
@@ -4334,7 +4345,7 @@ impl SettingsAppView {
                                         .w_full(),
                                     )
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(5.0))
                                             .flex_wrap()
                                             .items_center()
@@ -4344,7 +4355,7 @@ impl SettingsAppView {
                                                     let tok_s = *tok;
                                                     std_button(
                                                         SharedString::from(format!("cap-wm-tok-{ti}")),
-                                                        format!("{label} {tok}"),
+                                                        format!("{} {}", i18n::tr_zh_str(label), ltr_isolate(tok)),
                                                         BTN_H_COMPACT,
                                                     )
                                                     .outline()
@@ -4392,7 +4403,7 @@ impl SettingsAppView {
                                                             this.invoke_host_action_and_refresh(
                                                                 "capture.updateSettings",
                                                                 json!({ "watermarkText": next }),
-                                                                format!("已插入水印令牌 {tok_s}"),
+                                                                i18n::tr_zh_fmt_str("已插入水印令牌 {{tok_s}}", &[("tok_s", &format!("{}", tok_s))]),
                                                                 "capture",
                                                                 cx,
                                                             );
@@ -4403,7 +4414,7 @@ impl SettingsAppView {
                                             .child(
                                                 std_button(
                                                     "cap-wm-dualline",
-                                                    "双行预设",
+                                                    i18n::tr_zh_str("双行预设"),
                                                     BTN_H_COMPACT,
                                                 )
                                                 .outline()
@@ -4446,7 +4457,7 @@ impl SettingsAppView {
                                                     this.invoke_host_action_and_refresh(
                                                         "capture.updateSettings",
                                                         json!({ "watermarkText": next }),
-                                                        "已应用双行截图水印模板",
+                                                        i18n::tr_zh_str("已应用双行截图水印模板"),
                                                         "capture",
                                                         cx,
                                                     );
@@ -4462,13 +4473,13 @@ impl SettingsAppView {
                     .p(px(16.0))
                     .gap(px(10.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
                             .gap(px(8.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(7.0))
                                     .items_center()
                                     .child(lucide_svg("film", 15.0).text_color(pal.accent_text))
@@ -4476,17 +4487,17 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("演播室视频水印图片与快捷同步"),
+                                            .child(i18n::tr_zh_str("演播室视频水印图片与快捷同步")),
                                     )
                                     .when(rec_wm_forced, |r| {
-                                        r.child(status_pill(pal.warning, "企业策略强制锁定", pal))
+                                        r.child(status_pill(pal.warning, i18n::tr_zh_str("企业策略强制锁定"), pal))
                                     }),
                             )
                             .when(!rec_wm_forced, |r| {
                                 r.child(
                                     std_button(
                                         "stu-wm-sync-cap",
-                                        "从截图水印一键同步",
+                                        i18n::tr_zh_str("从截图水印一键同步"),
                                         BTN_H_COMPACT,
                                     )
                                     .primary()
@@ -4571,7 +4582,7 @@ impl SettingsAppView {
                                         this.invoke_host_action_and_refresh(
                                             "recording.updateSettings",
                                             patch,
-                                            "已将截图水印的形态、位置、模板、图片、缩放与透明度同步至演播室视频",
+                                            i18n::tr_zh_str("已将截图水印的形态、位置、模板、图片、缩放与透明度同步至演播室视频"),
                                             "capture",
                                             cx,
                                         );
@@ -4583,13 +4594,13 @@ impl SettingsAppView {
                         col.child(notice_banner(
                             "lock",
                             pal.warning,
-                            "企业管理员视频水印策略已强制锁定",
-                            "当前演播室视频水印受企业合规策略强制保护，已锁定无法手动更改。",
+                            i18n::tr_zh_str("企业管理员视频水印策略已强制锁定"),
+                            i18n::tr_zh_str("当前演播室视频水印受企业合规策略强制保护，已锁定无法手动更改。"),
                             pal,
                         ))
                     })
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .min_w_0()
                             .items_center()
@@ -4598,7 +4609,7 @@ impl SettingsAppView {
                             .gap(px(8.0))
                             .when(rec_wm_forced, |r| r.opacity(0.56))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .flex_1()
                                     .min_w_0()
                                     .gap(px(7.0))
@@ -4608,10 +4619,9 @@ impl SettingsAppView {
                                         truncated_text_with_tooltip(
                                             "stu-wm-img-path",
                                             if rec_wm_img.is_empty() {
-                                                "视频水印图片：尚未选择（图片水印模式下使用）"
-                                                    .to_string()
+                                                i18n::tr_zh_str("视频水印图片：尚未选择（图片水印模式下使用）")
                                             } else {
-                                                format!("视频水印图片：{rec_wm_img}")
+                                                i18n::tr_zh_fmt_str("视频水印图片：{{rec_wm_img}}", &[("rec_wm_img", &format!("{}", rec_wm_img))])
                                             },
                                             12.2,
                                             FontWeight::MEDIUM,
@@ -4621,13 +4631,13 @@ impl SettingsAppView {
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .flex_shrink_0()
                                     .gap(px(6.0))
                                     .child(
                                         std_button(
                                             "stu-wm-pick-img",
-                                            "选择水印图片",
+                                            i18n::tr_zh_str("选择水印图片"),
                                             BTN_H_COMPACT,
                                         )
                                         .outline()
@@ -4660,11 +4670,9 @@ impl SettingsAppView {
                                                         let err = resp
                                                             .get("error")
                                                             .and_then(Value::as_str)
-                                                            .unwrap_or("未选择有效水印图片");
-                                                        view.toast_text = Some((
-                                                            friendly_backend_error(err),
-                                                            true,
-                                                        ));
+                                                            .map(friendly_backend_error)
+                                                            .unwrap_or_else(|| i18n::tr_zh_str("未选择有效水印图片"));
+                                                        view.toast_text = Some((err, true));
                                                         return;
                                                     }
                                                     let dom = view
@@ -4679,7 +4687,7 @@ impl SettingsAppView {
                                                     view.invoke_host_action_and_refresh(
                                                         "recording.updateSettings",
                                                         json!({ "studioWatermarkImagePath": path }),
-                                                        "已更新演播室视频水印图片",
+                                                        i18n::tr_zh_str("已更新演播室视频水印图片"),
                                                         "capture",
                                                         cx,
                                                     );
@@ -4689,7 +4697,7 @@ impl SettingsAppView {
                                     )
                                     .when(!rec_wm_img.is_empty() && !rec_wm_forced, |r| {
                                         r.child(
-                                            std_button("stu-wm-clr-img", "清除", BTN_H_COMPACT)
+                                            std_button("stu-wm-clr-img", i18n::tr_zh_str("清除"), BTN_H_COMPACT)
                                                 .ghost()
                                                 .flex_shrink_0()
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -4705,7 +4713,7 @@ impl SettingsAppView {
                                                     this.invoke_host_action_and_refresh(
                                                         "recording.updateSettings",
                                                         json!({ "studioWatermarkImagePath": "" }),
-                                                        "已清除演播室视频水印图片",
+                                                        i18n::tr_zh_str("已清除演播室视频水印图片"),
                                                         "capture",
                                                         cx,
                                                     );
@@ -4724,7 +4732,7 @@ impl SettingsAppView {
                             .child(
                                 truncated_text_with_tooltip(
                                     "stu-wm-tpl-preview",
-                                    format!("当前视频模板：{rec_wm_text}"),
+                                    i18n::tr_zh_fmt_str("当前视频模板：{{rec_wm_text}}", &[("rec_wm_text", &format!("{}", rec_wm_text))]),
                                     12.0,
                                     FontWeight::MEDIUM,
                                     pal.text_muted,
@@ -4732,7 +4740,7 @@ impl SettingsAppView {
                                 .w_full(),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(5.0))
                                     .flex_wrap()
                                     .items_center()
@@ -4742,7 +4750,7 @@ impl SettingsAppView {
                                             let tok_s = *tok;
                                             std_button(
                                                 SharedString::from(format!("stu-wm-tok-{ti}")),
-                                                format!("{label} {tok}"),
+                                                format!("{} {}", i18n::tr_zh_str(label), ltr_isolate(tok)),
                                                 BTN_H_COMPACT,
                                             )
                                             .outline()
@@ -4771,7 +4779,7 @@ impl SettingsAppView {
                                                 this.invoke_host_action_and_refresh(
                                                     "recording.updateSettings",
                                                     json!({ "studioWatermarkText": next }),
-                                                    format!("已插入视频水印令牌 {tok_s}"),
+                                                    i18n::tr_zh_fmt_str("已插入视频水印令牌 {{tok_s}}", &[("tok_s", &format!("{}", tok_s))]),
                                                     "capture",
                                                     cx,
                                                 );
@@ -4779,7 +4787,7 @@ impl SettingsAppView {
                                         },
                                     ))
                                     .child(
-                                        std_button("stu-wm-dualline", "双行预设", BTN_H_COMPACT)
+                                        std_button("stu-wm-dualline", i18n::tr_zh_str("双行预设"), BTN_H_COMPACT)
                                             .outline()
                                             .disabled(rec_wm_forced)
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -4806,7 +4814,7 @@ impl SettingsAppView {
                                                 this.invoke_host_action_and_refresh(
                                                     "recording.updateSettings",
                                                     json!({ "studioWatermarkText": next }),
-                                                    "已应用双行视频水印模板",
+                                                    i18n::tr_zh_str("已应用双行视频水印模板"),
                                                     "capture",
                                                     cx,
                                                 );
@@ -4852,8 +4860,8 @@ impl SettingsAppView {
             .filter(|s| !s.is_empty())
             .map(String::from);
         let shot_trigger_phrase = match &shot_hotkey_label {
-            Some(hk) => format!("按下 {hk} "),
-            None => "按下截图快捷键".to_string(),
+            Some(hk) => i18n::tr_zh_fmt_str("按下 {{hk}} ", &[("hk", &format!("{}", hk))]),
+            None => i18n::tr_zh_str("按下截图快捷键"),
         };
         let auto_save_disabled = self
             .domains
@@ -4893,7 +4901,7 @@ impl SettingsAppView {
             .gap(px(14.0))
             // 顶部工具栏
             .child(
-                h_flex()
+                h_dir()
                     .w_full()
                     .min_w_0()
                     .gap(px(8.0))
@@ -4911,11 +4919,11 @@ impl SettingsAppView {
                         } else {
                             pal.text_muted
                         },
-                        format!("共 {total_cnt} 条记录"),
+                        i18n::tr_zh_fmt_str("共 {{total_cnt}} 条记录", &[("total_cnt", &format!("{}", total_cnt))]),
                         pal,
                     ))
                     .child(
-                        std_button("hist-refresh", "刷新历史", BTN_H_STANDARD)
+                        std_button("hist-refresh", i18n::tr_zh_str("刷新历史"), BTN_H_STANDARD)
                             .outline()
                             .flex_shrink_0()
                             .icon(t3k_btn_icon("refresh-cw"))
@@ -4924,20 +4932,20 @@ impl SettingsAppView {
                             })),
                     )
                     .child(
-                        std_button("hist-clear", "清空全部历史", BTN_H_STANDARD)
+                        std_button("hist-clear", i18n::tr_zh_str("清空全部历史"), BTN_H_STANDARD)
                             .danger()
                             .flex_shrink_0()
                             .disabled(total_cnt == 0)
                             .icon(t3k_btn_icon("trash-2"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_confirm_modal(
-                                    "确认清空全部截图历史？",
-                                    "将移除全部内存暂存与截图历史列表索引（已保存到本地文件夹的原图文件不会被删除）。此操作不可撤销。",
-                                    "确认清空",
+                                    i18n::tr_zh_str("确认清空全部截图历史？"),
+                                    i18n::tr_zh_str("将移除全部内存暂存与截图历史列表索引（已保存到本地文件夹的原图文件不会被删除）。此操作不可撤销。"),
+                                    i18n::tr_zh_str("确认清空"),
                                     true,
                                     "history.clear",
                                     json!({}),
-                                    "已清空全部截图历史记录",
+                                    i18n::tr_zh_str("已清空全部截图历史记录"),
                                     "history",
                                     cx,
                                 );
@@ -4950,15 +4958,15 @@ impl SettingsAppView {
                     notice_banner(
                         "circle-alert",
                         pal.warning,
-                        "截图自动保存当前已关闭",
-                        "你当前关闭了「截图同时自动保存到本地文件夹」，截图不会沉淀到此历史库。",
+                        i18n::tr_zh_str("截图自动保存当前已关闭"),
+                        i18n::tr_zh_str("你当前关闭了「截图同时自动保存到本地文件夹」，截图不会沉淀到此历史库。"),
                         pal,
                     )
                     .items_center()
                     .child(
                         std_button(
                             "hist-enable-autosave",
-                            "立即开启自动保存",
+                            i18n::tr_zh_str("立即开启自动保存"),
                             BTN_H_COMPACT,
                         )
                         .primary()
@@ -4973,7 +4981,7 @@ impl SettingsAppView {
                             this.invoke_host_action_and_refresh(
                                 "capture.updateSettings",
                                 json!({ "saveToFile": true }),
-                                "已开启「截图同时自动保存到本地文件夹」",
+                                i18n::tr_zh_str("已开启「截图同时自动保存到本地文件夹」"),
                                 "history",
                                 cx,
                             );
@@ -5001,9 +5009,9 @@ impl SettingsAppView {
                             .text_size(px(crate::typography::TYPE_SUBHEAD))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(if total_cnt == 0 {
-                                "暂无截图历史记录"
+                                i18n::tr_zh_str("暂无截图历史记录")
                             } else {
-                                "没有匹配当前筛选条件的截图"
+                                i18n::tr_zh_str("没有匹配当前筛选条件的截图")
                             }),
                     )
                     .child(
@@ -5011,13 +5019,11 @@ impl SettingsAppView {
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
-                            .child(format!(
-                                "{shot_trigger_phrase}完成区域截图后将自动出现在此处，支持单击 QuickLook 大图预览、原坐标一键贴图、复制、另存与定位文件夹"
-                            )),
+                            .child(i18n::tr_zh_fmt_str("{{shot_trigger_phrase}}完成区域截图后将自动出现在此处，支持单击 QuickLook 大图预览、原坐标一键贴图、复制、另存与定位文件夹", &[("shot_trigger_phrase", &format!("{}", shot_trigger_phrase))])),
                     )
                     .when(total_cnt == 0, |c| {
                         c.child(
-                            std_button("hist-try-cap", "立即截图一次", BTN_H_STANDARD)
+                            std_button("hist-try-cap", i18n::tr_zh_str("立即截图一次"), BTN_H_STANDARD)
                                 .primary()
                                 .flex_shrink_0()
                                 .icon(t3k_btn_icon("camera"))
@@ -5025,7 +5031,7 @@ impl SettingsAppView {
                                     this.invoke_host_action(
                                         "capture.triggerScreenshot",
                                         json!({}),
-                                        "已拉起区域截图".into(),
+                                        i18n::tr_zh_str("已拉起区域截图"),
                                         cx,
                                     );
                                 })),
@@ -5037,7 +5043,7 @@ impl SettingsAppView {
                     .gap(px(12.0))
                     .children(filtered.chunks(cols).enumerate().map(|(row_i, row_slice)| {
                         let pad_count = cols.saturating_sub(row_slice.len());
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .min_w_0()
                             .gap(px(12.0))
@@ -5055,8 +5061,8 @@ impl SettingsAppView {
                                     .get("timestamp")
                                     .or_else(|| item.get("createdAt"))
                                     .and_then(Value::as_str)
-                                    .unwrap_or("近期截图")
-                                    .replace('T', " ");
+                                    .map(|s| s.replace('T', " "))
+                                    .unwrap_or_else(|| i18n::tr_zh_str("近期截图"));
                                 let fpath = item
                                     .get("filePath")
                                     .or_else(|| item.get("path"))
@@ -5066,7 +5072,7 @@ impl SettingsAppView {
                                     .to_string();
                                 let has_file_path = !fpath.is_empty();
                                 let fname = if !has_file_path {
-                                    "内存暂存".to_string()
+                                    i18n::tr_zh_str("内存暂存")
                                 } else {
                                     file_basename(&fpath)
                                 };
@@ -5120,9 +5126,9 @@ impl SettingsAppView {
                                 let fpath_folder = fpath.clone();
                                 let fpath_display = fpath.clone();
                                 let thumb_tip: SharedString = if has_file_path {
-                                    SharedString::from("单击 QuickLook 大图预览")
+                                    i18n::tr_zh("单击 QuickLook 大图预览")
                                 } else {
-                                    SharedString::from("内存暂存截图：单击恢复原坐标桌面贴图")
+                                    i18n::tr_zh("内存暂存截图：单击恢复原坐标桌面贴图")
                                 };
 
                                 elevated_card(pal)
@@ -5159,7 +5165,7 @@ impl SettingsAppView {
                                                     this.invoke_host_action(
                                                         "history.open",
                                                         p_open_thumb.clone(),
-                                                        "已在原坐标恢复桌面贴图".into(),
+                                                        i18n::tr_zh_str("已在原坐标恢复桌面贴图"),
                                                         cx,
                                                     );
                                                 }
@@ -5190,15 +5196,15 @@ impl SettingsAppView {
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
                                                             .child(if has_file_path {
-                                                                "单击 QuickLook 预览"
+                                                                i18n::tr_zh_str("单击 QuickLook 预览")
                                                             } else {
-                                                                "单击恢复贴图"
+                                                                i18n::tr_zh_str("单击恢复贴图")
                                                             }),
                                                     )
                                                     .into_any_element()
                                             })
                                             .child(
-                                                h_flex()
+                                                h_dir()
                                                     .absolute()
                                                     .top(px(7.0))
                                                     .right(px(7.0))
@@ -5234,7 +5240,7 @@ impl SettingsAppView {
                                             .p(px(10.0))
                                             .gap(px(6.0))
                                             .child(
-                                                h_flex()
+                                                h_dir()
                                                     .w_full()
                                                     .min_w_0()
                                                     .items_center()
@@ -5272,7 +5278,7 @@ impl SettingsAppView {
                                                     ),
                                             )
                                             .child(
-                                                h_flex()
+                                                h_dir()
                                                     .w_full()
                                                     .min_w_0()
                                                     .gap(px(5.0))
@@ -5289,8 +5295,7 @@ impl SettingsAppView {
                                                             if has_file_path {
                                                                 fpath_display
                                                             } else {
-                                                                "仅内存暂存（尚未自动落盘）"
-                                                                    .to_string()
+                                                                i18n::tr_zh_str("仅内存暂存（尚未自动落盘）")
                                                             },
                                                             11.8,
                                                             FontWeight::MEDIUM,
@@ -5300,7 +5305,7 @@ impl SettingsAppView {
                                                     ),
                                             )
                                             .child(
-                                                h_flex()
+                                                h_dir()
                                                     .w_full()
                                                     .min_w_0()
                                                     .items_center()
@@ -5311,7 +5316,7 @@ impl SettingsAppView {
                                                             SharedString::from(format!(
                                                                 "h-pin-{card_idx}"
                                                             )),
-                                                            "贴图",
+                                                            i18n::tr_zh_str("贴图"),
                                                             BTN_H_COMPACT,
                                                         )
                                                         .outline()
@@ -5323,7 +5328,7 @@ impl SettingsAppView {
                                                                     this.invoke_host_action(
                                                                         "history.open",
                                                                         p_open_btn.clone(),
-                                                                        "已在原坐标恢复桌面贴图".into(),
+                                                                        i18n::tr_zh_str("已在原坐标恢复桌面贴图"),
                                                                         cx,
                                                                     );
                                                                 } else if !fpath_pin_fb2.is_empty()
@@ -5331,7 +5336,7 @@ impl SettingsAppView {
                                                                     this.invoke_host_action(
                                                                         "capture.pinImageFile",
                                                                         json!({ "path": fpath_pin_fb2 }),
-                                                                        "已将历史截图贴到屏幕".into(),
+                                                                        i18n::tr_zh_str("已将历史截图贴到屏幕"),
                                                                         cx,
                                                                     );
                                                                 }
@@ -5339,7 +5344,7 @@ impl SettingsAppView {
                                                         )),
                                                     )
                                                     .child(
-                                                        h_flex()
+                                                        h_dir()
                                                             .flex_shrink_0()
                                                             .gap(px(3.0))
                                                             .items_center()
@@ -5349,7 +5354,7 @@ impl SettingsAppView {
                                                                         "h-cp-{card_idx}"
                                                                     )),
                                                                     "copy",
-                                                                    "复制图片到剪贴板",
+                                                                    i18n::tr_zh_str("复制图片到剪贴板"),
                                                                     BTN_H_COMPACT,
                                                                 )
                                                                 .on_click(cx.listener(
@@ -5357,7 +5362,7 @@ impl SettingsAppView {
                                                                         this.invoke_host_action(
                                                                             "capture.copyHistoryItem",
                                                                             p_copy.clone(),
-                                                                            "已将历史截图复制到剪贴板".into(),
+                                                                            i18n::tr_zh_str("已将历史截图复制到剪贴板"),
                                                                             cx,
                                                                         );
                                                                     },
@@ -5369,7 +5374,7 @@ impl SettingsAppView {
                                                                         "h-sv-{card_idx}"
                                                                     )),
                                                                     "download",
-                                                                    "另存为图片文件...",
+                                                                    i18n::tr_zh_str("另存为图片文件..."),
                                                                     BTN_H_COMPACT,
                                                                 )
                                                                 .on_click(cx.listener(
@@ -5377,7 +5382,7 @@ impl SettingsAppView {
                                                                         this.invoke_host_action(
                                                                             "capture.saveHistoryItemAs",
                                                                             p_save.clone(),
-                                                                            "已保存历史截图图片".into(),
+                                                                            i18n::tr_zh_str("已保存历史截图图片"),
                                                                             cx,
                                                                         );
                                                                     },
@@ -5390,7 +5395,7 @@ impl SettingsAppView {
                                                                             "h-dir-{card_idx}"
                                                                         )),
                                                                         "folder-open",
-                                                                        "打开文件所在目录",
+                                                                        i18n::tr_zh_str("打开文件所在目录"),
                                                                         BTN_H_COMPACT,
                                                                     )
                                                                     .on_click(cx.listener(
@@ -5398,7 +5403,7 @@ impl SettingsAppView {
                                                                             this.invoke_host_action(
                                                                                 "system.openFolder",
                                                                                 json!({ "path": fpath_folder }),
-                                                                                "已在文件管理器中定位截图".into(),
+                                                                                i18n::tr_zh_str("已在文件管理器中定位截图"),
                                                                                 cx,
                                                                             );
                                                                         },
@@ -5406,11 +5411,11 @@ impl SettingsAppView {
                                                                 )
                                                             })
                                                             .child(
-                                                                flat_trash_button(
+                                                                media_flat_trash_button(
                                                                     SharedString::from(format!(
                                                                         "h-del-{card_idx}"
                                                                     )),
-                                                                    "删除此条历史",
+                                                                    i18n::tr_zh_str("删除此条历史"),
                                                                     pal,
                                                                 )
                                                                 .on_click(cx.listener(
@@ -5418,7 +5423,7 @@ impl SettingsAppView {
                                                                         this.invoke_host_action_and_refresh(
                                                                             "history.remove",
                                                                             p_del.clone(),
-                                                                            "已删除该条截图历史",
+                                                                            i18n::tr_zh_str("已删除该条截图历史"),
                                                                             "history",
                                                                             cx,
                                                                         );
@@ -5509,18 +5514,26 @@ impl SettingsAppView {
         let using_ppocr = deep_installed && engine_cfg != "windows";
         let effective_label = if using_ppocr {
             if active_tier == "server" {
-                "当前生效：PP-OCRv6 离线精修 (Server)"
+                i18n::tr_zh_str("当前生效：PP-OCRv6 离线精修 (Server)")
             } else {
-                "当前生效：PP-OCRv6 离线高精度 (Mobile)"
+                i18n::tr_zh_str("当前生效：PP-OCRv6 离线高精度 (Mobile)")
             }
         } else {
-            "当前生效：Windows 系统内置 OCR"
+            i18n::tr_zh_str("当前生效：Windows 系统内置 OCR")
         };
 
-        let capability_tags: &[&str] = if using_ppocr {
-            &["50+ 语言混排", "代码与复杂表格", "100% 本地零上传"]
+        let capability_tags = if using_ppocr {
+            [
+                i18n::tr_zh_str("50+ 语言混排"),
+                i18n::tr_zh_str("代码与复杂表格"),
+                i18n::tr_zh_str("100% 本地零上传"),
+            ]
         } else {
-            &["零额外体积", "系统原生离线", "可升级 PP-OCRv6 精修"]
+            [
+                i18n::tr_zh_str("零额外体积"),
+                i18n::tr_zh_str("系统原生离线"),
+                i18n::tr_zh_str("可升级 PP-OCRv6 精修"),
+            ]
         };
 
         let safe_cpu_banner = self.render_ocr_safe_cpu_banner("rec", &ms, pal, cx);
@@ -5535,13 +5548,13 @@ impl SettingsAppView {
                     .p(px(18.0))
                     .gap(px(12.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
                             .gap(px(14.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .flex_1()
                                     .min_w(px(260.0))
                                     .gap(px(13.0))
@@ -5566,7 +5579,7 @@ impl SettingsAppView {
                                             .min_w_0()
                                             .gap(px(5.0))
                                             .child(
-                                                h_flex()
+                                                h_dir()
                                                     .gap(px(8.0))
                                                     .items_center()
                                                     .flex_wrap()
@@ -5583,7 +5596,7 @@ impl SettingsAppView {
                                                         } else {
                                                             pal.warning
                                                         },
-                                                        if available { "引擎就绪" } else { "引擎不可用" },
+                                                        if available { i18n::tr_zh_str("引擎就绪") } else { i18n::tr_zh_str("引擎不可用") },
                                                         pal,
                                                     )),
                                             )
@@ -5593,19 +5606,17 @@ impl SettingsAppView {
                                                     .line_height(px(18.0))
                                                     .text_color(pal.text_secondary)
                                                     .child(if deep_installed {
-                                                        format!(
-                                                            "本地离线 PP-OCRv6 已就绪（50 种常见语言 + 已装 {installed_packs}/4 个小语种扩展包），全程本地推理零隐私外传"
-                                                        )
+                                                        i18n::tr_zh_fmt_str("本地离线 PP-OCRv6 已就绪（50 种常见语言 + 已装 {{installed_packs}}/4 个小语种扩展包），全程本地推理零隐私外传", &[("installed_packs", &format!("{}", installed_packs))])
                                                     } else {
-                                                        "下载 ~30 MB 离线 PP-OCRv6 模型，显著提升照片、海报、复杂表格与小字代码识别精度".to_string()
+                                                        i18n::tr_zh_str("下载 ~30 MB 离线 PP-OCRv6 模型，显著提升照片、海报、复杂表格与小字代码识别精度")
                                                     }),
                                             )
                                             .child(
-                                                h_flex()
+                                                h_dir()
                                                     .pt(px(2.0))
                                                     .gap(px(6.0))
                                                     .flex_wrap()
-                                                    .children(capability_tags.iter().map(|tag| {
+                                                    .children(capability_tags.into_iter().map(|tag| {
                                                         div()
                                                             .px(px(8.0))
                                                             .py(px(2.0))
@@ -5616,25 +5627,25 @@ impl SettingsAppView {
                                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
-                                                            .child(*tag)
+                                                            .child(tag)
                                                     })),
                                             ),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(8.0))
                                     .items_center()
                                     .flex_wrap()
                                     .child(
-                                        std_button("ocr-rec-try-now", "立即截屏识字", BTN_H_STANDARD)
+                                        std_button("ocr-rec-try-now", i18n::tr_zh_str("立即截屏识字"), BTN_H_STANDARD)
                                             .outline()
                                             .icon(t3k_btn_icon("scan-text"))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.invoke_host_action(
                                                     "capture.startOcr",
                                                     json!({}),
-                                                    "已启动截屏文字识别".to_string(),
+                                                    i18n::tr_zh_str("已启动截屏文字识别"),
                                                     cx,
                                                 );
                                             })),
@@ -5643,9 +5654,9 @@ impl SettingsAppView {
                                         std_button(
                                             "ocr-rec-dl-v6",
                                             if downloading {
-                                                "正在下载 PP-OCRv6..."
+                                                i18n::tr_zh_str("正在下载 PP-OCRv6...")
                                             } else {
-                                                "下载离线 PP-OCRv6 (~30 MB)"
+                                                i18n::tr_zh_str("下载离线 PP-OCRv6 (~30 MB)")
                                             },
                                             BTN_H_STANDARD,
                                         )
@@ -5674,7 +5685,7 @@ impl SettingsAppView {
                                                             }
                                                         }
                                                         view.toast_text = Some((
-                                                            "已启动 PP-OCRv6 离线模型下载".into(),
+                                                            i18n::tr_zh_str("已启动 PP-OCRv6 离线模型下载"),
                                                             false,
                                                         ));
                                                         view.ensure_ocr_model_poll_running(cx);
@@ -5687,7 +5698,7 @@ impl SettingsAppView {
                                         }))
                                         .into_any_element()
                                     } else {
-                                        std_button("ocr-rec-goto-models", "模型与语种包", BTN_H_STANDARD)
+                                        std_button("ocr-rec-goto-models", i18n::tr_zh_str("模型与语种包"), BTN_H_STANDARD)
                                             .outline()
                                             .icon(t3k_btn_icon("sliders-horizontal"))
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -5772,32 +5783,24 @@ impl SettingsAppView {
         let url_inp =
             self.get_or_create_input("tr-openai-url", "https://api.openai.com/v1", window, cx);
         let model_inp = self.get_or_create_input("tr-openai-model", "gpt-4o-mini", window, cx);
-        let key_inp = self.get_or_create_secret_input(
-            "tr-openai-key",
-            if has_openai_key {
-                "留空保持已保存密钥不变，或粘贴新 Key 覆盖"
-            } else {
-                "输入 API Key（Ollama 本地无需填写）"
-            },
-            window,
-            cx,
-        );
+        let key_inp_ph = if has_openai_key {
+            i18n::tr_zh_str("留空保持已保存密钥不变，或粘贴新 Key 覆盖")
+        } else {
+            i18n::tr_zh_str("输入 API Key（Ollama 本地无需填写）")
+        };
+        let key_inp = self.get_or_create_secret_input("tr-openai-key", &key_inp_ph, window, cx);
         let deepl_ep_inp = self.get_or_create_input(
             "tr-deepl-ep",
-            "留空自动识别 Free / Pro（或填写自定义代理 Endpoint）",
+            &i18n::tr_zh_str("留空自动识别 Free / Pro（或填写自定义代理 Endpoint）"),
             window,
             cx,
         );
-        let deepl_key_inp = self.get_or_create_secret_input(
-            "tr-deepl-key",
-            if has_deepl_key {
-                "留空保持已保存 DeepL Key 不变，或粘贴新 Key 覆盖"
-            } else {
-                "输入 DeepL Auth Key（例如 xxxx:fx）"
-            },
-            window,
-            cx,
-        );
+        let deepl_key_ph = if has_deepl_key {
+            i18n::tr_zh_str("留空保持已保存 DeepL Key 不变，或粘贴新 Key 覆盖")
+        } else {
+            i18n::tr_zh_str("输入 DeepL Auth Key（例如 xxxx:fx）")
+        };
+        let deepl_key_inp = self.get_or_create_secret_input("tr-deepl-key", &deepl_key_ph, window, cx);
 
         // 当后端值首次返回或变化时同步未编辑草稿
         let sync_pairs: &[(&str, &gpui_kit::Entity<InputState>, &str)] = &[
@@ -5858,13 +5861,13 @@ impl SettingsAppView {
             ui_mode == "custom" && custom_sub == "openai" && is_local_ollama_url(&cur_url_draft);
 
         let badge_text = if is_local_ollama {
-            "本地离线大模型 (Ollama)"
+            i18n::tr_zh_str("本地离线大模型 (Ollama)")
         } else if ui_mode == "free_ai" {
-            "公网免费 AI 翻译 (免 Key)"
+            i18n::tr_zh_str("公网免费 AI 翻译 (免 Key)")
         } else if ui_mode == "free_dual" {
-            "免配置双源通道"
+            i18n::tr_zh_str("免配置双源通道")
         } else {
-            "自有 API (DPAPI 本地加密)"
+            i18n::tr_zh_str("自有 API (DPAPI 本地加密)")
         };
 
         let testing = self.ui_flags.get("tr_testing").copied().unwrap_or(false);
@@ -5891,7 +5894,7 @@ impl SettingsAppView {
             .gap(px(12.0))
             // 统一作用域微横幅
             .child(
-                h_flex()
+                h_dir()
                     .px(px(12.0))
                     .py(px(9.0))
                     .rounded(px(R_CARD))
@@ -5905,7 +5908,7 @@ impl SettingsAppView {
                         div()
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_secondary)
-                            .child("下方翻译通道与互译语种同时作用于「全局划词翻译」、「无弹窗原位替换」与「截屏原位译图」。"),
+                            .child(i18n::tr_zh_str("下方翻译通道与互译语种同时作用于「全局划词翻译」、「无弹窗原位替换」与「截屏原位译图」。")),
                     ),
             )
             // 核心 3 场景通道工作台卡
@@ -5914,13 +5917,13 @@ impl SettingsAppView {
                     .p(px(16.0))
                     .gap(px(14.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
                             .gap(px(8.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(7.0))
                                     .items_center()
                                     .child(lucide_svg("globe", 15.0).text_color(pal.accent_text))
@@ -5928,7 +5931,7 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_SUBHEAD))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("翻译通道与凭据工作台"),
+                                            .child(i18n::tr_zh_str("翻译通道与凭据工作台")),
                                     ),
                             )
                             .child(status_pill(
@@ -5946,27 +5949,27 @@ impl SettingsAppView {
                         div()
                             .flex()
                             .when(is_narrow, |d| d.flex_col())
-                            .when(!is_narrow, |d| d.flex_row())
+                            .when(!is_narrow, |d| d.flex_row_dir())
                             .gap(px(10.0))
                             .children(
                                 [
                                     (
                                         "free_ai",
                                         "sparkles",
-                                        "免费 AI 翻译 (默认)",
-                                        "Bilibili Index-Translate · 免 Key 开箱即用，译文自然",
+                                        i18n::tr_zh_str("免费 AI 翻译 (默认)"),
+                                        i18n::tr_zh_str("Bilibili Index-Translate · 免 Key 开箱即用，译文自然"),
                                     ),
                                     (
                                         "free_dual",
                                         "zap",
-                                        "免费极速双源",
-                                        "Microsoft Edge / Google 免费双通道自动故障切换",
+                                        i18n::tr_zh_str("免费极速双源"),
+                                        i18n::tr_zh_str("Microsoft Edge / Google 免费双通道自动故障切换"),
                                     ),
                                     (
                                         "custom",
                                         "lock",
-                                        "自有 API / 本地模型",
-                                        "接入 OpenAI / DeepSeek / Gemini / DeepL 或本地 Ollama",
+                                        i18n::tr_zh_str("自有 API / 本地模型"),
+                                        i18n::tr_zh_str("接入 OpenAI / DeepSeek / Gemini / DeepL 或本地 Ollama"),
                                     ),
                                 ]
                                 .into_iter()
@@ -6048,7 +6051,7 @@ impl SettingsAppView {
                                                             "openaiBaseUrl": INDEX_TRANSLATE_BASE_URL,
                                                             "openaiModel": pref_m,
                                                         }),
-                                                        "已切换为免费 AI 翻译 (Index-Translate)",
+                                                        i18n::tr_zh_str("已切换为免费 AI 翻译 (Index-Translate)"),
                                                         "ocr",
                                                         cx,
                                                     );
@@ -6066,7 +6069,7 @@ impl SettingsAppView {
                                                     this.invoke_host_action_and_refresh(
                                                         "translate.updateSettings",
                                                         json!({ "provider": "free_auto" }),
-                                                        "已切换为免费聚合（自动兜底）双源通道",
+                                                        i18n::tr_zh_str("已切换为免费聚合（自动兜底）双源通道"),
                                                         "ocr",
                                                         cx,
                                                     );
@@ -6108,11 +6111,11 @@ impl SettingsAppView {
                                             }
                                         }))
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .items_center()
                                                 .justify_between()
                                                 .child(
-                                                    h_flex()
+                                                    h_dir()
                                                         .gap(px(6.0))
                                                         .items_center()
                                                         .child(lucide_svg(ic, 14.0).text_color(
@@ -6165,13 +6168,13 @@ impl SettingsAppView {
                                     div()
                                         .text_size(px(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("选择免费 AI 模型档位（Bilibili Index-Translate）"),
+                                        .child(i18n::tr_zh_str("选择免费 AI 模型档位（Bilibili Index-Translate）")),
                                 )
                                 .child(
                                     div()
                                         .flex()
                                         .when(is_narrow, |d| d.flex_col())
-                                        .when(!is_narrow, |d| d.flex_row())
+                                        .when(!is_narrow, |d| d.flex_row_dir())
                                         .gap(px(8.0))
                                         .children(INDEX_TRANSLATE_MODELS.iter().map(
                                             |(mid, lbl, desc)| {
@@ -6230,14 +6233,17 @@ impl SettingsAppView {
                                                                     "openaiBaseUrl": INDEX_TRANSLATE_BASE_URL,
                                                                     "openaiModel": mid_s,
                                                                 }),
-                                                                format!("已切换免费 AI 模型：{lbl}"),
+                                                                i18n::tr_zh_fmt_str(
+                                                                    "已切换免费 AI 模型：{{model}}",
+                                                                    &[("model", &i18n::tr_zh_str(lbl))],
+                                                                ),
                                                                 "ocr",
                                                                 cx,
                                                             );
                                                         },
                                                     ))
                                                     .child(
-                                                        h_flex()
+                                                        h_dir()
                                                             .items_center()
                                                             .justify_between()
                                                             .child(
@@ -6251,7 +6257,7 @@ impl SettingsAppView {
                                                                     } else {
                                                                         pal.text_primary
                                                                     })
-                                                                    .child(*lbl),
+                                                                    .child(i18n::tr_zh(*lbl)),
                                                             )
                                                             .when(active, |r| {
                                                                 r.child(
@@ -6264,7 +6270,7 @@ impl SettingsAppView {
                                                         div()
                                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .text_color(pal.text_muted)
-                                                            .child(*desc),
+                                                            .child(i18n::tr_zh(*desc)),
                                                     )
                                             },
                                         )),
@@ -6273,14 +6279,14 @@ impl SettingsAppView {
                                     div()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
-                                        .child("公共免 Key 服务如遇高峰拥堵将自动回退至免费双源引擎，无需手动干预。"),
+                                        .child(i18n::tr_zh_str("公共免 Key 服务如遇高峰拥堵将自动回退至免费双源引擎，无需手动干预。")),
                                 ),
                         )
                     })
                     // ── 场景 2 展开：免费极速双源首选线路 ──────────────────────
                     .when(ui_mode == "free_dual", |col| {
                         col.child(
-                            h_flex()
+                            h_dir()
                                 .p(px(13.0))
                                 .rounded(px(R_CARD))
                                 .bg(pal.surface_elevated)
@@ -6297,14 +6303,14 @@ impl SettingsAppView {
                                             div()
                                                 .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child("优先尝试引擎（失败自动秒切备用源）"),
+                                                .child(i18n::tr_zh_str("优先尝试引擎（失败自动秒切备用源）")),
                                         )
                                         .child(
                                             div()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
-                                                .child("当前通道：免费聚合（自动兜底），免配置并支持 Edge / Google 双源容灾切换"),
+                                                .child(i18n::tr_zh_str("当前通道：免费聚合（自动兜底），免配置并支持 Edge / Google 双源容灾切换")),
                                         ),
                                 )
                                 .child(
@@ -6312,7 +6318,7 @@ impl SettingsAppView {
                                         .child(
                                             segmented_item(
                                                 "tr-dual-edge",
-                                                "Microsoft Edge 优先",
+                                                i18n::tr_zh_str("Microsoft Edge 优先"),
                                                 free_primary.eq_ignore_ascii_case("edge"),
                                                 26.0,
                                                 pal,
@@ -6338,7 +6344,7 @@ impl SettingsAppView {
                                                         "provider": "free_auto",
                                                         "freePrimary": "edge"
                                                     }),
-                                                    "已设 Edge 为免费双源优先引擎",
+                                                    i18n::tr_zh_str("已设 Edge 为免费双源优先引擎"),
                                                     "ocr",
                                                     cx,
                                                 );
@@ -6347,7 +6353,7 @@ impl SettingsAppView {
                                         .child(
                                             segmented_item(
                                                 "tr-dual-google",
-                                                "Google 优先",
+                                                i18n::tr_zh_str("Google 优先"),
                                                 free_primary.eq_ignore_ascii_case("google"),
                                                 26.0,
                                                 pal,
@@ -6373,7 +6379,7 @@ impl SettingsAppView {
                                                         "provider": "free_auto",
                                                         "freePrimary": "google"
                                                     }),
-                                                    "已设 Google 为免费双源优先引擎",
+                                                    i18n::tr_zh_str("已设 Google 为免费双源优先引擎"),
                                                     "ocr",
                                                     cx,
                                                 );
@@ -6394,7 +6400,7 @@ impl SettingsAppView {
                                 .gap(px(11.0))
                                 // 5 大一键预设芯片
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .gap(px(6.0))
                                         .flex_wrap()
                                         .items_center()
@@ -6403,7 +6409,7 @@ impl SettingsAppView {
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_muted)
-                                                .child("一键预设："),
+                                                .child(i18n::tr_zh_str("一键预设：")),
                                         )
                                         .children(TRANSLATE_BYOK_PRESETS.iter().map(|pre| {
                                             let active = if pre.kind == "deepl" {
@@ -6418,7 +6424,7 @@ impl SettingsAppView {
                                             let m_p = model_inp.clone();
                                             selectable_chip(
                                                 SharedString::from(format!("tr-byok-{}", p.id)),
-                                                p.label,
+                                                i18n::tr_zh_str(p.label),
                                                 active,
                                                 pal,
                                             )
@@ -6443,7 +6449,7 @@ impl SettingsAppView {
                                                     this.invoke_host_action_and_refresh(
                                                         "translate.updateSettings",
                                                         json!({ "provider": "deepl" }),
-                                                        "已切换至 DeepL 专业翻译通道",
+                                                        i18n::tr_zh_str("已切换至 DeepL 专业翻译通道"),
                                                         "ocr",
                                                         cx,
                                                     );
@@ -6480,7 +6486,10 @@ impl SettingsAppView {
                                                             "openaiBaseUrl": p.base_url,
                                                             "openaiModel": p.model,
                                                         }),
-                                                        format!("已应用 {} 预设参数", p.label),
+                                                        i18n::tr_zh_fmt_str(
+                                                            "已应用 {{name}} 预设参数",
+                                                            &[("name", &i18n::tr_zh_str(p.label))],
+                                                        ),
                                                         "ocr",
                                                         cx,
                                                     );
@@ -6500,7 +6509,7 @@ impl SettingsAppView {
                                                 .min_w_0()
                                                 .flex()
                                                 .when(is_narrow, |d| d.flex_col())
-                                                .when(!is_narrow, |d| d.flex_row())
+                                                .when(!is_narrow, |d| d.flex_row_dir())
                                                 .gap(px(10.0))
                                                 .child(
                                                     v_flex()
@@ -6512,7 +6521,7 @@ impl SettingsAppView {
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
-                                                                .child("接口地址 (API Base URL)"),
+                                                                .child(i18n::tr_zh_str("接口地址 (API Base URL)")),
                                                         )
                                                         .child(
                                                             div()
@@ -6531,7 +6540,7 @@ impl SettingsAppView {
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
-                                                                .child("模型名称"),
+                                                                .child(i18n::tr_zh_str("模型名称")),
                                                         )
                                                         .child(
                                                             div()
@@ -6547,7 +6556,7 @@ impl SettingsAppView {
                                                 .min_w_0()
                                                 .gap(px(4.0))
                                                 .child(
-                                                    h_flex()
+                                                    h_dir()
                                                         .gap(px(7.0))
                                                         .items_center()
                                                         .flex_wrap()
@@ -6556,11 +6565,11 @@ impl SettingsAppView {
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
-                                                                .child("API Key（本机加密存储）"),
+                                                                .child(i18n::tr_zh_str("API Key（本机加密存储）")),
                                                         )
                                                         .when(has_openai_key, |r| {
                                                             r.child(
-                                                                h_flex()
+                                                                h_dir()
                                                                     .gap(px(4.0))
                                                                     .items_center()
                                                                     .child(
@@ -6572,7 +6581,7 @@ impl SettingsAppView {
                                                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                                                             .font_weight(FontWeight::MEDIUM)
                                                                             .text_color(pal.success)
-                                                                            .child("已安全存储"),
+                                                                            .child(i18n::tr_zh_str("已安全存储")),
                                                                     )
                                                                     .when(
                                                                         !openai_masked.is_empty(),
@@ -6587,7 +6596,7 @@ impl SettingsAppView {
                                                         }),
                                                 )
                                                 .child(
-                                                    h_flex()
+                                                    h_dir()
                                                         .w_full()
                                                         .min_w_0()
                                                         .gap(px(8.0))
@@ -6604,7 +6613,7 @@ impl SettingsAppView {
                                                             r.child(
                                                                 std_button(
                                                                     "tr-clr-oai-key",
-                                                                    "清除密钥",
+                                                                    i18n::tr_zh_str("清除密钥"),
                                                                     BTN_H_STANDARD,
                                                                 )
                                                                 .outline()
@@ -6623,7 +6632,7 @@ impl SettingsAppView {
                                                                         this.invoke_host_action_and_refresh(
                                                                             "translate.updateSettings",
                                                                             json!({ "clearOpenaiApiKey": true }),
-                                                                            "已清除已保存的 OpenAI API Key",
+                                                                            i18n::tr_zh_str("已清除已保存的 OpenAI API Key"),
                                                                             "ocr",
                                                                             cx,
                                                                         );
@@ -6645,7 +6654,7 @@ impl SettingsAppView {
                                                 .min_w_0()
                                                 .gap(px(4.0))
                                                 .child(
-                                                    h_flex()
+                                                    h_dir()
                                                         .gap(px(7.0))
                                                         .items_center()
                                                         .flex_wrap()
@@ -6654,11 +6663,11 @@ impl SettingsAppView {
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(pal.text_secondary)
-                                                                .child("DeepL 授权密钥（本机加密存储）"),
+                                                                .child(i18n::tr_zh_str("DeepL 授权密钥（本机加密存储）")),
                                                         )
                                                         .when(has_deepl_key, |r| {
                                                             r.child(
-                                                                h_flex()
+                                                                h_dir()
                                                                     .gap(px(4.0))
                                                                     .items_center()
                                                                     .child(
@@ -6670,7 +6679,7 @@ impl SettingsAppView {
                                                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                                                             .font_weight(FontWeight::MEDIUM)
                                                                             .text_color(pal.success)
-                                                                            .child("已安全存储"),
+                                                                            .child(i18n::tr_zh_str("已安全存储")),
                                                                     )
                                                                     .when(
                                                                         !deepl_masked.is_empty(),
@@ -6685,7 +6694,7 @@ impl SettingsAppView {
                                                         }),
                                                 )
                                                 .child(
-                                                    h_flex()
+                                                    h_dir()
                                                         .w_full()
                                                         .min_w_0()
                                                         .gap(px(8.0))
@@ -6702,7 +6711,7 @@ impl SettingsAppView {
                                                             r.child(
                                                                 std_button(
                                                                     "tr-clr-dl-key",
-                                                                    "清除密钥",
+                                                                    i18n::tr_zh_str("清除密钥"),
                                                                     BTN_H_STANDARD,
                                                                 )
                                                                 .outline()
@@ -6721,7 +6730,7 @@ impl SettingsAppView {
                                                                         this.invoke_host_action_and_refresh(
                                                                             "translate.updateSettings",
                                                                             json!({ "clearDeeplApiKey": true }),
-                                                                            "已清除已保存的 DeepL Key",
+                                                                            i18n::tr_zh_str("已清除已保存的 DeepL Key"),
                                                                             "ocr",
                                                                             cx,
                                                                         );
@@ -6741,7 +6750,7 @@ impl SettingsAppView {
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_secondary)
-                                                        .child("DeepL 接口地址（可选，留空自动识别免费版 / 专业版）"),
+                                                        .child(i18n::tr_zh_str("DeepL 接口地址（可选，留空自动识别免费版 / 专业版）")),
                                                 )
                                                 .child(
                                                     div()
@@ -6760,7 +6769,7 @@ impl SettingsAppView {
                             .gap(px(10.0))
                             .child(flat_divider(pal))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(8.0))
                                     .flex_wrap()
                                     .items_center()
@@ -6768,7 +6777,7 @@ impl SettingsAppView {
                                         r.child(
                                             std_button(
                                                 "tr-save-byok",
-                                                "保存凭据与配置",
+                                                i18n::tr_zh_str("保存凭据与配置"),
                                                 BTN_H_STANDARD,
                                             )
                                             .primary()
@@ -6834,11 +6843,9 @@ impl SettingsAppView {
                                                             let err = resp
                                                                 .get("error")
                                                                 .and_then(Value::as_str)
-                                                                .unwrap_or("保存翻译凭据失败");
-                                                            view.toast_text = Some((
-                                                                friendly_backend_error(err),
-                                                                true,
-                                                            ));
+                                                                .map(friendly_backend_error)
+                                                                .unwrap_or_else(|| i18n::tr_zh_str("保存翻译凭据失败"));
+                                                            view.toast_text = Some((err, true));
                                                             return;
                                                         }
                                                         if let Some(s) = resp.get("settings") {
@@ -6852,7 +6859,7 @@ impl SettingsAppView {
                                                             s.set_value("", window, cx)
                                                         });
                                                         view.toast_text = Some((
-                                                            "已保存翻译凭据与通道配置".into(),
+                                                            i18n::tr_zh_str("已保存翻译凭据与通道配置"),
                                                             false,
                                                         ));
                                                         view.fetch_domain_for_page("ocr", cx);
@@ -6865,9 +6872,9 @@ impl SettingsAppView {
                                         std_button(
                                             "tr-test-conn",
                                             if testing {
-                                                "正在探测翻译连通性..."
+                                                i18n::tr_zh_str("正在探测翻译连通性...")
                                             } else {
-                                                "测试翻译连通性"
+                                                i18n::tr_zh_str("测试翻译连通性")
                                             },
                                             BTN_H_STANDARD,
                                         )
@@ -6948,7 +6955,7 @@ impl SettingsAppView {
                                                         .insert("tr_test_res".into(), resp.clone());
                                                     if ok {
                                                         view.toast_text = Some((
-                                                            format!("翻译通道探测通过，耗时 {ms} ms"),
+                                                            i18n::tr_zh_fmt_str("翻译通道探测通过，耗时 {{ms}} ms", &[("ms", &format!("{}", ms))]),
                                                             false,
                                                         ));
                                                     } else {
@@ -6957,11 +6964,9 @@ impl SettingsAppView {
                                                             .or_else(|| resp.get("errorCode"))
                                                             .or_else(|| resp.get("error"))
                                                             .and_then(Value::as_str)
-                                                            .unwrap_or("翻译连通性测试失败");
-                                                        view.toast_text = Some((
-                                                            friendly_backend_error(err),
-                                                            true,
-                                                        ));
+                                                            .map(friendly_backend_error)
+                                                            .unwrap_or_else(|| i18n::tr_zh_str("翻译连通性测试失败"));
+                                                        view.toast_text = Some((err, true));
                                                     }
                                                 },
                                             );
@@ -6991,7 +6996,7 @@ impl SettingsAppView {
                                     .or_else(|| res.get("error"))
                                     .and_then(Value::as_str)
                                     .map(friendly_backend_error)
-                                    .unwrap_or_else(|| "连接探测失败".into());
+                                    .unwrap_or_else(|| i18n::tr_zh_str("连接探测失败"));
 
                                 col.child(
                                     v_flex()
@@ -7006,13 +7011,13 @@ impl SettingsAppView {
                                         })
                                         .gap(px(6.0))
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .gap(px(7.0))
                                                 .items_center()
                                                 .flex_wrap()
                                                 .child(status_pill(
                                                     if ok { pal.success } else { pal.danger },
-                                                    if ok { "连通正常" } else { "探测失败" },
+                                                    if ok { i18n::tr_zh_str("连通正常") } else { i18n::tr_zh_str("探测失败") },
                                                     pal,
                                                 ))
                                                 .when(!used.is_empty(), |r| {
@@ -7038,7 +7043,7 @@ impl SettingsAppView {
                                             div()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_secondary)
-                                                .child("接口握手成功，通道可用。")
+                                                .child(i18n::tr_zh_str("接口握手成功，通道可用。"))
                                         } else {
                                             div()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
@@ -7090,26 +7095,26 @@ impl SettingsAppView {
             .unwrap_or(default_file);
 
         let stage_text = match phase {
-            "probing" => "正在探测最快可用镜像节点...".to_string(),
+            "probing" => i18n::tr_zh_str("正在探测最快可用镜像节点..."),
             "switching" => {
                 if mirror_idx > 0 && mirror_total > 0 {
-                    format!("当前节点较慢，正在切换备用镜像 ({mirror_idx}/{mirror_total})...")
+                    i18n::tr_zh_fmt_str("当前节点较慢，正在切换备用镜像 ({{mirror_idx}}/{{mirror_total}})...", &[("mirror_idx", &format!("{}", mirror_idx)), ("mirror_total", &format!("{}", mirror_total))])
                 } else {
-                    "当前节点较慢，正在切换备用镜像...".to_string()
+                    i18n::tr_zh_str("当前节点较慢，正在切换备用镜像...")
                 }
             }
-            "verifying" => "正在校验离线模型完整性...".to_string(),
+            "verifying" => i18n::tr_zh_str("正在校验离线模型完整性..."),
             _ => {
                 if !cur_file.is_empty() {
-                    format!("正在下载：{cur_file}")
+                    i18n::tr_zh_fmt_str("正在下载：{{cur_file}}", &[("cur_file", &format!("{}", cur_file))])
                 } else {
-                    format!("下载中 {pct}%")
+                    i18n::tr_zh_fmt_str("下载中 {{pct}}%", &[("pct", &format!("{}", pct))])
                 }
             }
         };
 
         let left_label = if !mirror_host.is_empty() && !matches!(phase, "probing" | "verifying") {
-            format!("{stage_text} · 下载地址：{mirror_host}")
+            i18n::tr_zh_fmt_str("{{stage_text}} · 下载地址：{{mirror_host}}", &[("stage_text", &format!("{}", stage_text)), ("mirror_host", &format!("{}", mirror_host))])
         } else {
             stage_text
         };
@@ -7150,7 +7155,7 @@ impl SettingsAppView {
                     ),
             )
             .child(
-                h_flex()
+                h_dir()
                     .w_full()
                     .min_w_0()
                     .items_center()
@@ -7172,7 +7177,7 @@ impl SettingsAppView {
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.accent_text)
-                            .child(right_label),
+                            .child(ltr_isolate(&right_label)),
                     ),
             )
     }
@@ -7437,8 +7442,8 @@ impl SettingsAppView {
         let dl_script_label = OCR_SCRIPT_PACK_CATALOG
             .iter()
             .find(|m| m.id.eq_ignore_ascii_case(&dl_script_id))
-            .map(|m| m.name.to_string())
-            .unwrap_or_else(|| "小语种扩展包".to_string());
+            .map(|m| i18n::tr_zh_str(m.name))
+            .unwrap_or_else(|| i18n::tr_zh_str("小语种扩展包"));
 
         v_flex()
             .gap(px(14.0))
@@ -7450,8 +7455,8 @@ impl SettingsAppView {
                     notice_banner(
                         "circle-alert",
                         pal.warning,
-                        "已选择离线 PP-OCRv6 引擎，但基础模型尚未下载",
-                        "请先下载约 30 MB 离线基础模型（Mobile），否则截屏识字将无法使用本地高精度推理。",
+                        i18n::tr_zh_str("已选择离线 PP-OCRv6 引擎，但基础模型尚未下载"),
+                        i18n::tr_zh_str("请先下载约 30 MB 离线基础模型（Mobile），否则截屏识字将无法使用本地高精度推理。"),
                         pal,
                     )
                     .items_center()
@@ -7459,9 +7464,9 @@ impl SettingsAppView {
                         std_button(
                             "ocr-warn-dl-mobile",
                             if dl_mobile {
-                                "正在下载..."
+                                i18n::tr_zh_str("正在下载...")
                             } else {
-                                "立即下载基础模型"
+                                i18n::tr_zh_str("立即下载基础模型")
                             },
                             BTN_H_COMPACT,
                         )
@@ -7483,7 +7488,7 @@ impl SettingsAppView {
                                         }
                                     }
                                     view.toast_text = Some((
-                                        "已开始下载 PP-OCRv6 轻量基础模型 (~30 MB)".into(),
+                                        i18n::tr_zh_str("已开始下载 PP-OCRv6 轻量基础模型 (~30 MB)"),
                                         false,
                                     ));
                                     view.ensure_ocr_model_poll_running(cx);
@@ -7496,20 +7501,22 @@ impl SettingsAppView {
             // ── 联动高亮预警 2：已选小语种识别路由但对应语种包尚未安装 ───────
             .when_some(missing_script_pack, |col, meta| {
                 let pack_id = meta.id;
-                let pack_name = meta.name;
+                let pack_name = i18n::tr_zh_str(meta.name);
+                let pack_name_dl = pack_name.clone();
                 col.child(
                     notice_banner(
                         "circle-alert",
                         pal.warning,
-                        format!("当前已选择「{pack_name}」路由，但该语种包尚未安装"),
-                        "点击右侧一键安装即可解锁对应小语种高精度离线识字。",
+                        i18n::tr_zh_fmt_str("当前已选择「{{pack_name}}」路由，但该语种包尚未安装", &[("pack_name", &pack_name)]),
+                        i18n::tr_zh_str("点击右侧一键安装即可解锁对应小语种高精度离线识字。"),
                         pal,
                     )
                     .items_center()
+                    .flex_wrap()
                     .child(
                         std_button(
                             "ocr-warn-dl-script",
-                            if dl_script { "正在下载..." } else { "立即一键安装" },
+                            if dl_script { i18n::tr_zh_str("正在下载...") } else { i18n::tr_zh_str("立即一键安装") },
                             BTN_H_COMPACT,
                         )
                         .primary()
@@ -7517,6 +7524,7 @@ impl SettingsAppView {
                         .disabled(any_ocr_dl)
                         .icon(t3k_btn_icon("download"))
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            let pack_name_cb = pack_name_dl.clone();
                             this.call_rpc_media_cb(
                                 "ocr.downloadScriptPack",
                                 json!({ "packId": pack_id }),
@@ -7530,7 +7538,7 @@ impl SettingsAppView {
                                         }
                                     }
                                     view.toast_text = Some((
-                                        format!("已启动 {pack_name} 后台下载"),
+                                        i18n::tr_zh_fmt_str("已启动 {{pack_name}} 后台下载", &[("pack_name", &pack_name_cb)]),
                                         false,
                                     ));
                                     view.ensure_ocr_model_poll_running(cx);
@@ -7547,18 +7555,18 @@ impl SettingsAppView {
                     .min_w_0()
                     .gap(px(8.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .min_w_0()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
                             .gap(px(8.0))
-                            .child(section_heading("离线 AI 模型仓库（全本地推理，零数据上传）", pal))
+                            .child(section_heading(i18n::tr_zh_str("离线 AI 模型仓库（全本地推理，零数据上传）"), pal).text_start_dir())
                             .when(!ocr_model_dir.is_empty(), |r| {
                                 let dir_open = ocr_model_dir.clone();
                                 r.child(
-                                    std_button("ocr-open-model-dir", "打开模型目录", BTN_H_COMPACT)
+                                    std_button("ocr-open-model-dir", i18n::tr_zh_str("打开模型目录"), BTN_H_COMPACT)
                                         .ghost()
                                         .flex_shrink_0()
                                         .icon(t3k_btn_icon("folder-open"))
@@ -7566,7 +7574,7 @@ impl SettingsAppView {
                                             this.invoke_host_action(
                                                 "system.openFolder",
                                                 json!({ "path": dir_open }),
-                                                "已打开离线模型存储目录".into(),
+                                                i18n::tr_zh_str("已打开离线模型存储目录"),
                                                 cx,
                                             );
                                         })),
@@ -7575,7 +7583,7 @@ impl SettingsAppView {
                     )
                     .when(!ocr_model_dir.is_empty(), |col| {
                         col.child(
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .min_w_0()
                                 .px(px(2.0))
@@ -7585,7 +7593,7 @@ impl SettingsAppView {
                                 .child(
                                     truncated_text_with_tooltip(
                                         "ocr-model-dir-path",
-                                        format!("本地存储目录：{ocr_model_dir}"),
+                                        i18n::tr_zh_fmt_str("本地存储目录：{{ocr_model_dir}}", &[("ocr_model_dir", &format!("{}", ocr_model_dir))]),
                                         11.8,
                                         FontWeight::MEDIUM,
                                         pal.text_muted,
@@ -7606,7 +7614,7 @@ impl SettingsAppView {
                                     .py(px(13.0))
                                     .gap(px(8.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .w_full()
                                             .min_w_0()
                                             .items_center()
@@ -7619,7 +7627,7 @@ impl SettingsAppView {
                                                     .min_w_0()
                                                     .gap(px(3.0))
                                                     .child(
-                                                        h_flex()
+                                                        h_dir()
                                                             .gap(px(7.0))
                                                             .items_center()
                                                             .flex_wrap()
@@ -7627,25 +7635,25 @@ impl SettingsAppView {
                                                                 div()
                                                                     .text_size(px(crate::typography::TYPE_BODY))
                                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                                    .child("DeepOCR PP-OCRv6 轻量主力模型 (Mobile)"),
+                                                                    .child(i18n::tr_zh_str("DeepOCR PP-OCRv6 轻量主力模型 (Mobile)")),
                                                             )
                                                             .child(if dl_mobile {
                                                                 pulsing_status_pill(
                                                                     "dl-ocr-mobile",
                                                                     pal.accent,
-                                                                    format!("下载中 {pct_ocr}%"),
+                                                                    i18n::tr_zh_fmt_str("下载中 {{pct_ocr}}%", &[("pct_ocr", &format!("{}", pct_ocr))]),
                                                                     pal,
                                                                 )
                                                             } else if mobile_ok && upgrade_avail {
                                                                 status_pill(
                                                                     pal.accent,
-                                                                    "可升级至 v6",
+                                                                    i18n::tr_zh_str("可升级至 v6"),
                                                                     pal,
                                                                 )
                                                             } else if mobile_ok {
-                                                                status_pill(pal.success, "已就绪", pal)
+                                                                status_pill(pal.success, i18n::tr_zh_str("已就绪"), pal)
                                                             } else {
-                                                                status_pill(pal.text_muted, "未下载", pal)
+                                                                status_pill(pal.text_muted, i18n::tr_zh_str("未下载"), pal)
                                                             }),
                                                     )
                                                     .child(
@@ -7653,18 +7661,18 @@ impl SettingsAppView {
                                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
-                                                            .child("体积约 30 MB · 内置 50 种语言（中英日及拉丁语系），毫秒级高精度离线识字"),
+                                                            .child(i18n::tr_zh_str("体积约 30 MB · 内置 50 种语言（中英日及拉丁语系），毫秒级高精度离线识字")),
                                                     ),
                                             )
                                             .child(
-                                                h_flex()
+                                                h_dir()
                                                     .flex_shrink_0()
                                                     .gap(px(6.0))
                                                     .when(dl_mobile, |r| {
                                                         r.child(
                                                             std_button(
                                                                 "ocr-cancel-mobile",
-                                                                "取消下载",
+                                                                i18n::tr_zh_str("取消下载"),
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
@@ -7673,7 +7681,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "ocr.cancelModelDownload",
                                                                     json!({}),
-                                                                    "已取消 PP-OCRv6 模型下载",
+                                                                    i18n::tr_zh_str("已取消 PP-OCRv6 模型下载"),
                                                                     "ocr",
                                                                     cx,
                                                                 );
@@ -7685,9 +7693,9 @@ impl SettingsAppView {
                                                             std_button(
                                                                 "ocr-dl-mobile",
                                                                 if upgrade_avail {
-                                                                    "一键升级至 PP-OCRv6"
+                                                                    i18n::tr_zh_str("一键升级至 PP-OCRv6")
                                                                 } else {
-                                                                    "下载模型 (~30 MB)"
+                                                                    i18n::tr_zh_str("下载模型 (~30 MB)")
                                                                 },
                                                                 BTN_H_COMPACT,
                                                             )
@@ -7720,7 +7728,7 @@ impl SettingsAppView {
                                                                                 }
                                                                             }
                                                                             view.toast_text = Some((
-                                                                                "已开始下载 PP-OCRv6 轻量模型 (~30 MB)".into(),
+                                                                                i18n::tr_zh_str("已开始下载 PP-OCRv6 轻量模型 (~30 MB)"),
                                                                                 false,
                                                                             ));
                                                                             view.ensure_ocr_model_poll_running(cx);
@@ -7734,9 +7742,9 @@ impl SettingsAppView {
                                                         std_button(
                                                             "ocr-mobile-offline-toggle",
                                                             if mobile_manifest_open {
-                                                                "收起离线直链"
+                                                                i18n::tr_zh_str("收起离线直链")
                                                             } else {
-                                                                "离线下载链接 / 本地导入"
+                                                                i18n::tr_zh_str("离线下载链接 / 本地导入")
                                                             },
                                                             BTN_H_COMPACT,
                                                         )
@@ -7761,7 +7769,7 @@ impl SettingsAppView {
                                         col.child(notice_banner(
                                             "circle-alert",
                                             pal.danger,
-                                            "在线下载未完成，已自动展开离线直链与本地导入",
+                                            i18n::tr_zh_str("在线下载未完成，已自动展开离线直链与本地导入"),
                                             friendly_backend_error(&ocr_error_msg),
                                             pal,
                                         ))
@@ -7787,7 +7795,7 @@ impl SettingsAppView {
                                     .border_color(pal.divider)
                                     .gap(px(8.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .w_full()
                                             .min_w_0()
                                             .items_center()
@@ -7800,7 +7808,7 @@ impl SettingsAppView {
                                                     .min_w_0()
                                                     .gap(px(3.0))
                                                     .child(
-                                                        h_flex()
+                                                        h_dir()
                                                             .gap(px(7.0))
                                                             .items_center()
                                                             .flex_wrap()
@@ -7808,19 +7816,19 @@ impl SettingsAppView {
                                                                 div()
                                                                     .text_size(px(crate::typography::TYPE_BODY))
                                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                                    .child("DeepOCR PP-OCRv6 服务端精修模型 (Server)"),
+                                                                    .child(i18n::tr_zh_str("DeepOCR PP-OCRv6 服务端精修模型 (Server)")),
                                                             )
                                                             .child(if dl_server {
                                                                 pulsing_status_pill(
                                                                     "dl-ocr-server",
                                                                     pal.accent,
-                                                                    format!("下载中 {pct_ocr}%"),
+                                                                    i18n::tr_zh_fmt_str("下载中 {{pct_ocr}}%", &[("pct_ocr", &format!("{}", pct_ocr))]),
                                                                     pal,
                                                                 )
                                                             } else if server_ok {
-                                                                status_pill(pal.success, "已就绪", pal)
+                                                                status_pill(pal.success, i18n::tr_zh_str("已就绪"), pal)
                                                             } else {
-                                                                status_pill(pal.text_muted, "未下载", pal)
+                                                                status_pill(pal.text_muted, i18n::tr_zh_str("未下载"), pal)
                                                             }),
                                                     )
                                                     .child(
@@ -7828,18 +7836,18 @@ impl SettingsAppView {
                                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
-                                                            .child("体积约 73 MB · 面向复杂多栏排版、密集表格与低清截图的高精度增强包"),
+                                                            .child(i18n::tr_zh_str("体积约 73 MB · 面向复杂多栏排版、密集表格与低清截图的高精度增强包")),
                                                     ),
                                             )
                                             .child(
-                                                h_flex()
+                                                h_dir()
                                                     .flex_shrink_0()
                                                     .gap(px(6.0))
                                                     .when(dl_server, |r| {
                                                         r.child(
                                                             std_button(
                                                                 "ocr-cancel-server",
-                                                                "取消下载",
+                                                                i18n::tr_zh_str("取消下载"),
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
@@ -7848,7 +7856,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "ocr.cancelModelDownload",
                                                                     json!({}),
-                                                                    "已取消 Server 精修模型下载",
+                                                                    i18n::tr_zh_str("已取消 Server 精修模型下载"),
                                                                     "ocr",
                                                                     cx,
                                                                 );
@@ -7859,7 +7867,7 @@ impl SettingsAppView {
                                                         r.child(
                                                             std_button(
                                                                 "ocr-dl-server",
-                                                                "下载精修包 (~73 MB)",
+                                                                i18n::tr_zh_str("下载精修包 (~73 MB)"),
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
@@ -7891,7 +7899,7 @@ impl SettingsAppView {
                                                                                 }
                                                                             }
                                                                             view.toast_text = Some((
-                                                                                "已开始下载 PP-OCRv6 Server 精修模型 (~73 MB)".into(),
+                                                                                i18n::tr_zh_str("已开始下载 PP-OCRv6 Server 精修模型 (~73 MB)"),
                                                                                 false,
                                                                             ));
                                                                             view.ensure_ocr_model_poll_running(cx);
@@ -7905,7 +7913,7 @@ impl SettingsAppView {
                                                         r.child(
                                                             std_button(
                                                                 "ocr-del-server",
-                                                                "卸载",
+                                                                i18n::tr_zh_str("卸载"),
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
@@ -7916,7 +7924,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "ocr.deleteServerModel",
                                                                     json!({}),
-                                                                    "已卸载 PP-OCRv6 Server 精修模型",
+                                                                    i18n::tr_zh_str("已卸载 PP-OCRv6 Server 精修模型"),
                                                                     "ocr",
                                                                     cx,
                                                                 );
@@ -7927,9 +7935,9 @@ impl SettingsAppView {
                                                         std_button(
                                                             "ocr-server-offline-toggle",
                                                             if server_manifest_open {
-                                                                "收起离线直链"
+                                                                i18n::tr_zh_str("收起离线直链")
                                                             } else {
-                                                                "离线下载链接 / 本地导入"
+                                                                i18n::tr_zh_str("离线下载链接 / 本地导入")
                                                             },
                                                             BTN_H_COMPACT,
                                                         )
@@ -7954,7 +7962,7 @@ impl SettingsAppView {
                                         col.child(notice_banner(
                                             "circle-alert",
                                             pal.danger,
-                                            "Server 精修模型在线下载未完成，已自动展开离线直链与本地导入",
+                                            i18n::tr_zh_str("Server 精修模型在线下载未完成，已自动展开离线直链与本地导入"),
                                             friendly_backend_error(&ocr_error_msg),
                                             pal,
                                         ))
@@ -7980,7 +7988,7 @@ impl SettingsAppView {
                                     .border_color(pal.divider)
                                     .gap(px(8.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .w_full()
                                             .min_w_0()
                                             .items_center()
@@ -7993,7 +8001,7 @@ impl SettingsAppView {
                                                     .min_w_0()
                                                     .gap(px(3.0))
                                                     .child(
-                                                        h_flex()
+                                                        h_dir()
                                                             .gap(px(7.0))
                                                             .items_center()
                                                             .flex_wrap()
@@ -8001,27 +8009,27 @@ impl SettingsAppView {
                                                                 div()
                                                                     .text_size(px(crate::typography::TYPE_BODY))
                                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                                    .child("AI 局部背景修补模型 (MI-GAN v2)"),
+                                                                    .child(i18n::tr_zh_str("AI 局部背景修补模型 (MI-GAN v2)")),
                                                             )
                                                             .child(if dl_inpaint {
                                                                 pulsing_status_pill(
                                                                     "dl-ocr-inpaint",
                                                                     pal.accent,
-                                                                    format!("下载中 {pct_inpaint}%"),
+                                                                    i18n::tr_zh_fmt_str("下载中 {{pct_inpaint}}%", &[("pct_inpaint", &format!("{}", pct_inpaint))]),
                                                                     pal,
                                                                 )
                                                             } else if inpaint_ok {
                                                                 status_pill(
                                                                     pal.success,
                                                                     if inpaint_gpu {
-                                                                        "已就绪 · GPU 加速"
+                                                                        i18n::tr_zh_str("已就绪 · GPU 加速")
                                                                     } else {
-                                                                        "已就绪 · CPU 推理"
+                                                                        i18n::tr_zh_str("已就绪 · CPU 推理")
                                                                     },
                                                                     pal,
                                                                 )
                                                             } else {
-                                                                status_pill(pal.text_muted, "未下载", pal)
+                                                                status_pill(pal.text_muted, i18n::tr_zh_str("未下载"), pal)
                                                             }),
                                                     )
                                                     .child(
@@ -8029,13 +8037,13 @@ impl SettingsAppView {
                                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
-                                                            .child("体积约 27 MB · 用于复杂照片/海报背景的原位译图与贴图改字无痕背景补全"),
+                                                            .child(i18n::tr_zh_str("体积约 27 MB · 用于复杂照片/海报背景的原位译图与贴图改字无痕背景补全")),
                                                     )
                                                     .when(!inpaint_dir.is_empty() && inpaint_ok, |c| {
                                                         c.child(
                                                             truncated_text_with_tooltip(
                                                                 "ocr-inpaint-dir-path",
-                                                                format!("存储路径：{inpaint_dir}"),
+                                                                i18n::tr_zh_fmt_str("存储路径：{{inpaint_dir}}", &[("inpaint_dir", &format!("{}", inpaint_dir))]),
                                                                 11.8,
                                                                 FontWeight::MEDIUM,
                                                                 pal.text_muted,
@@ -8045,7 +8053,7 @@ impl SettingsAppView {
                                                     }),
                                             )
                                             .child(
-                                                h_flex()
+                                                h_dir()
                                                     .flex_shrink_0()
                                                     .gap(px(6.0))
                                                     .when(!inpaint_dir.is_empty() && inpaint_ok, |r| {
@@ -8054,7 +8062,7 @@ impl SettingsAppView {
                                                             icon_button(
                                                                 "ocr-inpaint-dir",
                                                                 "folder-open",
-                                                                "打开修补模型目录",
+                                                                i18n::tr_zh_str("打开修补模型目录"),
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .flex_shrink_0()
@@ -8063,7 +8071,7 @@ impl SettingsAppView {
                                                                     this.invoke_host_action(
                                                                         "system.openFolder",
                                                                         json!({ "path": idir }),
-                                                                        "已打开 AI 修补模型目录".into(),
+                                                                        i18n::tr_zh_str("已打开 AI 修补模型目录"),
                                                                         cx,
                                                                     );
                                                                 },
@@ -8074,7 +8082,7 @@ impl SettingsAppView {
                                                         r.child(
                                                             std_button(
                                                                 "ocr-cancel-inpaint",
-                                                                "取消下载",
+                                                                i18n::tr_zh_str("取消下载"),
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
@@ -8083,7 +8091,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "capture.cancelInpaintModelDownload",
                                                                     json!({}),
-                                                                    "已取消 AI 修补模型下载",
+                                                                    i18n::tr_zh_str("已取消 AI 修补模型下载"),
                                                                     "ocr",
                                                                     cx,
                                                                 );
@@ -8094,7 +8102,7 @@ impl SettingsAppView {
                                                         r.child(
                                                             std_button(
                                                                 "ocr-dl-inpaint",
-                                                                "下载模型 (~27 MB)",
+                                                                i18n::tr_zh_str("下载模型 (~27 MB)"),
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
@@ -8116,7 +8124,7 @@ impl SettingsAppView {
                                                                                 view.inpaint_status = m;
                                                                             }
                                                                             view.toast_text = Some((
-                                                                                "已开始下载 AI 局部修补模型 (~27 MB)".into(),
+                                                                                i18n::tr_zh_str("已开始下载 AI 局部修补模型 (~27 MB)"),
                                                                                 false,
                                                                             ));
                                                                             view.ensure_inpaint_model_poll_running(cx);
@@ -8130,7 +8138,7 @@ impl SettingsAppView {
                                                         r.child(
                                                             std_button(
                                                                 "ocr-del-inpaint",
-                                                                "卸载",
+                                                                i18n::tr_zh_str("卸载"),
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
@@ -8140,7 +8148,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "capture.deleteInpaintModel",
                                                                     json!({}),
-                                                                    "已卸载 AI 局部修补模型",
+                                                                    i18n::tr_zh_str("已卸载 AI 局部修补模型"),
                                                                     "ocr",
                                                                     cx,
                                                                 );
@@ -8151,9 +8159,9 @@ impl SettingsAppView {
                                                         std_button(
                                                             "ocr-inpaint-offline-toggle",
                                                             if inpaint_manifest_open {
-                                                                "收起离线直链"
+                                                                i18n::tr_zh_str("收起离线直链")
                                                             } else {
-                                                                "离线下载链接 / 本地导入"
+                                                                i18n::tr_zh_str("离线下载链接 / 本地导入")
                                                             },
                                                             BTN_H_COMPACT,
                                                         )
@@ -8178,7 +8186,7 @@ impl SettingsAppView {
                                         col.child(notice_banner(
                                             "circle-alert",
                                             pal.danger,
-                                            "AI 修补模型在线下载未完成，已自动展开离线直链与本地导入",
+                                            i18n::tr_zh_str("AI 修补模型在线下载未完成，已自动展开离线直链与本地导入"),
                                             friendly_backend_error(&inpaint_error_msg),
                                             pal,
                                         ))
@@ -8187,13 +8195,13 @@ impl SettingsAppView {
                                         col.child(self.render_model_download_progress(
                                             "inpaint",
                                             &inpaint,
-                                            "AI 局部修补模型 (MI-GAN v2)",
+                                            &i18n::tr_zh_str("AI 局部修补模型 (MI-GAN v2)"),
                                             pal,
                                         ))
                                     })
                                     .when_some(inpaint_drawer, |col, drawer| col.child(drawer))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .px(px(10.0))
                                             .py(px(6.0))
                                             .rounded(px(R_CONTROL))
@@ -8207,7 +8215,7 @@ impl SettingsAppView {
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
-                                                    .child("合规声明：仅限正当文档排版、截图翻译与演示隐私脱敏用途，严禁用于伪造账单/聊天记录/公文或非法去除版权水印。"),
+                                                    .child(i18n::tr_zh_str("合规声明：仅限正当文档排版、截图翻译与演示隐私脱敏用途，严禁用于伪造账单/聊天记录/公文或非法去除版权水印。")),
                                             ),
                                     ),
                             ),
@@ -8219,7 +8227,7 @@ impl SettingsAppView {
                     .p(px(16.0))
                     .gap(px(12.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
                             .flex_wrap()
@@ -8228,7 +8236,7 @@ impl SettingsAppView {
                                 v_flex()
                                     .gap(px(2.5))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(8.0))
                                             .items_center()
                                             .child(
@@ -8239,13 +8247,13 @@ impl SettingsAppView {
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child("额外小语种识别包（韩 / 俄 / 阿 / 泰）"),
+                                                    .child(i18n::tr_zh_str("额外小语种识别包（韩 / 俄 / 阿 / 泰）")),
                                             )
                                             .child(if dl_script {
                                                 pulsing_status_pill(
                                                     "dl-ocr-script",
                                                     pal.accent,
-                                                    format!("下载中 {pct_ocr}%"),
+                                                    i18n::tr_zh_fmt_str("下载中 {{pct_ocr}}%", &[("pct_ocr", &format!("{}", pct_ocr))]),
                                                     pal,
                                                 )
                                             } else {
@@ -8257,7 +8265,7 @@ impl SettingsAppView {
                                                     } else {
                                                         pal.text_muted
                                                     },
-                                                    format!("已装 {installed_pack_cnt}/4 包"),
+                                                    i18n::tr_zh_fmt_str("已装 {{installed_pack_cnt}}/4 包", &[("installed_pack_cnt", &format!("{}", installed_pack_cnt))]),
                                                     pal,
                                                 )
                                             }),
@@ -8266,24 +8274,24 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
-                                            .child("默认核心包已覆盖中英日与常见欧文；按需单选安装下列扩展包即可解锁小语种离线高精度识别"),
+                                            .child(i18n::tr_zh_str("默认核心包已覆盖中英日与常见欧文；按需单选安装下列扩展包即可解锁小语种离线高精度识别")),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .flex_shrink_0()
                                     .gap(px(6.0))
                                     .items_center()
                                     .flex_wrap()
                                     .child(if dl_script {
-                                        std_button("ocr-cancel-script", "取消下载", BTN_H_COMPACT)
+                                        std_button("ocr-cancel-script", i18n::tr_zh_str("取消下载"), BTN_H_COMPACT)
                                             .outline()
                                             .flex_shrink_0()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.invoke_host_action_and_refresh(
                                                     "ocr.cancelModelDownload",
                                                     json!({}),
-                                                    "已取消小语种包下载",
+                                                    i18n::tr_zh_str("已取消小语种包下载"),
                                                     "ocr",
                                                     cx,
                                                 );
@@ -8292,10 +8300,7 @@ impl SettingsAppView {
                                     } else if installed_pack_cnt < OCR_SCRIPT_PACK_CATALOG.len() {
                                         std_button(
                                             "ocr-dl-all-scripts",
-                                            format!(
-                                                "一键下载全部缺失包 ({})",
-                                                format_pack_mb(missing_pack_bytes)
-                                            ),
+                                            i18n::tr_zh_fmt_str("一键下载全部缺失包 ({{size}})", &[("size", &format!("{}", format_pack_mb(missing_pack_bytes)))]),
                                             BTN_H_COMPACT,
                                         )
                                         .outline()
@@ -8316,7 +8321,7 @@ impl SettingsAppView {
                                                         }
                                                     }
                                                     view.toast_text = Some((
-                                                        "已启动全部缺失小语种包后台下载".into(),
+                                                        i18n::tr_zh_str("已启动全部缺失小语种包后台下载"),
                                                         false,
                                                     ));
                                                     view.ensure_ocr_model_poll_running(cx);
@@ -8331,9 +8336,9 @@ impl SettingsAppView {
                                         std_button(
                                             "ocr-scripts-offline-toggle",
                                             if script_manifest_open {
-                                                "收起离线直链"
+                                                i18n::tr_zh_str("收起离线直链")
                                             } else {
-                                                "离线下载链接 / 本地导入"
+                                                i18n::tr_zh_str("离线下载链接 / 本地导入")
                                             },
                                             BTN_H_COMPACT,
                                         )
@@ -8358,7 +8363,7 @@ impl SettingsAppView {
                         col.child(notice_banner(
                             "circle-alert",
                             pal.danger,
-                            "小语种扩展包在线下载未完成，已自动展开离线直链与本地导入",
+                            i18n::tr_zh_str("小语种扩展包在线下载未完成，已自动展开离线直链与本地导入"),
                             friendly_backend_error(&ocr_error_msg),
                             pal,
                         ))
@@ -8377,7 +8382,7 @@ impl SettingsAppView {
                             OCR_SCRIPT_PACK_CATALOG
                                 .chunks(if is_narrow { 1 } else { 2 })
                                 .map(|pair| {
-                                    h_flex().w_full().gap(px(9.0)).children(pair.iter().map(
+                                    h_dir().w_full().gap(px(9.0)).children(pair.iter().map(
                                         |meta| {
                                             let (inst, pack_dl, bytes) = pack_states
                                                 .get(meta.id)
@@ -8387,8 +8392,10 @@ impl SettingsAppView {
                                                 && (pack_dl
                                                     || dl_script_id.eq_ignore_ascii_case(meta.id));
                                             let pid = meta.id;
-                                            let pname = meta.name;
-                                            h_flex()
+                                            let pname = i18n::tr_zh_str(meta.name);
+                                            let pname_del = pname.clone();
+                                            let pname_dl = pname.clone();
+                                            h_dir()
                                                 .flex_1()
                                                 .min_w_0()
                                                 .p(px(12.0))
@@ -8402,14 +8409,16 @@ impl SettingsAppView {
                                                 })
                                                 .items_center()
                                                 .justify_between()
+                                                .flex_wrap()
                                                 .gap(px(10.0))
                                                 .child(
                                                     v_flex()
                                                         .flex_1()
-                                                        .min_w_0()
+                                                        .min_w(px(180.0))
+                                                        .items_start_dir()
                                                         .gap(px(3.0))
                                                         .child(
-                                                            h_flex()
+                                                            h_dir()
                                                                 .gap(px(6.0))
                                                                 .items_center()
                                                                 .flex_wrap()
@@ -8419,7 +8428,7 @@ impl SettingsAppView {
                                                                         .font_weight(
                                                                             FontWeight::SEMIBOLD,
                                                                         )
-                                                                        .child(meta.name),
+                                                                        .child(pname),
                                                                 )
                                                                 .child(inline_code_pill(
                                                                     format_pack_mb(bytes),
@@ -8430,11 +8439,11 @@ impl SettingsAppView {
                                                             div()
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
-                                                                .child(meta.desc),
+                                                                .child(i18n::tr_zh(meta.desc)),
                                                         ),
                                                 )
                                                 .child(
-                                                    h_flex()
+                                                    h_dir()
                                                         .flex_shrink_0()
                                                         .gap(px(5.0))
                                                         .items_center()
@@ -8442,7 +8451,7 @@ impl SettingsAppView {
                                                             icon_button(
                                                                 SharedString::from(format!("sp-off-{pid}")),
                                                                 "link",
-                                                                "查看离线下载直链 / 本地导入",
+                                                                i18n::tr_zh_str("查看离线下载直链 / 本地导入"),
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .flex_shrink_0()
@@ -8480,13 +8489,13 @@ impl SettingsAppView {
                                                             .flex_shrink_0()
                                                             .into_any_element()
                                                         } else if inst {
-                                                            h_flex()
+                                                            h_dir()
                                                                 .flex_shrink_0()
                                                                 .gap(px(5.0))
                                                                 .items_center()
                                                                 .child(status_pill(
                                                                     pal.success,
-                                                                    "已安装",
+                                                                    i18n::tr_zh_str("已安装"),
                                                                     pal,
                                                                 ))
                                                                 .child(
@@ -8495,7 +8504,7 @@ impl SettingsAppView {
                                                                             "sp-del-{pid}"
                                                                         )),
                                                                         "trash-2",
-                                                                        "卸载此小语种包",
+                                                                        i18n::tr_zh_str("卸载此小语种包"),
                                                                         BTN_H_COMPACT,
                                                                     )
                                                                     .flex_shrink_0()
@@ -8505,7 +8514,10 @@ impl SettingsAppView {
                                                                             this.invoke_host_action_and_refresh(
                                                                                 "ocr.deleteScriptPack",
                                                                                 json!({ "packId": pid }),
-                                                                                format!("已卸载 {pname}"),
+                                                                                i18n::tr_zh_fmt_str(
+                                                                                    "已卸载 {{name}}",
+                                                                                    &[("name", &pname_del)],
+                                                                                ),
                                                                                 "ocr",
                                                                                 cx,
                                                                             );
@@ -8516,7 +8528,7 @@ impl SettingsAppView {
                                                         } else {
                                                             std_button(
                                                                 SharedString::from(format!("sp-ins-{pid}")),
-                                                                "安装",
+                                                                i18n::tr_zh_str("安装"),
                                                                 BTN_H_COMPACT,
                                                             )
                                                             .outline()
@@ -8525,6 +8537,7 @@ impl SettingsAppView {
                                                             .icon(t3k_btn_icon("download"))
                                                             .on_click(cx.listener(
                                                                 move |this, _, window, cx| {
+                                                                    let pname_cb = pname_dl.clone();
                                                                     this.call_rpc_media_cb(
                                                                         "ocr.downloadScriptPack",
                                                                         json!({ "packId": pid }),
@@ -8548,8 +8561,9 @@ impl SettingsAppView {
                                                                                 }
                                                                             }
                                                                             view.toast_text = Some((
-                                                                                format!(
-                                                                                    "已启动 {pname} 后台下载"
+                                                                                i18n::tr_zh_fmt_str(
+                                                                                    "已启动 {{name}} 后台下载",
+                                                                                    &[("name", &pname_cb)],
                                                                                 ),
                                                                                 false,
                                                                             ));
@@ -8574,7 +8588,7 @@ impl SettingsAppView {
                                 .min_w_0()
                                 .gap(px(8.0))
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .w_full()
                                         .items_center()
                                         .justify_between()
@@ -8585,14 +8599,14 @@ impl SettingsAppView {
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_secondary)
-                                                .child("选择要查看离线直链的小语种包："),
+                                                .child(i18n::tr_zh_str("选择要查看离线直链的小语种包：")),
                                         )
-                                        .child(segmented_track(pal).children(
+                                        .child(segmented_track(pal).flex_wrap().children(
                                             OCR_SCRIPT_PACK_CATALOG.iter().map(|meta| {
                                                 let pid = meta.id;
                                                 segmented_item(
                                                     SharedString::from(format!("sp-off-tab-{pid}")),
-                                                    meta.name,
+                                                    i18n::tr_zh_str(meta.name),
                                                     cur_lang == pid,
                                                     24.0,
                                                     pal,
@@ -8708,9 +8722,9 @@ impl SettingsAppView {
         let hk_q_autofill = read_queue_hk("Paste Queue Auto-Fill Tab", "pasteQueueAutoFillHotkey", "");
 
         let autofill_step_desc = if hk_q_autofill.is_empty() {
-            "3. 一键 Tab 自动填表：点悬浮胶囊（或在下方绑定快捷键）自动连续填表".to_string()
+            i18n::tr_zh_str("3. 一键 Tab 自动填表：点悬浮胶囊（或在下方绑定快捷键）自动连续填表")
         } else {
-            format!("3. 一键 Tab 自动填表：按 {hk_q_autofill} 或点悬浮胶囊自动连续填表")
+            i18n::tr_zh_fmt_str("3. 一键 Tab 自动填表：按 {{hk_q_autofill}} 或点悬浮胶囊自动连续填表", &[("hk_q_autofill", &format!("{}", hk_q_autofill))])
         };
 
         v_flex()
@@ -8720,12 +8734,12 @@ impl SettingsAppView {
                 div()
                     .flex()
                     .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row())
+                    .when(!is_narrow, |d| d.flex_row_dir())
                     .gap(px(10.0))
-                    .child(metric_tile("已存历史条目", format!("{total} 条"), None, true, pal))
-                    .child(metric_tile("已置顶条目", format!("{pinned} 条"), None, false, pal))
-                    .child(metric_tile("已捕获图片", format!("{images} 张"), None, false, pal))
-                    .child(metric_tile("本地数据库体积", format_bytes_human(db_bytes), None, false, pal)),
+                    .child(metric_tile(i18n::tr_zh_str("已存历史条目"), i18n::tr_zh_fmt_str("{{count}} 条", &[("count", &format!("{}", total))]), None, true, pal))
+                    .child(metric_tile(i18n::tr_zh_str("已置顶条目"), i18n::tr_zh_fmt_str("{{count}} 条", &[("count", &format!("{}", pinned))]), None, false, pal))
+                    .child(metric_tile(i18n::tr_zh_str("已捕获图片"), i18n::tr_zh_fmt_str("{{images}} 张", &[("images", &format!("{}", images))]), None, false, pal))
+                    .child(metric_tile(i18n::tr_zh_str("本地数据库体积"), format_bytes_human(db_bytes), None, false, pal)),
             )
             // 粘贴队列 3 步递进指引（动态读取真实热键） + Windows 隐私安全避让微横幅
             .child(
@@ -8734,10 +8748,10 @@ impl SettingsAppView {
                     .min_w_0()
                     .flex()
                     .when(is_narrow, |d| d.flex_col())
-                    .when(!is_narrow, |d| d.flex_row())
+                    .when(!is_narrow, |d| d.flex_row_dir())
                     .gap(px(10.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .flex_1()
                             .min_w_0()
                             .px(px(12.0))
@@ -8763,7 +8777,7 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("粘贴队列 3 步顺序接力"),
+                                            .child(i18n::tr_zh_str("粘贴队列 3 步顺序接力")),
                                     )
                                     .child(
                                         div()
@@ -8771,14 +8785,12 @@ impl SettingsAppView {
                                             .font_weight(FontWeight::MEDIUM)
                                             .line_height(px(17.5))
                                             .text_color(pal.text_muted)
-                                            .child(format!(
-                                                "1. 开启队列连续录制：按 {hk_q_record} 并依次 Ctrl+C 收集多项 → 2. 顺序粘贴下一项：按 {hk_q_next} 逐条粘贴（不影响正常 Ctrl+V）→ {autofill_step_desc}"
-                                            )),
+                                            .child(i18n::tr_zh_fmt_str("1. 开启队列连续录制：按 {{hk_q_record}} 并依次 Ctrl+C 收集多项 → 2. 顺序粘贴下一项：按 {{hk_q_next}} 逐条粘贴（不影响正常 Ctrl+V）→ {{autofill_step_desc}}", &[("hk_q_record", &format!("{}", hk_q_record)), ("hk_q_next", &format!("{}", hk_q_next)), ("autofill_step_desc", &format!("{}", autofill_step_desc))])),
                                     ),
                             ),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .flex_1()
                             .min_w_0()
                             .px(px(12.0))
@@ -8804,7 +8816,7 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Windows 隐私密码管理器自动避让"),
+                                            .child(i18n::tr_zh_str("Windows 隐私密码管理器自动避让")),
                                     )
                                     .child(
                                         div()
@@ -8812,7 +8824,7 @@ impl SettingsAppView {
                                             .font_weight(FontWeight::MEDIUM)
                                             .line_height(px(17.5))
                                             .text_color(pal.text_muted)
-                                            .child("原生遵循 Windows 系统剪贴板隐私保护规范，自动避让 1Password / Bitwarden / KeePass 等密码软件"),
+                                            .child(i18n::tr_zh_str("原生遵循 Windows 系统剪贴板隐私保护规范，自动避让 1Password / Bitwarden / KeePass 等密码软件")),
                                     ),
                             ),
                     ),
@@ -8824,7 +8836,7 @@ impl SettingsAppView {
                         .p(px(15.0))
                         .gap(px(11.0))
                         .child(
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .min_w_0()
                                 .items_center()
@@ -8832,7 +8844,7 @@ impl SettingsAppView {
                                 .flex_wrap()
                                 .gap(px(8.0))
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .gap(px(7.0))
                                         .items_center()
                                         .flex_wrap()
@@ -8843,7 +8855,7 @@ impl SettingsAppView {
                                             div()
                                                 .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child("固定窗口坐标锚点与一键捕获"),
+                                                .child(i18n::tr_zh_str("固定窗口坐标锚点与一键捕获")),
                                         )
                                         .child(status_pill(
                                             if has_fixed_anchor {
@@ -8852,15 +8864,15 @@ impl SettingsAppView {
                                                 pal.text_muted
                                             },
                                             if has_fixed_anchor {
-                                                "已记录固定锚点"
+                                                i18n::tr_zh_str("已记录固定锚点")
                                             } else {
-                                                "尚未捕获锚点"
+                                                i18n::tr_zh_str("尚未捕获锚点")
                                             },
                                             pal,
                                         )),
                                 )
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .gap(px(5.0))
                                         .flex_wrap()
                                         .items_center()
@@ -8869,7 +8881,7 @@ impl SettingsAppView {
                                                 rr.child(inline_code_pill(fixed_mon.clone(), pal))
                                             })
                                             .child(inline_code_pill(
-                                                format!("坐标 ({fixed_x}, {fixed_y})"),
+                                                i18n::tr_zh_fmt_str("坐标 ({{fixed_x}}, {{fixed_y}})", &[("fixed_x", &format!("{}", fixed_x)), ("fixed_y", &format!("{}", fixed_y))]),
                                                 pal,
                                             ))
                                             .child(inline_code_pill(
@@ -8881,11 +8893,11 @@ impl SettingsAppView {
                         )
                         .child(flat_divider(pal))
                         .child(
-                            h_flex()
+                            h_dir()
                                 .gap(px(6.0))
                                 .flex_wrap()
                                 .child(
-                                    std_button("clip-cap-pos", "捕获当前位置", BTN_H_STANDARD)
+                                    std_button("clip-cap-pos", i18n::tr_zh_str("捕获当前位置"), BTN_H_STANDARD)
                                         .primary()
                                         .flex_shrink_0()
                                         .icon(t3k_btn_icon("pin"))
@@ -8918,8 +8930,7 @@ impl SettingsAppView {
                                                         .unwrap_or(false);
                                                     if captured {
                                                         view.toast_text = Some((
-                                                            "已将当前剪贴板窗口位置与尺寸记录为固定锚点"
-                                                                .into(),
+                                                            i18n::tr_zh_str("已将当前剪贴板窗口位置与尺寸记录为固定锚点"),
                                                             false,
                                                         ));
                                                         view.fetch_domain_for_page("clipboard", cx);
@@ -8927,7 +8938,7 @@ impl SettingsAppView {
                                                         view.invoke_host_action(
                                                             "clipboard.showWindow",
                                                             json!({}),
-                                                            "已为您打开剪贴板窗口，请拖动到目标位置后再次点击捕获".into(),
+                                                            i18n::tr_zh_str("已为您打开剪贴板窗口，请拖动到目标位置后再次点击捕获"),
                                                             cx,
                                                         );
                                                     }
@@ -8936,7 +8947,7 @@ impl SettingsAppView {
                                         })),
                                 )
                                 .child(
-                                    std_button("clip-rst-pos", "重置弹出位置", BTN_H_STANDARD)
+                                    std_button("clip-rst-pos", i18n::tr_zh_str("重置弹出位置"), BTN_H_STANDARD)
                                         .outline()
                                         .flex_shrink_0()
                                         .icon(t3k_btn_icon("rotate-ccw"))
@@ -8944,7 +8955,7 @@ impl SettingsAppView {
                                             this.invoke_host_action_and_refresh(
                                                 "clipboard.resetPlacement",
                                                 json!({}),
-                                                "已重置剪贴板多屏位置锚点与默认尺寸",
+                                                i18n::tr_zh_str("已重置剪贴板多屏位置锚点与默认尺寸"),
                                                 "clipboard",
                                                 cx,
                                             );
@@ -8958,14 +8969,14 @@ impl SettingsAppView {
                 elevated_card(pal)
                     .p(px(14.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .min_w_0()
                             .gap(px(6.0))
                             .flex_wrap()
                             .items_center()
                             .child(
-                                std_button("clip-open-now", "立即呼出历史剪贴板", BTN_H_STANDARD)
+                                std_button("clip-open-now", i18n::tr_zh_str("立即呼出历史剪贴板"), BTN_H_STANDARD)
                                     .primary()
                                     .flex_shrink_0()
                                     .icon(t3k_btn_icon("clipboard-list"))
@@ -8973,13 +8984,13 @@ impl SettingsAppView {
                                         this.invoke_host_action(
                                             "clipboard.showWindow",
                                             json!({}),
-                                            "已呼出历史剪贴板窗口".into(),
+                                            i18n::tr_zh_str("已呼出历史剪贴板窗口"),
                                             cx,
                                         );
                                     })),
                             )
                             .child(
-                                std_button("clip-open-dir", "打开数据目录", BTN_H_STANDARD)
+                                std_button("clip-open-dir", i18n::tr_zh_str("打开数据目录"), BTN_H_STANDARD)
                                     .ghost()
                                     .flex_shrink_0()
                                     .icon(t3k_btn_icon("folder-open"))
@@ -8987,13 +8998,13 @@ impl SettingsAppView {
                                         this.invoke_host_action(
                                             "clipboard.openDataDir",
                                             json!({}),
-                                            "已打开剪贴板数据库存储目录".into(),
+                                            i18n::tr_zh_str("已打开剪贴板数据库存储目录"),
                                             cx,
                                         );
                                     })),
                             )
                             .child(
-                                std_button("clip-clear-unpinned", "清空非置顶", BTN_H_STANDARD)
+                                std_button("clip-clear-unpinned", i18n::tr_zh_str("清空非置顶"), BTN_H_STANDARD)
                                     .outline()
                                     .flex_shrink_0()
                                     .disabled(total <= pinned)
@@ -9014,11 +9025,9 @@ impl SettingsAppView {
                                                     let err = resp
                                                         .get("error")
                                                         .and_then(Value::as_str)
-                                                        .unwrap_or("清空非置顶记录失败");
-                                                    view.toast_text = Some((
-                                                        friendly_backend_error(err),
-                                                        true,
-                                                    ));
+                                                        .map(friendly_backend_error)
+                                                        .unwrap_or_else(|| i18n::tr_zh_str("清空非置顶记录失败"));
+                                                    view.toast_text = Some((err, true));
                                                     return;
                                                 }
                                                 let removed = resp
@@ -9026,9 +9035,7 @@ impl SettingsAppView {
                                                     .and_then(Value::as_u64)
                                                     .unwrap_or(0);
                                                 view.toast_text = Some((
-                                                    format!(
-                                                        "已清理 {removed} 条未置顶剪贴板历史记录"
-                                                    ),
+                                                    i18n::tr_zh_fmt_str("已清理 {{removed}} 条未置顶剪贴板历史记录", &[("removed", &format!("{}", removed))]),
                                                     false,
                                                 ));
                                                 view.fetch_domain_for_page("clipboard", cx);
@@ -9039,7 +9046,7 @@ impl SettingsAppView {
                             .child(
                                 std_button(
                                     "clip-clear-all",
-                                    "清空全部（含置顶）",
+                                    i18n::tr_zh_str("清空全部（含置顶）"),
                                     BTN_H_STANDARD,
                                 )
                                 .danger()
@@ -9048,13 +9055,13 @@ impl SettingsAppView {
                                 .icon(t3k_btn_icon("trash-2"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_confirm_modal(
-                                        "确认清空全部剪贴板历史（含置顶）？",
-                                        "此操作将永久删除本地历史数据库中的全部文本、图片与已置顶收藏条目，且不可恢复。",
-                                        "确认全部清空",
+                                        i18n::tr_zh_str("确认清空全部剪贴板历史（含置顶）？"),
+                                        i18n::tr_zh_str("此操作将永久删除本地历史数据库中的全部文本、图片与已置顶收藏条目，且不可恢复。"),
+                                        i18n::tr_zh_str("确认全部清空"),
                                         true,
                                         "clipboard.clearHistory",
                                         json!({ "keepPinned": false }),
-                                        "已清空全部剪贴板历史记录（含置顶条目）",
+                                        i18n::tr_zh_str("已清空全部剪贴板历史记录（含置顶条目）"),
                                         "clipboard",
                                         cx,
                                     );
@@ -9098,9 +9105,9 @@ impl SettingsAppView {
                     "textExpander.updateSettings",
                     json!({ "excludedProcesses": cur }),
                     if added {
-                        format!("已将 {norm} 加入快捷短语排除应用名单")
+                        i18n::tr_zh_fmt_str("已将 {{norm}} 加入快捷短语排除应用名单", &[("norm", &format!("{}", norm))])
                     } else {
-                        format!("{norm} 已在快捷短语排除名单中")
+                        i18n::tr_zh_fmt_str("{{norm}} 已在快捷短语排除名单中", &[("norm", &format!("{}", norm))])
                     },
                     "text_expander",
                     cx,
@@ -9111,7 +9118,7 @@ impl SettingsAppView {
         let is_simple_mode = matches!(self.view_mode, SettingsViewMode::Simple);
         let body_area = self.get_or_create_textarea(
             "te-body-area",
-            "输入展开后的多行正文，支持点击下方 15 枚真实动态宏一键插入...",
+            &i18n::tr_zh_str("输入展开后的多行正文，支持点击下方 15 枚真实动态宏一键插入..."),
             3,
             8,
             window,
@@ -9119,7 +9126,7 @@ impl SettingsAppView {
         );
         let import_area = self.get_or_create_textarea(
             "te-import-json",
-            "粘贴导出的短语 JSON 内容（支持 [...] 数组或 { \"rules\": [...] } 对象）...",
+            &i18n::tr_zh_str("粘贴导出的短语 JSON 内容（支持 [...] 数组或 { \"rules\": [...] } 对象）..."),
             4,
             10,
             window,
@@ -9127,7 +9134,7 @@ impl SettingsAppView {
         );
         let sandbox_area = self.get_or_create_textarea(
             "te-sandbox-area",
-            "在此直接输入任意已启用的触发词（如 ;date 或 ;now）立即体验展开效果...",
+            &i18n::tr_zh_str("在此直接输入任意已启用的触发词（如 ;date 或 ;now）立即体验展开效果..."),
             2,
             5,
             window,
@@ -9259,7 +9266,7 @@ impl SettingsAppView {
             .gap(px(14.0))
             // ── 顶部工具栏 ──────────────────────────────────────────────────
             .child(
-                h_flex()
+                h_dir()
                     .gap(px(8.0))
                     .flex_wrap()
                     .items_center()
@@ -9273,9 +9280,9 @@ impl SettingsAppView {
                         std_button(
                             "te-toggle-form",
                             if self.te_form_open {
-                                "收起编辑表单"
+                                i18n::tr_zh_str("收起编辑表单")
                             } else {
-                                "新建快捷短语"
+                                i18n::tr_zh_str("新建快捷短语")
                             },
                             BTN_H_STANDARD,
                         )
@@ -9305,9 +9312,9 @@ impl SettingsAppView {
                         std_button(
                             "te-toggle-import",
                             if import_open {
-                                "收起导入区"
+                                i18n::tr_zh_str("收起导入区")
                             } else {
-                                "导入 JSON"
+                                i18n::tr_zh_str("导入 JSON")
                             },
                             BTN_H_STANDARD,
                         )
@@ -9324,13 +9331,13 @@ impl SettingsAppView {
                         })),
                     )
                     .child(
-                        std_button("te-export", "导出短语集", BTN_H_STANDARD)
+                        std_button("te-export", i18n::tr_zh_str("导出短语集"), BTN_H_STANDARD)
                             .outline()
                             .icon(t3k_btn_icon("download"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if !is_ipc_connected() {
                                     this.toast_text = Some((
-                                        "请从主程序启动以导出快捷短语规则集".into(),
+                                        i18n::tr_zh_str("请从主程序启动以导出快捷短语规则集"),
                                         true,
                                     ));
                                     cx.notify();
@@ -9362,11 +9369,11 @@ impl SettingsAppView {
                         .p(px(16.0))
                         .gap(px(10.0))
                         .child(
-                            h_flex()
+                            h_dir()
                                 .items_center()
                                 .justify_between()
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .gap(px(7.0))
                                         .items_center()
                                         .child(
@@ -9376,11 +9383,11 @@ impl SettingsAppView {
                                             div()
                                                 .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child("合并导入快捷短语 JSON"),
+                                                .child(i18n::tr_zh_str("合并导入快捷短语 JSON")),
                                         ),
                                 )
                                 .child(
-                                    std_button("te-imp-from-export", "读取上次导出文件", BTN_H_COMPACT)
+                                    std_button("te-imp-from-export", i18n::tr_zh_str("读取上次导出文件"), BTN_H_COMPACT)
                                         .ghost()
                                         .icon(t3k_btn_icon("folder-open"))
                                         .on_click({
@@ -9399,16 +9406,13 @@ impl SettingsAppView {
                                                             s.set_value(txt, window, cx)
                                                         });
                                                         this.toast_text = Some((
-                                                            format!(
-                                                                "已加载 {}，确认后点击「合并导入」",
-                                                                p.display()
-                                                            ),
+                                                            i18n::tr_zh_fmt_str("已加载 {{v1}}，确认后点击「合并导入」", &[("v1", &format!("{}", p.display()))]),
                                                             false,
                                                         ));
                                                     }
                                                     Err(_) => {
                                                         this.toast_text = Some((
-                                                            "未找到默认导出文件，请直接粘贴 JSON 内容到下方输入框".into(),
+                                                            i18n::tr_zh_str("未找到默认导出文件，请直接粘贴 JSON 内容到下方输入框"),
                                                             true,
                                                         ));
                                                     }
@@ -9420,11 +9424,11 @@ impl SettingsAppView {
                         )
                         .child(Textarea::new(&import_area))
                         .child(
-                            h_flex()
+                            h_dir()
                                 .justify_end()
                                 .gap(px(6.0))
                                 .child(
-                                    std_button("te-imp-cancel", "取消", BTN_H_COMPACT)
+                                    std_button("te-imp-cancel", i18n::tr_zh_str("取消"), BTN_H_COMPACT)
                                         .ghost()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.ui_flags.insert("te_import_open".into(), false);
@@ -9432,7 +9436,7 @@ impl SettingsAppView {
                                         })),
                                 )
                                 .child(
-                                    std_button("te-imp-run", "合并导入短语", BTN_H_COMPACT)
+                                    std_button("te-imp-run", i18n::tr_zh_str("合并导入短语"), BTN_H_COMPACT)
                                         .primary()
                                         .icon(t3k_btn_icon("check"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -9440,7 +9444,7 @@ impl SettingsAppView {
                                                 imp_submit.read(cx).value().trim().to_string();
                                             if raw.is_empty() {
                                                 this.toast_text = Some((
-                                                    "请先粘贴短语 JSON 内容".into(),
+                                                    i18n::tr_zh_str("请先粘贴短语 JSON 内容"),
                                                     true,
                                                 ));
                                                 cx.notify();
@@ -9457,8 +9461,7 @@ impl SettingsAppView {
                                                         Value::Array(arr)
                                                     } else {
                                                         this.toast_text = Some((
-                                                            "JSON 格式不正确：缺少 rules 数组字段"
-                                                                .into(),
+                                                            i18n::tr_zh_str("JSON 格式不正确：缺少 rules 数组字段"),
                                                             true,
                                                         ));
                                                         cx.notify();
@@ -9467,7 +9470,7 @@ impl SettingsAppView {
                                                 }
                                                 _ => {
                                                     this.toast_text = Some((
-                                                        "JSON 解析失败，请检查语法完整性".into(),
+                                                        i18n::tr_zh_str("JSON 解析失败，请检查语法完整性"),
                                                         true,
                                                     ));
                                                     cx.notify();
@@ -9480,7 +9483,7 @@ impl SettingsAppView {
                                                 .unwrap_or(0);
                                             if expected_len == 0 {
                                                 this.toast_text = Some((
-                                                    "导入的 rules 数组为空".into(),
+                                                    i18n::tr_zh_str("导入的 rules 数组为空"),
                                                     true,
                                                 ));
                                                 cx.notify();
@@ -9502,11 +9505,9 @@ impl SettingsAppView {
                                                         let err = resp
                                                             .get("error")
                                                             .and_then(Value::as_str)
-                                                            .unwrap_or("导入短语规则失败");
-                                                        view.toast_text = Some((
-                                                            friendly_backend_error(err),
-                                                            true,
-                                                        ));
+                                                            .map(friendly_backend_error)
+                                                            .unwrap_or_else(|| i18n::tr_zh_str("导入短语规则失败"));
+                                                        view.toast_text = Some((err, true));
                                                         return;
                                                     }
                                                     let cnt = resp
@@ -9524,7 +9525,7 @@ impl SettingsAppView {
                                                     view.ui_flags
                                                         .insert("te_import_open".into(), false);
                                                     view.toast_text = Some((
-                                                        format!("已成功合并导入 {cnt} 条快捷短语"),
+                                                        i18n::tr_zh_fmt_str("已成功合并导入 {{cnt}} 条快捷短语", &[("cnt", &format!("{}", cnt))]),
                                                         false,
                                                     ));
                                                     view.fetch_domain_for_page("text_expander", cx);
@@ -9545,7 +9546,7 @@ impl SettingsAppView {
                         .gap(px(12.0))
                         .border_color(pal.accent_border)
                         .child(
-                            h_flex()
+                            h_dir()
                                 .items_center()
                                 .justify_between()
                                 .child(
@@ -9553,9 +9554,9 @@ impl SettingsAppView {
                                         .text_size(px(crate::typography::TYPE_SUBHEAD))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(if is_editing {
-                                            "编辑快捷短语规则（完整保留触发模式与匹配属性）"
+                                            i18n::tr_zh_str("编辑快捷短语规则（完整保留触发模式与匹配属性）")
                                         } else {
-                                            "创建新的快捷短语规则"
+                                            i18n::tr_zh_str("创建新的快捷短语规则")
                                         }),
                                 )
                                 .when(is_editing, |r| {
@@ -9565,7 +9566,7 @@ impl SettingsAppView {
                                         } else {
                                             pal.text_muted
                                         },
-                                        if draft_enabled { "已启用" } else { "已暂停" },
+                                        if draft_enabled { i18n::tr_zh_str("已启用") } else { i18n::tr_zh_str("已暂停") },
                                         pal,
                                     ))
                                 }),
@@ -9575,7 +9576,7 @@ impl SettingsAppView {
                             div()
                                 .flex()
                                 .when(is_narrow, |d| d.flex_col())
-                                .when(!is_narrow, |d| d.flex_row())
+                                .when(!is_narrow, |d| d.flex_row_dir())
                                 .gap(px(10.0))
                                 .child(
                                     div()
@@ -9590,7 +9591,7 @@ impl SettingsAppView {
                         )
                         // 4 项触发与匹配属性（mode / keepDelimiter / caseSensitive / fullwidthSensitive）
                         .child(
-                            h_flex()
+                            h_dir()
                                 .gap(px(10.0))
                                 .flex_wrap()
                                 .items_center()
@@ -9599,7 +9600,7 @@ impl SettingsAppView {
                                         .child(
                                             segmented_item(
                                                 "te-mode-imm",
-                                                "立即展开 (Instant)",
+                                                i18n::tr_zh_str("立即展开 (Instant)"),
                                                 draft_mode == "immediate",
                                                 25.0,
                                                 pal,
@@ -9615,7 +9616,7 @@ impl SettingsAppView {
                                         .child(
                                             segmented_item(
                                                 "te-mode-del",
-                                                "边界键触发 (空格/回车/Tab)",
+                                                i18n::tr_zh_str("边界键触发 (空格/回车/Tab)"),
                                                 draft_mode == "delimiter",
                                                 25.0,
                                                 pal,
@@ -9633,7 +9634,7 @@ impl SettingsAppView {
                                     r.child(
                                         selectable_chip(
                                             "te-opt-keep-delim",
-                                            "保留触发边界键",
+                                            i18n::tr_zh_str("保留触发边界键"),
                                             draft_keep_delim,
                                             pal,
                                         )
@@ -9649,7 +9650,7 @@ impl SettingsAppView {
                                 .child(
                                     selectable_chip(
                                         "te-opt-case",
-                                        "区分大小写 (Aa)",
+                                        i18n::tr_zh_str("区分大小写 (Aa)"),
                                         draft_case_sens,
                                         pal,
                                     )
@@ -9664,7 +9665,7 @@ impl SettingsAppView {
                                 .child(
                                     selectable_chip(
                                         "te-opt-fw",
-                                        "区分全半角",
+                                        i18n::tr_zh_str("区分全半角"),
                                         draft_fw_sens,
                                         pal,
                                     )
@@ -9694,7 +9695,7 @@ impl SettingsAppView {
                                 .border_color(pal.border_hairline)
                                 .gap(px(5.0))
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .gap(px(6.0))
                                         .items_center()
                                         .child(lucide_svg("eye", 13.0).text_color(pal.accent_text))
@@ -9703,17 +9704,17 @@ impl SettingsAppView {
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_secondary)
-                                                .child("展开效果实时预览（支持 {{date±Nd}} 任意天偏移）"),
+                                                .child(i18n::tr_zh_str("展开效果实时预览（支持 {{date±Nd}} 任意天偏移）")),
                                         ),
                                 )
                                 .child(if live_body_val.is_empty() {
                                     div()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
-                                        .child("输入展开正文或点击下方动态宏芯片，将在此实时预览展开结果与光标落点。")
+                                        .child(i18n::tr_zh_str("输入展开正文或点击下方动态宏芯片，将在此实时预览展开结果与光标落点。"))
                                         .into_any_element()
                                 } else {
-                                    h_flex()
+                                    h_dir()
                                         .flex_wrap()
                                         .items_center()
                                         .gap(px(1.0))
@@ -9725,7 +9726,7 @@ impl SettingsAppView {
                                         )
                                         .when(prev_has_cursor, |r| {
                                             r.child(
-                                                h_flex()
+                                                h_dir()
                                                     .mx(px(2.0))
                                                     .px(px(4.0))
                                                     .py(px(1.0))
@@ -9746,7 +9747,7 @@ impl SettingsAppView {
                                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.accent_text)
-                                                            .child("光标"),
+                                                            .child(i18n::tr_zh_str("光标")),
                                                     ),
                                             )
                                         })
@@ -9768,7 +9769,7 @@ impl SettingsAppView {
                                 .min_w_0()
                                 .gap(px(8.0))
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .w_full()
                                         .min_w_0()
                                         .items_center()
@@ -9776,7 +9777,7 @@ impl SettingsAppView {
                                         .flex_wrap()
                                         .gap(px(6.0))
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .gap(px(6.0))
                                                 .items_center()
                                                 .flex_wrap()
@@ -9785,7 +9786,7 @@ impl SettingsAppView {
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_secondary)
-                                                        .child("15 枚内置动态宏（点击插入到展开正文）"),
+                                                        .child(i18n::tr_zh_str("15 枚内置动态宏（点击插入到展开正文）")),
                                                 )
                                                 .when(!macros_collapsed, |r| {
                                                     r.child(
@@ -9793,7 +9794,7 @@ impl SettingsAppView {
                                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(pal.text_muted)
-                                                            .child("支持任意天偏移：如 {{date+7d}} / {{date-30d}}"),
+                                                            .child(i18n::tr_zh_str("支持任意天偏移：如 {{date+7d}} / {{date-30d}}")),
                                                     )
                                                 }),
                                         )
@@ -9801,9 +9802,9 @@ impl SettingsAppView {
                                             std_button(
                                                 "te-macros-toggle",
                                                 if macros_collapsed {
-                                                    "展开 15 枚动态宏速查"
+                                                    i18n::tr_zh_str("展开 15 枚动态宏速查")
                                                 } else {
-                                                    "收起速查"
+                                                    i18n::tr_zh_str("收起速查")
                                                 },
                                                 BTN_H_COMPACT,
                                             )
@@ -9830,7 +9831,7 @@ impl SettingsAppView {
                                                 .iter()
                                                 .filter(|m| m.group == *gname)
                                                 .collect();
-                                            h_flex()
+                                            h_dir()
                                                 .gap(px(5.0))
                                                 .flex_wrap()
                                                 .items_center()
@@ -9840,7 +9841,10 @@ impl SettingsAppView {
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
-                                                        .child(format!("{gname}：")),
+                                                        .child(i18n::tr_zh_fmt(
+                                                            "{{group}}：",
+                                                            &[("group", &i18n::tr_zh_str(gname))],
+                                                        )),
                                                 )
                                                 .children(items.into_iter().enumerate().map(
                                                     |(mi, m)| {
@@ -9850,7 +9854,7 @@ impl SettingsAppView {
                                                             SharedString::from(format!(
                                                                 "te-rmac-{gi}-{mi}"
                                                             )),
-                                                            format!("{} {}", m.token, m.label),
+                                                            format!("{} {}", ltr_isolate(m.token), i18n::tr_zh_str(m.label)),
                                                             BTN_H_COMPACT,
                                                         )
                                                         .outline()
@@ -9876,11 +9880,11 @@ impl SettingsAppView {
                         )
                         // 保存 / 取消按钮
                         .child(
-                            h_flex()
+                            h_dir()
                                 .justify_end()
                                 .gap(px(8.0))
                                 .child(
-                                    std_button("te-cancel-rule", "取消", BTN_H_STANDARD)
+                                    std_button("te-cancel-rule", i18n::tr_zh_str("取消"), BTN_H_STANDARD)
                                         .ghost()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.te_form_open = false;
@@ -9889,7 +9893,7 @@ impl SettingsAppView {
                                         })),
                                 )
                                 .child(
-                                    std_button("te-save-rule", "保存短语规则", BTN_H_STANDARD)
+                                    std_button("te-save-rule", i18n::tr_zh_str("保存短语规则"), BTN_H_STANDARD)
                                         .primary()
                                         .icon(t3k_btn_icon("check"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -9908,7 +9912,7 @@ impl SettingsAppView {
                                                 .to_string();
                                             if trig.is_empty() || rep.is_empty() {
                                                 this.toast_text = Some((
-                                                    "请填写触发缩写与展开内容".into(),
+                                                    i18n::tr_zh_str("请填写触发缩写与展开内容"),
                                                     true,
                                                 ));
                                                 cx.notify();
@@ -9916,7 +9920,7 @@ impl SettingsAppView {
                                             }
                                             if trig.chars().count() > 64 {
                                                 this.toast_text = Some((
-                                                    "触发缩写长度不可超过 64 个字符".into(),
+                                                    i18n::tr_zh_str("触发缩写长度不可超过 64 个字符"),
                                                     true,
                                                 ));
                                                 cx.notify();
@@ -9947,7 +9951,7 @@ impl SettingsAppView {
                                             this.invoke_host_action_and_refresh(
                                                 "textExpander.upsertRule",
                                                 payload,
-                                                "已保存快捷短语规则",
+                                                i18n::tr_zh_str("已保存快捷短语规则"),
                                                 "text_expander",
                                                 cx,
                                             );
@@ -9962,7 +9966,7 @@ impl SettingsAppView {
                     .p(px(15.0))
                     .gap(px(10.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .min_w_0()
                             .items_center()
@@ -9970,7 +9974,7 @@ impl SettingsAppView {
                             .flex_wrap()
                             .gap(px(8.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(7.0))
                                     .items_center()
                                     .child(lucide_svg("terminal", 14.5).text_color(pal.accent_text))
@@ -9978,17 +9982,17 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("实时体验沙盒"),
+                                            .child(i18n::tr_zh_str("实时体验沙盒")),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .flex_shrink_0()
                                     .gap(px(6.0))
                                     .when(!sandbox_collapsed, |r| {
                                         let sb_clr = sandbox_area.clone();
                                         r.child(
-                                            std_button("te-sb-clear", "清空沙盒", BTN_H_COMPACT)
+                                            std_button("te-sb-clear", i18n::tr_zh_str("清空沙盒"), BTN_H_COMPACT)
                                                 .ghost()
                                                 .flex_shrink_0()
                                                 .on_click(cx.listener(move |_, _, window, cx| {
@@ -10002,7 +10006,7 @@ impl SettingsAppView {
                                     .child(
                                         std_button(
                                             "te-sb-toggle",
-                                            if sandbox_collapsed { "展开体验" } else { "收起" },
+                                            if sandbox_collapsed { i18n::tr_zh_str("展开体验") } else { i18n::tr_zh_str("收起") },
                                             BTN_H_COMPACT,
                                         )
                                         .outline()
@@ -10025,7 +10029,7 @@ impl SettingsAppView {
                     .when(!sandbox_collapsed, |col| {
                         col.when(!sample_triggers.is_empty(), |c| {
                             c.child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(6.0))
                                     .flex_wrap()
                                     .items_center()
@@ -10033,7 +10037,7 @@ impl SettingsAppView {
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
-                                            .child("快捷试打示例（点击演示展开）："),
+                                            .child(i18n::tr_zh_str("快捷试打示例（点击演示展开）：")),
                                     )
                                     .children(sample_triggers.iter().enumerate().map(
                                         |(si, (trig, rep, mode))| {
@@ -10044,7 +10048,7 @@ impl SettingsAppView {
                                             std_button(
                                                 SharedString::from(format!("te-sb-chip-{si}")),
                                                 if is_delim {
-                                                    format!("{trig} + 空格")
+                                                    i18n::tr_zh_fmt_str("{{trig}} + 空格", &[("trig", &format!("{}", trig))])
                                                 } else {
                                                     trig.clone()
                                                 },
@@ -10070,14 +10074,14 @@ impl SettingsAppView {
                     }),
             )
             // ── 短语规则列表 ────────────────────────────────────────────────
-            .child(section_heading(format!("我的快捷短语 ({})", filtered.len()), pal))
+            .child(section_heading(i18n::tr_zh_fmt_str("我的快捷短语 ({{count}})", &[("count", &format!("{}", filtered.len()))]), pal))
             .child(
                 elevated_card(pal).overflow_hidden().child(if filtered.is_empty() {
                     div()
                         .p(px(20.0))
-                        .text_size(px(crate::typography::TYPE_BODY))
+                        .text_size(px(crate::typography::TYPE_BODY)).text_start_dir()
                         .text_color(pal.text_muted)
-                        .child("暂无匹配的快捷短语；点击「新建快捷短语」可自由创建，如输入 ;date 自动展开今日日期")
+                        .child(i18n::tr_zh_str("暂无匹配的快捷短语；点击「新建快捷短语」可自由创建，如输入 ;date 自动展开今日日期"))
                         .into_any_element()
                 } else {
                     v_flex()
@@ -10131,7 +10135,7 @@ impl SettingsAppView {
                             let body_ed = body_for_list_edit.clone();
                             let rep_preview = rep.replace('\r', "").replace('\n', " ↵ ");
 
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .min_w_0()
                                 .px(px(16.0))
@@ -10149,7 +10153,7 @@ impl SettingsAppView {
                                         .overflow_hidden()
                                         .gap(px(3.5))
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .w_full()
                                                 .min_w_0()
                                                 .gap(px(6.0))
@@ -10198,9 +10202,9 @@ impl SettingsAppView {
                                                 })
                                                 .child(inline_code_pill(
                                                     if mode == "delimiter" {
-                                                        "分隔符"
+                                                        i18n::tr_zh_str("分隔符")
                                                     } else {
-                                                        "即时"
+                                                        i18n::tr_zh_str("即时")
                                                     },
                                                     pal,
                                                 ))
@@ -10208,7 +10212,7 @@ impl SettingsAppView {
                                                     r.child(inline_code_pill("Aa", pal))
                                                 })
                                                 .when(fw_sens, |r| {
-                                                    r.child(inline_code_pill("全半角", pal))
+                                                    r.child(inline_code_pill(i18n::tr_zh_str("全半角"), pal))
                                                 })
                                                 .child(
                                                     div()
@@ -10216,7 +10220,7 @@ impl SettingsAppView {
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_muted)
-                                                        .child(format!("命中 {hits} 次")),
+                                                        .child(i18n::tr_zh_fmt_str("命中 {{hits}} 次", &[("hits", &format!("{}", hits))])),
                                                 ),
                                         )
                                         .child(
@@ -10231,7 +10235,7 @@ impl SettingsAppView {
                                         ),
                                 )
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .flex_shrink_0()
                                         .gap(px(6.0))
                                         .items_center()
@@ -10244,9 +10248,9 @@ impl SettingsAppView {
                                                             "textExpander.toggleRule",
                                                             json!({ "id": id_t, "enabled": *next_en }),
                                                             if *next_en {
-                                                                "已启用短语规则"
+                                                                i18n::tr_zh_str("已启用短语规则")
                                                             } else {
-                                                                "已暂停短语规则"
+                                                                i18n::tr_zh_str("已暂停短语规则")
                                                             },
                                                             "text_expander",
                                                             cx,
@@ -10258,7 +10262,7 @@ impl SettingsAppView {
                                             icon_button(
                                                 SharedString::from(format!("te-ed-{idx}")),
                                                 "pencil",
-                                                "编辑短语（完整保留所有属性）",
+                                                i18n::tr_zh_str("编辑短语（完整保留所有属性）"),
                                                 BTN_H_COMPACT,
                                             )
                                             .flex_shrink_0()
@@ -10293,23 +10297,21 @@ impl SettingsAppView {
                                             })),
                                         )
                                         .child(
-                                            flat_trash_button(
+                                            media_flat_trash_button(
                                                 SharedString::from(format!("te-dl-{idx}")),
-                                                "删除短语",
+                                                i18n::tr_zh_str("删除短语"),
                                                 pal,
                                             )
                                             .flex_shrink_0()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.open_confirm_modal(
-                                                    "确认删除快捷短语规则？",
-                                                    format!(
-                                                        "即将永久删除触发缩写「{trig_del}」及其展开内容，此操作不可撤销。"
-                                                    ),
-                                                    "确认删除",
+                                                    i18n::tr_zh_str("确认删除快捷短语规则？"),
+                                                    i18n::tr_zh_fmt_str("即将永久删除触发缩写「{{trig_del}}」及其展开内容，此操作不可撤销。", &[("trig_del", &format!("{}", trig_del))]),
+                                                    i18n::tr_zh_str("确认删除"),
                                                     true,
                                                     "textExpander.deleteRule",
                                                     json!({ "id": id_d }),
-                                                    format!("已删除快捷短语「{trig_del}」"),
+                                                    i18n::tr_zh_fmt_str("已删除快捷短语「{{trig_del}}」", &[("trig_del", &format!("{}", trig_del))]),
                                                     "text_expander",
                                                     cx,
                                                 );
@@ -10332,7 +10334,7 @@ impl SettingsAppView {
                             .min_w_0()
                             .gap(px(8.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .w_full()
                                     .min_w_0()
                                     .items_center()
@@ -10340,7 +10342,7 @@ impl SettingsAppView {
                                     .flex_wrap()
                                     .gap(px(8.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(7.0))
                                             .items_center()
                                             .child(
@@ -10351,21 +10353,18 @@ impl SettingsAppView {
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(format!(
-                                                        "自定义排除应用（{} 个）",
-                                                        custom_excluded_procs.len()
-                                                    )),
+                                                    .child(i18n::tr_zh_fmt_str("自定义排除应用（{{count}} 个）", &[("count", &format!("{}", custom_excluded_procs.len()))])),
                                             ),
                                     )
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .flex_shrink_0()
                                             .gap(px(6.0))
                                             .flex_wrap()
                                             .child(
                                                 std_button(
                                                     "te-excl-pick-win",
-                                                    "从运行窗口 / 预设添加",
+                                                    i18n::tr_zh_str("从运行窗口 / 预设添加"),
                                                     BTN_H_COMPACT,
                                                 )
                                                 .outline()
@@ -10374,7 +10373,7 @@ impl SettingsAppView {
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.open_window_picker_modal(
                                                         "te_excl",
-                                                        "选择快捷短语排除应用",
+                                                        i18n::tr_zh_str("选择快捷短语排除应用"),
                                                         cx,
                                                     );
                                                 })),
@@ -10382,7 +10381,7 @@ impl SettingsAppView {
                                             .child(
                                                 std_button(
                                                     "te-excl-screen-pick",
-                                                    "屏幕准星抓窗",
+                                                    i18n::tr_zh_str("屏幕准星抓窗"),
                                                     BTN_H_COMPACT,
                                                 )
                                                 .outline()
@@ -10401,18 +10400,18 @@ impl SettingsAppView {
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child("暂未添加自定义排除应用；点击右侧按钮可从运行中窗口挑选或直接用屏幕准星点选目标窗口。")
+                                    .child(i18n::tr_zh_str("暂未添加自定义排除应用；点击右侧按钮可从运行中窗口挑选或直接用屏幕准星点选目标窗口。"))
                                     .into_any_element()
                             } else {
                                 let all_excl = custom_excluded_procs.clone();
-                                h_flex()
+                                h_dir()
                                     .gap(px(6.0))
                                     .flex_wrap()
                                     .children(custom_excluded_procs.into_iter().enumerate().map(
                                         |(pi, proc_name)| {
                                             let rem_name = proc_name.clone();
                                             let cur_list = all_excl.clone();
-                                            h_flex()
+                                            h_dir()
                                                 .px(px(8.0))
                                                 .py(px(2.5))
                                                 .rounded(px(R_CHIP))
@@ -10442,7 +10441,7 @@ impl SettingsAppView {
                                                         .cursor_pointer()
                                                         .hover(move |s| s.bg(pal.wash_strong))
                                                         .tooltip(|w, cx| {
-                                                            Tooltip::new("移出排除名单")
+                                                            Tooltip::new(i18n::tr_zh_str("移出排除名单"))
                                                                 .build(w, cx)
                                                         })
                                                         .on_click(cx.listener(
@@ -10470,9 +10469,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "textExpander.updateSettings",
                                                                     json!({ "excludedProcesses": next }),
-                                                                    format!(
-                                                                        "已将 {rem_name} 移出排除名单"
-                                                                    ),
+                                                                    i18n::tr_zh_fmt_str("已将 {{rem_name}} 移出排除名单", &[("rem_name", &format!("{}", rem_name))]),
                                                                     "text_expander",
                                                                     cx,
                                                                 );
@@ -10496,7 +10493,7 @@ impl SettingsAppView {
                             .min_w_0()
                             .gap(px(8.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .w_full()
                                     .min_w_0()
                                     .items_center()
@@ -10504,7 +10501,7 @@ impl SettingsAppView {
                                     .flex_wrap()
                                     .gap(px(8.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(7.0))
                                             .items_center()
                                             .flex_wrap()
@@ -10519,10 +10516,7 @@ impl SettingsAppView {
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(format!(
-                                                        "内置受保护敏感进程（{} 个 · 密码管理器与安全终端）",
-                                                        sensitive_procs.len()
-                                                    )),
+                                                    .child(i18n::tr_zh_fmt_str("内置受保护敏感进程（{{count}} 个 · 密码管理器与安全终端）", &[("count", &format!("{}", sensitive_procs.len()))])),
                                             )
                                             .child(status_pill(
                                                 if auto_exclude_sensitive {
@@ -10531,9 +10525,9 @@ impl SettingsAppView {
                                                     pal.warning
                                                 },
                                                 if auto_exclude_sensitive {
-                                                    "自动避让生效中"
+                                                    i18n::tr_zh_str("自动避让生效中")
                                                 } else {
-                                                    "自动避让已关闭"
+                                                    i18n::tr_zh_str("自动避让已关闭")
                                                 },
                                                 pal,
                                             )),
@@ -10542,7 +10536,7 @@ impl SettingsAppView {
                                         r.child(
                                             std_button(
                                                 "te-enable-auto-excl",
-                                                "开启自动避让",
+                                                i18n::tr_zh_str("开启自动避让"),
                                                 BTN_H_COMPACT,
                                             )
                                             .primary()
@@ -10561,7 +10555,7 @@ impl SettingsAppView {
                                                 this.invoke_host_action_and_refresh(
                                                     "textExpander.updateSettings",
                                                     json!({ "autoExcludeSensitiveApps": true }),
-                                                    "已开启密码管理器与安全终端自动避让",
+                                                    i18n::tr_zh_str("已开启密码管理器与安全终端自动避让"),
                                                     "text_expander",
                                                     cx,
                                                 );
@@ -10573,13 +10567,13 @@ impl SettingsAppView {
                                 col.child(notice_banner(
                                     "circle-alert",
                                     pal.warning,
-                                    "自动避让敏感应用当前已关闭",
-                                    "你已关闭上方「自动避让密码管理器与安全终端」开关，以下内置敏感进程保护暂不生效；建议保持开启以防止密码输入误触短语展开。",
+                                    i18n::tr_zh_str("自动避让敏感应用当前已关闭"),
+                                    i18n::tr_zh_str("你已关闭上方「自动避让密码管理器与安全终端」开关，以下内置敏感进程保护暂不生效；建议保持开启以防止密码输入误触短语展开。"),
                                     pal,
                                 ))
                             })
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(5.0))
                                     .flex_wrap()
                                     .when(!auto_exclude_sensitive, |r| r.opacity(0.46))
@@ -10662,8 +10656,8 @@ impl SettingsAppView {
                 col.child(notice_banner(
                     "circle-alert",
                     pal.danger,
-                    "未找到 Picasa 极速看图器组件",
-                    "请检查安装目录完整性或是否被安全软件隔离；修复后点击下方「刷新状态」即可恢复。",
+                    i18n::tr_zh_str("未找到 Picasa 极速看图器组件"),
+                    i18n::tr_zh_str("请检查安装目录完整性或是否被安全软件隔离；修复后点击下方「刷新状态」即可恢复。"),
                     pal,
                 ))
             })
@@ -10673,7 +10667,7 @@ impl SettingsAppView {
                     .p(px(16.0))
                     .gap(px(12.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .min_w_0()
                             .items_center()
@@ -10686,7 +10680,7 @@ impl SettingsAppView {
                                     .min_w_0()
                                     .gap(px(3.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .w_full()
                                             .min_w_0()
                                             .gap(px(8.0))
@@ -10697,17 +10691,17 @@ impl SettingsAppView {
                                                     .text_size(px(crate::typography::TYPE_SUBHEAD))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
-                                                    .child("图片格式关联管理"),
+                                                    .child(i18n::tr_zh_str("图片格式关联管理")),
                                             )
                                             .child(micro_tag(
-                                                format!("已关联 {reg_cnt} / {supported_cnt}"),
+                                                i18n::tr_zh_fmt_str("已关联 {{reg_cnt}} / {{supported_cnt}}", &[("reg_cnt", &format!("{}", reg_cnt)), ("supported_cnt", &format!("{}", supported_cnt))]),
                                                 reg_cnt > 0,
                                                 pal,
                                             )),
                                     )
                                     .when(!exe_path.is_empty(), |c| {
                                         c.child(
-                                            h_flex()
+                                            h_dir()
                                                 .w_full()
                                                 .min_w_0()
                                                 .gap(px(5.0))
@@ -10719,7 +10713,7 @@ impl SettingsAppView {
                                                 .child(
                                                     truncated_text_with_tooltip(
                                                         "pic-exe-path",
-                                                        format!("组件路径：{exe_path}"),
+                                                        i18n::tr_zh_fmt_str("组件路径：{{exe_path}}", &[("exe_path", &format!("{}", exe_path))]),
                                                         11.8,
                                                         FontWeight::MEDIUM,
                                                         pal.text_muted,
@@ -10730,12 +10724,12 @@ impl SettingsAppView {
                                     }),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .flex_shrink_0()
                                     .gap(px(6.0))
                                     .items_center()
                                     .child(
-                                        std_button("pic-launch", "测试打开看图器", BTN_H_COMPACT)
+                                        std_button("pic-launch", i18n::tr_zh_str("测试打开看图器"), BTN_H_COMPACT)
                                             .outline()
                                             .flex_shrink_0()
                                             .disabled(!installed)
@@ -10744,7 +10738,7 @@ impl SettingsAppView {
                                                 this.invoke_host_action(
                                                     "picasaViewer.launchViewer",
                                                     json!({}),
-                                                    "已拉起 Picasa 看图器".into(),
+                                                    i18n::tr_zh_str("已拉起 Picasa 看图器"),
                                                     cx,
                                                 );
                                             })),
@@ -10753,7 +10747,7 @@ impl SettingsAppView {
                                         icon_button(
                                             "pic-refresh-st",
                                             "refresh-cw",
-                                            "刷新格式关联状态",
+                                            i18n::tr_zh_str("刷新格式关联状态"),
                                             BTN_H_COMPACT,
                                         )
                                         .flex_shrink_0()
@@ -10765,7 +10759,7 @@ impl SettingsAppView {
                                                 cx,
                                             );
                                             this.toast_text =
-                                                Some(("正在刷新 Picasa 格式关联状态".into(), false));
+                                                Some((i18n::tr_zh_str("正在刷新 Picasa 格式关联状态"), false));
                                             cx.notify();
                                         })),
                                     ),
@@ -10774,7 +10768,7 @@ impl SettingsAppView {
                     // UserChoice 系统默认应用锁冲突温和提示条
                     .when(installed && locked_cnt > 0, |col| {
                         col.child(
-                            h_flex()
+                            h_dir()
                                 .px(px(12.0))
                                 .py(px(9.0))
                                 .rounded(px(R_CONTROL))
@@ -10796,15 +10790,13 @@ impl SettingsAppView {
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
-                                        .child(format!(
-                                            "当前已有 {eff_default_cnt} 种格式作为系统默认生效；另有 {locked_cnt} 种格式被 Windows UserChoice 默认应用锁保护，可点击下方「打开系统默认应用」手动确认一次即可接管。"
-                                        )),
+                                        .child(i18n::tr_zh_fmt_str("当前已有 {{eff_default_cnt}} 种格式作为系统默认生效；另有 {{locked_cnt}} 种格式被 Windows UserChoice 默认应用锁保护，可点击下方「打开系统默认应用」手动确认一次即可接管。", &[("eff_default_cnt", &format!("{}", eff_default_cnt)), ("locked_cnt", &format!("{}", locked_cnt))])),
                                 ),
                         )
                     })
                     .child(flat_divider(pal))
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .min_w_0()
                             .items_center()
@@ -10812,13 +10804,13 @@ impl SettingsAppView {
                             .flex_wrap()
                             .gap(px(8.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(6.0))
                                     .flex_wrap()
                                     .child(
                                         std_button(
                                             "pic-assoc-all",
-                                            format!("一键全选关联 ({supported_cnt} 格式)"),
+                                            i18n::tr_zh_fmt_str("一键全选关联 ({{supported_cnt}} 格式)", &[("supported_cnt", &format!("{}", supported_cnt))]),
                                             BTN_H_COMPACT,
                                         )
                                         .primary()
@@ -10844,9 +10836,7 @@ impl SettingsAppView {
                                                             .insert("picasa".into(), st.clone());
                                                     }
                                                     view.toast_text = Some((
-                                                        format!(
-                                                            "已完成全部 {total_fmt} 种图片格式注册关联"
-                                                        ),
+                                                        i18n::tr_zh_fmt_str("已完成全部 {{total_fmt}} 种图片格式注册关联", &[("total_fmt", &format!("{}", total_fmt))]),
                                                         false,
                                                     ));
                                                     view.fetch_domain_for_page("picasa_viewer", cx);
@@ -10858,7 +10848,7 @@ impl SettingsAppView {
                                         r.child(
                                             std_button(
                                                 "pic-custom-fmt",
-                                                "自定义勾选格式",
+                                                i18n::tr_zh_str("自定义勾选格式"),
                                                 BTN_H_COMPACT,
                                             )
                                             .outline()
@@ -10869,7 +10859,7 @@ impl SettingsAppView {
                                                 this.invoke_host_action(
                                                     "picasaViewer.openFormatConfig",
                                                     json!({}),
-                                                    "已打开 Picasa 自定义图片格式勾选器".into(),
+                                                    i18n::tr_zh_str("已打开 Picasa 自定义图片格式勾选器"),
                                                     cx,
                                                 );
                                             })),
@@ -10879,7 +10869,7 @@ impl SettingsAppView {
                                         r.child(
                                             std_button(
                                                 "pic-def-apps",
-                                                "打开系统默认应用",
+                                                i18n::tr_zh_str("打开系统默认应用"),
                                                 BTN_H_COMPACT,
                                             )
                                             .outline()
@@ -10889,7 +10879,7 @@ impl SettingsAppView {
                                                 this.invoke_host_action(
                                                     "picasaViewer.openDefaultApps",
                                                     json!({}),
-                                                    "已打开 Windows 默认应用设置".into(),
+                                                    i18n::tr_zh_str("已打开 Windows 默认应用设置"),
                                                     cx,
                                                 );
                                             })),
@@ -10898,7 +10888,7 @@ impl SettingsAppView {
                                     .child(
                                         std_button(
                                             "pic-unassoc-all",
-                                            "全部取消关联",
+                                            i18n::tr_zh_str("全部取消关联"),
                                             BTN_H_COMPACT,
                                         )
                                         .ghost()
@@ -10918,7 +10908,7 @@ impl SettingsAppView {
                                                             .insert("picasa".into(), st.clone());
                                                     }
                                                     view.toast_text = Some((
-                                                        "已取消 Picasa 全部图片格式关联".into(),
+                                                        i18n::tr_zh_str("已取消 Picasa 全部图片格式关联"),
                                                         false,
                                                     ));
                                                     view.fetch_domain_for_page("picasa_viewer", cx);
@@ -10931,9 +10921,9 @@ impl SettingsAppView {
                                 std_button(
                                     "pic-toggle-formats",
                                     if formats_expanded {
-                                        "收起格式明细".to_string()
+                                        i18n::tr_zh_str("收起格式明细")
                                     } else {
-                                        format!("展开全部 {supported_cnt} 种格式明细")
+                                        i18n::tr_zh_fmt_str("展开全部 {{supported_cnt}} 种格式明细", &[("supported_cnt", &format!("{}", supported_cnt))])
                                     },
                                     BTN_H_COMPACT,
                                 )
@@ -10967,16 +10957,16 @@ impl SettingsAppView {
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_muted)
-                                            .child(*grp),
+                                            .child(i18n::tr_zh(*grp)),
                                     )
                                     .child(
-                                        h_flex().gap(px(5.0)).flex_wrap().children(exts.iter().map(
+                                        h_dir().gap(px(5.0)).flex_wrap().children(exts.iter().map(
                                             |ext| {
                                                 let is_reg = registered_set
                                                     .contains(&ext.to_ascii_lowercase());
                                                 let upper_lbl =
                                                     format!(".{}", ext.to_ascii_uppercase());
-                                                h_flex()
+                                                h_dir()
                                                     .px(px(7.0))
                                                     .py(px(2.0))
                                                     .rounded(px(R_CHIP))
@@ -11029,7 +11019,7 @@ impl SettingsAppView {
                     .p(px(16.0))
                     .gap(px(10.0))
                     .child(
-                        h_flex()
+                        h_dir()
                             .gap(px(7.0))
                             .items_center()
                             .child(lucide_svg("keyboard", 14.5).text_color(pal.accent_text))
@@ -11037,15 +11027,15 @@ impl SettingsAppView {
                                 div()
                                     .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("看图器常用操作快捷键（100% 实机键位）"),
+                                    .child(i18n::tr_zh_str("看图器常用操作快捷键（100% 实机键位）")),
                             ),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .gap(px(10.0))
                             .flex_wrap()
                             .children(PICASA_REAL_SHORTCUTS.iter().map(|(keys, desc)| {
-                                h_flex()
+                                h_dir()
                                     .px(px(9.0))
                                     .py(px(5.0))
                                     .rounded(px(R_CONTROL))
@@ -11054,19 +11044,19 @@ impl SettingsAppView {
                                     .border_color(pal.border_hairline)
                                     .gap(px(7.0))
                                     .items_center()
-                                    .child(kbd_cap(*keys, pal))
+                                    .child(kbd_cap(&i18n::tr_zh_str(keys), pal))
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_secondary)
-                                            .child(*desc),
+                                            .child(i18n::tr_zh(*desc)),
                                     )
                             })),
                     ),
             )
             // ── 卡片 4：诚实边界说明微卡片 ───────────────────────────────────
             .child(
-                h_flex()
+                h_dir()
                     .w_full()
                     .min_w_0()
                     .px(px(14.0))
@@ -11093,16 +11083,14 @@ impl SettingsAppView {
                                     .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
-                                    .child("功能边界说明（纯 Rust 复刻轻量极速看图器）"),
+                                    .child(i18n::tr_zh_str("功能边界说明（纯 Rust 复刻轻量极速看图器）")),
                             )
                             .child(
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child(format!(
-                                        "本模块专注于复刻经典 Picasa Photo Viewer 的毫秒级悬浮看图、{supported_cnt} 种格式解码、平滑缩放、360° 全景与一键桌面贴图体验；不包含原版 Google Picasa 的相册库索引、人脸聚类或照片修图套件。"
-                                    )),
+                                    .child(i18n::tr_zh_fmt_str("本模块专注于复刻经典 Picasa Photo Viewer 的毫秒级悬浮看图、{{supported_cnt}} 种格式解码、平滑缩放、360° 全景与一键桌面贴图体验；不包含原版 Google Picasa 的相册库索引、人脸聚类或照片修图套件。", &[("supported_cnt", &format!("{}", supported_cnt))])),
                             ),
                     ),
             )
@@ -11113,11 +11101,11 @@ impl SettingsAppView {
 fn format_safe_cpu_cooldown_text(remaining_sec: u64) -> String {
     if remaining_sec >= 60 {
         let mins = remaining_sec.div_ceil(60);
-        format!("约 {mins} 分后自动恢复 GPU")
+        i18n::tr_zh_fmt_str("约 {{mins}} 分后自动恢复 GPU", &[("mins", &format!("{}", mins))])
     } else if remaining_sec > 0 {
-        format!("约 {remaining_sec} 秒后自动恢复 GPU")
+        i18n::tr_zh_fmt_str("约 {{remaining_sec}} 秒后自动恢复 GPU", &[("remaining_sec", &format!("{}", remaining_sec))])
     } else {
-        "冷却已就绪，可立即恢复 GPU".to_string()
+        i18n::tr_zh_str("冷却已就绪，可立即恢复 GPU")
     }
 }
 

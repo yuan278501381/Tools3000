@@ -18,9 +18,10 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, StyledText, TextRun,
 };
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 
 use crate::assets_icons::lucide_svg;
+use crate::i18n::{self, h_dir, RtlStyledExt};
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{R_CARD, R_CHIP, R_CONTROL};
 use crate::views::quicklook::types::decode_data_uri_to_gpui_image;
@@ -769,6 +770,25 @@ fn strip_inline_md(s: &str) -> String {
     cur.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// UAX #9 第一强字符方向探测（HTML `dir="auto"` 语义）：
+/// 仅当文档段落自身首强字符为阿拉伯语/希伯来语等强 RTL 字符时返回 true，
+/// 避免英文/中文/代码文档在阿拉伯语 UI 模式下被强制右对齐。
+fn text_first_strong_is_rtl(s: &str) -> bool {
+    for ch in s.chars() {
+        let u = ch as u32;
+        if (0x0590..=0x08FF).contains(&u)
+            || (0xFB1D..=0xFDFF).contains(&u)
+            || (0xFE70..=0xFEFF).contains(&u)
+        {
+            return true;
+        }
+        if ch.is_alphabetic() {
+            return false;
+        }
+    }
+    false
+}
+
 /// 渲染整篇 Markdown / Word 富文本块列表
 pub fn render_markdown_document<FCopy>(
     blocks: &[MdBlock],
@@ -793,6 +813,7 @@ where
     for (idx, block) in blocks.iter().enumerate() {
         match block {
             MdBlock::Heading { level, text } => {
+                let block_rtl = text_first_strong_is_rtl(text);
                 let sz = match level {
                     1 => (font_size + 9.0).max(20.0),
                     2 => (font_size + 6.0).max(17.5),
@@ -807,44 +828,48 @@ where
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.text_primary)
                     .child(text.clone());
+                h = if block_rtl { h.text_right() } else { h.text_left() };
                 if *level <= 2 {
                     h = h.border_b_1().border_color(pal.border_hairline);
                 }
                 container = container.child(h);
             }
             MdBlock::Paragraph(text) => {
-                container = container.child(
-                    div()
-                        .w_full()
-                        .text_size(px(font_size.max(12.5)))
-                        .line_height(px((font_size * 1.65).max(21.0)))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(pal.text_primary)
-                        .child(text.clone()),
-                );
+                let block_rtl = text_first_strong_is_rtl(text);
+                let p = div()
+                    .w_full()
+                    .text_size(px(font_size.max(12.5)))
+                    .line_height(px((font_size * 1.65).max(21.0)))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_primary)
+                    .child(text.clone());
+                container = container.child(if block_rtl { p.text_right() } else { p.text_left() });
             }
             MdBlock::Quote(text) => {
-                container = container.child(
-                    div()
-                        .w_full()
-                        .pl(px(12.0))
-                        .py(px(8.0))
-                        .pr(px(12.0))
-                        .rounded_r(px(R_CONTROL))
-                        .bg(pal.surface_elevated)
-                        .border_l_4()
-                        .border_color(pal.accent)
-                        .text_size(px(font_size.max(12.0)))
-                        .line_height(px((font_size * 1.6).max(20.0)))
-                        .text_color(pal.text_secondary)
-                        .child(text.clone()),
-                );
+                let block_rtl = text_first_strong_is_rtl(text);
+                let q = div()
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .bg(pal.surface_elevated)
+                    .border_color(pal.accent)
+                    .text_size(px(font_size.max(12.0)))
+                    .line_height(px((font_size * 1.6).max(20.0)))
+                    .text_color(pal.text_secondary)
+                    .child(text.clone());
+                let q = if block_rtl {
+                    q.text_right().rounded_l(px(R_CONTROL)).border_r_4()
+                } else {
+                    q.text_left().rounded_r(px(R_CONTROL)).border_l_4()
+                };
+                container = container.child(q);
             }
             MdBlock::ListItem {
                 ordered_prefix,
                 task_checked,
                 text,
             } => {
+                let block_rtl = text_first_strong_is_rtl(text);
                 let bullet = if let Some(checked) = task_checked {
                     div()
                         .mt(px(3.0))
@@ -882,24 +907,26 @@ where
                         .bg(pal.accent)
                         .into_any_element()
                 };
-                container = container.child(
-                    h_flex()
-                        .w_full()
-                        .pl(px(6.0))
-                        .gap(px(9.0))
-                        .items_start()
-                        .child(bullet)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(font_size.max(12.5)))
-                                .line_height(px((font_size * 1.6).max(20.0)))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pal.text_primary)
-                                .child(text.clone()),
-                        ),
-                );
+                let body = div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(font_size.max(12.5)))
+                    .line_height(px((font_size * 1.6).max(20.0)))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_primary)
+                    .child(text.clone());
+                let body = if block_rtl { body.text_right() } else { body.text_left() };
+                let row = if block_rtl {
+                    div().flex().flex_row_reverse().pr(px(6.0))
+                } else {
+                    div().flex().flex_row().pl(px(6.0))
+                }
+                .w_full()
+                .gap(px(9.0))
+                .items_start()
+                .child(bullet)
+                .child(body);
+                container = container.child(row);
             }
             MdBlock::CodeBlock { lang, code } => {
                 let lang_enum = CodeLang::from_ext(lang);
@@ -920,7 +947,7 @@ where
                         .border_color(pal.border_subtle)
                         .overflow_hidden()
                         .child(
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .px(px(10.0))
                                 .py(px(6.0))
@@ -929,6 +956,7 @@ where
                                 .border_color(pal.border_hairline)
                                 .items_center()
                                 .justify_between()
+                                .gap(px(8.0))
                                 .child(
                                     div()
                                         .font_family(cached_mono_font_family())
@@ -938,8 +966,9 @@ where
                                         .child(lang_label),
                                 )
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .id(SharedString::from(format!("ql-md-copy-{idx}")))
+                                        .flex_shrink_0()
                                         .px(px(8.0))
                                         .py(px(2.5))
                                         .gap(px(5.0))
@@ -950,16 +979,22 @@ where
                                         .on_click(move |_, _, cx| {
                                             cb(code_copy.clone(), cx);
                                         })
-                                        .child(lucide_svg("copy", 11.5).text_color(pal.text_secondary))
+                                        .child(
+                                            lucide_svg("copy", 11.5)
+                                                .flex_shrink_0()
+                                                .text_color(pal.text_secondary),
+                                        )
                                         .child(
                                             div()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
-                                                .child("复制代码"),
+                                                .whitespace_nowrap()
+                                                .child(i18n::tr_zh("复制代码")),
                                         ),
                                 ),
                         )
+                        // 代码块正文严格保持 LTR 方向，绝不镜像
                         .child(
                             v_flex()
                                 .w_full()
@@ -993,7 +1028,7 @@ where
                         .border_color(pal.border_subtle)
                         .overflow_hidden()
                         .child(
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .bg(pal.surface_elevated)
                                 .border_b_1()
@@ -1002,6 +1037,7 @@ where
                                     div()
                                         .flex_1()
                                         .min_w_0()
+                                        .text_start_dir()
                                         .px(px(10.0))
                                         .py(px(7.0))
                                         .text_size(px(crate::typography::TYPE_CAPTION))
@@ -1011,7 +1047,7 @@ where
                                 })),
                         )
                         .children(rows.iter().enumerate().map(|(ri, row)| {
-                            h_flex()
+                            h_dir()
                                 .w_full()
                                 .bg(if ri % 2 == 1 {
                                     pal.surface_elevated
@@ -1024,6 +1060,7 @@ where
                                     div()
                                         .flex_1()
                                         .min_w_0()
+                                        .text_start_dir()
                                         .px(px(10.0))
                                         .py(px(6.5))
                                         .text_size(px(crate::typography::TYPE_CAPTION))
@@ -1063,6 +1100,7 @@ where
 
     // 若 Word 文档无行内图片占位符但包含内嵌图，在文末优雅呈现内嵌图集
     if !has_inline_markers && !embedded_images.is_empty() {
+        let embed_cnt = embedded_images.len().to_string();
         container = container.child(
             v_flex()
                 .w_full()
@@ -1072,10 +1110,15 @@ where
                 .border_color(pal.border_hairline)
                 .child(
                     div()
+                        .w_full()
+                        .text_start_dir()
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_secondary)
-                        .child(format!("文档内嵌图像 ({} 张)", embedded_images.len())),
+                        .child(i18n::tr_zh_fmt(
+                            "文档内嵌图像 ({{count}} 张)",
+                            &[("count", embed_cnt.as_str())],
+                        )),
                 )
                 .children(embedded_images.iter().enumerate().filter_map(|(i, uri)| {
                     let arc = embed_cache
@@ -1127,5 +1170,13 @@ mod tests {
         let lines: Vec<String> = vec!["fn HelloWorld()".into(), "let x = 1;".into(), "HELLO".into()];
         assert_eq!(find_matching_line_indices(&lines, "hello"), vec![0, 2]);
         assert!(find_matching_line_indices(&lines, "   ").is_empty());
+    }
+
+    #[test]
+    fn markdown_first_strong_bidi_keeps_english_ltr_and_arabic_rtl() {
+        assert!(!text_first_strong_is_rtl("Tools3000 — Lightweight native suite"));
+        assert!(!text_first_strong_is_rtl("1. 中文文档自动左对齐"));
+        assert!(text_first_strong_is_rtl("مرحباً بكم في Tools3000"));
+        assert!(text_first_strong_is_rtl("123 العربية أولاً"));
     }
 }

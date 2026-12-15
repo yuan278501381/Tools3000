@@ -21,6 +21,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
 use crate::assets_icons::lucide_svg;
+use crate::i18n::{self, h_dir, icon_chevron_back, icon_chevron_forward, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{cached_mono_font_family, GpuiPalette};
 use crate::ui_primitives::{R_CARD, R_CHIP, R_CONTROL};
 use crate::views::quicklook::types::{
@@ -51,9 +52,10 @@ where
         // 多 Sheet 标签栏（Excel 模式显示）
         .when(!is_csv && sheets.len() > 1, |col| {
             col.child(
-                h_flex()
+                h_dir()
                     .w_full()
                     .flex_shrink_0()
+                    .flex_wrap()
                     .px(px(12.0))
                     .py(px(6.0))
                     .gap(px(5.0))
@@ -65,7 +67,7 @@ where
                     .children(sheets.iter().enumerate().map(|(i, sh)| {
                         let active = i == active_sheet;
                         let cb = on_select_sheet.clone();
-                        h_flex()
+                        h_dir()
                             .id(SharedString::from(format!("ql-sheet-tab-{i}")))
                             .h(px(26.0))
                             .px(px(10.0))
@@ -88,10 +90,13 @@ where
                     .when(total_sheet_count > sheets.len(), |r| {
                         r.child(
                             div()
-                                .ml(px(6.0))
+                                .px(px(6.0))
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
-                                .child(format!("共 {total_sheet_count} 个工作表")),
+                                .child(i18n::tr_zh_fmt(
+                                    "共 {{count}} 个工作表",
+                                    &[("count", &total_sheet_count.to_string())],
+                                )),
                         )
                     }),
             )
@@ -250,11 +255,14 @@ where
                         .when(total_matched > 260 || sheet.truncated_rows || sheet.truncated_cols, |col| {
                             col.child(
                                 div()
+                                    .w_full()
+                                    .text_start_dir()
                                     .p(px(12.0))
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child(format!(
-                                        "当前已渲染前 260 行（匹配 {total_matched} 行），按 Enter 使用 Excel/WPS 打开完整表格"
+                                    .child(i18n::tr_zh_fmt(
+                                        "当前已渲染前 260 行（匹配 {{count}} 行），按 Enter 使用 Excel/WPS 打开完整表格",
+                                        &[("count", &total_matched.to_string())],
                                     )),
                             )
                         }),
@@ -266,14 +274,16 @@ where
                 .flex()
                 .items_center()
                 .justify_center()
+                .px(px(16.0))
+                .text_center()
                 .text_size(px(crate::typography::TYPE_BODY))
                 .text_color(pal.text_muted)
-                .child("工作簿暂无可预览的单元格数据")
+                .child(i18n::tr_zh("工作簿暂无可预览的单元格数据"))
                 .into_any_element()
         })
 }
 
-/// 渲染 PPTX 幻灯片视图（左缩略导航栏 + 等比主舞台 + 演讲者备注）
+/// 渲染 PPTX 幻灯片视图（缩略导航栏 + 等比主舞台 + 演讲者备注，支持 RTL 镜像）
 pub fn render_presentation_view<FSelectSlide, FToggleNotes>(
     pres: &PresentationData,
     active_slide: usize,
@@ -287,10 +297,10 @@ where
     FToggleNotes: Fn(&mut gpui_kit::App) + Clone + 'static,
 {
     let cur = pres.slides.get(active_slide).or_else(|| pres.slides.first());
-    h_flex()
+    h_dir()
         .size_full()
         .overflow_hidden()
-        // 左侧幻灯片缩略导航栏
+        // 幻灯片缩略导航栏（LTR 靠左 / RTL 靠右）
         .child(
             v_flex()
                 .id("ql-ppt-sidebar")
@@ -300,20 +310,24 @@ where
                 .p(px(10.0))
                 .gap(px(7.0))
                 .bg(pal.surface_elevated)
-                .border_r_1()
+                .border_end_1()
                 .border_color(pal.border_hairline)
                 .overflow_y_scroll()
                 .children(pres.slides.iter().enumerate().map(|(i, sl)| {
                     let active = i == active_slide;
                     let cb = on_select_slide.clone();
                     let title = if sl.title.trim().is_empty() {
-                        format!("幻灯片 {}", sl.slide_number)
+                        i18n::tr_zh_fmt_str(
+                            "幻灯片 {{num}}",
+                            &[("num", &sl.slide_number.to_string())],
+                        )
                     } else {
                         sl.title.clone()
                     };
                     v_flex()
                         .id(SharedString::from(format!("ql-ppt-thumb-{i}")))
                         .w_full()
+                        .items_start_dir()
                         .p(px(8.0))
                         .gap(px(4.0))
                         .rounded(px(R_CONTROL))
@@ -324,7 +338,8 @@ where
                         .hover(|s| s.bg(pal.wash_strong))
                         .on_click(move |_, _, cx| cb(i, cx))
                         .child(
-                            h_flex()
+                            h_dir()
+                                .w_full()
                                 .items_center()
                                 .justify_between()
                                 .child(
@@ -333,7 +348,7 @@ where
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if active { pal.accent_text } else { pal.text_muted })
-                                        .child(format!("#{:02}", sl.slide_number)),
+                                        .child(ltr_isolate(&format!("#{:02}", sl.slide_number))),
                                 )
                                 .when(!sl.images.is_empty(), |r| {
                                     r.child(lucide_svg("image", 11.5).text_color(pal.text_muted))
@@ -341,6 +356,8 @@ where
                         )
                         .child(
                             div()
+                                .w_full()
+                                .text_start_dir()
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
@@ -349,7 +366,7 @@ where
                         )
                 })),
         )
-        // 右侧幻灯片主舞台 + 翻页条 + 备注
+        // 幻灯片主舞台 + 翻页条 + 备注
         .child(
             v_flex()
                 .flex_1()
@@ -379,6 +396,8 @@ where
                                 .when(!slide.title.trim().is_empty(), |card| {
                                     card.child(
                                         div()
+                                            .w_full()
+                                            .text_start_dir()
                                             .pb(px(10.0))
                                             .border_b_1()
                                             .border_color(pal.border_hairline)
@@ -389,7 +408,8 @@ where
                                     )
                                 })
                                 .children(slide.body_blocks.iter().map(|b| {
-                                    h_flex()
+                                    h_dir()
+                                        .w_full()
                                         .gap(px(9.0))
                                         .items_start()
                                         .child(
@@ -404,6 +424,7 @@ where
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
+                                                .text_start_dir()
                                                 .text_size(px(crate::typography::TYPE_BODY))
                                                 .line_height(px(22.0))
                                                 .font_weight(FontWeight::MEDIUM)
@@ -419,7 +440,7 @@ where
                                         .border_color(pal.border_subtle)
                                         .overflow_hidden()
                                         .children(tb.iter().enumerate().map(|(ri, row)| {
-                                            h_flex()
+                                            h_dir()
                                                 .w_full()
                                                 .bg(if ri == 0 {
                                                     pal.surface_elevated
@@ -432,6 +453,7 @@ where
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
+                                                        .text_start_dir()
                                                         .px(px(8.0))
                                                         .py(px(6.0))
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
@@ -468,6 +490,7 @@ where
                                     .mt(px(12.0))
                                     .w_full()
                                     .max_w(px(760.0))
+                                    .items_start_dir()
                                     .p(px(12.0))
                                     .gap(px(5.0))
                                     .rounded(px(R_CARD))
@@ -476,13 +499,17 @@ where
                                     .border_color(pal.border_hairline)
                                     .child(
                                         div()
+                                            .w_full()
+                                            .text_start_dir()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
-                                            .child("演讲者备注"),
+                                            .child(i18n::tr_zh("演讲者备注")),
                                     )
                                     .child(
                                         div()
+                                            .w_full()
+                                            .text_start_dir()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .line_height(px(20.0))
                                             .text_color(pal.text_primary)
@@ -499,7 +526,7 @@ where
                         .justify_center()
                         .text_size(px(crate::typography::TYPE_BODY))
                         .text_color(pal.text_muted)
-                        .child("该演示文稿为空")
+                        .child(i18n::tr_zh("该演示文稿为空"))
                         .into_any_element()
                 })
                 // 底部幻灯片翻页控制栏
@@ -509,22 +536,31 @@ where
                     let notes_cb = on_toggle_notes.clone();
                     let has_notes = cur.map(|s| !s.notes.trim().is_empty()).unwrap_or(false);
                     let total = pres.slides.len();
-                    h_flex()
+                    let slide_counter = ltr_isolate(&format!(
+                        "{} / {}",
+                        (active_slide + 1).min(total),
+                        pres.total_slide_count.max(total)
+                    ));
+                    h_dir()
                         .w_full()
-                        .h(px(38.0))
+                        .min_h(px(38.0))
                         .px(px(16.0))
+                        .py(px(5.0))
                         .flex_shrink_0()
+                        .flex_wrap()
+                        .gap(px(8.0))
                         .bg(pal.surface_elevated)
                         .border_t_1()
                         .border_color(pal.border_hairline)
                         .items_center()
                         .justify_between()
                         .child(
-                            h_flex()
+                            h_dir()
                                 .gap(px(6.0))
                                 .items_center()
+                                .flex_shrink_0()
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .id("ql-ppt-prev")
                                         .h(px(26.0))
                                         .px(px(10.0))
@@ -541,8 +577,18 @@ where
                                                 prev_cb(active_slide - 1, cx);
                                             }
                                         })
-                                        .child(lucide_svg("chevron-left", 13.0).text_color(pal.text_primary))
-                                        .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("上一页")),
+                                        .child(
+                                            lucide_svg(icon_chevron_back(), 13.0)
+                                                .flex_shrink_0()
+                                                .text_color(pal.text_primary),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_color(pal.text_primary)
+                                                .whitespace_nowrap()
+                                                .child(i18n::tr_zh("上一页")),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -551,10 +597,11 @@ where
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_secondary)
-                                        .child(format!("{} / {}", (active_slide + 1).min(total), pres.total_slide_count.max(total))),
+                                        .whitespace_nowrap()
+                                        .child(slide_counter),
                                 )
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .id("ql-ppt-next")
                                         .h(px(26.0))
                                         .px(px(10.0))
@@ -571,14 +618,25 @@ where
                                                 next_cb(active_slide + 1, cx);
                                             }
                                         })
-                                        .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("下一页"))
-                                        .child(lucide_svg("chevron-right", 13.0).text_color(pal.text_primary)),
+                                        .child(
+                                            div()
+                                                .text_size(px(crate::typography::TYPE_CAPTION))
+                                                .text_color(pal.text_primary)
+                                                .whitespace_nowrap()
+                                                .child(i18n::tr_zh("下一页")),
+                                        )
+                                        .child(
+                                            lucide_svg(icon_chevron_forward(), 13.0)
+                                                .flex_shrink_0()
+                                                .text_color(pal.text_primary),
+                                        ),
                                 ),
                         )
                         .when(has_notes, |r| {
                             r.child(
-                                h_flex()
+                                h_dir()
                                     .id("ql-ppt-toggle-notes")
+                                    .flex_shrink_0()
                                     .h(px(26.0))
                                     .px(px(10.0))
                                     .gap(px(5.0))
@@ -589,17 +647,22 @@ where
                                     .border_1()
                                     .border_color(if show_notes { pal.accent_border } else { pal.border_subtle })
                                     .on_click(move |_, _, cx| notes_cb(cx))
-                                    .child(lucide_svg("message-square-text", 12.5).text_color(if show_notes {
-                                        pal.accent_text
-                                    } else {
-                                        pal.text_secondary
-                                    }))
+                                    .child(
+                                        lucide_svg("message-square-text", 12.5)
+                                            .flex_shrink_0()
+                                            .text_color(if show_notes {
+                                                pal.accent_text
+                                            } else {
+                                                pal.text_secondary
+                                            }),
+                                    )
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if show_notes { pal.accent_text } else { pal.text_secondary })
-                                            .child("演讲者备注"),
+                                            .whitespace_nowrap()
+                                            .child(i18n::tr_zh("演讲者备注")),
                                     ),
                             )
                         })
@@ -644,19 +707,21 @@ where
             )
             .child(
                 div()
+                    .text_center()
                     .text_size(px(crate::typography::TYPE_SUBHEAD))
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.text_primary)
-                    .child("此 PDF 文档已启用密码加密保护"),
+                    .child(i18n::tr_zh("此 PDF 文档已启用密码加密保护")),
             )
             .child(
                 div()
+                    .text_center()
                     .text_size(px(crate::typography::TYPE_BODY))
                     .text_color(pal.text_secondary)
-                    .child("请使用系统默认 PDF 阅读器输入密码查看"),
+                    .child(i18n::tr_zh("请使用系统默认 PDF 阅读器输入密码查看")),
             )
             .child(
-                h_flex()
+                h_dir()
                     .id("ql-pdf-locked-open")
                     .h(px(32.0))
                     .px(px(16.0))
@@ -666,13 +731,14 @@ where
                     .cursor_pointer()
                     .bg(pal.accent)
                     .on_click(move |_, _, cx| on_open_default(cx))
-                    .child(lucide_svg("external-link", 13.5).text_color(gpui_kit::white()))
+                    .child(lucide_svg("external-link", 13.5).flex_shrink_0().text_color(gpui_kit::white()))
                     .child(
                         div()
                             .text_size(px(crate::typography::TYPE_BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(gpui_kit::white())
-                            .child("使用外部阅读器打开"),
+                            .whitespace_nowrap()
+                            .child(i18n::tr_zh("使用外部阅读器打开")),
                     ),
             )
             .into_any_element();
@@ -680,6 +746,9 @@ where
 
     let safe_total = total_pages.max(1);
     let cur_idx = active_page.min(safe_total.saturating_sub(1));
+    let cur_page_s = (cur_idx + 1).to_string();
+    let total_pages_s = safe_total.to_string();
+    let zoom_pct_s = format!("{:.0}", pdf_zoom * 100.0);
     let page_w = (760.0 * pdf_zoom.clamp(0.5, 2.5)).round();
     let prev_cb = on_go_page.clone();
     let next_cb = on_go_page.clone();
@@ -691,22 +760,25 @@ where
         .overflow_hidden()
         // 顶部无限页码直跳导航条
         .child(
-            h_flex()
+            h_dir()
                 .w_full()
-                .h(px(38.0))
+                .min_h(px(38.0))
                 .px(px(14.0))
+                .py(px(5.0))
                 .flex_shrink_0()
+                .gap(px(10.0))
                 .bg(pal.surface_elevated)
                 .border_b_1()
                 .border_color(pal.border_hairline)
                 .items_center()
                 .justify_between()
                 .child(
-                    h_flex()
+                    h_dir()
+                        .flex_shrink_0()
                         .gap(px(5.0))
                         .items_center()
                         .child(
-                            h_flex()
+                            h_dir()
                                 .id("ql-pdf-first")
                                 .h(px(25.0))
                                 .px(px(8.0))
@@ -718,10 +790,16 @@ where
                                 .border_color(pal.border_subtle)
                                 .hover(|s| s.bg(pal.wash_strong))
                                 .on_click(move |_, _, cx| first_cb(0, cx))
-                                .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_secondary).child("首页")),
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_color(pal.text_secondary)
+                                        .whitespace_nowrap()
+                                        .child(i18n::tr_zh("首页")),
+                                ),
                         )
                         .child(
-                            h_flex()
+                            h_dir()
                                 .id("ql-pdf-prev")
                                 .h(px(25.0))
                                 .px(px(8.0))
@@ -738,8 +816,18 @@ where
                                         prev_cb(cur_idx - 1, cx);
                                     }
                                 })
-                                .child(lucide_svg("chevron-left", 12.5).text_color(pal.text_primary))
-                                .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("上一页")),
+                                .child(
+                                    lucide_svg(icon_chevron_back(), 12.5)
+                                        .flex_shrink_0()
+                                        .text_color(pal.text_primary),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_color(pal.text_primary)
+                                        .whitespace_nowrap()
+                                        .child(i18n::tr_zh("上一页")),
+                                ),
                         )
                         .child(
                             div()
@@ -748,10 +836,17 @@ where
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.accent_text)
-                                .child(format!("第 {} / {} 页", cur_idx + 1, safe_total)),
+                                .whitespace_nowrap()
+                                .child(i18n::tr_zh_fmt(
+                                    "第 {{page}} / {{total}} 页",
+                                    &[
+                                        ("page", cur_page_s.as_str()),
+                                        ("total", total_pages_s.as_str()),
+                                    ],
+                                )),
                         )
                         .child(
-                            h_flex()
+                            h_dir()
                                 .id("ql-pdf-next")
                                 .h(px(25.0))
                                 .px(px(8.0))
@@ -768,11 +863,21 @@ where
                                         next_cb(cur_idx + 1, cx);
                                     }
                                 })
-                                .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("下一页"))
-                                .child(lucide_svg("chevron-right", 12.5).text_color(pal.text_primary)),
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_color(pal.text_primary)
+                                        .whitespace_nowrap()
+                                        .child(i18n::tr_zh("下一页")),
+                                )
+                                .child(
+                                    lucide_svg(icon_chevron_forward(), 12.5)
+                                        .flex_shrink_0()
+                                        .text_color(pal.text_primary),
+                                ),
                         )
                         .child(
-                            h_flex()
+                            h_dir()
                                 .id("ql-pdf-last")
                                 .h(px(25.0))
                                 .px(px(8.0))
@@ -784,14 +889,26 @@ where
                                 .border_color(pal.border_subtle)
                                 .hover(|s| s.bg(pal.wash_strong))
                                 .on_click(move |_, _, cx| last_cb(safe_total.saturating_sub(1), cx))
-                                .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_secondary).child("末页")),
+                                .child(
+                                    div()
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .text_color(pal.text_secondary)
+                                        .whitespace_nowrap()
+                                        .child(i18n::tr_zh("末页")),
+                                ),
                         ),
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_end_dir()
+                        .truncate()
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .text_color(pal.text_muted)
-                        .child("WinRT 原生矢量渲染 · 支持全页按需加载与 PageUp/PageDown 翻页"),
+                        .child(i18n::tr_zh(
+                            "WinRT 原生矢量渲染 · 支持全页按需加载与 PageUp/PageDown 翻页",
+                        )),
                 ),
         )
         // 中央高清渲染舞台
@@ -824,11 +941,13 @@ where
                                 .font_family(cached_mono_font_family())
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
-                                .child(format!(
-                                    "Page {} / {} · {:.0}%",
-                                    cur_idx + 1,
-                                    safe_total,
-                                    pdf_zoom * 100.0
+                                .child(i18n::tr_zh_fmt(
+                                    "第 {{page}} / {{total}} 页 · {{zoom}}%",
+                                    &[
+                                        ("page", cur_page_s.as_str()),
+                                        ("total", total_pages_s.as_str()),
+                                        ("zoom", zoom_pct_s.as_str()),
+                                    ],
                                 )),
                         )
                         .into_any_element()
@@ -846,18 +965,26 @@ where
                         .child(lucide_svg("loader-circle", 24.0).text_color(pal.accent_text))
                         .child(
                             div()
+                                .text_center()
+                                .px(px(16.0))
                                 .text_size(px(crate::typography::TYPE_BODY))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_secondary)
-                                .child(format!("正在按需高清渲染第 {} 页…", cur_idx + 1)),
+                                .child(i18n::tr_zh_fmt(
+                                    "正在按需高清渲染第 {{page}} 页…",
+                                    &[("page", cur_page_s.as_str())],
+                                )),
                         )
                         .into_any_element()
                 } else {
                     div()
                         .p(px(24.0))
+                        .text_center()
                         .text_size(px(crate::typography::TYPE_BODY))
                         .text_color(pal.text_muted)
-                        .child("该 PDF 页暂无法光栅化，请按 Enter 使用系统默认阅读器查看")
+                        .child(i18n::tr_zh(
+                            "该 PDF 页暂无法光栅化，请按 Enter 使用系统默认阅读器查看",
+                        ))
                         .into_any_element()
                 }),
         )

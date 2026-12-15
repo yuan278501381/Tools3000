@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, hsla, point, px, Context, FontWeight, InteractiveElement as _, IntoElement,
@@ -26,6 +26,7 @@ use tools3000_ipc_client::call_rpc;
 
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
+use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{
     flat_divider, floating_shadows, segmented_item, segmented_track, R_CARD, R_CONTROL,
@@ -56,6 +57,7 @@ pub struct CategoryReorderDrag {
     pub target_movable_slot: usize,
     pub track_origin_x: f32,
     pub track_origin_y: f32,
+    pub track_width: f32,
     pub scroll_x: f32,
     pub movable_edges: Vec<f32>,
 }
@@ -84,23 +86,52 @@ pub struct ContentScanPausedState {
 
 /// 5-Tab 浮动搜索设置面板页签定义（SSOT）
 pub const PREFS_POPOVER_TABS: &[(&str, &str, &str)] = &[
-    ("view", "视图与排序", "sliders-horizontal"),
-    ("web", "网页搜索", "globe"),
-    ("index", "索引与排除", "hard-drive"),
-    ("bookmarks", "书签来源", "bookmark"),
-    ("formats", "全文格式", "file-text"),
+    ("view", "view", "sliders-horizontal"),
+    ("web", "web", "globe"),
+    ("index", "index", "hard-drive"),
+    ("bookmarks", "bookmarks", "bookmark"),
+    ("formats", "formats", "file-text"),
 ];
+
+fn prefs_popover_tab_label(tid: &str) -> SharedString {
+    match tid {
+        "view" => i18n::tr_zh("视图与排序"),
+        "web" => i18n::tr_zh("网页搜索"),
+        "index" => i18n::tr_zh("索引与排除"),
+        "bookmarks" => i18n::tr_zh("书签来源"),
+        "formats" => i18n::tr_zh("全文格式"),
+        _ => i18n::tr_zh(tid),
+    }
+}
+
+pub(super) fn localized_category_label(cat_id: &str, fallback_zh: &str) -> SharedString {
+    match cat_id {
+        "all" => i18n::t("search.catAll"),
+        "app" => i18n::t("search.catApps"),
+        "bookmark" => i18n::t("search.catBookmarks"),
+        "system" => i18n::tr_zh("系统"),
+        "content" => i18n::t("search.catContent"),
+        "folder" => i18n::t("search.catFolders"),
+        "doc" => i18n::t("search.catDocs"),
+        "image" => i18n::t("search.catImages"),
+        "code" => i18n::t("search.catCode"),
+        "video" => i18n::t("search.catVideos"),
+        "audio" => i18n::t("search.catAudio"),
+        "archive" => i18n::t("search.catArchives"),
+        _ => i18n::tr_zh(fallback_zh),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxCompletionItem {
     pub insert_text: String,
     pub display_token: String,
-    pub desc: &'static str,
+    pub desc: SharedString,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxCompletionState {
-    pub header: &'static str,
+    pub header: SharedString,
     pub token_start_byte: usize,
     pub items: Vec<SyntaxCompletionItem>,
 }
@@ -130,47 +161,47 @@ pub fn compute_syntax_completions(raw_query: &str) -> Option<SyntaxCompletionSta
 
     // 1. 裸 `:` 弹出高频算子速选菜单
     if op_lower.is_empty() && val_lower.is_empty() {
-        let ops: &[(&str, &str)] = &[
-            ("dm:", "修改日期 (today/lastweek/past7days)"),
-            ("dc:", "创建日期 (today/thismonth/2026)"),
-            ("size:", "文件体积 (>10mb/large/gigantic)"),
-            ("ext:", "扩展名过滤 (pdf;docx;xlsx)"),
-            ("content:", "穿透正文内容检索"),
-            ("path:", "完整路径匹配"),
-            ("depth:", "目录层级 (<=3 / >=5)"),
-            ("empty:", "空文件或空文件夹"),
-            ("wfn:", "精确完整文件名"),
-            ("ww:", "完整单词匹配"),
+        let ops: &[(&str, SharedString)] = &[
+            ("dm:", i18n::tr_zh("修改日期 (today/lastweek/past7days)")),
+            ("dc:", i18n::tr_zh("创建日期 (today/thismonth/2026)")),
+            ("size:", i18n::tr_zh("文件体积 (>10mb/large/gigantic)")),
+            ("ext:", i18n::tr_zh("扩展名过滤 (pdf;docx;xlsx)")),
+            ("content:", i18n::tr_zh("穿透正文内容检索")),
+            ("path:", i18n::tr_zh("完整路径匹配")),
+            ("depth:", i18n::tr_zh("目录层级 (<=3 / >=5)")),
+            ("empty:", i18n::tr_zh("空文件或空文件夹")),
+            ("wfn:", i18n::tr_zh("精确完整文件名")),
+            ("ww:", i18n::tr_zh("完整单词匹配")),
         ];
         return Some(SyntaxCompletionState {
-            header: "快捷筛选算子 · Tab 填入",
+            header: i18n::tr_zh("快捷筛选算子 · Tab 填入"),
             token_start_byte,
             items: ops
                 .iter()
-                .map(|&(op, desc)| SyntaxCompletionItem {
+                .map(|(op, desc)| SyntaxCompletionItem {
                     insert_text: format!("{neg_prefix}{op}"),
                     display_token: format!("{neg_prefix}{op}"),
-                    desc,
+                    desc: desc.clone(),
                 })
                 .collect(),
         });
     }
 
-    let make_state = |header: &'static str,
+    let make_state = |header: SharedString,
                       canonical_op: &str,
-                      candidates: &[(&str, &'static str)],
+                      candidates: &[(&str, SharedString)],
                       append_space: bool|
      -> Option<SyntaxCompletionState> {
         let filtered: Vec<SyntaxCompletionItem> = candidates
             .iter()
-            .filter(|&&(cand, _)| {
+            .filter(|(cand, _)| {
                 let c_low = cand.to_ascii_lowercase();
                 val_lower.is_empty()
                     || (c_low.starts_with(&val_lower) && c_low != val_lower)
                     || (val_lower.len() >= 2 && c_low.contains(&val_lower) && c_low != val_lower)
             })
             .take(8)
-            .map(|&(cand, desc)| {
+            .map(|(cand, desc)| {
                 let trailing = if append_space && !cand.ends_with('-') && !cand.ends_with('>') && !cand.ends_with('<') {
                     " "
                 } else {
@@ -179,7 +210,7 @@ pub fn compute_syntax_completions(raw_query: &str) -> Option<SyntaxCompletionSta
                 SyntaxCompletionItem {
                     insert_text: format!("{neg_prefix}{canonical_op}:{cand}{trailing}"),
                     display_token: format!("{canonical_op}:{cand}"),
-                    desc,
+                    desc: desc.clone(),
                 }
             })
             .collect();
@@ -202,19 +233,19 @@ pub fn compute_syntax_completions(raw_query: &str) -> Option<SyntaxCompletionSta
                 "dm"
             };
             make_state(
-                "修改日期快速预设 · Tab 填入",
+                i18n::tr_zh("修改日期快速预设 · Tab 填入"),
                 canonical,
                 &[
-                    ("today", "今天"),
-                    ("yesterday", "昨天"),
-                    ("thisweek", "本周"),
-                    ("lastweek", "上周"),
-                    ("past7days", "近 7 天"),
-                    ("thismonth", "本月"),
-                    ("lastmonth", "上月"),
-                    ("past30days", "近 30 天"),
-                    ("thisyear", "今年"),
-                    ("lastyear", "去年"),
+                    ("today", i18n::tr_zh("今天")),
+                    ("yesterday", i18n::tr_zh("昨天")),
+                    ("thisweek", i18n::tr_zh("本周")),
+                    ("lastweek", i18n::tr_zh("上周")),
+                    ("past7days", i18n::tr_zh("近 7 天")),
+                    ("thismonth", i18n::tr_zh("本月")),
+                    ("lastmonth", i18n::tr_zh("上月")),
+                    ("past30days", i18n::tr_zh("近 30 天")),
+                    ("thisyear", i18n::tr_zh("今年")),
+                    ("lastyear", i18n::tr_zh("去年")),
                 ],
                 true,
             )
@@ -222,17 +253,17 @@ pub fn compute_syntax_completions(raw_query: &str) -> Option<SyntaxCompletionSta
         "dc" | "created" | "datecreated" | "创建日期" => {
             let canonical = if op_lower == "创建日期" { "创建日期" } else { "dc" };
             make_state(
-                "创建日期快速预设 · Tab 填入",
+                i18n::tr_zh("创建日期快速预设 · Tab 填入"),
                 canonical,
                 &[
-                    ("today", "今天创建"),
-                    ("yesterday", "昨天创建"),
-                    ("thisweek", "本周创建"),
-                    ("lastweek", "上周创建"),
-                    ("past7days", "近 7 天"),
-                    ("thismonth", "本月创建"),
-                    ("lastmonth", "上月创建"),
-                    ("thisyear", "今年创建"),
+                    ("today", i18n::tr_zh("今天创建")),
+                    ("yesterday", i18n::tr_zh("昨天创建")),
+                    ("thisweek", i18n::tr_zh("本周创建")),
+                    ("lastweek", i18n::tr_zh("上周创建")),
+                    ("past7days", i18n::tr_zh("近 7 天")),
+                    ("thismonth", i18n::tr_zh("本月创建")),
+                    ("lastmonth", i18n::tr_zh("上月创建")),
+                    ("thisyear", i18n::tr_zh("今年创建")),
                 ],
                 true,
             )
@@ -240,19 +271,19 @@ pub fn compute_syntax_completions(raw_query: &str) -> Option<SyntaxCompletionSta
         "size" | "大小" => {
             let canonical = if op_lower == "大小" { "大小" } else { "size" };
             make_state(
-                "体积筛选预设 · Tab 填入",
+                i18n::tr_zh("体积筛选预设 · Tab 填入"),
                 canonical,
                 &[
-                    (">100mb", "超大 >100MB"),
-                    (">10mb", "大文件 >10MB"),
-                    (">1mb", ">1MB"),
-                    ("<100kb", "小文件 <100KB"),
-                    ("1mb..50mb", "1~50MB 区间"),
-                    ("gigantic", "特大 >128MB"),
-                    ("huge", "极大 16~128MB"),
-                    ("large", "大 1~16MB"),
-                    ("medium", "中 100KB~1MB"),
-                    ("empty", "0 字节空文件"),
+                    (">100mb", i18n::tr_zh("超大 >100MB")),
+                    (">10mb", i18n::tr_zh("大文件 >10MB")),
+                    (">1mb", i18n::ltr_isolate(">1MB")),
+                    ("<100kb", i18n::tr_zh("小文件 <100KB")),
+                    ("1mb..50mb", i18n::tr_zh("1~50MB 区间")),
+                    ("gigantic", i18n::tr_zh("特大 >128MB")),
+                    ("huge", i18n::tr_zh("极大 16~128MB")),
+                    ("large", i18n::tr_zh("大 1~16MB")),
+                    ("medium", i18n::tr_zh("中 100KB~1MB")),
+                    ("empty", i18n::tr_zh("0 字节空文件")),
                 ],
                 true,
             )
@@ -260,41 +291,41 @@ pub fn compute_syntax_completions(raw_query: &str) -> Option<SyntaxCompletionSta
         "ext" | "extension" | "后缀" => {
             let canonical = if op_lower == "后缀" { "后缀" } else { "ext" };
             make_state(
-                "常用扩展名组合 · Tab 填入",
+                i18n::tr_zh("常用扩展名组合 · Tab 填入"),
                 canonical,
                 &[
-                    ("pdf", "PDF 文档"),
-                    ("docx;doc;wps", "Word / WPS"),
-                    ("xlsx;xls;csv", "Excel / 表格"),
-                    ("pptx;ppt", "PPT 演示"),
-                    ("png;jpg;webp", "常用图片"),
-                    ("rs;cpp;ts;py", "源代码"),
-                    ("zip;7z;rar", "压缩包"),
-                    ("mp4;mkv;mov", "视频文件"),
+                    ("pdf", i18n::tr_zh("PDF 文档")),
+                    ("docx;doc;wps", SharedString::from("Word / WPS")),
+                    ("xlsx;xls;csv", i18n::tr_zh("Excel / 表格")),
+                    ("pptx;ppt", i18n::tr_zh("PPT 演示")),
+                    ("png;jpg;webp", i18n::tr_zh("常用图片")),
+                    ("rs;cpp;ts;py", i18n::tr_zh("源代码")),
+                    ("zip;7z;rar", i18n::tr_zh("压缩包")),
+                    ("mp4;mkv;mov", i18n::tr_zh("视频文件")),
                 ],
                 true,
             )
         }
         "depth" | "parents" => make_state(
-            "目录层级深度 · Tab 填入",
+            i18n::tr_zh("目录层级深度 · Tab 填入"),
             raw_op.trim_start_matches('!'),
             &[
-                ("<=2", "根目录 2 层内"),
-                ("<=3", "浅层 <=3 层"),
-                ("=1", "磁盘根目录直属"),
-                (">=5", "深层目录 >=5 层"),
-                ("2..4", "第 2~4 层"),
+                ("<=2", i18n::tr_zh("根目录 2 层内")),
+                ("<=3", i18n::tr_zh("浅层 <=3 层")),
+                ("=1", i18n::tr_zh("磁盘根目录直属")),
+                (">=5", i18n::tr_zh("深层目录 >=5 层")),
+                ("2..4", i18n::tr_zh("第 2~4 层")),
             ],
             true,
         ),
         "len" => make_state(
-            "文件名字符长度 · Tab 填入",
+            i18n::tr_zh("文件名字符长度 · Tab 填入"),
             "len",
             &[
-                (">30", "超长文件名 >30"),
-                (">16", "较长文件名 >16"),
-                ("<=8", "短文件名 <=8"),
-                ("4..12", "4~12 字符区间"),
+                (">30", i18n::tr_zh("超长文件名 >30")),
+                (">16", i18n::tr_zh("较长文件名 >16")),
+                ("<=8", i18n::tr_zh("短文件名 <=8")),
+                ("4..12", i18n::tr_zh("4~12 字符区间")),
             ],
             true,
         ),
@@ -320,7 +351,7 @@ pub fn apply_syntax_completion_to_query(
 pub const CONTENT_FORMAT_GROUPS: &[(&str, &str, &str, &[&str])] = &[
     (
         "code",
-        "代码与脚本",
+        "search.catCode",
         "code",
         &[
             "cpp", "cc", "cxx", "c", "h", "hpp", "hxx", "inl", "cs",
@@ -336,7 +367,7 @@ pub const CONTENT_FORMAT_GROUPS: &[(&str, &str, &str, &[&str])] = &[
     ),
     (
         "docs",
-        "办公与文档",
+        "search.catDocs",
         "file-text",
         &[
             "doc", "dot", "docx", "docm", "dotx", "wps", "wpt", "odt", "rtf",
@@ -348,7 +379,7 @@ pub const CONTENT_FORMAT_GROUPS: &[(&str, &str, &str, &[&str])] = &[
     ),
     (
         "config",
-        "配置与数据",
+        "search.catConfig",
         "sliders-horizontal",
         &[
             "json", "jsonc", "json5", "yaml", "yml", "toml", "xml", "xaml",
@@ -359,7 +390,7 @@ pub const CONTENT_FORMAT_GROUPS: &[(&str, &str, &str, &[&str])] = &[
     ),
     (
         "design",
-        "图纸与设计",
+        "search.catDesign",
         "palette",
         &["dxf", "dwg", "psd", "ai", "cdr", "xmind", "svg"],
     ),
@@ -398,13 +429,33 @@ pub fn reorder_category_order_list(
 }
 
 pub fn estimate_category_pill_width(label: &str) -> f32 {
-    // 图标 13 + 间距 5 + 左右内边距 18 + 每汉字约 12.5px
-    36.0 + (label.chars().count() as f32) * 12.5
+    // 图标 13 + 间距 5 + 左右内边距 18 + 多语言字符宽度自适应估算（CJK 12.5px / 拉丁·阿文·西里尔 7.5~8px）
+    let text_w: f32 = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii() || ('\u{0600}'..='\u{06FF}').contains(&c) {
+                7.5
+            } else if ('\u{0400}'..='\u{052F}').contains(&c) {
+                8.0
+            } else {
+                12.5
+            }
+        })
+        .sum();
+    36.0 + text_w
 }
 
 pub fn format_compact_count_zh(n: u64) -> String {
-    if n >= 100_000 {
-        format!("{:.1}万", (n as f64) / 10_000.0)
+    if i18n::locale_code().starts_with("zh") {
+        if n >= 100_000 {
+            format!("{:.1}万", (n as f64) / 10_000.0)
+        } else {
+            format_thousands_u64(n)
+        }
+    } else if n >= 1_000_000 {
+        format!("{:.1}M", (n as f64) / 1_000_000.0)
+    } else if n >= 100_000 {
+        format!("{:.0}K", (n as f64) / 1_000.0)
     } else {
         format_thousands_u64(n)
     }
@@ -418,6 +469,7 @@ impl SearchAppView {
         spec: CategorySpec,
         start_x: f32,
         start_y: f32,
+        track_width: f32,
         cx: &mut Context<Self>,
     ) {
         if spec.id == "all" {
@@ -429,13 +481,15 @@ impl SearchAppView {
             return;
         };
 
-        // 估算所有可移动分类在轨道坐标系内的边界前缀和（固定「全部」+ 分隔线宽 ≈ 72px）
-        let pinned_w = estimate_category_pill_width("全部") + 11.0;
+        // 估算所有可移动分类在轨道坐标系内的边界前缀和（按当前语言实际译文宽度估算）
+        let pinned_label = localized_category_label("all", "全部");
+        let pinned_w = estimate_category_pill_width(pinned_label.as_ref()) + 11.0;
         let mut edges = Vec::with_capacity(movable.len() + 1);
         let mut acc = pinned_w;
         edges.push(acc);
         for c in &movable {
-            acc += estimate_category_pill_width(c.label) + 3.0;
+            let lbl = localized_category_label(c.id, c.label);
+            acc += estimate_category_pill_width(lbl.as_ref()) + 3.0;
             edges.push(acc);
         }
 
@@ -461,6 +515,7 @@ impl SearchAppView {
             } else {
                 86.0
             },
+            track_width: track_width.max(160.0),
             scroll_x: self.cat_scroll_x,
             movable_edges: edges,
         });
@@ -488,8 +543,12 @@ impl SearchAppView {
         if drag.active {
             drag.current_x = cur_x;
             drag.current_y = cur_y;
-            let content_x = cur_x - drag.track_origin_x + drag.scroll_x;
-            // 拖至左侧固定区（「全部」）上方时智能磁吸到可移动首位 (slot 0)
+            let content_x = if is_rtl() {
+                (drag.track_origin_x + drag.track_width) - cur_x + drag.scroll_x
+            } else {
+                cur_x - drag.track_origin_x + drag.scroll_x
+            };
+            // 拖至起始固定区（「全部」）上方时智能磁吸到可移动首位 (slot 0)
             drag.target_movable_slot =
                 super::search_table::compute_reorder_target_slot(content_x, &drag.movable_edges);
             cx.notify();
@@ -521,7 +580,11 @@ impl SearchAppView {
             self.save_settings_patch(json!({
                 "uiPreferences": { "categoryOrder": next_order }
             }));
-            self.action_notice = Some(format!("已调整分类顺序：「{}」", drag.cat_label));
+            let cat_disp = localized_category_label(drag.cat_id, drag.cat_label);
+            self.action_notice = Some(i18n::tr_zh_fmt_str(
+                "已调整分类顺序：「{{name}}」",
+                &[("name", cat_disp.as_ref())],
+            ));
         }
         cx.notify();
     }
@@ -539,7 +602,11 @@ impl SearchAppView {
         self.save_settings_patch(json!({
             "uiPreferences": { "categoryOrder": default_order }
         }));
-        self.action_notice = Some("已恢复默认分类顺序".into());
+        self.action_notice = Some(i18n::t_or_str(
+            "search.toastCategoryOrderReset",
+            "已恢复默认分类顺序",
+            "Default category order restored",
+        ));
         cx.notify();
     }
 
@@ -551,10 +618,11 @@ impl SearchAppView {
     ) -> impl IntoElement {
         let vp_w: f32 = window.viewport_size().width.into();
         let ghost = self.cat_reorder_drag.as_ref().filter(|d| d.active).map(|d| {
-            let pill_w = estimate_category_pill_width(d.cat_label).max(74.0);
+            let disp_label = localized_category_label(d.cat_id, d.cat_label);
+            let pill_w = estimate_category_pill_width(disp_label.as_ref()).max(74.0);
             let left_x = (d.current_x - pill_w * 0.5).clamp(8.0, (vp_w - pill_w - 8.0).max(8.0));
             let top_y = (d.track_origin_y - 2.0).max(40.0);
-            h_flex()
+            h_dir()
                 .absolute()
                 .left(px(left_x))
                 .top(px(top_y))
@@ -573,7 +641,7 @@ impl SearchAppView {
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
-                        .child(d.cat_label),
+                        .child(disp_label),
                 )
         });
 
@@ -639,7 +707,8 @@ impl SearchAppView {
                     .absolute()
                     .left(px(menu.x))
                     .top(px(menu.y))
-                    .w(px(196.0))
+                    .min_w(px(210.0))
+                    .max_w(px(290.0))
                     .p(px(5.0))
                     .rounded(px(R_OVERLAY))
                     .bg(pal.popover_bg)
@@ -654,14 +723,16 @@ impl SearchAppView {
                             .py(px(4.0))
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
-                            .child("除「全部」外均可直接拖拽排序"),
+                            .text_start_dir()
+                            .child(i18n::tr_zh("除「全部」外均可直接拖拽排序")),
                     )
                     .child(flat_divider(pal))
                     .child(
-                        h_flex()
+                        h_dir()
                             .id("cat-ctx-reset-order")
-                            .h(px(28.0))
+                            .min_h(px(28.0))
                             .px(px(9.0))
+                            .py(px(4.0))
                             .gap(px(8.0))
                             .rounded(px(R_CONTROL))
                             .items_center()
@@ -673,10 +744,18 @@ impl SearchAppView {
                             .child(lucide_svg("rotate-ccw", 12.5).text_color(pal.text_secondary))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_primary)
-                                    .child("恢复默认分类顺序"),
+                                    .text_start_dir()
+                                    .truncate()
+                                    .child(i18n::t_or(
+                                        "search.resetCategoryOrder",
+                                        "恢复默认分类顺序",
+                                        "Reset category order",
+                                    )),
                             ),
                     ),
             )
@@ -704,24 +783,27 @@ impl SearchAppView {
             .filter(|c| c.id != "all")
             .collect();
 
+        let rtl = is_rtl();
         let show_sort_chip = self.settings.sort_field != "relevance";
         let show_on_demand_content_btn = !self.query.trim().is_empty()
             && !self.searching
             && self.calc_result.is_none()
             && !super::is_effective_content_search(&self.query, self.category, self.search_mode)
             && !super::is_local_only_prefix_query(&self.query, self.category);
-        let right_reserve = (if show_sort_chip { 320.0 } else { 225.0 })
-            + if show_on_demand_content_btn { 82.0 } else { 0.0 };
-        let track_w = (vp_w - 32.0 - right_reserve).max(260.0);
+        let right_reserve = (if show_sort_chip { 350.0 } else { 255.0 })
+            + if show_on_demand_content_btn { 96.0 } else { 0.0 };
+        let track_w = (vp_w - 32.0 - right_reserve).max(240.0);
 
-        let mut content_w = estimate_category_pill_width("全部") + 14.0;
+        let pinned_label_all = localized_category_label("all", "全部");
+        let mut content_w = estimate_category_pill_width(pinned_label_all.as_ref()) + 14.0;
         for c in &movable_cats {
-            content_w += estimate_category_pill_width(c.label) + 3.0;
+            let lbl = localized_category_label(c.id, c.label);
+            content_w += estimate_category_pill_width(lbl.as_ref()) + 3.0;
         }
         let max_cat_scroll = (content_w - track_w).max(0.0);
         self.cat_scroll_x = self.cat_scroll_x.clamp(0.0, max_cat_scroll);
-        let can_scroll_left = self.cat_scroll_x > 2.0;
-        let can_scroll_right = max_cat_scroll > 2.0 && self.cat_scroll_x < max_cat_scroll - 2.0;
+        let can_scroll_start = self.cat_scroll_x > 2.0;
+        let can_scroll_end = max_cat_scroll > 2.0 && self.cat_scroll_x < max_cat_scroll - 2.0;
 
         let active_drag = self.cat_reorder_drag.as_ref().filter(|d| d.active);
         let drag_src_id = active_drag.map(|d| d.cat_id);
@@ -746,7 +828,7 @@ impl SearchAppView {
             "↓"
         };
 
-        h_flex()
+        h_dir()
             .w_full()
             .h(px(40.0))
             .px(px(14.0))
@@ -762,7 +844,7 @@ impl SearchAppView {
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     let vp = window.viewport_size();
                     let x = f32::from(ev.position.x)
-                        .min((f32::from(vp.width) - 208.0).max(10.0))
+                        .min((f32::from(vp.width) - 260.0).max(10.0))
                         .max(10.0);
                     let y = f32::from(ev.position.y)
                         .min((f32::from(vp.height) - 96.0).max(40.0))
@@ -774,15 +856,15 @@ impl SearchAppView {
                     cx.notify();
                 }),
             )
-            // 左侧：单行分类轨道 + 溢出左右微晶滚动按钮
+            // 起始侧：单行分类轨道 + 溢出逻辑起止微晶滚动按钮
             .child(
-                h_flex()
+                h_dir()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .items_center()
                     .gap(px(3.0))
-                    .when(can_scroll_left, |row| {
+                    .when(can_scroll_start, |row| {
                         row.child(
                             div()
                                 .id("cat-scroll-left")
@@ -802,7 +884,13 @@ impl SearchAppView {
                                     this.cat_scroll_x = (this.cat_scroll_x - 160.0).max(0.0);
                                     cx.notify();
                                 }))
-                                .child(lucide_svg("chevron-left", 12.0).text_color(pal.text_secondary)),
+                                .child(
+                                    lucide_svg(
+                                        if rtl { "chevron-right" } else { "chevron-left" },
+                                        12.0,
+                                    )
+                                    .text_color(pal.text_secondary),
+                                ),
                         )
                     })
                     .child(
@@ -853,17 +941,18 @@ impl SearchAppView {
                                 .inset_0(),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .relative()
                                     .h_full()
-                                    .ml(px(-self.cat_scroll_x))
+                                    .when(!rtl, |el| el.ml(px(-self.cat_scroll_x)))
+                                    .when(rtl, |el| el.mr(px(-self.cat_scroll_x)))
                                     .items_center()
                                     .gap(px(3.0))
-                                    // 1) 左侧固定「全部」
+                                    // 1) 起始侧固定「全部」
                                     .when_some(pinned_cat, |row, cat| {
                                         let active = self.category == cat.id;
                                         row.child(
-                                            h_flex()
+                                            h_dir()
                                                 .id("cat-pill-all")
                                                 .flex_shrink_0()
                                                 .h(px(27.0))
@@ -905,7 +994,7 @@ impl SearchAppView {
                                                         } else {
                                                             pal.text_secondary
                                                         })
-                                                        .child(cat.label),
+                                                        .child(localized_category_label(cat.id, cat.label)),
                                                 ),
                                         )
                                     })
@@ -918,21 +1007,21 @@ impl SearchAppView {
                                             .flex_shrink_0()
                                             .bg(pal.border_hairline),
                                     )
-                                    // 2) 右侧 11 个可自由拖拽重排分类（含「系统」）
+                                    // 2) 11 个可自由拖拽重排分类（含「系统」）
                                     .children(movable_cats.into_iter().map(|cat| {
                                         let active = self.category == cat.id;
                                         let dragging_self = drag_src_id == Some(cat.id);
                                         let is_content_active = active && cat.id == "content";
                                         let label_txt = if is_content_active {
                                             match self.content_sub_scope {
-                                                Some("doc") => "全文 · 文档",
-                                                Some("code") => "全文 · 代码",
-                                                _ => cat.label,
+                                                Some("doc") => i18n::tr_zh("全文 · 文档"),
+                                                Some("code") => i18n::tr_zh("全文 · 代码"),
+                                                _ => localized_category_label(cat.id, cat.label),
                                             }
                                         } else {
-                                            cat.label
+                                            localized_category_label(cat.id, cat.label)
                                         };
-                                        h_flex()
+                                        h_dir()
                                             .id(SharedString::from(format!("cat-pill-{}", cat.id)))
                                             .flex_shrink_0()
                                             .h(px(27.0))
@@ -970,6 +1059,7 @@ impl SearchAppView {
                                                         cat,
                                                         f32::from(ev.position.x),
                                                         f32::from(ev.position.y),
+                                                        track_w,
                                                         cx,
                                                     );
                                                 }),
@@ -1006,7 +1096,8 @@ impl SearchAppView {
                                                 .absolute()
                                                 .top(px(6.0))
                                                 .bottom(px(6.0))
-                                                .left(px((ix - 1.5).max(0.0)))
+                                                .when(!rtl, |d| d.left(px((ix - 1.5).max(0.0))))
+                                                .when(rtl, |d| d.right(px((ix - 1.5).max(0.0))))
                                                 .w(px(2.5))
                                                 .rounded(px(99.0))
                                                 .bg(pal.accent),
@@ -1014,7 +1105,7 @@ impl SearchAppView {
                                     }),
                             ),
                     )
-                    .when(can_scroll_right, |row| {
+                    .when(can_scroll_end, |row| {
                         row.child(
                             div()
                                 .id("cat-scroll-right")
@@ -1035,19 +1126,22 @@ impl SearchAppView {
                                         (this.cat_scroll_x + 160.0).min(max_cat_scroll);
                                     cx.notify();
                                 }))
-                                .child(lucide_svg("chevron-right", 12.0).text_color(pal.text_secondary)),
+                                .child(
+                                    lucide_svg(icon_chevron_forward(), 12.0)
+                                        .text_color(pal.text_secondary),
+                                ),
                         )
                     }),
             )
-            // 右侧（对齐旧版图 2）：按需「搜正文」一键穿透 + 排序复位胶囊 + 绿点命中数统计 + 一键导出 CSV 按钮
+            // 逻辑末端：按需「搜正文」一键穿透 + 排序复位胶囊 + 绿点命中数统计 + 一键导出 CSV 按钮
             .child(
-                h_flex()
+                h_dir()
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(7.0))
                     .when(show_on_demand_content_btn, |r| {
                         r.child(
-                            h_flex()
+                            h_dir()
                                 .id("cat-bar-search-content-now")
                                 .h(px(24.0))
                                 .px(px(8.0))
@@ -1060,9 +1154,9 @@ impl SearchAppView {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(pal.accent_soft).border_color(pal.accent_border))
                                 .tooltip(|w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
+                                    gpui_kit::component::tooltip::Tooltip::new(i18n::tr_zh(
                                         "仅本次按需穿透检索文件内容（默认仅极速搜文件名）",
-                                    )
+                                    ))
                                     .build(w, cx)
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1074,13 +1168,13 @@ impl SearchAppView {
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
-                                        .child("搜正文"),
+                                        .child(i18n::tr_zh("搜正文")),
                                 ),
                         )
                     })
                     .when(show_sort_chip, |r| {
                         r.child(
-                            h_flex()
+                            h_dir()
                                 .id("cat-bar-sort-reset")
                                 .h(px(24.0))
                                 .px(px(8.0))
@@ -1096,27 +1190,37 @@ impl SearchAppView {
                                 }))
                                 .child(
                                     div()
+                                        .max_w(px(140.0))
+                                        .truncate()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.accent_text)
-                                        .child(format!("排序: {sort_label} {sort_dir_sym}")),
+                                        .child(i18n::tr_zh_fmt(
+                                            "排序: {{label}} {{dir}}",
+                                            &[("label", sort_label.as_str()), ("dir", sort_dir_sym)],
+                                        )),
                                 )
                                 .child(lucide_svg("x", 11.0).text_color(pal.accent_text)),
                         )
                     })
                     .when(results_len > 0, |r| {
+                        let count_s = format_thousands_u64(results_len as u64);
+                        let ms_s = self.elapsed_ms.to_string();
                         let summary = if total_indexed > 0 {
-                            format!(
-                                "{} / 总计 {} · {}ms",
-                                format_thousands_u64(results_len as u64),
-                                format_compact_count_zh(total_indexed),
-                                self.elapsed_ms
+                            let total_s = format_compact_count_zh(total_indexed);
+                            i18n::tr_zh_fmt(
+                                "{{count}} / 总计 {{total}} · {{ms}}ms",
+                                &[("count", &count_s), ("total", &total_s), ("ms", &ms_s)],
                             )
                         } else {
-                            format!("{} 项 · {}ms", format_thousands_u64(results_len as u64), self.elapsed_ms)
+                            i18n::tr_zh_fmt(
+                                "{{count}} 项 · {{ms}}ms",
+                                &[("count", &count_s), ("ms", &ms_s)],
+                            )
                         };
+                        let csv_count = format_compact_count_zh(results_len as u64);
                         r.child(
-                            h_flex()
+                            h_dir()
                                 .gap(px(5.0))
                                 .items_center()
                                 .child(div().size(px(6.0)).rounded(px(99.0)).bg(pal.success))
@@ -1130,7 +1234,7 @@ impl SearchAppView {
                                 ),
                         )
                         .child(
-                            h_flex()
+                            h_dir()
                                 .id("cat-bar-export-csv")
                                 .h(px(25.0))
                                 .px(px(8.0))
@@ -1151,10 +1255,7 @@ impl SearchAppView {
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
-                                        .child(format!(
-                                            "导出 CSV ({})",
-                                            format_compact_count_zh(results_len as u64)
-                                        )),
+                                        .child(i18n::tf("search.exportCsvBtn", &[("count", &csv_count)])),
                                 ),
                         )
                     }),
@@ -1169,10 +1270,16 @@ impl SearchAppView {
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        h_flex()
+        let scanned_s = format_thousands_u64(paused.scanned);
+        let total_s = format_thousands_u64(paused.total);
+        let reason_localized = i18n::tr_zh_str(&paused.reason);
+        h_dir()
             .w_full()
-            .h(px(34.0))
+            .min_h(px(34.0))
             .px(px(14.0))
+            .py(px(4.0))
+            .gap(px(8.0))
+            .flex_wrap()
             .flex_shrink_0()
             .items_center()
             .justify_between()
@@ -1180,31 +1287,38 @@ impl SearchAppView {
             .border_t_1()
             .border_color(pal.accent_border)
             .child(
-                h_flex()
+                h_dir()
+                    .flex_1()
                     .gap(px(8.0))
                     .items_center()
                     .min_w_0()
                     .child(lucide_svg("pause", 13.0).text_color(pal.accent_text))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_primary)
+                            .text_start_dir()
                             .truncate()
-                            .child(format!(
-                                "全文深度扫描已暂停（{} · 已扫 {}/{} 候选文件，当前结果仍可随时操作）",
-                                paused.reason,
-                                format_thousands_u64(paused.scanned),
-                                format_thousands_u64(paused.total)
+                            .child(i18n::tr_zh_fmt(
+                                "全文深度扫描已暂停（{{reason}} · 已扫 {{scanned}}/{{total}} 候选文件，当前结果仍可随时操作）",
+                                &[
+                                    ("reason", reason_localized.as_str()),
+                                    ("scanned", &scanned_s),
+                                    ("total", &total_s),
+                                ],
                             )),
                     ),
             )
             .child(
-                h_flex()
+                h_dir()
                     .gap(px(6.0))
                     .flex_shrink_0()
+                    .flex_wrap()
                     .child(
-                        h_flex()
+                        h_dir()
                             .id("content-scan-resume-btn")
                             .h(px(24.0))
                             .px(px(10.0))
@@ -1222,7 +1336,11 @@ impl SearchAppView {
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(gpui_kit::white())
-                                    .child("继续深扫"),
+                                    .child(i18n::t_or(
+                                        "search.resumeDeepScan",
+                                        "继续深扫",
+                                        "Resume deep scan",
+                                    )),
                             ),
                     )
                     .child(
@@ -1241,7 +1359,7 @@ impl SearchAppView {
                                 this.content_scan_paused = None;
                                 cx.notify();
                             }))
-                            .child("结束"),
+                            .child(i18n::tr_zh("结束")),
                     ),
             )
     }
@@ -1253,10 +1371,13 @@ impl SearchAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p_show = excluded_path.to_string();
-        h_flex()
+        h_dir()
             .w_full()
-            .h(px(32.0))
+            .min_h(px(32.0))
             .px(px(14.0))
+            .py(px(4.0))
+            .gap(px(8.0))
+            .flex_wrap()
             .flex_shrink_0()
             .items_center()
             .justify_between()
@@ -1264,25 +1385,32 @@ impl SearchAppView {
             .border_t_1()
             .border_color(pal.border_hairline)
             .child(
-                h_flex()
+                h_dir()
+                    .flex_1()
                     .gap(px(8.0))
                     .items_center()
                     .min_w_0()
                     .child(lucide_svg("folder-minus", 13.0).text_color(pal.warning))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_primary)
+                            .text_start_dir()
                             .truncate()
-                            .child(format!("已从搜索中排除目录：{p_show}")),
+                            .child(i18n::tr_zh_fmt(
+                                "已从搜索中排除目录：{{path}}",
+                                &[("path", p_show.as_str())],
+                            )),
                     ),
             )
             .child(
-                h_flex()
+                h_dir()
                     .gap(px(6.0))
                     .flex_shrink_0()
                     .child(
-                        h_flex()
+                        h_dir()
                             .id("undo-exclude-folder-btn")
                             .h(px(22.0))
                             .px(px(8.0))
@@ -1302,7 +1430,7 @@ impl SearchAppView {
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.accent_text)
-                                    .child("撤销排除"),
+                                    .child(i18n::tr_zh("撤销排除")),
                             ),
                     )
                     .child(
@@ -1396,8 +1524,9 @@ impl SearchAppView {
             || self.category != "all";
         let already_pinned = self.is_current_search_pinned();
         let reached_max = items.len() >= PINNED_SEARCHES_MAX_ITEMS;
-        let card_w = (vp_w - 24.0).clamp(280.0, 360.0);
-        let right_inset = if vp_w < card_w + 160.0 { 12.0 } else { 148.0 };
+        let rtl = is_rtl();
+        let card_w = (vp_w - 24.0).clamp(280.0, 380.0);
+        let side_inset = if vp_w < card_w + 160.0 { 12.0 } else { 148.0 };
         let max_card_h = (vp_h - 60.0).clamp(200.0, 440.0);
 
         div()
@@ -1417,7 +1546,8 @@ impl SearchAppView {
                     .id("pinned-popover-card")
                     .absolute()
                     .top(px(38.0))
-                    .right(px(right_inset))
+                    .when(!rtl, |d| d.right(px(side_inset)))
+                    .when(rtl, |d| d.left(px(side_inset)))
                     .w(px(card_w))
                     .max_h(px(max_card_h))
                     .overflow_hidden()
@@ -1431,11 +1561,13 @@ impl SearchAppView {
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
+                            .flex_wrap()
+                            .gap(px(6.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(6.0))
                                     .items_center()
                                     .child(lucide_svg("star", 13.5).text_color(pal.accent_text))
@@ -1444,19 +1576,22 @@ impl SearchAppView {
                                             .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
-                                            .child(format!(
-                                                "固定常用搜索 ({}/{})",
-                                                items.len(),
-                                                PINNED_SEARCHES_MAX_ITEMS
+                                            .child(i18n::tr_zh_fmt(
+                                                "固定常用搜索 ({{count}}/{{max}})",
+                                                &[
+                                                    ("count", &items.len().to_string()),
+                                                    ("max", &PINNED_SEARCHES_MAX_ITEMS.to_string()),
+                                                ],
                                             )),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(5.0))
+                                    .flex_wrap()
                                     .when(can_pin_now && !already_pinned && !reached_max, |r| {
                                         r.child(
-                                            h_flex()
+                                            h_dir()
                                                 .id("pin-pop-quick-pin")
                                                 .h(px(24.0))
                                                 .px(px(8.0))
@@ -1476,13 +1611,13 @@ impl SearchAppView {
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.accent_text)
-                                                        .child("固定当前"),
+                                                        .child(i18n::tr_zh("固定当前")),
                                                 ),
                                         )
                                     })
                                     .when(!reached_max, |r| {
                                         r.child(
-                                            h_flex()
+                                            h_dir()
                                                 .id("pin-pop-add-new")
                                                 .h(px(24.0))
                                                 .px(px(8.0))
@@ -1502,7 +1637,7 @@ impl SearchAppView {
                                                     div()
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .text_color(pal.text_primary)
-                                                        .child("新建"),
+                                                        .child(i18n::tr_zh("新建")),
                                                 ),
                                         )
                                     }),
@@ -1512,12 +1647,16 @@ impl SearchAppView {
                     .child(if items.is_empty() {
                         div()
                             .py(px(24.0))
+                            .px(px(8.0))
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
-                            .child("暂无固定搜索，可点击「新建」保存常用目录/关键词方案")
+                            .text_start_dir()
+                            .child(i18n::tr_zh(
+                                "暂无固定搜索，可点击「新建」保存常用目录/关键词方案",
+                            ))
                             .into_any_element()
                     } else {
                         let total_items = items.len();
@@ -1539,10 +1678,10 @@ impl SearchAppView {
                                         SEARCH_CATEGORIES
                                             .iter()
                                             .find(|c| c.id == cid)
-                                            .map(|c| c.label)
+                                            .map(|c| localized_category_label(c.id, c.label))
                                     }
                                 });
-                                h_flex()
+                                h_dir()
                                     .id(SharedString::from(format!("pin-row-{idx}")))
                                     .w_full()
                                     .px(px(8.0))
@@ -1566,7 +1705,7 @@ impl SearchAppView {
                                             .min_w_0()
                                             .gap(px(2.0))
                                             .child(
-                                                h_flex()
+                                                h_dir()
                                                     .w_full()
                                                     .min_w_0()
                                                     .overflow_hidden()
@@ -1579,6 +1718,7 @@ impl SearchAppView {
                                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(pal.text_primary)
+                                                            .text_start_dir()
                                                             .truncate()
                                                             .child(item.name.clone()),
                                                     )
@@ -1600,13 +1740,14 @@ impl SearchAppView {
                                                     div()
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .text_color(pal.text_muted)
+                                                        .text_start_dir()
                                                         .truncate()
-                                                        .child(dir),
+                                                        .child(ltr_isolate(&dir)),
                                                 )
                                             }),
                                     )
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .flex_shrink_0()
                                             .gap(px(2.0))
                                             .when(idx > 0, |r| {
@@ -1732,7 +1873,7 @@ impl SearchAppView {
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
                             .child(
@@ -1740,7 +1881,12 @@ impl SearchAppView {
                                     .text_size(px(crate::typography::TYPE_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
-                                    .child(if is_edit { "编辑固定搜索" } else { "新建固定搜索" }),
+                                    .text_start_dir()
+                                    .child(if is_edit {
+                                        i18n::t("search.pinnedModalEditTitle")
+                                    } else {
+                                        i18n::tr_zh("新建固定搜索")
+                                    }),
                             )
                             .child(
                                 div()
@@ -1763,26 +1909,45 @@ impl SearchAppView {
                     .child(
                         v_flex()
                             .gap(px(4.0))
-                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_secondary).child("方案名称"))
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_secondary)
+                                    .text_start_dir()
+                                    .child(i18n::t("search.pinnedNameLabel")),
+                            )
                             .child(Input::new(&self.pin_name_input).cleanable(true)),
                     )
                     .child(
                         v_flex()
                             .gap(px(4.0))
-                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_secondary).child("搜索关键词（可留空仅固定目录或分类）"))
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_secondary)
+                                    .text_start_dir()
+                                    .child(i18n::tr_zh("搜索关键词（可留空仅固定目录或分类）")),
+                            )
                             .child(Input::new(&self.pin_query_input).cleanable(true)),
                     )
                     .child(
                         v_flex()
                             .gap(px(4.0))
-                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_secondary).child("限定目录（可选）"))
                             .child(
-                                h_flex()
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_secondary)
+                                    .text_start_dir()
+                                    .child(i18n::t("search.pinnedFolderLabel")),
+                            )
+                            .child(
+                                h_dir()
                                     .gap(px(6.0))
-                                    .child(div().flex_1().child(Input::new(&self.pin_folder_input).cleanable(true)))
+                                    .child(div().flex_1().min_w_0().child(Input::new(&self.pin_folder_input).cleanable(true)))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .id("pin-editor-browse-folder")
+                                            .flex_shrink_0()
                                             .h(px(30.0))
                                             .px(px(10.0))
                                             .gap(px(5.0))
@@ -1797,16 +1962,27 @@ impl SearchAppView {
                                                 this.browse_folder_for_pinned_editor(cx);
                                             }))
                                             .child(lucide_svg("folder-open", 12.5).text_color(pal.text_secondary))
-                                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("浏览…")),
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_color(pal.text_primary)
+                                                    .child(i18n::t("search.pinnedBrowseFolder")),
+                                            ),
                                     ),
                             ),
                     )
                     .child(
                         v_flex()
                             .gap(px(5.0))
-                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_secondary).child("分类过滤"))
                             .child(
-                                h_flex()
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_secondary)
+                                    .text_start_dir()
+                                    .child(i18n::t("search.pinnedCategoryLabel")),
+                            )
+                            .child(
+                                h_dir()
                                     .flex_wrap()
                                     .gap(px(4.0))
                                     .children(SEARCH_CATEGORIES.iter().map(|cat| {
@@ -1831,41 +2007,53 @@ impl SearchAppView {
                                                     cx.notify();
                                                 }
                                             }))
-                                            .child(cat.label)
+                                            .child(localized_category_label(cat.id, cat.label))
                                     })),
                             ),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_secondary).child("搜索模式"))
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_secondary)
+                                    .child(i18n::t("search.pinnedModeLabel")),
+                            )
                             .child(
                                 segmented_track(pal).children(
-                                    [("name", "文件名"), ("both", "智能混合"), ("content", "全文内容")]
-                                        .into_iter()
-                                        .map(|(mid, ml)| {
-                                            segmented_item(
-                                                SharedString::from(format!("pin-ed-mode-{mid}")),
-                                                ml,
-                                                active_mode == mid,
-                                                22.0,
-                                                pal,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(ref mut m) = this.pinned_editor_modal {
-                                                    m.search_mode = mid;
-                                                    cx.notify();
-                                                }
-                                            }))
-                                        }),
+                                    [
+                                        ("name", i18n::t_str("search.pinnedModeName")),
+                                        ("both", i18n::tr_zh_str("智能混合")),
+                                        ("content", i18n::t_str("search.pinnedModeContent")),
+                                    ]
+                                    .into_iter()
+                                    .map(|(mid, ml)| {
+                                        segmented_item(
+                                            SharedString::from(format!("pin-ed-mode-{mid}")),
+                                            ml,
+                                            active_mode == mid,
+                                            22.0,
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(ref mut m) = this.pinned_editor_modal {
+                                                m.search_mode = mid;
+                                                cx.notify();
+                                            }
+                                        }))
+                                    }),
                                 ),
                             ),
                     )
                     .child(flat_divider(pal))
                     .child(
-                        h_flex()
+                        h_dir()
                             .justify_end()
+                            .flex_wrap()
                             .gap(px(8.0))
                             .child(
                                 div()
@@ -1885,7 +2073,7 @@ impl SearchAppView {
                                         this.pinned_editor_modal = None;
                                         cx.notify();
                                     }))
-                                    .child("取消"),
+                                    .child(i18n::t("common.cancel")),
                             )
                             .child(
                                 div()
@@ -1903,7 +2091,7 @@ impl SearchAppView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save_pinned_editor_modal(cx);
                                     }))
-                                    .child("保存方案"),
+                                    .child(i18n::tr_zh("保存方案")),
                             ),
                     ),
             )
@@ -1967,7 +2155,7 @@ impl SearchAppView {
             super::normalize_folder_scope_path(&raw_folder)
         };
         if raw_query.is_empty() && folder_opt.is_none() && modal.category == "all" {
-            self.action_notice = Some("请至少填写关键词、限定目录或选择分类".into());
+            self.action_notice = Some(i18n::tr_zh_str("请至少填写关键词、限定目录或选择分类"));
             cx.notify();
             return;
         }
@@ -1981,8 +2169,8 @@ impl SearchAppView {
             SEARCH_CATEGORIES
                 .iter()
                 .find(|c| c.id == modal.category)
-                .map(|c| c.label.to_string())
-                .unwrap_or_else(|| "固定搜索".into())
+                .map(|c| localized_category_label(c.id, c.label).to_string())
+                .unwrap_or_else(|| i18n::tr_zh_str("固定搜索"))
         };
 
         let item = PinnedSearchItem {
@@ -2013,8 +2201,10 @@ impl SearchAppView {
             }
         } else {
             if self.settings.pinned_searches.len() >= PINNED_SEARCHES_MAX_ITEMS {
-                self.action_notice =
-                    Some(format!("最多支持固定 {PINNED_SEARCHES_MAX_ITEMS} 条常用搜索"));
+                self.action_notice = Some(i18n::tf_str(
+                    "search.pinnedLimitReached",
+                    &[("max", &PINNED_SEARCHES_MAX_ITEMS.to_string())],
+                ));
                 cx.notify();
                 return;
             }
@@ -2022,7 +2212,7 @@ impl SearchAppView {
         }
 
         self.persist_pinned_searches(cx);
-        self.action_notice = Some("已保存固定常用搜索方案".into());
+        self.action_notice = Some(i18n::tr_zh_str("已保存固定常用搜索方案"));
         cx.notify();
     }
 
@@ -2082,7 +2272,7 @@ impl SearchAppView {
             .min(comp.items.len().saturating_sub(1));
         let mono_font = cached_mono_font_family();
         let comp_for_click = comp.clone();
-        h_flex()
+        h_dir()
             .id("search-syntax-autocomplete-bar")
             .w_full()
             .px(px(14.0))
@@ -2094,32 +2284,32 @@ impl SearchAppView {
             .border_b_1()
             .border_color(pal.border_hairline)
             .child(
-                h_flex()
+                h_dir()
                     .flex_1()
                     .min_w_0()
                     .gap(px(5.0))
                     .items_center()
                     .flex_wrap()
                     .child(
-                        h_flex()
+                        h_dir()
                             .gap(px(4.0))
                             .items_center()
                             .flex_shrink_0()
-                            .pr(px(4.0))
+                            .px(px(2.0))
                             .child(lucide_svg("sparkles", 12.0).text_color(pal.accent_text))
                             .child(
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child(comp.header),
+                                    .child(comp.header.clone()),
                             ),
                     )
                     .children(comp.items.iter().enumerate().map(|(i, item)| {
                         let is_active = i == active_idx;
                         let item_c = item.clone();
                         let state_c = comp_for_click.clone();
-                        h_flex()
+                        h_dir()
                             .id(SharedString::from(format!("syn-ac-item-{i}")))
                             .h(px(24.0))
                             .px(px(8.0))
@@ -2153,13 +2343,13 @@ impl SearchAppView {
                                     } else {
                                         pal.text_primary
                                     })
-                                    .child(item.display_token.clone()),
+                                    .child(ltr_isolate(&item.display_token)),
                             )
                             .child(
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child(item.desc),
+                                    .child(item.desc.clone()),
                             )
                     })),
             )
@@ -2178,7 +2368,7 @@ impl SearchAppView {
                         this.syntax_completion_dismissed_query = this.query.clone();
                         cx.notify();
                     }))
-                    .child("Esc 隐藏"),
+                    .child(i18n::tr_zh("Esc 隐藏")),
             )
     }
 
@@ -2191,15 +2381,17 @@ impl SearchAppView {
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let rtl = is_rtl();
         let cur_win_size = crate::window_shell::get_own_window_dip_size("Tools3000 搜索");
         let is_max = crate::window_shell::is_own_window_maximized("Tools3000 搜索");
         let card_w = (vp_w - 24.0).clamp(360.0, 560.0);
         let (max_card_h, body_max_h) = compute_prefs_popover_heights(vp_h);
-        let toggle_chip = |id: &'static str, label: &'static str, active: bool| {
-            h_flex()
+        let toggle_chip = |id: &'static str, label: SharedString, active: bool| {
+            h_dir()
                 .id(id)
-                .h(px(27.0))
+                .min_h(px(27.0))
                 .px(px(9.0))
+                .py(px(3.0))
                 .gap(px(6.0))
                 .rounded(px(6.0))
                 .items_center()
@@ -2224,6 +2416,7 @@ impl SearchAppView {
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if active { pal.accent_text } else { pal.text_primary })
+                        .text_start_dir()
                         .child(label),
                 )
         };
@@ -2235,9 +2428,10 @@ impl SearchAppView {
                 let all_enabled = self.settings.enabled_drives.is_empty();
                 let total_rec = self.db_stats.total_records.max(self.total_indexed);
                 let db_status_str = if self.db_stats.db_size_bytes > 0 {
-                    format!("已落盘 ({})", format_bytes_compact(self.db_stats.db_size_bytes))
+                    let sz = format_bytes_compact(self.db_stats.db_size_bytes);
+                    i18n::tr_zh_fmt_str("已落盘 ({{size}})", &[("size", sz.as_str())])
                 } else {
-                    "就绪（空闲/退出自动持久化）".to_string()
+                    i18n::tr_zh_str("就绪（空闲/退出自动持久化）")
                 };
                 v_flex()
                     .w_full()
@@ -2252,21 +2446,23 @@ impl SearchAppView {
                             .border_1()
                             .border_color(pal.border_hairline)
                             .child(
-                                h_flex()
+                                h_dir()
                                     .items_center()
                                     .justify_between()
+                                    .flex_wrap()
                                     .gap(px(8.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(6.0))
                                             .items_center()
+                                            .flex_wrap()
                                             .child(lucide_svg("hard-drive", 13.0).text_color(pal.accent_text))
                                             .child(
                                                 div()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
-                                                    .child("全盘索引与磁盘快照"),
+                                                    .child(i18n::tr_zh("全盘索引与磁盘快照")),
                                             )
                                             .child(
                                                 div()
@@ -2277,12 +2473,13 @@ impl SearchAppView {
                                                     .font_family(cached_mono_font_family())
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_secondary)
-                                                    .child("Tools3000.db"),
+                                                    .child(ltr_isolate("Tools3000.db")),
                                             ),
                                     )
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .id("prefs-pop-rebuild-idx")
+                                            .flex_shrink_0()
                                             .h(px(26.0))
                                             .px(px(9.0))
                                             .gap(px(5.0))
@@ -2303,22 +2500,28 @@ impl SearchAppView {
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_primary)
                                                     .child(if self.rebuilding_index {
-                                                        "扫描重建中…"
+                                                        i18n::tr_zh("扫描重建中…")
                                                     } else {
-                                                        "重新扫描 (F5)"
+                                                        i18n::tr_zh("重新扫描 (F5)")
                                                     }),
                                             ),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .items_center()
                                     .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(6.0))
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .child(
                                         div()
                                             .text_color(pal.text_muted)
-                                            .child(format!("快照状态：{db_status_str}")),
+                                            .text_start_dir()
+                                            .child(i18n::tr_zh_fmt(
+                                                "快照状态：{{status}}",
+                                                &[("status", db_status_str.as_str())],
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -2326,9 +2529,10 @@ impl SearchAppView {
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
                                             .child(if total_rec > 0 {
-                                                format!("{} 条记录", format_thousands_u64(total_rec))
+                                                let cnt = format_thousands_u64(total_rec);
+                                                i18n::tr_zh_fmt("{{count}} 条记录", &[("count", &cnt)])
                                             } else {
-                                                "按需就绪".into()
+                                                i18n::tr_zh("按需就绪")
                                             }),
                                     ),
                             ),
@@ -2339,18 +2543,20 @@ impl SearchAppView {
                             v_flex()
                                 .gap(px(6.0))
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .items_center()
                                         .justify_between()
+                                        .flex_wrap()
+                                        .gap(px(6.0))
                                         .child(
                                             div()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_secondary)
-                                                .child("检索驱动器与磁盘位置"),
+                                                .child(i18n::tr_zh("检索驱动器与磁盘位置")),
                                         )
                                         .child(
-                                            h_flex()
+                                            h_dir()
                                                 .gap(px(6.0))
                                                 .items_center()
                                                 .child(
@@ -2367,7 +2573,7 @@ impl SearchAppView {
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.select_all_drives(cx);
                                                         }))
-                                                        .child("全选"),
+                                                        .child(i18n::t("common.selectAll")),
                                                 )
                                                 .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child("/"))
                                                 .child(
@@ -2384,7 +2590,7 @@ impl SearchAppView {
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.deselect_all_drives_except_first(cx);
                                                         }))
-                                                        .child("仅保留首盘"),
+                                                        .child(i18n::tr_zh("仅保留首盘")),
                                                 ),
                                         ),
                                 )
@@ -2399,10 +2605,18 @@ impl SearchAppView {
                                                     .enabled_drives
                                                     .iter()
                                                     .any(|x| x.eq_ignore_ascii_case(&letter));
+                                            let drive_tag = format!("{letter}:");
                                             let lbl = if d.volume_label.is_empty() {
-                                                format!("本地磁盘 ({letter}:)")
+                                                i18n::tr_zh_fmt(
+                                                    "本地磁盘 ({{drive}})",
+                                                    &[("drive", drive_tag.as_str())],
+                                                )
                                             } else {
-                                                format!("{} ({letter}:)", d.volume_label)
+                                                SharedString::from(format!(
+                                                    "{} ({})",
+                                                    d.volume_label,
+                                                    ltr_isolate(&drive_tag)
+                                                ))
                                             };
                                             let fs_tag = if d.file_system.is_empty() {
                                                 "NTFS".to_string()
@@ -2410,16 +2624,17 @@ impl SearchAppView {
                                                 d.file_system.clone()
                                             };
                                             let cap_str = if d.total_bytes > 0 {
-                                                format!(
-                                                    "{} · 可用 {}",
-                                                    format_bytes_compact(d.total_bytes),
-                                                    format_bytes_compact(d.free_bytes)
+                                                let total_b = format_bytes_compact(d.total_bytes);
+                                                let free_b = format_bytes_compact(d.free_bytes);
+                                                i18n::tr_zh_fmt(
+                                                    "{{total}} · 可用 {{free}}",
+                                                    &[("total", total_b.as_str()), ("free", free_b.as_str())],
                                                 )
                                             } else {
-                                                "本地卷".to_string()
+                                                i18n::tr_zh("本地卷")
                                             };
                                             let lt = letter.clone();
-                                            h_flex()
+                                            h_dir()
                                                 .id(SharedString::from(format!("prefs-drv-{letter}")))
                                                 .w_full()
                                                 .px(px(9.0))
@@ -2437,7 +2652,8 @@ impl SearchAppView {
                                                     this.toggle_drive_filter(&lt, cx);
                                                 }))
                                                 .child(
-                                                    h_flex()
+                                                    h_dir()
+                                                        .flex_1()
                                                         .gap(px(7.0))
                                                         .items_center()
                                                         .min_w_0()
@@ -2463,14 +2679,18 @@ impl SearchAppView {
                                                         )
                                                         .child(
                                                             div()
+                                                                .flex_1()
+                                                                .min_w_0()
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(if active { pal.accent_text } else { pal.text_primary })
+                                                                .text_start_dir()
                                                                 .truncate()
                                                                 .child(lbl),
                                                         )
                                                         .child(
                                                             div()
+                                                                .flex_shrink_0()
                                                                 .px(px(5.0))
                                                                 .py(px(0.5))
                                                                 .rounded(px(4.0))
@@ -2478,7 +2698,7 @@ impl SearchAppView {
                                                                 .font_family(cached_mono_font_family())
                                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                                 .text_color(pal.text_muted)
-                                                                .child(fs_tag),
+                                                                .child(ltr_isolate(&fs_tag)),
                                                         ),
                                                 )
                                                 .child(
@@ -2502,16 +2722,17 @@ impl SearchAppView {
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_secondary)
-                                    .child("排除规则"),
+                                    .text_start_dir()
+                                    .child(i18n::t("search.excludeRules")),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .flex_wrap()
                                     .gap(px(6.0))
                                     .child(
                                         toggle_chip(
                                             "prefs-toggle-git-nm",
-                                            "排除 node_modules / .git / 回收站",
+                                            i18n::tr_zh("排除 node_modules / .git / 回收站"),
                                             self.settings.exclude_git_and_modules,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2522,22 +2743,30 @@ impl SearchAppView {
                                         })),
                                     )
                                     .child(
-                                        toggle_chip("prefs-toggle-hidden", "排除隐藏文件", self.settings.exclude_hidden)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.settings.exclude_hidden = !this.settings.exclude_hidden;
-                                                let v = this.settings.exclude_hidden;
-                                                this.save_settings_patch(json!({ "excludeHidden": v }));
-                                                this.trigger_search(cx);
-                                            })),
+                                        toggle_chip(
+                                            "prefs-toggle-hidden",
+                                            i18n::tr_zh("排除隐藏文件"),
+                                            self.settings.exclude_hidden,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings.exclude_hidden = !this.settings.exclude_hidden;
+                                            let v = this.settings.exclude_hidden;
+                                            this.save_settings_patch(json!({ "excludeHidden": v }));
+                                            this.trigger_search(cx);
+                                        })),
                                     )
                                     .child(
-                                        toggle_chip("prefs-toggle-system", "排除系统文件", self.settings.exclude_system)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.settings.exclude_system = !this.settings.exclude_system;
-                                                let v = this.settings.exclude_system;
-                                                this.save_settings_patch(json!({ "excludeSystem": v }));
-                                                this.trigger_search(cx);
-                                            })),
+                                        toggle_chip(
+                                            "prefs-toggle-system",
+                                            i18n::tr_zh("排除系统文件"),
+                                            self.settings.exclude_system,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings.exclude_system = !this.settings.exclude_system;
+                                            let v = this.settings.exclude_system;
+                                            this.save_settings_patch(json!({ "excludeSystem": v }));
+                                            this.trigger_search(cx);
+                                        })),
                                     ),
                             ),
                     )
@@ -2551,25 +2780,30 @@ impl SearchAppView {
                             .border_1()
                             .border_color(pal.border_hairline)
                             .child(
-                                h_flex()
+                                h_dir()
                                     .items_center()
                                     .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(6.0))
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
-                                            .child(format!(
-                                                "自定义排除目录 ({}/{})",
-                                                self.settings.custom_excluded_paths.len(),
-                                                EXCLUDED_PATHS_MAX_ITEMS
+                                            .child(i18n::tr_zh_fmt(
+                                                "自定义排除目录 ({{count}}/{{max}})",
+                                                &[
+                                                    ("count", &self.settings.custom_excluded_paths.len().to_string()),
+                                                    ("max", &EXCLUDED_PATHS_MAX_ITEMS.to_string()),
+                                                ],
                                             )),
                                     )
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(6.0))
+                                            .flex_wrap()
                                             .child(
-                                                h_flex()
+                                                h_dir()
                                                     .id("prefs-excl-browse")
                                                     .h(px(24.0))
                                                     .px(px(8.0))
@@ -2584,7 +2818,13 @@ impl SearchAppView {
                                                         this.browse_exclude_folder_for_settings(cx);
                                                     }))
                                                     .child(lucide_svg("folder-plus", 11.5).text_color(pal.accent_text))
-                                                    .child(div().text_size(px(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(pal.accent_text).child("选择目录…")),
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.accent_text)
+                                                            .child(i18n::tr_zh("选择目录…")),
+                                                    ),
                                             )
                                             .when(!self.settings.custom_excluded_paths.is_empty(), |r| {
                                                 r.child(
@@ -2604,19 +2844,20 @@ impl SearchAppView {
                                                             this.save_settings_patch(json!({ "customExcludedPaths": [] }));
                                                             this.trigger_search(cx);
                                                         }))
-                                                        .child("清空"),
+                                                        .child(i18n::t("common.clear")),
                                                 )
                                             }),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(6.0))
                                     .items_center()
                                     .child(div().flex_1().min_w_0().child(Input::new(&self.excl_folder_input).cleanable(true)))
                                     .child(
                                         div()
                                             .id("prefs-excl-add-manual")
+                                            .flex_shrink_0()
                                             .h(px(28.0))
                                             .px(px(10.0))
                                             .rounded(px(6.0))
@@ -2633,22 +2874,25 @@ impl SearchAppView {
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.add_excluded_folder_from_input(window, cx);
                                             }))
-                                            .child("添加"),
+                                            .child(i18n::t("common.add")),
                                     ),
                             )
                             .child(if self.settings.custom_excluded_paths.is_empty() {
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child("未添加排除目录；也可在搜索结果右键「排除所在文件夹」随时加入")
+                                    .text_start_dir()
+                                    .child(i18n::tr_zh(
+                                        "未添加排除目录；也可在搜索结果右键「排除所在文件夹」随时加入",
+                                    ))
                                     .into_any_element()
                             } else {
-                                h_flex()
+                                h_dir()
                                     .flex_wrap()
                                     .gap(px(5.0))
                                     .children(self.settings.custom_excluded_paths.iter().enumerate().map(|(i, p)| {
                                         let p_rem = p.clone();
-                                        h_flex()
+                                        h_dir()
                                             .id(SharedString::from(format!("prefs-excl-item-{i}")))
                                             .h(px(24.0))
                                             .px(px(7.0))
@@ -2665,7 +2909,7 @@ impl SearchAppView {
                                                     .font_family(cached_mono_font_family())
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_secondary)
-                                                    .child(p.clone()),
+                                                    .child(ltr_isolate(p)),
                                             )
                                             .child(
                                                 div()
@@ -2700,7 +2944,7 @@ impl SearchAppView {
                     .child(
                         toggle_chip(
                             "prefs-bm-mix-general",
-                            "常规搜索混排高置信浏览器书签",
+                            i18n::tr_zh("常规搜索混排高置信浏览器书签"),
                             self.settings.include_bookmarks,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2720,20 +2964,24 @@ impl SearchAppView {
                             .border_1()
                             .border_color(pal.border_hairline)
                             .child(
-                                h_flex()
+                                h_dir()
                                     .items_center()
                                     .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(6.0))
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
-                                            .child("按浏览器来源过滤（点击切换启用/隐藏）"),
+                                            .text_start_dir()
+                                            .child(i18n::tr_zh("按浏览器来源过滤（点击切换启用/隐藏）")),
                                     )
                                     .when(!self.settings.excluded_bookmark_browsers.is_empty(), |r| {
                                         r.child(
                                             div()
                                                 .id("prefs-bm-browsers-restore")
+                                                .flex_shrink_0()
                                                 .h(px(22.0))
                                                 .px(px(7.0))
                                                 .rounded(px(5.0))
@@ -2746,10 +2994,10 @@ impl SearchAppView {
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.settings.excluded_bookmark_browsers.clear();
                                                     this.save_settings_patch(json!({ "excludedBookmarkBrowsers": [] }));
-                                                    this.action_notice = Some("已恢复全部浏览器书签来源".into());
+                                                    this.action_notice = Some(i18n::tr_zh_str("已恢复全部浏览器书签来源"));
                                                     this.trigger_search(cx);
                                                 }))
-                                                .child("全部恢复"),
+                                                .child(i18n::tr_zh("全部恢复")),
                                         )
                                     }),
                             )
@@ -2757,10 +3005,13 @@ impl SearchAppView {
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child("暂未扫描到本地浏览器书签；切换至「书签」分类后自动发现本机 Edge / Chrome / Brave / Firefox")
+                                    .text_start_dir()
+                                    .child(i18n::tr_zh(
+                                        "暂未扫描到本地浏览器书签；切换至「书签」分类后自动发现本机 Edge / Chrome / Brave / Firefox",
+                                    ))
                                     .into_any_element()
                             } else {
-                                h_flex()
+                                h_dir()
                                     .flex_wrap()
                                     .gap(px(6.0))
                                     .children(browser_rows.into_iter().enumerate().map(|(i, (browser, count))| {
@@ -2771,11 +3022,11 @@ impl SearchAppView {
                                             .any(|x| x.eq_ignore_ascii_case(&browser));
                                         let b_toggle = browser.clone();
                                         let count_label = if count > 0 {
-                                            format!("{browser} · {count}")
+                                            ltr_isolate(&format!("{browser} · {count}"))
                                         } else {
-                                            browser.clone()
+                                            ltr_isolate(&browser)
                                         };
-                                        h_flex()
+                                        h_dir()
                                             .id(SharedString::from(format!("prefs-bm-browser-{i}")))
                                             .h(px(28.0))
                                             .px(px(9.0))
@@ -2809,7 +3060,7 @@ impl SearchAppView {
                                                     div()
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .text_color(pal.text_muted)
-                                                        .child("(已隐藏)"),
+                                                        .child(i18n::tr_zh("(已隐藏)")),
                                                 )
                                             })
                                     }))
@@ -2826,23 +3077,26 @@ impl SearchAppView {
                             .border_1()
                             .border_color(pal.border_hairline)
                             .child(
-                                h_flex()
+                                h_dir()
                                     .items_center()
                                     .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(6.0))
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
-                                            .child(format!(
-                                                "排除的书签文件夹 ({})",
-                                                self.settings.excluded_bookmark_folders.len()
+                                            .child(i18n::tr_zh_fmt(
+                                                "排除的书签文件夹 ({{count}})",
+                                                &[("count", &self.settings.excluded_bookmark_folders.len().to_string())],
                                             )),
                                     )
                                     .when(!self.settings.excluded_bookmark_folders.is_empty(), |r| {
                                         r.child(
                                             div()
                                                 .id("prefs-bm-folders-clear")
+                                                .flex_shrink_0()
                                                 .h(px(22.0))
                                                 .px(px(7.0))
                                                 .rounded(px(5.0))
@@ -2855,21 +3109,22 @@ impl SearchAppView {
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.settings.excluded_bookmark_folders.clear();
                                                     this.save_settings_patch(json!({ "excludedBookmarkFolders": [] }));
-                                                    this.action_notice = Some("已清空排除的书签文件夹".into());
+                                                    this.action_notice = Some(i18n::tr_zh_str("已清空排除的书签文件夹"));
                                                     this.trigger_search(cx);
                                                 }))
-                                                .child("清空"),
+                                                .child(i18n::t("common.clear")),
                                         )
                                     }),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(6.0))
                                     .items_center()
                                     .child(div().flex_1().min_w_0().child(Input::new(&self.bm_folder_exclude_input).cleanable(true)))
                                     .child(
                                         div()
                                             .id("prefs-bm-folder-add")
+                                            .flex_shrink_0()
                                             .h(px(28.0))
                                             .px(px(10.0))
                                             .rounded(px(6.0))
@@ -2885,22 +3140,25 @@ impl SearchAppView {
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.add_excluded_bookmark_folder_from_input(window, cx);
                                             }))
-                                            .child("添加排除"),
+                                            .child(i18n::tr_zh("添加排除")),
                                     ),
                             )
                             .child(if self.settings.excluded_bookmark_folders.is_empty() {
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child("提示：支持填写「书签栏/工作」或「Edge:临时收藏」，也可在书签结果右键一键排除")
+                                    .text_start_dir()
+                                    .child(i18n::tr_zh(
+                                        "提示：支持填写「书签栏/工作」或「Edge:临时收藏」，也可在书签结果右键一键排除",
+                                    ))
                                     .into_any_element()
                             } else {
-                                h_flex()
+                                h_dir()
                                     .flex_wrap()
                                     .gap(px(5.0))
                                     .children(self.settings.excluded_bookmark_folders.iter().enumerate().map(|(i, rule)| {
                                         let rule_rm = rule.clone();
-                                        h_flex()
+                                        h_dir()
                                             .id(SharedString::from(format!("prefs-bm-fld-{i}")))
                                             .h(px(24.0))
                                             .px(px(7.0))
@@ -2917,7 +3175,7 @@ impl SearchAppView {
                                                     .font_family(cached_mono_font_family())
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_secondary)
-                                                    .child(rule.clone()),
+                                                    .child(ltr_isolate(rule)),
                                             )
                                             .child(
                                                 div()
@@ -2953,12 +3211,13 @@ impl SearchAppView {
                     .gap(px(8.0))
                     // 顶部说明 + 全部展开/收起 + 重置格式
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
+                            .flex_wrap()
                             .gap(px(6.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(6.0))
                                     .items_center()
                                     .child(
@@ -2966,7 +3225,7 @@ impl SearchAppView {
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
-                                            .child("支持的全文格式"),
+                                            .child(i18n::tr_zh("支持的全文格式")),
                                     )
                                     .child(
                                         div()
@@ -2978,11 +3237,13 @@ impl SearchAppView {
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.accent_text)
-                                            .child(format!("content: {enabled_builtin}/{total_builtin}")),
+                                            .child(ltr_isolate(&format!(
+                                                "content: {enabled_builtin}/{total_builtin}"
+                                            ))),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(4.0))
                                     .items_center()
                                     .child(
@@ -3007,7 +3268,11 @@ impl SearchAppView {
                                                 }
                                                 cx.notify();
                                             }))
-                                            .child(if all_cats_expanded { "全部收起" } else { "全部展开" }),
+                                            .child(if all_cats_expanded {
+                                                i18n::t_or("changelog.collapseAll", "全部收起", "Collapse all")
+                                            } else {
+                                                i18n::t_or("changelog.expandAll", "全部展开", "Expand all")
+                                            }),
                                     )
                                     .child(
                                         div()
@@ -3032,15 +3297,17 @@ impl SearchAppView {
                                                         "customContentFormats": []
                                                     }
                                                 }));
-                                                this.action_notice = Some("已恢复全部 153 种内置全文检索格式".into());
+                                                this.action_notice = Some(i18n::tr_zh_str(
+                                                    "已恢复全部 153 种内置全文检索格式",
+                                                ));
                                                 cx.notify();
                                             }))
-                                            .child("重置默认"),
+                                            .child(i18n::tr_zh("重置默认")),
                                     ),
                             ),
                     )
                     // 4 大分类折叠手风琴（带分类级开关 + 精确计数，彻底告别铺屏挤截断）
-                    .children(CONTENT_FORMAT_GROUPS.iter().map(|&(gid, glabel, gicon, exts)| {
+                    .children(CONTENT_FORMAT_GROUPS.iter().map(|&(gid, glabel_key, gicon, exts)| {
                         let enabled_cnt = exts
                             .iter()
                             .filter(|ext| {
@@ -3060,7 +3327,7 @@ impl SearchAppView {
                             .border_color(pal.border_hairline)
                             .overflow_hidden()
                             .child(
-                                h_flex()
+                                h_dir()
                                     .w_full()
                                     .px(px(9.0))
                                     .py(px(7.0))
@@ -3068,7 +3335,7 @@ impl SearchAppView {
                                     .justify_between()
                                     .gap(px(8.0))
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .id(SharedString::from(format!("prefs-fmt-cat-head-{gid}")))
                                             .flex_1()
                                             .min_w_0()
@@ -3085,7 +3352,7 @@ impl SearchAppView {
                                             }))
                                             .child(
                                                 lucide_svg(
-                                                    if is_expanded { "chevron-down" } else { "chevron-right" },
+                                                    if is_expanded { "chevron-down" } else { icon_chevron_forward() },
                                                     13.0,
                                                 )
                                                 .text_color(pal.text_muted),
@@ -3093,6 +3360,7 @@ impl SearchAppView {
                                             .child(
                                                 div()
                                                     .size(px(22.0))
+                                                    .flex_shrink_0()
                                                     .rounded(px(5.5))
                                                     .bg(pal.accent_soft)
                                                     .flex()
@@ -3102,13 +3370,18 @@ impl SearchAppView {
                                             )
                                             .child(
                                                 div()
+                                                    .flex_1()
+                                                    .min_w_0()
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
-                                                    .child(glabel),
+                                                    .text_start_dir()
+                                                    .truncate()
+                                                    .child(i18n::t(glabel_key)),
                                             )
                                             .child(
                                                 div()
+                                                    .flex_shrink_0()
                                                     .px(px(6.0))
                                                     .py(px(0.5))
                                                     .rounded(px(99.0))
@@ -3117,13 +3390,14 @@ impl SearchAppView {
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.text_secondary)
-                                                    .child(format!("{enabled_cnt} / {}", exts.len())),
+                                                    .child(ltr_isolate(&format!("{enabled_cnt} / {}", exts.len()))),
                                             ),
                                     )
                                     // 分类级一键启停胶囊开关
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .id(SharedString::from(format!("prefs-fmt-cat-toggle-{gid}")))
+                                            .flex_shrink_0()
                                             .w(px(34.0))
                                             .h(px(19.0))
                                             .p(px(2.0))
@@ -3146,7 +3420,7 @@ impl SearchAppView {
                             )
                             .when(is_expanded, |card| {
                                 card.child(
-                                    h_flex()
+                                    h_dir()
                                         .flex_wrap()
                                         .gap(px(4.5))
                                         .px(px(9.0))
@@ -3161,7 +3435,7 @@ impl SearchAppView {
                                                 .iter()
                                                 .any(|e| e.eq_ignore_ascii_case(ext));
                                             let ext_s = ext.to_string();
-                                            h_flex()
+                                            h_dir()
                                                 .id(SharedString::from(format!("prefs-fmt-{gid}-{ext}")))
                                                 .h(px(23.0))
                                                 .px(px(7.0))
@@ -3188,7 +3462,7 @@ impl SearchAppView {
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(if disabled { pal.text_muted } else { pal.text_primary })
-                                                        .child(format!(".{ext}")),
+                                                        .child(ltr_isolate(&format!(".{ext}"))),
                                                 )
                                         })),
                                 )
@@ -3204,11 +3478,11 @@ impl SearchAppView {
                             .border_1()
                             .border_color(pal.border_hairline)
                             .child(
-                                h_flex()
+                                h_dir()
                                     .items_center()
                                     .justify_between()
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .gap(px(6.0))
                                             .items_center()
                                             .child(lucide_svg("sparkles", 12.5).text_color(pal.accent_text))
@@ -3217,7 +3491,7 @@ impl SearchAppView {
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
-                                                    .child("自定义扩展格式"),
+                                                    .child(i18n::tr_zh("自定义扩展格式")),
                                             ),
                                     )
                                     .child(
@@ -3225,12 +3499,15 @@ impl SearchAppView {
                                             .font_family(cached_mono_font_family())
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
-                                            .child(format!("{} 项", self.settings.custom_content_formats.len())),
+                                            .child(i18n::tr_zh_fmt(
+                                                "{{count}} 项",
+                                                &[("count", &self.settings.custom_content_formats.len().to_string())],
+                                            )),
                                     ),
                             )
                             .when(!self.settings.custom_content_formats.is_empty(), |col| {
                                 col.child(
-                                    h_flex()
+                                    h_dir()
                                         .flex_wrap()
                                         .gap(px(5.0))
                                         .children(self.settings.custom_content_formats.iter().enumerate().map(|(i, ext)| {
@@ -3241,7 +3518,7 @@ impl SearchAppView {
                                                 .any(|d| d.eq_ignore_ascii_case(ext));
                                             let ext_toggle = ext.clone();
                                             let ext_rm = ext.clone();
-                                            h_flex()
+                                            h_dir()
                                                 .id(SharedString::from(format!("prefs-cfmt-{i}")))
                                                 .h(px(24.0))
                                                 .px(px(7.0))
@@ -3261,7 +3538,7 @@ impl SearchAppView {
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.toggle_content_format(&ext_toggle, cx);
                                                         }))
-                                                        .child(format!(".{ext}")),
+                                                        .child(ltr_isolate(&format!(".{ext}"))),
                                                 )
                                                 .child(
                                                     div()
@@ -3276,13 +3553,14 @@ impl SearchAppView {
                                 )
                             })
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(6.0))
                                     .items_center()
                                     .child(div().flex_1().min_w_0().child(Input::new(&self.custom_fmt_input).cleanable(true)))
                                     .child(
                                         div()
                                             .id("prefs-fmt-add-custom")
+                                            .flex_shrink_0()
                                             .h(px(28.0))
                                             .px(px(10.0))
                                             .rounded(px(6.0))
@@ -3298,14 +3576,15 @@ impl SearchAppView {
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.add_custom_content_format_from_input(window, cx);
                                             }))
-                                            .child("添加后缀"),
+                                            .child(i18n::tr_zh("添加后缀")),
                                     ),
                             )
                             .child(
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child("支持用逗号或空格一次批量添加多个后缀，回车即可保存"),
+                                    .text_start_dir()
+                                    .child(i18n::tr_zh("支持用逗号或空格一次批量添加多个后缀，回车即可保存")),
                             ),
                     )
                     .into_any_element()
@@ -3314,14 +3593,14 @@ impl SearchAppView {
                 // 默认 Tab: "view" (视图与检索体验，完整补齐原版设置项并移除冗余窗口预设)
                 let cur_name_w = self.columns_config.width_for_col(&TableColId::Builtin(SearchColumn::Name));
                 let cur_path_w = self.columns_config.width_for_col(&TableColId::Builtin(SearchColumn::Path));
-                let quick_cols: &[(SearchColumn, &str)] = &[
-                    (SearchColumn::Name, "名称"),
-                    (SearchColumn::Path, "路径"),
-                    (SearchColumn::Size, "大小"),
-                    (SearchColumn::Extension, "扩展名"),
-                    (SearchColumn::RunCount, "打开次数"),
-                    (SearchColumn::DateModified, "修改日期"),
-                    (SearchColumn::DateCreated, "创建日期"),
+                let quick_cols: &[SearchColumn] = &[
+                    SearchColumn::Name,
+                    SearchColumn::Path,
+                    SearchColumn::Size,
+                    SearchColumn::Extension,
+                    SearchColumn::RunCount,
+                    SearchColumn::DateModified,
+                    SearchColumn::DateCreated,
                 ];
                 v_flex()
                     .w_full()
@@ -3331,26 +3610,38 @@ impl SearchAppView {
                         v_flex()
                             .gap(px(4.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .items_center()
                                     .justify_between()
-                                    .child(div().text_size(px(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("默认检索模式"))
+                                    .flex_wrap()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(crate::typography::TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .child(i18n::tr_zh("默认检索模式")),
+                                    )
                                     .child(
                                         segmented_track(pal).children(
-                                            [("name", "仅文件名"), ("both", "同步扫正文"), ("content", "仅全文")]
-                                                .into_iter()
-                                                .map(|(id, lbl)| {
-                                                    segmented_item(
-                                                        SharedString::from(format!("prefs-mode-{id}")),
-                                                        lbl,
-                                                        self.search_mode == id,
-                                                        23.0,
-                                                        pal,
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                                        this.set_search_mode(id, window, cx);
-                                                    }))
-                                                }),
+                                            [
+                                                ("name", i18n::tr_zh_str("仅文件名")),
+                                                ("both", i18n::tr_zh_str("同步扫正文")),
+                                                ("content", i18n::tr_zh_str("仅全文")),
+                                            ]
+                                            .into_iter()
+                                            .map(|(id, lbl)| {
+                                                segmented_item(
+                                                    SharedString::from(format!("prefs-mode-{id}")),
+                                                    lbl,
+                                                    self.search_mode == id,
+                                                    23.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.set_search_mode(id, window, cx);
+                                                }))
+                                            }),
                                         ),
                                     ),
                             )
@@ -3358,10 +3649,15 @@ impl SearchAppView {
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
+                                    .text_start_dir()
                                     .child(match self.search_mode {
-                                        "both" => "每次输入同时扫描文档正文（磁盘 I/O 较慢，仅建议深度文档检索时临时开启）",
-                                        "content" => "专注穿透检索文档、表格、PDF、代码与图纸正文",
-                                        _ => "推荐：<5ms 极速检索文件名、应用、系统设置与书签；搜正文可点「全文」/「搜正文」或输入 content:",
+                                        "both" => i18n::tr_zh(
+                                            "每次输入同时扫描文档正文（磁盘 I/O 较慢，仅建议深度文档检索时临时开启）",
+                                        ),
+                                        "content" => i18n::tr_zh("专注穿透检索文档、表格、PDF、代码与图纸正文"),
+                                        _ => i18n::tr_zh(
+                                            "推荐：<5ms 极速检索文件名、应用、系统设置与书签；搜正文可点「全文」/「搜正文」或输入 content:",
+                                        ),
                                     }),
                             ),
                     )
@@ -3369,52 +3665,75 @@ impl SearchAppView {
                     .child(self.render_result_type_order_section(pal, cx))
                     // 2. 行高密度 + 文件图标风格
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("列表显示密度"))
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(i18n::t("search.density")),
+                            )
                             .child(
                                 segmented_track(pal).children(
-                                    [("compact", "紧凑"), ("standard", "标准"), ("comfortable", "舒适")]
-                                        .into_iter()
-                                        .map(|(id, lbl)| {
-                                            segmented_item(
-                                                SharedString::from(format!("prefs-dens-{id}")),
-                                                lbl,
-                                                self.settings.density == id,
-                                                23.0,
-                                                pal,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_density(id, cx);
-                                            }))
-                                        }),
+                                    [
+                                        ("compact", i18n::t_str("search.densityCompact")),
+                                        ("standard", i18n::t_str("search.densityStandard")),
+                                        ("comfortable", i18n::t_str("search.densityComfortable")),
+                                    ]
+                                    .into_iter()
+                                    .map(|(id, lbl)| {
+                                        segmented_item(
+                                            SharedString::from(format!("prefs-dens-{id}")),
+                                            lbl,
+                                            self.settings.density == id,
+                                            23.0,
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_density(id, cx);
+                                        }))
+                                    }),
                                 ),
                             ),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(pal.text_secondary).child("文件图标风格"))
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(i18n::t("search.iconStyle")),
+                            )
                             .child(
                                 segmented_track(pal).children(
-                                    [("native", "原生 Shell"), ("vector", "极简矢量")]
-                                        .into_iter()
-                                        .map(|(id, lbl)| {
-                                            segmented_item(
-                                                SharedString::from(format!("prefs-ico-{id}")),
-                                                lbl,
-                                                self.settings.icon_style == id,
-                                                23.0,
-                                                pal,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.settings.icon_style = id.to_string();
-                                                this.save_settings_patch(json!({ "iconStyle": id }));
-                                                cx.notify();
-                                            }))
-                                        }),
+                                    [
+                                        ("native", i18n::t_str("search.iconStyleNative")),
+                                        ("vector", i18n::t_str("search.iconStyleVector")),
+                                    ]
+                                    .into_iter()
+                                    .map(|(id, lbl)| {
+                                        segmented_item(
+                                            SharedString::from(format!("prefs-ico-{id}")),
+                                            lbl,
+                                            self.settings.icon_style == id,
+                                            23.0,
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.settings.icon_style = id.to_string();
+                                            this.save_settings_patch(json!({ "iconStyle": id }));
+                                            cx.notify();
+                                        }))
+                                    }),
                                 ),
                             ),
                     )
@@ -3428,17 +3747,18 @@ impl SearchAppView {
                         v_flex()
                             .gap(px(6.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .w_full()
                                     .items_center()
                                     .justify_between()
+                                    .flex_wrap()
                                     .gap(px(8.0))
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
-                                            .child("检索与交互偏好"),
+                                            .child(i18n::tr_zh("检索与交互偏好")),
                                     )
                                     .when(empty_cards_deferred, |row| {
                                         row.child(
@@ -3446,18 +3766,18 @@ impl SearchAppView {
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_muted)
                                                 .truncate()
-                                                .child("空态区需关闭「空输入显示全盘文件」后生效"),
+                                                .child(i18n::tr_zh("空态区需关闭「空输入显示全盘文件」后生效")),
                                         )
                                     }),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .flex_wrap()
                                     .gap(px(6.0))
                                     .child(
                                         toggle_chip(
                                             "prefs-toggle-empty-all",
-                                            "空输入显示全盘文件",
+                                            i18n::tr_zh("空输入显示全盘文件"),
                                             empty_all_on,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -3470,15 +3790,17 @@ impl SearchAppView {
                                     .child(
                                         toggle_chip(
                                             "prefs-toggle-home-pinned",
-                                            "空态页显示固定搜索",
+                                            i18n::tr_zh("空态页显示固定搜索"),
                                             self.settings.show_pinned_on_empty,
                                         )
                                         .when(empty_all_on, |el| el.opacity(0.66))
                                         .tooltip(move |w, cx| {
                                             let tip = if empty_all_on {
-                                                "当前已开启「空输入显示全盘文件」，关闭它后将在空态页展开固定搜索（顶栏星标随时可用）"
+                                                i18n::tr_zh(
+                                                    "当前已开启「空输入显示全盘文件」，关闭它后将在空态页展开固定搜索（顶栏星标随时可用）",
+                                                )
                                             } else {
-                                                "清空搜索框时在空态引导页直接展示固定常用搜索"
+                                                i18n::tr_zh("清空搜索框时在空态引导页直接展示固定常用搜索")
                                             };
                                             gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)
                                         })
@@ -3492,15 +3814,17 @@ impl SearchAppView {
                                     .child(
                                         toggle_chip(
                                             "prefs-toggle-home-history",
-                                            "空态页显示搜索历史",
+                                            i18n::tr_zh("空态页显示搜索历史"),
                                             self.settings.show_history_on_empty,
                                         )
                                         .when(empty_all_on, |el| el.opacity(0.66))
                                         .tooltip(move |w, cx| {
                                             let tip = if empty_all_on {
-                                                "当前已开启「空输入显示全盘文件」，关闭它后将在空态页展开最近搜索历史（顶栏时钟随时可用）"
+                                                i18n::tr_zh(
+                                                    "当前已开启「空输入显示全盘文件」，关闭它后将在空态页展开最近搜索历史（顶栏时钟随时可用）",
+                                                )
                                             } else {
-                                                "清空搜索框时在空态引导页直接展示最近搜索历史"
+                                                i18n::tr_zh("清空搜索框时在空态引导页直接展示最近搜索历史")
                                             };
                                             gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)
                                         })
@@ -3514,7 +3838,7 @@ impl SearchAppView {
                                     .child(
                                         toggle_chip(
                                             "prefs-toggle-inline-snip",
-                                            "行内展开多行全文代码块",
+                                            i18n::tr_zh("行内展开多行全文代码块"),
                                             self.settings.show_inline_snippets,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -3525,42 +3849,54 @@ impl SearchAppView {
                                         })),
                                     )
                                     .child(
-                                        toggle_chip("prefs-toggle-pinyin", "拼音首字母与全拼", self.settings.pinyin_enabled)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.settings.pinyin_enabled = !this.settings.pinyin_enabled;
-                                                let v = this.settings.pinyin_enabled;
-                                                this.save_settings_patch(json!({ "pinyinEnabled": v }));
-                                                this.trigger_search(cx);
-                                            })),
+                                        toggle_chip(
+                                            "prefs-toggle-pinyin",
+                                            i18n::tr_zh("拼音首字母与全拼"),
+                                            self.settings.pinyin_enabled,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings.pinyin_enabled = !this.settings.pinyin_enabled;
+                                            let v = this.settings.pinyin_enabled;
+                                            this.save_settings_patch(json!({ "pinyinEnabled": v }));
+                                            this.trigger_search(cx);
+                                        })),
                                     )
                                     .child(
-                                        toggle_chip("prefs-toggle-case", "区分大小写", self.settings.case_sensitive)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.settings.case_sensitive = !this.settings.case_sensitive;
-                                                let v = this.settings.case_sensitive;
-                                                this.save_settings_patch(json!({ "caseSensitive": v }));
-                                                this.trigger_search(cx);
-                                            })),
+                                        toggle_chip(
+                                            "prefs-toggle-case",
+                                            i18n::t_or("searchPage.caseTitle", "区分大小写", "Case sensitive"),
+                                            self.settings.case_sensitive,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings.case_sensitive = !this.settings.case_sensitive;
+                                            let v = this.settings.case_sensitive;
+                                            this.save_settings_patch(json!({ "caseSensitive": v }));
+                                            this.trigger_search(cx);
+                                        })),
                                     )
                                     .child(
-                                        toggle_chip("prefs-toggle-match-path", "匹配完整路径", self.settings.match_path)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.settings.match_path = !this.settings.match_path;
-                                                let v = this.settings.match_path;
-                                                this.save_settings_patch(json!({ "matchPath": v }));
-                                                this.trigger_search(cx);
-                                            })),
+                                        toggle_chip(
+                                            "prefs-toggle-match-path",
+                                            i18n::tr_zh("匹配完整路径"),
+                                            self.settings.match_path,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings.match_path = !this.settings.match_path;
+                                            let v = this.settings.match_path;
+                                            this.save_settings_patch(json!({ "matchPath": v }));
+                                            this.trigger_search(cx);
+                                        })),
                                     )
                                     .child(
                                         toggle_chip(
                                             "prefs-toggle-auto-scope",
-                                            "自动限定当前活动文件夹",
+                                            i18n::tr_zh("自动限定当前活动文件夹"),
                                             self.settings.auto_scope_active_folder,
                                         )
                                         .tooltip(|w, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
+                                            gpui_kit::component::tooltip::Tooltip::new(i18n::tr_zh(
                                                 "在资源管理器或第三方文件管理器前台呼出搜索时，自动挂载当前文件夹作用域胶囊",
-                                            )
+                                            ))
                                             .build(w, cx)
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -3573,7 +3909,7 @@ impl SearchAppView {
                                     .child(
                                         toggle_chip(
                                             "prefs-toggle-hide-open",
-                                            "打开结果后自动隐藏",
+                                            i18n::tr_zh("打开结果后自动隐藏"),
                                             self.settings.hide_on_open,
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -3591,18 +3927,20 @@ impl SearchAppView {
                         v_flex()
                             .gap(px(6.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .items_center()
                                     .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(6.0))
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_secondary)
-                                            .child("可见列与列宽比例"),
+                                            .child(i18n::tr_zh("可见列与列宽比例")),
                                     )
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .id("prefs-v2-columns-mgr")
                                             .px(px(6.0))
                                             .py(px(2.0))
@@ -3621,20 +3959,20 @@ impl SearchAppView {
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.accent_text)
-                                                    .child("管理 48+ 扩展列…"),
+                                                    .child(i18n::tr_zh("管理 48+ 扩展列…")),
                                             ),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .flex_wrap()
                                     .gap(px(5.5))
-                                    .children(quick_cols.iter().map(|&(col, lbl)| {
+                                    .children(quick_cols.iter().map(|&col| {
                                         let col_id = TableColId::Builtin(col);
                                         let visible = self.columns_config.is_visible(col);
                                         let required = col_id.is_required();
                                         let c_toggle = col_id.clone();
-                                        h_flex()
+                                        h_dir()
                                             .id(SharedString::from(format!("prefs-qcol-{:?}", col)))
                                             .h(px(25.0))
                                             .px(px(8.0))
@@ -3668,27 +4006,35 @@ impl SearchAppView {
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(if visible { pal.accent_text } else { pal.text_primary })
-                                                    .child(lbl),
+                                                    .child(col.label_zh()),
                                             )
                                     })),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .items_center()
                                     .justify_between()
+                                    .flex_wrap()
+                                    .gap(px(6.0))
                                     .pt(px(2.0))
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
-                                            .child(format!("名称 / 路径占比 ({:.0}px : {:.0}px)", cur_name_w, cur_path_w)),
+                                            .child({
+                                                let ratio = format!("{:.0}px : {:.0}px", cur_name_w, cur_path_w);
+                                                i18n::tr_zh_fmt(
+                                                    "名称 / 路径占比 ({{ratio}})",
+                                                    &[("ratio", ratio.as_str())],
+                                                )
+                                            }),
                                     )
                                     .child(
                                         segmented_track(pal).children(
                                             [
-                                                ("narrow", "窄名宽径", 210.0f32, 460.0f32),
-                                                ("balanced", "均衡", 270.0f32, 360.0f32),
-                                                ("wide", "宽名", 360.0f32, 280.0f32),
+                                                ("narrow", i18n::tr_zh_str("窄名宽径"), 210.0f32, 460.0f32),
+                                                ("balanced", i18n::tr_zh_str("均衡"), 270.0f32, 360.0f32),
+                                                ("wide", i18n::tr_zh_str("宽名"), 360.0f32, 280.0f32),
                                             ]
                                             .into_iter()
                                             .map(|(pid, plbl, nw, pw)| {
@@ -3711,19 +4057,22 @@ impl SearchAppView {
                     .child(flat_divider(pal))
                     // 5. 极简窗口位置管理（首次自适应舒适尺寸，后续永久记忆用户自由拖拽）
                     .child(
-                        h_flex()
+                        h_dir()
                             .items_center()
                             .justify_between()
+                            .flex_wrap()
+                            .gap(px(6.0))
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(6.0))
                                     .items_center()
+                                    .flex_wrap()
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_secondary)
-                                            .child("窗口位置与大小"),
+                                            .child(i18n::tr_zh("窗口位置与大小")),
                                     )
                                     .child(
                                         div()
@@ -3735,16 +4084,17 @@ impl SearchAppView {
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_muted)
                                             .child(if is_max {
-                                                "已最大化".to_string()
+                                                i18n::tr_zh("已最大化")
                                             } else if let Some((w, h)) = cur_win_size {
-                                                format!("{:.0}×{:.0} · 自动记忆", w, h)
+                                                let dim = format!("{:.0}×{:.0}", w, h);
+                                                i18n::tr_zh_fmt("{{dim}} · 自动记忆", &[("dim", dim.as_str())])
                                             } else {
-                                                "自适应 · 自动记忆".to_string()
+                                                i18n::tr_zh("自适应 · 自动记忆")
                                             }),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .id("prefs-win-reset-pos")
                                     .h(px(24.0))
                                     .px(px(7.0))
@@ -3762,7 +4112,7 @@ impl SearchAppView {
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.accent_text)
-                                            .child("重置自适应居中"),
+                                            .child(i18n::tr_zh("重置自适应居中")),
                                     ),
                             ),
                     )
@@ -3790,7 +4140,8 @@ impl SearchAppView {
                     .id("search-prefs-popover-card")
                     .absolute()
                     .top(px(44.0))
-                    .right(px(12.0))
+                    .when(!rtl, |d| d.right(px(12.0)))
+                    .when(rtl, |d| d.left(px(12.0)))
                     .w(px(card_w))
                     .max_h(px(max_card_h))
                     .rounded(px(R_OVERLAY))
@@ -3804,7 +4155,7 @@ impl SearchAppView {
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     // 顶部标题栏
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .flex_shrink_0()
                             .px(px(12.0))
@@ -3814,7 +4165,7 @@ impl SearchAppView {
                             .border_b_1()
                             .border_color(pal.border_hairline)
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(6.0))
                                     .items_center()
                                     .child(lucide_svg("sliders-horizontal", 13.5).text_color(pal.accent_text))
@@ -3823,15 +4174,15 @@ impl SearchAppView {
                                             .text_size(px(crate::typography::TYPE_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
-                                            .child("搜索设置"),
+                                            .child(i18n::tr_zh("搜索设置")),
                                     ),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .gap(px(4.0))
                                     .items_center()
                                     .child(
-                                        h_flex()
+                                        h_dir()
                                             .id("prefs-v2-reset-all")
                                             .h(px(24.0))
                                             .px(px(7.0))
@@ -3844,7 +4195,12 @@ impl SearchAppView {
                                                 this.reset_all_view_preferences(window, cx);
                                             }))
                                             .child(lucide_svg("rotate-ccw", 11.0).text_color(pal.text_muted))
-                                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_secondary).child("恢复默认")),
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .text_color(pal.text_secondary)
+                                                    .child(i18n::tr_zh("恢复默认")),
+                                            ),
                                     )
                                     .child(
                                         div()
@@ -3865,9 +4221,9 @@ impl SearchAppView {
                                     ),
                             ),
                     )
-                    // 4-Tab 导航栏
+                    // 5-Tab 导航栏
                     .child(
-                        h_flex()
+                        h_dir()
                             .w_full()
                             .flex_shrink_0()
                             .px(px(10.0))
@@ -3876,8 +4232,10 @@ impl SearchAppView {
                             .bg(pal.control_track)
                             .border_b_1()
                             .border_color(pal.border_hairline)
-                            .children(PREFS_POPOVER_TABS.iter().map(|&(tid, tlabel, ticon)| {
+                            .children(PREFS_POPOVER_TABS.iter().map(|&(tid, _, ticon)| {
                                 let selected = active_tab == tid;
+                                let tlabel = prefs_popover_tab_label(tid);
+                                let tlabel_tip = tlabel.clone();
                                 let extra_badge = if tid == "bookmarks" {
                                     let ex_cnt = self.settings.excluded_bookmark_browsers.len()
                                         + self.settings.excluded_bookmark_folders.len();
@@ -3887,9 +4245,10 @@ impl SearchAppView {
                                 } else {
                                     None
                                 };
-                                h_flex()
+                                h_dir()
                                     .id(SharedString::from(format!("prefs-pop-tab-{tid}")))
                                     .flex_1()
+                                    .min_w_0()
                                     .h(px(27.0))
                                     .px(px(6.0))
                                     .gap(px(4.0))
@@ -3909,6 +4268,10 @@ impl SearchAppView {
                                         gpui_kit::transparent_black()
                                     })
                                     .when(!selected, |el| el.hover(|s| s.bg(pal.wash)))
+                                    .tooltip(move |w, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tlabel_tip.clone())
+                                            .build(w, cx)
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.prefs_active_tab = tid;
                                         this.prefs_scroll_handle.set_offset(point(px(0.0), px(0.0)));
@@ -3924,6 +4287,7 @@ impl SearchAppView {
                                     }))
                                     .child(
                                         div()
+                                            .min_w_0()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(if selected {
                                                 FontWeight::SEMIBOLD
@@ -3941,6 +4305,7 @@ impl SearchAppView {
                                     .when_some(extra_badge, |r, cnt| {
                                         r.child(
                                             div()
+                                                .flex_shrink_0()
                                                 .px(px(4.5))
                                                 .rounded(px(99.0))
                                                 .bg(pal.accent_soft)

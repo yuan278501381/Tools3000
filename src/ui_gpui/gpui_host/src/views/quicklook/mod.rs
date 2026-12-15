@@ -35,6 +35,7 @@ use gpui_kit::{
     Styled as _, Window,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use serde_json::{json, Value};
@@ -42,12 +43,16 @@ use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
 
 use crate::assets_icons::lucide_svg;
 use crate::host_router::is_ipc_connected;
+use crate::i18n::{
+    self, h_dir, icon_arrow_back, icon_chevron_back, icon_chevron_forward, is_rtl, ltr_isolate,
+    RtlStyledExt,
+};
 use crate::theme_bridge::{
-    apply_gpui_theme, cached_mono_font_family, find_accent_spec, hex_alpha, GpuiPalette,
+    cached_mono_font_family, find_accent_spec, hex_alpha, GpuiPalette,
 };
 use crate::ui_primitives::{
     desktop_status_bar, flat_divider, kbd_cap_compact, segmented_item, segmented_track,
-    titlebar_clickable, R_CHIP, R_CONTROL,
+    titlebar_clickable, truncated_text_with_tooltip, R_CHIP, R_CONTROL,
 };
 use crate::views::quicklook::audio_player::NativeAudioPlayer;
 use crate::views::quicklook::cad_3d_canvas::{
@@ -137,6 +142,7 @@ pub struct QuickLookAppView {
     dark: bool,
     accent: String,
     surface_material: crate::theme_bridge::SurfaceMaterial,
+    last_locale_code: String,
     focus_handle: FocusHandle,
     find_input: Entity<InputState>,
 
@@ -238,7 +244,9 @@ impl QuickLookAppView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("页内搜索 / 过滤关键词…"));
+        let find_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::tr_zh("页内搜索 / 过滤关键词…"))
+        });
         let (async_tx, async_rx) = mpsc::channel();
 
         cx.subscribe_in(&find_input, window, |this, state, event: &InputEvent, _w, cx| {
@@ -275,6 +283,7 @@ impl QuickLookAppView {
             dark,
             accent,
             surface_material: crate::theme_bridge::current_surface_material(),
+            last_locale_code: i18n::locale_code(),
             focus_handle,
             find_input,
             current_path: String::new(),
@@ -350,25 +359,6 @@ impl QuickLookAppView {
         }
         window.focus(&view.focus_handle, cx);
         view
-    }
-
-    #[allow(dead_code)]
-    pub fn set_appearance(
-        &mut self,
-        dark: bool,
-        accent: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mat = crate::theme_bridge::current_surface_material();
-        if self.dark == dark && self.accent == accent && self.surface_material == mat {
-            return;
-        }
-        self.dark = dark;
-        self.accent = accent.clone();
-        self.surface_material = mat;
-        apply_gpui_theme(dark, &accent, Some(window), cx);
-        cx.notify();
     }
 
     pub fn sync_appearance_from_host(
@@ -572,7 +562,7 @@ impl QuickLookAppView {
         let seq = self.load_seq;
         let req_path = self.current_path.clone();
         let tx = self.async_tx.clone();
-        self.push_toast("正在加载更大文本片段（最高 2 MB）…");
+        self.push_toast(i18n::tr_zh_str("正在加载更大文本片段（最高 2 MB）…"));
         call_rpc(
             "quicklook",
             "quicklook.inspect",
@@ -657,10 +647,15 @@ impl QuickLookAppView {
                     self.archive_extracting = false;
                     if ok {
                         if let Some(f) = extracted_file {
-                            self.push_toast("已提取条目并进入二级预览（Backspace 返回压缩包）");
+                            self.push_toast(i18n::tr_zh_str(
+                                "已提取条目并进入二级预览（Backspace 返回压缩包）",
+                            ));
                             self.load_file(f, true, true, cx);
                         } else if let Some(dir) = output_dir {
-                            self.push_toast(format!("已解压至：{dir}"));
+                            self.push_toast(i18n::tr_zh_fmt_str(
+                                "已解压至：{{dir}}",
+                                &[("dir", dir.as_str())],
+                            ));
                             call_rpc_fire_and_forget(
                                 "quicklook",
                                 "quicklook.showInFolder",
@@ -668,9 +663,10 @@ impl QuickLookAppView {
                             );
                         }
                     } else {
-                        self.push_toast(format!(
-                            "解压失败：{}",
-                            error.unwrap_or_else(|| "未知错误".into())
+                        let err_s = error.unwrap_or_else(|| i18n::tr_zh_str("未知错误"));
+                        self.push_toast(i18n::tr_zh_fmt_str(
+                            "解压失败：{{error}}",
+                            &[("error", err_s.as_str())],
                         ));
                     }
                     changed = true;
@@ -1042,7 +1038,7 @@ impl QuickLookAppView {
             "quicklook.openWith",
             json!({ "path": self.current_path }),
         );
-        self.push_toast("正在呼出系统「打开方式」对话框…");
+        self.push_toast(i18n::tr_zh_str("正在呼出系统「打开方式」对话框…"));
         cx.notify();
     }
 
@@ -1051,7 +1047,7 @@ impl QuickLookAppView {
             return;
         }
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(self.current_path.clone()));
-        self.push_toast("已复制文件完整路径");
+        self.push_toast(i18n::tr_zh_str("已复制文件完整路径"));
         cx.notify();
     }
 
@@ -1064,9 +1060,9 @@ impl QuickLookAppView {
             move |val| {
                 let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
                 let _ = tx.send(AsyncQlMsg::Notice(if ok {
-                    "已复制图片到剪贴板（可直接 Ctrl+V 粘贴）".into()
+                    i18n::tr_zh_str("已复制图片到剪贴板（可直接 Ctrl+V 粘贴）")
                 } else {
-                    "图片复制失败".into()
+                    i18n::tr_zh_str("图片复制失败")
                 }));
             },
         );
@@ -1082,9 +1078,9 @@ impl QuickLookAppView {
             move |val| {
                 let ok = val.is_object() && val.get("error").is_none();
                 let _ = tx.send(AsyncQlMsg::Notice(if ok {
-                    "已生成桌面置顶贴图".into()
+                    i18n::tr_zh_str("已生成桌面置顶贴图")
                 } else {
-                    "桌面贴图失败".into()
+                    i18n::tr_zh_str("桌面贴图失败")
                 }));
             },
         );
@@ -1093,7 +1089,7 @@ impl QuickLookAppView {
 
     fn ocr_current_image(&mut self, cx: &mut Context<Self>) {
         let tx = self.async_tx.clone();
-        self.push_toast("正在调用离线 OCR 引擎识别图片文字…");
+        self.push_toast(i18n::tr_zh_str("正在调用离线 OCR 引擎识别图片文字…"));
         call_rpc(
             "quicklook",
             "quicklook.ocrImage",
@@ -1101,7 +1097,9 @@ impl QuickLookAppView {
             move |val| {
                 let ok = val.get("ok").and_then(Value::as_bool).unwrap_or(false);
                 if !ok {
-                    let _ = tx.send(AsyncQlMsg::Notice("OCR 识图未返回文本或插件未就绪".into()));
+                    let _ = tx.send(AsyncQlMsg::Notice(i18n::tr_zh_str(
+                        "OCR 识图未返回文本或插件未就绪",
+                    )));
                 }
             },
         );
@@ -1117,9 +1115,9 @@ impl QuickLookAppView {
         })
         .detach();
         self.push_toast(if next {
-            "已置顶锁定（失焦不自动关闭）"
+            i18n::tr_zh_str("已置顶锁定（失焦不自动关闭）")
         } else {
-            "已取消置顶锁定"
+            i18n::tr_zh_str("已取消置顶锁定")
         });
         cx.notify();
     }
@@ -1139,9 +1137,9 @@ impl QuickLookAppView {
             json!({ "native": enabled, "hwnd": hwnd, "path": self.current_path }),
         );
         self.push_toast(if enabled {
-            "已切换至本机 Office/WPS 隔离原生渲染视图"
+            i18n::tr_zh_str("已切换至本机 Office/WPS 隔离原生渲染视图")
         } else {
-            "已切回 Tools3000 零依赖极速预览视图"
+            i18n::tr_zh_str("已切回 Tools3000 零依赖极速预览视图")
         });
         cx.notify();
     }
@@ -1152,7 +1150,7 @@ impl QuickLookAppView {
             "system.openFileLocksmith",
             json!({ "path": self.current_path }),
         );
-        self.push_toast("正在拉起文件占用解锁诊断窗口…");
+        self.push_toast(i18n::tr_zh_str("正在拉起文件占用解锁诊断窗口…"));
         cx.notify();
     }
 
@@ -1534,11 +1532,14 @@ impl QuickLookAppView {
                     )
             }))
             .when(line_count > render_limit || self.payload.truncated, |col| {
+                let rendered_s = render_limit.to_string();
+                let total_s = line_count.to_string();
                 col.child(
-                    h_flex()
+                    h_dir()
                         .m(px(12.0))
                         .px(px(12.0))
                         .py(px(8.0))
+                        .gap(px(10.0))
                         .rounded(px(R_CONTROL))
                         .bg(pal.surface_elevated)
                         .border_1()
@@ -1547,18 +1548,30 @@ impl QuickLookAppView {
                         .justify_between()
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_start_dir()
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_secondary)
                                 .child(if self.payload.truncated {
-                                    "大文件预览已保护性截断，可按需加载更大片段或按 Enter 打开完整文件".to_string()
+                                    i18n::tr_zh(
+                                        "大文件预览已保护性截断，可按需加载更大片段或按 Enter 打开完整文件",
+                                    )
                                 } else {
-                                    format!("已渲染前 {render_limit} / {line_count} 行（支持 Ctrl+F 全文搜索）")
+                                    i18n::tr_zh_fmt(
+                                        "已渲染前 {{rendered}} / {{total}} 行（支持 Ctrl+F 全文搜索）",
+                                        &[
+                                            ("rendered", rendered_s.as_str()),
+                                            ("total", total_s.as_str()),
+                                        ],
+                                    )
                                 }),
                         )
                         .when(self.payload.truncated && is_ipc_connected(), |r| {
                             r.child(
-                                h_flex()
+                                h_dir()
                                     .id("ql-code-load-more")
+                                    .flex_shrink_0()
                                     .h(px(25.0))
                                     .px(px(10.0))
                                     .rounded(px(R_CHIP))
@@ -1573,7 +1586,8 @@ impl QuickLookAppView {
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.accent_text)
-                                            .child("加载更多至 2 MB"),
+                                            .whitespace_nowrap()
+                                            .child(i18n::tr_zh("加载更多至 2 MB")),
                                     ),
                             )
                         }),
@@ -1585,10 +1599,13 @@ impl QuickLookAppView {
         let Some(dxf) = self.payload.dxf_data.clone() else {
             return div().size_full().into_any_element();
         };
+        let rtl = is_rtl();
         let state = self.dxf_state.clone();
         let zoom_pct = (state.zoom * 100.0).round() as i32;
         let total_ents = dxf.total_entities;
         let layers_list = dxf.layers.clone();
+        let layers_cnt = layers_list.len().to_string();
+        let total_ents_s = total_ents.to_string();
         let show_layers = state.show_layers;
         let light_paper = state.light_paper;
         let hidden_layers = state.hidden_layers.clone();
@@ -1631,11 +1648,12 @@ impl QuickLookAppView {
                     this.dxf_state.dragging = false;
                 }),
             ))
-            // 左上 CAD 悬浮工具栏
+            // CAD 悬浮工具栏（起始角对齐）
             .child(
-                h_flex()
+                h_dir()
                     .absolute()
-                    .left(px(12.0))
+                    .when(!rtl, |d| d.left(px(12.0)))
+                    .when(rtl, |d| d.right(px(12.0)))
                     .top(px(12.0))
                     .p(px(5.0))
                     .gap(px(5.0))
@@ -1652,10 +1670,10 @@ impl QuickLookAppView {
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
-                            .child(format!("{zoom_pct}%")),
+                            .child(ltr_isolate(&format!("{zoom_pct}%"))),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .id("ql-dxf-fit")
                             .h(px(24.0))
                             .px(px(8.0))
@@ -1667,10 +1685,16 @@ impl QuickLookAppView {
                                 this.dxf_state.reset_fit();
                                 cx.notify();
                             }))
-                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("适应视图")),
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_primary)
+                                    .whitespace_nowrap()
+                                    .child(i18n::tr_zh("适应视图")),
+                            ),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .id("ql-dxf-paper")
                             .h(px(24.0))
                             .px(px(8.0))
@@ -1686,11 +1710,16 @@ impl QuickLookAppView {
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_primary)
-                                    .child(if light_paper { "经典黑底" } else { "打印白底" }),
+                                    .whitespace_nowrap()
+                                    .child(if light_paper {
+                                        i18n::tr_zh("经典黑底")
+                                    } else {
+                                        i18n::tr_zh("打印白底")
+                                    }),
                             ),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .id("ql-dxf-layers-btn")
                             .h(px(24.0))
                             .px(px(8.0))
@@ -1704,12 +1733,16 @@ impl QuickLookAppView {
                                 this.dxf_state.show_layers = !this.dxf_state.show_layers;
                                 cx.notify();
                             }))
-                            .child(lucide_svg("layers", 12.0).text_color(pal.text_primary))
+                            .child(lucide_svg("layers", 12.0).flex_shrink_0().text_color(pal.text_primary))
                             .child(
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_primary)
-                                    .child(format!("图层 ({})", layers_list.len())),
+                                    .whitespace_nowrap()
+                                    .child(i18n::tr_zh_fmt(
+                                        "图层 ({{count}})",
+                                        &[("count", layers_cnt.as_str())],
+                                    )),
                             ),
                     ),
             )
@@ -1719,7 +1752,8 @@ impl QuickLookAppView {
                     v_flex()
                         .id("ql-dxf-layers-panel")
                         .absolute()
-                        .left(px(12.0))
+                        .when(!rtl, |d| d.left(px(12.0)))
+                        .when(rtl, |d| d.right(px(12.0)))
                         .top(px(52.0))
                         .w(px(240.0))
                         .max_h(px(360.0))
@@ -1736,7 +1770,7 @@ impl QuickLookAppView {
                         .children(layers_list.iter().enumerate().map(|(i, ly)| {
                             let hidden = hidden_layers.contains(&ly.name);
                             let name_toggle = ly.name.clone();
-                            h_flex()
+                            h_dir()
                                 .id(SharedString::from(format!("ql-dxf-ly-{i}")))
                                 .flex_shrink_0()
                                 .w_full()
@@ -1755,19 +1789,21 @@ impl QuickLookAppView {
                                     cx.notify();
                                 }))
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .flex_1()
                                         .min_w_0()
                                         .gap(px(6.0))
                                         .items_center()
                                         .child(
                                             lucide_svg(if hidden { "eye-off" } else { "eye" }, 12.0)
+                                                .flex_shrink_0()
                                                 .text_color(if hidden { pal.text_muted } else { pal.accent_text }),
                                         )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
+                                                .text_start_dir()
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(if hidden { pal.text_muted } else { pal.text_primary })
                                                 .truncate()
@@ -1776,19 +1812,21 @@ impl QuickLookAppView {
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .font_family(cached_mono_font_family())
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
-                                        .child(format!("{}", ly.count)),
+                                        .child(ltr_isolate(&format!("{}", ly.count))),
                                 )
                         })),
                 )
             })
-            // 右下实体数 HUD
+            // 实体数 HUD
             .child(
                 div()
                     .absolute()
-                    .right(px(12.0))
+                    .when(!rtl, |d| d.right(px(12.0)))
+                    .when(rtl, |d| d.left(px(12.0)))
                     .bottom(px(12.0))
                     .px(px(9.0))
                     .py(px(4.0))
@@ -1799,7 +1837,10 @@ impl QuickLookAppView {
                     .font_family(cached_mono_font_family())
                     .text_size(px(crate::typography::TYPE_CAPTION))
                     .text_color(pal.text_secondary)
-                    .child(format!("{total_ents} 矢量实体 · 滚轮缩放 · 左键平移 · 双击适应")),
+                    .child(i18n::tr_zh_fmt(
+                        "{{count}} 矢量实体 · 滚轮缩放 · 左键平移 · 双击适应",
+                        &[("count", total_ents_s.as_str())],
+                    )),
             )
             .into_any_element()
     }
@@ -1808,9 +1849,12 @@ impl QuickLookAppView {
         let Some(mesh) = self.payload.mesh_data.clone() else {
             return div().size_full().into_any_element();
         };
+        let rtl = is_rtl();
         let state = self.mesh_state.clone();
         let dims = mesh.dimensions;
         let tris = mesh.total_triangles;
+        let tris_s = tris.to_string();
+        let dims_iso = ltr_isolate(&format!("{:.1} × {:.1} × {:.1}", dims[0], dims[1], dims[2]));
         let wireframe = state.wireframe;
         let accent_hex = find_accent_spec(&self.accent).hex;
 
@@ -1876,9 +1920,10 @@ impl QuickLookAppView {
                 }),
             ))
             .child(
-                h_flex()
+                h_dir()
                     .absolute()
-                    .left(px(12.0))
+                    .when(!rtl, |d| d.left(px(12.0)))
+                    .when(rtl, |d| d.right(px(12.0)))
                     .top(px(12.0))
                     .p(px(5.0))
                     .gap(px(5.0))
@@ -1888,7 +1933,7 @@ impl QuickLookAppView {
                     .border_color(pal.border_subtle)
                     .shadow_md()
                     .child(
-                        h_flex()
+                        h_dir()
                             .id("ql-3d-wire")
                             .h(px(24.0))
                             .px(px(8.0))
@@ -1904,11 +1949,16 @@ impl QuickLookAppView {
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(if wireframe { pal.accent_text } else { pal.text_primary })
-                                    .child(if wireframe { "实体 + 线框" } else { "实体着色" }),
+                                    .whitespace_nowrap()
+                                    .child(if wireframe {
+                                        i18n::tr_zh("实体 + 线框")
+                                    } else {
+                                        i18n::tr_zh("实体着色")
+                                    }),
                             ),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .id("ql-3d-reset")
                             .h(px(24.0))
                             .px(px(8.0))
@@ -1920,13 +1970,20 @@ impl QuickLookAppView {
                                 this.mesh_state.reset_iso();
                                 cx.notify();
                             }))
-                            .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_primary).child("重置等轴测")),
+                            .child(
+                                div()
+                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                    .text_color(pal.text_primary)
+                                    .whitespace_nowrap()
+                                    .child(i18n::tr_zh("重置等轴测")),
+                            ),
                     ),
             )
             .child(
                 div()
                     .absolute()
-                    .right(px(12.0))
+                    .when(!rtl, |d| d.right(px(12.0)))
+                    .when(rtl, |d| d.left(px(12.0)))
                     .top(px(12.0))
                     .px(px(9.0))
                     .py(px(4.5))
@@ -1937,9 +1994,9 @@ impl QuickLookAppView {
                     .font_family(cached_mono_font_family())
                     .text_size(px(crate::typography::TYPE_CAPTION))
                     .text_color(pal.text_secondary)
-                    .child(format!(
-                        "{tris} 面 · {:.1} × {:.1} × {:.1}",
-                        dims[0], dims[1], dims[2]
+                    .child(i18n::tr_zh_fmt(
+                        "{{tris}} 面 · {{dims}}",
+                        &[("tris", tris_s.as_str()), ("dims", dims_iso.as_str())],
                     )),
             )
             .into_any_element()
@@ -1961,10 +2018,12 @@ impl QuickLookAppView {
                 .child(lucide_svg("loader-circle", 26.0).text_color(pal.accent_text))
                 .child(
                     div()
+                        .text_center()
+                        .px(px(16.0))
                         .text_size(px(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
-                        .child("正在零阻塞解析文件内容…"),
+                        .child(i18n::tr_zh("正在零阻塞解析文件内容…")),
                 )
                 .into_any_element();
         }
@@ -1975,19 +2034,22 @@ impl QuickLookAppView {
                 .items_center()
                 .justify_center()
                 .gap(px(10.0))
+                .px(px(18.0))
                 .child(lucide_svg("file-warning", 32.0).text_color(pal.warning))
                 .child(
                     div()
+                        .text_center()
                         .text_size(px(crate::typography::TYPE_SUBHEAD))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
-                        .child("文件不存在或暂无法访问"),
+                        .child(i18n::tr_zh("文件不存在或暂无法访问")),
                 )
                 .child(
                     div()
+                        .text_center()
                         .text_size(px(crate::typography::TYPE_CAPTION))
                         .text_color(pal.text_muted)
-                        .child(self.current_path.clone()),
+                        .child(ltr_isolate(&self.current_path)),
                 )
                 .into_any_element();
         }
@@ -1998,13 +2060,15 @@ impl QuickLookAppView {
                 .items_center()
                 .justify_center()
                 .gap(px(8.0))
+                .px(px(18.0))
                 .child(lucide_svg("app-window", 26.0).text_color(pal.accent_text))
                 .child(
                     div()
+                        .text_center()
                         .text_size(px(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
-                        .child("已切换至本机 Office/WPS 隔离原生预览宿主"),
+                        .child(i18n::tr_zh("已切换至本机 Office/WPS 隔离原生预览宿主")),
                 )
                 .into_any_element();
         }
@@ -2069,15 +2133,19 @@ impl QuickLookAppView {
                         .items_center()
                         .justify_center()
                         .gap(px(10.0))
+                        .px(px(18.0))
                         .child(lucide_svg("image", 30.0).text_color(pal.text_muted))
                         .child(
                             div()
+                                .text_center()
                                 .text_size(px(crate::typography::TYPE_BODY))
                                 .text_color(pal.text_secondary)
                                 .child(if self.payload.design_fallback || self.payload.image_fallback_failed {
-                                    "暂无法直接解码该图像格式，请按 Enter 使用专业软件打开"
+                                    i18n::tr_zh(
+                                        "暂无法直接解码该图像格式，请按 Enter 使用专业软件打开",
+                                    )
                                 } else {
-                                    "正在解码高分辨率图像…"
+                                    i18n::tr_zh("正在解码高分辨率图像…")
                                 }),
                         )
                         .into_any_element()
@@ -2094,8 +2162,10 @@ impl QuickLookAppView {
                         .overflow_y_scroll()
                         .child(
                             div()
+                                .w_full()
                                 .max_w(px(860.0))
                                 .mx_auto()
+                                .text_start_dir()
                                 .text_size(px(self.code_font_size.max(12.5)))
                                 .line_height(px(22.0))
                                 .text_color(pal.text_primary)
@@ -2127,7 +2197,7 @@ impl QuickLookAppView {
                                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(code));
                                 if let Some(ent) = view_entity.upgrade() {
                                     let _ = ent.update(cx, |this, cx| {
-                                        this.push_toast("已复制代码块内容");
+                                        this.push_toast(i18n::tr_zh_str("已复制代码块内容"));
                                         cx.notify();
                                     });
                                 }
@@ -2154,7 +2224,7 @@ impl QuickLookAppView {
                             cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(cell));
                             if let Some(ent) = view_entity.upgrade() {
                                 let _ = ent.update(cx, |this, cx| {
-                                    this.push_toast("已复制单元格内容");
+                                    this.push_toast(i18n::tr_zh_str("已复制单元格内容"));
                                     cx.notify();
                                 });
                             }
@@ -2187,7 +2257,7 @@ impl QuickLookAppView {
                         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(cell));
                         if let Some(ent) = ent_copy.upgrade() {
                             let _ = ent.update(cx, |this, cx| {
-                                this.push_toast("已复制单元格内容");
+                                this.push_toast(i18n::tr_zh_str("已复制单元格内容"));
                                 cx.notify();
                             });
                         }
@@ -2460,40 +2530,49 @@ impl QuickLookAppView {
     }
 
     fn footer_meta_summary(&self) -> String {
-        let mut parts = Vec::new();
+        let mut parts: Vec<String> = Vec::new();
         if !self.payload.formatted_size.is_empty() {
-            parts.push(self.payload.formatted_size.clone());
+            parts.push(ltr_isolate(&self.payload.formatted_size).to_string());
         }
         if !self.payload.modified.is_empty() && self.payload.modified != "-" {
-            parts.push(self.payload.modified.clone());
+            parts.push(ltr_isolate(&self.payload.modified).to_string());
         }
         if self.is_image_like() {
             if let Some(ref f) = self.loaded_image {
                 if f.width > 0 && f.height > 0 {
-                    parts.push(format!("{}×{}", f.width, f.height));
+                    parts.push(ltr_isolate(&format!("{}×{}", f.width, f.height)).to_string());
                 }
             }
-            parts.push(format!("{:.0}%", self.image_scale * 100.0));
+            parts.push(ltr_isolate(&format!("{:.0}%", self.image_scale * 100.0)).to_string());
             if self.image_rotate_deg != 0 {
-                parts.push(format!("{}°", self.image_rotate_deg));
+                parts.push(ltr_isolate(&format!("{}°", self.image_rotate_deg)).to_string());
             }
             if !self.payload.design_meta.is_empty() {
                 parts.push(self.payload.design_meta.clone());
             }
         } else if matches!(self.payload.file_type.as_str(), "code" | "markdown" | "html") {
             if !self.payload.encoding.is_empty() {
-                parts.push(self.payload.encoding.clone());
+                parts.push(ltr_isolate(&self.payload.encoding).to_string());
             }
-            parts.push(format!("{} 行", self.code_lines.len()));
+            let lines_s = self.code_lines.len().to_string();
+            parts.push(i18n::tr_zh_fmt_str(
+                "{{count}} 行",
+                &[("count", lines_s.as_str())],
+            ));
             let lang_label = if self.payload.file_type == "markdown" {
                 "Markdown"
             } else {
                 CodeLang::from_ext(&self.payload.extension).display_name()
             };
-            parts.push(lang_label.to_string());
+            parts.push(ltr_isolate(lang_label).to_string());
         } else if self.payload.file_type == "pdf" && self.payload.pdf_page_count > 0 {
-            parts.push(format!("第 {} / {} 页", self.pdf_active_page + 1, self.payload.pdf_page_count));
-            parts.push(format!("{:.0}%", self.pdf_zoom * 100.0));
+            let p_s = (self.pdf_active_page + 1).to_string();
+            let t_s = self.payload.pdf_page_count.to_string();
+            parts.push(i18n::tr_zh_fmt_str(
+                "第 {{page}} / {{total}} 页",
+                &[("page", p_s.as_str()), ("total", t_s.as_str())],
+            ));
+            parts.push(ltr_isolate(&format!("{:.0}%", self.pdf_zoom * 100.0)).to_string());
         }
         parts.join("  ·  ")
     }
@@ -2501,6 +2580,15 @@ impl QuickLookAppView {
 
 impl Render for QuickLookAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let cur_loc = i18n::locale_code();
+        if cur_loc != self.last_locale_code {
+            self.last_locale_code = cur_loc;
+            self.find_input.update(cx, |s, cx| {
+                s.set_placeholder(i18n::tr_zh("页内搜索 / 过滤关键词…"), window, cx);
+            });
+        }
+        let rtl = is_rtl();
+
         let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
         let vp = window.viewport_size();
         let vp_w: f32 = vp.width.into();
@@ -2523,6 +2611,7 @@ impl Render for QuickLookAppView {
         );
         let compact_bar = vp_w < 780.0;
         let show_back = !self.nav_stack.is_empty();
+        let pinned_now = self.pinned;
 
         v_flex()
             .id("ql-root")
@@ -2533,278 +2622,352 @@ impl Render for QuickLookAppView {
             // 1. 顶部一体化原生标题操作栏（复用 gpui-component TitleBar 原生最小化/最大化/关闭三键，零重复控制键）
             .child(
                 TitleBar::new().child(
-                    h_flex()
+                    h_dir()
                         .w_full()
                         .items_center()
                         .justify_between()
                         .pr(px(8.0))
                         .gap(px(8.0))
-                        // 左侧：返回按钮 + 文件图标 + 文件名 + 类型胶囊
+                        // 起始端：返回按钮 + 文件图标 + 文件名（自动省略 + Tooltip）+ 类型胶囊
                         .child(
-                            h_flex()
+                            h_dir()
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .gap(px(7.0))
                                 .items_center()
-                            .when(show_back, |r| {
-                                r.child(titlebar_clickable(
-                                    h_flex()
-                                        .id("ql-nav-back")
-                                        .h(px(26.0))
-                                        .px(px(8.0))
-                                        .gap(px(4.0))
-                                        .rounded(px(R_CHIP))
-                                        .items_center()
-                                        .cursor_pointer()
+                                .when(show_back, |r| {
+                                    r.child(titlebar_clickable(
+                                        h_dir()
+                                            .id("ql-nav-back")
+                                            .flex_shrink_0()
+                                            .h(px(26.0))
+                                            .px(px(8.0))
+                                            .gap(px(4.0))
+                                            .rounded(px(R_CHIP))
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .bg(pal.accent_soft)
+                                            .border_1()
+                                            .border_color(pal.accent_border)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(prev) = this.nav_stack.pop() {
+                                                    this.load_file(prev, true, false, cx);
+                                                }
+                                            }))
+                                            .child(
+                                                lucide_svg(icon_arrow_back(), 12.5)
+                                                    .flex_shrink_0()
+                                                    .text_color(pal.accent_text),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.accent_text)
+                                                    .whitespace_nowrap()
+                                                    .child(i18n::tr_zh("返回")),
+                                            ),
+                                    ))
+                                })
+                                .child(
+                                    div()
+                                        .size(px(26.0))
+                                        .flex_shrink_0()
+                                        .rounded(px(6.0))
                                         .bg(pal.accent_soft)
                                         .border_1()
                                         .border_color(pal.accent_border)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(prev) = this.nav_stack.pop() {
-                                                this.load_file(prev, true, false, cx);
-                                            }
-                                        }))
-                                        .child(lucide_svg("arrow-left", 12.5).text_color(pal.accent_text))
-                                        .child(
-                                            div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.accent_text)
-                                                .child("返回"),
-                                        ),
-                                ))
-                            })
-                            .child(
-                                div()
-                                    .size(px(26.0))
-                                    .flex_shrink_0()
-                                    .rounded(px(6.0))
-                                    .bg(pal.accent_soft)
-                                    .border_1()
-                                    .border_color(pal.accent_border)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(lucide_svg(self.payload.icon_name(), 14.0).text_color(pal.accent_text)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(crate::typography::TYPE_BODY))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(pal.text_primary)
-                                    .truncate()
-                                    .child(self.payload.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(6.5))
-                                    .py(px(1.5))
-                                    .rounded(px(4.0))
-                                    .bg(pal.control_track)
-                                    .font_family(cached_mono_font_family())
-                                    .text_size(px(crate::typography::TYPE_CAPTION))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_secondary)
-                                    .child(self.payload.type_badge_label()),
-                            ),
-                    )
-                    // 右侧：格式专属工具 + 通用操作 + 置顶/最大化/关闭（flex_shrink_0 永不消失）
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap(px(4.0))
-                            .items_center()
-                            // Office 原生 COM 视图切换
-                            .when(self.payload.native_preview_available, |r| {
-                                r.child(titlebar_clickable(
-                                    segmented_track(pal)
-                                        .child(
-                                            segmented_item(
-                                                "ql-off-fast",
-                                                "极速",
-                                                !self.office_native_mode,
-                                                22.0,
-                                                pal,
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(lucide_svg(self.payload.icon_name(), 14.0).text_color(pal.accent_text)),
+                                )
+                                .child(
+                                    truncated_text_with_tooltip(
+                                        "ql-title-filename",
+                                        self.payload.name.clone(),
+                                        crate::typography::TYPE_BODY,
+                                        FontWeight::BOLD,
+                                        pal.text_primary,
+                                    )
+                                    .flex_1(),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(6.5))
+                                        .py(px(1.5))
+                                        .rounded(px(4.0))
+                                        .bg(pal.control_track)
+                                        .font_family(cached_mono_font_family())
+                                        .text_size(px(crate::typography::TYPE_CAPTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_secondary)
+                                        .child(ltr_isolate(&self.payload.type_badge_label())),
+                                ),
+                        )
+                        // 末端：格式专属工具 + 通用操作 + 置顶（flex_shrink_0 永不与文件名重叠）
+                        .child(
+                            h_dir()
+                                .flex_shrink_0()
+                                .gap(px(4.0))
+                                .items_center()
+                                // Office 原生 COM 视图切换
+                                .when(self.payload.native_preview_available, |r| {
+                                    r.child(titlebar_clickable(
+                                        segmented_track(pal)
+                                            .flex_row_dir()
+                                            .child(
+                                                segmented_item(
+                                                    "ql-off-fast",
+                                                    i18n::tr_zh_str("极速"),
+                                                    !self.office_native_mode,
+                                                    22.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if this.office_native_mode {
+                                                        this.toggle_office_native_mode(cx);
+                                                    }
+                                                })),
                                             )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if this.office_native_mode {
-                                                    this.toggle_office_native_mode(cx);
-                                                }
-                                            })),
+                                            .child(
+                                                segmented_item(
+                                                    "ql-off-native",
+                                                    i18n::tr_zh_str("原生"),
+                                                    self.office_native_mode,
+                                                    22.0,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if !this.office_native_mode {
+                                                        this.toggle_office_native_mode(cx);
+                                                    }
+                                                })),
+                                            ),
+                                    ))
+                                })
+                                // Markdown / CSV / HTML 双视图切换
+                                .when(ft == "markdown", |r| {
+                                    r.child(titlebar_clickable(
+                                        ql_tool_pill(
+                                            "ql-md-mode",
+                                            if self.markdown_source_mode { "code-2" } else { "book-open" },
+                                            if self.markdown_source_mode {
+                                                i18n::tr_zh("源码")
+                                            } else {
+                                                i18n::tr_zh("阅读")
+                                            },
+                                            self.markdown_source_mode,
+                                            pal,
                                         )
-                                        .child(
-                                            segmented_item(
-                                                "ql-off-native",
-                                                "原生",
-                                                self.office_native_mode,
-                                                22.0,
-                                                pal,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if !this.office_native_mode {
-                                                    this.toggle_office_native_mode(cx);
-                                                }
-                                            })),
-                                        ),
-                                ))
-                            })
-                            // Markdown / CSV / HTML 双视图切换
-                            .when(ft == "markdown", |r| {
-                                r.child(titlebar_clickable(ql_tool_pill(
-                                    "ql-md-mode",
-                                    if self.markdown_source_mode { "code-2" } else { "book-open" },
-                                    if self.markdown_source_mode { "源码" } else { "阅读" },
-                                    self.markdown_source_mode,
-                                    pal,
-                                ).on_click(cx.listener(|this, _, _, cx| {
-                                    this.markdown_source_mode = !this.markdown_source_mode;
-                                    cx.notify();
-                                }))))
-                            })
-                            .when(ft == "csv", |r| {
-                                r.child(titlebar_clickable(ql_tool_pill(
-                                    "ql-csv-mode",
-                                    if self.csv_source_mode { "code-2" } else { "table-2" },
-                                    if self.csv_source_mode { "源码" } else { "表格" },
-                                    self.csv_source_mode,
-                                    pal,
-                                ).on_click(cx.listener(|this, _, _, cx| {
-                                    this.csv_source_mode = !this.csv_source_mode;
-                                    cx.notify();
-                                }))))
-                            })
-                            .when(ft == "html", |r| {
-                                r.child(titlebar_clickable(ql_tool_pill(
-                                    "ql-html-mode",
-                                    if self.html_text_mode { "file-text" } else { "code-2" },
-                                    if self.html_text_mode { "阅读" } else { "源码" },
-                                    self.html_text_mode,
-                                    pal,
-                                ).on_click(cx.listener(|this, _, _, cx| {
-                                    this.html_text_mode = !this.html_text_mode;
-                                    cx.notify();
-                                }))))
-                            })
-                            // 图片专属工具组：缩放 / 旋转 / 翻转 / 棋盘格 / 复制图 / 贴图 / OCR
-                            .when(is_img, |r| {
-                                r.child(titlebar_clickable(
-                                    ql_icon_btn("ql-img-rot", "rotate-cw", false, pal).on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.image_rotate_deg = (this.image_rotate_deg + 90) % 360;
-                                            this.spawn_image_decode_task(this.load_seq);
-                                            cx.notify();
-                                        },
-                                    )),
-                                ))
-                                .child(titlebar_clickable(
-                                    ql_icon_btn("ql-img-fliph", "flip-horizontal-2", self.image_flip_h, pal).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.image_flip_h = !this.image_flip_h;
-                                            this.spawn_image_decode_task(this.load_seq);
-                                            cx.notify();
-                                        }),
-                                    ),
-                                ))
-                                .child(titlebar_clickable(
-                                    ql_tool_pill("ql-img-bg", "grid-2x2", self.image_bg_mode.label(), false, pal)
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.image_bg_mode = this.image_bg_mode.next();
+                                            this.markdown_source_mode = !this.markdown_source_mode;
                                             cx.notify();
                                         })),
-                                ))
-                                .child(titlebar_clickable(
-                                    ql_icon_btn("ql-img-copy", "copy", false, pal).on_click(cx.listener(
-                                        |this, _, _, cx| this.copy_image(cx),
-                                    )),
-                                ))
-                                .child(titlebar_clickable(
-                                    ql_tool_pill("ql-img-pin", "pin", "贴图", false, pal).on_click(cx.listener(
-                                        |this, _, _, cx| this.pin_image_to_desktop(cx),
-                                    )),
-                                ))
-                                .child(titlebar_clickable(
-                                    ql_tool_pill("ql-img-ocr", "scan-text", "OCR", false, pal).on_click(cx.listener(
-                                        |this, _, _, cx| this.ocr_current_image(cx),
-                                    )),
-                                ))
-                            })
-                            // 代码/文本专属：换行 / 行号 / 页内搜索
-                            .when(matches!(ft, "code" | "html") || (ft == "markdown" && self.markdown_source_mode), |r| {
-                                r.child(titlebar_clickable(
-                                    ql_icon_btn("ql-code-wrap", "wrap-text", self.word_wrap, pal).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.word_wrap = !this.word_wrap;
-                                            cx.notify();
-                                        }),
-                                    ),
-                                ))
-                                .child(titlebar_clickable(
-                                    ql_icon_btn("ql-code-ln", "list-ordered", self.show_line_numbers, pal).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.show_line_numbers = !this.show_line_numbers;
-                                            cx.notify();
-                                        }),
-                                    ),
-                                ))
-                            })
-                            .when(can_search_bar, |r| {
-                                r.child(titlebar_clickable(
-                                    ql_icon_btn("ql-find-toggle", "search", self.find_bar_open, pal).on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.find_bar_open = !this.find_bar_open;
-                                            if this.find_bar_open {
-                                                this.find_input.update(cx, |inp, cx| inp.focus(window, cx));
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ),
-                                ))
-                            })
-                            // 通用核心动作：打开 / 打开方式 / 定位 / 复制路径
-                            .child(titlebar_clickable(
-                                h_flex()
-                                    .id("ql-act-open")
-                                    .h(px(26.0))
-                                    .px(px(10.0))
-                                    .gap(px(5.0))
-                                    .rounded(px(R_CHIP))
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .bg(pal.accent)
-                                    .on_click(cx.listener(|this, _, _, cx| this.open_default_and_hide(cx)))
-                                    .child(lucide_svg("external-link", 12.5).text_color(gpui_kit::white()))
-                                    .when(!compact_bar, |el| {
-                                        el.child(
-                                            div()
-                                                .text_size(px(crate::typography::TYPE_CAPTION))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(gpui_kit::white())
-                                                .child("打开"),
+                                    ))
+                                })
+                                .when(ft == "csv", |r| {
+                                    r.child(titlebar_clickable(
+                                        ql_tool_pill(
+                                            "ql-csv-mode",
+                                            if self.csv_source_mode { "code-2" } else { "table-2" },
+                                            if self.csv_source_mode {
+                                                i18n::tr_zh("源码")
+                                            } else {
+                                                i18n::tr_zh("表格")
+                                            },
+                                            self.csv_source_mode,
+                                            pal,
                                         )
-                                    }),
-                            ))
-                            .child(titlebar_clickable(
-                                ql_icon_btn("ql-act-openwith", "app-window", false, pal)
-                                    .on_click(cx.listener(|this, _, _, cx| this.open_with_dialog(cx))),
-                            ))
-                            .child(titlebar_clickable(
-                                ql_icon_btn("ql-act-locate", "folder-open", false, pal)
-                                    .on_click(cx.listener(|this, _, _, cx| this.show_in_folder_and_hide(cx))),
-                            ))
-                            .child(titlebar_clickable(
-                                ql_icon_btn("ql-act-copypath", "link", false, pal)
-                                    .on_click(cx.listener(|this, _, _, cx| this.copy_path(cx))),
-                            ))
-                            .child(div().w(px(1.0)).h(px(16.0)).mx(px(2.0)).bg(pal.border_hairline))
-                            // 窗口置顶锁定（原生最小化/最大化/关闭由 TitleBar 右侧内置三键统一承载）
-                            .child(titlebar_clickable(
-                                ql_icon_btn("ql-win-pin", "pin", self.pinned, pal)
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_window_pin(cx))),
-                            )),
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.csv_source_mode = !this.csv_source_mode;
+                                            cx.notify();
+                                        })),
+                                    ))
+                                })
+                                .when(ft == "html", |r| {
+                                    r.child(titlebar_clickable(
+                                        ql_tool_pill(
+                                            "ql-html-mode",
+                                            if self.html_text_mode { "file-text" } else { "code-2" },
+                                            if self.html_text_mode {
+                                                i18n::tr_zh("阅读")
+                                            } else {
+                                                i18n::tr_zh("源码")
+                                            },
+                                            self.html_text_mode,
+                                            pal,
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.html_text_mode = !this.html_text_mode;
+                                            cx.notify();
+                                        })),
+                                    ))
+                                })
+                                // 图片专属工具组：旋转 / 翻转 / 背景模式 / 复制图 / 贴图 / OCR
+                                .when(is_img, |r| {
+                                    r.child(titlebar_clickable(
+                                        ql_icon_btn("ql-img-rot", "rotate-cw", false, pal)
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(i18n::tr_zh("顺时针旋转 90° (R)"))
+                                                    .build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.image_rotate_deg = (this.image_rotate_deg + 90) % 360;
+                                                this.spawn_image_decode_task(this.load_seq);
+                                                cx.notify();
+                                            })),
+                                    ))
+                                    .child(titlebar_clickable(
+                                        ql_icon_btn("ql-img-fliph", "flip-horizontal-2", self.image_flip_h, pal)
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(i18n::tr_zh("水平翻转 (H)")).build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.image_flip_h = !this.image_flip_h;
+                                                this.spawn_image_decode_task(this.load_seq);
+                                                cx.notify();
+                                            })),
+                                    ))
+                                    .child(titlebar_clickable(
+                                        ql_tool_pill("ql-img-bg", "grid-2x2", self.image_bg_mode.label(), false, pal)
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(i18n::tr_zh("切换预览背景 (T)")).build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.image_bg_mode = this.image_bg_mode.next();
+                                                cx.notify();
+                                            })),
+                                    ))
+                                    .child(titlebar_clickable(
+                                        ql_icon_btn("ql-img-copy", "copy", false, pal)
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(i18n::tr_zh("复制图片 (Ctrl+C)")).build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| this.copy_image(cx))),
+                                    ))
+                                    .child(titlebar_clickable(
+                                        ql_tool_pill("ql-img-pin", "pin", i18n::tr_zh("贴图"), false, pal)
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(i18n::tr_zh("桌面置顶贴图 (P)")).build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| this.pin_image_to_desktop(cx))),
+                                    ))
+                                    .child(titlebar_clickable(
+                                        ql_tool_pill("ql-img-ocr", "scan-text", "OCR", false, pal)
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(i18n::tr_zh("离线 OCR 识别图片文字"))
+                                                    .build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| this.ocr_current_image(cx))),
+                                    ))
+                                })
+                                // 代码/文本专属：换行 / 行号 / 页内搜索
+                                .when(matches!(ft, "code" | "html") || (ft == "markdown" && self.markdown_source_mode), |r| {
+                                    r.child(titlebar_clickable(
+                                        ql_icon_btn("ql-code-wrap", "wrap-text", self.word_wrap, pal)
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(i18n::tr_zh("切换自动换行 (W)")).build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.word_wrap = !this.word_wrap;
+                                                cx.notify();
+                                            })),
+                                    ))
+                                    .child(titlebar_clickable(
+                                        ql_icon_btn("ql-code-ln", "list-ordered", self.show_line_numbers, pal)
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(i18n::tr_zh("显示/隐藏行号 (L)")).build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.show_line_numbers = !this.show_line_numbers;
+                                                cx.notify();
+                                            })),
+                                    ))
+                                })
+                                .when(can_search_bar, |r| {
+                                    r.child(titlebar_clickable(
+                                        ql_icon_btn("ql-find-toggle", "search", self.find_bar_open, pal)
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new(i18n::tr_zh("页内搜索 / 过滤 (Ctrl+F)"))
+                                                    .build(w, cx)
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.find_bar_open = !this.find_bar_open;
+                                                if this.find_bar_open {
+                                                    this.find_input.update(cx, |inp, cx| inp.focus(window, cx));
+                                                }
+                                                cx.notify();
+                                            })),
+                                    ))
+                                })
+                                // 通用核心动作：打开 / 打开方式 / 定位 / 复制路径
+                                .child(titlebar_clickable(
+                                    h_dir()
+                                        .id("ql-act-open")
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .gap(px(5.0))
+                                        .rounded(px(R_CHIP))
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .bg(pal.accent)
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(i18n::tr_zh("使用默认程序打开 (Enter)"))
+                                                .build(w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| this.open_default_and_hide(cx)))
+                                        .child(lucide_svg("external-link", 12.5).flex_shrink_0().text_color(gpui_kit::white()))
+                                        .when(!compact_bar, |el| {
+                                            el.child(
+                                                div()
+                                                    .text_size(px(crate::typography::TYPE_CAPTION))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(gpui_kit::white())
+                                                    .whitespace_nowrap()
+                                                    .child(i18n::tr_zh("打开")),
+                                            )
+                                        }),
+                                ))
+                                .child(titlebar_clickable(
+                                    ql_icon_btn("ql-act-openwith", "app-window", false, pal)
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(i18n::tr_zh("选择打开方式")).build(w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| this.open_with_dialog(cx))),
+                                ))
+                                .child(titlebar_clickable(
+                                    ql_icon_btn("ql-act-locate", "folder-open", false, pal)
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(i18n::tr_zh("在文件夹中定位 (Ctrl+Enter)"))
+                                                .build(w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| this.show_in_folder_and_hide(cx))),
+                                ))
+                                .child(titlebar_clickable(
+                                    ql_icon_btn("ql-act-copypath", "link", false, pal)
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(i18n::tr_zh("复制完整路径 (Ctrl+C)"))
+                                                .build(w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| this.copy_path(cx))),
+                                ))
+                                .child(div().w(px(1.0)).h(px(16.0)).mx(px(2.0)).bg(pal.border_hairline))
+                                // 窗口置顶锁定（原生最小化/最大化/关闭由 TitleBar 右侧内置三键统一承载）
+                                .child(titlebar_clickable(
+                                    ql_icon_btn("ql-win-pin", "pin", self.pinned, pal)
+                                        .tooltip(move |w, cx| {
+                                            Tooltip::new(if pinned_now {
+                                                i18n::tr_zh("取消置顶锁定 (P)")
+                                            } else {
+                                                i18n::tr_zh("置顶锁定窗口 (P)")
+                                            })
+                                            .build(w, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_window_pin(cx))),
+                                )),
                         ),
                 ),
             )
@@ -2812,8 +2975,10 @@ impl Render for QuickLookAppView {
             .when(self.find_bar_open, |root| {
                 let total_m = self.find_matches.len();
                 let cur_m = if total_m == 0 { 0 } else { self.find_active_idx + 1 };
+                let cur_s = cur_m.to_string();
+                let total_s = total_m.to_string();
                 root.child(
-                    h_flex()
+                    h_dir()
                         .w_full()
                         .h(px(38.0))
                         .px(px(14.0))
@@ -2823,31 +2988,38 @@ impl Render for QuickLookAppView {
                         .border_b_1()
                         .border_color(pal.border_hairline)
                         .items_center()
-                        .child(lucide_svg("search", 13.5).text_color(pal.accent_text))
-                        .child(div().flex_1().max_w(px(340.0)).child(Input::new(&self.find_input)))
+                        .child(lucide_svg("search", 13.5).flex_shrink_0().text_color(pal.accent_text))
+                        .child(div().flex_1().min_w_0().max_w(px(340.0)).child(Input::new(&self.find_input)))
                         .when(matches!(ft, "code" | "markdown" | "html"), |r| {
                             r.child(
                                 div()
+                                    .flex_shrink_0()
                                     .font_family(cached_mono_font_family())
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child(format!("{cur_m} / {total_m} 行命中")),
+                                    .whitespace_nowrap()
+                                    .child(i18n::tr_zh_fmt(
+                                        "{{cur}} / {{total}} 行命中",
+                                        &[("cur", cur_s.as_str()), ("total", total_s.as_str())],
+                                    )),
                             )
                         })
                         .child(
-                            ql_icon_btn("ql-find-close", "x", false, pal).on_click(cx.listener(
-                                |this, _, window, cx| {
+                            ql_icon_btn("ql-find-close", "x", false, pal)
+                                .tooltip(|w, cx| {
+                                    Tooltip::new(i18n::tr_zh("关闭搜索 (Esc)")).build(w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.find_bar_open = false;
                                     this.find_query.clear();
                                     this.find_matches.clear();
                                     window.focus(&this.focus_handle, cx);
                                     cx.notify();
-                                },
-                            )),
+                                })),
                         ),
                 )
             })
-            // 3. 中央主预览舞台 + 左右切文件悬浮箭头 + Toast 提示
+            // 3. 中央主预览舞台 + 上一项/下一项切文件悬浮箭头（RTL 逻辑镜像）+ Toast 提示
             .child(
                 div()
                     .relative()
@@ -2856,12 +3028,13 @@ impl Render for QuickLookAppView {
                     .w_full()
                     .overflow_hidden()
                     .child(self.render_main_stage(vp_w, stage_h, pal, cx))
-                    // 左侧悬浮「上一个文件」按钮
+                    // 逻辑起始端悬浮「上一个文件」按钮（LTR 靠左 chevron-left / RTL 靠右 chevron-right）
                     .child(
                         div()
                             .id("ql-float-prev")
                             .absolute()
-                            .left(px(10.0))
+                            .when(!rtl, |d| d.left(px(10.0)))
+                            .when(rtl, |d| d.right(px(10.0)))
                             .top(px((stage_h * 0.5 - 18.0).max(16.0)))
                             .size(px(34.0))
                             .rounded(px(99.0))
@@ -2875,15 +3048,19 @@ impl Render for QuickLookAppView {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
+                            .tooltip(|w, cx| {
+                                Tooltip::new(i18n::tr_zh("上一个文件 (Alt+↑)")).build(w, cx)
+                            })
                             .on_click(cx.listener(|this, _, _, cx| this.step_sibling(-1, cx)))
-                            .child(lucide_svg("chevron-left", 16.0).text_color(pal.text_primary)),
+                            .child(lucide_svg(icon_chevron_back(), 16.0).text_color(pal.text_primary)),
                     )
-                    // 右侧悬浮「下一个文件」按钮
+                    // 逻辑末端悬浮「下一个文件」按钮（LTR 靠右 chevron-right / RTL 靠左 chevron-left）
                     .child(
                         div()
                             .id("ql-float-next")
                             .absolute()
-                            .right(px(10.0))
+                            .when(!rtl, |d| d.right(px(10.0)))
+                            .when(rtl, |d| d.left(px(10.0)))
                             .top(px((stage_h * 0.5 - 18.0).max(16.0)))
                             .size(px(34.0))
                             .rounded(px(99.0))
@@ -2897,15 +3074,18 @@ impl Render for QuickLookAppView {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
+                            .tooltip(|w, cx| {
+                                Tooltip::new(i18n::tr_zh("下一个文件 (Alt+↓)")).build(w, cx)
+                            })
                             .on_click(cx.listener(|this, _, _, cx| this.step_sibling(1, cx)))
-                            .child(lucide_svg("chevron-right", 16.0).text_color(pal.text_primary)),
+                            .child(lucide_svg(icon_chevron_forward(), 16.0).text_color(pal.text_primary)),
                     )
                     // 多页设计图（如 CDR 多页）底部悬浮翻页胶囊
                     .when(self.payload.image_pages.len() > 1, |root| {
                         let cur_p = self.image_page_idx;
                         let tot_p = self.payload.image_pages.len();
                         root.child(
-                            h_flex()
+                            h_dir()
                                 .absolute()
                                 .bottom(px(14.0))
                                 .left(px((vp_w * 0.5 - 88.0).max(16.0)))
@@ -2919,7 +3099,7 @@ impl Render for QuickLookAppView {
                                 .shadow_md()
                                 .items_center()
                                 .child(
-                                    ql_icon_btn("ql-imgpage-prev", "chevron-left", false, pal).on_click(cx.listener(
+                                    ql_icon_btn("ql-imgpage-prev", icon_chevron_back(), false, pal).on_click(cx.listener(
                                         |this, _, _, cx| {
                                             if this.image_page_idx > 0 {
                                                 this.image_page_idx -= 1;
@@ -2935,10 +3115,10 @@ impl Render for QuickLookAppView {
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
-                                        .child(format!("{} / {}", cur_p + 1, tot_p)),
+                                        .child(ltr_isolate(&format!("{} / {}", cur_p + 1, tot_p))),
                                 )
                                 .child(
-                                    ql_icon_btn("ql-imgpage-next", "chevron-right", false, pal).on_click(cx.listener(
+                                    ql_icon_btn("ql-imgpage-next", icon_chevron_forward(), false, pal).on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             if this.image_page_idx + 1 < tot_p {
                                                 this.image_page_idx += 1;
@@ -2953,10 +3133,11 @@ impl Render for QuickLookAppView {
                     // Toast 操作反馈胶囊
                     .when_some(self.toast_notice.as_ref().map(|(m, _)| m.clone()), |root, msg| {
                         root.child(
-                            h_flex()
+                            h_dir()
                                 .absolute()
                                 .bottom(px(14.0))
-                                .right(px(16.0))
+                                .when(!rtl, |d| d.right(px(16.0)))
+                                .when(rtl, |d| d.left(px(16.0)))
                                 .max_w(px(480.0))
                                 .overflow_hidden()
                                 .px(px(12.0))
@@ -2976,6 +3157,7 @@ impl Render for QuickLookAppView {
                                 .child(
                                     div()
                                         .min_w_0()
+                                        .text_start_dir()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
@@ -2989,13 +3171,16 @@ impl Render for QuickLookAppView {
             .child(flat_divider(pal))
             .child(
                 desktop_status_bar(pal)
+                    .flex_row_dir()
                     .h(px(32.0))
                     .px(px(14.0))
+                    .gap(px(10.0))
                     .justify_between()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .text_start_dir()
                             .font_family(cached_mono_font_family())
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_secondary)
@@ -3003,15 +3188,23 @@ impl Render for QuickLookAppView {
                             .child(self.footer_meta_summary()),
                     )
                     .child(
-                        h_flex()
+                        h_dir()
                             .flex_shrink_0()
                             .gap(px(10.0))
                             .items_center()
-                            .child(footer_key_hint("Space", "关闭", pal))
-                            .child(footer_key_hint("Enter", "打开", pal))
+                            .child(footer_key_hint("Space", i18n::tr_zh("关闭"), pal))
+                            .child(footer_key_hint("Enter", i18n::tr_zh("打开"), pal))
                             .when(!compact_bar, |r| {
-                                r.child(footer_key_hint("Alt+↑↓", "切文件", pal))
-                                    .child(footer_key_hint("P", if is_img { "贴图" } else { "置顶" }, pal))
+                                r.child(footer_key_hint("Alt+↑↓", i18n::tr_zh("切文件"), pal))
+                                    .child(footer_key_hint(
+                                        "P",
+                                        if is_img {
+                                            i18n::tr_zh("贴图")
+                                        } else {
+                                            i18n::tr_zh("置顶")
+                                        },
+                                        pal,
+                                    ))
                             }),
                     ),
             )
@@ -3027,6 +3220,7 @@ fn ql_icon_btn(
     div()
         .id(id)
         .size(px(26.0))
+        .flex_shrink_0()
         .rounded(px(R_CHIP))
         .flex()
         .items_center()
@@ -3046,12 +3240,13 @@ fn ql_icon_btn(
 fn ql_tool_pill(
     id: &'static str,
     icon_name: &'static str,
-    label: &str,
+    label: impl Into<SharedString>,
     active: bool,
     pal: GpuiPalette,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    h_flex()
+    h_dir()
         .id(id)
+        .flex_shrink_0()
         .h(px(26.0))
         .px(px(8.0))
         .gap(px(4.5))
@@ -3062,26 +3257,41 @@ fn ql_tool_pill(
         .border_1()
         .border_color(if active { pal.accent_border } else { pal.border_subtle })
         .hover(|s| s.bg(pal.wash_strong))
-        .child(lucide_svg(icon_name, 12.5).text_color(if active {
-            pal.accent_text
-        } else {
-            pal.text_secondary
-        }))
+        .child(
+            lucide_svg(icon_name, 12.5)
+                .flex_shrink_0()
+                .text_color(if active {
+                    pal.accent_text
+                } else {
+                    pal.text_secondary
+                }),
+        )
         .child(
             div()
                 .text_size(px(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if active { pal.accent_text } else { pal.text_primary })
-                .child(label.to_string()),
+                .whitespace_nowrap()
+                .child(label.into()),
         )
 }
 
-fn footer_key_hint(key: &str, label: &str, pal: GpuiPalette) -> impl IntoElement {
-    h_flex()
+fn footer_key_hint(
+    key: &str,
+    label: impl Into<SharedString>,
+    pal: GpuiPalette,
+) -> impl IntoElement {
+    h_dir()
         .gap(px(4.0))
         .items_center()
         .child(kbd_cap_compact(key, pal))
-        .child(div().text_size(px(crate::typography::TYPE_CAPTION)).text_color(pal.text_muted).child(label.to_string()))
+        .child(
+            div()
+                .text_size(px(crate::typography::TYPE_CAPTION))
+                .text_color(pal.text_muted)
+                .whitespace_nowrap()
+                .child(label.into()),
+        )
 }
 
 fn strip_html_tags_readable(html: &str) -> String {
@@ -3166,7 +3376,11 @@ fn build_offline_fallback_payload(path: &str) -> QuickLookPayload {
         file_type: file_type.clone(),
         is_directory: is_dir,
         size,
-        formatted_size: if is_dir { "文件夹".into() } else { format!("{size} B") },
+        formatted_size: if is_dir {
+            i18n::tr_zh_str("文件夹")
+        } else {
+            format!("{size} B")
+        },
         modified: "-".into(),
         ..Default::default()
     };

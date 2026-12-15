@@ -196,9 +196,55 @@ pub fn resolve_theme_palette(dark: bool, accent_id: &str) -> ThemePalette {
     }
 }
 
-/// 16 语种规范化 (与顶层 i18n/locales/*.json 严格一一对应)
+/// 通过 Windows 原生 `GetUserDefaultUILanguage()` 精确映射当前系统显示语言到 16 官方语种代码。
+#[cfg(windows)]
+pub fn detect_windows_ui_locale() -> &'static str {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    map_windows_langid_to_locale(lang_id)
+}
+
+#[cfg(not(windows))]
+pub fn detect_windows_ui_locale() -> &'static str {
+    "en"
+}
+
+/// 将 Win32 LANGID 映射为 16 官方语种单一事实源代码（与 C++ UiI18n::detectSystemLanguage 100% 一致）
+pub fn map_windows_langid_to_locale(lang_id: u16) -> &'static str {
+    let primary = lang_id & 0x03FF;
+    let sub = (lang_id >> 10) & 0x003F;
+    match primary {
+        0x04 => match sub {
+            // 繁体中文 (台湾 / 香港 / 澳门)
+            0x01 | 0x03 | 0x05 => "zh-TW",
+            _ => "zh",
+        },
+        0x11 => "ja",
+        0x12 => "ko",
+        0x19 => "ru",
+        0x16 => "pt-BR",
+        0x0A => "es",
+        0x07 => "de",
+        0x0C => "fr",
+        0x15 => "pl",
+        0x1F => "tr",
+        0x2A => "vi",
+        0x10 => "it",
+        0x21 => "id",
+        0x01 => "ar",
+        _ => "en",
+    }
+}
+
+/// 16 语种规范化 (与顶层 i18n/locales/*.json 严格一一对应；支持 "auto"/"system"/"" 自动跟随 OS 语言)
 pub fn normalize_locale_code(raw: &str) -> &'static str {
     let lower = raw.trim().to_ascii_lowercase().replace('_', "-");
+    if lower.is_empty() || lower == "auto" || lower == "system" {
+        return detect_windows_ui_locale();
+    }
     if lower.starts_with("zh-tw")
         || lower.starts_with("zh-hk")
         || lower.starts_with("zh-mo")
@@ -251,9 +297,88 @@ pub fn normalize_locale_code(raw: &str) -> &'static str {
     "en"
 }
 
+/// 结合后端回传的 `resolvedLanguage` 精确解析最终生效语种代码（兼容 `"custom:<id>"` 扩展语言包）
+pub fn resolve_locale_with_hint(configured: &str, resolved_hint: Option<&str>) -> &'static str {
+    let trimmed = configured.trim();
+    if trimmed.to_ascii_lowercase().starts_with("custom:") {
+        if let Some(hint) = resolved_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            return normalize_locale_code(hint);
+        }
+        return "en";
+    }
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("auto")
+        || trimmed.eq_ignore_ascii_case("system")
+    {
+        if let Some(hint) = resolved_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            return normalize_locale_code(hint);
+        }
+        return detect_windows_ui_locale();
+    }
+    normalize_locale_code(trimmed)
+}
+
 pub fn is_rtl_locale(code: &str) -> bool {
     let lower = code.trim().to_ascii_lowercase();
     lower == "ar" || lower.starts_with("ar-") || lower.starts_with("he") || lower.starts_with("fa")
+}
+
+/// 按 16 语种返回最匹配文字塑形与 ClearType 清晰度的首选 Windows 字族候选序列
+pub fn preferred_font_stack_for_locale(code: &str) -> &'static [&'static str] {
+    match normalize_locale_code(code) {
+        "zh" => &[
+            "Noto Sans SC",
+            "Source Han Sans SC",
+            "HarmonyOS Sans SC",
+            "Microsoft YaHei UI",
+            "Segoe UI Variable Text",
+            "Segoe UI",
+        ],
+        "zh-TW" => &[
+            "Noto Sans TC",
+            "Noto Sans SC",
+            "Microsoft JhengHei UI",
+            "Source Han Sans SC",
+            "Microsoft YaHei UI",
+            "Segoe UI",
+        ],
+        "ja" => &[
+            "Yu Gothic UI",
+            "Meiryo UI",
+            "Noto Sans JP",
+            "Noto Sans SC",
+            "Segoe UI Variable Text",
+            "Segoe UI",
+        ],
+        "ko" => &[
+            "Malgun Gothic",
+            "Noto Sans KR",
+            "Noto Sans SC",
+            "Segoe UI Variable Text",
+            "Segoe UI",
+        ],
+        "ar" => &[
+            "Segoe UI",
+            "Tahoma",
+            "Segoe UI Variable Text",
+            "Arial",
+        ],
+        _ => &[
+            "Segoe UI Variable Text",
+            "Segoe UI",
+            "Noto Sans SC",
+            "Microsoft YaHei UI",
+        ],
+    }
+}
+
+/// 阿语/越南语等含上下附加音标的文字适当放宽行高系数，彻底避免紧凑行中连写/音标截顶或重叠
+pub fn locale_line_height_multiplier(code: &str) -> f32 {
+    match normalize_locale_code(code) {
+        "ar" => 1.15,
+        "vi" => 1.06,
+        _ => 1.0,
+    }
 }
 
 /// 定位随安装目录/仓库内置的思源黑体 500 单文件字体（供 GPUI / Slint 共用）

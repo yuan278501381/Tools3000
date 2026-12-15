@@ -15,6 +15,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
 use crate::assets_icons::lucide_svg;
+use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt};
 use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
 use crate::ui_primitives::{R_CARD, R_CHIP, R_CONTROL};
 use crate::views::quicklook::types::{
@@ -62,63 +63,94 @@ where
         items.truncate(300);
     }
 
+    let total_dirs_s = total_dirs.to_string();
+    let total_files_s = total_files.to_string();
+    let matched_s = matched_count.to_string();
+    let direct_size_iso = ltr_isolate(direct_size);
+    let summary_text = if direct_size.trim().is_empty() {
+        i18n::tr_zh_fmt(
+            "{{dirs}} 个文件夹 · {{files}} 个文件",
+            &[
+                ("dirs", total_dirs_s.as_str()),
+                ("files", total_files_s.as_str()),
+            ],
+        )
+    } else {
+        i18n::tr_zh_fmt(
+            "{{dirs}} 个文件夹 · {{files}} 个文件 · 直属 {{size}}",
+            &[
+                ("dirs", total_dirs_s.as_str()),
+                ("files", total_files_s.as_str()),
+                ("size", direct_size_iso.as_str()),
+            ],
+        )
+    };
+
     v_flex()
         .size_full()
         .overflow_hidden()
         // 统计与排序顶条
         .child(
-            h_flex()
+            h_dir()
                 .w_full()
-                .h(px(38.0))
+                .min_h(px(38.0))
                 .px(px(14.0))
+                .py(px(5.0))
                 .flex_shrink_0()
+                .gap(px(10.0))
                 .bg(pal.surface_elevated)
                 .border_b_1()
                 .border_color(pal.border_hairline)
                 .items_center()
                 .justify_between()
                 .child(
-                    h_flex()
+                    h_dir()
+                        .flex_1()
+                        .min_w_0()
                         .gap(px(10.0))
                         .items_center()
+                        .overflow_hidden()
                         .child(
                             div()
+                                .min_w_0()
+                                .text_start_dir()
+                                .truncate()
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
-                                .child(if direct_size.trim().is_empty() {
-                                    format!("{total_dirs} 个文件夹 · {total_files} 个文件")
-                                } else {
-                                    format!(
-                                        "{total_dirs} 个文件夹 · {total_files} 个文件 · 直属 {direct_size}"
-                                    )
-                                }),
+                                .child(summary_text),
                         )
                         .when(!q_low.is_empty(), |r| {
                             r.child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.accent_text)
-                                    .child(format!("筛选命中 {matched_count} 项")),
+                                    .whitespace_nowrap()
+                                    .child(i18n::tr_zh_fmt(
+                                        "筛选命中 {{count}} 项",
+                                        &[("count", matched_s.as_str())],
+                                    )),
                             )
                         }),
                 )
                 .child(
-                    h_flex()
+                    h_dir()
+                        .flex_shrink_0()
                         .gap(px(5.0))
                         .items_center()
                         .children(
                             [
-                                (FolderSortBy::Name, "名称"),
-                                (FolderSortBy::Size, "大小"),
-                                (FolderSortBy::Modified, "修改日期"),
+                                (FolderSortBy::Name, "name", i18n::tr_zh("名称")),
+                                (FolderSortBy::Size, "size", i18n::tr_zh("大小")),
+                                (FolderSortBy::Modified, "modified", i18n::tr_zh("修改日期")),
                             ]
                             .into_iter()
-                            .map(|(sb, lbl)| {
+                            .map(|(sb, key, lbl)| {
                                 let active = sort_by == sb;
                                 let cb = on_sort.clone();
-                                h_flex()
-                                    .id(SharedString::from(format!("ql-dir-sort-{lbl}")))
+                                h_dir()
+                                    .id(SharedString::from(format!("ql-dir-sort-{key}")))
                                     .h(px(24.0))
                                     .px(px(8.0))
                                     .rounded(px(R_CHIP))
@@ -133,6 +165,7 @@ where
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if active { pal.accent_text } else { pal.text_secondary })
+                                            .whitespace_nowrap()
                                             .child(lbl),
                                     )
                             }),
@@ -156,7 +189,7 @@ where
                     } else {
                         pal.text_secondary
                     };
-                    h_flex()
+                    h_dir()
                         .id(SharedString::from(format!("ql-dir-item-{i}")))
                         .w_full()
                         .h(px(34.0))
@@ -175,16 +208,17 @@ where
                             }
                         })
                         .child(
-                            h_flex()
+                            h_dir()
                                 .flex_1()
                                 .min_w_0()
                                 .gap(px(9.0))
                                 .items_center()
-                                .child(lucide_svg(ico, 14.5).text_color(ico_col))
+                                .child(lucide_svg(ico, 14.5).flex_shrink_0().text_color(ico_col))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
+                                        .text_start_dir()
                                         .text_size(px(crate::typography::TYPE_BODY))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
@@ -193,29 +227,33 @@ where
                                 ),
                         )
                         .child(
-                            h_flex()
+                            h_dir()
                                 .flex_shrink_0()
                                 .gap(px(14.0))
                                 .items_center()
                                 .child(
                                     div()
                                         .w(px(76.0))
-                                        .text_right()
+                                        .text_end_dir()
                                         .font_family(cached_mono_font_family())
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
-                                        .child(item.formatted_size.clone()),
+                                        .child(ltr_isolate(&item.formatted_size)),
                                 )
                                 .child(
                                     div()
                                         .w(px(136.0))
-                                        .text_right()
+                                        .text_end_dir()
                                         .font_family(cached_mono_font_family())
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
-                                        .child(item.modified.clone()),
+                                        .child(ltr_isolate(&item.modified)),
                                 )
-                                .child(lucide_svg("chevron-right", 12.5).text_color(pal.text_muted)),
+                                .child(
+                                    lucide_svg(icon_chevron_forward(), 12.5)
+                                        .flex_shrink_0()
+                                        .text_color(pal.text_muted),
+                                ),
                         )
                 })),
         )
@@ -235,12 +273,14 @@ where
     FExtractAll: Fn(&mut gpui_kit::App) + Clone + 'static,
     FPreviewEntry: Fn(String, &mut gpui_kit::App) + Clone + 'static,
 {
+    let rtl = is_rtl();
     let q_low = filter_query.trim().to_ascii_lowercase();
-    let ratio_str = if arch.total_uncompressed_bytes > 0 && archive_size > 0 {
+    let ratio_str: Option<SharedString> = if arch.total_uncompressed_bytes > 0 && archive_size > 0 {
         let saved = 100.0 * (1.0 - (archive_size as f64 / arch.total_uncompressed_bytes as f64));
-        format!("压缩率 {:.0}%", saved.clamp(0.0, 99.0))
+        let pct_s = format!("{:.0}", saved.clamp(0.0, 99.0));
+        Some(i18n::tr_zh_fmt("压缩率 {{pct}}%", &[("pct", pct_s.as_str())]))
     } else {
-        String::new()
+        None
     };
 
     let mut entries: Vec<_> = arch
@@ -252,11 +292,15 @@ where
         entries.truncate(350);
     }
 
+    let files_s = arch.total_files.to_string();
+    let folders_s = arch.total_folders.to_string();
+    let uncomp_iso = ltr_isolate(&arch.formatted_uncompressed_size);
+
     v_flex()
         .size_full()
         .overflow_hidden()
         .child(
-            h_flex()
+            h_dir()
                 .w_full()
                 .px(px(14.0))
                 .py(px(8.0))
@@ -268,7 +312,9 @@ where
                 .justify_between()
                 .gap(px(10.0))
                 .child(
-                    h_flex()
+                    h_dir()
+                        .flex_1()
+                        .min_w_0()
                         .gap(px(8.0))
                         .items_center()
                         .flex_wrap()
@@ -284,49 +330,55 @@ where
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.accent_text)
-                                .child(arch.format.clone()),
+                                .child(ltr_isolate(&arch.format)),
                         )
                         .child(
                             div()
+                                .text_start_dir()
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
-                                .child(format!(
-                                    "{} 文件 · {} 目录 · 解压后 {}",
-                                    arch.total_files, arch.total_folders, arch.formatted_uncompressed_size
+                                .child(i18n::tr_zh_fmt(
+                                    "{{files}} 文件 · {{folders}} 目录 · 解压后 {{size}}",
+                                    &[
+                                        ("files", files_s.as_str()),
+                                        ("folders", folders_s.as_str()),
+                                        ("size", uncomp_iso.as_str()),
+                                    ],
                                 )),
                         )
-                        .when(!ratio_str.is_empty(), |r| {
+                        .when_some(ratio_str, |r, ratio| {
                             r.child(
                                 div()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
-                                    .child(ratio_str),
+                                    .child(ratio),
                             )
                         })
                         .when(arch.encrypted, |r| {
                             r.child(
-                                h_flex()
+                                h_dir()
                                     .px(px(7.0))
                                     .py(px(1.5))
                                     .gap(px(4.0))
                                     .rounded(px(4.0))
                                     .bg(hex_alpha(0xD97706, 0x22))
                                     .items_center()
-                                    .child(lucide_svg("lock", 11.5).text_color(pal.warning))
+                                    .child(lucide_svg("lock", 11.5).flex_shrink_0().text_color(pal.warning))
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.warning)
-                                            .child("含加密条目"),
+                                            .child(i18n::tr_zh("含加密条目")),
                                     ),
                             )
                         }),
                 )
                 .child(
-                    h_flex()
+                    h_dir()
                         .id("ql-arch-extract-all")
+                        .flex_shrink_0()
                         .h(px(27.0))
                         .px(px(11.0))
                         .gap(px(5.0))
@@ -342,13 +394,18 @@ where
                                 on_extract_all(cx);
                             }
                         })
-                        .child(lucide_svg("folder-output", 12.5).text_color(pal.accent_text))
+                        .child(lucide_svg("folder-output", 12.5).flex_shrink_0().text_color(pal.accent_text))
                         .child(
                             div()
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.accent_text)
-                                .child(if extracting { "正在解压…" } else { "解压到当前目录" }),
+                                .whitespace_nowrap()
+                                .child(if extracting {
+                                    i18n::tr_zh("正在解压…")
+                                } else {
+                                    i18n::tr_zh("解压到当前目录")
+                                }),
                         ),
                 ),
         )
@@ -362,13 +419,14 @@ where
                 .child(lucide_svg("file-archive", 32.0).text_color(pal.text_muted))
                 .child(
                     div()
+                        .text_center()
                         .text_size(px(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child(if !arch.detail_note.is_empty() {
                             arch.detail_note.clone()
                         } else {
-                            "无可匹配的压缩包条目".to_string()
+                            i18n::tr_zh_str("无可匹配的压缩包条目")
                         }),
                 )
                 .into_any_element()
@@ -386,12 +444,13 @@ where
                     let can_preview = !e.is_directory && !e.encrypted && e.size <= 16 * 1024 * 1024;
                     let entry_path = e.path.clone();
                     let cb = on_preview_entry.clone();
-                    h_flex()
+                    let indent_px = 14.0 + depth as f32 * 14.0;
+                    h_dir()
                         .id(SharedString::from(format!("ql-arch-row-{i}")))
                         .w_full()
                         .h(px(32.0))
-                        .pl(px(14.0 + depth as f32 * 14.0))
-                        .pr(px(14.0))
+                        .when(!rtl, |d| d.pl(px(indent_px)).pr(px(14.0)))
+                        .when(rtl, |d| d.pr(px(indent_px)).pl(px(14.0)))
                         .gap(px(8.0))
                         .items_center()
                         .justify_between()
@@ -405,7 +464,7 @@ where
                             }
                         })
                         .child(
-                            h_flex()
+                            h_dir()
                                 .flex_1()
                                 .min_w_0()
                                 .gap(px(7.0))
@@ -415,6 +474,7 @@ where
                                         if e.is_directory { "folder" } else { "file" },
                                         13.5,
                                     )
+                                    .flex_shrink_0()
                                     .text_color(if e.is_directory {
                                         pal.accent_text
                                     } else {
@@ -425,6 +485,7 @@ where
                                     div()
                                         .flex_1()
                                         .min_w_0()
+                                        .text_start_dir()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
@@ -432,31 +493,31 @@ where
                                         .child(file_name),
                                 )
                                 .when(e.encrypted, |r| {
-                                    r.child(lucide_svg("lock", 11.5).text_color(pal.warning))
+                                    r.child(lucide_svg("lock", 11.5).flex_shrink_0().text_color(pal.warning))
                                 }),
                         )
                         .child(
-                            h_flex()
+                            h_dir()
                                 .flex_shrink_0()
                                 .gap(px(12.0))
                                 .items_center()
                                 .child(
                                     div()
                                         .w(px(72.0))
-                                        .text_right()
+                                        .text_end_dir()
                                         .font_family(cached_mono_font_family())
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
-                                        .child(e.formatted_size.clone()),
+                                        .child(ltr_isolate(&e.formatted_size)),
                                 )
                                 .child(
                                     div()
                                         .w(px(128.0))
-                                        .text_right()
+                                        .text_end_dir()
                                         .font_family(cached_mono_font_family())
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
-                                        .child(e.modified.clone()),
+                                        .child(ltr_isolate(&e.modified)),
                                 ),
                         )
                 }))
@@ -480,16 +541,21 @@ where
     } else if !font.family_name.is_empty() {
         font.family_name.clone()
     } else {
-        "字体文件".into()
+        i18n::tr_zh_str("字体文件")
     };
-    let specimen = if sample_text.trim().is_empty() {
+    let specimen: String = if sample_text.trim().is_empty() {
         if font.has_cjk_support {
-            "永和九年岁在癸丑 · The quick brown fox jumps over 0123456789"
+            i18n::tr_zh_str("永和九年岁在癸丑 · The quick brown fox jumps over 0123456789")
         } else {
-            "The quick brown fox jumps over the lazy dog · 0123456789 !@#$"
+            "The quick brown fox jumps over the lazy dog · 0123456789 !@#$".to_string()
         }
     } else {
-        sample_text
+        sample_text.to_string()
+    };
+    let cjk_val = if font.has_cjk_support {
+        i18n::tr_zh_str("完整中文")
+    } else {
+        i18n::tr_zh_str("拉丁为主")
     };
 
     v_flex()
@@ -508,19 +574,24 @@ where
                 .border_1()
                 .border_color(pal.border_subtle)
                 .child(
-                    h_flex()
+                    h_dir()
                         .items_center()
                         .justify_between()
                         .gap(px(10.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_start_dir()
+                                .truncate()
                                 .text_size(px(crate::typography::TYPE_DISPLAY))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(pal.text_primary)
                                 .child(title),
                         )
                         .child(
-                            h_flex()
+                            h_dir()
+                                .flex_shrink_0()
                                 .gap(px(6.0))
                                 .child(
                                     div()
@@ -532,7 +603,7 @@ where
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.accent_text)
-                                        .child(font.format.clone()),
+                                        .child(ltr_isolate(&font.format)),
                                 )
                                 .when(font.is_variable, |r| {
                                     r.child(
@@ -544,32 +615,43 @@ where
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
-                                            .child("Variable 可变字体"),
+                                            .child(i18n::tr_zh("Variable 可变字体")),
                                     )
                                 }),
                         ),
                 )
                 .child(
-                    h_flex()
+                    h_dir()
                         .flex_wrap()
                         .gap(px(14.0))
-                        .child(meta_kv("样式", &font.subfamily_name, pal))
-                        .child(meta_kv("字形数", &format!("{}", font.glyph_count), pal))
-                        .child(meta_kv("默认字重", &format!("{}", font.weight_class), pal))
+                        .child(meta_kv(i18n::tr_zh("样式"), &font.subfamily_name, pal))
                         .child(meta_kv(
-                            "CJK 支持",
-                            if font.has_cjk_support { "完整中文" } else { "拉丁为主" },
+                            i18n::tr_zh("字形数"),
+                            &ltr_isolate(&font.glyph_count.to_string()),
                             pal,
                         ))
-                        .when(!font.version.is_empty(), |r| r.child(meta_kv("版本", &font.version, pal)))
-                        .when(!font.designer.is_empty(), |r| r.child(meta_kv("设计师", &font.designer, pal))),
+                        .child(meta_kv(
+                            i18n::tr_zh("默认字重"),
+                            &ltr_isolate(&font.weight_class.to_string()),
+                            pal,
+                        ))
+                        .child(meta_kv(i18n::tr_zh("CJK 支持"), &cjk_val, pal))
+                        .when(!font.version.is_empty(), |r| {
+                            r.child(meta_kv(i18n::tr_zh("版本"), &ltr_isolate(&font.version), pal))
+                        })
+                        .when(!font.designer.is_empty(), |r| {
+                            r.child(meta_kv(i18n::tr_zh("设计师"), &font.designer, pal))
+                        }),
                 )
                 .when(!font.axes.is_empty(), |col| {
                     col.child(
-                        h_flex()
+                        h_dir()
                             .flex_wrap()
                             .gap(px(6.0))
                             .children(font.axes.iter().map(|ax| {
+                                let min_s = format!("{:.0}", ax.min);
+                                let max_s = format!("{:.0}", ax.max);
+                                let def_s = format!("{:.0}", ax.default);
                                 div()
                                     .px(px(8.0))
                                     .py(px(3.0))
@@ -580,9 +662,14 @@ where
                                     .font_family(cached_mono_font_family())
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_secondary)
-                                    .child(format!(
-                                        "{}: {:.0}..{:.0} (默认 {:.0})",
-                                        ax.tag, ax.min, ax.max, ax.default
+                                    .child(i18n::tr_zh_fmt(
+                                        "{{tag}}: {{min}}..{{max}} (默认 {{default}})",
+                                        &[
+                                            ("tag", ax.tag.as_str()),
+                                            ("min", min_s.as_str()),
+                                            ("max", max_s.as_str()),
+                                            ("default", def_s.as_str()),
+                                        ],
                                     ))
                             })),
                     )
@@ -591,13 +678,13 @@ where
         // TTC 多子字面 Tab
         .when(font.face_names.len() > 1, |col| {
             col.child(
-                h_flex()
+                h_dir()
                     .flex_wrap()
                     .gap(px(6.0))
                     .children(font.face_names.iter().enumerate().map(|(i, nm)| {
                         let active = i == active_face;
                         let cb = on_select_face.clone();
-                        h_flex()
+                        h_dir()
                             .id(SharedString::from(format!("ql-font-face-{i}")))
                             .h(px(26.0))
                             .px(px(10.0))
@@ -618,7 +705,7 @@ where
                     })),
             )
         })
-        // 字号阶梯瀑布流 (14 / 18 / 24 / 34 / 44px)
+        // 字号阶梯瀑布流 (14 / 18 / 24 / 32 / 42px)
         .child(
             v_flex()
                 .p(px(16.0))
@@ -628,7 +715,7 @@ where
                 .border_1()
                 .border_color(pal.border_subtle)
                 .children([14.0f32, 18.0, 24.0, 32.0, 42.0].into_iter().map(|sz| {
-                    h_flex()
+                    h_dir()
                         .w_full()
                         .gap(px(14.0))
                         .items_baseline()
@@ -642,17 +729,18 @@ where
                                 .font_family(cached_mono_font_family())
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .text_color(pal.text_muted)
-                                .child(format!("{:.0}px", sz)),
+                                .child(ltr_isolate(&format!("{:.0}px", sz))),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .text_start_dir()
                                 .text_size(px(sz))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
                                 .truncate()
-                                .child(specimen.to_string()),
+                                .child(specimen.clone()),
                         )
                 })),
         )
@@ -682,6 +770,8 @@ where
                 .when(!font.copyright.is_empty(), |col| {
                     col.child(
                         div()
+                            .w_full()
+                            .text_start_dir()
                             .pt(px(4.0))
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .text_color(pal.text_muted)
@@ -691,8 +781,9 @@ where
         )
 }
 
-fn meta_kv(k: &str, v: &str, pal: GpuiPalette) -> impl IntoElement {
-    h_flex()
+fn meta_kv(k: impl Into<SharedString>, v: &str, pal: GpuiPalette) -> impl IntoElement {
+    let k_str = k.into();
+    h_dir()
         .w_full()
         .min_w_0()
         .overflow_hidden()
@@ -703,12 +794,13 @@ fn meta_kv(k: &str, v: &str, pal: GpuiPalette) -> impl IntoElement {
                 .flex_shrink_0()
                 .text_size(px(crate::typography::TYPE_CAPTION))
                 .text_color(pal.text_muted)
-                .child(format!("{k}:")),
+                .child(format!("{k_str}:")),
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
+                .text_start_dir()
                 .text_size(px(crate::typography::TYPE_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.text_primary)
@@ -789,7 +881,7 @@ where
                 .shadow_md()
                 // 头部唱片圆盘 + 曲目信息
                 .child(
-                    h_flex()
+                    h_dir()
                         .gap(px(16.0))
                         .items_center()
                         .child(
@@ -812,9 +904,12 @@ where
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
+                                .items_start_dir()
                                 .gap(px(4.0))
                                 .child(
                                     div()
+                                        .w_full()
+                                        .text_start_dir()
                                         .text_size(px(crate::typography::TYPE_TITLE))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(pal.text_primary)
@@ -824,6 +919,8 @@ where
                                 .when(!artist.is_empty(), |col| {
                                     col.child(
                                         div()
+                                            .w_full()
+                                            .text_start_dir()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(pal.text_secondary)
                                             .truncate()
@@ -831,7 +928,7 @@ where
                                     )
                                 })
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .gap(px(6.0))
                                         .items_center()
                                         .child(
@@ -843,7 +940,7 @@ where
                                                 .font_family(cached_mono_font_family())
                                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                                 .text_color(pal.text_secondary)
-                                                .child(ext.to_ascii_uppercase()),
+                                                .child(ltr_isolate(&ext.to_ascii_uppercase())),
                                         )
                                         .when(media_meta.map(|m| m.bitrate_kbps > 0).unwrap_or(false), |r| {
                                             r.child(
@@ -851,16 +948,16 @@ where
                                                     .font_family(cached_mono_font_family())
                                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                                     .text_color(pal.text_muted)
-                                                    .child(format!(
+                                                    .child(ltr_isolate(&format!(
                                                         "{} kbps",
                                                         media_meta.map(|m| m.bitrate_kbps).unwrap_or(0)
-                                                    )),
+                                                    ))),
                                             )
                                         }),
                                 ),
                         ),
                 )
-                // 分段可点击进度条（10 段步进 + 实时进度填充）
+                // 分段可点击进度条与时间轴（遵循 Apple HIG / Fluent 媒体规范，严格保持 LTR 方向不镜像）
                 .child(
                     v_flex()
                         .gap(px(6.0))
@@ -893,21 +990,23 @@ where
                                         .font_family(cached_mono_font_family())
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
-                                        .child(format_duration_sec(pos_sec)),
+                                        .child(ltr_isolate(&format_duration_sec(pos_sec))),
                                 )
                                 .child(
                                     div()
                                         .font_family(cached_mono_font_family())
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_muted)
-                                        .child(format_duration_sec(effective_dur_sec)),
+                                        .child(ltr_isolate(&format_duration_sec(effective_dur_sec))),
                                 ),
                         ),
                 )
-                // 播放控制 + 音量步进
+                // 播放控制 + 音量步进（音量阶梯保持 LTR 由低到高）
                 .child(
                     h_flex()
                         .w_full()
+                        .flex_wrap()
+                        .gap(px(10.0))
                         .items_center()
                         .justify_between()
                         .child(
@@ -915,7 +1014,7 @@ where
                                 .gap(px(8.0))
                                 .items_center()
                                 .child(
-                                    h_flex()
+                                    h_dir()
                                         .id("ql-aud-play-toggle")
                                         .h(px(36.0))
                                         .px(px(18.0))
@@ -927,6 +1026,7 @@ where
                                         .on_click(move |_, _, cx| on_toggle_play(cx))
                                         .child(
                                             lucide_svg(if is_playing { "pause" } else { "play" }, 15.0)
+                                                .flex_shrink_0()
                                                 .text_color(gpui_kit::white()),
                                         )
                                         .child(
@@ -934,12 +1034,18 @@ where
                                                 .text_size(px(crate::typography::TYPE_BODY))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(gpui_kit::white())
-                                                .child(if is_playing { "暂停 (Space)" } else { "播放 (Space)" }),
+                                                .whitespace_nowrap()
+                                                .child(if is_playing {
+                                                    i18n::tr_zh("暂停 (Space)")
+                                                } else {
+                                                    i18n::tr_zh("播放 (Space)")
+                                                }),
                                         ),
                                 ),
                         )
                         .child(
                             h_flex()
+                                .flex_shrink_0()
                                 .gap(px(6.0))
                                 .items_center()
                                 .child(
@@ -978,6 +1084,8 @@ where
                 .when(!is_opened || err_msg.is_some(), |col| {
                     col.child(
                         div()
+                            .w_full()
+                            .text_start_dir()
                             .p(px(8.0))
                             .rounded(px(R_CONTROL))
                             .bg(pal.surface_bg)
@@ -985,8 +1093,10 @@ where
                             .text_color(pal.text_muted)
                             .child(
                                 err_msg
-                                    .unwrap_or("正在初始化 Windows 原生音频引擎…")
-                                    .to_string(),
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| {
+                                        i18n::tr_zh_str("正在初始化 Windows 原生音频引擎…")
+                                    }),
                             ),
                     )
                 }),
@@ -1059,12 +1169,14 @@ where
                         .child(lucide_svg(if probing { "loader-circle" } else { "film" }, 34.0).text_color(pal.text_muted))
                         .child(
                             div()
+                                .text_center()
+                                .px(px(16.0))
                                 .text_size(px(crate::typography::TYPE_BODY))
                                 .text_color(pal.text_muted)
                                 .child(if probing {
-                                    "正在经 FFmpeg 探针抽取视频关键帧与编码参数…"
+                                    i18n::tr_zh("正在经 FFmpeg 探针抽取视频关键帧与编码参数…")
                                 } else {
-                                    "按 Enter 使用系统播放器流畅播放"
+                                    i18n::tr_zh("按 Enter 使用系统播放器流畅播放")
                                 }),
                         )
                         .into_any_element()
@@ -1072,26 +1184,27 @@ where
         )
         // 元数据胶囊 + 外部播放器主按钮
         .child(
-            h_flex()
+            h_dir()
                 .w_full()
                 .items_center()
                 .justify_between()
                 .flex_wrap()
                 .gap(px(8.0))
                 .child(
-                    h_flex()
+                    h_dir()
                         .flex_wrap()
                         .gap(px(6.0))
-                        .when(w > 0 && h > 0, |r| r.child(video_chip(format!("{w}×{h}"), pal)))
-                        .when(dur > 0.0, |r| r.child(video_chip(format_duration_sec(dur), pal)))
-                        .when(fps > 0.1, |r| r.child(video_chip(format!("{fps:.1} fps"), pal)))
-                        .when(!vcodec.is_empty(), |r| r.child(video_chip(vcodec.to_ascii_uppercase(), pal)))
-                        .when(!acodec.is_empty(), |r| r.child(video_chip(acodec.to_ascii_uppercase(), pal)))
-                        .when(br > 0, |r| r.child(video_chip(format!("{br} kbps"), pal))),
+                        .when(w > 0 && h > 0, |r| r.child(video_chip(ltr_isolate(&format!("{w}×{h}")), pal)))
+                        .when(dur > 0.0, |r| r.child(video_chip(ltr_isolate(&format_duration_sec(dur)), pal)))
+                        .when(fps > 0.1, |r| r.child(video_chip(ltr_isolate(&format!("{fps:.1} fps")), pal)))
+                        .when(!vcodec.is_empty(), |r| r.child(video_chip(ltr_isolate(&vcodec.to_ascii_uppercase()), pal)))
+                        .when(!acodec.is_empty(), |r| r.child(video_chip(ltr_isolate(&acodec.to_ascii_uppercase()), pal)))
+                        .when(br > 0, |r| r.child(video_chip(ltr_isolate(&format!("{br} kbps")), pal))),
                 )
                 .child(
-                    h_flex()
+                    h_dir()
                         .id("ql-vid-open-player")
+                        .flex_shrink_0()
                         .h(px(30.0))
                         .px(px(14.0))
                         .gap(px(6.0))
@@ -1100,28 +1213,35 @@ where
                         .cursor_pointer()
                         .bg(pal.accent)
                         .on_click(move |_, _, cx| on_open_default(cx))
-                        .child(lucide_svg("play", 13.0).text_color(gpui_kit::white()))
+                        .child(lucide_svg("play", 13.0).flex_shrink_0().text_color(gpui_kit::white()))
                         .child(
                             div()
                                 .text_size(px(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(gpui_kit::white())
-                                .child("外部播放器播放 (Enter)"),
+                                .whitespace_nowrap()
+                                .child(i18n::tr_zh("外部播放器播放 (Enter)")),
                         ),
                 ),
         )
-        // 5 帧关键帧故事板胶片条
+        // 5 帧关键帧故事板胶片条（时间轴顺序严格保持 LTR）
         .when(probe.map(|p| !p.frames.is_empty()).unwrap_or(false), |col| {
             let frames = &probe.unwrap().frames;
+            let frames_cnt = frames.len().to_string();
             col.child(
                 v_flex()
                     .gap(px(7.0))
                     .child(
                         div()
+                            .w_full()
+                            .text_start_dir()
                             .text_size(px(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_secondary)
-                            .child(format!("关键帧预览胶片条（{} 帧 · 点击切换大图）", frames.len())),
+                            .child(i18n::tr_zh_fmt(
+                                "关键帧预览胶片条（{{count}} 帧 · 点击切换大图）",
+                                &[("count", frames_cnt.as_str())],
+                            )),
                     )
                     .child(
                         h_flex()
@@ -1162,7 +1282,7 @@ where
                                             .font_family(cached_mono_font_family())
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .text_color(if active { pal.accent_text } else { pal.text_muted })
-                                            .child(format_duration_sec(fr.timestamp_sec)),
+                                            .child(ltr_isolate(&format_duration_sec(fr.timestamp_sec))),
                                     )
                             })),
                     ),
@@ -1170,7 +1290,8 @@ where
         })
 }
 
-fn video_chip(text: String, pal: GpuiPalette) -> impl IntoElement {
+fn video_chip(text: impl Into<SharedString>, pal: GpuiPalette) -> impl IntoElement {
+    let text = text.into();
     div()
         .px(px(8.0))
         .py(px(3.0))
@@ -1233,7 +1354,7 @@ where
                 .border_1()
                 .border_color(pal.border_subtle)
                 .child(
-                    h_flex()
+                    h_dir()
                         .gap(px(14.0))
                         .items_center()
                         .child(
@@ -1265,30 +1386,44 @@ where
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
+                                .items_start_dir()
                                 .gap(px(3.0))
                                 .child(
                                     div()
+                                        .w_full()
+                                        .text_start_dir()
                                         .text_size(px(crate::typography::TYPE_SUBHEAD))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(pal.text_primary)
                                         .truncate()
                                         .child(file_name.to_string()),
                                 )
-                                .child(
+                                .child({
+                                    let kind_label = if ext.is_empty() {
+                                        i18n::tr_zh_str("二进制文件")
+                                    } else {
+                                        let ext_up = ext.to_ascii_uppercase();
+                                        i18n::tr_zh_fmt_str(
+                                            ".{{ext}} 文件",
+                                            &[("ext", ext_up.as_str())],
+                                        )
+                                    };
+                                    let size_iso = ltr_isolate(formatted_size);
+                                    let mod_iso = ltr_isolate(modified);
                                     div()
+                                        .w_full()
+                                        .text_start_dir()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .text_color(pal.text_secondary)
-                                        .child(format!(
-                                            "{} · {} · 修改于 {}",
-                                            if ext.is_empty() {
-                                                "二进制文件".to_string()
-                                            } else {
-                                                format!(".{} 文件", ext.to_ascii_uppercase())
-                                            },
-                                            formatted_size,
-                                            modified
-                                        )),
-                                ),
+                                        .child(i18n::tr_zh_fmt(
+                                            "{{kind}} · {{size}} · 修改于 {{modified}}",
+                                            &[
+                                                ("kind", kind_label.as_str()),
+                                                ("size", size_iso.as_str()),
+                                                ("modified", mod_iso.as_str()),
+                                            ],
+                                        ))
+                                }),
                         ),
                 )
                 // PE 可执行文件版本与架构信息
@@ -1304,21 +1439,47 @@ where
                             .border_color(pal.border_hairline)
                             .child(
                                 div()
+                                    .w_full()
+                                    .text_start_dir()
                                     .text_size(px(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.accent_text)
-                                    .child("PE 程序集元信息"),
+                                    .child(i18n::tr_zh("PE 程序集元信息")),
                             )
                             .child(
-                                h_flex()
+                                h_dir()
                                     .flex_wrap()
                                     .gap(px(14.0))
-                                    .when(!pe.arch.is_empty(), |r| r.child(meta_kv("目标架构", &pe.arch, pal)))
-                                    .when(!pe.file_version.is_empty(), |r| r.child(meta_kv("文件版本", &pe.file_version, pal)))
-                                    .when(!pe.product_name.is_empty(), |r| r.child(meta_kv("产品名称", &pe.product_name, pal)))
-                                    .when(!pe.company_name.is_empty(), |r| r.child(meta_kv("发布厂商", &pe.company_name, pal)))
-                                    .when(!pe.original_filename.is_empty(), |r| r.child(meta_kv("原始文件名", &pe.original_filename, pal)))
-                                    .when(!pe.file_description.is_empty(), |r| r.child(meta_kv("描述", &pe.file_description, pal))),
+                                    .when(!pe.arch.is_empty(), |r| {
+                                        r.child(meta_kv(
+                                            i18n::tr_zh("目标架构"),
+                                            &ltr_isolate(&pe.arch),
+                                            pal,
+                                        ))
+                                    })
+                                    .when(!pe.file_version.is_empty(), |r| {
+                                        r.child(meta_kv(
+                                            i18n::tr_zh("文件版本"),
+                                            &ltr_isolate(&pe.file_version),
+                                            pal,
+                                        ))
+                                    })
+                                    .when(!pe.product_name.is_empty(), |r| {
+                                        r.child(meta_kv(i18n::tr_zh("产品名称"), &pe.product_name, pal))
+                                    })
+                                    .when(!pe.company_name.is_empty(), |r| {
+                                        r.child(meta_kv(i18n::tr_zh("发布厂商"), &pe.company_name, pal))
+                                    })
+                                    .when(!pe.original_filename.is_empty(), |r| {
+                                        r.child(meta_kv(
+                                            i18n::tr_zh("原始文件名"),
+                                            &ltr_isolate(&pe.original_filename),
+                                            pal,
+                                        ))
+                                    })
+                                    .when(!pe.file_description.is_empty(), |r| {
+                                        r.child(meta_kv(i18n::tr_zh("描述"), &pe.file_description, pal))
+                                    }),
                             ),
                     )
                 })
@@ -1336,20 +1497,26 @@ where
                             .border_1()
                             .border_color(pal.border_hairline)
                             .child(
-                                h_flex()
+                                h_dir()
                                     .items_center()
                                     .justify_between()
+                                    .gap(px(8.0))
                                     .child(
                                         div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_start_dir()
+                                            .truncate()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.accent_text)
-                                            .child("Windows 快捷方式目标"),
+                                            .child(i18n::tr_zh("Windows 快捷方式目标")),
                                     )
                                     .when(!lnk.target_path.is_empty(), |r| {
                                         r.child(
-                                            h_flex()
+                                            h_dir()
                                                 .id("ql-lnk-preview-target")
+                                                .flex_shrink_0()
                                                 .h(px(24.0))
                                                 .px(px(9.0))
                                                 .gap(px(4.0))
@@ -1360,30 +1527,51 @@ where
                                                 .border_1()
                                                 .border_color(pal.accent_border)
                                                 .on_click(move |_, _, cx| cb(target_for_open.clone(), cx))
-                                                .child(lucide_svg("eye", 11.5).text_color(pal.accent_text))
+                                                .child(lucide_svg("eye", 11.5).flex_shrink_0().text_color(pal.accent_text))
                                                 .child(
                                                     div()
                                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.accent_text)
-                                                        .child("直接预览目标文件"),
+                                                        .whitespace_nowrap()
+                                                        .child(i18n::tr_zh("直接预览目标文件")),
                                                 ),
                                         )
                                     }),
                             )
-                            .when(!lnk.target_path.is_empty(), |c| c.child(meta_kv("目标路径", &lnk.target_path, pal)))
-                            .when(!lnk.arguments.is_empty(), |c| c.child(meta_kv("启动参数", &lnk.arguments, pal)))
-                            .when(!lnk.working_dir.is_empty(), |c| c.child(meta_kv("起始位置", &lnk.working_dir, pal)))
-                            .when(!lnk.description.is_empty(), |c| c.child(meta_kv("快捷方式备注", &lnk.description, pal))),
+                            .when(!lnk.target_path.is_empty(), |c| {
+                                c.child(meta_kv(
+                                    i18n::tr_zh("目标路径"),
+                                    &ltr_isolate(&lnk.target_path),
+                                    pal,
+                                ))
+                            })
+                            .when(!lnk.arguments.is_empty(), |c| {
+                                c.child(meta_kv(
+                                    i18n::tr_zh("启动参数"),
+                                    &ltr_isolate(&lnk.arguments),
+                                    pal,
+                                ))
+                            })
+                            .when(!lnk.working_dir.is_empty(), |c| {
+                                c.child(meta_kv(
+                                    i18n::tr_zh("起始位置"),
+                                    &ltr_isolate(&lnk.working_dir),
+                                    pal,
+                                ))
+                            })
+                            .when(!lnk.description.is_empty(), |c| {
+                                c.child(meta_kv(i18n::tr_zh("快捷方式备注"), &lnk.description, pal))
+                            }),
                     )
                 })
                 // 动作条
                 .child(
-                    h_flex()
+                    h_dir()
                         .flex_wrap()
                         .gap(px(8.0))
                         .child(
-                            h_flex()
+                            h_dir()
                                 .id("ql-bin-open")
                                 .h(px(30.0))
                                 .px(px(14.0))
@@ -1393,18 +1581,19 @@ where
                                 .cursor_pointer()
                                 .bg(pal.accent)
                                 .on_click(move |_, _, cx| on_open_default(cx))
-                                .child(lucide_svg("external-link", 13.0).text_color(gpui_kit::white()))
+                                .child(lucide_svg("external-link", 13.0).flex_shrink_0().text_color(gpui_kit::white()))
                                 .child(
                                     div()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(gpui_kit::white())
-                                        .child("默认程序打开 (Enter)"),
+                                        .whitespace_nowrap()
+                                        .child(i18n::tr_zh("默认程序打开 (Enter)")),
                                 ),
                         )
                         .when(!hex_text.is_empty(), |r| {
                             r.child(
-                                h_flex()
+                                h_dir()
                                     .id("ql-bin-toggle-hex")
                                     .h(px(30.0))
                                     .px(px(12.0))
@@ -1416,18 +1605,23 @@ where
                                     .border_1()
                                     .border_color(if show_hex { pal.accent_border } else { pal.border_subtle })
                                     .on_click(move |_, _, cx| on_toggle_hex(cx))
-                                    .child(lucide_svg("binary", 13.0).text_color(pal.text_primary))
+                                    .child(lucide_svg("binary", 13.0).flex_shrink_0().text_color(pal.text_primary))
                                     .child(
                                         div()
                                             .text_size(px(crate::typography::TYPE_CAPTION))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_primary)
-                                            .child(if show_hex { "收起十六进制视图 (M)" } else { "展开 Hex 十六进制视图 (M)" }),
+                                            .whitespace_nowrap()
+                                            .child(if show_hex {
+                                                i18n::tr_zh("收起十六进制视图 (M)")
+                                            } else {
+                                                i18n::tr_zh("展开 Hex 十六进制视图 (M)")
+                                            }),
                                     ),
                             )
                         })
                         .child(
-                            h_flex()
+                            h_dir()
                                 .id("ql-bin-locksmith")
                                 .h(px(30.0))
                                 .px(px(12.0))
@@ -1440,13 +1634,14 @@ where
                                 .border_color(pal.border_subtle)
                                 .hover(|s| s.bg(pal.wash_strong))
                                 .on_click(move |_, _, cx| on_open_locksmith(cx))
-                                .child(lucide_svg("lock-open", 13.0).text_color(pal.text_secondary))
+                                .child(lucide_svg("lock-open", 13.0).flex_shrink_0().text_color(pal.text_secondary))
                                 .child(
                                     div()
                                         .text_size(px(crate::typography::TYPE_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
-                                        .child("检测文件占用解锁"),
+                                        .whitespace_nowrap()
+                                        .child(i18n::tr_zh("检测文件占用解锁")),
                                 ),
                         ),
                 ),

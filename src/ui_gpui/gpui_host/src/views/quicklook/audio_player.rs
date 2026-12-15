@@ -76,7 +76,9 @@ impl NativeAudioPlayer {
         let ok = mci_exec(&cmd).is_ok()
             || mci_exec(&format!("open \"{safe_path}\" alias {}", self.alias)).is_ok();
         if !ok {
-            self.last_error = Some("系统原生音频编码器暂不支持直接播放该格式，请点击「打开」使用外部播放器".into());
+            self.last_error = Some(crate::i18n::tr_zh_str(
+                "系统原生音频编码器暂不支持直接播放该格式，请点击「打开」使用外部播放器",
+            ));
             return false;
         }
         let _ = mci_exec(&format!("set {} time format milliseconds", self.alias));

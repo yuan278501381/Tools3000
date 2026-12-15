@@ -17,6 +17,7 @@
 mod assets_icons;
 mod color_management;
 mod host_router;
+mod i18n;
 mod ipc_errors;
 mod memory_governor;
 mod theme_bridge;
@@ -45,7 +46,8 @@ use crate::memory_governor::{
 use crate::theme_bridge::{
     apply_gpui_theme, current_surface_material, detect_system_dark_mode,
     has_preferred_cjk_font_installed, normalize_accent_id, read_bundled_font_bytes,
-    register_bundled_font_bytes, set_current_surface_material, SurfaceMaterial,
+    register_bundled_font_bytes, set_current_surface_material, sync_theme_font_for_current_locale,
+    SurfaceMaterial,
 };
 use crate::views::quicklook::{QuickLookAppView, QUICKLOOK_WINDOW_TITLE};
 use crate::views::search_view::SearchAppView;
@@ -1552,6 +1554,9 @@ fn main() {
     if let Some(mat_flag) = parse_flag_value("--material") {
         set_current_surface_material(SurfaceMaterial::from_id(&mat_flag));
     }
+    if let Some(lang_flag) = parse_flag_value("--lang") {
+        let _ = crate::i18n::set_locale_state(&lang_flag, None, None, None, None);
+    }
 
     gpui_kit::application()
         .with_assets(Tools3000Assets)
@@ -1581,6 +1586,27 @@ fn main() {
             }
 
             let wins = Rc::new(RefCell::new(OpenWindows::default()));
+            // 连上主进程管道后第一时间同步一次语言/主题/自定义语言包，确保任意首个打开的窗口（含托盘/搜索/待办/QuickLook）首帧即正确语种与 RTL
+            if ipc_ok && parse_flag_value("--lang").is_none() {
+                tools3000_ipc_client::call_rpc("settings", "general.getSettings", json!({}), move |val| {
+                    let lang = val.get("language").and_then(Value::as_str).map(|s| s.to_string());
+                    let resolved = val.get("resolvedLanguage").and_then(Value::as_str).map(|s| s.to_string());
+                    let pack_id = val.get("activeCustomPackId").and_then(Value::as_str).map(|s| s.to_string());
+                    let is_rtl = val.get("isRtl").and_then(Value::as_bool);
+                    let dark = val.get("dark").and_then(Value::as_bool);
+                    let accent = val.get("accentColor").and_then(Value::as_str).map(|s| s.to_string());
+                    let mat = val.get("surfaceMaterial").and_then(Value::as_str).map(|s| s.to_string());
+                    host_router::push_host_command(HostUiCommand::SetAppearance {
+                        dark,
+                        accent,
+                        surface_material: mat,
+                        lang,
+                        resolved_lang: resolved,
+                        active_custom_pack_id: pack_id,
+                        is_rtl,
+                    });
+                });
+            }
             // 冷启动立即探测主显示器 ICC / ACM / HDR 色彩管线（普通 sRGB 与 ACM/HDR 零开销直通）
             color_management::sync_to_primary_monitor();
             {
@@ -1886,7 +1912,7 @@ fn main() {
                                     }
                                 });
                             }
-                            HostUiCommand::HostEvent { target: _, event, payload } => {
+                            HostUiCommand::HostEvent { event, payload } => {
                                 let w = wins.clone();
                                 let _ = cx.update(|cx| {
                                     let tray_slot = w.borrow().tray.clone();
@@ -1920,6 +1946,9 @@ fn main() {
                                 accent,
                                 surface_material,
                                 lang,
+                                resolved_lang,
+                                active_custom_pack_id,
+                                is_rtl,
                             } => {
                                 if let Some(d) = dark {
                                     cur_dark = d;
@@ -1930,6 +1959,70 @@ fn main() {
                                 if let Some(mat) = surface_material {
                                     set_current_surface_material(SurfaceMaterial::from_id(&mat));
                                 }
+                                let mut lang_changed = false;
+                                if lang.is_some() || resolved_lang.is_some() || is_rtl.is_some() || active_custom_pack_id.is_some() {
+                                    let cfg_tag = lang
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or("auto");
+                                    let empty_overrides = if active_custom_pack_id
+                                        .as_deref()
+                                        .map(|s| s.trim().is_empty())
+                                        .unwrap_or(false)
+                                    {
+                                        Some(std::collections::HashMap::new())
+                                    } else {
+                                        None
+                                    };
+                                    lang_changed = crate::i18n::set_locale_state(
+                                        cfg_tag,
+                                        resolved_lang.as_deref(),
+                                        is_rtl,
+                                        active_custom_pack_id.as_deref(),
+                                        empty_overrides,
+                                    );
+                                    // 异步按需拉取当前自定义语言包或官方覆盖包的 UI 覆盖层，命中后通过 Send 通道热刷新全 7 窗
+                                    if host_router::is_ipc_connected() {
+                                        let pack_req = active_custom_pack_id
+                                            .as_deref()
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                            .map(|id| json!({ "id": id }))
+                                            .unwrap_or_else(|| json!({}));
+                                        tools3000_ipc_client::call_rpc(
+                                            "settings",
+                                            "i18n.getCustomPackPayload",
+                                            pack_req,
+                                            move |resp| {
+                                                let found = resp.get("found").and_then(Value::as_bool).unwrap_or(false);
+                                                let pid = resp.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                                                let rtl_ov = resp
+                                                    .pointer("/meta/dir")
+                                                    .and_then(Value::as_str)
+                                                    .map(|d| d.eq_ignore_ascii_case("rtl"));
+                                                let mut map = std::collections::HashMap::new();
+                                                if found {
+                                                    if let Some(ui_obj) = resp.get("ui").and_then(Value::as_object) {
+                                                        for (k, v) in ui_obj {
+                                                            if let Some(s) = v.as_str() {
+                                                                map.insert(k.clone(), s.to_string());
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                let changed = crate::i18n::apply_custom_overrides(
+                                                    if found { &pid } else { "" },
+                                                    if found { rtl_ov } else { None },
+                                                    map,
+                                                );
+                                                if changed {
+                                                    host_router::push_host_command(HostUiCommand::RefreshLocale);
+                                                }
+                                            },
+                                        );
+                                    }
+                                }
                                 let dk = cur_dark;
                                 let ac = cur_accent.clone();
                                 let cur_mat = current_surface_material();
@@ -1939,6 +2032,9 @@ fn main() {
                                     // 仅触发唯一一次全局主题与 2 阶段零闪烁 DWM 同步；
                                     // 各子视图仅同步本地状态字段，彻底杜绝 7 连重刷与透明弹窗被误改 DWM 材质！
                                     apply_gpui_theme(dk, &ac, None, cx);
+                                    if lang_changed {
+                                        sync_theme_font_for_current_locale(cx);
+                                    }
                                     let settings_slot = w.borrow().settings.clone();
                                     let search_slot = w.borrow().search.clone();
                                     let todo_slot = w.borrow().todo.clone();
@@ -1952,6 +2048,8 @@ fn main() {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
                                                 if let Some(ref lang_tag) = lg {
                                                     view.apply_language_tag(lang_tag, cx);
+                                                } else if lang_changed {
+                                                    cx.notify();
                                                 }
                                             });
                                         });
@@ -1960,6 +2058,7 @@ fn main() {
                                         let _ = h.update(cx, |_, _win, cx| {
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                                if lang_changed { cx.notify(); }
                                             });
                                         });
                                     }
@@ -1967,6 +2066,7 @@ fn main() {
                                         let _ = h.update(cx, |_, _win, cx| {
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                                if lang_changed { cx.notify(); }
                                             });
                                         });
                                     }
@@ -1974,6 +2074,7 @@ fn main() {
                                         let _ = h.update(cx, |_, _win, cx| {
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                                if lang_changed { cx.notify(); }
                                             });
                                         });
                                     }
@@ -1981,6 +2082,7 @@ fn main() {
                                         let _ = h.update(cx, |_, _win, cx| {
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                                if lang_changed { cx.notify(); }
                                             });
                                         });
                                     }
@@ -1988,6 +2090,7 @@ fn main() {
                                         let _ = h.update(cx, |_, _win, cx| {
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                                if lang_changed { cx.notify(); }
                                             });
                                         });
                                     }
@@ -1995,8 +2098,37 @@ fn main() {
                                         let _ = h.update(cx, |_, _win, cx| {
                                             v.update(cx, |view, cx| {
                                                 view.sync_appearance_from_host(dk, ac.clone(), cur_mat, cx);
+                                                if lang_changed { cx.notify(); }
                                             });
                                         });
+                                    }
+                                });
+                            }
+                            HostUiCommand::RefreshLocale => {
+                                let w = wins.clone();
+                                let _ = cx.update(|cx| {
+                                    sync_theme_font_for_current_locale(cx);
+                                    let slots = w.borrow();
+                                    if let Some((h, v)) = slots.settings.clone() {
+                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
+                                    }
+                                    if let Some((h, v)) = slots.search.clone() {
+                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
+                                    }
+                                    if let Some((h, v)) = slots.todo.clone() {
+                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
+                                    }
+                                    if let Some((h, v)) = slots.reminder.clone() {
+                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
+                                    }
+                                    if let Some((h, v)) = slots.tray.clone() {
+                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
+                                    }
+                                    if let Some((h, v)) = slots.superpanel.clone() {
+                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
+                                    }
+                                    if let Some((h, v)) = slots.quicklook.clone() {
+                                        let _ = h.update(cx, |_, _, cx| v.update(cx, |_, cx| cx.notify()));
                                     }
                                 });
                             }

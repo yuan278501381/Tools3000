@@ -16,10 +16,11 @@ use std::sync::Arc;
 use gpui_kit::{
     canvas, div, img, px, rgb, Bounds, Hsla, Image, ImageFormat, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement as _, PathBuilder, Pixels, Point, ScrollEvent, Styled as _, StyledImage as _,
-    Window,
+    ParentElement as _, PathBuilder, Pixels, Point, ScrollEvent, SharedString, Styled as _,
+    StyledImage as _, Window,
 };
 
+use crate::i18n;
 use crate::theme_bridge::GpuiPalette;
 use crate::views::quicklook::types::{decode_base64_std, detect_gpui_image_format};
 
@@ -44,11 +45,11 @@ impl ImageBgMode {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> SharedString {
         match self {
-            Self::Checkerboard => "棋盘格",
-            Self::Dark => "深灰底",
-            Self::Light => "纯白底",
+            Self::Checkerboard => i18n::tr_zh("棋盘格"),
+            Self::Dark => i18n::tr_zh("深灰底"),
+            Self::Light => i18n::tr_zh("纯白底"),
         }
     }
 }

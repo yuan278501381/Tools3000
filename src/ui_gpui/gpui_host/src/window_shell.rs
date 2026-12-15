@@ -983,11 +983,6 @@ impl SearchWindowPlacement {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn save_to_default_path(&self) {
-        self.save_to_file(SEARCH_PLACEMENT_FILE_NAME);
-    }
-
     pub fn clear_default_path() {
         if let Some(path) = Self::storage_path() {
             let _ = std::fs::remove_file(path);

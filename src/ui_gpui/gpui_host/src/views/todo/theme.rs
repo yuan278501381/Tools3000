@@ -14,9 +14,10 @@ use std::path::PathBuf;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, img, point, px, rgba, Bounds, Hsla, IntoElement, ObjectFit, ParentElement as _,
-    PathBuilder, Styled as _, StyledImage as _, Window,
+    PathBuilder, SharedString, Styled as _, StyledImage as _, Window,
 };
 
+use crate::i18n;
 use crate::theme_bridge::{calibrated_rgb as rgb, hex_alpha, GpuiPalette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +32,6 @@ pub enum ListThemeKind {
 #[derive(Debug, Clone, Copy)]
 pub struct ListThemePreset {
     pub id: &'static str,
-    pub label_zh: &'static str,
     pub kind: ListThemeKind,
     pub primary_hex: u32,
     pub secondary_hex: u32,
@@ -40,10 +40,40 @@ pub struct ListThemePreset {
     pub dark_tint_hex: u32,
 }
 
+impl ListThemePreset {
+    /// 获取当前活跃语种下的主题预设显示名（全 22 款预设接入 16 语种词典）
+    pub fn label(&self) -> SharedString {
+        match self.id {
+            "solid:cobalt" => i18n::tr_zh("钴蓝"),
+            "solid:plum" => i18n::tr_zh("暮紫"),
+            "solid:berry" => i18n::tr_zh("莓红"),
+            "solid:coral" => i18n::tr_zh("绯橙"),
+            "solid:emerald" => i18n::tr_zh("松绿"),
+            "solid:teal" => i18n::tr_zh("青黛"),
+            "solid:slate" => i18n::tr_zh("青灰"),
+            "tint:ice" => i18n::tr_zh("晴空纸"),
+            "tint:lavender" => i18n::tr_zh("丁香纸"),
+            "tint:blush" => i18n::tr_zh("浅樱纸"),
+            "tint:peach" => i18n::tr_zh("暖杏纸"),
+            "tint:mint" => i18n::tr_zh("薄荷纸"),
+            "tint:aqua" => i18n::tr_zh("清泉纸"),
+            "tint:mist" => i18n::tr_zh("云雾纸"),
+            "art:aurora" => i18n::tr_zh("北境极光"),
+            "art:forest" => i18n::tr_zh("雨林深翠"),
+            "art:ocean" => i18n::tr_zh("碧海浅滩"),
+            "art:dusk" => i18n::tr_zh("暮色群山"),
+            "art:sunset" => i18n::tr_zh("琥珀海湾"),
+            "art:desert" => i18n::tr_zh("暖阳沙丘"),
+            "art:nordic" => i18n::tr_zh("冰川晨雾"),
+            "art:sakura" => i18n::tr_zh("霞光绯云"),
+            other => SharedString::from(other),
+        }
+    }
+}
+
 pub const SOLID_THEME_PRESETS: &[ListThemePreset] = &[
     ListThemePreset {
         id: "solid:cobalt",
-        label_zh: "钴蓝",
         kind: ListThemeKind::Solid,
         primary_hex: 0x566CD6,
         secondary_hex: 0x3D52B8,
@@ -53,7 +83,6 @@ pub const SOLID_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "solid:plum",
-        label_zh: "暮紫",
         kind: ListThemeKind::Solid,
         primary_hex: 0x9B5CB5,
         secondary_hex: 0x733B91,
@@ -63,7 +92,6 @@ pub const SOLID_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "solid:berry",
-        label_zh: "莓红",
         kind: ListThemeKind::Solid,
         primary_hex: 0xCE557B,
         secondary_hex: 0xA8395E,
@@ -73,7 +101,6 @@ pub const SOLID_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "solid:coral",
-        label_zh: "绯橙",
         kind: ListThemeKind::Solid,
         primary_hex: 0xD45A4A,
         secondary_hex: 0xB13E32,
@@ -83,7 +110,6 @@ pub const SOLID_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "solid:emerald",
-        label_zh: "松绿",
         kind: ListThemeKind::Solid,
         primary_hex: 0x368A5D,
         secondary_hex: 0x236B46,
@@ -93,7 +119,6 @@ pub const SOLID_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "solid:teal",
-        label_zh: "青黛",
         kind: ListThemeKind::Solid,
         primary_hex: 0x278B7F,
         secondary_hex: 0x1A6B62,
@@ -103,7 +128,6 @@ pub const SOLID_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "solid:slate",
-        label_zh: "青灰",
         kind: ListThemeKind::Solid,
         primary_hex: 0x6A7A8B,
         secondary_hex: 0x4E5C6B,
@@ -116,7 +140,6 @@ pub const SOLID_THEME_PRESETS: &[ListThemePreset] = &[
 pub const TINT_THEME_PRESETS: &[ListThemePreset] = &[
     ListThemePreset {
         id: "tint:ice",
-        label_zh: "晴空纸",
         kind: ListThemeKind::Tint,
         primary_hex: 0xE6F0FC,
         secondary_hex: 0x3B6FD4,
@@ -126,7 +149,6 @@ pub const TINT_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "tint:lavender",
-        label_zh: "丁香纸",
         kind: ListThemeKind::Tint,
         primary_hex: 0xF2EAFD,
         secondary_hex: 0x8051C8,
@@ -136,7 +158,6 @@ pub const TINT_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "tint:blush",
-        label_zh: "浅樱纸",
         kind: ListThemeKind::Tint,
         primary_hex: 0xFDEAF0,
         secondary_hex: 0xCA4E79,
@@ -146,7 +167,6 @@ pub const TINT_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "tint:peach",
-        label_zh: "暖杏纸",
         kind: ListThemeKind::Tint,
         primary_hex: 0xFCEEE6,
         secondary_hex: 0xC66137,
@@ -156,7 +176,6 @@ pub const TINT_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "tint:mint",
-        label_zh: "薄荷纸",
         kind: ListThemeKind::Tint,
         primary_hex: 0xE6F6EC,
         secondary_hex: 0x2C8755,
@@ -166,7 +185,6 @@ pub const TINT_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "tint:aqua",
-        label_zh: "清泉纸",
         kind: ListThemeKind::Tint,
         primary_hex: 0xE5F7F5,
         secondary_hex: 0x1F847B,
@@ -176,7 +194,6 @@ pub const TINT_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "tint:mist",
-        label_zh: "云雾纸",
         kind: ListThemeKind::Tint,
         primary_hex: 0xEEF1F5,
         secondary_hex: 0x5B6978,
@@ -189,7 +206,6 @@ pub const TINT_THEME_PRESETS: &[ListThemePreset] = &[
 pub const ART_THEME_PRESETS: &[ListThemePreset] = &[
     ListThemePreset {
         id: "art:aurora",
-        label_zh: "北境极光",
         kind: ListThemeKind::Art,
         primary_hex: 0x0F253E,
         secondary_hex: 0x1E6B7B,
@@ -199,7 +215,6 @@ pub const ART_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "art:forest",
-        label_zh: "雨林深翠",
         kind: ListThemeKind::Art,
         primary_hex: 0x0D3B26,
         secondary_hex: 0x25744B,
@@ -209,7 +224,6 @@ pub const ART_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "art:ocean",
-        label_zh: "碧海浅滩",
         kind: ListThemeKind::Art,
         primary_hex: 0x136F8A,
         secondary_hex: 0x57B5B8,
@@ -219,7 +233,6 @@ pub const ART_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "art:dusk",
-        label_zh: "暮色群山",
         kind: ListThemeKind::Art,
         primary_hex: 0x1C3144,
         secondary_hex: 0x4B6B82,
@@ -229,7 +242,6 @@ pub const ART_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "art:sunset",
-        label_zh: "琥珀海湾",
         kind: ListThemeKind::Art,
         primary_hex: 0x493568,
         secondary_hex: 0xD97B59,
@@ -239,7 +251,6 @@ pub const ART_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "art:desert",
-        label_zh: "暖阳沙丘",
         kind: ListThemeKind::Art,
         primary_hex: 0x6F8FA8,
         secondary_hex: 0xD69F6A,
@@ -249,7 +260,6 @@ pub const ART_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "art:nordic",
-        label_zh: "冰川晨雾",
         kind: ListThemeKind::Art,
         primary_hex: 0x2F5266,
         secondary_hex: 0x7BA3B5,
@@ -259,7 +269,6 @@ pub const ART_THEME_PRESETS: &[ListThemePreset] = &[
     },
     ListThemePreset {
         id: "art:sakura",
-        label_zh: "霞光绯云",
         kind: ListThemeKind::Art,
         primary_hex: 0xC44B73,
         secondary_hex: 0xF08B9F,
@@ -1065,6 +1074,7 @@ mod tests {
         {
             let rl = ResolvedListTheme::resolve(p.id, light);
             let rd = ResolvedListTheme::resolve(p.id, dark);
+            assert!(!p.label().is_empty());
             assert_eq!(rl.kind, p.kind);
             assert_eq!(rd.kind, p.kind);
             if matches!(p.kind, ListThemeKind::Solid | ListThemeKind::Art) {

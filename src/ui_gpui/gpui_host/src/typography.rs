@@ -18,8 +18,6 @@ use std::sync::{Arc, OnceLock};
 
 use gpui_kit::{px, FontFeatures, FontWeight, Styled};
 
-use crate::theme_bridge::cached_mono_font_family;
-
 /// 物理键盘 3D 模型专属硬件丝印微刻（仅限键帽计数与 NUM/CAPS/SCRL 金属铭牌，严禁用于常规 UI）
 pub const TYPE_HARDWARE_SILKSCREEN: f32 = 9.0;
 /// 1 档：辅文、微徽章、次级说明、表格元数据列、状态栏、实体键帽
@@ -35,14 +33,19 @@ pub const TYPE_DISPLAY: f32 = 20.0;
 
 /// 配套黄金行高（全部 >= 1.40x，保障中文多行段落呼吸感与垂直居中精对齐）
 pub const LH_CAPTION: f32 = 17.0;
+#[cfg(test)]
 pub const LH_BODY: f32 = 19.0;
+#[cfg(test)]
 pub const LH_SUBHEAD: f32 = 20.0;
+#[cfg(test)]
 pub const LH_TITLE: f32 = 23.0;
+#[cfg(test)]
 pub const LH_DISPLAY: f32 = 28.0;
 
 /// 三档语义字重铁律（严禁 FontWeight::NORMAL / 400 细体发虚）
 pub const WEIGHT_BODY: FontWeight = FontWeight::MEDIUM;
 pub const WEIGHT_STRONG: FontWeight = FontWeight::SEMIBOLD;
+#[cfg(test)]
 pub const WEIGHT_DISPLAY: FontWeight = FontWeight::BOLD;
 
 /// 将任意动态传入字号强吸附到 5 档标准整数阶梯（防止动态原语产生小数像素字形 Atlas 碎片）
@@ -74,7 +77,6 @@ pub fn tabular_num_features() -> FontFeatures {
 }
 
 /// 全域可复用排版语义扩展 Trait（对任意 GPUI Styled 元素一行声明完整字号/行高/字重/等宽数字）
-#[allow(dead_code)]
 pub trait TypographyExt: Styled + Sized {
     /// 1 档辅文与元数据（12px / 17px / Medium 500）
     fn type_caption(self) -> Self {
@@ -88,59 +90,6 @@ pub trait TypographyExt: Styled + Sized {
         self.text_size(px(TYPE_CAPTION))
             .line_height(px(LH_CAPTION))
             .font_weight(WEIGHT_STRONG)
-    }
-
-    /// 2 档标准正文（13px / 19px / Medium 500）
-    fn type_body(self) -> Self {
-        self.text_size(px(TYPE_BODY))
-            .line_height(px(LH_BODY))
-            .font_weight(WEIGHT_BODY)
-    }
-
-    /// 2 档强调正文 / 设置项标题（13px / 19px / Semibold 600）
-    fn type_body_strong(self) -> Self {
-        self.text_size(px(TYPE_BODY))
-            .line_height(px(LH_BODY))
-            .font_weight(WEIGHT_STRONG)
-    }
-
-    /// 3 档卡片/分组小标题（14px / 20px / Semibold 600）
-    fn type_subhead(self) -> Self {
-        self.text_size(px(TYPE_SUBHEAD))
-            .line_height(px(LH_SUBHEAD))
-            .font_weight(WEIGHT_STRONG)
-    }
-
-    /// 4 档弹窗与主栏标题（16px / 23px / Semibold 600）
-    fn type_title(self) -> Self {
-        self.text_size(px(TYPE_TITLE))
-            .line_height(px(LH_TITLE))
-            .font_weight(WEIGHT_STRONG)
-    }
-
-    /// 5 档一级页面大标题与大号 KPI（20px / 28px / Bold 700）
-    fn type_display(self) -> Self {
-        self.text_size(px(TYPE_DISPLAY))
-            .line_height(px(LH_DISPLAY))
-            .font_weight(WEIGHT_DISPLAY)
-    }
-
-    /// 1 档等宽代码/路径/数字胶囊（12px / 17px / Medium 500 / Mono + tnum）
-    fn type_mono_caption(self) -> Self {
-        self.font_family(cached_mono_font_family())
-            .text_size(px(TYPE_CAPTION))
-            .line_height(px(LH_CAPTION))
-            .font_weight(WEIGHT_BODY)
-            .font_features(tabular_num_features())
-    }
-
-    /// 2 档等宽正文/指标值（13px / 19px / Medium 500 / Mono + tnum）
-    fn type_mono_body(self) -> Self {
-        self.font_family(cached_mono_font_family())
-            .text_size(px(TYPE_BODY))
-            .line_height(px(LH_BODY))
-            .font_weight(WEIGHT_BODY)
-            .font_features(tabular_num_features())
     }
 
     /// 开启 OpenType 等宽齐线数字防抖（报表、内存、计数器、文件大小、时间戳）

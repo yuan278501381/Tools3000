@@ -124,6 +124,26 @@ pub fn resolve_hotkey_display_name(raw_name: &str, is_zh: bool) -> String {
     raw_name.to_string()
 }
 
+/// 通过 `SettingsI18n` 解析多语言全局热键显示名（支持 16 语种词典 + 英文回退 + RTL BiDi 隔离）
+pub fn resolve_hotkey_display_name_i18n(
+    raw_name: &str,
+    i18n: &crate::i18n::SettingsI18n,
+) -> String {
+    if let Some(entry) = HOTKEY_CATALOG.iter().find(|e| e.raw_name == raw_name) {
+        return i18n.t_or_bilingual("", entry.label_zh, entry.label_en);
+    }
+    if let Some(rest) = raw_name.strip_prefix("WindowKit: Layout Hotkey ") {
+        let digit = rest.trim();
+        let tmpl = i18n.t_or_bilingual(
+            "",
+            "快切 SnapZones 分屏布局 #{{num}}",
+            "Apply SnapZones Layout #{{num}}",
+        );
+        return crate::i18n::format_interpolated(&tmpl, &[("num", digit)], i18n.rtl);
+    }
+    raw_name.to_string()
+}
+
 pub fn classify_hotkey_domain_and_rank(raw_name: &str) -> (HotkeyDomainId, u16) {
     if let Some(entry) = HOTKEY_CATALOG.iter().find(|e| e.raw_name == raw_name) {
         return (entry.domain, entry.rank);
@@ -250,7 +270,7 @@ pub fn builtin_command_label(index: usize, is_zh: bool) -> &'static str {
     BUILTIN_COMMANDS
         .get(index)
         .map(|c| if is_zh { c.label_zh } else { c.label_en })
-        .unwrap_or("内置命令")
+        .unwrap_or(if is_zh { "内置命令" } else { "Built-in Command" })
 }
 
 pub fn is_window_management_command(index: usize) -> bool {
@@ -318,6 +338,29 @@ pub const COMMON_APP_PRESETS: &[AppPresetSpec] = &[
     AppPresetSpec { category: "热门游戏", label: "黑神话 / Steam", process: "b1-Win64-Shipping.exe;steam.exe" },
 ];
 
+/// 返回常见应用预设分类对应的英文名称（供非中文语种多语言回退）
+pub fn app_preset_category_en(cat_zh: &str) -> &'static str {
+    match cat_zh {
+        "浏览器" => "Browsers",
+        "办公沟通" => "Office & Chat",
+        "开发工具" => "Developer Tools",
+        "设计建模" => "Design & 3D / CAD",
+        "热门游戏" => "Popular Games",
+        _ => "Applications",
+    }
+}
+
+/// 返回常见应用预设标签对应的英文名称（拉丁品牌名原样透传）
+pub fn app_preset_label_en(label_zh: &str) -> &str {
+    match label_zh {
+        "微信" => "WeChat",
+        "英雄联盟" => "League of Legends",
+        "原神" => "Genshin Impact",
+        "黑神话 / Steam" => "Black Myth / Steam",
+        other => other,
+    }
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // 4. 快捷短语 15 枚 100% 真实有效动态宏 (对齐 TextExpanderMatcher.h:662-746)
 // ═════════════════════════════════════════════════════════════════════════════
@@ -351,6 +394,38 @@ pub const REAL_TEXT_EXPANDER_MACROS: &[TextExpanderMacroSpec] = &[
     TextExpanderMacroSpec { group: "开发与系统", token: "{{user}}", label: "Windows 用户名", sample: "User" },
 ];
 
+/// 返回快捷短语宏分组对应的英文名称
+pub fn text_expander_macro_group_en(group_zh: &str) -> &'static str {
+    match group_zh {
+        "日期时间" => "Date & Time",
+        "剪贴板与光标" => "Clipboard & Cursor",
+        "开发与系统" => "Dev & System",
+        _ => "Macros",
+    }
+}
+
+/// 返回快捷短语宏说明与示例的英文对应文案
+pub fn text_expander_macro_en(token: &str) -> (&'static str, &'static str) {
+    match token {
+        "{{date}}" => ("Standard Date", "2026-12-14"),
+        "{{date_compact}}" => ("Compact Date", "20261214"),
+        "{{date_slash}}" => ("Slash Date", "2026/12/14"),
+        "{{time}}" => ("Hours & Minutes", "09:30"),
+        "{{time_sec}}" => ("Time with Seconds", "09:30:00"),
+        "{{datetime}}" => ("Date & Time", "2026-12-14 09:30"),
+        "{{weekday}}" => ("Weekday", "Monday"),
+        "{{date+1d}}" => ("Tomorrow", "2026-12-15"),
+        "{{date-1d}}" => ("Yesterday", "2026-12-13"),
+        "{{clipboard}}" => ("Clipboard Text", "<Clipboard Text>"),
+        "{{clipboard_trim}}" => ("Trimmed Clipboard", "<Trimmed Text>"),
+        "{{cursor}}" => ("Cursor Position", "|"),
+        "{{uuid}}" => ("Random UUID v4", "550e8400-e29b-41d4-a716-446655440000"),
+        "{{timestamp}}" => ("Unix Timestamp", "1797184943"),
+        "{{user}}" => ("Windows Username", "User"),
+        _ => ("Dynamic Macro", ""),
+    }
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // 5. Picasa 看图器 41 种 100% 真实支持格式 (对齐 src/viewer/src/constants.rs)
 // ═════════════════════════════════════════════════════════════════════════════
@@ -376,6 +451,17 @@ pub const REAL_PICASA_FORMAT_GROUPS: &[(&str, &[&str])] = &[
         &["dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "pef", "raf", "srw"],
     ),
 ];
+
+/// 返回 Picasa 看图器格式分组对应的英文标题
+pub fn picasa_format_group_en(title_zh: &str) -> &'static str {
+    match title_zh {
+        "常规位图 (16)" => "Standard Raster (16)",
+        "现代高清与矢量 (9)" => "Modern HDR & Vector (9)",
+        "图形与游戏纹理 (6)" => "Graphics & Game Textures (6)",
+        "专业相机 RAW (10)" => "Camera RAW (10)",
+        _ => "Image Formats",
+    }
+}
 
 /// 按全局规则对给定热键列表按 7 域分组并按高频优先级排序
 pub fn group_hotkey_names<'a, T>(
