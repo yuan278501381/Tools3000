@@ -5572,11 +5572,26 @@ impl SettingsAppView {
                 mech: "on_demand",
                 title: "窗口管理 WindowKit 子进程按需托管",
                 desc: if wm_enabled {
-                    "已启用 WindowKit 独立轻量代理，仅在拖拽吸附与工作区切换时响应".into()
+                    if self.wm_running && self.wm_pid > 0 {
+                        format!(
+                            "已启用 WindowKit 独立轻量代理（PID {}），仅在拖拽吸附与工作区切换时响应",
+                            self.wm_pid
+                        )
+                    } else {
+                        "已启用 WindowKit 独立轻量代理，仅在拖拽吸附与工作区切换时响应".into()
+                    }
                 } else {
                     "当前已停用 WindowKit，后台零子进程、零内存与零钩子开销".into()
                 },
-                param_badge: if wm_enabled { "独立轻代理运行".into() } else { "已停用 · 0 MB".into() },
+                param_badge: if !wm_enabled {
+                    "已停用 · 0 MB".into()
+                } else if self.wm_running && self.wm_ram_mb > 0.0 {
+                    format!("运行中 · {:.1} MB", self.wm_ram_mb)
+                } else if self.wm_running {
+                    "独立轻代理运行".into()
+                } else {
+                    "按需待机".into()
+                },
                 nav_target: Some(("window_manager", "", "窗口管理")),
             },
             PerfPolicyItem {

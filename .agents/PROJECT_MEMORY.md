@@ -6,6 +6,17 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-15] 窗口管理与 Picasa 顶部去主控卡、性能页遥测归位及鼠标手势 Master-Detail 融合重铸 (`exp/ui-gpui`)
+- **1. 窗口管理与 Picasa 看图器顶部去冗余总开关与主控大卡片 (`settings_pages_control.rs`, `settings_pages_media.rs`, `settings_pages_system.rs`, `settings_view.rs`)**：
+  - 按项目负责人拍板执行方案 B + 去除页头状态胶囊：模块总启停统一收归「功能模块」单一事实源（避免页内关闭总开关后广播 `plugins:changed` 自毁左侧边栏入口）；
+  - **窗口管理**：彻底移除顶部「窗口管理引擎」68px 大主控卡与 `运行中 · X MB` 状态胶囊（仅在缺失 `Tools3000_WindowKit.exe` 时显示带「重新检测」按钮的异常告警条）；「刷新显示器拓扑」图标按钮自然并入「当前生效：Display 1 主屏...」行右侧，WindowKit 进程 PID 与真实内存占用遥测归位至「性能与内存治理」页（切入性能页同步拉取 `windowManager.getRuntimeStats`）；
+  - **Picasa 看图器**：移除顶部冗余大主控卡、状态灯与重复模块总开关，将「已关联 X / 41」计数标签、「测试打开看图器」与「刷新状态」自然融入首屏「图片格式关联管理」单卡；同步修复「功能边界说明」与 UserChoice 提示条在 `h_flex` 内缺少 `.flex_1().min_w_0()` 导致长文冲出卡片右边界的溢出问题。
+- **2. 鼠标手势工作台世界级融合重铸：WebView2 清晰心智 + GPUI 原生动态轨迹与全屏直绘 (`schema.rs`, `settings_pages_control.rs`, `settings_view.rs`)**：
+  - **Tab 1「手势规则」Master-Detail 左树右表**：左侧 `216px` 作用目标树（`全局默认` / `免打扰·禁用 (+)` / `指定应用专属 (+)` 含内置 `浏览器通用` 与「拾取运行中窗口 / 22 预设」 / `特殊区域：Windows 桌面与任务栏`，窄屏自动上下堆叠）；右侧目标头栏（应用规则一键切换「自定义手势 / 禁用免打扰」，免打扰目标呈现居中空态说明卡）+ 紧凑「允许的触发方式」图标药丸条（1 行 5 枚鼠标按键药丸 + 可折叠 3×4 屏幕边缘网格，彻底取代 17 行竖墙与晦涩三态词）+ 列对齐 5 列表格（`手势轨迹` | `动作名称` | `执行内容` | `启用` | `操作`，Type 0 呈紧凑实体键帽 `kbd_combo_compact`，Type 2 彻底去除 `#25` 内部数字编号，支持整行双击编辑，上/下移排序收敛至悬停显现）；移除常态顶部「实时引擎状态」大卡片（仅手动暂停时展示一键恢复横幅）；
+  - **Tab 3「防误触与兼容」与 Schema 纯净化**：移除重复 `gst-enabled` 总开关，将全屏避让、CAD/3D 让位右键、暂停快捷键、VM/RDP 鼠标策略、虚拟桌面循环、网页搜索默认引擎、VM/RDP 环境提示与 33 款内置 CAD 避让名单全部收拢至 Tab 3，使 Tab 1 纯净零杂音；
+  - **精修「添加 / 编辑手势」弹窗**：保留实时动态舞台与全屏直接绘制，升级 `detect_gesture_conflicts(..., editing_instant)` 仅在确实涉及短轨迹「即时触发」抢占时才告警（彻底消除 `D` 与 `D-R` 正常共存时的误导性橙色警告），补齐「动作名称」「备注说明（可选）」字段标题，并将「即时触发」「静默执行不弹提示」收进带白话场景说明的「高级执行选项」折叠区。
+- **3. 质量门禁与实机全 DPI 复审**：`tools3000_settings_model` **16/16 PASS** + `tools3000_gpui_host` **88/88 PASS（0 warnings）**（含新增 2 项防回退单测）；`Tools3000_GpuiHost.exe` Release 0 警告编译 + DigiCert 时间戳签名 `Valid` + Defender 0 威胁 + 无缓存打包实机冒烟 PASS + 覆盖部署 `C:\Program Files\Tools3000\` (`MATCH=True`, `WebView2_Count=0`)；全 DPI (`SetProcessDpiAwarenessContext(-4)`) 实机复拍窗口管理、Picasa 看图器与鼠标手势工作台像素验收全部零溢出零截断。
+
 ### [2026-12-15] 搜索 10 项偏好全链路审计、活动目录胶囊协议打通、去重单一事实源与零竞态透传 (`exp/ui-gpui`)
 - **1. 「自动限定当前活动文件夹」GPUI 全链路 3 重缺陷根治 (`src/main.cpp`, `host_router.rs`, `main.rs`, `search_view.rs`)**：
   - *根因*：① `src/main.cpp::openSearchWithScope` GPUI 分支未发 `folderScope` 胶囊协议而错塞 `initialQuery = detectedFolder + " "`；② `main.cpp` `isSearchSelf` 仅比对旧 WebView2 句柄漏判 `QuickLookWindow::instance().isGpuiSearchForeground()`，造成双次 80ms UIA 探测并干扰前台 `Alt+Space` 关闭/预览；③ Rust 侧未区分「保持作用域 / 锁定目录 / 显式清空」，切回普通软件会滞留上次目录胶囊。

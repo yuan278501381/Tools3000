@@ -794,7 +794,6 @@ pub struct SettingsAppView {
     // ── 手势/触发角/快捷短语/窗口管理/键盘映射 ──
     pub(super) gesture_profiles: Vec<Value>,
     pub(super) gesture_scope_rules: Vec<Value>,
-    pub(super) selected_gesture_profile_idx: usize,
     #[allow(dead_code)]
     pub(super) gesture_active_profile_name: String,
     #[allow(dead_code)]
@@ -1215,7 +1214,6 @@ impl SettingsAppView {
             clipboard_stats: json!({}),
             gesture_profiles: Vec::new(),
             gesture_scope_rules: Vec::new(),
-            selected_gesture_profile_idx: 0,
             gesture_active_profile_name: "default".to_string(),
             gesture_filter_cat: "all",
             gesture_search_query: String::new(),
@@ -1862,6 +1860,7 @@ impl SettingsAppView {
                 self.fetch_rpc_into("general", "general.getSettings", json!({}), cx);
                 self.fetch_rpc_into("search", "search.getSettings", json!({}), cx);
                 self.fetch_rpc_into("window_manager", "windowManager.getSettings", json!({}), cx);
+                self.fetch_rpc_into("_wm_stats", "windowManager.getRuntimeStats", json!({}), cx);
             }
             "about" => {
                 self.fetch_rpc_into("_system_info", "app.getSystemInfo", json!({}), cx);
