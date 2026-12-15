@@ -115,7 +115,7 @@ const TRAY_MODULES: &[TrayModuleSpec] = &[
         id: "search",
         plugin_id: "search",
         aliases: &[],
-        label: "秒搜",
+        label: "搜索",
         icon: "search",
         wide: false,
     },
@@ -1397,13 +1397,14 @@ impl TrayMenuView {
     }
 
     fn is_module_active(&self, spec: &TrayModuleSpec) -> bool {
+        // 全部 14 项模块严格以 self.active_plugins（来自 plugins.getAll / plugins:changed）为唯一事实源，
+        // 彻底杜绝托盘与「功能模块」/ 左侧边栏状态脑裂。
         match spec.id {
-            "gesture" => {
-                self.active_plugins.contains("gesture")
-                    && self.gesture_enabled
-                    && !self.gesture_paused
+            "gesture" => self.active_plugins.contains("gesture") && !self.gesture_paused,
+            "remote_boost" => {
+                self.active_plugins.contains("remote_boost")
+                    || self.active_plugins.contains("remote")
             }
-            "remote_boost" => self.remote_boost_enabled,
             _ => {
                 self.active_plugins.contains(spec.plugin_id)
                     || spec
@@ -1415,7 +1416,7 @@ impl TrayMenuView {
     }
 
     fn is_gesture_paused_visual(&self) -> bool {
-        self.active_plugins.contains("gesture") && self.gesture_enabled && self.gesture_paused
+        self.active_plugins.contains("gesture") && self.gesture_paused
     }
 
     fn active_module_count(&self) -> usize {
@@ -1481,52 +1482,8 @@ impl TrayMenuView {
     }
 
     fn toggle_gesture(&mut self, cx: &mut Context<Self>) {
-        // 1. 插件本身未启用 -> 启用手势插件
-        if !self.active_plugins.contains("gesture") {
-            self.active_plugins.insert("gesture".into());
-            self.gesture_enabled = true;
-            self.gesture_paused = false;
-            cx.notify();
-            if is_ipc_connected() {
-                let q = self.pending_patches.clone();
-                call_rpc(
-                    "tray",
-                    "plugins.setEnabled",
-                    json!({ "id": "gesture", "enabled": true }),
-                    move |val| {
-                        let ok = val.get("success").and_then(Value::as_bool).unwrap_or(true);
-                        let rr = val
-                            .get("restartRequired")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        Self::push_patch(
-                            &q,
-                            TrayAsyncPatch::TogglePluginDone {
-                                id: "gesture".into(),
-                                aliases: Vec::new(),
-                                will_enable: true,
-                                ok,
-                                restart_required: rr,
-                            },
-                        );
-                        if !ok {
-                            Self::push_patch(
-                                &q,
-                                TrayAsyncPatch::GestureMutated {
-                                    enabled: Some(false),
-                                    paused: Some(false),
-                                },
-                            );
-                        }
-                    },
-                );
-                self.schedule_patch_drain(cx);
-            }
-            return;
-        }
-
-        // 2. 已启用且临时暂停 -> 恢复运行而不改持久化开关
-        if self.gesture_enabled && self.gesture_paused {
+        // 1. 模块处于开启且被热键临时暂停 -> 单击托盘先恢复运行而不卸载模块
+        if self.active_plugins.contains("gesture") && self.gesture_paused {
             self.gesture_paused = false;
             cx.notify();
             if is_ipc_connected() {
@@ -1553,25 +1510,46 @@ impl TrayMenuView {
             return;
         }
 
-        // 3. 常规启停持久化开关
-        let next = !self.gesture_enabled;
-        self.gesture_enabled = next;
+        // 2. 开启 / 关闭模块：100% 收敛至 plugins.setEnabled 单一事实源，
+        //    由 C++ MessageBridge 原子联动 /plugins/gesture/enabled、/gesture/enabled、
+        //    Plugin_Gesture 启停（含屏幕触发角）并广播 plugins:changed 同步设置中心与左侧菜单！
+        let will_enable = !self.active_plugins.contains("gesture");
+        if will_enable {
+            self.active_plugins.insert("gesture".into());
+        } else {
+            self.active_plugins.remove("gesture");
+        }
+        self.gesture_enabled = will_enable;
         self.gesture_paused = false;
         cx.notify();
         if is_ipc_connected() {
             let q = self.pending_patches.clone();
             call_rpc(
                 "tray",
-                "gesture.updateSettings",
-                json!({ "enabled": next }),
+                "plugins.setEnabled",
+                json!({ "id": "gesture", "enabled": will_enable }),
                 move |val| {
                     let ok = val.get("success").and_then(Value::as_bool).unwrap_or(true);
+                    let rr = val
+                        .get("restartRequired")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    Self::push_patch(
+                        &q,
+                        TrayAsyncPatch::TogglePluginDone {
+                            id: "gesture".into(),
+                            aliases: Vec::new(),
+                            will_enable,
+                            ok,
+                            restart_required: rr,
+                        },
+                    );
                     if !ok {
                         Self::push_patch(
                             &q,
                             TrayAsyncPatch::GestureMutated {
-                                enabled: Some(!next),
-                                paused: None,
+                                enabled: Some(!will_enable),
+                                paused: Some(false),
                             },
                         );
                     }
@@ -1582,6 +1560,7 @@ impl TrayMenuView {
     }
 
     fn toggle_remote_boost(&mut self, next: bool, cx: &mut Context<Self>) {
+        // 统一走 plugins.setEnabled 单一事实源，确保与「功能模块」和左侧菜单 100% 同步
         self.remote_boost_enabled = next;
         if next {
             self.active_plugins.insert("remote_boost".into());
@@ -1595,10 +1574,24 @@ impl TrayMenuView {
             let q = self.pending_patches.clone();
             call_rpc(
                 "tray",
-                "remote.updateSettings",
-                json!({ "enabled": next }),
+                "plugins.setEnabled",
+                json!({ "id": "remote_boost", "enabled": next }),
                 move |val| {
                     let ok = val.get("success").and_then(Value::as_bool).unwrap_or(true);
+                    let rr = val
+                        .get("restartRequired")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    Self::push_patch(
+                        &q,
+                        TrayAsyncPatch::TogglePluginDone {
+                            id: "remote_boost".into(),
+                            aliases: vec!["remote".into()],
+                            will_enable: next,
+                            ok,
+                            restart_required: rr,
+                        },
+                    );
                     if !ok {
                         Self::push_patch(&q, TrayAsyncPatch::RemoteMutated { enabled: !next });
                     }
@@ -2100,9 +2093,9 @@ impl TrayMenuView {
                 let spec_copy = spec;
                 let active = self.is_module_active(&spec);
                 let tip_text = if spec.id == "todo" {
-                    "待办清单：独立任务栏待办（WAL 零丢失，支持 MS To Do 导入）"
+                    "独立任务栏待办，支持同步导入 MS To Do"
                 } else {
-                    "远控增强：远控软件热键智能让位与一键释放卡键"
+                    "远控软件热键让位与一键释放卡键"
                 };
                 wide_row = wide_row.child(
                     h_flex()
@@ -3541,7 +3534,7 @@ impl Render for TrayMenuView {
                                 col.child(self.render_action_row(
                                     "search",
                                     "search",
-                                    "全局秒搜",
+                                    "全局搜索",
                                     &self.shortcuts.search,
                                     pal,
                                     |this, _, _, cx| this.run_tray_action("search", cx),
@@ -3752,5 +3745,22 @@ mod tests {
         assert!(pins.groups[0].has_custom_meta());
         assert_eq!(pins.editable_catalog().len(), 6);
         assert_eq!(pins.resolved_presets().len(), 12);
+    }
+
+    #[test]
+    fn tray_module_toggles_enforce_plugins_set_enabled_single_source_of_truth() {
+        let src = include_str!("tray_view.rs");
+        assert!(
+            !src.contains("\"gesture.updateSettings\""),
+            "tray gesture toggle must route through plugins.setEnabled SSOT, never gesture.updateSettings"
+        );
+        assert!(
+            !src.contains("\"remote.updateSettings\""),
+            "tray remote_boost toggle must route through plugins.setEnabled SSOT, never remote.updateSettings"
+        );
+        assert!(
+            TRAY_MODULES.iter().any(|m| m.id == "search" && m.label == "搜索"),
+            "tray search label must stay unified as 搜索"
+        );
     }
 }

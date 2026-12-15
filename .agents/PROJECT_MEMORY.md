@@ -6,6 +6,23 @@
 
 ## 1. 核心架构决策与业务暗坑记录 (Architectural Decisions & Pitfalls)
 
+### [2026-12-16] 全仓 6 枚 Slint 窗零蓝条全覆盖、动作流与超级面板全链路修通、托盘单一事实源与关于页终章复刻 (`exp/ui-gpui`)
+- **1. 全仓 2 Crate / 6 枚 Slint 窗口 Win10 / Server 2019 / RDP 顶部蓝条全覆盖根治 (`src/clipboard_ui/src/{win32_host,ui_runtime}.rs`, `src/window_kit/src/{core/topology,ui_slint/mod}.rs`)**：
+  - *全仓实证清单*：`ClipboardPopupWindow`（`clipboard_ui`）+ `QuickSwitchWindow`、`LayoutHubWindow`、`WorkspaceCaptureWindow`、`WorkspaceProgressWindow`、`WorkspaceHubWindow`（`window_kit`），总计 6 窗。
+  - *核心修复*：
+    - `clipboard_ui` 同步补齐 `should_use_win11_hardware_corners()`、`sanitize_frameless_window_styles`（剥离 `WS_CAPTION | WS_DLGFRAME | WS_BORDER | WS_SYSMENU` 与边框扩展样式）、`WM_STYLECHANGING` 阻断 `winit::WindowState::apply_diff` 回写标题栏、`WM_NCACTIVATE` 改写 `LPARAM(-1)` 透传 `DefSubclassProc`、非 Win11 截断 `WM_NCPAINT -> 0` 及 `.with_undecorated_shadow(should_use_win11_hardware_corners())`；
+    - `window_kit` 全部 5 窗统一禁用 `.with_transparent(false)` 与非 Win11 `.with_undecorated_shadow`，彻底根治 `LayoutHubWindow` / `WorkspaceCaptureWindow` / `WorkspaceProgressWindow` 冷启及 25s `purge_idle_windows()` 后首次 `show()` 跳过子类化裸奔出蓝条的隐患（新增 `SimpleWindowPendingInit` + `on_winit_window_event` + `WindowCreateHintsGuard`），并将 `SlintHostSubclassState` 升级为逐窗记录 `(dark, radius_dip)` 适配 `WM_SIZE` / `WM_DPICHANGED` / `WM_DWMCOMPOSITIONCHANGED` 与最大化 `DWMWCP_DONOTROUND`。
+- **2. 「动作流与超级面板 (`workflows` / `SuperPanel`)」10 项全链路功能修通 (`NativeSuperPanelHost.{h,cpp}`, `ActionPipelineEngine.cpp`, `main.cpp`, `gpui_host/src/{main,host_router,ipc_errors,views/superpanel_view,views/settings_pages_system}.rs`)**：
+  - *核心阻断清零*：① 修复 `superpanel_view.rs::execute_action_by_id` 中 `builtin.*` 绕过 `actionInvoked` 导致丢弃呼出瞬间捕获上下文的致命 Bug，所有动作统一经 `emit_event("superpanel", "actionInvoked", ...)` 复用 `m_lastContext`；② 根治 `main.cpp::quickAddTodoViaBinary` 寻找已废弃 `Tools3000_Todo.exe` 导致 `send_to_todo` 100% 失败的问题，升级为「GPUI 存活管道 `todo:quickAdd` 毫秒直写并热刷新 -> GPUI 退场归零时调用 `Tools3000_GpuiHost.exe --quick-add-json` 无头 0 GPU 写库（实测冷启 42ms 落盘 `todo.wal.jsonl`）-> 旧二进制兜底」；③ 遵循依赖倒置在 `NativeSuperPanelHost::initialize()` 注册 `"ocr"` 文本步骤（支持图片文件与剪贴板 `CF_DIB` 临时 BMP 识字）并在 `main.cpp` 注册真实 `clipboard.showWindow` / `quicklook.previewFile` host handler，同步修通 `builtin.clipboard_history` / `builtin.quicklook` / `builtin.file_locksmith` / `builtin.picasa_viewer` 4 项内置动作与 `pin_clipboard` / `toast` / `replace_inplace` 输出端，并加入 UTF-8 安全截断、空输入防误写、原前景窗 `m_lastForegroundHwnd` 恢复及 `superpanel:hidden` 防假死闭环；④ 设置页消除 `+ +添加步骤` 双加号、停用项禁用「运行」按钮并挂载原因 Tooltip，补齐 4 项错误码中文映射。
+- **3. 托盘「手势 / 远控」开关与「功能模块」/ 左侧导航栏单一事实源 100% 同步 (`tray_view.rs`)**：
+  - 彻底废除托盘开关绕过 `plugins.setEnabled` 仅写局部 `gesture.updateSettings` / `remote.updateSettings` 的双事实源分叉；`is_module_active`、`is_gesture_paused_visual`、`toggle_gesture`（非暂停态）与 `toggle_remote_boost` 统一收敛至 `plugins.setEnabled` + `active_plugins` 唯一事实源，由后端原子启停鼠标手势与屏幕触发角并广播 `plugins:changed` 瞬时同步设置页「功能模块」与左侧菜单；同步统一托盘「秒搜」->「搜索」并去除待办提示 `WAL 零丢失` 技术黑话；新增回归单测 `tray_module_toggles_enforce_plugins_set_enabled_single_source_of_truth`。
+- **4. 「关于与更新 (`about`)」精简与正式版极简终章复刻 (`settings_pages_system.rs`)**：
+  - 移除「产品缘起与工程理念」卡片；底部复刻上一正式版 WebView2 的极简终章微光落款（左右 72px 主题微光线 + 居中「世事纷繁，托盘清净。」）及居中顶线 3 行版权与可点击 `Yy1 (GitHub yuan278501381)` / `GPL-3.0 License` / `SignPath.io` / `SignPath Foundation` 致谢页脚。
+- **5. 质检、实机端到端与带签名虚拟机安装包验收**：
+  - 单元测试全绿：`clipboard_ui` **37/37 PASS**、`window_kit` **107/107 PASS**、`gpui_host` **108/108 PASS**（全 0 warnings）、C++ Core 受影响域 **7/7 PASS**；
+  - 5 枚最新 Release 产物同步 `deploy_dist\`、DigiCert TSA 2026 签名 5/5 `Valid`、无缓存打包冒烟 (`6.88s`) PASS、热部署至 `C:\Program Files\Tools3000\` 5/5 SHA-256 `MATCH=True`（实机 `Tools3000.exe` 常驻工作集 `25.4 MB`、`Tools3000_WindowKit.exe` `1.8 MB`）；
+  - 实机端到端沙箱验证 `--quick-add-json` `42ms` 落盘 `todo.wal.jsonl`，完成 5 张全 DPI (`2155×1665`) 像素级终审；刷新带签名安装包 `release_assets\Tools3000-v1.6.45-gpui-Setup.exe` (`45.07 MB`, SHA-256 `7937EB0254729DFDDD3B7C7B2E9403D6796A153CF1C4756B91EA6E1DDA40DE01`, Defender `%TEMP%` 实扫 `found no threats`) 与便携包 `release_assets\Tools3000-v1.6.45-gpui-win-x64-portable.zip` (`62.53 MB`)。
+
 ### [2026-12-16] 世界级 5 档统一排版令牌、GPUI 内存腰斩治理与 Server 2019/Win10 Slint Alt+Tab 蓝条四重根治 (`exp/ui-gpui`)
 - **1. 世界级 5 档整数像素排版中枢与本地白嫖/虚拟热升级字体管线 (`typography.rs`, `theme_bridge.rs`, `ui_primitives.rs`, `main.rs`, 24 视图文件)**：
   - **5 档标准阶梯 SSOT (`src/ui_gpui/gpui_host/src/typography.rs`)**：将全站 34 种零散小数像素字号（1,178 处引用）彻底收敛为 `TYPE_CAPTION=12` / `TYPE_BODY=13` / `TYPE_SUBHEAD=14` / `TYPE_TITLE=16` / `TYPE_DISPLAY=20`（独立硬件键盘丝印常量 `TYPE_HARDWARE_SILKSCREEN=9`），大幅减少中文高分屏 D3D11 字形 Atlas 纹理碎片；配套 `>=1.40x` 黄金行高、3 档字重底线（全仓消灭 8 处 `FontWeight::NORMAL`，最低 `MEDIUM 500`）与零分配 `tabular_num_features()`（OpenType `tnum=1, lnum=1` 等宽齐线数字防抖，接入状态胶囊/指标卡/统计排行）；内置源码树级防回退守卫测试 `source_tree_enforces_zero_normal_weight_and_canonical_type_ramp`。

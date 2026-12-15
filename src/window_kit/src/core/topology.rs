@@ -996,7 +996,8 @@ pub fn apply_cross_os_popup_chrome(
     radius_px: i32,
 ) {
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWCP_ROUND, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
     };
     use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
 
@@ -1013,7 +1014,11 @@ pub fn apply_cross_os_popup_chrome(
         }
 
         if should_use_win11_hardware_corners() {
-            let pref = DWMWCP_ROUND;
+            let pref = if radius_px > 0 {
+                DWMWCP_ROUND
+            } else {
+                DWMWCP_DONOTROUND
+            };
             let hr = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,

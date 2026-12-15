@@ -14,12 +14,17 @@
 #include "core/i18n/UiI18n.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
+#include "core/utils/FileLocksmithEngine.h"
 #include "core/utils/QuickLookSelectionProvider.h"
 #include "core/utils/ThemeUtils.h"
 #include "core/utils/WinUtils.h"
 
 #include <shellapi.h>
+#include <algorithm>
+#include <cctype>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 
 namespace tools3000::ui {
@@ -90,6 +95,115 @@ bool hasImageOnClipboardNow() noexcept {
            IsClipboardFormatAvailable(CF_BITMAP) != FALSE;
 }
 
+constexpr const char* kClipboardImageOcrSentinel = "__t3k_clip_image__";
+
+std::string toLowerAsciiSimple(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char ch : s) {
+        out.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return out;
+}
+
+bool isTools3000OwnProcessName(std::string_view procName) noexcept {
+    const std::string low = toLowerAsciiSimple(procName);
+    return low == "tools3000.exe" || low == "tools3000_gpuihost.exe" ||
+           low == "tools3000_uihost.exe" || low == "tools3000_windowkit.exe";
+}
+
+bool isImageFilePath(std::string_view path) noexcept {
+    const size_t dot = path.find_last_of('.');
+    if (dot == std::string_view::npos) return false;
+    const std::string ext = toLowerAsciiSimple(path.substr(dot));
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" ||
+           ext == ".bmp" || ext == ".gif" || ext == ".tif" || ext == ".tiff" ||
+           ext == ".ico" || ext == ".avif" || ext == ".heic";
+}
+
+std::string truncateUtf8Safe(const std::string& input, size_t maxBytes) {
+    if (input.size() <= maxBytes) return input;
+    size_t len = maxBytes;
+    while (len > 0 && (static_cast<unsigned char>(input[len]) & 0xC0) == 0x80) {
+        --len;
+    }
+    return input.substr(0, len);
+}
+
+std::string trimWhitespaceSimple(std::string_view s) {
+    size_t a = 0;
+    while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    size_t b = s.size();
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    return std::string(s.substr(a, b - a));
+}
+
+/// 将剪贴板 CF_DIB 零依赖快速落盘为临时 BMP（供动作流「剪贴板图片 -> 离线 OCR 识字」调用）
+bool saveClipboardDibToTempBmp(std::filesystem::path& outPath) noexcept {
+    if (!OpenClipboard(nullptr)) return false;
+    bool ok = false;
+    if (HANDLE hDib = GetClipboardData(CF_DIB)) {
+        const SIZE_T dibSize = GlobalSize(hDib);
+        if (dibSize >= sizeof(BITMAPINFOHEADER)) {
+            if (const auto* dibPtr = static_cast<const uint8_t*>(GlobalLock(hDib))) {
+                const auto* bih = reinterpret_cast<const BITMAPINFOHEADER*>(dibPtr);
+                DWORD colorTableBytes = 0;
+                if (bih->biBitCount <= 8) {
+                    const DWORD colors = bih->biClrUsed ? bih->biClrUsed : (1u << bih->biBitCount);
+                    colorTableBytes = colors * sizeof(RGBQUAD);
+                } else if (bih->biCompression == BI_BITFIELDS && bih->biSize == sizeof(BITMAPINFOHEADER)) {
+                    colorTableBytes = 3 * sizeof(DWORD);
+                }
+                BITMAPFILEHEADER bfh{};
+                bfh.bfType = 0x4D42;  // "BM"
+                bfh.bfOffBits = static_cast<DWORD>(sizeof(BITMAPFILEHEADER) + bih->biSize + colorTableBytes);
+                bfh.bfSize = static_cast<DWORD>(sizeof(BITMAPFILEHEADER) + dibSize);
+
+                std::error_code ec;
+                const auto tmpDir = std::filesystem::temp_directory_path(ec);
+                if (!ec) {
+                    static std::atomic<uint64_t> seq{0};
+                    const std::wstring fname = L"t3k_wf_ocr_" +
+                        std::to_wstring(GetCurrentProcessId()) + L"_" +
+                        std::to_wstring(GetTickCount64()) + L"_" +
+                        std::to_wstring(seq.fetch_add(1, std::memory_order_relaxed)) + L".bmp";
+                    outPath = tmpDir / fname;
+                    std::ofstream ofs(outPath, std::ios::binary | std::ios::trunc);
+                    if (ofs.is_open()) {
+                        ofs.write(reinterpret_cast<const char*>(&bfh), sizeof(bfh));
+                        ofs.write(reinterpret_cast<const char*>(dibPtr), static_cast<std::streamsize>(dibSize));
+                        ofs.flush();
+                        ok = ofs.good();
+                    }
+                }
+                GlobalUnlock(hDib);
+            }
+        }
+    }
+    CloseClipboard();
+    if (!ok && !outPath.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(outPath, ec);
+        outPath.clear();
+    }
+    return ok;
+}
+
+tools3000::core::TextTransformResult runOcrOnImagePathViaBridge(const std::string& imagePathUtf8) {
+    if (!tools3000::core::MessageBridge::instance().hasHandler("ocr.recognizeImageFile")) {
+        return {false, {}, "ocr_plugin_disabled", {}};
+    }
+    const auto resp = tools3000::core::MessageBridge::instance().invokeHandler(
+        "ocr.recognizeImageFile",
+        nlohmann::json{{"path", imagePathUtf8}, {"copyToClipboard", false}});
+    const bool ok = resp.is_object() && resp.value("success", false);
+    const std::string text = resp.is_object() ? resp.value("text", std::string{}) : std::string{};
+    if (!ok || trimWhitespaceSimple(text).empty()) {
+        return {false, {}, "ocr_empty", {}};
+    }
+    return {true, text, {}, "deepocr"};
+}
+
 }  // namespace
 
 NativeSuperPanelHost& NativeSuperPanelHost::instance() {
@@ -103,7 +217,31 @@ NativeSuperPanelHost::~NativeSuperPanelHost() {
 
 void NativeSuperPanelHost::initialize() {
     ensureSubscriptions();
-    tools3000::core::ActionPipelineEngine::instance().setWorkflowDispatchSink(
+    auto& engine = tools3000::core::ActionPipelineEngine::instance();
+    // 依赖倒置注册离线 OCR 文本变换步骤（支持图片文件路径与剪贴板截图，零反向依赖 capture/ocr 模块）
+    engine.registerTextStep(
+        "ocr",
+        [](const std::string& input, const tools3000::core::WorkflowDefinition&) -> tools3000::core::TextTransformResult {
+            const std::string trimmed = trimWhitespaceSimple(input);
+            if (trimmed == kClipboardImageOcrSentinel) {
+                std::filesystem::path tmpBmp;
+                if (!saveClipboardDibToTempBmp(tmpBmp)) {
+                    return {false, {}, "ocr_requires_image", {}};
+                }
+                const auto res = runOcrOnImagePathViaBridge(tools3000::core::WinUtils::pathToUtf8(tmpBmp));
+                std::error_code ec;
+                std::filesystem::remove(tmpBmp, ec);
+                return res;
+            }
+            if (!trimmed.empty() && isImageFilePath(trimmed)) {
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(tools3000::core::WinUtils::utf8ToWstring(trimmed), ec) && !ec) {
+                    return runOcrOnImagePathViaBridge(trimmed);
+                }
+            }
+            return {false, {}, "ocr_requires_image", {}};
+        });
+    engine.setWorkflowDispatchSink(
         [this](const tools3000::core::WorkflowDefinition& wf,
                const tools3000::core::DetectedContextSnapshot& ctx) -> bool {
             executeWorkflowWithContext(wf, ctx);
@@ -203,17 +341,26 @@ tools3000::core::DetectedContextSnapshot NativeSuperPanelHost::captureContextSna
 
 void NativeSuperPanelHost::toggleAtCursor(POINT cursorPt, HWND preferredHwnd) {
     if (isVisible()) {
-        hide();
-        return;
+        // 防过期 m_visible 假死：若真实 HWND 已隐藏或销毁则重置标记继续正常弹出
+        HWND h = m_hwnd.load(std::memory_order_acquire);
+        if (!h || (IsWindow(h) && IsWindowVisible(h))) {
+            hide();
+            return;
+        }
+        m_visible.store(false, std::memory_order_release);
     }
     initialize();
 
     std::thread([this, cursorPt, preferredHwnd]() {
         try {
-            const auto snap = captureContextSnapshot(cursorPt, preferredHwnd, true);
+            HWND targetFg = (preferredHwnd && IsWindow(preferredHwnd)) ? preferredHwnd : GetForegroundWindow();
+            const bool isOwnProcess = isTools3000OwnProcessName(queryProcessBaseName(targetFg));
+            // 仅当来源窗为外部应用时才触发无损 Ctrl+C 选区抓取，避免在设置页点击「体验超级面板」向设置窗误发 Ctrl+C
+            const auto snap = captureContextSnapshot(cursorPt, targetFg, !isOwnProcess);
             {
                 std::lock_guard<std::mutex> lock(m_ctxMutex);
                 m_lastContext = snap;
+                m_lastForegroundHwnd = isOwnProcess ? nullptr : targetFg;
             }
 
             auto& client = NativeUiHostClient::activeHostForPolicy();
@@ -277,7 +424,17 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
     const tools3000::core::WorkflowDefinition& wf,
     const tools3000::core::DetectedContextSnapshot& ctx) {
     if (wf.inputSource == "region_capture") {
+        auto& bus = tools3000::core::EventBus::instance();
         const bool wantsTranslate = std::find(wf.steps.begin(), wf.steps.end(), "translate") != wf.steps.end();
+        const bool hasSub = wantsTranslate
+            ? (bus.subscriberCount<tools3000::core::ActionTriggerCaptureTranslateEvent>() > 0)
+            : (bus.subscriberCount<tools3000::core::ActionTriggerOcrEvent>() > 0);
+        if (!hasSub) {
+            bus.publish(tools3000::core::ShowToastEvent{tools3000::core::UiI18n::trW(
+                L"请先在「功能模块」中开启「截图、贴图与录屏」后再执行框选动作流",
+                L"Enable Capture & OCR module first to run region capture workflows")});
+            return;
+        }
         if (wantsTranslate) {
             tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::CaptureRegionTranslate);
         } else {
@@ -286,43 +443,151 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
         return;
     }
 
+    const bool fromOwnUi = isTools3000OwnProcessName(ctx.foregroundProcess);
+    HWND savedExternalHwnd = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_ctxMutex);
+        if (m_lastForegroundHwnd && IsWindow(m_lastForegroundHwnd)) {
+            savedExternalHwnd = m_lastForegroundHwnd;
+        }
+    }
+
+    // 直接图片贴图快捷通道（选中图片文件或剪贴板图片 -> 输出桌面贴图且无文字变换步骤）
+    if (wf.outputAction == "pin_clipboard") {
+        if (wf.inputSource == "selected_files" && !ctx.selectedFiles.empty() && isImageFilePath(ctx.selectedFiles[0])) {
+            tools3000::core::EventBus::instance().publish(
+                tools3000::core::ActionPinImageFileEvent{ctx.selectedFiles[0], false, false});
+            return;
+        }
+        const bool hasTextSteps = !wf.steps.empty() &&
+            std::any_of(wf.steps.begin(), wf.steps.end(), [](const std::string& s) { return !s.empty(); });
+        if ((wf.inputSource == "clipboard" || wf.inputSource == "smart_auto") &&
+            ctx.hasClipboardImage && !hasTextSteps) {
+            tools3000::core::MainThreadDispatcher::instance().post([]() {
+                tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::PasteAsPin);
+            });
+            return;
+        }
+    }
+
     if (wf.outputAction == "replace_inplace") {
         const POINT pt{ctx.cursorX, ctx.cursorY};
-        InPlaceTextReplacer::instance().runTransformAndReplaceAsync(
-            [wf](const std::string& selectedUtf8) {
-                return tools3000::core::ActionPipelineEngine::instance().runTextSteps(wf, selectedUtf8);
-            },
-            pt,
-            nullptr,
-            /*fallbackPopupOnReadOnly=*/true);
+        if (fromOwnUi && trimWhitespaceSimple(ctx.selectedText).empty()) {
+            // 在设置页点击「运行」测试原位替换动作流时，若剪贴板有文本则降级直接展示译文/净化结果，避免误向设置窗发 Ctrl+C
+            const std::string clipTrimmed = trimWhitespaceSimple(ctx.clipboardText);
+            if (clipTrimmed.empty()) {
+                tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                    tools3000::core::UiI18n::trW(
+                        L"请在目标输入框选中文本后按原位翻译快捷键（或先复制文字后再试运行）",
+                        L"Select text in a target editor and press the hotkey, or copy text first to test")});
+                return;
+            }
+            const bool wantsTranslate = std::find(wf.steps.begin(), wf.steps.end(), "translate") != wf.steps.end();
+            if (wantsTranslate) {
+                tools3000::core::MainThreadDispatcher::instance().post([clipTrimmed, pt]() {
+                    QuickTranslatePopupWindow::instance().translateTextAsync(clipTrimmed, false, pt);
+                });
+                return;
+            }
+            std::thread([wf, clipTrimmed]() {
+                const auto res = tools3000::core::ActionPipelineEngine::instance().runTextSteps(wf, clipTrimmed);
+                if (res.success && !res.output.empty()) {
+                    writeUtf8ToClipboardPublic(res.output);
+                    tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                        tools3000::core::UiI18n::trW(
+                            L"已在设置页试运行并写入剪贴板（在外部输入框触发时将静默原位替换）",
+                            L"Executed on clipboard text and copied (replaces in-place in target editors)")});
+                }
+            }).detach();
+            return;
+        }
+        std::thread([wf, pt, savedExternalHwnd]() {
+            if (savedExternalHwnd && IsWindow(savedExternalHwnd) && GetForegroundWindow() != savedExternalHwnd) {
+                SetForegroundWindow(savedExternalHwnd);
+                Sleep(50);
+            }
+            InPlaceTextReplacer::instance().runTransformAndReplaceAsync(
+                [wf](const std::string& selectedUtf8) {
+                    return tools3000::core::ActionPipelineEngine::instance().runTextSteps(wf, selectedUtf8);
+                },
+                pt,
+                savedExternalHwnd,
+                /*fallbackPopupOnReadOnly=*/true);
+        }).detach();
         return;
     }
 
-    std::string rawInput = ctx.selectedText;
-    if (rawInput.empty() && wf.inputSource == "clipboard") {
-        rawInput = ctx.clipboardText;
+    const bool hasOcrStep = std::find(wf.steps.begin(), wf.steps.end(), "ocr") != wf.steps.end();
+    std::string rawInput;
+    if (wf.inputSource == "clipboard") {
+        if (hasOcrStep && ctx.hasClipboardImage) {
+            rawInput = kClipboardImageOcrSentinel;
+        } else {
+            rawInput = ctx.clipboardText;
+        }
+    } else if (wf.inputSource == "selected_files") {
+        if (!ctx.selectedFiles.empty()) {
+            rawInput = ctx.selectedFiles[0];
+        } else if (hasOcrStep && ctx.hasClipboardImage) {
+            rawInput = kClipboardImageOcrSentinel;
+        } else {
+            rawInput = ctx.clipboardText;
+        }
+    } else {
+        rawInput = ctx.selectedText;
+        if (rawInput.empty() && !ctx.selectedFiles.empty()) {
+            rawInput = ctx.selectedFiles[0];
+        }
+        if (rawInput.empty() && hasOcrStep && ctx.hasClipboardImage) {
+            rawInput = kClipboardImageOcrSentinel;
+        }
+        if (rawInput.empty()) {
+            rawInput = ctx.clipboardText;
+        }
     }
-    if (rawInput.empty() && !ctx.selectedFiles.empty()) {
-        rawInput = ctx.selectedFiles[0];
-    }
-    if (rawInput.empty()) {
-        rawInput = ctx.clipboardText;
+
+    if (trimWhitespaceSimple(rawInput).empty()) {
+        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+            tools3000::core::UiI18n::trW(
+                L"当前未检测到选中文本或剪贴板内容，请先选中或复制后再运行",
+                L"No selected text or clipboard content found to run this workflow")});
+        return;
     }
 
     std::thread([wf, rawInput, ctx]() {
         const auto res = tools3000::core::ActionPipelineEngine::instance().runTextSteps(wf, rawInput);
-        if (!res.success) {
-            const std::wstring msg = tools3000::core::UiI18n::trW(
-                L"动作流执行未产生有效输出",
-                L"Action workflow produced no output");
+        if (!res.success || trimWhitespaceSimple(res.output).empty()) {
+            std::wstring msg;
+            if (res.error == "ocr_requires_image") {
+                msg = tools3000::core::UiI18n::trW(
+                    L"离线 OCR 识字需要框选截屏、图片文件或剪贴板图片作为输入",
+                    L"Offline OCR step requires region capture, an image file, or a clipboard image");
+            } else if (res.error == "ocr_plugin_disabled") {
+                msg = tools3000::core::UiI18n::trW(
+                    L"请先在「功能模块」中开启「截图、贴图与录屏」以使用离线 OCR",
+                    L"Enable Capture & OCR module first to use offline OCR");
+            } else if (res.error == "no_urls_found") {
+                msg = tools3000::core::UiI18n::trW(
+                    L"未在输入文本中检测到可提取的网页链接",
+                    L"No URLs detected in the input text");
+            } else if (res.error == "invalid_base64") {
+                msg = tools3000::core::UiI18n::trW(
+                    L"输入内容不是有效的 Base64 编码",
+                    L"Input is not valid Base64 data");
+            } else {
+                msg = tools3000::core::UiI18n::trW(
+                    L"动作流执行未产生有效输出",
+                    L"Action workflow produced no output");
+            }
             tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{msg});
             return;
         }
 
         if (wf.outputAction == "send_to_todo") {
             tools3000::core::ActionAddTodoEvent ev;
-            ev.title = res.output.size() > 120 ? res.output.substr(0, 120) : res.output;
-            ev.note = res.output.size() > 120 ? res.output : "";
+            const bool truncated = res.output.size() > 120;
+            ev.title = truncated ? truncateUtf8Safe(res.output, 120) : res.output;
+            ev.note = truncated ? res.output : "";
             ev.sourceApp = ctx.foregroundProcess;
             if (!ctx.selectedFiles.empty()) {
                 ev.attachedPath = ctx.selectedFiles[0];
@@ -353,7 +618,25 @@ void NativeSuperPanelHost::executeWorkflowWithContext(
             return;
         }
 
-        // copy_clipboard / toast 默认输出
+        if (wf.outputAction == "pin_clipboard") {
+            writeUtf8ToClipboardPublic(res.output);
+            tools3000::core::MainThreadDispatcher::instance().post([]() {
+                tools3000::core::BuiltinCommandBus::instance().execute(tools3000::core::BuiltinCommand::PasteAsPin);
+            });
+            return;
+        }
+
+        if (wf.outputAction == "toast") {
+            std::string preview = truncateUtf8Safe(trimWhitespaceSimple(res.output), 160);
+            if (res.output.size() > preview.size()) {
+                preview += "...";
+            }
+            tools3000::core::EventBus::instance().publish(
+                tools3000::core::ShowToastEvent{tools3000::core::WinUtils::utf8ToWstring(preview)});
+            return;
+        }
+
+        // copy_clipboard 默认输出
         writeUtf8ToClipboardPublic(res.output);
         const std::wstring msg = tools3000::core::UiI18n::trW(
             L"已执行动作流并复制到剪贴板",
@@ -418,20 +701,39 @@ void NativeSuperPanelHost::executeActionId(
     } else if (actionId == "builtin.open_todo") {
         bus.execute(BuiltinCommand::OpenTodo);
     } else if (actionId == "builtin.clipboard_history") {
-        tools3000::core::MessageBridge::instance().handleMessageAsync(
-            R"({"id":0,"method":"clipboard.showWindow","params":{}})", [](std::string) {});
+        if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/clipboard/enabled", true)) {
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                tools3000::core::UiI18n::trW(
+                    L"请先在「功能模块」中开启历史剪贴板",
+                    L"Enable Clipboard History in Modules first")});
+            return;
+        }
+        if (tools3000::core::MessageBridge::instance().hasHandler("clipboard.showWindow")) {
+            (void)tools3000::core::MessageBridge::instance().invokeHandler("clipboard.showWindow", json::object());
+        }
     } else if (actionId == "builtin.quicklook" && !ctx.selectedFiles.empty()) {
-        tools3000::core::MessageBridge::instance().handleMessageAsync(
-            json{{"id", 0}, {"method", "search.quickLook"}, {"params", {{"path", ctx.selectedFiles[0]}}}}.dump(),
-            [](std::string) {});
+        if (tools3000::core::MessageBridge::instance().hasHandler("quicklook.previewFile")) {
+            (void)tools3000::core::MessageBridge::instance().invokeHandler(
+                "quicklook.previewFile", json{{"path", ctx.selectedFiles[0]}});
+        }
     } else if (actionId == "builtin.file_locksmith" && !ctx.selectedFiles.empty()) {
-        tools3000::core::MessageBridge::instance().handleMessageAsync(
-            json{{"id", 0}, {"method", "fileLocksmith.inspect"}, {"params", {{"path", ctx.selectedFiles[0]}}}}.dump(),
-            [](std::string) {});
+        const std::wstring targetW = tools3000::core::WinUtils::utf8ToWstring(ctx.selectedFiles[0]);
+        if (!tools3000::core::FileLocksmithEngine::launchUnlockWindowProcess(targetW)) {
+            tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                tools3000::core::UiI18n::trW(
+                    L"启动文件占用解锁窗口失败",
+                    L"Failed to launch File Locksmith window")});
+        }
     } else if (actionId == "builtin.picasa_viewer" && !ctx.selectedFiles.empty()) {
-        tools3000::core::MessageBridge::instance().handleMessageAsync(
-            json{{"id", 0}, {"method", "picasaViewer.openImage"}, {"params", {{"path", ctx.selectedFiles[0]}}}}.dump(),
-            [](std::string) {});
+        const std::wstring fileW = tools3000::core::WinUtils::utf8ToWstring(ctx.selectedFiles[0]);
+        const auto viewerExe = tools3000::core::WinUtils::getExeDirectory() / L"Tools3000_Picasa_Viewer.exe";
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(viewerExe, ec) && !ec) {
+            const std::wstring arg = L"\"" + fileW + L"\"";
+            ShellExecuteW(nullptr, L"open", viewerExe.c_str(), arg.c_str(), viewerExe.parent_path().c_str(), SW_SHOWNORMAL);
+        } else {
+            tools3000::core::WinUtils::openFile(fileW);
+        }
     }
 }
 

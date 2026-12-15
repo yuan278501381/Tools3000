@@ -46,6 +46,9 @@ pub enum HostUiCommand {
         payload: Value,
     },
     ReloadTodo,
+    QuickAddTodo {
+        payload: Value,
+    },
     ToggleTray { anchor: TrayAnchorSpec },
     HideTray,
     ShowSuperPanel {
@@ -192,6 +195,11 @@ fn handle_envelope(env: HostEnvelope) {
         }
         ("todo", "reload") => {
             push_host_command(HostUiCommand::ReloadTodo);
+        }
+        ("todo", "quickAdd") => {
+            push_host_command(HostUiCommand::QuickAddTodo {
+                payload: env.payload.clone(),
+            });
         }
         ("tray", "toggle") | ("tray", "show") => {
             let anchor = TrayAnchorSpec {

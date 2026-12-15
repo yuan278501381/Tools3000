@@ -167,6 +167,9 @@ impl OpenWindows {
         if self.superpanel.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
             self.superpanel = None;
             self.superpanel_hidden_since = None;
+            if crate::host_router::is_ipc_connected() {
+                tools3000_ipc_client::emit_event("superpanel", "hidden", serde_json::json!({}));
+            }
             any_closed = true;
         }
         if self.quicklook.as_ref().is_some_and(|(h, _)| h.window_id() == closed_id) {
@@ -1127,10 +1130,85 @@ fn show_superpanel_window(
 }
 
 fn hide_superpanel_window() {
+    if crate::host_router::is_ipc_connected() {
+        tools3000_ipc_client::emit_event("superpanel", "hidden", serde_json::json!({}));
+    }
     hide_own_window_by_title(SUPERPANEL_WINDOW_TITLE);
 }
 
+/// 将 JSON 载荷写入纯 Rust 原生待办引擎（支持 --quick-add-json 5ms 无头模式与 GPUI 存活态管道直写）
+fn execute_quick_add_todo_json(payload: &Value) -> Result<(), String> {
+    let title = payload
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return Err("task_title_empty".to_string());
+    }
+    let params = tools3000_todo_engine::QuickAddParams {
+        title,
+        list_id: payload
+            .get("listId")
+            .and_then(Value::as_str)
+            .unwrap_or("my_day")
+            .to_string(),
+        note: payload
+            .get("note")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        important: payload
+            .get("important")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        in_my_day: payload
+            .get("inMyDay")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        due_date: payload
+            .get("dueDate")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        reminder_at: payload
+            .get("reminderAt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        assignee: payload
+            .get("assignee")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        attached_path: payload
+            .get("attachedPath")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        source_app: payload
+            .get("sourceApp")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    };
+    let mut store =
+        tools3000_todo_engine::TodoStore::open(tools3000_todo_engine::TodoStore::default_data_dir())?;
+    let _ = store.add_task(params)?;
+    Ok(())
+}
+
 fn main() {
+    // 5ms 无头零 GPU 快捷入待办模式（当 GPUI 宿主已退场归 0 MB 时供动作流/超级面板瞬时写库不拉起界面）
+    if let Some(raw_json) = parse_flag_value("--quick-add-json") {
+        let ok = serde_json::from_str::<Value>(&raw_json)
+            .map_err(|e| e.to_string())
+            .and_then(|v| execute_quick_add_todo_json(&v))
+            .is_ok();
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+
     let probe_only = has_flag("--probe-diagnostics");
     let (gpu_report, warp_applied) = if probe_only {
         configure_gpu_fallback_before_app_start()
@@ -1430,6 +1508,19 @@ fn main() {
                                         });
                                     }
                                 });
+                            }
+                            HostUiCommand::QuickAddTodo { payload } => {
+                                if execute_quick_add_todo_json(&payload).is_ok() {
+                                    let w = wins.clone();
+                                    let _ = cx.update(|cx| {
+                                        let todo_slot = w.borrow().todo.clone();
+                                        if let Some((h, v)) = todo_slot {
+                                            let _ = h.update(cx, |_, _, cx| {
+                                                v.update(cx, |view, cx| view.reload_store(cx));
+                                            });
+                                        }
+                                    });
+                                }
                             }
                             HostUiCommand::ToggleTray { anchor } => {
                                 let w = wins.clone();

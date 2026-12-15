@@ -2301,6 +2301,13 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     });
     tools3000::core::MessageBridge::instance().registerHostHandler("workflow.execute", [](const nlohmann::json& params) -> nlohmann::json {
         const std::string id = jsonStringOr(params, "id");
+        tools3000::core::WorkflowDefinition wf;
+        if (!tools3000::core::ActionPipelineEngine::instance().findWorkflowById(id, wf)) {
+            return {{"success", false}, {"error", "workflow_not_found"}};
+        }
+        if (!wf.enabled) {
+            return {{"success", false}, {"error", "workflow_disabled"}};
+        }
         POINT pt{};
         GetCursorPos(&pt);
         auto snap = tools3000::ui::NativeSuperPanelHost::captureContextSnapshot(pt, GetForegroundWindow(), false);
@@ -2326,8 +2333,21 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
     tools3000::core::MessageBridge::instance().registerHostHandler("superPanel.show", showSuperPanelRpc);
     tools3000::core::MessageBridge::instance().registerHostHandler("workflow.showSuperPanel", showSuperPanelRpc);
     auto quickAddTodoViaBinary = [](const nlohmann::json& payload) -> bool {
-        const auto todoExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
-        if (todoExe.empty()) return false;
+        // 优先走常驻 GPUI 宿主管道直写（<1ms 且实时刷新已打开的待办窗）
+        auto& gpui = tools3000::ui::NativeUiHostClient::gpuiInstance();
+        if (gpui.isConnected()) {
+            if (gpui.sendCommand("todo", "quickAdd", payload)) {
+                return true;
+            }
+        }
+        // GPUI 已智能退场归 0 MB 时，优先唤起 Tools3000_GpuiHost.exe --quick-add-json 5ms 无头零 GPU 写库；
+        // 若不存在则回退旧独立 Tools3000_Todo.exe。
+        std::filesystem::path hostExe =
+            tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kGpuiHostExeName);
+        if (hostExe.empty()) {
+            hostExe = tools3000::ui::NativeUiHostClient::resolveHostExePath(tools3000::ui::kTodoHostExeName);
+        }
+        if (hostExe.empty()) return false;
         const std::wstring jsonW = tools3000::core::WinUtils::utf8ToWstring(payload.dump());
         std::wstring escaped;
         escaped.reserve(jsonW.size() + 16);
@@ -2335,19 +2355,24 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
             if (ch == L'"') escaped += L"\\\"";
             else escaped += ch;
         }
-        std::wstring cmdLine = L"\"" + todoExe.wstring() + L"\" --quick-add-json \"" + escaped + L"\"";
+        std::wstring cmdLine = L"\"" + hostExe.wstring() + L"\" --quick-add-json \"" + escaped + L"\"";
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         si.dwFlags = STARTF_USESHOWWINDOW;
         si.wShowWindow = SW_HIDE;
         PROCESS_INFORMATION pi{};
-        if (!CreateProcessW(todoExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
-                            CREATE_NO_WINDOW, nullptr, todoExe.parent_path().c_str(), &si, &pi)) {
+        if (!CreateProcessW(hostExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
+                            CREATE_NO_WINDOW, nullptr, hostExe.parent_path().c_str(), &si, &pi)) {
             return false;
+        }
+        const DWORD waitRes = WaitForSingleObject(pi.hProcess, 3000);
+        DWORD exitCode = 1;
+        if (waitRes == WAIT_OBJECT_0) {
+            GetExitCodeProcess(pi.hProcess, &exitCode);
         }
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        return true;
+        return waitRes == WAIT_OBJECT_0 && exitCode == 0;
     };
     tools3000::core::MessageBridge::instance().registerHostHandler("todo.open", [](const nlohmann::json& params) -> nlohmann::json {
         std::string err;
@@ -2481,6 +2506,26 @@ void initializeSubsystems(HWND hwnd, bool preloadSettings) {
         });
 
     // 注册 QuickLook 快速预览 IPC 处理器
+    tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.previewFile", [](const nlohmann::json& params) -> nlohmann::json {
+        const std::string pathUtf8 = jsonStringOr(params, "path");
+        if (pathUtf8.empty()) {
+            return {{"success", false}, {"error", "path_empty"}};
+        }
+        const std::wstring targetW = tools3000::core::WinUtils::utf8ToWstring(pathUtf8);
+        tools3000::core::MainThreadDispatcher::instance().post([targetW]() {
+            tools3000::ui::QuickLookWindow::instance().show(targetW);
+        });
+        return {{"success", true}};
+    });
+    tools3000::core::MessageBridge::instance().registerHostHandler("clipboard.showWindow", [](const nlohmann::json&) -> nlohmann::json {
+        if (!tools3000::core::ConfigManager::instance().get<bool>("/plugins/clipboard/enabled", true)) {
+            return {{"success", false}, {"error", "clipboard_disabled"}};
+        }
+        tools3000::core::MainThreadDispatcher::instance().post([]() {
+            tools3000::ui::activeClipboardPopupHost().show(GetModuleHandleW(nullptr));
+        });
+        return {{"success", true}};
+    });
     tools3000::core::MessageBridge::instance().registerHostHandler("quicklook.open", [](const nlohmann::json& params) -> nlohmann::json {
         std::string pathUtf8 = jsonStringOr(params, "path");
         if (pathUtf8.empty()) pathUtf8 = tools3000::core::WinUtils::wstringToUtf8(tools3000::ui::QuickLookWindow::instance().currentFilePath());
