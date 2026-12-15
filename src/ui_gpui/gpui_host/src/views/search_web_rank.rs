@@ -607,15 +607,22 @@ impl SearchAppView {
         cx.notify();
     }
 
-    /// 持久化结果类型排序与启停配置并立即重新触发当前检索
+    /// 持久化结果类型排序与启停配置并同步单一事实源底层开关，零竞态立即重搜
     pub(super) fn persist_result_type_ranking(&mut self, cx: &mut Context<Self>) {
         self.settings.result_type_order =
             normalize_result_type_order(&self.settings.result_type_order);
         self.settings.disabled_result_types =
             normalize_disabled_result_types(&self.settings.disabled_result_types);
+        let app_dis = self.settings.disabled_result_types.iter().any(|x| x == "app");
+        let cmd_dis = self.settings.disabled_result_types.iter().any(|x| x == "command");
+        let bm_dis = self.settings.disabled_result_types.iter().any(|x| x == "bookmark");
+        self.settings.enable_apps_and_commands = !(app_dis && cmd_dis);
+        self.settings.include_bookmarks = !bm_dis;
         self.save_settings_patch(json!({
             "resultTypeOrder": self.settings.result_type_order,
             "disabledResultTypes": self.settings.disabled_result_types,
+            "enableAppsAndCommands": self.settings.enable_apps_and_commands,
+            "includeBookmarks": self.settings.include_bookmarks,
         }));
         self.trigger_search(cx);
     }
@@ -697,10 +704,14 @@ impl SearchAppView {
             _ => "balanced_frecency",
         };
         self.settings.ranking_profile = next_profile.into();
+        self.settings.enable_apps_and_commands = true;
+        self.settings.include_bookmarks = true;
         self.save_settings_patch(json!({
             "rankingProfile": next_profile,
             "resultTypeOrder": self.settings.result_type_order,
             "disabledResultTypes": [],
+            "enableAppsAndCommands": true,
+            "includeBookmarks": true,
         }));
         self.action_notice = Some(format!("已套用排序预设：{}", label));
         self.trigger_search(cx);
