@@ -32,6 +32,8 @@ interface UseSearchEngineOptions {
   customExcludedPaths?: string[];
   customContentFormats: string[];
   disabledContentFormats: string[];
+  /** 当搜索工具插件接管输入或打开内嵌工作台时挂起后端磁盘查询 */
+  suspendQuery?: boolean;
 }
 
 export interface ContentScanPauseState {
@@ -141,6 +143,7 @@ export function useSearchEngine({
   customExcludedPaths = [],
   customContentFormats,
   disabledContentFormats,
+  suspendQuery = false,
 }: UseSearchEngineOptions): UseSearchEngineResult {
   const [snapshot, setSnapshot] = useState<SearchSnapshot>({
     generationId: 0,
@@ -777,7 +780,7 @@ export function useSearchEngine({
       }),
     );
 
-    if (!backendQuery) {
+    if (!backendQuery || suspendQuery) {
       const wasActiveContent = isRunningRef.current && activeContentProgressRef.current !== null;
       isRunningRef.current = false;
       activeContentProgressRef.current = null;
@@ -1159,6 +1162,7 @@ export function useSearchEngine({
     stableEnabledDrives,
     startScanStopwatch,
     stopScanStopwatch,
+    suspendQuery,
   ]);
 
   return {

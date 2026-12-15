@@ -57,6 +57,14 @@ export interface UseSearchKeyboardProps {
   categories: CategoryFilter[];
   /** 当旁路计算器处于主动作态（显式 = 开头或 0 文件命中）时，Enter 直接复制计算结果 */
   calculatorPrimaryCopy?: (copyEquation: boolean) => boolean;
+  /** 内嵌搜索工具插件工作台是否打开 */
+  activeToolOpen?: boolean;
+  /** 关闭当前打开的搜索工具工作台 */
+  onCloseActiveTool?: () => void;
+  /** 触发当前匹配搜索工具插件的主动作（返回 true 表示已消费） */
+  toolPrimaryAction?: () => boolean;
+  /** 搜索工具插件是否具有 Enter 优先权（如已捕获粘贴载荷或精确识别） */
+  toolHasPriority?: boolean;
 }
 
 export function useSearchKeyboard({
@@ -103,6 +111,10 @@ export function useSearchKeyboard({
   selectCategory,
   categories,
   calculatorPrimaryCopy,
+  activeToolOpen = false,
+  onCloseActiveTool,
+  toolPrimaryAction,
+  toolHasPriority = false,
 }: UseSearchKeyboardProps) {
   const selectedIndexRef = useRef(selectedIndex);
 
@@ -138,7 +150,10 @@ export function useSearchKeyboard({
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (showPinnedModal && onClosePinnedModal) {
+      if (activeToolOpen && onCloseActiveTool) {
+        onCloseActiveTool();
+        inputRef.current?.focus();
+      } else if (showPinnedModal && onClosePinnedModal) {
         onClosePinnedModal();
         inputRef.current?.focus();
       } else if (showPropertyPicker && setShowPropertyPicker) {
@@ -215,6 +230,11 @@ export function useSearchKeyboard({
     if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key === 'F11' && toggleMaximized) {
       event.preventDefault();
       void toggleMaximized();
+      return;
+    }
+
+    // 4a-tool. 内嵌工具工作台打开时，除 Escape / Ctrl+P / F11 外，放行面板内部全部键盘交互
+    if (activeToolOpen) {
       return;
     }
 
@@ -387,11 +407,16 @@ export function useSearchKeyboard({
       // 显式 "=" 前缀触发计算时优先复制计算值；常规查询若下方已有文件结果，绝不抢占真实结果回车焦点
       const current = sortedResults[selectedIndexRef.current];
       const explicitCalc = query.trim().startsWith('=') || query.trim().startsWith('\uFF1D');
+      if (toolHasPriority && toolPrimaryAction?.()) {
+        return;
+      }
       if (explicitCalc && calculatorPrimaryCopy?.(event.shiftKey)) {
         return;
       }
       if (current) {
         void openResult(current);
+      } else if (toolPrimaryAction?.()) {
+        return;
       } else if (calculatorPrimaryCopy?.(event.shiftKey)) {
         return;
       } else if (
@@ -455,7 +480,8 @@ export function useSearchKeyboard({
     hide, rebuildIndex, togglePin, toggleMaximized,
     startRename, handleSelectSort, openResult, openFolderResult, pinResult, openResultAsAdmin,
     showFileProperties, copyPathResult, copyFileResult, quickLookResult, previewShortcut, exportResultsToCsv, selectCategory, categories,
-    moveSelection, calculatorPrimaryCopy
+    moveSelection, calculatorPrimaryCopy,
+    activeToolOpen, onCloseActiveTool, toolPrimaryAction, toolHasPriority
   ]);
 
   useEffect(() => {

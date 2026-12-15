@@ -16,6 +16,7 @@ import {
   Clock,
   Trash2,
   FolderOpen,
+  Braces,
   type LucideIcon,
 } from 'lucide-react';
 import { bridgeRequest } from '../hooks/useBridge';
@@ -75,6 +76,10 @@ export interface SearchHeaderProps {
   selectedIndex: number;
   setIsComposing: (val: boolean) => void;
   onUserTypingActivity?: () => void;
+  /** 由搜索工具插件接管的粘贴载荷徽章（如 JSON · 2.4 KB） */
+  pastedPayloadBadge?: { label: string; sizeLabel: string } | null;
+  onPasteText?: (rawText: string) => boolean;
+  onClearPastedPayload?: () => void;
 }
 
 export const SearchHeader: React.FC<SearchHeaderProps> = ({
@@ -115,6 +120,9 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
   selectedIndex,
   setIsComposing,
   onUserTypingActivity,
+  pastedPayloadBadge = null,
+  onPasteText,
+  onClearPastedPayload,
 }) => {
   const { t } = useTranslation();
   const [localValue, setLocalValue] = useState(query);
@@ -290,6 +298,35 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
         </div>
       )}
 
+      {pastedPayloadBadge && (
+        <div
+          className="search-scope-chip search-scope-chip--tool-payload"
+          title={t('search.jsonToolPayloadChipTip', 'Captured pasted payload (Backspace to clear)')}
+          data-clickable="true"
+          data-testid="search-pasted-payload-chip"
+        >
+          <Braces size={13} className="search-scope-chip-icon" aria-hidden="true" />
+          <span className="search-scope-chip-label">
+            {pastedPayloadBadge.label} · {pastedPayloadBadge.sizeLabel}
+          </span>
+          {onClearPastedPayload && (
+            <button
+              type="button"
+              className="search-scope-chip-clear"
+              onClick={(event) => {
+                event.stopPropagation();
+                onClearPastedPayload();
+                inputRef.current?.focus();
+              }}
+              aria-label={t('search.jsonToolClearPayload', 'Clear pasted payload')}
+              title={t('search.jsonToolClearPayloadTip', 'Clear pasted payload (Backspace)')}
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+
       <input
         ref={inputRef}
         autoFocus
@@ -318,6 +355,12 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
           if (e.key === 'Backspace' && !isComposingRef.current) {
             const target = e.currentTarget;
             if (target.selectionStart === 0 && target.selectionEnd === 0) {
+              if (pastedPayloadBadge && onClearPastedPayload) {
+                e.preventDefault();
+                e.stopPropagation();
+                onClearPastedPayload();
+                return;
+              }
               if (folderScopePath && onClearFolderScope) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -361,6 +404,14 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
           }
         }}
         onPointerDown={() => onUserTypingActivity?.()}
+        onPaste={(event) => {
+          if (!onPasteText) return;
+          const pasted = event.clipboardData?.getData('text/plain');
+          if (pasted && onPasteText(pasted)) {
+            event.preventDefault();
+            setLocalValue('');
+          }
+        }}
         onChange={(event) => {
           onUserTypingActivity?.();
           const val = event.target.value;

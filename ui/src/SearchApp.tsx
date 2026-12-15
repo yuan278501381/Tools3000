@@ -45,6 +45,13 @@ import {
 import { SearchEmptyState } from './search/SearchEmptyState';
 import { SearchCalculatorBanner } from './search/SearchCalculatorBanner';
 import { evaluateSearchCalculator } from './search/calculatorEngine';
+import { SearchToolSuggestionBanner } from './search/tools/SearchToolSuggestionBanner';
+import {
+  findPasteCapturingPlugin,
+  getSearchToolPluginById,
+  matchSearchTool,
+} from './search/tools/registry';
+import type { SearchToolAction, SearchToolMatch } from './search/tools/types';
 import { SearchFooter } from './search/SearchFooter';
 import { SearchHeader } from './search/SearchHeader';
 import { SearchCategoryBar } from './search/SearchCategoryBar';
@@ -550,6 +557,30 @@ export default function SearchApp() {
     return 'all';
   }, [explicitQueryCategory, query, scopedCategory, searchMode]);
 
+  const [pastedToolPayload, setPastedToolPayload] = useState<string | null>(null);
+  const [activeTool, setActiveTool] = useState<{ toolId: string; payload: string } | null>(null);
+  const wasMaximizedBeforeToolRef = useRef<boolean>(false);
+
+  const pastedPayloadBadge = useMemo(() => {
+    if (!pastedToolPayload) return null;
+    const plugin = findPasteCapturingPlugin(pastedToolPayload);
+    return plugin?.describeCapturedPaste?.(pastedToolPayload) ?? null;
+  }, [pastedToolPayload]);
+
+  const toolMatch = useMemo(() => {
+    return matchSearchTool({ query, pastedPayload: pastedToolPayload });
+  }, [query, pastedToolPayload]);
+
+  const activeToolPlugin = useMemo(() => {
+    return activeTool ? getSearchToolPluginById(activeTool.toolId) : undefined;
+  }, [activeTool]);
+
+  const suspendBackendSearch = Boolean(
+    activeTool ||
+      pastedToolPayload ||
+      (toolMatch && toolMatch.confidence === 'exact'),
+  );
+
   const {
     snapshot,
     results,
@@ -589,6 +620,7 @@ export default function SearchApp() {
     customExcludedPaths,
     customContentFormats,
     disabledContentFormats,
+    suspendQuery: suspendBackendSearch,
   });
 
   const updateCustomExcludedPaths = useCallback(
@@ -2857,6 +2889,77 @@ export default function SearchApp() {
     [calculatorResult, copyText],
   );
 
+  const handlePasteText = useCallback(
+    (rawText: string): boolean => {
+      const plugin = findPasteCapturingPlugin(rawText);
+      if (!plugin) return false;
+      setPastedToolPayload(rawText);
+      setQuery('');
+      return true;
+    },
+    [],
+  );
+
+  const handleClearPastedPayload = useCallback(() => {
+    setPastedToolPayload(null);
+  }, []);
+
+  const handleOpenTool = useCallback(
+    (toolId: string, payload: string) => {
+      wasMaximizedBeforeToolRef.current = isMaximized;
+      setShowViewSettings(false);
+      setShowSyntaxHelp(false);
+      setShowHistoryMenu(false);
+      setActiveTool({ toolId, payload });
+    },
+    [isMaximized],
+  );
+
+  const handleCloseActiveTool = useCallback(() => {
+    setActiveTool(null);
+    if (!wasMaximizedBeforeToolRef.current && isMaximized) {
+      void toggleMaximized();
+    }
+    window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 0);
+  }, [isMaximized, toggleMaximized]);
+
+  const handleExecuteToolAction = useCallback(
+    (match: SearchToolMatch, action: SearchToolAction) => {
+      if (action.kind === 'open') {
+        handleOpenTool(match.toolId, match.payload);
+        return;
+      }
+      if (action.kind === 'open_tool' && action.targetToolId) {
+        handleOpenTool(action.targetToolId, action.targetPayload ?? match.payload);
+        return;
+      }
+      const outcome = action.execute?.(match.payload);
+      if (outcome?.copyText) {
+        copyText(outcome.copyText);
+      }
+    },
+    [handleOpenTool, copyText],
+  );
+
+  const toolHasPriority = Boolean(
+    toolMatch && (Boolean(pastedToolPayload) || toolMatch.confidence === 'exact'),
+  );
+
+  const toolIsPrimary = Boolean(
+    toolMatch && (toolHasPriority || sortedResults.length === 0),
+  );
+
+  const handleToolPrimaryAction = useCallback((): boolean => {
+    if (!toolMatch) return false;
+    const defaultAction =
+      toolMatch.actions.find((item) => item.id === toolMatch.defaultActionId) ?? toolMatch.actions[0];
+    if (!defaultAction) return false;
+    handleExecuteToolAction(toolMatch, defaultAction);
+    return true;
+  }, [toolMatch, handleExecuteToolAction]);
+
   useSearchKeyboard({
     inputRef,
     isComposing,
@@ -2904,6 +3007,10 @@ export default function SearchApp() {
     selectCategory,
     categories,
     calculatorPrimaryCopy: handleCalculatorPrimaryCopy,
+    activeToolOpen: Boolean(activeTool),
+    onCloseActiveTool: handleCloseActiveTool,
+    toolPrimaryAction: handleToolPrimaryAction,
+    toolHasPriority,
   });
 
   const nameFlex = columns.find(c => c.id === 'name')?.flex ?? 35;
@@ -2962,10 +3069,27 @@ export default function SearchApp() {
     <main className={`search-app ${showViewSettings ? 'search-app--view-settings-open' : ''} ${isMaximized ? 'search-app--maximized' : ''}`}>
       <AppToaster theme={toasterTheme} surface="search" />
       <section className={`search-container ${isMaximized ? 'search-container--maximized' : ''}`} aria-label={t('search.title', 'Quick file search')}>
+        {activeTool && activeToolPlugin ? (
+          <activeToolPlugin.Panel
+            key={`${activeTool.toolId}:${activeTool.payload.length}:${activeTool.payload.slice(0, 24)}`}
+            initialPayload={activeTool.payload}
+            isMaximized={isMaximized}
+            isPinned={isPinned}
+            onToggleMaximized={() => void toggleMaximized()}
+            onTogglePin={() => void togglePin()}
+            onCopyText={copyText}
+            onSwitchTool={(nextToolId, nextPayload) => setActiveTool({ toolId: nextToolId, payload: nextPayload })}
+            onClose={handleCloseActiveTool}
+          />
+        ) : (
+          <>
         <SearchHeader
           inputRef={inputRef}
           query={query}
           onUpdateQuery={updateQuery}
+          pastedPayloadBadge={pastedPayloadBadge}
+          onPasteText={handlePasteText}
+          onClearPastedPayload={handleClearPastedPayload}
           activeCategory={activeCategory}
           scopedCategoryChip={scopedCategoryChip}
           onClearScopedCategory={clearScopedCategory}
@@ -3282,8 +3406,17 @@ export default function SearchApp() {
           </Suspense>
         )}
 
+        {/* ── 零冲突旁路搜索工具插件推荐卡（自动识别 JSON 等结构化载荷） ── */}
+        {!showSyntaxHelp && toolMatch && (
+          <SearchToolSuggestionBanner
+            match={toolMatch}
+            isPrimaryAction={toolIsPrimary}
+            onExecuteAction={handleExecuteToolAction}
+          />
+        )}
+
         {/* ── 零冲突旁路实时计算器预览卡（纯离线求值，永不拦截文件/全文搜索） ── */}
-        {!showSyntaxHelp && calculatorResult && (
+        {!showSyntaxHelp && !toolMatch && calculatorResult && (
           <SearchCalculatorBanner
             result={calculatorResult}
             isPrimaryAction={calculatorIsPrimary}
@@ -3316,7 +3449,7 @@ export default function SearchApp() {
               inputRef.current?.focus();
             }}
             onOpenSyntaxHelp={() => setShowSyntaxHelp(true)}
-            suppressNoMatch={Boolean(calculatorResult)}
+            suppressNoMatch={Boolean(calculatorResult || toolMatch)}
             inputRef={inputRef}
           />
         )}
@@ -3455,6 +3588,8 @@ export default function SearchApp() {
           onTitlebarMouseDown={handleAuxiliaryDragMouseDown}
           onTitlebarDoubleClick={handleAuxiliaryDoubleClick}
         />
+          </>
+        )}
 
         {showColumnManager && (
           <Suspense fallback={null}>
